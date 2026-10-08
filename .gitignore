@@ -2,13 +2,9 @@
 .precomp/
 lib/.precomp/
 *.rakudoc
-*.rakumod
+*.rakumod.bak
 
-# 临时文件与探针输出
+# 临时文件、探针输出、日志
 tmp/
 *.tmp
 *.log
-rsh-out.txt
-
-# REPL 会话产物（会话持久化是后续阶段的事，先占位）
-*.repl.journal
