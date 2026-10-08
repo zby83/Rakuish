@@ -7,7 +7,7 @@
 
 ## 当前状态：**尚无功能代码**
 
-设计提案在 [`../raku-shell/DESIGN-eval-env.md`](../raku-shell/DESIGN-eval-env.md)。
+设计提案在 [`docs/DESIGN.md`](docs/DESIGN.md)。
 本仓库目前只有骨架，**故意不放功能代码** —— 因为还没有能跑 Linux 测试的环境，
 写了也无法验证。放行 WSL 之后按设计文档第 7 节的顺序推进。
 
