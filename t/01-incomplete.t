@@ -17,7 +17,7 @@
 
 use Test;
 use lib 'lib';
-use RakuEval::Incomplete;
+use Rakuish::Incomplete;
 
 my $BS = chr(92);   # 反斜杠
 my $DQ = chr(34);   # 双引号

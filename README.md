@@ -1,4 +1,4 @@
-# raku-eval
+# Rakuish
 
 **双语言交互环境**：能跑 shell 脚本，也能执行 Raku 语句。**只支持 Linux。**
 

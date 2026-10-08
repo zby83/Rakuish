@@ -1,4 +1,4 @@
-# RakuEval::Incomplete —— 判断一段输入是否"还没写完"
+# Rakuish::Incomplete —— 判断一段输入是否"还没写完"
 #
 # 为什么必须自己写（而不是靠编译错误判断）：
 #   · rakupp 的编译错误里**没有 `<HERE>` 位置标记**
@@ -21,7 +21,7 @@
 #   · 引号内的括号不当括号（与所有 shell 一致）
 #   · 反引号不算引号（实测 rakupp 不支持反引号）
 
-unit module RakuEval::Incomplete;
+unit module Rakuish::Incomplete;
 
 # 用 %( ) 而不是 %[ ]：后者会被字面量里的 '[' 提前终止。
 our %OPEN-TO-CLOSE = %( '(' => ')', '[' => ']', '{' => '}' );
