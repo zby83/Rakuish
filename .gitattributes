@@ -1,0 +1,11 @@
+# 行尾一律 LF。本项目只在 Linux 上跑，且大量测试是"逐字节比较"，
+# 行尾混入 CRLF 会变成满屏假差异。
+*text=auto eol=lf
+
+# 二进制文件不许被行尾转换
+*.png binary
+*.jpg binary
+*.gif binary
+*.pdf binary
+*.zip binary
+*.gz binary
