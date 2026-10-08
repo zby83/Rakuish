@@ -48,7 +48,7 @@ class Frame is Mu {
 # 主判定。
 # `is export` 不能省：Raku 2018.04 起模块成员**默认私有**，不写这一句
 # 调用方会得到 `Undeclared routine: is-incomplete`。
-sub is-incomplete(Str $src --> Bool) is export {
+our sub is-incomplete(Str $src --> Bool) is export {
     my @stack = Array[Frame].new;
     my Bool $in-heredoc  = False;
     my Str  $heredoc-tag = '';

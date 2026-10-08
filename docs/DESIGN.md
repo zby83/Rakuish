@@ -45,13 +45,37 @@
 | `CATCH { default { … } }` | **不触发，且块内 `$_` 不是异常对象** | 错误处理**全程用 `try` + `$!`**，不要用 CATCH |
 | 编译错误的 `<HERE>` 位置标记 | **不存在** |见下条 |
 | 错误消息能否区分「未写完」/「写错了」 | **不能**。`1 +`（未写完）与 `1 +)`（语法错）消息**完全相同**（都是 `Missing required term after infix`）；`sub f {` 与 `{` 都是 `Missing block` | **第 5 节的多行输入方案作废**，必须自己写括号 / 引号 / 花括号配对器 |
-| `slurp(path, "bin")` | 返回 **Str**（不是Blob） | 输出层要另设计 |
-| `open(..., :bin)` | **打不开**（`$fh.defined` 为 False） | 同上 |
-| `Str.encode` | 返回 **`utf8`** 对象而非 `Blob` | 类型假设要改 |
+| `slurp(path, "bin")` | 返回 **Str**（不是 `Blob`） | 二进制读写要另设计（文本 `slurp`/`spurt` 两边都正常） |
+| `open(..., :bin)` | **打不开**（返回的句柄未定义） | 同上 |
+| **内省不可靠**（`?can` / `.^methods`） | `$*OUT.?can('print')` 返回真，但 `$*OUT.^methods` 报"0 个方法"——两个都不可信 | **绝不能靠内省判断能力**。见下方「实测推翻的一条结论」 |
+| **`$*OUT.write` 签名不兼容** | MoarVM 只收 `Blob`（传 `Str`报 type check）；rakupp 收 `Str` | 对外统一用 `$*OUT.print`（两边都是"原样输出不加换行"），把 `write` 挡在 Platform 里 |
+| `Str.encode` | 返回 **`utf8`** 对象而非 `Blob` | 类型假设要改；本模块用它做**实现指纹**（`utf8` → rakupp，`Blob` → MoarVM） |
 | 反引号 / `system()` | 不存在 | shell 分支只走 `run` |
 | `%*ENV{X}="v"` 写入 | `Undeclared name` | ENV 疑似只读（读 `%*ENV<HOME>` 可以） |
 | `Str.pad` / `.fmt("%-22")` | 不存在 / 不支持左对齐 | 自己写一个 pad 辅助 |
 | `&run.signature` | 返回空 `()` | 不要依赖 sub 内省 |
+
+### 实测推翻的一条结论（我自己的误判，务必记住）
+
+第一轮探测我用 `?can` / `.^methods` 断定"**rakupp 的 `$*OUT` 没有输出方法**"，
+还据此把"输出层要重做"写进了设计。**这个结论是错的。** 直接调用验证的结果：
+
+|调用 | MoarVM | rakupp |
+|---|---|---|
+| `$*OUT.say` / `.print` / `.put` / `.flush` | 可用 | **可用** |
+| `$*OUT.write(Str)` | **抛错**（只收 Blob） | 可用 |
+| `$*ERR.say` | 可用 | 可用 |
+| `$*IN.get` / `.lines` | 可用 | **可用** |
+
+所以真实差异只有一条：**`write` 的参数类型不兼容**（而 `print` 两边一致），
+连"输出层重做"都不必。**教训：能力探测要靠"做"，不靠"问"** ——
+内省接口在两个实现上都不可信到不能用来写分支。`capabilities()` 因此全部用
+`try` + 实际操作来探测。
+
+另外补一条**两个实现都有、但很容易踩**的：`sub foo is export` **不生成 stub**，
+所以 `Module::foo(...)` 这种全限定名调用会报
+`Could not find symbol '&foo' in 'Module'`；只有 `our sub foo is export` 才可以。
+要支持全限定名调用（写库时常用），`our` 不能省。
 
 ### 必须修正的一条结论
 
