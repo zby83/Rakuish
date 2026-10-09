@@ -11,6 +11,7 @@
 
 | 组件 | 状态 |
 |---|---|
+| 交互层依赖（Prompt / Terminal::LineEditor / Commands） | ✅ 已装，两个实现都能 `use` |
 | `Rakuish::Incomplete`（多行输入判定） | ✅ 34 条断言，**MoarVM 与 rakupp 两个实现上都全绿** |
 | `Rakuish::Platform`（实现差异隔离层） | ✅ 25 条断言，两个实现全绿 |
 | `Rakuish::Eval`（快档求值 + `Out[n]` + 错误渲染） | ✅ 44 条断言，两个实现全绿 |
@@ -46,16 +47,64 @@ Linux 上 `run(:in)` 可用、参数原样传递、没有文本句柄 CRLF、信
 项目在 WSL 原生文件系统（`~/Rakuish`）—— Linux-only 项目不该放在 `/mnt/c` 那种
 DrvFs 上：行尾、权限、文件锁语义都不对，实测慢 10-15%。
 
-两个 Raku 实现都用来验证：
+### 先过 `rakuish-dev`
+
+**WSL 默认继承 Windows 的 PATH**，里面混着 `/mnt/c/rakudo/bin` 与
+`/mnt/c/rakudo/share/perl6/site`；而且 WSL 裸环境下 `raku` **根本不在 PATH 上**
+（Windows 那份 MoarVM 只在 `/mnt/c/rakudo`）。两个后果：
+
+- 直接 `raku` 可能跑到 Windows 那份 Rakudo 上，装的模块落错地方
+- 忘了写绝对路径就`command not found`，而 `which -a raku` 是空的 —— 看不出原因
+
+所以所有命令都套一层：
 
 ```bash
-# MoarVM（rakubrew 2026.09）—— 生态完整
-~/.rakubrew/versions/moar-2026.09/install/bin/raku t/01-incomplete.t
-# rakupp（C++ 实现）—— 目标载体，生态缺失
-~/.rakupp/bin/rakupp t/01-incomplete.t
+~/bin/rakuish-dev <命令>          # 重建干净 PATH 后执行
+~/bin/rakuish-dev raku t/01-incomplete.t
 ```
 
-实现差异清单见设计文档第 0.1 节（11 项），隔离方式见「Platform 层」一节。
+它做三件事：把 `RAKU_ROOT`（rakubrew 2026.09 的 install/bin）放到 PATH 首位、
+清空 `RAKULIB`/`PERL5LIB`/`PERL6LIB`、删掉全部 `/mnt/c` 条目。
+
+### 两个 Raku 实现都用来验证
+
+```bash
+cd ~/Rakuish
+~/bin/rakuish-dev raku t/0*.t            # MoarVM（rakubrew 2026.09）
+~/.rakupp/bin/rakupp t/0*.t               # rakupp（C++ 实现）
+```
+
+**任何改动都要在两个实现上各跑一遍**，这是 Platform 层隔离的验收标准：
+纯逻辑部分两个实现必须逐条断言一致，差异只允许留在 Platform 里。
+
+实现差异清单见设计文档第 0.1 节，隔离方式见「Platform 层」一节。
+
+### 交互层依赖已装齐
+
+`Prompt` 0.0.11/ `Terminal::LineEditor` 0.0.23 / `Commands` 0.0.9装在 MoarVM 侧
+（经 `zef`，源 `360.zef.pm`），**rakupp 侧三个模块也都能 `use`**。
+
+装的时候踩到两件事，记下来免得重踩：
+
+1. **`zef` 不在 Raku 的 site 目录里**，是 rakubrew 的本地源码仓库
+   （`~/.rakubrew/repos/zef`，v1.1.4）。用 wrapper 跑：
+   `~/.local/bin/zef` → `raku -I<repo>/lib <repo>/bin/zef`
+2. **`Terminal-API` 的测试需要有真实尺寸的 pty**。无 pty 时 `get-config` 直接抛错；
+   `script -qec` 造出的 pty 尺寸是 0×0，于是「Terminal size is sane」失败。
+   正确做法：`script -q -c "stty rows 40 cols 120; zef install ..." /dev/null`
+
+### `Prompt` 的一个 API 陷阱
+
+`$p.history` 返回的是**你传给 `:history` 的那个 `IO::Path`**，不是历史条目数组：
+
+```raku
+my $p = Prompt.new('LineEditor', :history($h));
+say $p.history.^name;    # IO::Path
+say $p.history;           # /home/zby/.xxx  ← 是路径，不是历史内容
+```
+
+于是 `$p.history.elems` 会返回**路径字符串的长度**，看起来像「历史只有 1 条」
+（IO::Path 有 1 个分量）。要读历史内容得自己维护数组，别信`.history`。
 
 ## 目标平台
 
