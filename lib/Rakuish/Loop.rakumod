@@ -558,17 +558,38 @@ our sub complete-at(Str $line, Int $where --> List) is export {
 }
 
 sub file-entries(Str $word --> List) {
-    my $slash = $word.rindex(q{/});
     my ($dir-str, $base);
-    if $slash.defined {
-        $dir-str = $word.substr(0, $slash + 1);
-        $base = $word.substr($slash + 1);
+    my IO() $dir;
+    if $word.starts-with('~') {
+        # 家目录展开：~ 或 ~/... 都按绝对路径解析
+        my $home = (%*ENV<HOME> // $*HOME).Str;
+        my $rest = $word.substr(1);
+        my $slash = $rest.rindex(q{/});
+        if $slash.defined {
+            $dir-str = '~' ~ $rest.substr(0, $slash + 1);
+            $base = $rest.substr($slash + 1);
+            $dir = ($home ~ $rest.substr(0, $slash + 1)).IO;
+        }
+        else {
+            $dir-str = '~';
+            $base = $rest;
+            $dir = $home.IO;
+        }
     }
     else {
-        $dir-str = q{};
-        $base = $word;
+        my $slash = $word.rindex(q{/});
+        if $slash.defined {
+            $dir-str = $word.substr(0, $slash + 1);
+            $base = $word.substr($slash + 1);
+        }
+        else {
+            $dir-str = q{};
+            $base = $word;
+        }
+        # 绝对路径（/ 开头）直接当目录，不要被 $*CWD.add 吞掉
+        $dir = $dir-str.starts-with('/') ?? $dir-str.IO
+             !! ($dir-str eq q{} ?? $*CWD !! $*CWD.add($dir-str));
     }
-    my $dir = $dir-str eq q{} ?? $*CWD !! $*CWD.add($dir-str);
     return () unless $dir.e && $dir.d;
     my @names = $dir.dir.map(*.basename).grep(*.starts-with($base));
     @names.map({ $dir-str ~ $_ }).List
