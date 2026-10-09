@@ -77,6 +77,202 @@ our Str $C-YELLOW= "\e[33m";
 our Str $C-RED   = "\e[31m";
 our Str $C-GREEN = "\e[32m";
 our Str $C-BOLD  = "\e[1m";
+our Str $C-MAGENTA = "\e[35m";
+
+# ── 命令记录高亮（回车后把输入行按词法上色，不引外部依赖）────────────
+# 设计：只做"回车后命令回显"这一档（不做实时输入高亮——Prompt 行编辑器
+# 没有 highlighter 钩子，实时高亮得重写行编辑器）。复用 kind-of 那套前缀
+# 判别，把一行按 raku / shell / shellq / magic 分别上色：
+#   · raku：注释/字符串/数字/变量/关键字
+#   · shell：命令名、flag(-x/--long)、字符串
+#   · magic：% 后的命令名
+# 颜色全部取自本模块已有的 ANSI 常量；非 tty 时由调用方（drive）决定是否打印。
+
+# 局部扫描辅助：跳过一个引号串（处理 \ 转义），返回 (含首尾引号的串, 新下标)
+my sub scan-string(@c, Int $i, Str $q) {
+    my Int $n = @c.elems;
+    my Str $out = $q;
+    my Int $j = $i + 1;
+    while $j < $n {
+        my Str $ch = @c[$j];
+        if $ch eq "\\" && $j + 1 < $n {
+            $out ~= "\\" ~ @c[$j + 1];
+            $j += 2;
+            next;
+        }
+        if $ch eq $q {
+            $out ~= $q;
+            return ($out, $j + 1);
+        }
+        $out ~= $ch;
+        $j++;
+    }
+    ($out, $n)
+}
+
+# 局部扫描辅助：按配平括号吃掉一个 q[...] / q(...) / q{...}
+my sub scan-bracket(@c, Int $i, Str $close) {
+    my Int $n = @c.elems;
+    my Str $open = @c[$i];
+    my Int $j = $i + 1;
+    my Int $depth = 1;
+    while $j < $n && $depth > 0 {
+        if @c[$j] eq $open { $depth++ }
+        elsif @c[$j] eq $close { $depth-- }
+        $j++;
+    }
+    (@c[$i..$j - 1].join(''), $j)
+}
+
+# Raku 源码按词法上色（逐字符状态机：注释/字符串优先整块吃掉，避免内部被误染）
+our sub highlight-raku(Str $src, Bool :$color = False --> Str) is export {
+    return $src unless $color;
+    my $kw = set <my our let constant state temp has sub method multi proto
+        macro rule token regex grammar if unless for while until loop repeat
+        given when default with return next last redo exit die warn try catch
+        CONTROL BEGIN END unit enum role class module package use require
+        gather take react supply sink but does as also augment supersede
+        trust hides unsafe submethod>;
+    my @c = $src.comb;
+    my Int $n = @c.elems;
+    my Str $out = '';
+    my Int $i = 0;
+    while $i < $n {
+        my Str $ch = @c[$i];
+        if $ch eq '#' {                                   # 注释
+            my Int $j = $i;
+            while $j < $n && @c[$j] ne "\n" { $j++ }
+            $out ~= $C-DIM ~ @c[$i..$j - 1].join('') ~ $C-RESET;
+            $i = $j; next;
+        }
+        if $ch eq q['] {                                   # 单引号串
+            my ($str, $ni) = scan-string(@c, $i, q[']);
+            $out ~= $C-GREEN ~ $str ~ $C-RESET; $i = $ni; next;
+        }
+        if $ch eq q["] {                                   # 双引号串
+            my ($str, $ni) = scan-string(@c, $i, q["]);
+            $out ~= $C-GREEN ~ $str ~ $C-RESET; $i = $ni; next;
+        }
+        if $ch eq 'q' || $ch eq 'Q' {                      # q[...] / qq[...] / qx[...]
+            my %pair = '[' => ']', '(' => ')', '{' => '}';
+            my Int $j = $i + 1;
+            my Str $open = $j < $n ?? @c[$j] !! '';
+            if %pair{$open}:exists {
+                my ($str, $ni) = scan-bracket(@c, $j, %pair{$open});
+                $out ~= $C-GREEN ~ 'q' ~ $str ~ $C-RESET; $i = $ni; next;
+            }
+            if $open ~~ /<[a..z]>/ {                       # 带 adverb：qx[ ... ]
+                my Int $k = $j;
+                while $k < $n && @c[$k] ~~ /<[a..z]>/ { $k++ }
+                my Str $op2 = $k < $n ?? @c[$k] !! '';
+                if %pair{$op2}:exists {
+                    my ($str, $ni) = scan-bracket(@c, $k, %pair{$op2});
+                    $out ~= $C-GREEN ~ @c[$i..$k - 1].join('') ~ $str ~ $C-RESET;
+                    $i = $ni; next;
+                }
+            }
+            # 不是引号构造：落到下面的标识符分支
+        }
+        if $ch eq '$' || $ch eq '@' || $ch eq '%' || $ch eq '&' {   # 变量 / 具名形参
+            my Int $j = $i + 1;
+            if $j < $n && (@c[$j] eq '!' || @c[$j] eq '^' || @c[$j] eq ':'
+                       || @c[$j] eq '*' || @c[$j] eq '?' || @c[$j] eq '.'
+                       || @c[$j] eq '=' || @c[$j] eq '~') { $j++; }
+            while $j < $n && @c[$j] ~~ /<[A..Za..z0..9_]>/ { $j++ }
+            if $j < $n && (@c[$j] eq '[' || @c[$j] eq '{' || @c[$j] eq '<') {
+                my Str $close = @c[$j] eq '[' ?? ']' !! @c[$j] eq '{' ?? '}' !! '>';
+                my Int $depth = 1; my Int $k = $j + 1;
+                while $k < $n && $depth > 0 {
+                    if @c[$k] eq @c[$j] { $depth++ }
+                    elsif @c[$k] eq $close { $depth-- }
+                    $k++;
+                }
+                $j = $k;
+            }
+            $out ~= $C-YELLOW ~ @c[$i..$j - 1].join('') ~ $C-RESET; $i = $j; next;
+        }
+        if $ch ~~ /<[0..9]>/ {                              # 数字
+            my Int $j = $i;
+            while $j < $n && @c[$j] ~~ /<[0..9._a..zA..Z]>/ { $j++ }
+            $out ~= $C-CYAN ~ @c[$i..$j - 1].join('') ~ $C-RESET; $i = $j; next;
+        }
+        if $ch ~~ /<[A..Za..z_]>/ {                         # 标识符 / 关键字
+            my Int $j = $i;
+            while $j < $n && @c[$j] ~~ /<[A..Za..z0..9_]>/ { $j++ }
+            my Str $word = @c[$i..$j - 1].join('');
+            if $word (elem) $kw {
+                $out ~= $C-BOLD ~ $C-MAGENTA ~ $word ~ $C-RESET;
+            }
+            else {
+                $out ~= $word;
+            }
+            $i = $j; next;
+        }
+        $out ~= $ch; $i++;                                  # 标点 / 空白 / 换行
+    }
+    $out
+}
+
+# shell 行（!cmd 或 `cmd`）按"命令名 / flag / 字符串"上色
+our sub highlight-shell(Str $body, Bool :$color = False --> Str) is export {
+    return $body unless $color;
+    my @c = $body.comb;
+    my Int $n = @c.elems;
+    my Str $out = '';
+    my Int $i = 0;
+    while $i < $n && @c[$i] eq ' ' { $i++ }
+    my Int $start = $i;
+    while $i < $n && @c[$i] ne ' ' { $i++ }
+    my Str $cmd = @c[$start..$i - 1].join('');
+    $out ~= ' ' x $start if $start > 0;
+    $out ~= $C-BOLD ~ $C-GREEN ~ $cmd ~ $C-RESET;
+    while $i < $n {
+        my Str $ch = @c[$i];
+        if $ch eq q['] || $ch eq q["] {
+            my ($str, $ni) = scan-string(@c, $i, $ch);
+            $out ~= $C-GREEN ~ $str ~ $C-RESET; $i = $ni; next;
+        }
+        if $ch eq ' ' { $out ~= ' '; $i++; next; }
+        if $ch eq '-' {                                     # flag：-x / --long
+            my Int $j = $i;
+            while $j < $n && @c[$j] ne ' ' { $j++ }
+            $out ~= $C-CYAN ~ @c[$i..$j - 1].join('') ~ $C-RESET; $i = $j; next;
+        }
+        $out ~= $ch; $i++;
+    }
+    $out
+}
+
+# magic 行：% 后的命令名加粗青
+our sub highlight-magic(Str $body, Bool :$color = False --> Str) is export {
+    return $body unless $color;
+    my @c = $body.comb;
+    my Int $n = @c.elems;
+    my Int $i = 0;
+    while $i < $n && @c[$i] eq ' ' { $i++ }
+    my Int $start = $i;
+    while $i < $n && @c[$i] ne ' ' { $i++ }
+    my Str $name = @c[$start..$i - 1].join('');
+    my Str $rest = $i < $n ?? @c[$i..$n - 1].join('') !! '';
+    $C-BCYAN ~ $name ~ $C-RESET ~ $rest
+}
+
+# 按前缀把一行派发给对应上色器（与 kind-of 同源但独立，显示更准）
+our sub highlight-command(Str $src, Bool :$color = False --> Str) is export {
+    return $src unless $color;
+    my Str $t = $src.trim;
+    if $t.starts-with(chr(96))     { return highlight-shell(strip-backticks($src), :$color); }
+    if $t.starts-with('!')         { return highlight-shell(strip-prefix($src),   :$color); }
+    if $t.starts-with('%')         { return highlight-magic(strip-prefix($src),    :$color); }
+    highlight-raku($src, :$color)
+}
+
+# 命令记录：In[n] 前缀 + 上色后的命令体（仅在开启颜色时由 drive 打印）
+our sub command-record(Int $index, Str $src, Bool :$color = False --> Str) is export {
+    my Str $prefix = $color ?? ($C-DIM ~ 'In[' ~ $index ~ '] ' ~ $C-RESET)
+                        !! ('In[' ~ $index ~ '] ');
+    $prefix ~ highlight-command($src, :$color)
+}
 
 
 # ── Ctrl-C 处理 ─────────────────────────────────────────────────────
@@ -655,6 +851,9 @@ our sub drive(&read-line, Bool :$color = True --> Int) is export {
         my $src   = join-lines(@parts);
         my $kind  = kind-of($src);
         my $index = $session.next-index;
+
+        # 命令记录高亮：回车后把这一格输入按词法着色回显（仅在开颜色时）
+        out-line(command-record($index, $src, :$color)) if $color;
 
         # 历史只记**首行**（记全部片段会把 `say 1;` 也存进去，
         # 上下键翻出来是碎的）
