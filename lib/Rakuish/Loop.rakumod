@@ -68,6 +68,17 @@ use Rakuish::Platform;
 use Commands;
 use Rakuish::Slow;   # 慢档：让真 sh 跑 shell
 
+# ── ANSI 颜色（终端原样透传，两实现已验证；非 tty 不影响逻辑）──
+our Str $C-RESET = "\e[0m";
+our Str $C-CYAN  = "\e[36m";
+our Str $C-BCYAN = "\e[1m\e[36m";   # 加粗青：提示符与 Out[n] 标签
+our Str $C-DIM   = "\e[90m";
+our Str $C-YELLOW= "\e[33m";
+our Str $C-RED   = "\e[31m";
+our Str $C-GREEN = "\e[32m";
+our Str $C-BOLD  = "\e[1m";
+
+
 # ── Ctrl-C 处理 ─────────────────────────────────────────────────────
 # 两套实现上都实测过（见 tmp 里的 SIGINT 探针）：MoarVM 默认 SIGINT 会
 # **硬杀进程**（rc=-2，try/CATCH/CONTROL 都拦不住）；而
@@ -253,9 +264,12 @@ our sub needs-more(Str $line --> Bool) is export {
 
 # ── 提示符 ───────────────────────────────────────────────────────────
 # LineEditor 后端会 `.chop` 掉尾部换行，所以这里**不加 `\n`**。
-our sub prompt-for(Bool $continuing, Str $cwd --> Str) is export {
-    return '      ....1> ' if $continuing;
-    'rakuish:' ~ ($cwd eq q{} ?? q{> } !! $cwd ~ q{> })
+our sub prompt-for(Bool $continuing, Str $cwd, Bool :$color = False --> Str) is export {
+    # 续行提示符 ``....1> `` 后必须只有一个空格（LineEditor 会 chop 尾部换行，
+    # 但空格要留着；测试按此精确判等）。有颜色时把空格裹进 dim 区间。
+    return ($color ?? $C-DIM ~ '      ....1> ' ~ $C-RESET !! '      ....1> ') if $continuing;
+    return 'rakuish:' ~ ($cwd eq q{} ?? q{} !! $cwd) ~ '> ' unless $color;
+    $C-BCYAN ~ 'rakuish' ~ $C-RESET ~ ':' ~ ($cwd eq q{} ?? q{} !! $C-DIM ~ $cwd ~ $C-RESET) ~ '> '
 }
 
 # ── 把续行片段拼成完整源码 ───────────────────────────────────────────
@@ -296,12 +310,14 @@ our sub loop-new(--> Loop) is export { Loop.new }
 # ── 欢迎信息 ─────────────────────────────────────────────────────────
 # 报出实际拿到的编辑器名—— 用户第一眼就该知道行编辑有没有生效
 # （拿不到 LineEditor 会静默回落到 Readline/Fallback，体验差别很大）。
-our sub welcome-text(Str $editor --> Str) is export {
-    my $title = 'Rakuish';
-    my $sub   = '双语言交互式 REPL —— shell 脚本 + Raku 语句';
-    qq[{$title}  ·  {$sub}\n]
-    ~ qq[编辑器: {$editor}。TAB 补全，Ctrl-C 中断当前 cell，Ctrl-D 或 %quit 退出。\n]
-    ~ qq[%-magic 看命令，!前缀跑 shell，默认当 Raku 求值。]
+our sub welcome-text(Str $editor, Bool :$color = False --> Str) is export {
+    my $title = $color ?? $C-BOLD ~ $C-BCYAN ~ 'Rakuish' ~ $C-RESET !! 'Rakuish';
+    my $sub   = $color ?? $C-DIM ~ '双语言交互式 REPL —— shell 脚本 + Raku 语句' ~ $C-RESET
+                      !! '双语言交互式 REPL —— shell 脚本 + Raku 语句';
+    $title ~ '  ·  ' ~ $sub ~ "\n"
+    ~ '编辑器: ' ~ $editor ~ '。' ~ ($color ?? $C-GREEN ~ 'TAB 补全' ~ $C-RESET !! 'TAB 补全')
+      ~ '，Ctrl-C 中断当前 cell，Ctrl-D 或 %quit 退出。' ~ "\n"
+    ~ '%-magic 看命令，!前缀跑 shell，默认当 Raku 求值。'
 }
 
 # 设置终端窗口/标签页标题（OSC 0 转义）。非 tty 时不输出，避免污染管道与测试捕获。
@@ -528,7 +544,7 @@ our sub drive(&read-line, Bool :$color = True --> Int) is export {
             out-line(q{已中断（Ctrl-C）});
         }
 
-        my $line = &read-line(prompt-for(False, $*CWD.Str));
+        my $line = &read-line(prompt-for(False, $*CWD.Str, :color($color)));
         last without $line;                        # Ctrl-D
 
         my $first = $line.Str;
@@ -537,7 +553,7 @@ our sub drive(&read-line, Bool :$color = True --> Int) is export {
         # ── 组装输入（可能是多行）──
         my @parts = $first;
         while needs-more(join-lines(@parts)) {
-            my $more = &read-line(prompt-for(True, $*CWD.Str));
+            my $more = &read-line(prompt-for(True, $*CWD.Str, :color($color)));
             last without $more;
             @parts.push: $more.Str;
         }
@@ -595,9 +611,16 @@ our sub run-loop(Bool :$color = True, :$read-line --> Int) is export {
         require Prompt;
         my $p = Prompt.new('LineEditor',
             :history($history-file), :additional-completions([&complete-at]));
-        try $p.load-history;
+        # 注意：Prompt.new 已通过 :history 把文件载入编辑器 @.history，
+        # 这里**不再**调用 load-history（否则重复加载、落盘时产生重复行）。
+        # 用 readline 而非 read：readline 在每次回车后 add-history，↑/↓ 当次
+        # 会话即可翻查；再显式 save-history 把历史落盘，跨会话重放后也能翻到。
         $editor-name = $p.editor-name;
-        &interactive = sub ($prompt) { $p.read($prompt) };
+        &interactive = sub ($prompt) {
+            my $line = $p.readline($prompt);
+            try { $p.save-history } if $line.defined;
+            $line
+        };
     }
 
     install-signal-handler();   # 让 REPL 不被 Ctrl-C 杀掉
@@ -616,7 +639,7 @@ our sub run-loop(Bool :$color = True, :$read-line --> Int) is export {
         }
         return &interactive($prompt);
     };
-    out-line(welcome-text($editor-name));
+    out-line(welcome-text($editor-name, :color($color)));
     set-terminal-title('rakuish');
     if $replay-count > 0 {
         $REPLAYING = True;

@@ -130,6 +130,7 @@ our %COLOR = (
     'nil'=> "\e[90m", 'bool'  => "\e[35m", 'int'  => "\e[36m",
     'num'=> "\e[33m", 'str'   => "\e[32m", 'list' => "\e[37m",
     'hash'=> "\e[37m", 'obj'   => "\e[34m", 'reset'=> "\e[0m",
+    'out'=> "\e[1m\e[36m", 'err' => "\e[31m",
 );
 
 # 值 → 该用哪档颜色。注意 **Bool 是 Int 的子类**，所以要先判 Bool。
@@ -202,7 +203,7 @@ our sub paint(Str $kind, Str $text, Bool $color --> Str) {
 
 # `Out[3]: 42`
 our sub render-out(Int $n, $v, Bool :$color = False --> Str) is export {
-    my $label = paint('nil', "Out[{$n}]:", $color);
+    my $label = paint('out', "Out[{$n}]:", $color);
     $label ~ ' ' ~ format-value($v, :$color);
 }
 
@@ -213,7 +214,7 @@ our sub render-out(Int $n, $v, Bool :$color = False --> Str) is export {
 #（MoarVM 的 EVAL 编译错误只在消息里，rakupp 连 `<HERE>` 都没有），
 # 与其渲染一个假的 caret，不如给"消息 + 出错的那一行源码"。
 our sub render-error(CellResult $r, Bool :$color = False --> Str) is export {
-    my $head = paint('obj', '错误', $color) ~ ': ' ~ clean-message($r.error);
+    my $head = paint('err', '错误', $color) ~ ': ' ~ clean-message($r.error);
     my @out = $head;
 
     my $bad = offending-line($r.source);
