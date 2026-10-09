@@ -338,7 +338,7 @@ our sub welcome-text(Str $editor, Bool :$color = False --> Str) is export {
     $banner ~ "\n" ~ $sub ~ "\n"
     ~ '编辑器: ' ~ $editor ~ '。' ~ ($color ?? $C-GREEN ~ 'TAB 补全' ~ $C-RESET !! 'TAB 补全')
       ~ '，Ctrl-C 中断当前 cell，Ctrl-D 或 %quit 退出。' ~ "\n"
-    ~ '%-magic 看命令，! 或 `cmd` 跑 shell（反引号捕获输出为值），默认当 Raku 求值。'
+    ~ '%-magic 看命令，! 或 `cmd` 跑 shell（反引号捕获输出为值），cd / !cd / %cd 切换目录，默认当 Raku 求值。'
 }
 
 # 设置终端窗口/标签页标题（OSC 0 转义）。非 tty 时不输出，避免污染管道与测试捕获。
@@ -367,6 +367,7 @@ sub magic-handler($name --> Nil) {
         when 'quit'  { $*OUT.say(q{bye}) }
         when 'run'   { run-magic($*INPUT) }
         when 'repl'  { repl-magic($*INPUT) }
+        when 'cd'    { my $a = ($*INPUT ~~ /^ \s* 'cd' \s+ (.*?) \s* $/ ?? ~$0 !! q{}); out-line(change-dir($a)); }
         default      { $*OUT.say(q{未知 magic: } ~ $*INPUT) }
     }
     Nil
@@ -387,7 +388,8 @@ our sub magic-dispatch(Str $line, :$session) is export {
     # 拆成两步。
     my $c = Commands.new(
         :commands( help => &magic-handler, time => &magic-handler,
-                   load => &magic-handler, quit => &magic-handler, run => &magic-handler, repl => &magic-handler ),
+                   load => &magic-handler, quit => &magic-handler, run => &magic-handler, repl => &magic-handler,
+                   cd => &magic-handler ),
         :default(&magic-handler),
         :out($*OUT), :err($*ERR),
     );
@@ -397,6 +399,7 @@ our sub magic-dispatch(Str $line, :$session) is export {
 
 our sub magic-help(--> Nil) is export {
     $*OUT.say(q{%help  本帮助});
+    $*OUT.say(q{%cd   切换目录（%cd [目录]，默认回家；!cd / cd 也行）});
     $*OUT.say(q{%time  计时求值（%time 表达式 → Out[n] + 耗时框）});
     $*OUT.say(q{%load  载入文件（%load 文件 [-r A-B] [-s 名称]）});
     $*OUT.say(q{%run   运行脚本文件});
@@ -451,6 +454,54 @@ our sub shell-dispatch(Str $cmd --> Nil) is export {
 # 这条我连踩四次：每次都在注释里写带变量的示例，于是注释处的变量
 # 真的被插值、报未声明，而错误指向注释行、方向完全错。
 # 教训：注释里不要出现带美元符号的标识符，哪怕它只是举例。
+# ── cd 内建 ──────────────────────────────────────────────────────────
+# 改 REPL 自己的工作目录。$*CWD 是进程级 cwd：改它后，提示符（prompt-for
+# 用 $*CWD.Str）与后续 `!` shell 命令（run-shell 起的 sh -c 继承进程 cwd）
+# 都会跟着变。shell 子进程里的 `cd` 改不了父进程，所以必须在这里拦截。
+sub strip-quotes(Str $s --> Str) {
+    my $t = $s;
+    if $t.chars >= 2 {
+        if ($t.starts-with(q["]) && $t.ends-with(q["]))
+        || ($t.starts-with(q[']) && $t.ends-with(q['])) {
+            $t = $t.substr(1, $t.chars - 2);
+        }
+    }
+    $t
+}
+
+sub expand-path(Str $s --> Str) {
+    my $o = $s;
+    return %*ENV<HOME> // $*HOME.Str if $o eq '~';
+    if $o.starts-with('~/') {
+        return (%*ENV<HOME> // $*HOME.Str) ~ $o.substr(1);
+    }
+    # $VAR 展开（%*ENV），只做一次、不递归
+    $o = $o.subst(:g, /\$ (<[_A..Za..z]><[_A..Za..z0..9]>*) /,
+                   -> $/ { %*ENV{$0} // q{} });
+    $o
+}
+
+our sub change-dir(Str $target, Bool :$color = False --> Str) is export {
+    my $raw = strip-quotes($target.trim);
+    $raw = '~' if $raw eq q{};                 # 无参数 → 回家目录
+    my $expanded = expand-path($raw);
+    my $abs = $expanded.IO.is-absolute ?? $expanded.IO !! $*CWD.add($expanded);
+    unless $abs.d {
+        return ($color ?? $C-RED !! q{})
+            ~ "cd: 不是目录或不存在: $expanded"
+            ~ ($color ?? $C-RESET !! q{});
+    }
+    try {
+        $*CWD = $abs;
+        return ($color ?? $C-GREEN !! q{})
+            ~ "cd → " ~ $*CWD.Str
+            ~ ($color ?? $C-RESET !! q{});
+    }
+    return ($color ?? $C-RED !! q{})
+        ~ "cd: 无法切换: {$abs.Str}"
+        ~ ($color ?? $C-RESET !! q{});
+}
+
 our sub complete-at(Str $line, Int $where --> List) is export {
     my $pos = $where.defined ?? $where !! $line.chars;
     my $head = $line.substr(0, $pos);
@@ -587,6 +638,20 @@ our sub drive(&read-line, Bool :$color = True --> Int) is export {
         # 历史只记**首行**（记全部片段会把 `say 1;` 也存进去，
         # 上下键翻出来是碎的）
         @history.push: $first;
+
+        # ── cd 内建：改 REPL 自己的 cwd（shell 子进程的 cd 不会回写）──
+        # 同时支持裸 `cd`、带 `!` 的 `!cd`、以及 `%cd` 三种写法。
+        my $cd-target;
+        my $cd-stripped = strip-prefix($src);   # 去掉可能的 % / ! 前缀，裸 cd / !cd / %cd 都拦
+        if $cd-stripped ~~ /^ \s* 'cd' [ \s+ (.*?) ]? \s* $/ {
+            $cd-target = ($0 // '').Str;
+            my $cd-msg = change-dir($cd-target, :color($color));
+            out-line($cd-msg);
+            $session.record($src, True, $cd-msg, q{});
+            log-parts(@parts);
+            $session.advance;
+            next;
+        }
 
         if $kind eq 'magic' {
             my $cmd = strip-prefix($src);
