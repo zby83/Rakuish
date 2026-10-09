@@ -325,11 +325,11 @@ our sub loop-new(--> Loop) is export { Loop.new }
 our sub welcome-text(Str $editor, Bool :$color = False --> Str) is export {
     # ASCII art 标题
     my @banner = (
-        'RRRR   AAAA K   K U    U  III   SSSS H    H',
-        'R   R A    A K  K  U    U   I   S     H    H',
-        'RRRR  AAAAAA KKK   U    U   I    SSS  HHHHHH',
-        'R  R  A    A K  K  U    U   I       S H    H',
-        'R   R A    A K   K  UUUU   III  SSSS  H    H',
+        '┌───┐  ╱╲   │ ╱   │   │   │   ┌───┐ │   │',
+        '│   │ ╱  ╲  │╱    │   │   │   │     │   │',
+        '├───┤ │  │  ├─    │   │   │   ├───┐ ├───┤',
+        '│ ╲   │  │  │ ╲   │   │   │       │ │   │',
+        '│  ╲  └──┘  │  ╲  └───┘   │   └───┘ │   │',
     );
     my $banner = @banner.join("\n");
     $banner = $C-BCYAN ~ $banner ~ $C-RESET if $color;
