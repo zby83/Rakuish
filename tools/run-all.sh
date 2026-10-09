@@ -19,7 +19,7 @@ mkdir -p tmp
 total=0
 : > tmp/all.log
 
-for t in t/0*.t; do
+for t in t/[0-9]*.t; do
     name=$(basename "$t")
 
     timeout 300 "$R" "$t" > "tmp/$name.moarvm" 2>&1

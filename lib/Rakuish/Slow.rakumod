@@ -283,3 +283,15 @@ our sub summary-box(Str $name, Int $code, Numeric :$duration = 0,
     my $bar = "─" x ($w > 2 ?? $w - 2 !! 0);
     "┌" ~ $bar ~ "┐\n" ~ $inner ~ "\n└" ~ $bar ~ "┘"
 }
+
+# ── 耗时框（%time 用）─────────────────────────────────────────────────
+# 与 summary-box 同一套视觉语言（Unicode 盒子 + CJK 宽度感知），
+# 只显示耗时与成败，不做脚本那一套行数统计。
+our sub time-box(Numeric :$duration = 0, Int :$status = 0 --> Str) is export {
+    my $d = sprintf(q{%.4f}, $duration);
+    my $st = $status == 0 ?? 'OK' !! ($status == 2 ?? '用法' !! 'ERR');
+    my $inner = " {$d}s · {$st} ";
+    my $w = disp-width($inner);
+    my $bar = "─" x ($w > 2 ?? $w - 2 !! 0);
+    "┌" ~ $bar ~ "┐\n" ~ $inner ~ "\n└" ~ $bar ~ "┘"
+}

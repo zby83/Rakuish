@@ -162,7 +162,7 @@ sub magic-handler($name --> Nil) {
     # 这里是 Commands 的 handler（命名 sub：规避匿名 sub + slurpy 的 caller 解析问题）
     given $n {
         when 'help'  { magic-help() }
-        when 'time'  { $*OUT.say(q{TODO: 显示耗时} ~ $*INPUT) }
+        when 'time'  { time-magic($*INPUT) }
         when 'load'  { $*OUT.say(q{TODO: 载入 } ~ $*INPUT) }
         when 'quit'  { $*OUT.say(q{bye}) }
         when 'run'   { run-magic($*INPUT) }
@@ -171,7 +171,13 @@ sub magic-handler($name --> Nil) {
     Nil
 }
 
-our sub magic-dispatch(Str $line) is export {
+# 当前会话（Loop 实例），供需要会话状态的 magic（%time）使用。
+# 由 magic-dispatch 在每行分发前注入；REPL 单线程顺序执行，模块级变量安全。
+our $CURRENT-SESSION;
+
+our sub magic-dispatch(Str $line, :$session) is export {
+    $CURRENT-SESSION = $session;
+
     # Commands 需要 `%*COMMANDS` 动态变量（源码里 `temp $*COMMANDS := self`），
     # 所以每次现建一个对象 —— REPL 的一行输入本来就不是热路径。
     #
@@ -190,7 +196,7 @@ our sub magic-dispatch(Str $line) is export {
 
 our sub magic-help(--> Nil) is export {
     $*OUT.say(q{%help  本帮助});
-    $*OUT.say(q{%time  显示耗时});
+    $*OUT.say(q{%time  计时求值（%time 表达式 → Out[n] + 耗时框）});
     $*OUT.say(q{%load  载入文件});
     $*OUT.say(q{%run   运行脚本文件});
     $*OUT.say(q{%quit  退出});
@@ -374,7 +380,7 @@ our sub drive(&read-line, Bool :$color = True --> Int) is export {
 
         if $kind eq 'magic' {
             my $cmd = strip-prefix($src);
-            magic-dispatch($cmd);
+            magic-dispatch($cmd, :session($session));
             if $cmd eq q{quit} {
                 $session.request-exit(0);
                 last;
@@ -459,5 +465,39 @@ our sub run-magic(Str $line) is export {
     my $se = count-lines($res.stderr);
     out-line(summary-box($arg, $res.code, :duration($dt),
                          :stdout-lines($so), :stderr-lines($se)));
+    Nil
+}
+
+# ── %time：计时求值 ──────────────────────────────────────────────────
+# 把 `%time` 后面的表达式按快档求值（同一 Eval 路径，%STORE / 副作用都生效），
+# 显示成 Out[n]（复用 drive 给这一行预留的序号，不另占编号），末尾附一个耗时框。
+# 语义对齐 IPython 的 %time：表达式的值仍进 Out[n]。
+our sub time-magic(Str $line) is export {
+    my @parts = $line.words;
+    @parts.shift if @parts && @parts[0] eq 'time';
+
+    my $expr = @parts.join(' ');
+    if $expr.trim eq q{} {
+        out-line(q{用法: %time 表达式});
+        out-line(time-box(:duration(0), :status(2)));
+        return Nil;
+    }
+
+    my $index = $CURRENT-SESSION.defined ?? $CURRENT-SESSION.next-index !! 1;
+    my $t0 = now;
+    my $r = eval-cell($expr, :index($index));
+    my $dt = (now - $t0).Real;
+
+    if $r.ok {
+        $CURRENT-SESSION.record($expr, True, $r.value, q{}) if $CURRENT-SESSION.defined;
+        out-line(render-out($index, $r.value));
+    }
+    else {
+        my $msg = render-error($r);
+        $CURRENT-SESSION.record($expr, False, Nil, $msg) if $CURRENT-SESSION.defined;
+        out-line($msg);
+    }
+
+    out-line(time-box(:duration($dt), :status($r.ok ?? 0 !! 1)));
     Nil
 }
