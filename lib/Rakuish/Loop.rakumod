@@ -536,6 +536,7 @@ our sub reader-from(*@script --> Callable) is export {
 our sub drive(&read-line, Bool :$color = True --> Int) is export {
     my $session = Loop.new;
     my @history;
+    my $lex-state = LexState.new;   # 跨行词法持久状态（让 my 跨行可见）
 
     loop {
         # Ctrl-C 可能在上一轮 cell 求值途中被按下：标志在信号线程置位，
@@ -579,8 +580,9 @@ our sub drive(&read-line, Bool :$color = True --> Int) is export {
             log-parts(@parts);
         }
         else {
-            my $r = eval-cell($src, :index($index));
+            my $r = eval-cell($src, :index($index), :state($lex-state));
             if $r.ok {
+                out-line($r.extra-output) if $r.extra-output.chars;
                 $session.record($src, True, $r.value, q{});
                 out-line(render-out($index, $r.value, :color($color)));
             }

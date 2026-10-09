@@ -76,17 +76,75 @@ class CellResult is export {
     has Any  $.error  = Nil;   # 失败时的异常对象
     has Str  $.source = '';    # 原始输入（错误渲染要用）
     has Int  $.index  = 0;     # 第几个 cell，1 起（字段默认只读，序号在构造时传入）
+    has Str  $.extra-output = '';  # 本 cell 自身产生的 stdout（不含历史 cell 的回声）
 }
 
-# 求值一段代码。**不吞 stdout** —— cell 里的副作用输出照常打到终端，
-# 这里只把"值"与"成败"取出来（语义 1）。
-our sub eval-cell(Str $src, Int :$index = 0 --> CellResult) is export {
-    my $v = try { EVAL($src) };
+# 跨 cell 的持久词法状态。会话开头 new 一个，每次成功求值后由 eval-cell 更新。
+# 把它传给 eval-cell 的 :state，就能让 my / our / sub / 容器变更跨行可见
+#（对齐官方 raku REPL：my $a = 1 之后 say $a 能看到 $a）。不传则退化为
+# 单次孤立 EVAL（旧行为，供单测 / magic 命令使用）。
+class LexState is export {
+    has Str $.accum     is rw = q{};   # 已成功求值的源码累积缓冲
+    has Str $.prev-out  is rw = q{};   # 上一 cell 为止已展示的 stdout（用于算 delta）
+}
+
+# 临时充当 $*OUT 的内存接收器：把 cell 里的 say / print 收进数组，
+# 求值结束后 join 成字符串，方便只回显"本次新增"的输出。
+my class CapturingOut {
+    has @.cap = ();
+    # 方法返回 True（对齐真实 IO::Handle 的 say/print/put），否则会把 say 的
+    # 返回值（True）污染成 Nil/Any，进而让整段 EVAL 的返回值丢失。
+    method print(*@a) { @!cap.push(@a.map(*.Str).join(q{})); True }
+    method say(*@a)   { @!cap.push(@a.map(*.Str).join(q{}) ~ "\n"); True }
+    method put(*@a)   { @!cap.push(@a.map(*.Str).join("\n") ~ "\n"); True }
+    method flush()     { Nil }
+    method nl-out()    { "\n" }
+}
+
+# 求值一段代码。
+#
+# 持久词法上下文：传了 :state 时，把每条成功求值的源码（原始、不含 no worries）
+# 累加成完整缓冲，每次对整份缓冲重新 EVAL —— 于是跨行的 my/our/sub/容器变更都"留下"。
+# stdout 临时重定向到内存，重跑历史时不会把旧 cell 的 say 回声再打一遍，
+# 只回显"本次新增的输出"（delta = 当前总输出 减去 上一 cell 已展示部分）。
+# no worries 只在"真正 EVAL 的那一份"开头加一次，避免重复累加到缓冲里。
+our sub eval-cell(Str $src, Int :$index = 0, LexState :$state --> CellResult) is export {
+    my $accumulate = $state.defined;
+    my $raw = $src;
+    $raw = ($state.accum ?? $state.accum ~ ";\n" !! q{}) ~ $src if $accumulate;
+
+    my $v;
+    my $cap = q{};
+    if $accumulate {
+        # no worries 仅在此处加一次，抑制重跑历史表达式时产生的
+        # "Useless use of X in sink context" 软警告（对齐官方 REPL 不重跑故不告警）。
+        my $trial = "no worries;\n" ~ $raw;
+        my $sink = CapturingOut.new;
+        my $*OUT = $sink;
+        $v = try { EVAL($trial) };
+        $cap = $sink.cap.join;
+    }
+    else {
+        # 旧行为：直接打到真实 stdout，不捕获（magic 走这，其跨 cell 状态靠 %STORE）
+        $v = try { EVAL($src) };
+    }
+
     # 注意：`try` 失败时返回**未定义值**，所以只能看 `$!`判断成败（Platform 规则 1）。
     if $! {
-        return CellResult.new(:ok(False), :value(Nil), :error($!), :source($src), :index($index));
+        return CellResult.new(:ok(False), :value(Nil), :error($!), :source($src), :index($index), :extra-output(q{}));
     }
-    CellResult.new(:ok(True), :value($v), :error(Nil), :source($src), :index($index))
+
+    my $delta = q{};
+    if $accumulate {
+        my $start = min($state.prev-out.chars, $cap.chars);
+        $delta = $cap.substr($start);
+        $state.accum    = $raw;     # 存原始源码（不含 no worries），下次再拼
+        $state.prev-out = $cap;
+    }
+    else {
+        $delta = $cap;   # 未累积时捕获量本就只有本次（此分支 magic 不捕获，恒为空）
+    }
+    CellResult.new(:ok(True), :value($v), :error(Nil), :source($src), :index($index), :extra-output($delta))
 }
 
 # ── 会话：In[n] / Out[n] / `_` ─────────────────────────────────────────
