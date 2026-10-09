@@ -323,10 +323,19 @@ our sub loop-new(--> Loop) is export { Loop.new }
 # 报出实际拿到的编辑器名—— 用户第一眼就该知道行编辑有没有生效
 # （拿不到 LineEditor 会静默回落到 Readline/Fallback，体验差别很大）。
 our sub welcome-text(Str $editor, Bool :$color = False --> Str) is export {
-    my $title = $color ?? $C-BOLD ~ $C-BCYAN ~ 'Rakuish' ~ $C-RESET !! 'Rakuish';
-    my $sub   = $color ?? $C-DIM ~ '双语言交互式 REPL —— shell 脚本 + Raku 语句' ~ $C-RESET
-                      !! '双语言交互式 REPL —— shell 脚本 + Raku 语句';
-    $title ~ '  ·  ' ~ $sub ~ "\n"
+    # ASCII art 标题
+    my @banner = (
+        'RRRR   AAAA K   K U    U  III   SSSS H    H',
+        'R   R A    A K  K  U    U   I   S     H    H',
+        'RRRR  AAAAAA KKK   U    U   I    SSS  HHHHHH',
+        'R  R  A    A K  K  U    U   I       S H    H',
+        'R   R A    A K   K  UUUU   III  SSSS  H    H',
+    );
+    my $banner = @banner.join("\n");
+    $banner = $C-BCYAN ~ $banner ~ $C-RESET if $color;
+    my $sub   = $color ?? $C-DIM ~ 'Rakuish · 双语言交互式 REPL —— shell 脚本 + Raku 语句' ~ $C-RESET
+                      !! 'Rakuish · 双语言交互式 REPL —— shell 脚本 + Raku 语句';
+    $banner ~ "\n" ~ $sub ~ "\n"
     ~ '编辑器: ' ~ $editor ~ '。' ~ ($color ?? $C-GREEN ~ 'TAB 补全' ~ $C-RESET !! 'TAB 补全')
       ~ '，Ctrl-C 中断当前 cell，Ctrl-D 或 %quit 退出。' ~ "\n"
     ~ '%-magic 看命令，! 或 `cmd` 跑 shell（反引号捕获输出为值），默认当 Raku 求值。'
