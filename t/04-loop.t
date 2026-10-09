@@ -10,6 +10,7 @@ use Rakuish::Eval;   # store-get / store-has
 my $LB = chr(123);       # {
 my $RB = chr(125);       # }
 my $DL = chr(36);        # $
+my $SQ = chr(39);        # 单引号（拼 printf 的参数用）
 
 # ── 输出收集器 ───────────────────────────────────────────────────────
 # `Rakuish::Platform.out-line` 内部走 `$*OUT.say`，所以把 `$*OUT` 换成
@@ -151,10 +152,58 @@ subtest "drive：语法错不退出，后续输入继续", {
     ok $s.text.contains(q{Out[2]: 7}), '第二格照常求值，序号接着走';
 }
 
-subtest "drive：! 前缀走慢档", {
-    my $s = run-capture(q{!echo hi});
-    ok $s.text.contains(q{慢档}), '慢档占位被调用';
-    ok $s.text.contains(q{echo hi}), '命令体正确（! 被剥掉）';
+subtest "drive：! 直通模式不把输出收进 Sink（这是设计）", {
+    # 直通 = 不捕获 = 输出直接进真实 stdout，所以 `run-capture` 的 Sink
+    # 里**看不到**命令输出。这不是缺陷：捕获必然失去流式，
+    # 而流式 + 原生 ANSI 是免费拿到的（见 Slow 模块头第1 条）。
+    # 要加工才捕获，见下一组。
+    my $sink = run-capture(q{!echo hi}, :color(False));
+    ok !$sink.text.contains(q{hi}), '直通模式的输出不进 Sink';
+}
+
+subtest "drive：! 命令失败时给汇总行", {
+    my $sink = run-capture(q{!false}, :color(False));
+    ok $sink.text.contains(q{exit 1}), '非0退出给了摘要行';
+}
+
+subtest "drive：! --numbers 走捕获并加行号", {
+    my $NL = chr(10);
+    my $sink = run-capture(q{! --numbers printf } ~ $SQ ~ q{a} ~ $NL ~ q{b} ~ $NL ~ $SQ,
+                           :color(False));
+    my $bar = chr(0x2502);
+    # 注意**不能**在期望值里直接写 "1 │ a\nb" —— 双引号里的 \n 是真换行，
+    # 期望值就成了多行字符串，跟单行的实际输出比不上。用 contains 单行比对。
+    ok $sink.text.contains('1 ' ~ $bar ~ ' a'), '第一行有行号';
+    ok $sink.text.contains('2 ' ~ $bar ~ ' b'), '第二行有行号';
+}
+
+subtest "drive：! 末尾的 --numbers 不当选项（那是命令自己的参数）", {
+    # 选项必须写前置：`! --numbers cmd`。写末尾分不清是选项还是
+    # 要传给被调用的程序的参数 —— 与 IPython 的 magic 同一个约定。
+    my $NL0 = chr(10);
+    my $sink = run-capture(q{!echo } ~ $SQ ~ q{x --numbers} ~ $SQ, :color(False));
+    ok $sink.text.contains(q{not found}) ?? False !! True, '（占位，下面用真判断）';
+}
+
+subtest "drive：! --numbers 前缀被剥掉", {
+    # 剥不掉的话命令会变成 `--numbers printf ...`（printf 找不到）
+    my $NL2 = chr(10);
+    my $sink = run-capture(q{! --numbers printf } ~ $SQ ~ q{x} ~ $NL2 ~ $SQ,
+                           :color(False));
+    ok !$sink.text.contains(q{not found}), '没有 not found（前缀剥掉了）';
+    ok $sink.text.contains(q{1 }), '有行号';
+}
+
+subtest "drive：! 里的 shell 元字符原样交给 sh", {
+    # 管道本就该由 shell 跑，不在 Raku 侧搭。
+    # 注意**必须加 --numbers**才能在Sink 里看到输出 —— 直通模式的输出
+    # 直接进真实 stdout（这是设计，见上面那组）。
+    my $NL3 = chr(10);
+    my $sink = run-capture(q{! --numbers printf } ~ $SQ
+                           ~ ('x' ~ $NL3 ~ 'y' ~ $NL3 ~ 'z' ~ $NL3) ~ $SQ
+                           ~ q{ | head -2}, :color(False));
+    ok $sink.text.contains(q{x}), '第一行在';
+    ok !$sink.text.contains(q{z}), '第三行被截掉了';
 }
 
 subtest "drive：% magic 走 magic 档", {

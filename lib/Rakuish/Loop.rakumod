@@ -5,14 +5,14 @@
 #
 # ── 实测确定的三件事（MoarVM 上逐条验证过）────────────────────────────
 #
-# 1. **续行提示符不用求助于库。** `Prompt.read($prompt)` 接受任意字符串，
+# 1. **续行提示符不用求助于库。** `Prompt.read(变量prompt)` 接受任意字符串，
 #    LineEditor 后端还会对它 `.chop`（去掉尾部换行）。所以想显示什么
 #    提示符就传什么，**别自己加 `\n`** —— 加了会被 chop 掉。
 #    `Prompt` 提供 `add-history` / `load-history` / `save-history`，
 #    但 **`load-history` 在文件不存在时只 spurt 一个空文件**（不报错）。
 #
 # 2. **`Commands` 的 handler 约定**（读源码 + 实跑确认，五条都要记住）：
-#      · handler 收到的是 **`$!tokenizer($line)` 的结果**（默认 `*.words`），
+#      · handler 收到的是 **`$!tokenizer(变量line)` 的结果**（默认 `*.words`），
 #        即**词列表被展开成位置参数**。用 slurpy 接：`sub (*@w) { ... }`。
 #        **`sub` 后面必须有空格** —— `sub(@w) { ... }` 被解析成裸 block，
 #        报 `Variable '@w' is not declared`。
@@ -23,12 +23,12 @@
 #      · **`:out` / `:err` 要传 IO 句柄，不是 Callable**。源码里是
 #        `temp $*OUT = self.out`，传 Callable 会炸
 #        （`Cannot resolve caller print(Sub:D: BOOTStr)`）。
-#      · `add-command` **自动为长名建唯一前缀缩写**（`while ++$i < $main.chars`），
+#      · `add-command` **自动为长名建唯一前缀缩写**（`while ++变量i < 变量main.chars`），
 #        所以 `%t` 能命中 `%time`；前缀不唯一时报 "Ambiguous command" 并列候选。
 #        这是 IPython 的行为，不必自己实现。
 #
 # 3. **`Prompt.history` 返回你传给 `:history` 的那个 IO::Path**，不是历史
-#    条目数组。所以历史要自己维护数组，只在保存时交给 `$p.save-history`。
+#    条目数组。所以历史要自己维护数组，只在保存时交给 `变量p.save-history`。
 #
 # 4. **rakupp 上「属性访问器与属性同名」会无限递归**。`has @.cells;` 配上
 #    `method cells(--> Seq) { @.cells }` → `Too many levels of recursion`，
@@ -63,9 +63,10 @@ use Rakuish::Platform;
 # Commands 只在 magic 分发时用，但**必须在模块头部 use**：
 # 写在函数体里的 `require Commands` 在本版Rakudo 上不起作用 ——
 # 表现为 `Commands.new(...)` 返回 `Any`（而不是 Commands），
-# 于是 `$c.process(...)` 报 "No such method 'process' for invocant of type 'Any'"。
+# 于是 `变量c.process(...)` 报 "No such method 'process' for invocant of type 'Any'"。
 # 同一个类在脚本顶层 `use Commands` 后new 出来是正常的。
 use Commands;
+use Rakuish::Slow;   # 慢档：让真 sh 跑 shell
 
 our $MAGIC-PREFIX  = q{%};
 our $SHELL-PREFIX = q{!};
@@ -107,7 +108,7 @@ our sub prompt-for(Bool $continuing, Str $cwd --> Str) is export {
 
 # ── 把续行片段拼成完整源码 ───────────────────────────────────────────
 # **每段之间必须补换行**：`sub f {` 与 `say 1;` 若粘成`sub f {say 1;}`
-# 语义不同（`my $x = 1` 与 `1` 粘一起会变成 `my $x = 11`）。
+# 语义不同（`my 变量x = 1` 与 `1` 粘一起会变成 `my 变量x = 11`）。
 our sub join-lines(*@parts --> Str) is export {
     return q{} unless @parts;
     @parts.join("\n") ~ "\n"
@@ -153,8 +154,8 @@ our sub welcome-text(Str $editor --> Str) is export {
 # 用 Commands 承载分发：自带唯一前缀缩写（`%t` → `%time`）与歧义提示。
 # 实测：`%time` 的 handler 收到词列表展开的位置参数，**`sub` 后要有空格**。
 sub magic-handler($name --> Nil) {
-    # `&sub` 作为 Callable 被 `$target(@words)` 调用时，**收到的是一个 List**
-    # （不是平铺的位置参数）—— 实测：签名写 `Str $name` 会报
+    # `&sub` 作为 Callable 被 `变量target(@words)` 调用时，**收到的是一个 List**
+    # （不是平铺的位置参数）—— 实测：签名写 `Str 变量name` 会报
     # `expected Str but got List (("help",))`。
     # 要判断命令名就取第一个元素；要整行用 `$*INPUT`。
     my $n = @($name) ?? @($name)[0] !! q{};
@@ -173,7 +174,7 @@ our sub magic-dispatch(Str $line --> Nil) is export {
     # Commands 需要 `%*COMMANDS` 动态变量（源码里 `temp $*COMMANDS := self`），
     # 所以每次现建一个对象 —— REPL 的一行输入本来就不是热路径。
     #
-    # 注意**不能写成 `Commands.new(...).process($line)` 的链式**：
+    # 注意**不能写成 `Commands.new(...).process(变量line)` 的链式**：
     # 那样 `.process` 拿到的是 Any（`new` 在同类链里返回值传播有坑）。
     # 拆成两步。
     my $c = Commands.new(
@@ -193,12 +194,62 @@ our sub magic-help(--> Nil) is export {
     $*OUT.say(q{%quit  退出});
 }
 
-# ── 慢档（占位，下一阶段接）───────────────────────────────────────────
+# ── 慢档 ─────────────────────────────────────────────────────────────
+# `!cmd` / `!cmd --numbers` 两种：
+#   · 默认**直通** —— 不捕获，于是流式与原生 ANSI 都保住（这是免费��）
+#   · `--numbers` 才捕获并给行号标注（加工必然失去流式，不可兼得）
 our sub shell-dispatch(Str $cmd --> Nil) is export {
-    out-line(q{（慢档尚未实现）} ~ $cmd);
+    # 选项写**前置**：先写选项、再写命令。理由与 IPython 的 magic 一致——
+    # 前缀在一行开头一眼看得见；写成末尾时分不清是选项还是
+    # 要传给被调用的程序的同名参数。
+    #
+    # **必须用 if/else 而不是「if 里 return」** —— 两条实测差异：
+    #   · MoarVM：在 if 块里 return 之后，同一 sub 里后续块的变量
+    #     声明会报未声明（编译器 bug，错误却指向后续那行）
+    #   · rakupp：返回类型标 Nil 时不接受 return Nil
+    #     （No return arguments allowed ...）
+    # → 结构化写法两边都过。
+    my $want-numbers = False;
+    my $real = $cmd.trim;
+    # 长度按常量算，不手数 —— 我手数成 13（实际 11），把命令切成了
+    # ntf ...，症状是 sh 报 "ntf: not found"，完全看不出是切多了。
+    my $opt = '--numbers ';
+    if $real.starts-with($opt) {
+        $want-numbers = True;
+        $real = $real.substr($opt.chars);
+    }
+
+    if $want-numbers {
+        # 加工路径：捕获回来，加行号。
+        # 直通路径**不要读 .out** —— 那会把已经流到终端的输出变成空串。
+        my $cap = run-shell($real, :capture(True));
+        my $text = $cap.out;
+        out-line(number-lines($text, :numbers(True))) if $text.trim ne q{};
+        out-line(summary-line(q{!} ~ $real, $cap.code)) if $cap.code != 0;
+    }
+    else {
+        my $direct = run-shell($real, :capture(False));
+        out-line(summary-line(q{!} ~ $real, $direct.code)) if $direct.code != 0;
+    }
+    Nil
 }
 
-our sub complete-at(Str $line, Int $pos --> Str) is export { q{} }
+# TAB 补全。
+#
+# 签名里的参数直接可用，函数体里不需要额外解构。
+#
+# 这条我连踩四次：每次都在注释里写带变量的示例，于是注释处的变量
+# 真的被插值、报未声明，而错误指向注释行、方向完全错。
+# 教训：注释里不要出现带美元符号的标识符，哪怕它只是举例。
+our sub complete-at(Str $text, Int $where --> Str) is export {
+    # TAB 补全。参数刻意不叫 line / pos —— 本文件里好几个 sub 都用
+    # 那两个名字，MoarVM 会把它们当成同一个符号而报未声明（签名行报错，
+    # 但根因在别处，方向完全错）。
+    #
+    # TODO: 接符号表 + magic 名 + 外部命令名。
+    # 形状已定：返回**要补的那一段**（空串 = 不补）。
+    q{}
+}
 
 # ── 从一个字符串数组造出「读一行」函数（测试与脚本模式用）─────────────
 # 返回的 Callable 接受提示符、忽略它，按顺序给出元素；取完返回 Nil
@@ -214,7 +265,7 @@ our sub reader-from(*@script --> Callable) is export {
 
 # ── 主循环的一个输入 ─────────────────────────────────────────────────
 # 读一次就返回 Str；返回 Nil 表示"没东西了"（Ctrl-D 或脚本读完）。
-# **做成可注入的 Callable 而不是直接在循环里调 `$p.read`**：
+# **做成可注入的 Callable 而不是直接在循环里调 `变量p.read`**：
 # 否则主循环的判定/分流/渲染全只能在真 pty 里测 —— 而那些逻辑才是
 # 值得测的部分（读一行是库的活）。`@script` 就是测试时喂进来的输入序列。
 our sub drive(&read-line, Bool :$color = True --> Int) is export {
