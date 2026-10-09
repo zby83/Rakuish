@@ -1,0 +1,274 @@
+# Rakuish::Eval —— 快档：求值 Raku 表达式并渲染结果
+#
+# 这个模块只管"给一段 Raku 代码、求出值、把结果显示得好看"。
+# **不负责判断输入是 Raku 还是 shell 命令**（那是上一层的事），
+# **也不负责读输入**（交互循环自己管，因为要处理多行与提示符）。
+#
+# ── 实测确定的三条语义（MoarVM 与 rakupp 逐条对拍过）────────────────────
+#
+# 1. **EVAL 里的 `say` 直接打到真实 stdout，不会被吞。**
+#    所以「输出」这件事不需要捕获：`Out[n]` 要显示的**就是 EVAL 的返回值**。
+#    这就是本项目相对 shell 的核心便宜之处 —— shell 只能"往 fd1 喷文本"，
+#    拿到"最后一个表达式的值"得靠猜（`$?` 那一套），而 EVAL 直接把值给你。
+#    副作用输出（say）与返回值（Out[n]）会按顺序都出现，和 IPython 一致。
+#
+# 2. **EVAL 之间变量互相隔离** —— `my` 变量跨不过去；`our` 变量在 MoarVM 上
+#    也跨不过去。**但 EVAL 能看到并修改外层作用域里的词法**（读 `our`、读 `my`
+#    数组、`push`、`@a[0]=…`、`$our = …` 全部对外层生效）。
+#    → 所以跨 cell 的状态必须挂在一个**外层的容器**上，不能靠 cell 里新建变量。
+#    本模块提供 `STORE`（外层 `our %STORE`）与访问例程 `store()`，
+#    用法：`STORE{'x'} = 1` 或 `store{'x'} = 1`。两个实现都验证过可用。
+#
+# 3. **cell 里定义的 sub 不跨 cell**（两个实现都不行）。所以 REPL 需要一个
+#    `%`-magic 命令来"定义并记住"函数，而不是指望用户敲一个 `sub` 就留下。
+#
+# ── 已知的一处实现差异（不影响本模块，但要记着）───────────────────────
+#
+# `our $x = …` 在 **rakupp 的 EVAL 里会泄漏到外层**，MoarVM 上不会。
+# 所以**绝不能**把"cell 里声明 our"当作共享机制 —— 那在 MoarVM 上会失效。
+# 本模块只用外层 `our %STORE`（两边行为一致，实测）。
+
+unit module Rakuish::Eval;
+
+use Rakuish::Platform;
+
+# 跨 cell 的共享存储。cell 里的代码写 `%STORE{'k'}` 或 `store{'k'}` 会命中这里，
+# 因为 EVAL 能看到外层词法（语义 2）。
+our %STORE;
+
+# ── 共享存储的访问方式 ────────────────────────────────────────────────
+#
+# 共享存储的**主API 是过程式的**（store-set / store-get / …），
+# 而不是"返回一个可写的 Hash"。原因实测出来的：rakupp 上
+# `store(){k} = v` 报 **"Target is not assignable"**（返回的绑定不可赋值），
+# 而**直接写 `%STORE{k} = v` 两个实现都正常**（实测过）。
+# 一个在两个实现上行为不一致的写法不能当主API。
+#
+# `store()` 作为只读访问器保留 —— 读是可用的，只是不能拿它写入。
+
+our sub store(--> Hash) is export { %STORE }
+
+our sub store-set(Str $key, Any $value --> Nil) is export {
+    %STORE{$key} = $value;
+    Nil
+}
+
+our sub store-get(Str $key --> Any) is export {
+    %STORE{$key}
+}
+
+our sub store-has(Str $key --> Bool) is export {
+    %STORE{$key}:exists
+}
+
+our sub store-del(Str $key --> Nil) is export {
+    %STORE{$key}:delete;
+    Nil
+}
+
+our sub store-keys(--> List) is export { %STORE.keys.sort }
+
+# ── 求值结果 ──────────────────────────────────────────────────────────
+
+class CellResult is export {
+    has Bool $.ok;
+    has Any  $.value  = Nil;   # 成功时的值（可能真的就是 Nil）
+    has Any  $.error  = Nil;   # 失败时的异常对象
+    has Str  $.source = '';    # 原始输入（错误渲染要用）
+    has Int  $.index  = 0;     # 第几个 cell，1 起（字段默认只读，序号在构造时传入）
+}
+
+# 求值一段代码。**不吞 stdout** —— cell 里的副作用输出照常打到终端，
+# 这里只把"值"与"成败"取出来（语义 1）。
+our sub eval-cell(Str $src, Int :$index = 0 --> CellResult) is export {
+    my $v = try { EVAL($src) };
+    # 注意：`try` 失败时返回**未定义值**，所以只能看 `$!`判断成败（Platform 规则 1）。
+    if $! {
+        return CellResult.new(:ok(False), :value(Nil), :error($!), :source($src), :index($index));
+    }
+    CellResult.new(:ok(True), :value($v), :error(Nil), :source($src), :index($index))
+}
+
+# ── 会话：In[n] / Out[n] / `_` ─────────────────────────────────────────
+
+class Session is export {
+    has @in;
+    has @out;
+
+    method run(Str $src --> CellResult) {
+        my $r = eval-cell($src, :index(@in.elems + 1));
+        @in.push: $src;
+        # 成功才记 Out —— 与 IPython 一致：报错的 cell 不占 Out 编号。
+        @out.push: $r.value if $r.ok;
+        $r
+    }
+
+    # Out[n]（1 起，与 In 平行）
+    method out-at(Int $n --> Any) {
+        return Nil if $n < 1 or $n > @out.elems;
+        @out[$n - 1]
+    }
+
+    method in-at(Int $n --> Str) {
+        return '' if $n < 1 or $n > @in.elems;
+        @in[$n - 1]
+    }
+
+    # `_` = 最近一次成功求值的值；一次都没有时是 Nil（不是报错）
+    method last-value(--> Any) {
+        @out.elems ?? @out[*-1] !! Nil
+    }
+
+    method out-count(--> Int) { @out.elems }
+}
+
+# ── 值的渲染 ──────────────────────────────────────────────────────────
+
+# ANSI 颜色。两个实现都原样透传转义序列（Platform 已验证），所以这里
+# 只需要决定"什么时候用颜色"：给了 :color 就用。
+our %COLOR = (
+    'nil'=> "\e[90m", 'bool'  => "\e[35m", 'int'  => "\e[36m",
+    'num'=> "\e[33m", 'str'   => "\e[32m", 'list' => "\e[37m",
+    'hash'=> "\e[37m", 'obj'   => "\e[34m", 'reset'=> "\e[0m",
+);
+
+# 值 → 该用哪档颜色。注意 **Bool 是 Int 的子类**，所以要先判 Bool。
+our sub color-of($v --> Str) {
+    return 'nil' unless defined $v;
+    return 'bool' if $v ~~ Bool;
+    return 'int' if $v ~~ Int;
+    return 'num' if $v ~~ Numeric;
+    return 'str' if $v ~~ Str;
+    return 'list' if $v ~~ Iterable && $v !~~ Hash;
+    return 'hash' if $v ~~ Hash;
+    'obj'
+}
+
+# 容器太长时折叠：`[1, 2, 3, … (37 items)]` —— 只在超过阈值时折叠，
+# 且**永远显示真实元素数**，不让"被折叠"这件事静默发生。
+our $FOLD-LIMIT = 12;
+
+# 多行缩进用的竖线。用 chr(0x2502) 而不是转义写法：
+# 本版 Rakudo 不支持 `\x{...}` 花括号形式（报 "Unsupported use of curlies"）。
+our $BAR = chr(0x2502);
+
+our sub format-value($v, Bool :$color = False --> Str) is export {
+    return paint('nil', 'Nil', $color) unless defined $v;
+
+    my $kind = color-of($v);
+    my $text = base-text($v, $kind);
+
+    if ($kind eq 'list' or $kind eq 'hash') {
+        my $n = safe-elems($v);
+        if $n > $FOLD-LIMIT {
+            $text = fold-marker($text) ~ " ({$n} items)";
+        }
+    }
+    paint($kind, $text, $color)
+}
+
+# 取出"给人看"的那份文本。多行值缩进并加竖线，否则一塌糊涂。
+our sub base-text($v, Str $kind --> Str) {
+    my $g = try { $v.gist };
+    return '（无法显示）' if $! or !defined $g;
+    my @lines = $g.lines;
+    return $g if @lines.elems <= 1;
+    # 任何多行的值都加竖线缩进 —— 不只容器。多行字符串不加竖线会糊成一片。
+    @lines.map({ $BAR ~ ' ' ~ $_ }).join("\n");
+}
+
+our sub safe-elems($v --> Int) {
+    my $n = try { $v.elems };
+    return 0 if $!;
+    return 0 unless defined $n;
+    $n.Int;
+}
+
+# 按 gist 的第一个字符挑折叠标记，保证与原文本风格一致
+# （List 的 gist 是 (…)、Array 是 […]、Hash 是 {…}——写死一种会让另两种看起来像 bug）
+our sub fold-marker(Str $text --> Str) {
+    my $c = $text.substr(0, 1);
+    if $c eq '(' || $c eq '[' || $c eq '{' {
+        return $c ~ chr(0x2026) ~ $c;
+    }
+    chr(0x2026);
+}
+
+our sub paint(Str $kind, Str $text, Bool $color --> Str) {
+    return $text unless $color;
+    my $c = %COLOR{$kind} // '';
+    $c ?? $c ~ $text ~ %COLOR<reset> !! $text
+}
+
+# `Out[3]: 42`
+our sub render-out(Int $n, $v, Bool :$color = False --> Str) is export {
+    my $label = paint('nil', "Out[{$n}]:", $color);
+    $label ~ ' ' ~ format-value($v, :$color);
+}
+
+# ── 错误渲染 ──────────────────────────────────────────────────────────
+
+# 异常 → 多行、分级的错误块。
+# 刻意**不做**"带caret 的源码摘录"：两个实现都不给可靠的位置信息
+#（MoarVM 的 EVAL 编译错误只在消息里，rakupp 连 `<HERE>` 都没有），
+# 与其渲染一个假的 caret，不如给"消息 + 出错的那一行源码"。
+our sub render-error(CellResult $r, Bool :$color = False --> Str) is export {
+    my $head = paint('obj', '错误', $color) ~ ': ' ~ clean-message($r.error);
+    my @out = $head;
+
+    my $bad = offending-line($r.source);
+    if $bad.defined {
+        @out.push: '';
+        @out.push: '  ' ~ $bad;
+        @out.push: '  ' ~ hint-for($r);
+    }
+    @out.join("\n")
+}
+
+# 从异常的 gist 里挑出"人话"那几行。
+# 两个实现的完整 gist 都长这样（以 MoarVM 为例）：
+#     ===SORRY!=== Error while compiling /home/x/EVAL_2     ← 内部临时文件，扔掉
+#     Undeclared routine:                                   ← 有用
+#         twice used at line 1                              ← 有用
+#     in block <unit> at ... line N                         ← 栈回溯，扔掉
+# 所以规则是：丢掉含 `===SORRY`、`in block <unit> at`、`^at ` 、`^---->` 的行，
+# 其余留下，并把剩下的内部路径替换成 `Rakuyour code`。
+our sub clean-message($e --> Str) {
+    return '（无异常对象）' unless defined $e;
+    my $g = try { $e.gist };
+    return '（取消息失败）' if $! or !defined $g;
+    # 注意：右边写**字符串**是字面相等（`!~~ 'SORRY'` 只排除"整行恰好等于 SORRY"），
+    # 所以过滤必须用正则。注意正则里不能有空格（Raku 默认 sigspace）。
+    my @keep = $g.lines.grep({
+        $_ !~~ /SORRY/
+        && $_ !~~ /in\s+block\s+\x3Cunit\x3E/
+        && $_ !~~ /^at\s/
+        && $_ !~~ /^\x2D\x2D/
+    }).map(*.trim).grep(* ne '');
+    return '（异常消息为空）' unless @keep.elems;
+    @keep[0];
+}
+
+# 出错的那一行源码（多行 cell 里挑第一行非空的，够用且不会猜错）。
+our sub offending-line(Str $src --> Str) {
+    my @lines = $src.lines.grep(*.trim ne '');
+    return Nil unless @lines.elems;
+    @lines[0].trim;
+}
+
+# 追加一句"下一步建议"。不是猜错误原因，而是给可操作的下一步。
+our sub hint-for(CellResult $r --> Str) {
+    my $m = clean-message($r.error);
+    # 同一个意思、两种措辞：MoarVM 说 `Undeclared routine:`，
+    # rakupp 说 `Undefined routine '...'`。提示逻辑要同时认这两个。
+    if $m ~~ /Undeclared\s+routine|Undefined\s+routine/ {
+        return '这个名字不存在。如果是 shell 命令，在前面加 ! 试试。';
+    }
+    if $m ~~ /'/' / {
+        return '引号没闭合（或多了）。';
+    }
+    if $m ~~ /Missing\s+block|Missing\s+required\s+term/ {
+        return '语法不完整 —— 可以在上一行末尾加 ! 前缀改用 shell，或补全这一行。';
+    }
+    '错误只影响这一个 cell；会话还在，输入 _ 可以看上一个结果。';
+}
