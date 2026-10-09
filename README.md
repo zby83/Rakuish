@@ -17,7 +17,9 @@
 | `Rakuish::Eval`（快档求值 + `Out[n]` + 错误渲染） | ✅ 44 条断言，两个实现全绿 |
 | `Rakuish::Loop`（交互主循环：分流 / 多行 / magic） | ✅ 22 组，两个实现全绿 |
 | `Rakuish::Slow`（慢档：真 sh 跑 shell） | ✅ 17 组，两个实现全绿 |
-| `%run` 跑整脚本（带汇总块）、`%magic` 的更多命令、TAB 补全 | ⬜ 未开始 |
+| `%run` 跑整脚本（带汇总块 + `--numbers` 行号） | ✅ 已完成（t/07-summary.t、t/08-run.t，各 4 组，两实现全绿） |
+| TAB 补全（`complete-at`：magic / shell 命令 / store 键 / 文件名） | ✅ 已完成（t/09-complete.t，5 组，两实现全绿） |
+| `%magic` 的更多命令（`%time` / `%load` 真正实现） | ⬜ 未开始 |
 
 自写的多行判定不是权宜之计：**两个 Raku 实现在这件事上都靠不住**。rakupp 既没有
 `<HERE>` 位置标记，也不区分"未写完"与"写错了"（`1 +` 和 `1 +)` 的消息一模一样），

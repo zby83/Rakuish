@@ -165,12 +165,13 @@ sub magic-handler($name --> Nil) {
         when 'time'  { $*OUT.say(q{TODO: 显示耗时} ~ $*INPUT) }
         when 'load'  { $*OUT.say(q{TODO: 载入 } ~ $*INPUT) }
         when 'quit'  { $*OUT.say(q{bye}) }
+        when 'run'   { run-magic($*INPUT) }
         default      { $*OUT.say(q{未知 magic: } ~ $*INPUT) }
     }
     Nil
 }
 
-our sub magic-dispatch(Str $line --> Nil) is export {
+our sub magic-dispatch(Str $line) is export {
     # Commands 需要 `%*COMMANDS` 动态变量（源码里 `temp $*COMMANDS := self`），
     # 所以每次现建一个对象 —— REPL 的一行输入本来就不是热路径。
     #
@@ -179,7 +180,7 @@ our sub magic-dispatch(Str $line --> Nil) is export {
     # 拆成两步。
     my $c = Commands.new(
         :commands( help => &magic-handler, time => &magic-handler,
-                   load => &magic-handler, quit => &magic-handler ),
+                   load => &magic-handler, quit => &magic-handler, run => &magic-handler ),
         :default(&magic-handler),
         :out($*OUT), :err($*ERR),
     );
@@ -191,6 +192,7 @@ our sub magic-help(--> Nil) is export {
     $*OUT.say(q{%help  本帮助});
     $*OUT.say(q{%time  显示耗时});
     $*OUT.say(q{%load  载入文件});
+    $*OUT.say(q{%run   运行脚本文件});
     $*OUT.say(q{%quit  退出});
 }
 
@@ -241,14 +243,90 @@ our sub shell-dispatch(Str $cmd --> Nil) is export {
 # 这条我连踩四次：每次都在注释里写带变量的示例，于是注释处的变量
 # 真的被插值、报未声明，而错误指向注释行、方向完全错。
 # 教训：注释里不要出现带美元符号的标识符，哪怕它只是举例。
-our sub complete-at(Str $text, Int $where --> Str) is export {
-    # TAB 补全。参数刻意不叫 line / pos —— 本文件里好几个 sub 都用
-    # 那两个名字，MoarVM 会把它们当成同一个符号而报未声明（签名行报错，
-    # 但根因在别处，方向完全错）。
-    #
-    # TODO: 接符号表 + magic 名 + 外部命令名。
-    # 形状已定：返回**要补的那一段**（空串 = 不补）。
-    q{}
+our sub complete-at(Str $line, Int $where --> List) is export {
+    my $pos = $where.defined ?? $where !! $line.chars;
+    my $head = $line.substr(0, $pos);
+    my $post = $line.substr($pos);
+
+    my $pc = q{};
+    if $head.starts-with($MAGIC-PREFIX) { $pc = $MAGIC-PREFIX }
+    elsif $head.starts-with($SHELL-PREFIX) { $pc = $SHELL-PREFIX }
+
+    my $rest = $pc ?? $head.substr(1) !! $head;
+
+    my $sp = $rest.rindex(q{ });
+    my ($word-lead, $word);
+    if $sp.defined {
+        $word-lead = $rest.substr(0, $sp + 1);
+        $word = $rest.substr($sp + 1);
+    }
+    else {
+        $word-lead = q{};
+        $word = $rest;
+    }
+    my $lead = $pc ~ $word-lead;
+
+    my @words;
+    if $pc eq $MAGIC-PREFIX {
+        if $sp.defined {
+            my $cmd = $rest.words[0] // q{};
+            @words = ($cmd eq 'run' || $cmd eq 'load') ?? file-entries($word) !! ();
+        }
+        else {
+            @words = <help time load quit run>;
+        }
+    }
+    elsif $pc eq $SHELL-PREFIX {
+        if $sp.defined {
+            @words = file-entries($word);
+        }
+        else {
+            @words = shell-command-names();
+        }
+    }
+    else {
+        @words = store-keys();
+        @words.append: file-entries($word);
+    }
+
+    my @out;
+    for @words -> $c {
+        next unless $c.starts-with($word);
+        @out.push($lead ~ $c ~ $post);
+    }
+    @out.List
+}
+
+sub file-entries(Str $word --> List) {
+    my $slash = $word.rindex(q{/});
+    my ($dir-str, $base);
+    if $slash.defined {
+        $dir-str = $word.substr(0, $slash + 1);
+        $base = $word.substr($slash + 1);
+    }
+    else {
+        $dir-str = q{};
+        $base = $word;
+    }
+    my $dir = $dir-str eq q{} ?? $*CWD !! $*CWD.add($dir-str);
+    return () unless $dir.e && $dir.d;
+    my @names = $dir.dir.map(*.basename).grep(*.starts-with($base));
+    @names.map({ $dir-str ~ $_ }).List
+}
+
+sub shell-command-names(--> List) {
+    my @dirs = (%*ENV<PATH> // q{}).split(q{:}).grep(*.chars);
+    my %seen;
+    for @dirs -> $d {
+        my $p = $d.IO;
+        next unless $p.e && $p.d;
+        for $p.dir -> $f {
+            my $ok = try { $f.f && $f.x };
+            next unless $ok ~~ Bool && $ok;
+            %seen{$f.basename} = 1;
+        }
+    }
+    %seen.keys.sort.List
 }
 
 # ── 从一个字符串数组造出「读一行」函数（测试与脚本模式用）─────────────
@@ -337,4 +415,49 @@ our sub run-loop(Bool :$color = True --> Int) is export {
     out-line(welcome-text($p.editor-name));
 
     drive(sub ($prompt) { $p.read($prompt) }, :$color);
+}
+
+# ── %run：整脚本执行 + 汇总块 ───────────────────────────────────────
+our sub run-magic(Str $line) is export {
+    my @parts = $line.words;
+    @parts.shift if @parts && @parts[0] eq 'run';
+
+    my $want-numbers = False;
+    my @paths;
+    for @parts -> $p {
+        if $p eq '--numbers' || $p eq '-n' {
+            $want-numbers = True;
+        }
+        else {
+            @paths.push: $p;
+        }
+    }
+
+    if !@paths {
+        out-line(q{用法: %run [--numbers|-n] 脚本.sh});
+        out-line(summary-box(q{run}, 2, :stdout-lines(0), :stderr-lines(0)));
+        return Nil;
+    }
+
+    my $arg = @paths[0];
+    my $f = $arg.IO;
+    unless $f.e {
+        out-line(qq{rakuish: 找不到脚本：{$arg}});
+        out-line(summary-box($arg, 127, :stdout-lines(0), :stderr-lines(0)));
+        return Nil;
+    }
+
+    my $t0 = now;
+    my $res = run-shell(q{sh } ~ sh-quote($f.Str), :capture(True));
+    my $dt = (now - $t0).Real;
+
+    if $want-numbers && $res.stdout.trim ne q{} {
+        out-line(number-lines($res.stdout, :numbers(True)));
+    }
+
+    my $so = count-lines($res.stdout);
+    my $se = count-lines($res.stderr);
+    out-line(summary-box($arg, $res.code, :duration($dt),
+                         :stdout-lines($so), :stderr-lines($se)));
+    Nil
 }

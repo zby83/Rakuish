@@ -164,6 +164,8 @@ class SlowResult is export {
     has Bool $.found = True;   # False = 命令没找到（127）
     has Bool $.passed = False;# True = 走了捕获路径（out 有值）
     has Str  $.out   = q{};    # 捕获的 stdout（passed=True 时有效）
+    has Str  $.stdout = q{};   # 捕获的纯 stdout（汇总块行数统计用）
+    has Str  $.stderr = q{};   # 捕获的纯 stderr
 
     method ok(--> Bool) { $.code == 0 }
 }
@@ -221,6 +223,8 @@ our sub run-shell(Str $line, Bool :$capture = False --> SlowResult) is export {
             :found($p.exitcode != 127),
             :passed(True),
             :out($out ~ $err),
+            :stdout($out),
+            :stderr($err),
         );
     }
 
@@ -237,4 +241,45 @@ our sub run-script-file(Str $path --> SlowResult) is export {
 
     my $r = run-shell(q{sh } ~ sh-quote($path), :capture(False));
     SlowResult.new(:code($r.code), :found($r.found), :passed(False))
+}
+
+# ── 行数统计 ──────────────────────────────────────────────────────────
+our sub count-lines(Str $text --> Int) is export {
+    return 0 if $text eq q{};
+    my @ls = $text.split("\n");
+    @ls.pop while @ls.elems > 0 and @ls[*-1] eq q{};
+    @ls.elems
+}
+
+# ── 显示宽度（CJK / 全角算 2，其余算 1）─────────────────────────────
+our sub disp-width(Str $s --> Int) is export {
+    my $w = 0;
+    for $s.comb -> Str $c {
+        my $o = $c.ord;
+        my $wide = $o >= 0x1100 && (
+            $o <= 0x115F ||
+            ($o >= 0x2E80 && $o <= 0x303E) ||
+            ($o >= 0x3041 && $o <= 0x33FF) ||
+            ($o >= 0x3400 && $o <= 0x4DBF) ||
+            ($o >= 0x4E00 && $o <= 0x9FFF) ||
+            ($o >= 0xA000 && $o <= 0xA4CF) ||
+            ($o >= 0xAC00 && $o <= 0xD7A3) ||
+            ($o >= 0xF900 && $o <= 0xFAFF) ||
+            ($o >= 0xFE30 && $o <= 0xFE4F) ||
+            ($o >= 0xFF00 && $o <= 0xFF60) ||
+            ($o >= 0xFFE0 && $o <= 0xFFE6)
+        );
+        $w = $w + ($wide ?? 2 !! 1);
+    }
+    $w
+}
+
+# ── 汇总块（盒子）────────────────────────────────────────────────────
+our sub summary-box(Str $name, Int $code, Numeric :$duration = 0,
+                    Int :$stdout-lines = 0, Int :$stderr-lines = 0 --> Str) is export {
+    my $d = sprintf(q{%.2f}, $duration);
+    my $inner = " {$d}s · exit {$code} · stdout {$stdout-lines} 行 · stderr {$stderr-lines} 行 ";
+    my $w = disp-width($inner);
+    my $bar = "─" x ($w > 2 ?? $w - 2 !! 0);
+    "┌" ~ $bar ~ "┐\n" ~ $inner ~ "\n└" ~ $bar ~ "┘"
 }
