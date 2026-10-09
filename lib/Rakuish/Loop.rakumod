@@ -109,6 +109,109 @@ our sub install-signal-handler(--> Nil) is export {
 }
 
 
+# ── 会话持久化（.repl 重放）──────────────────────────────────────────
+# 把"会改变 workspace 状态的输入"追加进一个 transcript 文件；下次启动
+# 重放它来恢复 %STORE 等跨 cell 状态。`%run`/`%quit`/`%exit`/`%help`/
+# `%repl` 不记录（脚本重跑有副作用、退出/帮助无意义、%repl 是自指的元命令）。
+# 文件路径可用环境变量 RAKUISH_REPL 覆盖（测试与多 workspace 用）。
+our $REPLAY-FILE;        # IO::Path（open-replay 后有效）
+our $REPLAY-HANDLE;      # 追加写的打开句柄
+our $REPLAYING   = False;# 重放阶段置位：暂停记录，避免回环
+our $REPL-ON     = True; # 记录总开关（%repl off/on 改它）
+
+our sub replay-file-path(--> IO::Path) is export {
+    if %*ENV<RAKUISH_REPL> {
+        return %*ENV<RAKUISH_REPL>.IO;
+    }
+    my $dir = $*HOME.Str.IO.add('.rakuish');
+    try { $dir.mkdir unless $dir.e; }
+    $dir.add('repl.raku')
+}
+
+our sub open-replay(--> Nil) is export {
+    my $p = replay-file-path();
+    $REPLAY-FILE = $p;
+    try { $REPLAY-HANDLE = open($p, :a, :create); }
+    Nil
+}
+
+our sub close-replay(--> Nil) is export {
+    try { $REPLAY-HANDLE.close } if $REPLAY-HANDLE;
+    $REPLAY-HANDLE = Nil;
+    Nil
+}
+
+our sub replay-lines(--> List) is export {
+    my $p = $REPLAY-FILE // replay-file-path();
+    return () unless $p.e;
+    my $t = try { slurp($p) };
+    return () if $! or !defined $t;
+    my @ls = $t.lines.grep(*.trim ne q{});
+    @ls.List
+}
+
+our sub should-log(Str $line --> Bool) is export {
+    return False unless $REPL-ON;
+    my $t = $line.trim;
+    return False if $t.starts-with('%quit') || $t.starts-with('%exit')
+                 || $t.starts-with('%help') || $t.starts-with('%run')
+                 || $t.starts-with('%repl');
+    True
+}
+
+our sub log-parts(*@parts --> Nil) is export {
+    return if $REPLAYING;                  # 重放阶段不回写
+    return unless $REPLAY-HANDLE;
+    for @parts -> $p {
+        next unless should-log($p);
+        try { $REPLAY-HANDLE.print($p ~ "\n"); }
+    }
+    Nil
+}
+
+our sub replay-status(--> Hash) is export {
+    my $n = 0;
+    my $p = $REPLAY-FILE // replay-file-path();
+    if $p.e {
+        my $t = try { slurp($p) };
+        $n = $t ?? $t.lines.grep(*.trim ne q{}).elems !! 0 if !$!;
+    }
+    %( path => ($REPLAY-FILE ?? $REPLAY-FILE.Str !! q{}), lines => $n, enabled => $REPL-ON )
+}
+
+our sub repl-magic(Str $line) is export {
+    my @w = $line.words;
+    @w.shift if @w && @w[0] eq 'repl';
+    my $cmd = @w.elems ?? @w[0] !! q{};
+    if $cmd eq 'off' {
+        $REPL-ON = False;
+        out-line("记录已关闭（本会话不再写入 .repl；%repl on 恢复）");
+        return Nil;
+    }
+    if $cmd eq 'on' {
+        $REPL-ON = True;
+        out-line("记录已开启");
+        return Nil;
+    }
+    if $cmd eq 'clear' {
+        try {
+            if $REPLAY-FILE && $REPLAY-FILE.e {
+                $REPLAY-FILE.spurt(q{});
+                try { $REPLAY-HANDLE.close } if $REPLAY-HANDLE;
+                $REPLAY-HANDLE = open($REPLAY-FILE, :a, :create);
+            }
+        }
+        out-line("已清空 .repl 记录");
+        return Nil;
+    }
+    my $st = replay-status();
+    out-line("会话记录: " ~ ($st<enabled> ?? "开启" !! "关闭"));
+    out-line("  路径: " ~ $st<path>);
+    out-line("  已记录: " ~ $st<lines> ~ " 条输入");
+    out-line("  %repl off 关闭 · %repl on 开启 · %repl clear 清空");
+    Nil
+}
+
 our $MAGIC-PREFIX  = q{%};
 our $SHELL-PREFIX = q{!};
 
@@ -118,7 +221,15 @@ our $SHELL-PREFIX = q{!};
 # 还是 `lpr`？）。所以照抄 IPython：显式前缀，不猜。
 our sub kind-of(Str $line --> Str) is export {
     my $t = $line.trim;
-    return 'magic' if $t.starts-with($MAGIC-PREFIX);
+    if $t.starts-with($MAGIC-PREFIX) {
+        # 只把"已知的 6 个 magic"当 magic；其余以 % 开头的（如 %STORE{...} = ...，
+        # 跨 cell 状态的主 API）一律当 Raku 求值。否则 %STORE 会被误判成
+        # "未知 magic" 而求不了值——这是早期版本的真实 bug。
+        my $name = ($t.substr(1).words[0] // q{});
+        return 'magic' if $name eq 'help' || $name eq 'time' || $name eq 'load'
+                      || $name eq 'run' || $name eq 'quit' || $name eq 'repl';
+        return 'raku';
+    }
     return 'shell' if $t.starts-with($SHELL-PREFIX);
     'raku'
 }
@@ -207,6 +318,7 @@ sub magic-handler($name --> Nil) {
         when 'load' { load-magic($*INPUT) }
         when 'quit'  { $*OUT.say(q{bye}) }
         when 'run'   { run-magic($*INPUT) }
+        when 'repl'  { repl-magic($*INPUT) }
         default      { $*OUT.say(q{未知 magic: } ~ $*INPUT) }
     }
     Nil
@@ -227,7 +339,7 @@ our sub magic-dispatch(Str $line, :$session) is export {
     # 拆成两步。
     my $c = Commands.new(
         :commands( help => &magic-handler, time => &magic-handler,
-                   load => &magic-handler, quit => &magic-handler, run => &magic-handler ),
+                   load => &magic-handler, quit => &magic-handler, run => &magic-handler, repl => &magic-handler ),
         :default(&magic-handler),
         :out($*OUT), :err($*ERR),
     );
@@ -240,6 +352,7 @@ our sub magic-help(--> Nil) is export {
     $*OUT.say(q{%time  计时求值（%time 表达式 → Out[n] + 耗时框）});
     $*OUT.say(q{%load  载入文件（%load 文件 [-r A-B] [-s 名称]）});
     $*OUT.say(q{%run   运行脚本文件});
+    $*OUT.say(q{%repl  会话记录（%repl / off / on / clear）});
     $*OUT.say(q{%quit  退出});
 }
 
@@ -320,7 +433,7 @@ our sub complete-at(Str $line, Int $where --> List) is export {
             @words = ($cmd eq 'run' || $cmd eq 'load') ?? file-entries($word) !! ();
         }
         else {
-            @words = <help time load quit run>;
+            @words = <help time load quit run repl>;
         }
     }
     elsif $pc eq $SHELL-PREFIX {
@@ -428,6 +541,7 @@ our sub drive(&read-line, Bool :$color = True --> Int) is export {
         if $kind eq 'magic' {
             my $cmd = strip-prefix($src);
             magic-dispatch($cmd, :session($session));
+            log-parts(@parts);
             if $cmd eq q{quit} {
                 $session.request-exit(0);
                 last;
@@ -435,6 +549,7 @@ our sub drive(&read-line, Bool :$color = True --> Int) is export {
         }
         elsif $kind eq 'shell' {
             shell-dispatch(strip-prefix($src));
+            log-parts(@parts);
         }
         else {
             my $r = eval-cell($src, :index($index));
@@ -447,6 +562,7 @@ our sub drive(&read-line, Bool :$color = True --> Int) is export {
                 $session.record($src, False, Nil, $msg);
                 out-line($msg);
             }
+            log-parts(@parts) if $r.ok;
         }
         $session.advance;
     }
@@ -457,18 +573,46 @@ our sub drive(&read-line, Bool :$color = True --> Int) is export {
 # 真正的交互入口 —— 需要 tty。读终端的部分全交给 Prompt。
 # 逻辑部分在 `drive` 里（可注入、可单测）。
 # ══════════════════════════════════════════════════════════════════════
-our sub run-loop(Bool :$color = True --> Int) is export {
-    require Prompt;
-
+our sub run-loop(Bool :$color = True, :$read-line --> Int) is export {
     my $history-file = $*HOME.Str.IO.add(chr(46) ~ q{rakuish-history});
-    my $p = Prompt.new('LineEditor',
-        :history($history-file), :additional-completions([&complete-at]));
-    try $p.load-history;
+    my $editor-name = 'none';
+    my &interactive;
+    if $read-line {
+        &interactive = $read-line;     # 测试注入：无需 tty / Prompt
+    }
+    else {
+        require Prompt;
+        my $p = Prompt.new('LineEditor',
+            :history($history-file), :additional-completions([&complete-at]));
+        try $p.load-history;
+        $editor-name = $p.editor-name;
+        &interactive = sub ($prompt) { $p.read($prompt) };
+    }
 
     install-signal-handler();   # 让 REPL 不被 Ctrl-C 杀掉
-    out-line(welcome-text($p.editor-name));
-
-    drive(sub ($prompt) { $p.read($prompt) }, :$color);
+    open-replay();              # 打开 .repl 追加句柄（也定下文件路径）
+    my @saved = replay-lines();
+    my $replay-count = @saved.elems;
+    my $phase = 0;
+    my &replay-reader = sub ($prompt) {
+        if $phase == 0 && @saved.elems > 0 {
+            return @saved.shift;
+        }
+        if $phase == 0 {
+            $phase = 1;
+            $REPLAYING = False;     # 切到交互阶段：恢复记录
+            return &interactive($prompt);
+        }
+        return &interactive($prompt);
+    };
+    out-line(welcome-text($editor-name));
+    if $replay-count > 0 {
+        $REPLAYING = True;
+        out-line(chr(0x21BB) ~ " 重放 {$replay-count} 条输入（%repl clear 清空 " ~ chr(0x00B7) ~ " %repl off 关闭记录）");
+    }
+    my $rc = drive(&replay-reader, :$color);
+    close-replay();
+    $rc
 }
 
 # ── %run：整脚本执行 + 汇总块 ───────────────────────────────────────
