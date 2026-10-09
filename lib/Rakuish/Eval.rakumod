@@ -272,6 +272,16 @@ our sub render-out(Int $n, $v, Bool :$color = False --> Str) is export {
     $label ~ ' ' ~ format-value($v, :$color);
 }
 
+# 反引号捕获的渲染：把 shell 的 stdout 当作本 cell 的值。
+# 多行原样保留（不做 dump 转义），读起来和终端一致；单行则与 Out[n] 同行。
+our sub render-shell-capture(Int $n, Str $val, Bool :$color = False --> Str) is export {
+    my $label = paint('out', "Out[{$n}]:", $color);
+    return $label if $val eq q{};
+    my @lines = $val.split("\n");
+    return $label ~ ' ' ~ @lines[0] if @lines.elems == 1;
+    $label ~ "\n" ~ @lines.map({ '  ' ~ $_ }).join("\n");
+}
+
 # ── 错误渲染 ──────────────────────────────────────────────────────────
 
 # 异常 → 多行、分级的错误块。

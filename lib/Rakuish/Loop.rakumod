@@ -225,6 +225,7 @@ our sub repl-magic(Str $line) is export {
 
 our $MAGIC-PREFIX  = q{%};
 our $SHELL-PREFIX = q{!};
+our $BACKTICK      = q{`};   # 反引号包裹：把 shell 命令的输出捕获为值（bash 式 `cmd`）
 
 # ── 输入分类 ─────────────────────────────────────────────────────────
 # 返回 'magic' / 'shell' / 'raku'。**只看第一个非空白字符**——
@@ -242,6 +243,8 @@ our sub kind-of(Str $line --> Str) is export {
         return 'raku';
     }
     return 'shell' if $t.starts-with($SHELL-PREFIX);
+    return 'shellq' if $t.starts-with($BACKTICK) && $t.chars > 1
+                   && $t.ends-with($BACKTICK);
     'raku'
 }
 
@@ -252,6 +255,15 @@ our sub strip-prefix(Str $line --> Str) is export {
     for $MAGIC-PREFIX, $SHELL-PREFIX {
         return $t.substr(1) if $t.starts-with($_);
     }
+    $t
+}
+
+# 反引号包裹的整行：`cmd` -> cmd。只去首尾反引号（命令体内部的反引号保留，
+# 交给 sh 处理 —— 与 bash 一致）。
+our sub strip-backticks(Str $line --> Str) is export {
+    my $t = $line.trim;
+    return $t.substr(1, $t.chars - 2)
+        if $t.starts-with($BACKTICK) && $t.ends-with($BACKTICK) && $t.chars > 1;
     $t
 }
 
@@ -317,7 +329,7 @@ our sub welcome-text(Str $editor, Bool :$color = False --> Str) is export {
     $title ~ '  ·  ' ~ $sub ~ "\n"
     ~ '编辑器: ' ~ $editor ~ '。' ~ ($color ?? $C-GREEN ~ 'TAB 补全' ~ $C-RESET !! 'TAB 补全')
       ~ '，Ctrl-C 中断当前 cell，Ctrl-D 或 %quit 退出。' ~ "\n"
-    ~ '%-magic 看命令，!前缀跑 shell，默认当 Raku 求值。'
+    ~ '%-magic 看命令，! 或 `cmd` 跑 shell（反引号捕获输出为值），默认当 Raku 求值。'
 }
 
 # 设置终端窗口/标签页标题（OSC 0 转义）。非 tty 时不输出，避免污染管道与测试捕获。
@@ -438,6 +450,7 @@ our sub complete-at(Str $line, Int $where --> List) is export {
     my $pc = q{};
     if $head.starts-with($MAGIC-PREFIX) { $pc = $MAGIC-PREFIX }
     elsif $head.starts-with($SHELL-PREFIX) { $pc = $SHELL-PREFIX }
+    elsif $head.starts-with($BACKTICK) { $pc = $SHELL-PREFIX }   # 反引号走 shell 补全
 
     my $rest = $pc ?? $head.substr(1) !! $head;
 
@@ -577,6 +590,19 @@ our sub drive(&read-line, Bool :$color = True --> Int) is export {
         }
         elsif $kind eq 'shell' {
             shell-dispatch(strip-prefix($src));
+            log-parts(@parts);
+        }
+        elsif $kind eq 'shellq' {
+            # bash 式反引号：执行 shell，把 stdout 捕获为**本 cell 的值**，
+            # 显示在 Out[n]，并存入 %STORE<_> 供后续 cell 复用。
+            my $cmd = strip-backticks($src);
+            my $res = run-shell($cmd, :capture(True));
+            my $val = ($res.stdout // q{}).Str;
+            $val = $val.subst(/\n+ $/, q{}, :g) if $val.chars;   # 去尾部换行
+            out-line(render-shell-capture($index, $val, :$color));
+            $session.record($src, True, $val, q{});
+            out-line(summary-line("`$cmd", $res.code)) if $res.code != 0;
+            store-set('_', $val) if $val.defined;
             log-parts(@parts);
         }
         else {
