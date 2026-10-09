@@ -1,0 +1,289 @@
+# Rakuish::Loop —— 交互主循环
+#
+# 把三个组件串成一个能用的 REPL：读输入 → 判定是否续行 → 分流（magic /
+# shell / Raku）→ 执行 → 渲染。
+#
+# ── 实测确定的三件事（MoarVM 上逐条验证过）────────────────────────────
+#
+# 1. **续行提示符不用求助于库。** `Prompt.read($prompt)` 接受任意字符串，
+#    LineEditor 后端还会对它 `.chop`（去掉尾部换行）。所以想显示什么
+#    提示符就传什么，**别自己加 `\n`** —— 加了会被 chop 掉。
+#    `Prompt` 提供 `add-history` / `load-history` / `save-history`，
+#    但 **`load-history` 在文件不存在时只 spurt 一个空文件**（不报错）。
+#
+# 2. **`Commands` 的 handler 约定**（读源码 + 实跑确认，五条都要记住）：
+#      · handler 收到的是 **`$!tokenizer($line)` 的结果**（默认 `*.words`），
+#        即**词列表被展开成位置参数**。用 slurpy 接：`sub (*@w) { ... }`。
+#        **`sub` 后面必须有空格** —— `sub(@w) { ... }` 被解析成裸 block，
+#        报 `Variable '@w' is not declared`。
+#      · **整行原文在 `$*INPUT`**。要按原文判断（`!` 前缀、前导空白）就取它，
+#        别指望位置参数。
+#      · **`:default` 与 `:commands` 都是必填**（哪怕 `:commands` 传空表）。
+#        未匹配的命令走 `$!default` —— 正好是"默认当 Raku 代码"的落点。
+#      · **`:out` / `:err` 要传 IO 句柄，不是 Callable**。源码里是
+#        `temp $*OUT = self.out`，传 Callable 会炸
+#        （`Cannot resolve caller print(Sub:D: BOOTStr)`）。
+#      · `add-command` **自动为长名建唯一前缀缩写**（`while ++$i < $main.chars`），
+#        所以 `%t` 能命中 `%time`；前缀不唯一时报 "Ambiguous command" 并列候选。
+#        这是 IPython 的行为，不必自己实现。
+#
+# 3. **`Prompt.history` 返回你传给 `:history` 的那个 IO::Path**，不是历史
+#    条目数组。所以历史要自己维护数组，只在保存时交给 `$p.save-history`。
+#
+# 4. **rakupp 上「属性访问器与属性同名」会无限递归**。`has @.cells;` 配上
+#    `method cells(--> Seq) { @.cells }` → `Too many levels of recursion`，
+#    而 MoarVM 上完全正常。方法体只有一个属性读取，**代码看不出问题**。
+#    所以本项目的约定：**访问器不与属性同名**（`@.cells` → `all-cells()`）。
+#
+# 5. **返回类型标注 (`-->`) 是跨实现最容易被抓到的地方**，两个方向都有：
+#      · rakupp 不接受 `--> Seq`（实际给 `Array`）
+#        → `Type check failed for return value; expected Seq but got Array`
+#      · MoarVM 不接受 `--> List`（实际给 `Seq`），而 rakupp 上恰好过
+#        → `expected List but got Seq (().Seq)`
+#    所以本项目里**不写 Seq/List 这类容器返回标注**，只标真正稳定的
+#    （Str / Bool / Int）。
+#
+# 6. **数组形参写 `*@x` 才是 slurpy**。`sub f(@x)` 里的 `@x` 是
+#    **「一个数组参数」**（只收1 个位置参数），不是"收集剩下的" ——
+#    于是 `f('a','b','c')` 报 `Too many positionals passed; expected 1 argument`，
+#    而 `f(<a b c>)` 能过。内部要拼片段、要收集 words 时一律写 `*@x`。
+#
+# 7. **属性默认只读**。`has Bool $.should-exit` 之后 `$.should-exit = True`
+#    报 `Cannot modify an immutable Bool`。要改就写 `is rw`。
+#    → 这条曾被 `not ok` 计数掩盖：测试崩在中途、后面的 subtest 根本没跑，
+#      而汇总脚本只数 `not ok`，于是"0 失败"却是退出码 1。
+#      **退出码必须一起看**（run-all.sh 现在两个都报）。
+
+unit module Rakuish::Loop;
+
+use Rakuish::Incomplete;
+use Rakuish::Eval;
+use Rakuish::Platform;
+
+# Commands 只在 magic 分发时用，但**必须在模块头部 use**：
+# 写在函数体里的 `require Commands` 在本版Rakudo 上不起作用 ——
+# 表现为 `Commands.new(...)` 返回 `Any`（而不是 Commands），
+# 于是 `$c.process(...)` 报 "No such method 'process' for invocant of type 'Any'"。
+# 同一个类在脚本顶层 `use Commands` 后new 出来是正常的。
+use Commands;
+
+our $MAGIC-PREFIX  = q{%};
+our $SHELL-PREFIX = q{!};
+
+# ── 输入分类 ─────────────────────────────────────────────────────────
+# 返回 'magic' / 'shell' / 'raku'。**只看第一个非空白字符**——
+# 判别必须廉价且无歧义，自动判别本身就是歧义源（`print` 是 Raku 内建
+# 还是 `lpr`？）。所以照抄 IPython：显式前缀，不猜。
+our sub kind-of(Str $line --> Str) is export {
+    my $t = $line.trim;
+    return 'magic' if $t.starts-with($MAGIC-PREFIX);
+    return 'shell' if $t.starts-with($SHELL-PREFIX);
+    'raku'
+}
+
+# 去掉前缀得到命令体。magic 后面可能还带参数（`%load f.txt`），
+# 所以只去前缀、不动其余部分。
+our sub strip-prefix(Str $line --> Str) is export {
+    my $t = $line.trim;
+    for $MAGIC-PREFIX, $SHELL-PREFIX {
+        return $t.substr(1) if $t.starts-with($_);
+    }
+    $t
+}
+
+# ── 是否需要续行 ─────────────────────────────────────────────────────
+# magic 与 shell 都是单行动作，不参与续行判定。
+our sub needs-more(Str $line --> Bool) is export {
+    return False if kind-of($line) ne 'raku';
+    is-incomplete($line)
+}
+
+# ── 提示符 ───────────────────────────────────────────────────────────
+# LineEditor 后端会 `.chop` 掉尾部换行，所以这里**不加 `\n`**。
+our sub prompt-for(Bool $continuing, Str $cwd --> Str) is export {
+    return '      ....1> ' if $continuing;
+    'rakuish:' ~ ($cwd eq q{} ?? q{> } !! $cwd ~ q{> })
+}
+
+# ── 把续行片段拼成完整源码 ───────────────────────────────────────────
+# **每段之间必须补换行**：`sub f {` 与 `say 1;` 若粘成`sub f {say 1;}`
+# 语义不同（`my $x = 1` 与 `1` 粘一起会变成 `my $x = 11`）。
+our sub join-lines(*@parts --> Str) is export {
+    return q{} unless @parts;
+    @parts.join("\n") ~ "\n"
+}
+
+# ── 会话状态 ─────────────────────────────────────────────────────────
+class Loop is export {
+    has Int$!index = 0;                # 已完成的 cell 数，下一个序号 =它 +1
+    # `is rw`：Raku 的属性默认**只读**，而退出状态就是要从外部改的
+    has Bool  $.should-exit is rw = False;
+    has Int   $.exit-code  is rw = 0;
+    has @.cells;                # 每次输入的记录
+
+    method next-index(--> Int) { $!index + 1 }
+    method advance(--> Nil)    { $!index = $!index + 1 }
+    # 注意：**不能**叫 `cells` —— 属性 `@.cells` 与同名无参访问器在
+    # rakupp 上会无限递归（`Too many levels of recursion`，MoarVM 上正常）。
+    # 方法体就一个属性读取，看不出任何问题，只能实测发现。
+    method all-cells()          { @.cells }
+
+    method record(Str $src, Bool $ok, $value, Str $err --> Nil) {
+        @.cells.push: %( source => $src, ok => $ok, value => $value, error => $err );
+    }
+
+    method request-exit(Int $code --> Nil) {
+        $.should-exit = True;
+        $.exit-code   = $code;
+    }
+}
+
+our sub loop-new(--> Loop) is export { Loop.new }
+
+# ── 欢迎信息 ─────────────────────────────────────────────────────────
+# 报出实际拿到的编辑器名—— 用户第一眼就该知道行编辑有没有生效
+# （拿不到 LineEditor 会静默回落到 Readline/Fallback，体验差别很大）。
+our sub welcome-text(Str $editor --> Str) is export {
+    qq[Rakuish —— 双语言交互环境（shell 脚本 + Raku 语句）。\n]
+    ~ qq[编辑器: {$editor}。TAB 补全，Ctrl-D 或 %quit 退出。\n]
+    ~ qq[%-magic 看命令，!前缀跑 shell，默认当 Raku 求值。]
+}
+
+# ── magic 命令表 ─────────────────────────────────────────────────────
+# 用 Commands 承载分发：自带唯一前缀缩写（`%t` → `%time`）与歧义提示。
+# 实测：`%time` 的 handler 收到词列表展开的位置参数，**`sub` 后要有空格**。
+sub magic-handler($name --> Nil) {
+    # `&sub` 作为 Callable 被 `$target(@words)` 调用时，**收到的是一个 List**
+    # （不是平铺的位置参数）—— 实测：签名写 `Str $name` 会报
+    # `expected Str but got List (("help",))`。
+    # 要判断命令名就取第一个元素；要整行用 `$*INPUT`。
+    my $n = @($name) ?? @($name)[0] !! q{};
+    # 这里是 Commands 的 handler（命名 sub：规避匿名 sub + slurpy 的 caller 解析问题）
+    given $n {
+        when 'help'  { magic-help() }
+        when 'time'  { $*OUT.say(q{TODO: 显示耗时} ~ $*INPUT) }
+        when 'load'  { $*OUT.say(q{TODO: 载入 } ~ $*INPUT) }
+        when 'quit'  { $*OUT.say(q{bye}) }
+        default      { $*OUT.say(q{未知 magic: } ~ $*INPUT) }
+    }
+    Nil
+}
+
+our sub magic-dispatch(Str $line --> Nil) is export {
+    # Commands 需要 `%*COMMANDS` 动态变量（源码里 `temp $*COMMANDS := self`），
+    # 所以每次现建一个对象 —— REPL 的一行输入本来就不是热路径。
+    #
+    # 注意**不能写成 `Commands.new(...).process($line)` 的链式**：
+    # 那样 `.process` 拿到的是 Any（`new` 在同类链里返回值传播有坑）。
+    # 拆成两步。
+    my $c = Commands.new(
+        :commands( help => &magic-handler, time => &magic-handler,
+                   load => &magic-handler, quit => &magic-handler ),
+        :default(&magic-handler),
+        :out($*OUT), :err($*ERR),
+    );
+    $c.process($line);
+    Nil
+}
+
+our sub magic-help(--> Nil) is export {
+    $*OUT.say(q{%help  本帮助});
+    $*OUT.say(q{%time  显示耗时});
+    $*OUT.say(q{%load  载入文件});
+    $*OUT.say(q{%quit  退出});
+}
+
+# ── 慢档（占位，下一阶段接）───────────────────────────────────────────
+our sub shell-dispatch(Str $cmd --> Nil) is export {
+    out-line(q{（慢档尚未实现）} ~ $cmd);
+}
+
+our sub complete-at(Str $line, Int $pos --> Str) is export { q{} }
+
+# ── 从一个字符串数组造出「读一行」函数（测试与脚本模式用）─────────────
+# 返回的 Callable 接受提示符、忽略它，按顺序给出元素；取完返回 Nil
+# （等价于 Ctrl-D）。**提示符被忽略** —— 脚本模式下没有终端，
+# 提示符只是被构造出来走个形。
+our sub reader-from(*@script --> Callable) is export {
+    my $cursor = 0;
+    sub (Str $prompt --> Str) {
+        return Nil if $cursor >= @script.elems;
+        @script[$cursor++]
+    }
+}
+
+# ── 主循环的一个输入 ─────────────────────────────────────────────────
+# 读一次就返回 Str；返回 Nil 表示"没东西了"（Ctrl-D 或脚本读完）。
+# **做成可注入的 Callable 而不是直接在循环里调 `$p.read`**：
+# 否则主循环的判定/分流/渲染全只能在真 pty 里测 —— 而那些逻辑才是
+# 值得测的部分（读一行是库的活）。`@script` 就是测试时喂进来的输入序列。
+our sub drive(&read-line, Bool :$color = True --> Int) is export {
+    my $session = Loop.new;
+    my @history;
+
+    loop {
+        my $line = &read-line(prompt-for(False, $*CWD.Str));
+        last without $line;                        # Ctrl-D
+
+        my $first = $line.Str;
+        next if $first.trim eq q{};
+
+        # ── 组装输入（可能是多行）──
+        my @parts = $first;
+        while needs-more(join-lines(@parts)) {
+            my $more = &read-line(prompt-for(True, $*CWD.Str));
+            last without $more;
+            @parts.push: $more.Str;
+        }
+        my $src   = join-lines(@parts);
+        my $kind  = kind-of($src);
+        my $index = $session.next-index;
+
+        # 历史只记**首行**（记全部片段会把 `say 1;` 也存进去，
+        # 上下键翻出来是碎的）
+        @history.push: $first;
+
+        if $kind eq 'magic' {
+            my $cmd = strip-prefix($src);
+            magic-dispatch($cmd);
+            if $cmd eq q{quit} {
+                $session.request-exit(0);
+                last;
+            }
+        }
+        elsif $kind eq 'shell' {
+            shell-dispatch(strip-prefix($src));
+        }
+        else {
+            my $r = eval-cell($src, :index($index));
+            if $r.ok {
+                $session.record($src, True, $r.value, q{});
+                out-line(render-out($index, $r.value, :color($color)));
+            }
+            else {
+                my $msg = render-error($r, :color($color));
+                $session.record($src, False, Nil, $msg);
+                out-line($msg);
+            }
+        }
+        $session.advance;
+    }
+    $session.exit-code
+}
+
+# ══════════════════════════════════════════════════════════════════════
+# 真正的交互入口 —— 需要 tty。读终端的部分全交给 Prompt。
+# 逻辑部分在 `drive` 里（可注入、可单测）。
+# ══════════════════════════════════════════════════════════════════════
+our sub run-loop(Bool :$color = True --> Int) is export {
+    require Prompt;
+
+    my $history-file = $*HOME.Str.IO.add(chr(46) ~ q{rakuish-history});
+    my $p = Prompt.new('LineEditor',
+        :history($history-file), :additional-completions([&complete-at]));
+    try $p.load-history;
+
+    out-line(welcome-text($p.editor-name));
+
+    drive(sub ($prompt) { $p.read($prompt) }, :$color);
+}

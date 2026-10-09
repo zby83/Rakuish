@@ -66,7 +66,7 @@ our sub store-del(Str $key --> Nil) is export {
     Nil
 }
 
-our sub store-keys(--> List) is export { %STORE.keys.sort }
+our sub store-keys() is export { %STORE.keys.sort }
 
 # ── 求值结果 ──────────────────────────────────────────────────────────
 
