@@ -600,7 +600,7 @@ our sub drive(&read-line, Bool :$color = True --> Int) is export {
 # 真正的交互入口 —— 需要 tty。读终端的部分全交给 Prompt。
 # 逻辑部分在 `drive` 里（可注入、可单测）。
 # ══════════════════════════════════════════════════════════════════════
-our sub run-loop(Bool :$color = True, :$read-line --> Int) is export {
+our sub run-loop(Bool :$color = True, Bool :$replay = False, :$read-line --> Int) is export {
     my $history-file = $*HOME.Str.IO.add(chr(46) ~ q{rakuish-history});
     my $editor-name = 'none';
     my &interactive;
@@ -625,27 +625,36 @@ our sub run-loop(Bool :$color = True, :$read-line --> Int) is export {
 
     install-signal-handler();   # 让 REPL 不被 Ctrl-C 杀掉
     open-replay();              # 打开 .repl 追加句柄（也定下文件路径）
-    my @saved = replay-lines();
-    my $replay-count = @saved.elems;
-    my $phase = 0;
-    my &replay-reader = sub ($prompt) {
-        if $phase == 0 && @saved.elems > 0 {
-            return @saved.shift;
-        }
-        if $phase == 0 {
-            $phase = 1;
-            $REPLAYING = False;     # 切到交互阶段：恢复记录
+
+    # 默认**不**在启动时自动重放上次输入：否则一进 shell 就冒出一堆历史
+    # 命令，既打扰又可能重跑有副作用的语句。要恢复旧行为用 :replay 参数
+    # （或环境变量 RAKUISH_REPLAY=1，bin/rakuish 会读它）。注意 ↑/↓ 历史
+    # 翻查走的是另一套 rakuish-history，与这里的 .repl 重放无关，不受影响。
+    my &reader = &interactive;
+    my $replay-count = 0;
+    if $replay {
+        my @saved = replay-lines();
+        $replay-count = @saved.elems;
+        my $phase = 0;
+        &reader = sub ($prompt) {
+            if $phase == 0 && @saved.elems > 0 {
+                return @saved.shift;
+            }
+            if $phase == 0 {
+                $phase = 1;
+                $REPLAYING = False;     # 切到交互阶段：恢复记录
+                return &interactive($prompt);
+            }
             return &interactive($prompt);
-        }
-        return &interactive($prompt);
-    };
+        };
+    }
     out-line(welcome-text($editor-name, :color($color)));
     set-terminal-title('rakuish');
-    if $replay-count > 0 {
+    if $replay && $replay-count > 0 {
         $REPLAYING = True;
         out-line(chr(0x21BB) ~ " 重放 {$replay-count} 条输入（%repl clear 清空 " ~ chr(0x00B7) ~ " %repl off 关闭记录）");
     }
-    my $rc = drive(&replay-reader, :$color);
+    my $rc = drive(&reader, :$color);
     close-replay();
     $rc
 }

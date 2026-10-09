@@ -12,7 +12,7 @@ sub clean-store {
     for store-keys() -> $k { store-del($k) }
 }
 
-plan 9;
+plan 10;
 
 # ── 1) kind-of 只认已知 magic（%STORE 必须当 Raku） ─────────────────
 subtest 'kind-of 只认已知 magic', {
@@ -63,7 +63,7 @@ subtest '重放恢复状态 + 交互追加（run-loop）', {
     $Rakuish::Loop::REPL-ON = True;
     $tmp.spurt("store-set('persisted', 42)\nstore-set('other', 7)\n");
     my &rd = reader-from("store-set('new', 99)", '%quit');
-    my $rc = run-loop(:color(False), :read-line(&rd));
+    my $rc = run-loop(:color(False), :replay, :read-line(&rd));
     is store-get('persisted'), 42, '重放后 store-get(persisted) 恢复';
     is store-get('new'),      99, '交互新行被记录并求值';
     my $after = $tmp.e ?? $tmp.slurp.lines.grep(*.trim ne q{}).elems !! 0;
@@ -121,7 +121,7 @@ subtest 'run-loop 跨会话恢复', {
     $tmp.spurt(q{});
     # 会话 1：写入一个状态并退出
     my &s1 = reader-from("store-set('keep', 123)", '%quit');
-    run-loop(:color(False), :read-line(&s1));
+    run-loop(:color(False), :replay, :read-line(&s1));
     ok $tmp.e && $tmp.slurp.lines.grep(*.trim ne q{}).elems == 1, '会话1已落盘 1 条';
 
     # 会话 2：重放后读取该状态；用 Sink 抓输出
@@ -135,10 +135,23 @@ subtest 'run-loop 跨会话恢复', {
     my &s2 = reader-from('%time store-get("keep")', '%quit');
     {
         temp $*OUT = $sink;
-        run-loop(:color(False), :read-line(&s2));
+        run-loop(:color(False), :replay, :read-line(&s2));
     }
     ok $sink.text.contains('123'), '会话2重放后 store-get 取到 123';
     ok $sink.text.contains('重放'), '会话2打印了重放横幅';
+};
+
+# ── 10) 默认不重放（启动即干净，对应「不要一进入shell就出现历史命令」）──
+subtest '默认关闭自动重放', {
+    plan 2;
+    clean-store();
+    $Rakuish::Loop::REPL-ON = True;
+    $tmp.spurt("store-set('ghost', 555)\n");
+    my &rd = reader-from("store-set('fresh', 1)", '%quit');
+    run-loop(:color(False), :read-line(&rd));   # 不传 :replay
+    nok store-has('ghost'), '默认不重放：上次的 ghost 未恢复';
+    ok  store-has('fresh'), '交互输入仍正常求值';
+    $tmp.spurt(q{});
 };
 
 # 清理

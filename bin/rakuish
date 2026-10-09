@@ -8,6 +8,10 @@
 # 依赖：Prompt 模块（提供 LineEditor 行编辑器 / TAB 补全）。
 #   zef install Prompt
 #
+# 默认启动不自动重放上次输入（避免一进 shell 就冒出历史命令）。
+# 想要恢复"自动重放上次会话"的旧行为，设置环境变量：
+#   RAKUISH_REPLAY=1 raku bin/rakuish
+#
 # 模块搜索路径按脚本自身位置推算，所以从任意目录调用都能找到 lib/，
 # 不依赖当前工作目录。
 
@@ -22,5 +26,7 @@ if $! {
     exit 1;
 }
 
-my $rc = run-loop();
+# 默认不自动重放；设置 RAKUISH_REPLAY 可恢复"启动即重放上次输入"。
+my Bool $replay = ?%*ENV<RAKUISH_REPLAY>;
+my $rc = run-loop(:$replay);
 exit $rc;
