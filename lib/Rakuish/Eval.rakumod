@@ -214,12 +214,18 @@ our $SAMPLE = 4;
 our $BAR = chr(0x2502);
 
 our sub format-value($v, Bool :$color = False --> Str) is export {
-    return paint('nil', 'Nil', $color) unless defined $v;
-    my $kind = color-of($v);
+    # REPL 传入的 cell 值被包在 Scalar 容器里；不先 decont 的话：
+    #   - .raku 会多打一个 $ 前缀（$[1,2,3] 而非 [1,2,3]）
+    #   - color-of 会把 Array/List 误判为 obj
+    #   - sample-value 的 $v ~~ Array 失败、括号选错
+    # 用无符号别名取出真实值（不能赋给 my $x，否则又包回 Scalar、前缀重现）。
+    my \val = $v<> ;
+    return paint('nil', 'Nil', $color) unless defined val;
+    my $kind = color-of(val);
 
     # Bool 用紧凑形式；其余走 dump（.raku：dd 底层同款，忠实且可重建）
-    my $text = $v ~~ Bool ?? ($v ?? 'True' !! 'False')
-                         !! (try { $v.raku } // '(无法显示)');
+    my $text = val ~~ Bool ?? (val ?? 'True' !! 'False')
+                         !! (try { val.raku } // '(无法显示)');
     $text = '(无法显示)' if $!;
 
     # 多行值（含换行的 Str 等）加竖线缩进，避免糊成一片
@@ -231,7 +237,7 @@ our sub format-value($v, Bool :$color = False --> Str) is export {
     # 单行但过长：容器做"头尾采样"，其余截断，避免超长一行刷屏
     if $text.chars > $DUMP-WIDTH {
         $text = ($kind eq 'list' || $kind eq 'hash')
-            ?? sample-value($v, $kind)
+            ?? sample-value(val, $kind)
             !! $text.substr(0, $DUMP-WIDTH) ~ '…';
     }
     paint($kind, $text, $color)

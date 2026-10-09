@@ -90,7 +90,9 @@ subtest 'format-value 按类型着色与容器 dump 渲染', {
     is format-value(3.14), '3.14', '浮点';
     is format-value('hi'), '"hi"', '字符串（dump 带引号）';
     is format-value(True), 'True', '布尔';
-    is format-value((1, 2, 3)), '$(1, 2, 3)', 'List 的 raku 带 $ 与圆括号';
+    is format-value((1, 2, 3)), '(1, 2, 3)', 'List 的 raku 带圆括号（decont 后无 $ 前缀）';
+    ok !format-value((1, 2, 3)).starts-with('\$'), 'List 无 Scalar \$ 前缀（decont 生效）';
+    ok !format-value(%(a => 1, b => 2)).starts-with('\$'), 'Hash 无 Scalar \$ 前缀';
 
     # 中等大小容器完整显示（dump 风格不再静默折叠）
     my $mid = format-value((1..200).List);
