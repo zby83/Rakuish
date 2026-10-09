@@ -31,6 +31,7 @@
 unit module Rakuish::Eval;
 
 use Rakuish::Platform;
+use Rakuish::Slow;
 
 # 跨 cell 的共享存储。cell 里的代码写 `%STORE{'k'}` 或 `store-set('k', ...)` 会命中这里，
 # 因为 EVAL 能看到外层词法（语义 2）。
@@ -108,17 +109,131 @@ my class CapturingOut {
 # stdout 临时重定向到内存，重跑历史时不会把旧 cell 的 say 回声再打一遍，
 # 只回显"本次新增的输出"（delta = 当前总输出 减去 上一 cell 已展示部分）。
 # no worries 只在"真正 EVAL 的那一份"开头加一次，避免重复累加到缓冲里。
+
+# ── 嵌入反引号：`` `cmd` `` 当 bash 式 shell 捕获，内嵌进 Raku 表达式 ────────
+# Raku 语言本身没有反引号运算符，所以成对的 `` `cmd` `` 在 Raku 源码里是语法错误。
+# 这里在 EVAL 之前做一层源码变换：把源码里成对的反引号（仅当不在字符串/正则/
+# 注释内）替换成 Rakuish::Eval::__shellq__('cmd') 调用，让 shell 的输出作为字符串
+# 值参与表达式。例如 `my $x = `pwd`` → `my $x = Rakuish::Eval::__shellq__('pwd')`。
+
+# 把命令文本安全地嵌成 Raku 单引号字面量（Raku 单引号里只有 '' 是转义）。
+sub quote-str-for-raku(Str $s --> Str) {
+    "'" ~ $s.subst(q{'}, q{''}, :g) ~ "'"
+}
+
+# 反引号扫描：跳过字符串/正则/注释，收集"裸"反引号对。
+our sub expand-backticks(Str $src --> Str) is export {
+    return $src unless $src.contains('`');
+    my @out;
+    my $i = 0;
+    my $n = $src.chars;
+    my $st = 'normal';        # normal | sq | dq | bq | rx | comment
+    my $open; my $close;      # 括号引号的成对错配
+    my $bq-depth = 0;
+    while $i < $n {
+        my $c = $src.substr($i, 1);
+        if $st eq 'comment' {
+            @out.push($c);
+            $st = 'normal' if $c eq "\n";
+            $i++; next;
+        }
+        if $st eq 'sq' {                    # 单引号：'' 转义
+            @out.push($c);
+            if $c eq q{'} {
+                if $i + 1 < $n && $src.substr($i+1,1) eq q{'} { $i += 2; next; }
+                $st = 'normal';
+            }
+            $i++; next;
+        }
+        if $st eq 'dq' {                    # 双引号：\ 转义
+            @out.push($c);
+            if $c eq '\\' { @out.push($src.substr($i+1,1)); $i += 2; next; }
+            $st = 'normal' if $c eq q{"};
+            $i++; next;
+        }
+        if $st eq 'bq' {                    # 括号引号 q[...]/qq{...}/...：按括号嵌套
+            @out.push($c);
+            if $c eq $open { $bq-depth++; }
+            elsif $c eq $close {
+                $st = 'normal' if $bq-depth == 0;
+                $bq-depth-- if $bq-depth > 0;
+            }
+            $i++; next;
+        }
+        if $st eq 'rx' {                    # 正则字面量 /.../：\ 转义，遇 / 关闭
+            @out.push($c);
+            if $c eq '\\' { @out.push($src.substr($i+1,1)); $i += 2; next; }
+            $st = 'normal' if $c eq '/';
+            $i++; next;
+        }
+        # ---- normal ----
+        if $c eq '#' { $st = 'comment'; @out.push($c); $i++; next; }
+        if $c eq q{'} { $st = 'sq'; @out.push($c); $i++; next; }
+        if $c eq q{"} { $st = 'dq'; @out.push($c); $i++; next; }
+        # 括号引号：q/Q（可带 qx/qw/v 与 adverb）后接 [ ( { <
+        if $c eq 'q' | 'Q' {
+            my $prev = $i > 0 ?? $src.substr($i-1,1) !! ' ';
+            my $wordy = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_$@%&.'.contains($prev) || $prev eq ']';
+            if !$wordy {
+                if $src.substr($i) ~~ /^ [ 'q' | 'Q' ] [ 'q' | 'x' | 'w' | 'wv' | 'ww' | 'v' ]? ':'? <[a..z]>* $<brk>=('[' | '(' | '{' | '<') / -> $m {
+                    my $b = $m<brk>.Str;
+                    $open  = $b;
+                    $close = $b eq '[' ?? ']' !! $b eq '(' ?? ')' !! $b eq '{' ?? '}' !! '>';
+                    $bq-depth = 0;
+                    $st = 'bq'; @out.push($c); $i++; next;
+                }
+            }
+        }
+        # 正则字面量：m/ rx/ s/ ms/ ss/ tr/ 后紧跟 /（s/// 等只关第一个 /，足够覆盖常见写法）
+        if $src.substr($i) ~~ /^ [ 'm' | 'rx' | 's' | 'ms' | 'ss' | 'tr' ] \s* '/' / -> $m {
+            $st = 'rx'; @out.push($c); $i++; next;
+        }
+        # 裸 `/`：仅当左侧（跳过空白）是 ~ 或 = 时按正则处理（如 ~~ /x/、=~ /x/），避免误伤除法 a / b
+        if $c eq '/' {
+            my $j = $i - 1;
+            while $j >= 0 && ($src.substr($j,1) eq ' ' || $src.substr($j,1) eq "\t") { $j--; }
+            if $j >= 0 && ($src.substr($j,1) eq '~' || $src.substr($j,1) eq '=') {
+                $st = 'rx'; @out.push($c); $i++; next;
+            }
+        }
+        if $c eq '`' {
+            my $k = $i + 1;
+            my $cmd = '';
+            while $k < $n && $src.substr($k,1) ne '`' { $cmd ~= $src.substr($k,1); $k++ }
+            if $k < $n {
+                @out.push('Rakuish::Eval::__shellq__(' ~ quote-str-for-raku($cmd) ~ ')');
+                $i = $k + 1; next;
+            }
+            @out.push($c); $i++; next;
+        }
+        @out.push($c); $i++;
+    }
+    @out.join
+}
+
+# 真正执行 shell 并把 stdout 作为字符串返回（剥掉尾部换行，对齐 bash 行为）。
+# 放在 Eval 包里，EVAL 出的用户代码通过全限定名直接引用。
+our sub __shellq__(Str $cmd --> Str) is export {
+    my $r = Rakuish::Slow::run-shell($cmd, :capture(True));
+    my $out = ($r.stdout // '').Str;
+    $out.subst(/\n+$/, '', :g)
+}
+
 our sub eval-cell(Str $src, Int :$index = 0, LexState :$state --> CellResult) is export {
     my $accumulate = $state.defined;
     my $raw = $src;
     $raw = ($state.accum ?? $state.accum ~ ";\n" !! q{}) ~ $src if $accumulate;
+
+    # 嵌入形式 `` `cmd` ``：把成对的 `` `cmd` `` 展开成 Rakuish::Eval::__shellq__('cmd')，
+    # 让 shell 输出能内嵌进 Raku 表达式（bash 式捕获，剥掉尾部换行、保留内部换行）。
+    my $eval-src = $accumulate ?? expand-backticks($raw) !! expand-backticks($src);
 
     my $v;
     my $cap = q{};
     if $accumulate {
         # no worries 仅在此处加一次，抑制重跑历史表达式时产生的
         # "Useless use of X in sink context" 软警告（对齐官方 REPL 不重跑故不告警）。
-        my $trial = "no worries;\n" ~ $raw;
+        my $trial = "no worries;\n" ~ $eval-src;
         my $sink = CapturingOut.new;
         my $*OUT = $sink;
         $v = try { EVAL($trial) };
@@ -126,7 +241,7 @@ our sub eval-cell(Str $src, Int :$index = 0, LexState :$state --> CellResult) is
     }
     else {
         # 旧行为：直接打到真实 stdout，不捕获（magic 走这，其跨 cell 状态靠 %STORE）
-        $v = try { EVAL($src) };
+        $v = try { EVAL($eval-src) };
     }
 
     # 注意：`try` 失败时返回**未定义值**，所以只能看 `$!`判断成败（Platform 规则 1）。
