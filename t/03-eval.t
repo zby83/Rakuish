@@ -84,21 +84,26 @@ subtest '共享存储跨 cell 可用', {
 };
 
 # ── 4. 值的渲染 ──────────────────────────────────────────────────────
-subtest 'format-value 按类型着色与容器折叠', {
+subtest 'format-value 按类型着色与容器 dump 渲染', {
     is format-value(Nil), 'Nil', 'Nil';
     is format-value(42), '42', '整数';
     is format-value(3.14), '3.14', '浮点';
-    is format-value('hi'), 'hi', '字符串';
+    is format-value('hi'), '"hi"', '字符串（dump 带引号）';
     is format-value(True), 'True', '布尔';
-    is format-value((1, 2, 3)), '(1 2 3)', '短列表不折叠（List 的 gist 带圆括号）';
+    is format-value((1, 2, 3)), '$(1, 2, 3)', 'List 的 raku 带 $ 与圆括号';
 
-    # 折叠时必须显示真实元素数 —— "被折叠"不能静默发生
-    my $out = format-value((1..37).List);
-    ok $out.contains('37 items'), '长列表折叠后仍报真实元素数: ' ~ $out;
-    ok !$out.contains('1 2 3'), '长列表不再逐项展开';
+    # 中等大小容器完整显示（dump 风格不再静默折叠）
+    my $mid = format-value((1..200).List);
+    ok !$mid.contains('items'), '中等列表完整显示不折叠';
 
-    # 多行值缩进加竖线
-    ok format-value("a\nb").contains(chr(0x2502)), '多行值加了竖线';
+    # 超大容器做头尾采样并标注真实元素数（绝不静默隐藏）
+    my $big = format-value((1..1500).List);
+    ok $big.contains('1500 items'), '超大列表采样并标注真实元素数: ' ~ $big;
+    ok !$big.contains('1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14'),
+        '超大列表不再逐项展开';
+
+    # 含换行的 Str 用 \n 转义，保持单行（dump 风格）
+    is format-value("a\nb"), '"a\nb"', '多行 Str 用 \n 转义';
 
     # 颜色开关
     ok !format-value(42, :color(False)).contains("\e["), '不染色时没有转义序列';

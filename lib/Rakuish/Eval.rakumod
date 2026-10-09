@@ -203,9 +203,11 @@ our sub color-of($v --> Str) {
     'obj'
 }
 
-# 容器太长时折叠：`[1, 2, 3, … (37 items)]` —— 只在超过阈值时折叠，
-# 且**永远显示真实元素数**，不让"被折叠"这件事静默发生。
-our $FOLD-LIMIT = 12;
+# dump 风格渲染的参数：
+# - $DUMP-WIDTH：单行 dump 超过这个字符数就改成"头尾采样/截断"，避免刷屏。
+# - $SAMPLE：大容器采样时头尾各显示几个元素。
+our $DUMP-WIDTH = 1200;
+our $SAMPLE = 4;
 
 # 多行缩进用的竖线。用 chr(0x2502) 而不是转义写法：
 # 本版 Rakudo 不支持 `\x{...}` 花括号形式（报 "Unsupported use of curlies"）。
@@ -213,45 +215,44 @@ our $BAR = chr(0x2502);
 
 our sub format-value($v, Bool :$color = False --> Str) is export {
     return paint('nil', 'Nil', $color) unless defined $v;
-
     my $kind = color-of($v);
-    my $text = base-text($v, $kind);
 
-    if ($kind eq 'list' or $kind eq 'hash') {
-        my $n = safe-elems($v);
-        if $n > $FOLD-LIMIT {
-            $text = fold-marker($text) ~ " ({$n} items)";
-        }
+    # Bool 用紧凑形式；其余走 dump（.raku：dd 底层同款，忠实且可重建）
+    my $text = $v ~~ Bool ?? ($v ?? 'True' !! 'False')
+                         !! (try { $v.raku } // '(无法显示)');
+    $text = '(无法显示)' if $!;
+
+    # 多行值（含换行的 Str 等）加竖线缩进，避免糊成一片
+    my @lines = $text.lines;
+    if @lines.elems > 1 {
+        return paint($kind, @lines.map({ $BAR ~ ' ' ~ $_ }).join("\n"), $color);
+    }
+
+    # 单行但过长：容器做"头尾采样"，其余截断，避免超长一行刷屏
+    if $text.chars > $DUMP-WIDTH {
+        $text = ($kind eq 'list' || $kind eq 'hash')
+            ?? sample-value($v, $kind)
+            !! $text.substr(0, $DUMP-WIDTH) ~ '…';
     }
     paint($kind, $text, $color)
 }
 
-# 取出"给人看"的那份文本。多行值缩进并加竖线，否则一塌糊涂。
-our sub base-text($v, Str $kind --> Str) {
-    my $g = try { $v.gist };
-    return '（无法显示）' if $! or !defined $g;
-    my @lines = $g.lines;
-    return $g if @lines.elems <= 1;
-    # 任何多行的值都加竖线缩进 —— 不只容器。多行字符串不加竖线会糊成一片。
-    @lines.map({ $BAR ~ ' ' ~ $_ }).join("\n");
+# 大容器采样：头尾各 $SAMPLE 个元素 + 真实总数，绝不静默隐藏内容。
+our sub sample-value($v, Str $kind --> Str) {
+    my @items = $kind eq 'hash' ?? $v.pairs.map(*.raku) !! $v.list.map(*.raku);
+    my $n = @items.elems;
+    return '()' if $n == 0;
+    my $s = $SAMPLE;
+    my @head = @items[0 .. min($s, $n) - 1];
+    my @tail = $n > 2 * $s ?? @items[$n - $s .. $n - 1] !! ();
+    my $body = @head.join(', ');
+    $body ~= ', …' if @tail.elems || $n > $s;
+    $body ~= ', ' ~ @tail.join(', ') if @tail.elems;
+    my $open  = $kind eq 'hash' ?? '{' !! ($v ~~ Array ?? '[' !! '(');
+    my $close = $kind eq 'hash' ?? '}' !! ($v ~~ Array ?? ']' !! ')');
+    $open ~ $body ~ $close ~ " ({$n} items)";
 }
 
-our sub safe-elems($v --> Int) {
-    my $n = try { $v.elems };
-    return 0 if $!;
-    return 0 unless defined $n;
-    $n.Int;
-}
-
-# 按 gist 的第一个字符挑折叠标记，保证与原文本风格一致
-# （List 的 gist 是 (…)、Array 是 […]、Hash 是 {…}——写死一种会让另两种看起来像 bug）
-our sub fold-marker(Str $text --> Str) {
-    my $c = $text.substr(0, 1);
-    if $c eq '(' || $c eq '[' || $c eq '{' {
-        return $c ~ chr(0x2026) ~ $c;
-    }
-    chr(0x2026);
-}
 
 our sub paint(Str $kind, Str $text, Bool $color --> Str) {
     return $text unless $color;
