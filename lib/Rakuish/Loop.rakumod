@@ -68,6 +68,47 @@ use Rakuish::Platform;
 use Commands;
 use Rakuish::Slow;   # 慢档：让真 sh 跑 shell
 
+# ── Ctrl-C 处理 ─────────────────────────────────────────────────────
+# 两套实现上都实测过（见 tmp 里的 SIGINT 探针）：MoarVM 默认 SIGINT 会
+# **硬杀进程**（rc=-2，try/CATCH/CONTROL 都拦不住）；而
+# `signal(SIGINT).tap` 能**压制默认终止**并让我们拿到控制权 —— 回调里
+# 置标志、打印 `^C`。所以：
+#   · 主循环启动时 tap SIGINT，REPL 不再被 Ctrl-C 杀掉（会话保住）；
+#   · `drive` 每行开头看标志：被置过就报"已中断"并清掉；
+#   · `%run` 跑着的 shell 子进程与本进程同属一个前台进程组，真实终端里
+#     按 Ctrl-C 时 SIGINT 会直达子进程把它真正杀掉，而本进程因已 tap 存活。
+# 局限（MoarVM 限制，IPython 之外多数 REPL 的通病）：Raku 快档 cell 在
+# 进程内求值，信号回调无法跨线程展开它，**死循环无法被强制中断**；
+# 但 Ctrl-C 已不会丢掉会话，循环返回后会看到"已中断"提示。
+our $INTERRUPTED      = False;
+our $SIGNAL-INSTALLED = False;
+
+our sub note-interrupt(--> Nil) is export {
+    $INTERRUPTED = True;
+    try {
+        if $*ERR.defined && $*ERR.t {
+            $*ERR.print("^C\n");
+        }
+    }
+    Nil
+}
+
+our sub take-interrupt(--> Bool) is export {
+    my $v = $INTERRUPTED;
+    $INTERRUPTED = False;
+    $v
+}
+
+our sub install-signal-handler(--> Nil) is export {
+    return if $SIGNAL-INSTALLED;        # 重复装会重复 tap，必须只装一次
+    $SIGNAL-INSTALLED = True;
+    try {
+        signal(SIGINT).tap: { note-interrupt() };
+    }
+    Nil
+}
+
+
 our $MAGIC-PREFIX  = q{%};
 our $SHELL-PREFIX = q{!};
 
@@ -146,7 +187,7 @@ our sub loop-new(--> Loop) is export { Loop.new }
 # （拿不到 LineEditor 会静默回落到 Readline/Fallback，体验差别很大）。
 our sub welcome-text(Str $editor --> Str) is export {
     qq[Rakuish —— 双语言交互环境（shell 脚本 + Raku 语句）。\n]
-    ~ qq[编辑器: {$editor}。TAB 补全，Ctrl-D 或 %quit 退出。\n]
+    ~ qq[编辑器: {$editor}。TAB 补全，Ctrl-C 中断当前 cell，Ctrl-D 或 %quit 退出。\n]
     ~ qq[%-magic 看命令，!前缀跑 shell，默认当 Raku 求值。]
 }
 
@@ -357,6 +398,12 @@ our sub drive(&read-line, Bool :$color = True --> Int) is export {
     my @history;
 
     loop {
+        # Ctrl-C 可能在上一轮 cell 求值途中被按下：标志在信号线程置位，
+        # 这里在下一轮开头消费并提示，会话不丢。
+        if take-interrupt() {
+            out-line(q{已中断（Ctrl-C）});
+        }
+
         my $line = &read-line(prompt-for(False, $*CWD.Str));
         last without $line;                        # Ctrl-D
 
@@ -418,6 +465,7 @@ our sub run-loop(Bool :$color = True --> Int) is export {
         :history($history-file), :additional-completions([&complete-at]));
     try $p.load-history;
 
+    install-signal-handler();   # 让 REPL 不被 Ctrl-C 杀掉
     out-line(welcome-text($p.editor-name));
 
     drive(sub ($prompt) { $p.read($prompt) }, :$color);
