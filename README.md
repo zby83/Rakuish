@@ -55,6 +55,28 @@ zef install Prompt
 ~/bin/rakuish-dev raku bin/rakuish
 ```
 
+## 安装（作为 Raku 模块）
+
+Rakuish 是一个标准 Raku 发行版（见 `META6.json`）。用 zef 安装后即可获得 `rakuish`
+命令与 `Rakuish::*` 模块：
+
+```bash
+# 方式一：从源码目录安装（读取 META6.json，自动拉取 Prompt / Commands 依赖）
+zef install .
+
+# 方式二：走项目自带脚本（等价于上面，并顺手给 bin/rakuish 加可执行位）
+bash tools/install.sh
+
+# 卸载
+zef uninstall Rakuish
+# 或：bash tools/uninstall.sh
+```
+
+安装后依赖 `Prompt`（行编辑器 / TAB 补全）与 `Commands`（magic 分发）会一并装上；
+`bin/rakuish` 会被装到 Raku 的 bin 目录，直接进入 PATH。
+
+> 注意：本项目**只支持 Linux**（LineEditor 依赖真实 pty，且 `%run` 走真 `sh`）。
+
 ## 核心设计（摘要，详见设计文档）
 
 | | 快档 | 慢档 |

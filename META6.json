@@ -1,0 +1,23 @@
+{
+  "name": "Rakuish",
+  "version": "0.1.0",
+  "auth": "zef:zby",
+  "description": "双语言交互式 REPL：在同一提示符下混合执行 shell 脚本与 Raku 语句，带 %magic 命令、TAB 补全、会话持久化。",
+  "authors": ["zby"],
+  "license": "MIT",
+  "depends": ["Prompt", "Commands"],
+  "provides": {
+    "Rakuish::Loop": "lib/Rakuish/Loop.rakumod",
+    "Rakuish::Eval": "lib/Rakuish/Eval.rakumod",
+    "Rakuish::Incomplete": "lib/Rakuish/Incomplete.rakumod",
+    "Rakuish::Platform": "lib/Rakuish/Platform.rakumod",
+    "Rakuish::Slow": "lib/Rakuish/Slow.rakumod"
+  },
+  "bin": ["bin/rakuish"],
+  "test-depends": ["Test"],
+  "source-url": "https://github.com/zby/Rakuish",
+  "support": {
+    "source": "https://github.com/zby/Rakuish",
+    "bugtracker": "https://github.com/zby/Rakuish/issues"
+  }
+}

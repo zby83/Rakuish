@@ -297,9 +297,20 @@ our sub loop-new(--> Loop) is export { Loop.new }
 # 报出实际拿到的编辑器名—— 用户第一眼就该知道行编辑有没有生效
 # （拿不到 LineEditor 会静默回落到 Readline/Fallback，体验差别很大）。
 our sub welcome-text(Str $editor --> Str) is export {
-    qq[Rakuish —— 双语言交互环境（shell 脚本 + Raku 语句）。\n]
+    my $title = 'Rakuish';
+    my $sub   = '双语言交互式 REPL —— shell 脚本 + Raku 语句';
+    qq[{$title}  ·  {$sub}\n]
     ~ qq[编辑器: {$editor}。TAB 补全，Ctrl-C 中断当前 cell，Ctrl-D 或 %quit 退出。\n]
     ~ qq[%-magic 看命令，!前缀跑 shell，默认当 Raku 求值。]
+}
+
+# 设置终端窗口/标签页标题（OSC 0 转义）。非 tty 时不输出，避免污染管道与测试捕获。
+our sub set-terminal-title(Str $title --> Nil) is export {
+    my Bool $tty = False;
+    try { $tty = $*OUT.t; }
+    return unless $tty;
+    $*OUT.print(chr(27) ~ ']0;' ~ $title ~ chr(7));
+    Nil
 }
 
 # ── magic 命令表 ─────────────────────────────────────────────────────
@@ -606,6 +617,7 @@ our sub run-loop(Bool :$color = True, :$read-line --> Int) is export {
         return &interactive($prompt);
     };
     out-line(welcome-text($editor-name));
+    set-terminal-title('rakuish');
     if $replay-count > 0 {
         $REPLAYING = True;
         out-line(chr(0x21BB) ~ " 重放 {$replay-count} 条输入（%repl clear 清空 " ~ chr(0x00B7) ~ " %repl off 关闭记录）");

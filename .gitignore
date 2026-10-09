@@ -8,3 +8,10 @@ lib/.precomp/
 tmp/
 *.tmp
 *.log
+
+# Rakuish 会话产物
+.rakuish/
+*.repl
+*.repl.raku
+rakuish-history
+*.rakuish-history
