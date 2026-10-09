@@ -163,7 +163,7 @@ sub magic-handler($name --> Nil) {
     given $n {
         when 'help'  { magic-help() }
         when 'time'  { time-magic($*INPUT) }
-        when 'load'  { $*OUT.say(q{TODO: 载入 } ~ $*INPUT) }
+        when 'load' { load-magic($*INPUT) }
         when 'quit'  { $*OUT.say(q{bye}) }
         when 'run'   { run-magic($*INPUT) }
         default      { $*OUT.say(q{未知 magic: } ~ $*INPUT) }
@@ -197,7 +197,7 @@ our sub magic-dispatch(Str $line, :$session) is export {
 our sub magic-help(--> Nil) is export {
     $*OUT.say(q{%help  本帮助});
     $*OUT.say(q{%time  计时求值（%time 表达式 → Out[n] + 耗时框）});
-    $*OUT.say(q{%load  载入文件});
+    $*OUT.say(q{%load  载入文件（%load 文件 [-r A-B] [-s 名称]）});
     $*OUT.say(q{%run   运行脚本文件});
     $*OUT.say(q{%quit  退出});
 }
@@ -500,4 +500,171 @@ our sub time-magic(Str $line) is export {
 
     out-line(time-box(:duration($dt), :status($r.ok ?? 0 !! 1)));
     Nil
+}
+
+# ── %load：载入文件进 workspace 并保留状态 ────────────────────────────
+# 与 `%run`（真 sh 子进程、跑完即销毁）相反，`%load` 把**文件内容当作 Raku
+# 代码送进当前 EVAL 通道**求值，所以跨 cell 的状态（`%STORE`）会留下。
+# 注意：cell 里定义的 `sub` 仍不跨 cell（Eval 模块语义 3）—— 这正是
+# 为什么状态要挂 %STORE 而非靠临时变量。详见 DESIGN.md。
+our sub load-magic(Str $line) is export {
+    my @parts = $line.words;
+    @parts.shift if @parts && @parts[0] eq 'load';
+
+    my $range; my $symbol; my @paths;
+    my $i = 0;
+    while $i < @parts.elems {
+        my $t = @parts[$i];
+        if $t eq '-r' || $t eq '--range' {
+            $i++; $range = @parts[$i] if $i < @parts.elems;
+        }
+        elsif $t.starts-with('--range=') || $t.starts-with('-r=') {
+            $range = $t.substr($t.index('=') + 1);
+        }
+        elsif $t eq '-s' || $t eq '--symbol' {
+            $i++; $symbol = @parts[$i] if $i < @parts.elems;
+        }
+        elsif $t.starts-with('--symbol=') || $t.starts-with('-s=') {
+            $symbol = $t.substr($t.index('=') + 1);
+        }
+        else {
+            @paths.push: $t;
+        }
+        $i++;
+    }
+
+    if !@paths {
+        out-line(q{用法: %load 文件 [-r A-B | --range A-B] [-s 名称 | --symbol 名称]});
+        out-line(load-box(:status(2)));
+        return Nil;
+    }
+
+    my $arg = @paths[0];
+    my $f = $arg.IO;
+    unless $f.e {
+        out-line(qq{rakuish: 找不到文件：{$arg}});
+        out-line(load-box($arg, :lines(0), :total(0), :status(1)));
+        return Nil;
+    }
+
+    my $ext = $f.extension // q{};
+    my $first = try { $f.slurp.lines[0] // q{} };
+    my $is-shell = $ext eq 'sh'
+        || ($first.defined && $first.starts-with('#!')
+            && ($first.contains('/sh') || $first.contains('bash')));
+    if $is-shell {
+        out-line(qq{rakuish: {$arg} 看起来是 shell 脚本，请用 %run 运行});
+        out-line(load-box($arg, :lines(0), :total(0), :status(1)));
+        return Nil;
+    }
+
+    my $content = try { slurp($f) };
+    if $! {
+        out-line(qq{rakuish: 读取失败：{$arg}});
+        out-line(load-box($arg, :lines(0), :total(0), :status(1)));
+        return Nil;
+    }
+
+    my ($src, $sel, $total) = select-source($content, $range, $symbol);
+    if $sel == 0 {
+        my $reason = ($range.defined || $symbol.defined) ?? '范围/符号无效' !! '文件为空';
+        out-line(qq{rakuish: 选取为空（{$reason}）：{$arg}});
+        out-line(load-box($arg, :lines(0), :total($total), :status(1)));
+        return Nil;
+    }
+
+    my $index = $CURRENT-SESSION.defined ?? $CURRENT-SESSION.next-index !! 1;
+    my $r = eval-cell($src, :index($index));
+
+    if $r.ok {
+        $CURRENT-SESSION.record($src, True, $r.value, q{}) if $CURRENT-SESSION.defined;
+        out-line(render-out($index, $r.value));
+    }
+    else {
+        my $msg = render-error($r);
+        $CURRENT-SESSION.record($src, False, Nil, $msg) if $CURRENT-SESSION.defined;
+        out-line($msg);
+    }
+
+    out-line(load-box($arg, :lines($sel), :total($total), :status($r.ok ?? 0 !! 1)));
+    Nil
+}
+
+# 从文件内容里挑出要载的源码：优先 -s（符号），其次 -r（行范围），否则整文件。
+# 返回 (源码, 选中行数, 总行数)。选中 0 行表示选取无效。
+our sub select-source(Str $content, $range, $symbol) is export {
+    my @all = $content.lines;
+    my $total = @all.elems;
+    my @sel;
+    if $symbol.defined && $symbol.chars {
+        @sel = extract-symbol(@all, $symbol);
+    }
+    elsif $range.defined && $range.chars {
+        @sel = slice-range(@all, $range);
+    }
+    else {
+        @sel = @all;
+    }
+    (@sel.join(chr(10)) ~ chr(10), @sel.elems, $total)
+}
+
+# 行范围：`3-7` 取第 3..7 行（1 起，含端点）；`5` 取第 5 行。
+# 越界/格式错 → 空列表（由调用方报"选取为空"）。
+our sub slice-range(@lines, Str $spec --> List) is export {
+    return () unless $spec.defined && $spec.chars;
+    if $spec ~~ /^(\d+)$/ {
+        my $a = $0.Int;
+        return $a >= 1 && $a <= @lines.elems ?? (@lines[$a - 1],) !! ();
+    }
+    if $spec ~~ /^(\d+)'-'(\d+)$/ {
+        my ($a, $b) = ($0.Int, $1.Int);
+        return () unless $a >= 1 && $b >= $a && $b <= @lines.elems;
+        return @lines[$a - 1 .. $b - 1].list;
+    }
+    ()
+}
+
+# 提取一个顶层声明（按名字）：从声明起始行开始，按花括号配平往下收，
+# 直到净括号数归零（含起始行的 `{`）。忽略 `#` 注释与字符串里的 `{}`。
+# 单行声明（如 `my $x = 1;`，无花括号）只收起始行。
+our sub extract-symbol(@lines, Str $name --> List) is export {
+    my $re = / ^ \s* [sub|my|our|class|grammar|role|module|constant|enum|subset|proto|multi|only]
+                    \s+ $name <[ ( : \s { \[ . , ; ]> /;
+    my $start = -1;
+    for @lines.kv -> $k, $line {
+        if $line ~~ $re {
+            $start = $k; last;
+        }
+    }
+    return () if $start < 0;
+
+    my $net = 0; my $seen-open = False;
+    my @picked;
+    for @lines[$start .. *] -> $line {
+        my ($n, $opened) = scan-braces($line);
+        $net = $net + $n;
+        $seen-open = $seen-open || $opened;
+        @picked.push: $line;
+        last if (!$seen-open && @picked.elems >= 1) || ($seen-open && $net == 0);
+    }
+    @picked.list
+}
+
+# 扫一行：返回 (净括号变化, 是否出现过 `{`)。忽略字符串与 `#` 注释里的括号。
+our sub scan-braces(Str $line --> List) is export {
+    my $net = 0; my $opened = False;
+    my $in-s = False; my $in-d = False; my $in-t = False; my $esc = False;
+    my $SQ = chr(39); my $DQ = chr(34); my $BT = chr(96); my $BS = chr(92);
+    for $line.comb -> Str $c {
+        if $esc { $esc = False; next; }
+        if $c eq $BS && !$in-s { $esc = True; next; }
+        if $c eq $SQ && !$in-d && !$in-t { $in-s = !$in-s; next; }
+        if $c eq $DQ && !$in-s && !$in-t { $in-d = !$in-d; next; }
+        if $c eq $BT && !$in-s && !$in-d { $in-t = !$in-t; next; }
+        next if $in-s || $in-d || $in-t;
+        if $c eq '#' { last; }
+        if $c eq '{' { $net++; $opened = True; }
+        elsif $c eq '}' { $net--; }
+    }
+    ($net, $opened).List
 }

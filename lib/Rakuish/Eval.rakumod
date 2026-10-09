@@ -32,7 +32,7 @@ unit module Rakuish::Eval;
 
 use Rakuish::Platform;
 
-# 跨 cell 的共享存储。cell 里的代码写 `%STORE{'k'}` 或 `store{'k'}` 会命中这里，
+# 跨 cell 的共享存储。cell 里的代码写 `%STORE{'k'}` 或 `store-set('k', ...)` 会命中这里，
 # 因为 EVAL 能看到外层词法（语义 2）。
 our %STORE;
 

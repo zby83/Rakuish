@@ -20,7 +20,7 @@
 | `%run` 跑整脚本（带汇总块 + `--numbers` 行号） | ✅ 已完成（t/07-summary.t、t/08-run.t，各 4 组，两实现全绿） |
 | TAB 补全（`complete-at`：magic / shell 命令 / store 键 / 文件名） | ✅ 已完成（t/09-complete.t，5 组，两实现全绿） |
 | `%time` 计时求值（`%time 表达式` → `Out[n]` + 耗时框） | ✅ 已完成（t/10-time.t，两实现全绿） |
-| `%load` 真正实现（载入文件入 workspace） | ⬜ 未开始 |
+| `%load` 载入文件进 workspace 并保留状态（`%load 文件 [-r A-B] [-s 名称]`） | ✅ 已完成（t/11-load.t，两实现全绿） |
 
 自写的多行判定不是权宜之计：**两个 Raku 实现在这件事上都靠不住**。rakupp 既没有
 `<HERE>` 位置标记，也不区分"未写完"与"写错了"（`1 +` 和 `1 +)` 的消息一模一样），

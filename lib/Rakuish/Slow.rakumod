@@ -295,3 +295,16 @@ our sub time-box(Numeric :$duration = 0, Int :$status = 0 --> Str) is export {
     my $bar = "─" x ($w > 2 ?? $w - 2 !! 0);
     "┌" ~ $bar ~ "┐\n" ~ $inner ~ "\n└" ~ $bar ~ "┘"
 }
+
+# ── 载入框（%load 用）─────────────────────────────────────────────────
+# 与 summary-box / time-box 同一套视觉语言（Unicode 盒子 + CJK 宽度感知）。
+our sub load-box(Str $name = '', Int :$lines = 0, Int :$total = 0,
+                 Int :$status = 0 --> Str) is export {
+    my $st = $status == 0 ?? 'OK' !! ($status == 2 ?? '用法' !! 'ERR');
+    my $inner = $name eq q{}
+        ?? " {$lines} 行 · $st " 
+        !! " $name · $lines/$total 行 · $st ";
+    my $w = disp-width($inner);
+    my $bar = "─" x ($w > 2 ?? $w - 2 !! 0);
+    "┌" ~ $bar ~ "┐\n" ~ $inner ~ "\n└" ~ $bar ~ "┘"
+}
