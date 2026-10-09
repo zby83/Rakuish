@@ -29,6 +29,32 @@
 所以只能自己扫。它是纯逻辑，因此在两个实现上行为一致 —— 这正是
 [Platform 层隔离](docs/DESIGN.md)思路的第一块试金石。
 
+## 运行 REPL
+
+项目是"教学型"双语言 REPL，直接跑 `bin/rakuish` 即可（需要 tty / 真实尺寸的 pty）：
+
+```bash
+# 方式一：显式用 raku 跑（和开发环境一致，最稳）
+raku bin/rakuish
+
+# 方式二：加可执行位后直接跑（已加好）
+./bin/rakuish
+```
+
+模块搜索路径按脚本自身位置推算，所以从任意目录调用都能找到 `lib/`，不依赖当前工作目录。
+
+依赖 `Prompt` 模块（提供 LineEditor 行编辑器 / TAB 补全）。若缺失，启动会给出一句人话提示：
+
+```bash
+zef install Prompt
+```
+
+在 WSL 里照 `## 开发` 的 `rakuish-dev` 流程用干净 PATH 启动最稳：
+
+```bash
+~/bin/rakuish-dev raku bin/rakuish
+```
+
 ## 核心设计（摘要，详见设计文档）
 
 | | 快档 | 慢档 |

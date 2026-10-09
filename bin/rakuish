@@ -1,0 +1,26 @@
+#!/usr/bin/env raku
+# Rakuish —— 双语言 REPL（Raku 语句 + shell 脚本）启动器
+#
+# 用法：
+#   raku bin/rakuish          # 直接跑（需要 tty / 真实尺寸的 pty）
+#   ./bin/rakuish            # 加了可执行位后也可以这样跑
+#
+# 依赖：Prompt 模块（提供 LineEditor 行编辑器 / TAB 补全）。
+#   zef install Prompt
+#
+# 模块搜索路径按脚本自身位置推算，所以从任意目录调用都能找到 lib/，
+# 不依赖当前工作目录。
+
+use lib $?FILE.IO.dirname.IO.parent.add('lib');
+use Rakuish::Loop;
+
+# 行编辑器后端（Prompt::LineEditor）缺失时给一句人话，别抛一堆栈。
+try require Prompt;
+if $! {
+    $*ERR.say: q{rakuish: 找不到 Prompt 模块（行编辑器 / TAB 补全依赖它）。};
+    $*ERR.say: q{          请先 `zef install Prompt` 再启动。};
+    exit 1;
+}
+
+my $rc = run-loop();
+exit $rc;
