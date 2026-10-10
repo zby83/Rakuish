@@ -810,8 +810,8 @@ our sub list-dir-colored(Str $arg, Bool :$long = False, Bool :$color = False -->
 
 our Str $SCOPE-SOURCE is export = q{};
 our Str $SCOPE-PARSED = "\x00";     # 哨兵：与 $SCOPE-SOURCE 不等 → 首次必解析
-our $SCOPE-VARS = ();               # List，带 sigil 的变量名
-our $SCOPE-SUBS  = ();              # List，用户定义的例程名
+our $SCOPE-VARS is export = ();      # List，带 sigil 的变量名
+our $SCOPE-SUBS  is export = ();     # List，用户定义的例程名
 
 # 常用关键字 / 类型 / 内建子（裸名补全用）。刻意保持精选：全量关键字表
 # 会让补全列表变成噪声，而 REPL 里高频的就是这些。
@@ -955,7 +955,7 @@ our sub scan-scope(Str $src --> Hash) is export {
     { vars => %vars.keys.sort.List, subs => %subs.keys.sort.List }
 }
 
-our sub scope-refresh() {
+our sub scope-refresh() is export {
     return if $SCOPE-SOURCE eq $SCOPE-PARSED;
     my $h = scan-scope($SCOPE-SOURCE);
     $SCOPE-VARS = $h<vars>;
