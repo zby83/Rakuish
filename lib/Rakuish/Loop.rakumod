@@ -1200,8 +1200,19 @@ our sub drive(&read-line, Bool :$color = True --> Int) is export {
 
         # ── ls/ll 内建：彩色目录列表（纯白太丑）──
         if $src ~~ /^ \s* [ 'ls' | 'll' ] [ \s+ (.*?) ]? \s* $/ {
-            my $cmd = $src.words[0];
-            my $out = list-dir-colored(($0 // '').Str, :long($cmd eq 'll'), :color($color));
+            my $cmd  = $src.words[0];
+            my $rest = ($0 // q{}).Str.trim;
+            # **带 flag 就不拦**：交给真实 ls（ls-colorize 会自动补 --color=always）。
+            # 内建只负责「列一个目录」这件它做得好的事；之前把 `-la`
+            # 当成目录名去 list，报错的原文是 `ls: 不是目录或不存在: /tmp/-la`
+            # （实测发现，且我曾在 %help 里误写过「带选项也走内建」）。
+            if $rest ne q{} and $rest.starts-with(q{-}) {
+                shell-dispatch($src);
+                log-parts(@parts);
+                $session.advance;
+                next;
+            }
+            my $out = list-dir-colored($rest, :long($cmd eq 'll'), :color($color));
             out-line($out);
             $session.record($src, True, $out, q{});
             log-parts(@parts);
