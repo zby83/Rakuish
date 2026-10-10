@@ -2,7 +2,7 @@ use lib "lib";
 use Test;
 use Rakuish::Loop;
 
-plan 26;
+plan 27;
 
 # ── 输出收集器（与 t/21..24 同款）──
 class Sink {
@@ -51,6 +51,7 @@ ok $help.contains('彩色长列表'),         '内建 ll：彩色长列表';
 # ── 5. 总览覆盖 shellq 与跨格状态 ────────────────────────────────────
 ok $help.contains('%STORE'), '总览提到 %STORE 跨格状态';
 ok $help.contains('反引号'),  '总览提到反引号 shellq';
+ok $help.contains('Tab'),     '总览提到 Tab 补全';
 
 # ── 6. 退出分发 ──────────────────────────────────────────────────────
 is capture({ magic-dispatch(q{exit}) }).trim, 'bye', '%exit 分发 → bye';

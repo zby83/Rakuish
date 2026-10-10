@@ -634,6 +634,7 @@ our sub magic-help(--> Nil) is export {
         '  my $x        在会话内持久，后续格可直接引用',
         '',
         '快捷键',
+        '  Tab       补全：路径 / 已声明的 $@%变量 / Raku 关键字 / 自定义 sub',
         '  块续行    含未闭合 { 时自动续行（提示符变 ....1>），括号平衡后回车执行',
         '  ↑ / ↓     历史翻查（跨会话持久，~/.rakuish-history）',
         '  Ctrl-C    中断当前 cell',
@@ -798,6 +799,197 @@ our sub list-dir-colored(Str $arg, Bool :$long = False, Bool :$color = False -->
     @lines.join("\n")
 }
 
+# ── Raku 侧补全：关键字 + 作用域变量 ────────────────────────────────
+# complete-at 是被 Prompt 以**固定签名** (line, pos) 回调的，拿不到 drive 里
+# 那个 LexState 实例。所以用模块级 $SCOPE-SOURCE 做通道：drive 每次求值后把
+# LexState.accum 同步过来；补全时按需解析并缓存（源码没变就不重扫）。
+#
+# 为什么**不做前缀缩写**给 magic 的教训同样适用于这里：kind-of 靠全名门控
+# 来保护 `%STORE` / `%h<k>` 这类用户哈希不被误判，所以补全只在明确语境
+# （行首无前缀 = Raku）里加关键字，不会去猜 `%` 后面是什么。
+
+our Str $SCOPE-SOURCE is export = q{};
+our Str $SCOPE-PARSED = "\x00";     # 哨兵：与 $SCOPE-SOURCE 不等 → 首次必解析
+our $SCOPE-VARS = ();               # List，带 sigil 的变量名
+our $SCOPE-SUBS  = ();              # List，用户定义的例程名
+
+# 常用关键字 / 类型 / 内建子（裸名补全用）。刻意保持精选：全量关键字表
+# 会让补全列表变成噪声，而 REPL 里高频的就是这些。
+our @RAKU-KEYWORDS = <
+    if else elsif unless with without orelse
+    given when default
+    for loop while until repeat do
+    my our state has does class role enum grammar token rule regex proto
+    sub method multi submethod constant
+    return last next redo try CATCH
+    use need
+    say put print get prompt
+    die warn note fail
+    is also but temp leave
+    Int Num Str Bool Complex Rat List Array Hash Seq Map Pair Range Junction
+    Callable Any Nil True False Whatever Star
+>;
+
+sub is-sigil(Str $c --> Bool) { $c eq q{$} || $c eq q{@} || $c eq q{%} }
+
+# 从 $src 的 $k 处读一个标识符 → (名字, 结束下标)；不是标识符返回 ()。
+# 用一次正则定位而不是逐字符 while：累积缓冲可能很长，逐字符测试在两个
+# 实现上都明显慢。
+#
+# 刻意只用 \w，**不**把 '-' / '\'' 放进字符类，两个原因（都实测踩过）：
+#   1. 字符类里的**裸撇号会被 Raku 当成引号构造的起点**，于是正则扫到后面
+#      某个 ' 才闭合 → 报 "couldn't find final \""，而错误位置指向几百行
+#      之后一个无辜的注释，极难定位（踩过一次，报在 `# ... ('$name')` 上）。
+#   2. 写成 `\w\x27\-` 或 `\w\-` 能过编译，但两后端都**匹配全失败**
+#      （MoarVM 报 "Unrecognized regex metacharacter -"，rakupp 静默不匹配）。
+# 只用 \w 也更贴合 Raku 语义：`$foo-bar` 本来就是 `$foo - bar`（减法），
+# 不是一个叫 foo-bar 的变量。
+sub ident-at(Str $src, Int $k --> List) {
+    return () if $k < 0 or $k >= $src.chars;
+    my $m = $src.substr($k).match(/^ [\w]+ /);
+    return () unless $m;
+    my $name = $m.Str;
+    ($name, $k + $name.chars)
+}
+
+# 声明名提取：从声明关键字**之后**的位置找出它声明的名字。
+# 覆盖 my $x / my Int $x / my $!p / my $.attr / my ($a, @b)。
+sub decl-at(Str $src, Int $from --> List) {
+    my $n = $src.chars;
+    my $k = $from;
+    $k++ while $k < $n and $src.substr($k, 1) ~~ /\s/;
+    return () if $k >= $n;
+
+    # 解构：括号内逐个抓 sigil+名字
+    if $src.substr($k, 1) eq q{(} {
+        my @names;
+        my $depth = 0;
+        while $k < $n {
+            my $d = $src.substr($k, 1);
+            $depth++ if $d eq q{(};
+            if $d eq q{)} {
+                $depth--;
+                last if $depth == 0;
+            }
+            if $depth >= 1 and is-sigil($d) {
+                my $m = $k + 1;
+                $m++ while $m < $n
+                       and ($src.substr($m, 1) eq q{!} or $src.substr($m, 1) eq q{:});
+                my @id = ident-at($src, $m);
+                if @id.elems >= 2 {
+                    @names.push: $d ~ @id[0];
+                    $k = @id[1];
+                    next;
+                }
+            }
+            $k++;
+        }
+        return @names.List;
+    }
+
+    # 带类型：my Int $x —— 跳过类型标识符后若跟 sigil 才算声明
+    my @t = ident-at($src, $k);
+    if @t.elems >= 2 {
+        my $after = @t[1];
+        $after++ while $after < $n and $src.substr($after, 1) ~~ /\s/;
+        $k = $after if $after < $n and is-sigil($src.substr($after, 1));
+    }
+
+    return () if $k >= $n or not is-sigil($src.substr($k, 1));
+    my $m = $k + 1;
+    $m++ while $m < $n
+           and ($src.substr($m, 1) eq q{!} or $src.substr($m, 1) eq q{:});
+    my @id = ident-at($src, $m);
+    return () unless @id.elems >= 2;
+    ($src.substr($k, 1) ~ @id[0]).List
+}
+
+# 词法感知扫描已求值源码，抽出「声明过的名字」。
+# 跳过 '...' / "..." / # 注释：累积缓冲里注释很常见，不跳过会把注释里
+# 的 my/$ 当成声明，产生幽灵补全。
+our sub scan-scope(Str $src --> Hash) is export {
+    my %vars; my %subs;
+    my $n = $src.chars;
+    my $i = 0;
+    my $st = 0;                     # 0 normal | 1 '...' | 2 "..." | 3 # 注释
+    my $SQ = chr(39); my $DQ = chr(34);
+    my $DECL = <my our state has>;
+    my $METH = <sub method>;
+
+    while $i < $n {
+        my $c = $src.substr($i, 1);
+        if $st == 3 { $st = 0 if $c eq "\n"; $i++; next }
+        if $st != 0 {
+            $i++;
+            if $st == 1 and $c eq $SQ {
+                # 单引号串里 '' 是转义
+                if $i < $n and $src.substr($i, 1) eq $SQ { $i++ }
+                else { $st = 0 }
+            }
+            elsif $st == 2 and $c eq $DQ { $st = 0 }
+            next;
+        }
+        if $c eq $SQ { $st = 1; $i++; next }
+        if $c eq $DQ { $st = 2; $i++; next }
+        if $c eq q{#}  { $st = 3; $i++; next }
+
+        if $c ~~ /\w/ {
+            my @id = ident-at($src, $i);
+            if @id.elems >= 2 {
+                my $w = @id[0];
+                if $w (elem) $DECL {
+                    %vars{$_} = 1 for decl-at($src, @id[1]);
+                }
+                elsif $w (elem) $METH {
+                    my $j = @id[1];
+                    $j++ while $j < $n and $src.substr($j, 1) ~~ /\s/;
+                    my @nm = ident-at($src, $j);
+                    %subs{@nm[0]} = 1 if @nm.elems >= 2;
+                }
+                $i = @id[1];
+                next;
+            }
+        }
+        $i++;
+    }
+    { vars => %vars.keys.sort.List, subs => %subs.keys.sort.List }
+}
+
+our sub scope-refresh() {
+    return if $SCOPE-SOURCE eq $SCOPE-PARSED;
+    my $h = scan-scope($SCOPE-SOURCE);
+    $SCOPE-VARS = $h<vars>;
+    $SCOPE-SUBS  = $h<subs>;
+    $SCOPE-PARSED = $SCOPE-SOURCE;
+}
+
+# 作用域变量补全：sigil='$' prefix='na' → ('$name')
+our sub raku-var-names(Str $sigil, Str $prefix --> List) is export {
+    scope-refresh();
+    my @hit = $SCOPE-VARS.grep(*.starts-with($sigil));
+    @hit = @hit.grep(*.substr(1).starts-with($prefix)) if $prefix.chars;
+    # %STORE 是跨格状态的主入口，值得能补出来
+    if $sigil eq q{%} and q{STORE}.starts-with($prefix)
+       and not @hit.grep(* eq q{%STORE}).elems {
+        @hit.push: q{%STORE};
+    }
+    @hit.sort.List
+}
+
+# 用户定义的例程名（裸名）
+our sub user-names(Str $prefix --> List) is export {
+    scope-refresh();
+    my @hit = $SCOPE-SUBS.grep(*.starts-with($prefix)) if $prefix.chars;
+    @hit = $SCOPE-SUBS unless $prefix.chars;
+    @hit.sort.List
+}
+
+our sub raku-keywords(Str $prefix --> List) is export {
+    my @hit = @RAKU-KEYWORDS;
+    @hit = @hit.grep(*.starts-with($prefix)) if $prefix.chars;
+    @hit.sort.List
+}
+
 our sub complete-at(Str $line, Int $where --> List) is export {
     my $pos = $where.defined ?? $where !! $line.chars;
     my $head = $line.substr(0, $pos);
@@ -829,7 +1021,7 @@ our sub complete-at(Str $line, Int $where --> List) is export {
             @words = ($cmd eq 'run' || $cmd eq 'load') ?? file-entries($word) !! ();
         }
         else {
-            @words = <help time load quit run repl>;
+            @words = <help time load quit run repl cd exit>;
         }
     }
     elsif $pc eq $SHELL-PREFIX {
@@ -841,7 +1033,18 @@ our sub complete-at(Str $line, Int $where --> List) is export {
         }
     }
     else {
-        @words = store-keys();
+        # Raku 侧：作用域变量（$a/@rows/%h）+ 用户例程名 + 关键字。
+        # 变量只在**带 sigil** 时补，裸词只补例程名/关键字 —— 这样
+        # `%STORE{...}` 这类以 % 开头的 Raku 代码不会被关键字污染。
+        my $c0 = $word.chars ?? $word.substr(0, 1) !! q{};
+        if is-sigil($c0) {
+            @words = raku-var-names($c0, $word.substr(1));
+        }
+        else {
+            @words = user-names($word);
+            @words.append: raku-keywords($word) if $word.chars;
+        }
+        @words.append: store-keys();
         @words.append: file-entries($word);
     }
 
@@ -1012,6 +1215,8 @@ our sub drive(&read-line, Bool :$color = True --> Int) is export {
         }
         else {
             my $r = eval-cell($src, :index($index), :state($lex-state));
+            # 同步作用域源码，Raku 侧补全（关键字/变量）靠它取已声明的名字
+            $SCOPE-SOURCE = $lex-state.accum;
             if $r.ok {
                 out-line($r.extra-output) if $r.extra-output.chars;
                 $session.record($src, True, $r.value, q{});
