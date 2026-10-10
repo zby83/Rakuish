@@ -438,7 +438,8 @@ our sub kind-of(Str $line --> Str) is export {
         # "未知 magic" 而求不了值——这是早期版本的真实 bug。
         my $name = ($t.substr(1).words[0] // q{});
         return 'magic' if $name eq 'help' || $name eq 'time' || $name eq 'load'
-                      || $name eq 'run' || $name eq 'quit' || $name eq 'repl';
+                      || $name eq 'run' || $name eq 'quit' || $name eq 'repl'
+                      || $name eq 'exit';
         return 'raku';
     }
     return 'shell' if $t.starts-with($SHELL-PREFIX);
@@ -567,6 +568,7 @@ sub magic-handler($name --> Nil) {
         when 'time'  { time-magic($*INPUT) }
         when 'load' { load-magic($*INPUT) }
         when 'quit'  { $*OUT.say(q{bye}) }
+        when 'exit'  { $*OUT.say(q{bye}) }
         when 'run'   { run-magic($*INPUT) }
         when 'repl'  { repl-magic($*INPUT) }
         when 'cd'    { my $a = ($*INPUT ~~ /^ \s* 'cd' \s+ (.*?) \s* $/ ?? ~$0 !! q{}); out-line(change-dir($a)); }
@@ -591,7 +593,7 @@ our sub magic-dispatch(Str $line, :$session) is export {
     my $c = Commands.new(
         :commands( help => &magic-handler, time => &magic-handler,
                    load => &magic-handler, quit => &magic-handler, run => &magic-handler, repl => &magic-handler,
-                   cd => &magic-handler ),
+                   cd => &magic-handler, exit => &magic-handler ),
         :default(&magic-handler),
         :out($*OUT), :err($*ERR),
     );
@@ -600,13 +602,44 @@ our sub magic-dispatch(Str $line, :$session) is export {
 }
 
 our sub magic-help(--> Nil) is export {
-    $*OUT.say(q{%help  本帮助});
-    $*OUT.say(q{%cd   切换目录（%cd [目录]，默认回家；!cd / cd 也行）});
-    $*OUT.say(q{%time  计时求值（%time 表达式 → Out[n] + 耗时框）});
-    $*OUT.say(q{%load  载入文件（%load 文件 [-r A-B] [-s 名称]）});
-    $*OUT.say(q{%run   运行脚本文件});
-    $*OUT.say(q{%repl  会话记录（%repl / off / on / clear）});
-    $*OUT.say(q{%quit  退出});
+    my @lines = (
+        'Rakuish · 命令总览',
+        '═════════════════════════════════════════════════════════════',
+        '',
+        '输入模式（按行首第一个非空白字符判定）',
+        '  %命令    魔法命令（见下）',
+        '  !命令    shell：直通报文，流式输出、保留 ANSI 颜色',
+        '  `命令`   反引号 shell：捕获 stdout 作为本格的值',
+        '            （显示在 Out[n]，并存入 %STORE<_>）',
+        '  其它     当 Raku 求值（my 变量跨行、跨格持久）',
+        '',
+        '魔法命令（% 后跟完整命令名；不支持缩写，以免 %h<k> 这类哈希被误判）',
+        '  %help    显示本总览',
+        '  %time    计时求值：%time 表达式 → Out[n] + 耗时',
+        '  %load    载入文件进当前工作区：%load 文件 [-r A-B] [-s 名称]',
+        '  %run     运行脚本：%run [--numbers|-n] 脚本.sh',
+        '  %repl    会话记录开关：%repl [off|on|clear]',
+        '  %cd      切换目录：%cd [目录]（默认回家）',
+        '  %quit    退出（别名 %exit）',
+        '',
+        '内建命令（直接写，不经 %）',
+        '  cd       切换目录（裸 cd / !cd / %cd 三种写法等价）',
+        '  ls       彩色列出当前目录（!ls 则走真实 shell 并补 --color）',
+        '  ll       彩色长列表（含类型字符与大小）',
+        '',
+        '跨格状态 / 特殊变量',
+        '  %STORE       跨格共享哈希（our %STORE）；%STORE<_> 是最近一次反引号捕获',
+        '  store-set/get/keys   访问 %STORE 的例程',
+        '  Out[n] / In[n]   第 n 格的求值结果 / 输入（仅成功才编号）',
+        '  my $x        在会话内持久，后续格可直接引用',
+        '',
+        '快捷键',
+        '  块续行    含未闭合 { 时自动续行（提示符变 ....1>），括号平衡后回车执行',
+        '  ↑ / ↓     历史翻查（跨会话持久，~/.rakuish-history）',
+        '  Ctrl-C    中断当前 cell',
+        '  Ctrl-D    或 %quit 退出',
+    );
+    $*OUT.say(@lines.join("\n"));
 }
 
 # ── 慢档 ─────────────────────────────────────────────────────────────
@@ -955,7 +988,7 @@ our sub drive(&read-line, Bool :$color = True --> Int) is export {
             my $cmd = strip-prefix($src);
             magic-dispatch($cmd, :session($session));
             log-parts(@parts);
-            if $cmd eq q{quit} {
+            if $cmd eq q{quit} || $cmd eq q{exit} {
                 $session.request-exit(0);
                 last;
             }
