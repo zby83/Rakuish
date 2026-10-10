@@ -67,7 +67,8 @@ use Rakuish::Platform;
 # 同一个类在脚本顶层 `use Commands` 后new 出来是正常的。
 use Commands;
 use Rakuish::Slow;   # 慢档：让真 sh 跑 shell
-use NativeCall;      # cd 内建需要真正的 chdir 系统调用（两后端一致）
+use NativeCall;
+use Terminal::ANSIColor;  # ls 内建给目录列表上色（用户要求）      # cd 内建需要真正的 chdir 系统调用（两后端一致）
 sub chdir-native(Str $p --> int32) is native is symbol<chdir> { * }
 
 # ── ANSI 颜色（终端原样透传，两实现已验证；非 tty 不影响逻辑）──
@@ -523,14 +524,17 @@ our sub loop-new(--> Loop) is export { Loop.new }
 our sub welcome-text(Str $editor, Bool :$color = False --> Str) is export {
     # ASCII art 标题
     my @banner = (
-        '┌───┐  ╱╲   │ ╱   │   │   │   ┌───┐ │   │',
-        '│   │ ╱  ╲  │╱    │   │   │   │     │   │',
-        '├───┤ │  │  ├─    │   │   │   ├───┐ ├───┤',
-        '│ ╲   │  │  │ ╲   │   │   │       │ │   │',
-        '│  ╲  └──┘  │  ╲  └───┘   │   └───┘ │   │',
+        '  Rakuish',
+        '  ─────────────────────────────────────',
     );
-    my $banner = @banner.join("\n");
-    $banner = $C-BCYAN ~ $banner ~ $C-RESET if $color;
+    my @banner-colored = @banner.map: -> $ln {
+        $color
+            ?? ($ln.starts-with('  Rakuish')
+                    ?? $C-BCYAN ~ $ln ~ $C-RESET
+                    !! $C-DIM ~ $ln ~ $C-RESET)
+            !! $ln;
+    };
+    my $banner = @banner-colored.join("\n");
     my $sub   = $color ?? $C-DIM ~ 'Rakuish · 双语言交互式 REPL —— shell 脚本 + Raku 语句' ~ $C-RESET
                       !! 'Rakuish · 双语言交互式 REPL —— shell 脚本 + Raku 语句';
     $banner ~ "\n" ~ $sub ~ "\n"
@@ -609,6 +613,16 @@ our sub magic-help(--> Nil) is export {
 # `!cmd` / `!cmd --numbers` 两种：
 #   · 默认**直通** —— 不捕获，于是流式与原生 ANSI 都保住（这是免费��）
 #   · `--numbers` 才捕获并给行号标注（加工必然失去流式，不可兼得）
+# ls 走真实 shell 时补 --color=always，让 GNU ls 自己上色（仅当未显式指定 --color）。
+our sub ls-colorize(Str $cmd --> Str) is export {
+    my $real = $cmd.trim;
+    return $real if $real eq q{} || $real.contains('--color');
+    return $real unless $real eq 'ls' || $real.starts-with('ls ');
+    my $sp = $real.index(' ');
+    $sp.defined ?? $real.substr(0, $sp) ~ ' --color=always ' ~ $real.substr($sp + 1)
+                !! $real ~ ' --color=always';
+}
+
 our sub shell-dispatch(Str $cmd --> Nil) is export {
     # 选项写**前置**：先写选项、再写命令。理由与 IPython 的 magic 一致——
     # 前缀在一行开头一眼看得见；写成末尾时分不清是选项还是
@@ -621,7 +635,7 @@ our sub shell-dispatch(Str $cmd --> Nil) is export {
     #     （No return arguments allowed ...）
     # → 结构化写法两边都过。
     my $want-numbers = False;
-    my $real = $cmd.trim;
+    my $real = ls-colorize($cmd.trim);
     # 长度按常量算，不手数 —— 我手数成 13（实际 11），把命令切成了
     # ntf ...，症状是 sh 报 "ntf: not found"，完全看不出是切多了。
     my $opt = '--numbers ';
@@ -701,6 +715,54 @@ our sub change-dir(Str $target, Bool :$color = False --> Str) is export {
     return ($color ?? $C-GREEN !! q{})
         ~ "cd → " ~ $*CWD.Str
         ~ ($color ?? $C-RESET !! q{});
+}
+
+# ── ls / ll 彩色内建 ───────────────────────────────────────────────
+# 用户觉得 ls 纯白太丑：用 Terminal::ANSIColor 给目录项按类型上色。
+# 仅拦截裸写 ls/ll（无 !/% 前缀）；带选项的 !ls 仍走真实 shell（会补 --color=always）。
+sub human-size(Int $bytes --> Str) {
+    my @u = <B K M G T P>;
+    my $i = 0;
+    my $n = $bytes.Num;
+    while $n >= 1024 && $i < @u.elems - 1 { $n /= 1024; $i++ }
+    $i == 0 ?? "{$bytes}{@u[0]}" !! sprintf('%.1f%s', $n, @u[$i])
+}
+
+our sub list-dir-colored(Str $arg, Bool :$long = False, Bool :$color = False --> Str) is export {
+    my $raw = $arg.trim;
+    my $dir = $raw eq q{}
+        ?? $*CWD
+        !! do {
+            my $exp = expand-path($raw);
+            $exp.IO.is-absolute ?? $exp.IO !! $*CWD.add($exp)
+        };
+    unless $dir.d {
+        return ($color ?? $C-RED !! q{}) ~ "ls: 不是目录或不存在: {$dir.Str}"
+             ~ ($color ?? $C-RESET !! q{});
+    }
+    my @entries = $dir.dir
+        .grep(-> $e { !$e.basename.starts-with(q{.}) })
+        .sort(*.basename);
+    if @entries.elems == 0 {
+        return ($color ?? $C-DIM !! q{}) ~ "(空目录)" ~ ($color ?? $C-RESET !! q{});
+    }
+    my @lines;
+    for @entries -> $e {
+        my $name = $e.basename;
+        my ($c, $glyph);
+        if $e.l { $c = 'cyan';           $glyph = '@' }
+        elsif $e.d { $c = 'bold blue'; $glyph = '/' }
+        elsif $e.x { $c = 'bold green'; $glyph = '*' }
+        else        { $c = 'reset';         $glyph = q{} }
+        my $disp = $name ~ $glyph;
+        if $long {
+            my $t = $e.l ?? 'l' !! $e.d ?? 'd' !! '-';
+            my $size = $e.f ?? human-size($e.s) !! q{};
+            $disp = "$t " ~ $disp ~ ($size ?? "  $size" !! q{});
+        }
+        @lines.push($color ?? colored($disp, $c) !! $disp);
+    }
+    @lines.join("\n")
 }
 
 our sub complete-at(Str $line, Int $where --> List) is export {
@@ -873,6 +935,17 @@ our sub drive(&read-line, Bool :$color = True --> Int) is export {
             my $cd-msg = change-dir($cd-target, :color($color));
             out-line($cd-msg);
             $session.record($src, True, $cd-msg, q{});
+            log-parts(@parts);
+            $session.advance;
+            next;
+        }
+
+        # ── ls/ll 内建：彩色目录列表（纯白太丑）──
+        if $src ~~ /^ \s* [ 'ls' | 'll' ] [ \s+ (.*?) ]? \s* $/ {
+            my $cmd = $src.words[0];
+            my $out = list-dir-colored(($0 // '').Str, :long($cmd eq 'll'), :color($color));
+            out-line($out);
+            $session.record($src, True, $out, q{});
             log-parts(@parts);
             $session.advance;
             next;
