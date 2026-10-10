@@ -67,6 +67,8 @@ use Rakuish::Platform;
 # 同一个类在脚本顶层 `use Commands` 后new 出来是正常的。
 use Commands;
 use Rakuish::Slow;   # 慢档：让真 sh 跑 shell
+use NativeCall;      # cd 内建需要真正的 chdir 系统调用（两后端一致）
+sub chdir-native(Str $p --> int32) is native is symbol<chdir> { * }
 
 # ── ANSI 颜色（终端原样透传，两实现已验证；非 tty 不影响逻辑）──
 our Str $C-RESET = "\e[0m";
@@ -687,14 +689,17 @@ our sub change-dir(Str $target, Bool :$color = False --> Str) is export {
             ~ "cd: 不是目录或不存在: $expanded"
             ~ ($color ?? $C-RESET !! q{});
     }
-    try {
-        $*CWD = $abs;
-        return ($color ?? $C-GREEN !! q{})
-            ~ "cd → " ~ $*CWD.Str
+    # 真正的 chdir 系统调用：MoarVM 上 $*CWD= 会顺带 chdir，rakupp 上不会，
+    # 故两后端统一用 native chdir 切换进程目录，再同步 $*CWD 变量供提示符显示
+    my $rc = chdir-native($abs.Str);
+    if $rc != 0 {
+        return ($color ?? $C-RED !! q{})
+            ~ "cd: 无法切换: {$abs.Str}"
             ~ ($color ?? $C-RESET !! q{});
     }
-    return ($color ?? $C-RED !! q{})
-        ~ "cd: 无法切换: {$abs.Str}"
+    $*CWD = $abs;   # 同步变量（rakupp 上 $*CWD= 不改进程目录，仅更新变量）
+    return ($color ?? $C-GREEN !! q{})
+        ~ "cd → " ~ $*CWD.Str
         ~ ($color ?? $C-RESET !! q{});
 }
 
