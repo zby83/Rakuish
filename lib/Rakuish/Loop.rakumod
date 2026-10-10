@@ -1066,43 +1066,96 @@ our sub raku-keywords(Str $prefix --> List) is export {
     @hit.sort.List
 }
 
-our sub complete-at(Str $line, Int $where --> List) is export {
-    my $pos = $where.defined ?? $where !! $line.chars;
-    my $head = $line.substr(0, $pos);
-    my $post = $line.substr($pos);
+# 路径补全的引号处理。含空格或元字符的路径直接插进命令行会破：实测目录
+# 里有 `a file with space.txt` 时，补全 `/tmp/rk comp dir/a fi` **返回空候选**
+# （用户已经敲了带空格的前缀，匹配不上任何文件名），而 bash/zsh/fish 都会补成
+# 引号包起来的形式。
+#
+# 用单引号：Raku 里只有 '' 需要转义，sh 里也是最安全的通用选择（双引号会让
+# $ ` \ 继续被解释）。不需要引号的路径原样返回 —— 把普通路径也裹上引号会让
+# 输出变丑，且 `change-dir` 之外的调用方未必剥引号。
+our sub path-needs-quote(Str $p --> Bool) is export {
+    # **不包含 `~`**：它几乎只出现在开头的屋目展开前缀，而包上引号会**阻止展开**
+    # （即 `sh -c "'~/x'"` 不会展开），等于把好路径弄坏。它出现在其位时构成的异常
+    # 可以用 `\` 转义，不应该由补全来代替。
+    for $p.comb -> Str $c {
+        return True if index(q{ '"\`$&|;<>(){}[]*?!$#}, $c).defined;
+    }
+    False
+}
 
-    my $pc = q{};
-    if $head.starts-with($MAGIC-PREFIX) { $pc = $MAGIC-PREFIX }
-    elsif $head.starts-with($SHELL-PREFIX) { $pc = $SHELL-PREFIX }
-    elsif $head.starts-with($BACKTICK) { $pc = $SHELL-PREFIX }   # 反引号走 shell 补全
+our sub quote-path(Str $p --> Str) is export {
+    return $p unless path-needs-quote($p);
+    q{'} ~ $p.subst(q{'}, q{''}, :g) ~ q{'}
+}
 
-    my $rest = $pc ?? $head.substr(1) !! $head;
-
+# ── 补全的「词」边界 ───────────────────────────────────────
+# 原来只用「最后一个空格」切词。这对**含空格的路径**是错的：实测
+# `cat /tmp/rk dbg dir/pl` 被切成 `dir/pl` —— 变成相对路径、找错目录，
+# 补全**一个候选都没有**（而 `/tmp/rk` 那一级是能补出来的）。
+#
+# 修法不是「换成另一种切法」（那会让 `say hello world` 把整行当成一个词），
+# 而是**两个都试**：先按原来的空格切；只有在它**一个候选都没有**、且这一段
+# 里含 `/`（说明确实在补路径）时，才再试把空格也算进词里的扩展版本。
+# 用「有没有候选」来选，所以原本能补全的输入一个都不会退化。
+our sub word-tries(Str $rest --> List) is export {
+    # 返回每个元素为 Hash（prefix / word），**不是二元组**：实测这两个后端上
+    # `my @a = ($x, $y).List` 会把完整 List **摊平**成两个字符串，取第一个就拿错了。
+    # 另外**不能把 `{ ... }` 放在 `??` 后面**（Raku 会当成 Block/thunk 而不是 Hash）。
     my $sp = $rest.rindex(q{ });
-    my ($word-lead, $word);
-    if $sp.defined {
-        $word-lead = $rest.substr(0, $sp + 1);
-        $word = $rest.substr($sp + 1);
-    }
-    else {
-        $word-lead = q{};
-        $word = $rest;
-    }
-    my $lead = $pc ~ $word-lead;
+    my @tries;
+    my $word-start = $sp.defined ?? $sp + 1 !! 0;
+    @tries.push: { prefix => $rest.substr(0, $word-start), word => $rest.substr($word-start) };
 
+    # 后面再给出若干个「把空格也吃进词里」的扩展版本，交给调用方按「有没有候选」挑。
+    # 只在整行出现路径分隔线时才尝试，否则纯多做无用事。
+    return @tries unless $rest.contains(q{/});
+    my $hard = q{;|&(){}[]`'=",$<>'};
+    my $i = $word-start;
+    my $n = 0;
+    while $i > 0 and $n < 6 {
+        # 跳过与当前词之间的空格
+        my $seg-end = $i - 1;
+        $seg-end-- while $seg-end > 0 and $rest.substr($seg-end, 1) eq q{ };
+        last if $seg-end <= 0;
+        # 从上一段的末尾左移到**它的起点**：每次恰好吞掉整个词。
+        # （一开始逐字符左扫会停位错一格，吃掉了词尾那个字符。）
+        my $k = $seg-end;
+        $k-- while $k > 0
+                 and $rest.substr($k, 1) ne q{ }
+                 and not index($hard, $rest.substr($k, 1)).defined;
+        last if $k <= 0;
+        my $w = $rest.substr($k + 1);
+        last if $w eq @tries[0]<word>;
+        @tries.push: { prefix => $rest.substr(0, $k + 1), word => $w };
+        $i = $k + 1;
+        $n++;
+    }
+    @tries
+}
+
+# 按词收候选。返回 Hash: words=候选列表, is-path=哪些是文件路径。
+# 「哪些是路径」必须精确标记：只有它们插入前才加引号，变量候选（$name/@rows）
+# 加了引号就变成 '$name' 而归属错误。
+our sub gather-candidates(Str $pc, Str $rest, Str $word, Bool $sp-def --> Hash) is export {
     my @words;
+    my %is-path;
+
     if $pc eq $MAGIC-PREFIX {
-        if $sp.defined {
+        if $sp-def {
             my $cmd = $rest.words[0] // q{};
-            @words = ($cmd eq 'run' || $cmd eq 'load') ?? file-entries($word) !! ();
+            my @f = ($cmd eq 'run' || $cmd eq 'load') ?? file-entries($word) !! ();
+            @words = @f;
+            %is-path{$_} = 1 for @f;
         }
         else {
             @words = <help time load quit run repl cd exit>;
         }
     }
     elsif $pc eq $SHELL-PREFIX {
-        if $sp.defined {
+        if $sp-def {
             @words = file-entries($word);
+            %is-path{$_} = 1 for @words;
         }
         else {
             @words = shell-command-names();
@@ -1121,13 +1174,77 @@ our sub complete-at(Str $line, Int $where --> List) is export {
             @words.append: raku-keywords($word) if $word.chars;
         }
         @words.append: store-keys();
-        @words.append: file-entries($word);
+        my @f = file-entries($word);
+        @words.append: @f;
+        %is-path{$_} = 1 for @f;
     }
 
+    { words => @words, is-path => %is-path }
+}
+
+our sub complete-at(Str $line, Int $where --> List) is export {
+    # 锁制越界的光标位置：越界时 `substr` 会直接抛异常，整个补全崱崩了。
+    my $pos = $where.defined ?? $where !! $line.chars;
+    $pos = $line.chars if $pos > $line.chars;
+    $pos = 0 if $pos < 0;
+    my $head = $line.substr(0, $pos);
+    my $post = $line.substr($pos);
+
+    my $pc = q{};
+    if $head.starts-with($MAGIC-PREFIX) { $pc = $MAGIC-PREFIX }
+    elsif $head.starts-with($SHELL-PREFIX) { $pc = $SHELL-PREFIX }
+    elsif $head.starts-with($BACKTICK) { $pc = $SHELL-PREFIX }   # 反引号走 shell 补全
+
+    my $rest = $pc ?? $head.substr(1) !! $head;
+
+    my $sp = $rest.rindex(q{ });
+
     my @out;
-    for @words -> $c {
-        next unless $c.starts-with($word);
-        @out.push($lead ~ $c ~ $post);
+    for word-tries($rest) -> $t {
+        my $pfx = $t<prefix>;
+        my $w   = $t<word>;
+
+        # 上文里可能已经敲了半个引号（`cat 'my fi`）。剥掉再匹配、输出时补回去
+        # —— 以引号开头的词永远匹配不上任何文件名。
+        my $pre-quote = q{};
+        my $mw = $w;
+        if $mw.starts-with(q{'}) or $mw.starts-with(q{"}) {
+            $pre-quote = $mw.substr(0, 1);
+            $mw = $mw.substr(1);
+        }
+
+        my $g = gather-candidates($pc, $rest, $mw, $sp.defined);
+
+        # 候选遍历改成**按下标**：实测 `for $g<words> -> $c` 只迭代一次且拿到的是
+        # 整个 Array（而 `.elems` 又是对的）。下标访问在两个后端上语义确定，不受这类容器奇异影响。
+        # 参考不能搬迁到数组变量：`my @cand = <Array>` 在这两个后端上会把整个
+        # Array 当成**一个元素**塞进去（已排锞三次）。用标量持有视图、下标访问。
+        # 上文里是否已经有个未闭合的引号（`cat 'my fi`）。有的话当前面那个引号
+        # 就是它自己，我们只补上**闭合**的那一个，不能再包一层引号出来
+        # （否则会得到 `cat ''/path/with space.txt'` 的双引号。
+        my $before = $pc ~ $pfx ~ $pre-quote;
+        my $q = q{};
+        if $before.chars {
+            my $last = $before.substr($before.chars - 1, 1);
+            $q = $last if $last eq q{'} or $last eq q{"};
+        }
+
+        my $cands = $g<words>;
+        for ^$cands.elems -> $ci {
+            my $c = $cands[$ci];
+            next unless $c.starts-with($mw);
+            # 只给**路径**加引号，且 `%magic` 分支不加：那里后面跟的是
+            # `%load` / `%run` 自己要读的文件名，引号会被当成文件名的一部分。
+            my $shown = $c;
+            if $g<is-path>{$c} and $pc ne $MAGIC-PREFIX {
+                $shown = $q.chars ?? ($c ~ $q) !! quote-path($c);
+            }
+            @out.push($before ~ $shown ~ $post);
+        }
+
+        # 第一种切法有候选就用它 —— 扩展切法只是**兜底**，所以原本能补全的
+        # 输入不会因为这次改动退化。
+        last if @out.elems;
     }
     @out.List
 }
@@ -1189,6 +1306,19 @@ sub shell-command-names(--> List) {
 # 返回的 Callable 接受提示符、忽略它，按顺序给出元素；取完返回 Nil
 # （等价于 Ctrl-D）。**提示符被忽略** —— 脚本模式下没有终端，
 # 提示符只是被构造出来走个形。
+# 历史去重：**连续重复**的命令只留一条，对齐 bash 的 HISTCONTROL=ignoredups
+# 以及 zsh / fish 的默认行为。不去重的话，连按 ↑ 会翻出一串一模一样的行。
+# 非连续的重复（上一句那句相同的）仍然保留 —— 那是用户有意重复执行的。
+#
+# 做成纯函数而不是内联：@history 是 drive 的局部变量，内联逻辑没法单测。
+our sub push-history(@hist is copy, Str $line --> List) is export {
+    return @hist.List if @hist.elems and @hist[*-1] eq $line;
+    # 注意用 `push` 而不是 `(@hist, $line)`：逗号表达式在这两个后端上**不摊平**
+    # 数组，实测会把整个数组当成一个元素塞进去（返回 [[..], "line"] 这种嵌套）。
+    @hist.push: $line;
+    @hist.List
+}
+
 our sub reader-from(*@script --> Callable) is export {
     my $cursor = 0;
     # Deliberately NO `--> Str`: returning Nil once the script is exhausted is
@@ -1254,8 +1384,10 @@ our sub drive(&read-line, Bool :$color = True,
         out-line(command-record($index, $src, :$color)) if $color;
 
         # 历史只记**首行**（记全部片段会把 `say 1;` 也存进去，
-        # 上下键翻出来是碎的）
-        @history.push: $first;
+        # 上下键翻出来是碎的）。只去掉**连续重复**（对齐 bash 的
+        # HISTCONTROL=ignoredups / zsh / fish 的默认行为）：上连按 ↑ 会翻出一串一模一样的行，
+        # 很难用。非连续的重复（上辆提一句相同的）仍然保留。
+        @history = push-history(@history, $first);
 
         # ── cd 内建：改 REPL 自己的 cwd（shell 子进程的 cd 不会回写）──
         # 同时支持裸 `cd`、带 `!` 的 `!cd`、以及 `%cd` 三种写法。

@@ -458,8 +458,16 @@ our sub render-error(CellResult $r, Bool :$color = False --> Str) is export {
 # 所以**以消息关键词为主**、异常类型名为辅来判定，保证双后端一致。
 our sub classify-error($e --> Str) {
     return '运行时错误' unless defined $e;
-    my $t = try { $e.^name } // '';
-    my $m = try { $e.message } // '';
+    # 容错分类的访问器在**两个后端**上都可能拿到 `Any` 类型对象
+    # （当异常涉及**多个**未声明符号时如 `cattt META6.json`，MoarVM 上
+    # 实测会返回 `Any`）。把它当字符串用就会打
+    # "Use of uninitialized value of type Any" 的噪声，污染整个错误块。
+    my $t = q{};
+    my $nm = try { $e.^name };
+    $t = $nm.Str if $nm.defined and $nm !=== Any;
+    my $m = q{};
+    my $ms = try { $e.message };
+    $m = $ms.Str if $ms.defined and $ms !=== Any;
     return '语法错误'   if $m ~~ /compiling|SORRY|parse|Missing\s+required|Unexpected|Adjacent|Precedence|Confused/;
     return '未定义名称' if $m ~~ /Undeclared|Undefined\s+routine|not\s+declared|Unknown\s+macro|never\s+declared/;
     return '下标错误'   if $m ~~ /does\s+not\s+support\s+associative|Positional|out\s+of\s+range|index\s+out/;
@@ -479,7 +487,9 @@ our sub classify-error($e --> Str) {
 our sub clean-message($e --> Str) {
     return '（无异常对象）' unless defined $e;
     my $g = try { $e.gist };
-    return '（取消息失败）' if $! or !defined $g;
+    # 同上：`gist` 也可能拿到 `Any` 类型对象，后面对它做 `.lines`
+    # 会又触发一次同样的未初始化警告。
+    return '（取消息失败）' if $! or not defined $g or $g === Any;
     # 注意：过滤必须用正则；正则里不能有空格（Raku 默认 sigspace），
     # 所以所有 alternation 都写成无空格的 `a|b|c`。
     my @keep = $g.lines.grep({
