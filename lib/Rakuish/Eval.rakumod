@@ -399,48 +399,99 @@ our sub render-shell-capture(Int $n, Str $val, Bool :$color = False --> Str) is 
 
 # ── 错误渲染 ──────────────────────────────────────────────────────────
 
-# 异常 → 多行、分级的错误块。
-# 刻意**不做**"带caret 的源码摘录"：两个实现都不给可靠的位置信息
-#（MoarVM 的 EVAL 编译错误只在消息里，rakupp 连 `<HERE>` 都没有），
-# 与其渲染一个假的 caret，不如给"消息 + 出错的那一行源码"。
-our sub render-error(CellResult $r, Bool :$color = False --> Str) is export {
-    my $head = paint('err', '错误', $color) ~ ': ' ~ clean-message($r.error);
-    my @out = $head;
+# 错误块自己的配色（与值渲染的 %COLOR 解耦：错误需要更多层级——
+# 头 / 类别 / 消息 / 源码 / 提示各一档）。
+our %ERR-COLOR = (
+    'head'   => "\e[1m\e[31m",   # "错误" 标签：粗红
+    'kind'   => "\e[90m",        # 错误类别：暗灰
+    'msg'    => "\e[0m",         # 消息正文：保持默认可读
+    'src'    => "\e[36m",        # 出错源码：青
+    'gutter' => "\e[90m",        # 源码行首标记
+    'hint'   => "\e[90m",        # 提示：暗灰
+    'reset'  => "\e[0m",
+);
 
+sub e-paint(Str $k, Str $t, Bool $color --> Str) {
+    return $t unless $color;
+    my $c = %ERR-COLOR{$k} // '';
+    $c ?? $c ~ $t ~ %ERR-COLOR<reset> !! $t
+}
+
+# 异常 → 多行、分级的错误块：
+#     错误 · 类别
+#       消息正文（可能多行，不再截断到一行）
+#
+#       » 出错的那一行源码
+#
+#       提示: 下一步建议
+# 刻意不做"带 caret 的源码摘录"：两个实现都没有可靠的列号
+#（MoarVM 的 EVAL 编译错误只在消息里，rakupp 连 <HERE> 都没有、`.column` 是 Any），
+# 与其渲染一个假的 caret，不如把"完整（过滤后）消息 + 出错行 + 分类 + 提示"做扎实。
+our sub render-error(CellResult $r, Bool :$color = False --> Str) is export {
+    my $e    = $r.error;
+    my $kind = classify-error($e);
+    my $msg  = clean-message($e);
+
+    my @out;
+    # 头部：粗红「错误」+ 暗灰「· 类别」
+    @out.push: e-paint('head', '错误', $color) ~ e-paint('kind', " · {$kind}", $color);
+    # 消息正文（可能多行），逐行缩进
+    for $msg.lines -> $ml {
+        @out.push: '  ' ~ e-paint('msg', $ml, $color);
+    }
+    # 出错的那一行源码
     my $bad = offending-line($r.source);
     if $bad.defined {
         @out.push: '';
-        @out.push: '  ' ~ $bad;
-        @out.push: '  ' ~ hint-for($r);
+        @out.push: e-paint('gutter', '  » ', $color) ~ e-paint('src', $bad, $color);
     }
+    # 下一步提示
+    @out.push: '';
+    @out.push: e-paint('hint', '  提示: ' ~ hint-for($r), $color);
     @out.join("\n")
 }
 
-# 从异常的 gist 里挑出"人话"那几行。
+# 给异常分一个简短的中文类别，便于一眼定位问题性质。
+# 两个实现的异常类型名（X::Undeclared::Symbols 等）和消息措辞都不同，
+# 所以**以消息关键词为主**、异常类型名为辅来判定，保证双后端一致。
+our sub classify-error($e --> Str) {
+    return '运行时错误' unless defined $e;
+    my $t = try { $e.^name } // '';
+    my $m = try { $e.message } // '';
+    return '语法错误'   if $m ~~ /compiling|SORRY|parse|Missing\s+required|Unexpected|Adjacent|Precedence|Confused/;
+    return '未定义名称' if $m ~~ /Undeclared|Undefined\s+routine|not\s+declared|Unknown\s+macro|never\s+declared/;
+    return '下标错误'   if $m ~~ /does\s+not\s+support\s+associative|Positional|out\s+of\s+range|index\s+out/;
+    return '类型错误'   if $m ~~ /Cannot\s+convert|does\s+not\s+support|Type\s+check|expected\s+.+but\s+got|did\s+not\s+pass|cannot\s+be\s+used/;
+    return '类型错误'   if $t ~~ /TypeCheck|Numeric/;
+    '运行时错误'
+}
+
+# 从异常的 gist 里挑出"人话"那几行（保留**全部**有用行，不再只取首行）。
 # 两个实现的完整 gist 都长这样（以 MoarVM 为例）：
-#     ===SORRY!=== Error while compiling /home/x/EVAL_2     ← 内部临时文件，扔掉
-#     Undeclared routine:                                   ← 有用
-#         twice used at line 1                              ← 有用
-#     in block <unit> at ... line N                         ← 栈回溯，扔掉
-# 所以规则是：丢掉含 `===SORRY`、`in block <unit> at`、`^at ` 、`^---->` 的行，
-# 其余留下，并把剩下的内部路径替换成 `Rakuyour code`。
+#     ===SORRY!=== Error while compiling EVAL_0      ← 内部临时文件，扔掉
+#     Undeclared routine:                            ← 有用
+#         twice used at line 1                       ← 有用（变量名 + 位置）
+#     in block <unit> at ... line N                  ← 栈回溯，扔掉
+# 过滤规则：丢掉含 `===SORRY`、行首 `in `（栈回溯）、行首 `at `、行首 `------>`、
+# 以及纯空白行；其余逐行 trim 后保留（缩进信息本就无关紧要）。
 our sub clean-message($e --> Str) {
     return '（无异常对象）' unless defined $e;
     my $g = try { $e.gist };
     return '（取消息失败）' if $! or !defined $g;
-    # 注意：右边写**字符串**是字面相等（`!~~ 'SORRY'` 只排除"整行恰好等于 SORRY"），
-    # 所以过滤必须用正则。注意正则里不能有空格（Raku 默认 sigspace）。
+    # 注意：过滤必须用正则；正则里不能有空格（Raku 默认 sigspace），
+    # 所以所有 alternation 都写成无空格的 `a|b|c`。
     my @keep = $g.lines.grep({
         $_ !~~ /SORRY/
-        && $_ !~~ /in\s+block\s+\x3Cunit\x3E/
-        && $_ !~~ /^at\s/
-        && $_ !~~ /^\x2D\x2D/
+        && $_ !~~ /^\s*in\s/          # 栈回溯：in block <unit> at … / in method …
+        && $_ !~~ /^at\s/             # 栈回溯：at …
+        && $_ !~~ /^\x2D\x2D/         # 分隔线 ------>
+        && $_ !~~ /^\s*$/             # 纯空白行
     }).map(*.trim).grep(* ne '');
     return '（异常消息为空）' unless @keep.elems;
-    @keep[0];
+    @keep.join("\n")
 }
 
-# 出错的那一行源码（多行 cell 里挑第一行非空的，够用且不会猜错）。
+# 出错的那一行源码（多行 cell 里挑第一行非空的；没有可靠行号，不瞎猜行数）。
 our sub offending-line(Str $src --> Str) {
     my @lines = $src.lines.grep(*.trim ne '');
     return Nil unless @lines.elems;
@@ -452,14 +503,20 @@ our sub hint-for(CellResult $r --> Str) {
     my $m = clean-message($r.error);
     # 同一个意思、两种措辞：MoarVM 说 `Undeclared routine:`，
     # rakupp 说 `Undefined routine '...'`。提示逻辑要同时认这两个。
-    if $m ~~ /Undeclared\s+routine|Undefined\s+routine/ {
+    if $m ~~ /Undeclared\s+routine|Undefined\s+routine|not\s+declared|never\s+declared/ {
         return '这个名字不存在。如果是 shell 命令，在前面加 ! 试试。';
     }
-    if $m ~~ /'/' / {
-        return '引号没闭合（或多了）。';
+    if $m ~~ /does\s+not\s+support\s+associative|Positional|out\s+of\s+range|index\s+out/ {
+        return '下标用错了容器：数组用 @a[0]，哈希才用 %h<key>。';
     }
-    if $m ~~ /Missing\s+block|Missing\s+required\s+term/ {
-        return '语法不完整 —— 可以在上一行末尾加 ! 前缀改用 shell，或补全这一行。';
+    if $m ~~ /Cannot\s+convert|does\s+not\s+support|expected\s+.+but\s+got|Type\s+check/ {
+        return '类型不匹配：检查运算符/调用两边的类型，必要时显式 coerce（如 +$x、~$x）。';
+    }
+    if $m ~~ /parse|Missing\s+required\s+term|Unexpected|Confused/ {
+        return '语法不完整或有错 —— 可以补全这一行，或在行首加 ! 改用 shell。';
+    }
+    if $m ~~ /unterminated|find\s+final|couldn.t\s+find/ {
+        return '引号（或括号）没闭合。';
     }
     '错误只影响这一个 cell；会话还在，输入 _ 可以看上一个结果。';
 }
