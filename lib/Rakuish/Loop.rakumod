@@ -612,6 +612,8 @@ our sub magic-help(--> Nil) is export {
         '  `命令`   反引号 shell：捕获 stdout 作为本格的值',
         '            （显示在 Out[n]，并存入 %STORE<_>）',
         '  其它     当 Raku 求值（my 变量跨行、跨格持久）',
+        '            求值失败且首个词是 PATH 里的命令时，自动转交 shell',
+        '            （所以 `git status` 直接打就行；关掉见 ~/.rakuishrc 的 auto-shell）',
         '',
         '魔法命令（% 后跟完整命令名；不支持缩写，以免 %h<k> 这类哈希被误判）',
         '  %help    显示本总览',
@@ -634,7 +636,8 @@ our sub magic-help(--> Nil) is export {
         '  my $x        在会话内持久，后续格可直接引用',
         '',
         '配置文件',
-        '  ~/.rakuishrc   key = value（# 注释），可用：color / replay / history',
+        '  ~/.rakuishrc   key = value（# 注释）。可用：color / replay / history',
+        '                / auto-shell（关掉「Raku 失败自动转交 shell」）',
         '                优先级：默认值 < 配置文件 < 环境变量（NO_COLOR 强制关颜色）',
         '',
         '快捷键',
@@ -659,6 +662,75 @@ our sub ls-colorize(Str $cmd --> Str) is export {
     my $sp = $real.index(' ');
     $sp.defined ?? $real.substr(0, $sp) ~ ' --color=always ' ~ $real.substr($sp + 1)
                 !! $real ~ ' --color=always';
+}
+
+# ── 自动回退 shell ───────────────────────────────────────────────────
+# 裸敲 `git status` / `echo hi` / `pwd` 时，用户（合理地）期望像在 fish/zsh/
+# nushell 里那样直接执行。Rakuish 原本一律当 Raku 求值，于是报「未定义名称」，
+# 逼人加 `!`。这里的做法是：**先照常求值，只在失败之后**才考虑转交 shell。
+#
+# 为什么是「先求值再回退」而不是「先看词形再决定」：
+#   · 所有**能跑通**的 Raku 行行为完全不变 —— 改动只落在「原本就是错误」的输入上，
+#     不会因为用户机器上碰巧装了某个同名程序就把 Raku 代码改道。
+#   · shell-candidate 要求首个词是**裸命令名**（出现 `;` `,` `(` 等一律拒绝），
+#     所以多语句行根本进不来，回退不会造成「Raku 侧先执行一遍、再执行一次」。
+# 代价：行为依赖 PATH。同一个输入在不同机器上语义可能不同，这是显式取舍。
+
+# 在 PATH 里找一个可执行文件；找到返回其路径，否则空串。
+# 带 `/` 的名字（如 ./x.sh）直接当路径处理，不查 PATH。
+our sub executable-in-path(Str $name --> Str) is export {
+    return q{} unless $name.chars;
+    if $name.contains(q{/}) {
+        my $p = $name.IO;
+        return ($p.e and $p.f and $p.x) ?? $p.Str !! q{};
+    }
+    for (%*ENV<PATH> // q{}).split(q{:}).grep(*.chars) -> $dir {
+        my $p = $dir.IO.add($name);
+        return $p.Str if $p.e and $p.f and $p.x;
+    }
+    q{}
+}
+
+# Raku 关键字 / 常见内建子：这些词即使碰巧在 PATH 里同名，也一律按 Raku 处理。
+our @RAKU-WORDS = <my our state has does class role enum grammar token rule regex
+                    sub method multi submethod constant
+                    if else elsif unless with without orelse given when default
+                    for loop while until repeat do
+                    return last next redo try CATCH
+                    use need
+                    say put print get prompt
+                    die warn note fail>;
+
+# 这一行「看起来是想跑外部命令」吗？是则返回可执行文件路径，否则空串。
+our sub shell-candidate(Str $src --> Str) is export {
+    my $line = $src.trim;
+    return q{} unless $line.chars;
+    my $w = $line.words[0] // q{};
+    return q{} unless $w.chars;
+
+    # sigil 开头 —— 肯定是 Raku（变量 / 容器 / &code）
+    my $c0 = $w.substr(0, 1);
+    return q{} if $c0 eq q{$} or $c0 eq q{@} or $c0 eq q{%} or $c0 eq q{&};
+
+    # 关键字 / 内建子
+    return q{} if $w (elem) @RAKU-WORDS;
+
+    # 词形：只允许命令名里会出现的字符。出现 ( ) { } [ ] ; , = ' " 等一律拒绝。
+    for $w.comb -> Str $c {
+        next if $c ~~ /\w/;
+        return q{} unless $c eq q{-} or $c eq q{-} or $c eq q{_}
+                         or $c eq q{.} or $c eq q{/} or $c eq q{+};
+    }
+
+    executable-in-path($w)
+}
+
+# 转交 shell 时打一行暗色标记：让用户看见「这一行被 Rakuish 判给了 shell」，
+# 而不是以为自己在跑 Raku。顺带把解析到的绝对路径显示出来，方便核对。
+our sub shell-note(Str $exe, Bool :$color = False --> Str) is export {
+    my $tag = q{[shell] };
+    $tag = $C-DIM ~ $tag ~ $C-RESET if $color;
+    $tag ~ $exe
 }
 
 our sub shell-dispatch(Str $cmd --> Nil) is export {
@@ -1134,7 +1206,8 @@ our sub reader-from(*@script --> Callable) is export {
 # **做成可注入的 Callable 而不是直接在循环里调 `变量p.read`**：
 # 否则主循环的判定/分流/渲染全只能在真 pty 里测 —— 而那些逻辑才是
 # 值得测的部分（读一行是库的活）。`@script` 就是测试时喂进来的输入序列。
-our sub drive(&read-line, Bool :$color = True --> Int) is export {
+our sub drive(&read-line, Bool :$color = True,
+            Bool :$auto-shell = True --> Int) is export {
     my $session = Loop.new;
     my @history;
     my $lex-state = LexState.new;   # 跨行词法持久状态（让 my 跨行可见）
@@ -1250,17 +1323,32 @@ our sub drive(&read-line, Bool :$color = True --> Int) is export {
             my $r = eval-cell($src, :index($index), :state($lex-state));
             # 同步作用域源码，Raku 侧补全（关键字/变量）靠它取已声明的名字
             $SCOPE-SOURCE = $lex-state.accum;
-            if $r.ok {
-                out-line($r.extra-output) if $r.extra-output.chars;
-                $session.record($src, True, $r.value, q{});
-                out-line(render-out($index, $r.value, :color($color)));
+
+            # ── 自动回退 shell（只在 Raku 求值失败且这一行像外部命令时）──
+            my $shelled = False;
+            if !$r.ok and $auto-shell {
+                my $exe = shell-candidate($src);
+                if $exe ne q{} {
+                    $shelled = True;
+                    out-line(shell-note($exe, :$color));
+                    shell-dispatch($src);
+                    log-parts(@parts);
+                }
             }
-            else {
-                my $msg = render-error($r, :color($color));
-                $session.record($src, False, Nil, $msg);
-                out-line($msg);
+
+            if !$shelled {
+                if $r.ok {
+                    out-line($r.extra-output) if $r.extra-output.chars;
+                    $session.record($src, True, $r.value, q{});
+                    out-line(render-out($index, $r.value, :color($color)));
+                }
+                else {
+                    my $msg = render-error($r, :color($color));
+                    $session.record($src, False, Nil, $msg);
+                    out-line($msg);
+                }
+                log-parts(@parts) if $r.ok;
             }
-            log-parts(@parts) if $r.ok;
         }
         $session.advance;
     }
@@ -1281,7 +1369,7 @@ our sub drive(&read-line, Bool :$color = True --> Int) is export {
 #           RAKUISH_REPLAY / RAKUISH_HISTORY
 
 our sub rc-defaults(--> Hash) is export {
-    { 'color' => True, 'replay' => False, 'history' => q{} }
+    { 'color' => True, 'replay' => False, 'history' => q{}, 'auto-shell' => True }
 }
 
 our %RC is export = rc-defaults();
@@ -1293,7 +1381,7 @@ our sub rc-path(--> IO) is export {
 }
 
 our sub known-config-key(Str $k --> Bool) is export {
-    $k (elem) <color replay history>
+    $k (elem) <color replay history auto-shell>
 }
 
 # 认不出来就当「开」——rc 是用户自己写的，宁可宽松也别静默关掉功能。
@@ -1506,7 +1594,7 @@ our sub run-loop(:$color, :$replay, :$read-line --> Int) is export {
         $REPLAYING = True;
         out-line(chr(0x21BB) ~ " 重放 {$replay-count} 条输入（%repl clear 清空 " ~ chr(0x00B7) ~ " %repl off 关闭记录）");
     }
-    my $rc = drive(&reader, :color($use-color));
+    my $rc = drive(&reader, :color($use-color), :auto-shell(%RC<auto-shell>));
     close-replay();
     $rc
 }
