@@ -46,6 +46,7 @@ is $h4<warns>.elems, 3, '三处坏输入 -> 三条警告';
 ok $h4<warns>[0].contains('第 2 行'), '警告 1 带行号（这行看不懂）';
 ok $h4<warns>[1].contains('第 3 行'), '警告 2 带行号（未知配置项）';
 ok $h4<warns>[2].contains('第 4 行'), '警告 3 带行号（配置名不合法）';
+ok $h4<warns>[2].contains('配置名不合法'), '1bad 报的是「配置名不合法」而非「未知配置项」';
 is $h4<settings>.elems, 1, '坏行被跳过，好行照常生效';
 is $h4<settings><color>, q{false}, '好行的值仍然正确';
 

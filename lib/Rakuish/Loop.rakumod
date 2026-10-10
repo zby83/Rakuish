@@ -1301,11 +1301,16 @@ sub rc-unquote(Str $s --> Str) {
     $t
 }
 
-# 配置名只允许「字母数字下划线 + 短横」。刻意逐字符判断而不用 /[\w-]/：
-# 字符类里的 '-' 在两个后端都不可靠（MoarVM 报未引用元字符，rakupp 静默失配）。
+# 配置名：首字符必须是字母或下划线，后面可以再带短横。
+# 刻意逐字符判断而不用 /[\w-]/ 或 [A-Za-z]：字符类里的 '-' 与区间在两个
+# 后端都不可靠（MoarVM 报未引用元字符，rakupp 静默失配）。
+# 首字符单独拒绝数字，这样 `1bad = x` 才会被报成「配置名不合法」
+# 而不是蛋的「未知配置项」。
 sub is-config-key(Str $k --> Bool) {
     return False unless $k.chars;
-    for $k.comb -> Str $c {
+    my $first = $k.substr(0, 1);
+    return False unless $first ~~ /\w/ and $first !~~ /\d/;
+    for $k.substr(1).comb -> Str $c {
         return False unless $c ~~ /\w/ or $c eq q{-};
     }
     True
