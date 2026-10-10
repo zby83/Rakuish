@@ -61,3 +61,25 @@ subtest "异常对象缺失兜底", {
        .contains('无异常对象'),
        'Nil 异常给出（无异常对象）';
 };
+
+subtest "出错标识符高亮（offending-token + highlight-token）", {
+    # 提取器本身（后端无关）：用样本消息直接验证正则
+    is offending-token(q{Variable '$x' is not declared}),       '$x',    'regex: 变量未声明 抠出 $x';
+    is offending-token(q{Undefined routine 'foo'}),             'foo',   'regex: rakupp 例程 抠出 foo';
+    is offending-token(q{    twice used at line 1}),            'twice', 'regex: MoarVM 例程 抠出 twice';
+    is offending-token(q{Type Int does not support associative indexing.}), '', 'regex: 下标错误 无标识符 → 空串';
+
+    # 真实触发：变量未声明，彩色渲染的源码行应出现粗黄高亮转义
+    my $rv = eval-cell('say $undefined_var', :index(1), :state($state));
+    ok !$rv.ok, '变量用例确实报错';
+    ok render-error($rv, :color).contains("\e[1m\e[33m"),
+       '彩色: 源码行出现粗黄高亮转义';
+    ok render-error($rv, :color).contains('$undefined_var'),
+       '彩色: 被高亮的标识符仍在输出里';
+
+    # 真实触发：例程未定义，同样应高亮
+    my $rt = eval-cell('twice()', :index(1), :state($state));
+    ok !$rt.ok, '例程用例确实报错';
+    ok render-error($rt, :color).contains("\e[1m\e[33m"),
+       '彩色: 例程错误源码行也高亮';
+};

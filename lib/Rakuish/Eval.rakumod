@@ -408,6 +408,7 @@ our %ERR-COLOR = (
     'src'    => "\e[36m",        # 出错源码：青
     'gutter' => "\e[90m",        # 源码行首标记
     'hint'   => "\e[90m",        # 提示：暗灰
+    'tok'    => "\e[1m\e[33m",   # 出错标识符：粗黄，在青色源码里跳出来
     'reset'  => "\e[0m",
 );
 
@@ -439,11 +440,12 @@ our sub render-error(CellResult $r, Bool :$color = False --> Str) is export {
     for $msg.lines -> $ml {
         @out.push: '  ' ~ e-paint('msg', $ml, $color);
     }
-    # 出错的那一行源码
+    # 出错的那一行源码（并在其中高亮"出错的那个标识符"）
     my $bad = offending-line($r.source);
+    my $tok = offending-token($msg);
     if $bad.defined {
         @out.push: '';
-        @out.push: e-paint('gutter', '  » ', $color) ~ e-paint('src', $bad, $color);
+        @out.push: e-paint('gutter', '  » ', $color) ~ highlight-token($bad, $tok, $color);
     }
     # 下一步提示
     @out.push: '';
@@ -496,6 +498,53 @@ our sub offending-line(Str $src --> Str) {
     my @lines = $src.lines.grep(*.trim ne '');
     return Nil unless @lines.elems;
     @lines[0].trim;
+}
+
+# 从（已清洗的）错误消息里尽量抠出"出错的那个标识符"，用于在源码行里高亮。
+# 两个实现措辞不同，但都含标识符：
+#   MoarVM/rakupp 变量：Variable '$x' is not declared   → 抠 '$x'
+#   rakupp 例程       ：Undefined routine 'twice'        → 抠 'twice'
+#   MoarVM 例程       ：<name> used at line N           → 抠 '<name>'
+# 抠不到就返回空串（退化成"不高亮源码"，不影响其余渲染）。
+our sub offending-token(Str $msg --> Str) is export {
+    return '' unless defined $msg && $msg.chars;
+    # 变量未声明：Variable '$x' is not declared（两边一致）
+    if $msg ~~ / Variable \s+ \x27 (\S+?) \x27 \s+ is \s+ not \s+ declared / {
+        return ~$0;
+    }
+    # 例程未定义（rakupp）：Undefined routine 'twice'
+    if $msg ~~ / Undefined \s+ routine \s+ \x27 (\w+) \x27 / {
+        return ~$0;
+    }
+    # 例程未定义（MoarVM）：<name> used at line N
+    if $msg ~~ / (\w+) \s+ used \s+ at \s+ line / {
+        return ~$0;
+    }
+    '';
+}
+
+# 在源码行里把 $tok 的每次出现用「粗黄」高亮，其余保持青色源码色。
+# 不开 $color 时退化为普通青色整行（与旧行为一致）。
+sub highlight-token(Str $line, Str $tok, Bool $color --> Str) {
+    return e-paint('src', $line, $color) unless $color && $tok.chars && $line.contains($tok);
+    my $sc = %ERR-COLOR<src>;
+    my $tc = %ERR-COLOR<tok>;
+    my $rs = %ERR-COLOR<reset>;
+    # 不用 split(:all)（该 adverb 在两后端行为不一致、会丢掉分隔符），
+    # 改用索引扫描，把 $tok 的每次出现用粗黄包住、其余保持青色源码色。
+    my $out = '';
+    my $i   = 0;
+    my $n   = $line.chars;
+    my $tl  = $tok.chars;
+    while $i < $n {
+        my $idx = $line.index($tok, $i);
+        last unless defined $idx;
+        $out ~= $sc ~ $line.substr($i, $idx - $i) ~ $rs if $idx > $i;
+        $out ~= $tc ~ $tok ~ $rs;
+        $i = $idx + $tl;
+    }
+    $out ~= $sc ~ $line.substr($i) ~ $rs if $i < $n;
+    $out
 }
 
 # 追加一句"下一步建议"。不是猜错误原因，而是给可操作的下一步。
