@@ -10,13 +10,19 @@
 #     所以"caret 标记落在行尾就算没写完"那套启发式在 rakupp 上完全失效。
 #
 # 判定由两部分组成（都是纯逻辑，与任何实现无关，因此两个实现上行为一致）：
-#   1. **括号 / 引号 / heredoc 配对**：有未闭合 -> 没写完；
+#   1. **括号 / 引号配对**：有未闭合 -> 没写完；
 #      **错配**（多出闭括号）-> 判定"写错了"，让 REPL 报错而不是傻等下一行。
 #   2. **行尾悬空运算符**：括号配平但最后停在 `+` / `=` / `,` 上——
 #      这是配平做不到的那一半（`1 +` 括号是平的，但不写完没法执行）。
 #      借用 shell 的续行传统。
 #
 # 已知边界（有意不处理，报错好过卡住）：
+#   · **heredoc 不等待**。原本这里是识别 `<<TAG` / `qq:to TAG` 并等到终止行，
+#     但实测发现**两个后端都不支持 heredoc**（走 eval-cell 通道）：
+#       `say <<END`  -> 被当成 quote-words 下标，报 "couldn't find '>>'"（rakupp）
+#       `say qq:to END` -> "Two terms in a row"（rakupp）
+#     带不带尾换行都一样。而继续等待只会让用户多打两行再看同一个错。
+#     当当「不等待」，让它立即报错。
 #   · `my` / `if` 这类"后面还需要东西"的关键字单独一行 -> 判为写完，然后编译报错
 #   · 引号内的括号不当括号（与所有 shell 一致）
 #   · 反引号不算引号（实测 rakupp 不支持反引号）
@@ -35,7 +41,13 @@ our $ADVERB-CHARS = q{abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ012345
 
 # 行尾停在这些记号上就算没写完。
 # 用 q{} 而不是 <...>：列表里有裸的 `<` 和 `>`，`<...>` 引用会被提前终止。
-our @TRAILING = q{ + - * / // ** %% == != <= >= < > = := += -= *= /= //= .= .. ... => , && || ^^ and or but so }.split(' ');
+#
+# **故意不放 `..` 与 `...`**。它们确实是需要右操作数的运算符，但它们也是
+# 元素字面常用的字面：`cd ..` 是一条**5个字**的完整命令，却会被当成「还没写完」，
+# 后果是它吃掉下一行输入、命令不生效（t/19 曾因此失败）。而只写 `1..` 这种行尾悬空
+# 的写法在 REPL 里极少，即使误判定为「写完」，立即报错也比卡住不动更好。
+# 这里是一个启发式判定（不读 token 流），必须按**REPL 里的频率**而不是语法严格度取舍。
+our @TRAILING = q{ + - * / // ** %% == != <= >= < > = := += -= *= /= //= .= => , && || ^^ and or but so }.split(' ');
 
 # 扫描器的状态：一个"期望遇到的闭合记号"栈
 #   want  = 期望的闭合字符
@@ -50,24 +62,10 @@ class Frame is Mu {
 # 调用方会得到 `Undeclared routine: is-incomplete`。
 our sub is-incomplete(Str $src --> Bool) is export {
     my @stack = Array[Frame].new;
-    my Bool $in-heredoc  = False;
-    my Str  $heredoc-tag = '';
 
     my @lines = $src.split("\n", :keepempty);
 
     for @lines -> $line {
-        if $in-heredoc {
-            # 结束 tag 单独成行（允许首尾空白）
-            $in-heredoc = False if $line.trim eq $heredoc-tag;
-            next;
-        }
-
-        my $tag = heredoc-tag-at-end($line);
-        if $tag.defined {
-            $heredoc-tag = $tag;
-            $in-heredoc  = True;
-        }
-
         my Int  $len = $line.chars;
         my Int  $i   = 0;
         my Bool $esc = False;
@@ -118,13 +116,20 @@ our sub is-incomplete(Str $src --> Bool) is export {
         }
     }
 
-    return True if @stack or $in-heredoc;
+    return True if @stack;
 
-    ends-on-trailing-token(@lines[*-1].trim)
+    # 取**最后一行非空**，不是 @lines[*-1]。原因：调用方 join-lines 会在源码
+    # 末尾补一个 "\n"，拆行后最后一项是空串，直接用它会让行尾运算符
+    # 判定被跳过。后果很隐蔽：`my $x = 1 +` 永远不续行（若不是若干快看
+    # 花括号块能续行，纯因为它走的是「括号未闭合」那条分支，恰好绕开了这里）。
+    my @non-empty = @lines.grep(*.trim ne q{});
+    return False unless @non-empty.elems;
+    ends-on-trailing-token(@non-empty[*-1].trim)
 }
 
-# 行尾形如 `<<TAG` / `<<'TAG'` / `<<"TAG"`（可带分号）-> 返回 TAG
-sub heredoc-tag-at-end(Str $line --> Str) {
+# 【已删除】原 heredoc-tag-at-end：两后端的 EVAL 都不支持 heredoc，
+# 识别它只会把用户引向一个永远不会成功的续行（详见文件头说明）。
+sub _removed-heredoc-tag-at-end(Str $line --> Str) {
     my $l = $line.trim;
     return Nil if $l eq '';
     $l = $l.substr(0, $l.chars - 1) if $l.substr($l.chars - 1, 1) eq ';';
@@ -179,7 +184,10 @@ sub smart-quote-at(Str $line, Int $i --> Hash) {
     return Nil if $j >= $rest.chars;
 
     my $opener = $rest.substr($j, 1);
-    my $close  = %OPEN-TO-CLOSE{$opener};
+    # `// q{}` important: Hash lookup miss returns Nil, and `Nil eq q{}` warns
+    # "Use of uninitialized value $close". A plain empty-string fallback keeps
+    # the warning away and still returns Nil right below (no bogus frame).
+    my $close = %OPEN-TO-CLOSE{$opener} // q{};
     $close = '>' if $opener eq '<';
     return Nil if $close eq '';
 

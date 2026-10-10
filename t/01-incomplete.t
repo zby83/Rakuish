@@ -47,7 +47,15 @@ my %want = (
     'my $s = qq:q(hello'      => True,   # smart quote 未闭合
     'say qq[a b'              => True,   # smart quote 用方括号
     'my $x = 1; my $y = 2; +' => True,   # 只有最后一行是运算符
-    mk('cat <<TAG', 'line1')  => True,   # heredoc 体内、还没有结束 tag
+    # 下面两条是**带尾换行**的同一件事：调用方 join-lines 总会在末尾补 "\n"，
+    # 如果只看「最后一行」就会拿到空串，行尾运算符判定被跳过（实测踩过：
+    # `my $x = 1 +` 永远不续行，而花括号块能续行纯属侥幸）。
+    mk('my $x = 1 +', '')      => True,   # 末尾补空行仍判定为未写完
+    'my $x = 1 +' ~ chr(10)    => True,   # 末尾补换行仍判定为未写完
+    # heredoc **刻意不等**：实测两后端的 EVAL 通道都不支持 heredoc
+    # （<<TAG 被当 quote-words 下标；qq:to 报 Two terms in a row），
+    # 等用户敲完终止行也只会换一个错误。不等 = 立刻报错，更省事。
+    mk('cat <<TAG', 'line1')  => False,  # heredoc 不触发续行
 
     # ── 写完了 ──
     '1+1'                     => False,
@@ -55,7 +63,6 @@ my %want = (
     'sub f { }'               => False,
     'say ' ~ $DQ ~ 'hi' ~ $DQ => False,
     'my @a = ^5'              => False,
-    mk('cat <<TAG', 'line1', 'TAG') => False,   # 有结束 tag
     '1 + 2'                   => False,   # 运算符后面有东西了
 
     # ── 确定写错了：不能傻等下一行 ──

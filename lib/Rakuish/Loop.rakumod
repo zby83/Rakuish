@@ -639,10 +639,10 @@ our sub magic-help(--> Nil) is export {
         '',
         '快捷键',
         '  Tab       补全：路径 / 已声明的 $@%变量 / Raku 关键字 / 自定义 sub',
-        '  块续行    含未闭合 { 时自动续行（提示符变 ....1>），括号平衡后回车执行',
+        '  块续行    括号 ()/[]/{} 未闭合，或行尾停在运算符上时自动续行（提示符 ....1> ）',
         '  ↑ / ↓     历史翻查（跨会话持久，~/.rakuish-history）',
         '  Ctrl-C    中断当前 cell',
-        '  Ctrl-D    或 %quit 退出',
+        '  Ctrl-D    续行途中按 = 取消这一块回到主提示符；空闲时按 = 退出（也可 %quit）',
     );
     $*OUT.say(@lines.join("\n"));
 }
@@ -1119,7 +1119,11 @@ sub shell-command-names(--> List) {
 # 提示符只是被构造出来走个形。
 our sub reader-from(*@script --> Callable) is export {
     my $cursor = 0;
-    sub (Str $prompt --> Str) {
+    # Deliberately NO `--> Str`: returning Nil once the script is exhausted is
+    # part of the contract (callers test `.defined`). Declaring Str makes every
+    # such call emit "Type check failed for return value; expected Str but
+    # got Any" noise.
+    sub (Str $prompt) {
         return Nil if $cursor >= @script.elems;
         @script[$cursor++]
     }
@@ -1150,10 +1154,24 @@ our sub drive(&read-line, Bool :$color = True --> Int) is export {
 
         # ── 组装输入（可能是多行）──
         my @parts = $first;
+        my $aborted = False;
         while needs-more(join-lines(@parts)) {
             my $more = &read-line(prompt-for(True, $*CWD.Str, :color($color)));
-            last without $more;
+            if !defined $more {
+                # Ctrl-D during a continuation cancels ONLY this block and
+                # returns to the main prompt. The old `last without $more`
+                # dropped the whole session, so one stray `{` plus Ctrl-D meant
+                # losing all accumulated state and restarting the process.
+                # An abandoned block does NOT count as an input: no In[n], no
+                # replay line, no cell index (we `next` before $session.advance).
+                $aborted = True;
+                last;
+            }
             @parts.push: $more.Str;
+        }
+        if $aborted {
+            out-line(q{已取消这一块（Ctrl-D）});   # 与其他提示一样用中文
+            next;
         }
         my $src   = join-lines(@parts);
         my $kind  = kind-of($src);
