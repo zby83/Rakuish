@@ -633,6 +633,10 @@ our sub magic-help(--> Nil) is export {
         '  Out[n] / In[n]   第 n 格的求值结果 / 输入（仅成功才编号）',
         '  my $x        在会话内持久，后续格可直接引用',
         '',
+        '配置文件',
+        '  ~/.rakuishrc   key = value（# 注释），可用：color / replay / history',
+        '                优先级：默认值 < 配置文件 < 环境变量（NO_COLOR 强制关颜色）',
+        '',
         '快捷键',
         '  Tab       补全：路径 / 已声明的 $@%变量 / Raku 关键字 / 自定义 sub',
         '  块续行    含未闭合 { 时自动续行（提示符变 ....1>），括号平衡后回车执行',
@@ -1238,8 +1242,184 @@ our sub drive(&read-line, Bool :$color = True --> Int) is export {
 # 真正的交互入口 —— 需要 tty。读终端的部分全交给 Prompt。
 # 逻辑部分在 `drive` 里（可注入、可单测）。
 # ══════════════════════════════════════════════════════════════════════
-our sub run-loop(Bool :$color = True, Bool :$replay = False, :$read-line --> Int) is export {
-    my $history-file = $*HOME.Str.IO.add(chr(46) ~ q{rakuish-history});
+# ── ~/.rakuishrc 启动配置 ───────────────────────────────────────────
+# 刻意做成**简单的 key = value 解析**，而不是 eval 一段 Raku：rc 在启动时执行，
+# 一旦出错代价太大（REPL 起不来）；纯解析能给「��� N 行看不懂」这种人话提示，
+# 而且永远不会误伤用户环境。
+#
+# 优先级：内置默认值 < ~/.rakuishrc < 环境变量 < 显式参数
+# 环境变量：RAKUISH_RC（rc 路径）/ NO_COLOR / RAKUISH_COLOR /
+#           RAKUISH_REPLAY / RAKUISH_HISTORY
+
+our sub rc-defaults(--> Hash) is export {
+    { 'color' => True, 'replay' => False, 'history' => q{} }
+}
+
+our %RC is export = rc-defaults();
+
+our sub rc-path(--> IO) is export {
+    my $env = %*ENV<RAKUISH_RC>;
+    return $env.Str.IO if $env.defined and $env.Str.chars;
+    $*HOME.Str.IO.add(chr(46) ~ q{rakuishrc})
+}
+
+our sub known-config-key(Str $k --> Bool) is export {
+    $k (elem) <color replay history>
+}
+
+# 认不出来就当「开」——rc 是用户自己写的，宁可宽松也别静默关掉功能。
+our sub coerce-bool(Str $v --> Bool) is export {
+    my $t = $v.trim.lc;
+    return True  if $t eq q{true}  or $t eq q{yes} or $t eq q{on}  or $t eq q{1};
+    return False if $t eq q{false} or $t eq q{no}  or $t eq q{off} or $t eq q{0};
+    True
+}
+
+# 去掉行尾注释，但认引号：'a#b' / "a#b" 里的 # 不是注释。
+sub rc-strip-comment(Str $s --> Str) {
+    my $q = q{};
+    my @out;
+    for $s.comb -> Str $c {
+        if $q ne q{} {
+            @out.push: $c;
+            $q = q{} if $c eq $q;
+            next;
+        }
+        if $c eq q{'} or $c eq q{"} { $q = $c; @out.push: $c; next }
+        last if $c eq q{#};
+        @out.push: $c;
+    }
+    @out.join
+}
+
+sub rc-unquote(Str $s --> Str) {
+    my $t = $s.trim;
+    return $t if $t.chars < 2;
+    my $f = $t.substr(0, 1);
+    return $t unless $f eq q{'} or $f eq q{"};
+    return $t.substr(1, $t.chars - 2) if $t.substr($t.chars - 1, 1) eq $f;
+    $t
+}
+
+# 配置名只允许「字母数字下划线 + 短横」。刻意逐字符判断而不用 /[\w-]/：
+# 字符类里的 '-' 在两个后端都不可靠（MoarVM 报未引用元字符，rakupp 静默失配）。
+sub is-config-key(Str $k --> Bool) {
+    return False unless $k.chars;
+    for $k.comb -> Str $c {
+        return False unless $c ~~ /\w/ or $c eq q{-};
+    }
+    True
+}
+
+# 一行拆成 key / value。**用 index 算，不用正则** —— rakupp 的正则引擎对
+# 需要回溯的写法（如 /(\S+)\s*[=:]/）不保险，纯字符串运算两边行为一致。
+sub rc-split(Str $line --> List) {
+    my $eq = $line.index(q{=});
+    my $co = $line.index(q{:});
+    my $pos = -1;
+    if $eq.defined and $co.defined { $pos = ($eq < $co ?? $eq !! $co) }
+    elsif $eq.defined               { $pos = $eq }
+    elsif $co.defined               { $pos = $co }
+    return () if $pos < 1;
+    my $key = $line.substr(0, $pos).trim;
+    return () if $key eq q{};
+    ($key, $line.substr($pos + 1).trim).List
+}
+
+# 解析 rc 文本 → Hash: settings / warns。纯函数：不读文件、不碰全局。
+# 返回 Hash 而不是二元组：逗号表达式花帧时会把 `.List` 包裹的元素留成**嵌套
+# List**（实测），解构出来的是 Pair 而不是字符串，很难查。Hash + 具名键无歧义。
+our sub parse-rc(Str $text --> Hash) is export {
+    # settings 用 **Hash**（key -> value 字符串）而不是「List of 二元组」
+    #     —— 实测这两个后端 `for LIST-of-List -> $x` **只迭代一次**
+    #     （$x 拿到整个 List；`.elems` 一样，`.list` 才对），于是下游拿到
+    #     嵌套 List 并被字符串化成 "history ~/hist" 这种垃圾。
+    #     扁平 Hash 完全绕开这个坑。同名 key 后写覆盖先写（符合直觉）。
+    my %settings;
+    my @warn;
+    my $n = 0;
+    for $text.lines -> $raw {
+        $n++;
+        my $line = rc-strip-comment($raw).trim;
+        next if $line eq q{};
+        my @kv = rc-split($line);
+        unless @kv.elems >= 2 {
+            @warn.push: "rc 第 {$n} 行看不懂：{$raw.trim}";
+            next;
+        }
+        my ($key, $val) = @kv;
+        unless is-config-key($key) {
+            @warn.push: "rc 第 {$n} 行配置名不合法：{$key}";
+            next;
+        }
+        unless known-config-key($key) {
+            @warn.push: "rc 第 {$n} 行未知配置项：{$key}";
+            next;
+        }
+        %settings{$key} = rc-unquote($val);
+    }
+    my %out;
+    %out<settings> = %settings;
+    %out<warns>   = @warn.List;
+    %out
+}
+
+# 读 rc 并应用。返回警告列表而**不直接打印**：由调用方决定输出到哪个流，
+# 这样单测不必去抓 stderr。
+our sub load-rc(--> List) is export {
+    %RC = rc-defaults();
+    my $path = rc-path();
+    return () unless $path.e;
+    my $text = try { $path.slurp };
+    if $! or not defined $text {
+        return ("读不了配置文件：{$path}",);
+    }
+    my $h = parse-rc($text);
+    my %set = $h<settings>;
+    for %set.keys -> $k {
+        my $v = %set{$k};
+        if    $k eq q{color}   { %RC<color>   = coerce-bool($v) }
+        elsif $k eq q{replay}  { %RC<replay>  = coerce-bool($v) }
+        else                   { %RC<history> = $v }
+    }
+    $h<warns>.List
+}
+
+# 历史文件路径：rc 的 history 为空时回落 ~/.rakuish-history；支持 ~ 展开。
+our sub rc-history-path(--> IO) is export {
+    my $env = %*ENV<RAKUISH_HISTORY>;
+    return $env.Str.IO if $env.defined and $env.Str.chars;
+    my $h = (%RC<history> // q{}).Str;
+    if $h.chars {
+        return $*HOME.Str.IO                   if $h eq q{~};
+        return ($*HOME.Str ~ $h.substr(1)).IO if $h.starts-with(q{~/});
+        return $h.IO;
+    }
+    $*HOME.Str.IO.add(chr(46) ~ q{rakuish-history})
+}
+
+# `:color` / `:replay` 不给默认值，靠 `.defined` 区分「没传」——否则原来那句
+# `Bool :$color = True` 等于把颜色永久锁死，rc 与环境变量都没有发挥余地。
+our sub run-loop(:$color, :$replay, :$read-line --> Int) is export {
+    # 注入了 read-line = 测试 / 脚本模式。此时默认**不读用户家目录的
+    # ~/.rakuishrc**，否则开发机上一个偶然存在的 rc 就会让测试结果不可复现
+    # （而且这些测试无 tty，颜色开关无意义）。而 RAKUISH_RC 一旦显式指定就一律读——
+    # 所以测试里验证 rc 效果的正当用法就是设 RAKUISH_RC 指向临时文件。
+    my $rc-explicit = (%*ENV<RAKUISH_RC> // q{}) ne q{};
+    my @rc-warn;
+    @rc-warn = load-rc() if $rc-explicit or not $read-line;
+    $*ERR.say($_) for @rc-warn;
+
+    # 优先级：默认值 < rc < 环境变量 < 显式参数
+    my $use-color = %RC<color>;
+    $use-color = coerce-bool(%*ENV<RAKUISH_COLOR>) if %*ENV<RAKUISH_COLOR>.defined;
+    $use-color = False if (%*ENV<NO_COLOR> // q{}) ne q{};
+    $use-color = $color.Bool if $color.defined;
+    my $use-replay = %RC<replay>;
+    $use-replay = coerce-bool(%*ENV<RAKUISH_REPLAY>) if %*ENV<RAKUISH_REPLAY>.defined;
+    $use-replay = $replay.Bool if $replay.defined;
+
+    my $history-file = rc-history-path();
     my $editor-name = 'none';
     my &interactive;
     if $read-line {
@@ -1270,7 +1450,7 @@ our sub run-loop(Bool :$color = True, Bool :$replay = False, :$read-line --> Int
     # 翻查走的是另一套 rakuish-history，与这里的 .repl 重放无关，不受影响。
     my &reader = &interactive;
     my $replay-count = 0;
-    if $replay {
+    if $use-replay {
         my @saved = replay-lines();
         $replay-count = @saved.elems;
         my $phase = 0;
@@ -1286,13 +1466,13 @@ our sub run-loop(Bool :$color = True, Bool :$replay = False, :$read-line --> Int
             return &interactive($prompt);
         };
     }
-    out-line(welcome-text($editor-name, :color($color)));
+    out-line(welcome-text($editor-name, :color($use-color)));
     set-terminal-title('rakuish');
-    if $replay && $replay-count > 0 {
+    if $use-replay and $replay-count > 0 {
         $REPLAYING = True;
         out-line(chr(0x21BB) ~ " 重放 {$replay-count} 条输入（%repl clear 清空 " ~ chr(0x00B7) ~ " %repl off 关闭记录）");
     }
-    my $rc = drive(&reader, :$color);
+    my $rc = drive(&reader, :color($use-color));
     close-replay();
     $rc
 }

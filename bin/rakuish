@@ -26,7 +26,10 @@ if $! {
     exit 1;
 }
 
-# 默认不自动重放；设置 RAKUISH_REPLAY 可恢复"启动即重放上次输入"。
-my Bool $replay = ?%*ENV<RAKUISH_REPLAY>;
-my $rc = run-loop(:$replay);
+# 默认不自动重放；设置 RAKUISH_REPLAY 可恢复“启动即重放上次输入”。
+#
+# 颜色、历史路径等参数可以写进 ~/.rakuishrc（key = value，见 %help）。
+# 这些由 run-loop 内部按「默认值 < rc < 环境变量」的优先级统一解析，
+# 这里不用再传参。
+my $rc = run-loop();
 exit $rc;
