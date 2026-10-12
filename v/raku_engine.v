@@ -206,26 +206,39 @@ fn drain_banner(mut e &Engine) {
 }
 
 // 送一行，返回本轮结果（已剥 ANSI 与回显）
+//
+// 一轮结束有**两个**判据（缺一不可）：
+//   ① 收到带提示符的行尾（正常路径）
+//   ② **静默超时**（错误路径）—— 错误输出常常不带提示符收尾，
+//      死等提示符会卡住几十秒。
 pub fn eval_line(mut e &Engine, code string) string {
 	if !e.alive {
 		return '(引擎已退出)'
 	}
 	do_write(e.master, code + '\n')
 	mut acc := ''
+	mut idle := 0        // 连续空读次数
 	mut guard := 0
-	for guard < 40000 {
+	// 静默阈值：约 60ms 无新数据即认为本轮结束（每次循环 400µs）
+	silent_limit := 150
+	for guard < 20000 {
 		chunk := read_available(e.master)
 		if chunk.len > 0 {
 			acc += chunk
+			idle = 0
 			if ends_with_prompt(acc) {
 				return strip_prompt(acc)
 			}
 		} else {
-			unsafe { C.usleep(800) }
+			unsafe { C.usleep(400) }
+			idle++
+			if idle >= silent_limit {
+				// 静默足够久：本轮结束（多半是错误输出）
+				break
+			}
 		}
 		guard++
 	}
-	// 超时：尽力返回已收到的
 	return strip_prompt(acc)
 }
 
