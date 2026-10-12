@@ -2,7 +2,7 @@ use lib "lib";
 use Test;
 use Rakuish::Loop;
 
-plan 28;
+plan 29;
 
 # ── 输出收集器（与 t/21..24 同款）──
 class Sink {
@@ -39,7 +39,7 @@ for <输入模式 魔法命令 内建命令 跨格状态 快捷键> -> $sec {
 }
 
 # ── 3. 总览列出全部魔法命令 ──────────────────────────────────────────
-for <help time load run repl cd quit exit> -> $c {
+for <help time load run repl cd quit exit hist> -> $c {
     ok $help.contains('%' ~ $c), '总览列出 %' ~ $c;
 }
 
@@ -61,5 +61,17 @@ is capture({ magic-dispatch(q{quit}) }).trim, 'bye', '%quit 分发 → bye';
 # ── 7. 缩写确实不支持（与总览文档保持一致）──────────────────────────
 # kind-of 用**全名**门控 magic 分支，正是为了保护 %h<k> 这类用户哈希不被
 # 误判。所以缩写不可用；若将来给 kind-of 加了前缀解析，必须同步改总览文本。
-ok capture({ magic-dispatch(q{h}) }).contains('未知 magic'),
-   '缩写不支持（与总览文档一致）';
+# `h` 现在同时是 help 与 hist 的前缀，Commands 会报歧义 —— 这仍然是
+# 「缩写不可用」，只是表现形式从「未知 magic」变成「歧义列表」。
+my $h-out = capture-both({ magic-dispatch(q{h}) });
+ok $h-out.contains('Ambigous'),
+   '缩写不支持（h 同时是 help/hist 前缀 → Commands 报歧义，与总览文档一致）';
+   '缩写不支持（help/hist 双前缀 → 歧义，与总览文档一致）';
+
+# 同时捕获 stdout 与 stderr（Commands 的歧义提示走 stderr：构造时 :err($*ERR)）
+sub capture-both(&code --> Str) {
+    my $so = Sink.new;
+    my $se = Sink.new;
+    { temp $*OUT = $so; temp $*ERR = $se; code(); }
+    $so.lines.join("\n") ~ "\n" ~ $se.lines.join("\n")
+}

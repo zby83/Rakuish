@@ -365,7 +365,8 @@ our sub should-log(Str $line --> Bool) is export {
     my $t = $line.trim;
     return False if $t.starts-with('%quit') || $t.starts-with('%exit')
                  || $t.starts-with('%help') || $t.starts-with('%run')
-                 || $t.starts-with('%repl');
+                 || $t.starts-with('%repl')
+                 || $t.starts-with('%hist');
     True
 }
 
@@ -439,7 +440,7 @@ our sub kind-of(Str $line --> Str) is export {
         my $name = ($t.substr(1).words[0] // q{});
         return 'magic' if $name eq 'help' || $name eq 'time' || $name eq 'load'
                       || $name eq 'run' || $name eq 'quit' || $name eq 'repl'
-                      || $name eq 'exit';
+                      || $name eq 'exit' || $name eq 'hist';
         return 'raku';
     }
     return 'shell' if $t.starts-with($SHELL-PREFIX);
@@ -572,6 +573,7 @@ sub magic-handler($name --> Nil) {
         when 'run'   { run-magic($*INPUT) }
         when 'repl'  { repl-magic($*INPUT) }
         when 'cd'    { my $a = ($*INPUT ~~ /^ \s* 'cd' \s+ (.*?) \s* $/ ?? ~$0 !! q{}); out-line(change-dir($a)); }
+        when 'hist'  { hist-magic($*INPUT) }
         default      { $*OUT.say(q{未知 magic: } ~ $*INPUT) }
     }
     Nil
@@ -593,7 +595,7 @@ our sub magic-dispatch(Str $line, :$session) is export {
     my $c = Commands.new(
         :commands( help => &magic-handler, time => &magic-handler,
                    load => &magic-handler, quit => &magic-handler, run => &magic-handler, repl => &magic-handler,
-                   cd => &magic-handler, exit => &magic-handler ),
+                   cd => &magic-handler, exit => &magic-handler, hist => &magic-handler ),
         :default(&magic-handler),
         :out($*OUT), :err($*ERR),
     );
@@ -621,6 +623,7 @@ our sub magic-help(--> Nil) is export {
         '  %load    载入文件进当前工作区：%load 文件 [-r A-B] [-s 名称]',
         '  %run     运行脚本：%run [--numbers|-n] 脚本.sh',
         '  %repl    会话记录开关：%repl [off|on|clear]',
+        '  %hist    历史反查：%hist [子串] [--put] [--pick N] [--all]',
         '  %cd      切换目录：%cd [目录]（默认回家）',
         '  %quit    退出（别名 %exit）',
         '',
@@ -1689,6 +1692,9 @@ our sub run-loop(:$color, :$replay, :$read-line --> Int) is export {
         # 会话即可翻查；再显式 save-history 把历史落盘，跨会话重放后也能翻到。
         $editor-name = $p.editor-name;
         &interactive = sub ($prompt) {
+            # 把编辑器里的历史同步给 %hist 用（$p.history 由 handles 转发，
+            # 读到的就是编辑器内部那份 @history，回车后自动更新）。
+            history-sync($p.history.List);
             my $line = $p.readline($prompt);
             try { $p.save-history } if $line.defined;
             $line
@@ -1729,6 +1735,221 @@ our sub run-loop(:$color, :$replay, :$read-line --> Int) is export {
     my $rc = drive(&reader, :color($use-color), :auto-shell(%RC<auto-shell>));
     close-replay();
     $rc
+}
+
+# ── %hist：反查历史（Ctrl-R 的替代方案）───────────────────────────────
+# 为什么不做 Ctrl-R：`Prompt` 的 `handles` 白名单里没有搜索 API，
+# `$!LineEditor` 是私有属性（role 外取不到，`^get` 返回 Nil），而
+# `CLIInput` 与 `ScrollingSingleLineInput::ANSI` 都是**不可组合的 class**——
+# 既不能继承出 `edit-history-reverse-search`，也无法覆写按键分派；
+# 且 `CLIInput.prompt` 没有 `:content` 参数，想"预填输入行"也做不到。
+# 完整探查记录见 tools/NOTES-editor-limits.md。
+#
+# 所以给出不依赖按键流的两条替代路径：
+#   %hist <子串>          反查（大小写不敏感），最新在前
+#   %hist --put <子串>    反查并把最近一条存进 %STORE<last-hist>，打印出来，
+#                         提示按 ↑ 即可调回输入行（↑ 调历史是编辑器原生能力）
+#   %hist --pick N        同上，但取第 N 条
+#   %hist --all           列全部
+
+our $HISTORY-LINES;      # run-loop 每次读行前同步进来
+
+our sub history-sync(*@lines) is export {
+    $HISTORY-LINES = @lines;
+    Nil
+}
+
+# 纯函数：过滤历史。最新在前（倒序），子串大小写不敏感。
+# 返回 List 而非容器拷贝 —— 这两个后端里 `my @a = $some-list` 不摊平。
+our sub hist-search(*@lines, Str :$needle!, Int :$limit = 20 --> List) is export {
+    # 无论有没有 needle，一律「最新在前」—— 无参数时也要倒序。
+    if $needle eq q{} {
+        return @lines.reverse.List;
+    }
+    my $lc-needle = $needle.lc;
+    my @hits = @lines.reverse.grep({ $_.lc.contains($lc-needle) });
+    # 注意：不要写成 `@hits.elems > $limit ?? @hits[0..$limit-1] !! @hits` ——
+    # 三元表达式里放数组会把它当**单个元素**，返回的List 里就套了一层
+    # Array（下游 `@h[$i]` 于是拿到整个数组，报 expected Str but got Array）。
+    # 显式分支最稳。
+    if @hits.elems > $limit {
+        return @hits[0 .. $limit - 1].List;
+    }
+    @hits.List
+}
+
+# 编辑距离（Levenshtein），用于"你是不是想找…"的近似提示。
+our sub edit-distance(Str $a, Str $b --> Int) is export {
+    my @prev = (0 .. $a.chars).List;
+    my @cur;
+    for 1 .. $b.chars -> $j {
+        @cur = ($j);
+        for 1 .. $a.chars -> $i {
+            my $cost = $a.substr($i - 1, 1) eq $b.substr($j - 1, 1) ?? 0 !! 1;
+            @cur.push: min(@prev[$i] + 1, @cur[$i - 1] + 1, @prev[$i - 1] + $cost);
+        }
+        @prev = @cur;
+    }
+    @prev[$a.chars]
+}
+
+# 近似匹配：子串没命中时找编辑距离最小的一条。
+# 刻意用标量循环而不是 map/sort 出嵌套结构 —— 这两个后端遍历嵌套容器
+# 的语义不一致（`for $list-of-list` 只迭代一次），本项目已踩过多次。
+our sub hist-nearest(*@lines, Str :$needle! --> Str) is export {
+    return q{} if $needle eq q{} || !@lines;
+    my $target = $needle.lc;
+    # 距离上限：与搜索词长度同阶即可。
+    # 实测过几个方案：
+    #   ceil(len/2)     → `stauts` → `git status`（距离 6）找不到提示，太紧
+    #   夹在 [2,4]      → 同上，还是太紧
+    #   固定 3          → 长词完全不给提示
+    #   len             → 搜 10 字符词时距离 8 的无关行也被提示
+    # 取「与词长同阶、但不超词长」这个折中：短词自然严、长词自然松，
+    # 且不会给完全无关的行（距离上限=词长本身）。
+    # 上限 6：再长的搜索词，编辑距离超过 6 基本就是无关内容，
+    # 提示出来反而是噪声（实测搜10 字符词时距离 8 的行也会被捞出来）。
+    my $thresh = $target.chars < 2 ?? 1 !! ($target.chars > 6 ?? 6 !! $target.chars);
+    my Int $best = 9999;
+    my Str $winner = q{};
+    # 注意：写成 `$l.lc.edit-distance(...)` 会把 `.lc` 解析到 slurpy 的
+    # **整个 @lines** 上（实测报 "No such method 'edit-distance' for string
+    # '<全部历史拼起来>'"）。必须先用中间变量把 Str 落到标量。
+    for @lines -> $l {
+        my Str $lc-line = $l.lc;
+        my $d = edit-distance($lc-line, $target);
+        next if $d > $thresh;
+        if $d < $best {
+            $best = $d;
+            $winner = $l;
+        }
+    }
+    $winner
+}
+
+# 渲染一条历史（过长截断）
+our sub hist-truncate(Str $line, Int $width = 96 --> Str) is export {
+    return $line if $line.chars <= $width;
+    $line.substr(0, $width) ~ q{ ...}
+}
+
+our sub hist-magic(Str $line) is export {
+    # 剥掉命令词：`%hist` / `hist` 都可能（magic 分发传的是原始整行，
+    # 而直接调hist-magic 时可能不带 %），顺带容忍中间的空白。
+    # `my @w = $line.words` 之后 `@w[0]` 会拿到整个 List（不摊平），
+    # 所以一律用 List 型变量 + 下标。
+    # 这两个后端里，对「由 List 构造出来的容器」做 `$w[$i]` 下标访问不可靠
+    # （实测 `$a` 拿到的是整个数组，于是 `$a eq '--put'` 永远 False）。
+    # 唯一在所有情形都验证正确的顺序消费方式是**逐个 shift**，
+    # 所以整个 flag 解析写成 shift 循环。
+    my $w = Array.new;
+    for $line.words -> $one { $w.push: $one }
+
+    my Bool $put  = False;   # 取出到 %STORE
+    my Bool $all  = False;   # 列全部
+    my Int  $pick = 0;       # 指定第几条（1 起）
+    my $rest = Array.new;
+    my Bool $first = True;
+    while $w.elems {
+        my $a = $w.shift;
+        if $first {
+            $first = False;
+            next if $a eq 'hist' || $a eq '%hist';
+        }
+        if $a eq '--put' {
+            $put = True;
+        }
+        elsif $a eq '--all' {
+            $all = True;
+        }
+        elsif $a eq '--pick' {
+            # 下一个词是序号：直接取出来消费掉
+            if $w.elems {
+                my $nx = $w.shift;
+                $pick = $nx.Int;
+            }
+        }
+        elsif $pick < 1 && $a.chars && $a ~~ /^ <[0..9]> + $ / {
+            # 也允许裸序号（`%hist 3`）
+            $pick = $a.Int;
+        }
+        else {
+            $rest.push: $a;
+        }
+    }
+
+    # 不要写 `my @h = $HISTORY-LINES // ();` —— 这两个后端里
+    # 「List 赋给数组变量」不摊平，整个 List 会变成**单个元素**，
+    # 于是后面每个 $l 都是整段历史字符串（静默出错，不报类型错）。
+    # 直接把 List 展开成位置参数传给 slurpy 形参。
+    my $hl = $HISTORY-LINES // ();
+    unless $hl.elems {
+        out-line(q{（历史为空）});
+        out-line(q{提示: 历史在每次回车后落盘到 ~/.rakuish-history});
+        return Nil;
+    }
+
+    my $needle = $rest.join(q{ });
+    my Int $limit = $all ?? 1000 !! 20;
+    # 直接用 List 型变量 + 下标，**不要**写 `my @hits = hist-search(...)` ——
+    # List 赋给数组变量在这两个后端不摊平，整个 List 会变成单个元素。
+    # **必须**用 `$hl.List`：把一个 List 对象直接传给 `*@lines` slurpy
+    # 在这两个后端上**不摊平**（@lines.elems == 1，拿到的是整个 List），
+    # 于是下游每个"元素"都是嵌套 List。这是本项目最隐蔽的一个变体，
+    # 测法：sub f(*@x){ @x.elems };  f(List(1,2,3)) # => 1（不是 3）
+    my $hits = hist-search($hl.List, :$needle, :$limit);
+
+    unless $hits.elems {
+        out-line(q{没有匹配的历史: } ~ $needle);
+        my $near = hist-nearest($hl.List, :$needle);
+        if $near ne q{} {
+            out-line(q{  最接近的: } ~ hist-truncate($near, 80));
+            out-line(q{  试试 %hist --put } ~ hist-truncate($near, 40));
+        }
+        return Nil;
+    }
+
+    # --pick N / --put：取出到 %STORE，并提示用 ↑ 调回输入行
+    my Int $which = 0;
+    if $pick > 0 {
+        unless $pick <= $hits.elems {
+            out-line(q{%hist --pick } ~ $pick ~ q{: 越界（只有 } ~ $hits.elems ~ q{ 条匹配）});
+            return Nil;
+        }
+        $which = $pick;
+    }
+    elsif $put {
+        $which = 1;
+    }
+
+    if $which {
+        my $got = $hits[$which - 1];
+        store-set(q{<last-hist>}, $got);
+        out-line(q{→ } ~ hist-truncate($got, 88));
+        out-line(q{  已存入 %STORE<last-hist> · 按 ↑ 调回输入行});
+        return Nil;
+    }
+
+    # 列表模式。
+    # 注意：不能写 `for @hits -> $h, $i` —— 这两个后端会只迭代一次并把
+    # 整个数组塞给第一个占位符（报 "Too few positionals"，实测踩过）。
+    # 用 C: 前缀显式 enumerate。
+    my $n = $hits.elems;
+    # enumerate 的几种写法在这两个后端都踩过：
+    #   `for @h -> $x, $i`  -> 只迭代一次，$x 拿到整个数组（Too few positionals）
+    #   `for @h -> C: $i, $x` -> Invalid typename 'C'
+    #   `@h.C -> $i, $x { }` -> Unexpected block in infix position
+    # 所以用最保守的：显式下标 for 循环（语法是老Raku 就有的，必然可用）。
+    # `rjust` 在 MoarVM/rakupp 上都没有，用 sprintf 的宽度格式。
+    my Int $li = 0;
+    while $li < $hits.elems {
+        my $entry = $hits[$li];
+        out-line(sprintf(q{  %3d%s%s}, $li + 1, q{  }, hist-truncate($entry)));
+        $li = $li + 1;
+    }
+    out-line(q{共 } ~ $n ~ q{ 条} ~ ($needle ~~ q{} ?? q{} !! q{（匹配 } ~ $needle ~ q{）}));
+    out-line(q{%hist --put <子串> 取出最近一条 · --pick <序号> 取指定条});
+    Nil
 }
 
 # ── %run：整脚本执行 + 汇总块 ───────────────────────────────────────
