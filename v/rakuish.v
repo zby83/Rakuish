@@ -4,6 +4,7 @@ import os
 import shell_lexer
 import shell_parser
 import shell_expand
+import raku_engine
 
 // ── Rakuish v0.2：bash 式外壳 + Raku 逃逸层 ──────────────────────
 //
@@ -24,6 +25,9 @@ pub:
 	stdout string
 	code int
 	is_raku bool     // true 表示 stdout 里装的是待送引擎的 Raku 代码
+	// shell → Raku 的 %*ENV 镜像前缀（白皮书 §4 字符串桥）。
+	// 每次 export/set 之后都会变，调用方在送引擎前写到 engine.env_prefix。
+	env_prefix string
 }
 
 pub struct Escape {
@@ -200,7 +204,14 @@ pub fn run_line(mut s Session, line string) ExecOutcome {
 	esc := detect_escape(t)
 	if esc.is_escape {
 		// 把 Raku 代码交回调用方执行（run_line 不碰引擎）
-		return ExecOutcome{ handled: true, ok: true, stdout: esc.code, code: 0, is_raku: true }
+		return ExecOutcome{
+			handled: true
+			ok: true
+			stdout: esc.code
+			code: 0
+			is_raku: true
+			env_prefix: raku_engine.make_env_prefix(s.vars)
+		}
 	}
 	// ② 默认按 shell 解析
 	pipes := shell_parser.parse(t)
@@ -209,9 +220,24 @@ pub fn run_line(mut s Session, line string) ExecOutcome {
 		for c in p.commands {
 			last = run_shell(mut s, c)
 			if !last.ok {
-				return last
+				return with_env(last, s)
 			}
 		}
 	}
-	return last
+	// 注意：env_prefix 必须在**所有** return 之前重新生成 ——
+	// export/set 是处理过程中才改 s.vars 的，函数开头算的那份是旧值。
+	return with_env(last, s)
+}
+
+// 给结果补上当前的 %*ENV 镜像前缀。
+// V 不支持 `mut x.field = ...`（那是声明语法），所以重新构造。
+fn with_env(r ExecOutcome, s Session) ExecOutcome {
+	return ExecOutcome{
+		handled: r.handled
+		ok: r.ok
+		stdout: r.stdout
+		code: r.code
+		is_raku: r.is_raku
+		env_prefix: raku_engine.make_env_prefix(s.vars)
+	}
 }

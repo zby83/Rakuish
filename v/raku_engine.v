@@ -40,6 +40,31 @@ pub mut:
 	pid    int
 	master int
 	alive  bool
+	// shell → Raku 的 %*ENV 镜像前缀（白皮书 §4 的字符串桥）。
+	// Raku 的 %*ENV 是启动快照，之后 os.setenv 改 C 层 environ 它看不到，
+	// 所以每次求值前把 shell 变量以 `%*ENV<K> = 'v';` 形式**前置注入**。
+	env_prefix string
+}
+
+// 构造 %*ENV 镜像前缀（值做单引号转义）
+pub fn make_env_prefix(vars map[string]string) string {
+	if vars.len == 0 {
+		return ''
+	}
+	mut sb := strings.new_builder(256)
+	mut keys := vars.keys()
+	keys.sort()
+	for k in keys {
+		v := vars[k]
+		// 单引号串内的单引号用 \x27 表示（Raku 双引号里的转义）
+		// 正确语法（实测 rakupp -e 确认）：%*ENV<KEY> = 'value';
+		// **KEY 不能加引号** —— 写成 %*ENV<'KEY'> 会静默失效。
+		// 值做单引号转义（反斜杠与单引号）。
+		apostrophe := u8(0x27).str()
+		safe := v.replace('\\', '\\\\').replace(apostrophe, "\\x27")
+		sb.write_string("%*ENV<${k}> = '${safe}';")
+	}
+	return sb.str()
 }
 
 // 剥掉 ANSI 转义序列（CSI 与 OSC）
@@ -211,18 +236,25 @@ fn drain_banner(mut e &Engine) {
 //   ① 收到带提示符的行尾（正常路径）
 //   ② **静默超时**（错误路径）—— 错误输出常常不带提示符收尾，
 //      死等提示符会卡住几十秒。
-pub fn eval_line(mut e &Engine, code string) string {
+// 注意：形参**不要**写 mut。`&Engine` 已是引用；写 `mut e &Engine`
+// 会变成「可变引用形参」，调用时要求传可写引用，而调用方又要声明 mut，
+// 两边一撞就成了死结（传值报 mutable reference，传引用报 immutable）。
+pub fn eval_line(e &Engine, code string) string {
 	if !e.alive {
 		return '(引擎已退出)'
 	}
-	do_write(e.master, code + '\n')
+	// e 是 &Engine 引用；绑定到 mut 局部也要 unsafe（可能指向栈对象）
+	mut ee := unsafe { e }
+	// shell → Raku 的 %*ENV 镜像注入（白皮书 §4 字符串桥）
+	send := if ee.env_prefix != '' { ee.env_prefix + ' ' + code } else { code }
+	do_write(ee.master, send + '\n')
 	mut acc := ''
 	mut idle := 0        // 连续空读次数
 	mut guard := 0
 	// 静默阈值：约 60ms 无新数据即认为本轮结束（每次循环 400µs）
 	silent_limit := 150
 	for guard < 20000 {
-		chunk := read_available(e.master)
+		chunk := read_available(ee.master)
 		if chunk.len > 0 {
 			acc += chunk
 			idle = 0
@@ -242,11 +274,12 @@ pub fn eval_line(mut e &Engine, code string) string {
 	return strip_prompt(acc)
 }
 
-pub fn stop(mut e &Engine) {
-	if e.alive {
-		do_write(e.master, "exit\n")
-		unsafe { C.waitpid(e.pid, voidptr(0), 0) }
-		unsafe { C.close(e.master) }
-		e.alive = false
+pub fn stop(e &Engine) {
+	mut ee := unsafe { e }
+	if ee.alive {
+		do_write(ee.master, "exit\n")
+		unsafe { C.waitpid(ee.pid, voidptr(0), 0) }
+		unsafe { C.close(ee.master) }
+		unsafe { ee.alive = false }
 	}
 }
