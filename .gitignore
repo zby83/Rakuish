@@ -15,3 +15,8 @@ tmp/
 *.repl.raku
 rakuish-history
 *.rakuish-history
+
+# V 版编译产物（v/ 下）
+v/rakuish
+v/v
+v/rk-*

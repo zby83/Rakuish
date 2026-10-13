@@ -113,7 +113,25 @@ pub fn lex(src string) []Token {
 				has_cur = false
 				q = false
 			}
+			// `&>` / `&>>` = stdout+stderr 一并重定向（bash 语义）
+			// 不合并的话 parser 看到裸 `&`，会把当前命令提前切掉
+			if c == `&` && i + 1 < src.len && src[i + 1] == `>` {
+				if i + 2 < src.len && src[i + 2] == `>` {
+					toks << Token{ kind: .op, text: '&>>', quoted: false }
+					i += 3
+				} else {
+					toks << Token{ kind: .op, text: '&>', quoted: false }
+					i += 2
+				}
+				continue
+			}
 			toks << Token{ kind: .op, text: c.ascii_str(), quoted: false }
+			i++
+			continue
+		}
+		// `!` 只在**词首**切出 op（`echo hi!` 里的 ! 属于词内容）
+		if c == `!` && !has_cur {
+			toks << Token{ kind: .op, text: '!', quoted: false }
 			i++
 			continue
 		}

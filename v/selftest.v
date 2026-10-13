@@ -181,6 +181,185 @@ fn t_run_line_escape_returns_code() [2]string {
 	return ['路由: 逃逸行交回代码', '']
 }
 
+// `&>` 必须被 lexer 切成**单个** op —— 否则 parser 看到裸 `&`
+// 会把当前命令提前切掉，重定向落到错误的 command 上
+fn t_lex_and_redirect() [2]string {
+	toks := shell_lexer.lex('ls /nope &> out.txt')
+	mut ands := 0
+	for tk in toks {
+		if tk.kind == .op && tk.text == '&>' {
+			ands++
+		}
+	}
+	if ands != 1 {
+		return ['lexer: &> 合并', '期望 1 个 &> op，实际 ${ands}；tokens=${toks.len}']
+	}
+	return ['lexer: &> 合并', '']
+}
+
+// 2> file 应产出 kind=.out 且 fd=2
+fn t_parser_stderr_redirect() [2]string {
+	ps := shell_parser.parse('ls /nope 2> err.txt')
+	if ps.len != 1 || ps[0].commands.len != 1 {
+		return ['parser: stderr 重定向', '结构不对']
+	}
+	rs := ps[0].commands[0].redirs
+	if rs.len != 1 {
+		return ['parser: stderr 重定向', '期望 1 条重定向，实际 ${rs.len}']
+	}
+	if rs[0].kind != .out || rs[0].fd != 2 || rs[0].target != 'err.txt' {
+		return ['parser: stderr 重定向', '实际 kind=${rs[0].kind} fd=${rs[0].fd} target=${rs[0].target}']
+	}
+	// 且数字前缀 2 不应留在 args 里
+	for a in ps[0].commands[0].args {
+		if a == '2' {
+			return ['parser: stderr 重定向', 'fd 前缀 2 泄漏进 args']
+		}
+	}
+	return ['parser: stderr 重定向', '']
+}
+
+// `<` 的默认源 fd 必须是 0（实测踩坑：写成 1 会让 cat 去读终端，
+// 抢走 REPL 的下一行输入）
+fn t_parser_in_default_fd() [2]string {
+	ps := shell_parser.parse('cat < in.txt')
+	if ps.len != 1 || ps[0].commands.len != 1 {
+		return ['parser: < 默认 fd', '结构不对']
+	}
+	rs := ps[0].commands[0].redirs
+	if rs.len != 1 {
+		return ['parser: < 默认 fd', '期望 1 条重定向，实际 ${rs.len}']
+	}
+	if rs[0].kind != .in || rs[0].fd != 0 {
+		return ['parser: < 默认 fd', '实际 kind=${rs[0].kind} fd=${rs[0].fd}（应为 in/0）']
+	}
+	return ['parser: < 默认 fd', '']
+}
+
+// `!` 只在词首切 op；词内（echo hi!）不算
+fn t_parser_negate() [2]string {
+	ps := shell_parser.parse('! false')
+	if ps.len != 1 {
+		return ['parser: ! 取反', '结构不对']
+	}
+	if !ps[0].negated {
+		return ['parser: ! 取反', 'negated 未置位']
+	}
+	if ps[0].commands.len != 1 || ps[0].commands[0].args != ['false'] {
+		return ['parser: ! 取反', '命令被 ! 污染：${ps[0].commands.len} 段']
+	}
+	return ['parser: ! 取反', '']
+}
+
+// 端到端：真跑一条管道（捕获模式）
+fn t_run_line_pipe_executes() [2]string {
+	mut s := rakuish.Session{ vars: {}, passthrough: false }
+	out := rakuish.run_line(mut s, 'echo hi | tr a-z A-Z')
+	got := out.stdout.trim_space()
+	if got != 'HI' {
+		return ['执行: 管道', '期望 HI，实际 "${got}"']
+	}
+	return ['执行: 管道', '']
+}
+
+// `2>&1` 必须产出 kind=.dup fd=2 dup_fd=1，且 2 不能泄漏进 args。
+// 实测踩坑：pty 里 `ls /nope > f 2>&1` 的 stderr 仍打到终端、f 为空。
+fn t_parser_fd_dup() [2]string {
+	ps := shell_parser.parse('ls /nope > f 2>&1')
+	if ps.len != 1 || ps[0].commands.len != 1 {
+		return ['parser: 2>&1', '结构不对：${ps.len} 条流水线']
+	}
+	c := ps[0].commands[0]
+	if c.args != ['ls', '/nope'] {
+		return ['parser: 2>&1', 'args 被污染：${c.args.len} 个 —— ${c.args}']
+	}
+	if c.redirs.len != 2 {
+		return ['parser: 2>&1', '期望 2 条重定向，实际 ${c.redirs.len}']
+	}
+	r0 := c.redirs[0]
+	r1 := c.redirs[1]
+	if r0.kind != .out || r0.fd != 1 || r0.target != 'f' {
+		return ['parser: 2>&1', "第 1 条应为 out/fd=1/f，实际 kind=${r0.kind} fd=${r0.fd} target=${r0.target}"]
+	}
+	if r1.kind != .dup || r1.fd != 2 || r1.dup_fd != 1 {
+		return ['parser: 2>&1', "第 2 条应为 dup/2->1，实际 kind=${r1.kind} fd=${r1.fd} dup_fd=${r1.dup_fd}"]
+	}
+	return ['parser: 2>&1', '']
+}
+
+// 端到端：`cmd 2> file` 与 `cmd 2>&1 | head` 必须真的改到 fd。
+// 实测踩坑：pty 里 `ls /nope > f 2>&1` 的 stderr 仍打到终端、f 为空 ——
+// 解析层是对的（见 t_parser_fd_dup），所以要单独盯执行层。
+fn t_run_line_redirect_writes_file() [2]string {
+	path := '/tmp/rakuish-selftest-redir.txt'
+	os.rm(path) or { }
+	mut s := rakuish.Session{ vars: {}, passthrough: false }
+	// printf 一定有输出，用它验证 stdout 重定向落盘
+	rakuish.run_line(mut s, 'printf REDIRECTED > ${path}')
+	got := os.read_file(path) or { return ['执行: 重定向落盘', '文件没生成'] }
+	if got.trim_space() != 'REDIRECTED' {
+		return ['执行: 重定向落盘', '文件内容 "${got.trim_space()}"']
+	}
+	// 追加
+	rakuish.run_line(mut s, 'printf -NAPPED >> ${path}')
+	got2 := os.read_file(path) or { return ['执行: 追加落盘', '文件丢了'] }
+	if !got2.contains('REDIRECTED') || !got2.contains('-NAPPED') {
+		return ['执行: 追加落盘', '内容 "${got2}"']
+	}
+	os.rm(path) or { }
+	return ['执行: 重定向落盘', '']
+}
+
+// `2>&1` 必须在捕获模式下把 stderr 并进 stdout（否则调用方拿不到）
+fn t_run_line_stderr_merged() [2]string {
+	mut s := rakuish.Session{ vars: {}, passthrough: false }
+	out := rakuish.run_line(mut s, 'ls /rakuish-no-such-path 2>&1 | cat')
+	if !out.stdout.contains('No such file') {
+		return ['执行: 2>&1 合并', 'stdout="${out.stdout.trim_space()}"']
+	}
+	return ['执行: 2>&1 合并', '']
+}
+
+// `2>&1` 必须真把 stderr 并进 stdout。
+//
+// 本项目最深的坑（实测链条）：
+//   ① fork 出的子进程里，dup2 **以 fd 1 为目标会静默失效** ——
+//      返回 1（成功），但随后写 fd 1 的内容仍出现在终端；
+//      而 dup2 到 fd 2 完全正常（`2> file` 正确落盘）。
+//   ② 绕过办法：目标为 fd 1 时先 dup(1) 复制出「fd1 指向的东西」，
+//      再 dup2(新fd → 源fd)。
+// ③ 另外：`for x in c.redirs` 对跨模块结构体数组**只迭代一次**，
+//      必须显式索引循环。
+// 本断言锁住 ② 的行为，防止有人"简化"回 dup2(x, 1)。
+fn t_run_line_redirect_stderr_into_file() [2]string {
+	path := '/tmp/rakuish-selftest-both.txt'
+	os.rm(path) or { }
+	mut s := rakuish.Session{ vars: {}, passthrough: false }
+	rakuish.run_line(mut s, 'ls /rakuish-definitely-missing > ${path} 2>&1')
+	got := os.read_file(path) or { return ['执行: > f 2>&1 落盘', '文件没生成'] }
+	if !got.contains('No such file') {
+		return ['执行: > f 2>&1 落盘', "文件内容 \"${got.trim_space()}\"（stderr 没并进来）"]
+	}
+	os.rm(path) or { }
+	return ['执行: > f 2>&1 落盘', '']
+}
+
+// 多条重定向必须**全部**生效（for 循环只跑一次的回归防线）
+fn t_run_line_multi_redirects_all_apply() [2]string {
+	p1 := '/tmp/rk-multi-1.txt'
+	os.rm(p1) or { }
+	mut s := rakuish.Session{ vars: {}, passthrough: false }
+	rakuish.run_line(mut s, 'ls /rakuish-missing > ${p1} 2>&1')
+	got := os.read_file(p1) or { return ['执行: 多条重定向', '文件没生成'] }
+	// 第 1 条 out(fd1) 与第 2 条 dup(2->1) 都要生效
+	if !got.contains('No such file') {
+		os.rm(p1) or { }
+		return ['执行: 多条重定向', "只有部分生效：\"${got.trim_space()}\""]
+	}
+	os.rm(p1) or { }
+	return ['执行: 多条重定向', '']
+}
+
 pub fn run() int {
 	mut cases := [][2]string{}
 	cases << t_lex_quotes_kept_in_text()
@@ -197,6 +376,16 @@ pub fn run() int {
 	cases << t_run_line_shell_routing()
 	cases << t_run_line_export_then_expand()
 	cases << t_run_line_escape_returns_code()
+	cases << t_lex_and_redirect()
+	cases << t_parser_stderr_redirect()
+	cases << t_parser_in_default_fd()
+	cases << t_parser_negate()
+	cases << t_run_line_pipe_executes()
+	cases << t_parser_fd_dup()
+	cases << t_run_line_redirect_writes_file()
+	cases << t_run_line_stderr_merged()
+	cases << t_run_line_redirect_stderr_into_file()
+	cases << t_run_line_multi_redirects_all_apply()
 	mut pass := 0
 	mut fail := 0
 	for c in cases {
