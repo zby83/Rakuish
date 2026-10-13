@@ -37,8 +37,11 @@ pub fn lex(src string) []Token {
 		c := src[i]
 		if mode == 1 {
 			// 单引号：原样（bash 语义：单引号内一切不转义）
+			// 引号字符保留在 text 里 —— expand_arg 要靠它区分
+			// 单/双引号上下文（丢了就会把 'a $B' 错误展开）
 			if c == 0x27 {
 				mode = 0
+				cur += c.ascii_str()
 			} else {
 				cur += c.ascii_str()
 			}
@@ -48,6 +51,7 @@ pub fn lex(src string) []Token {
 		if mode == 2 {
 			if c == `"` {
 				mode = 0
+				cur += c.ascii_str()
 				i++
 				continue
 			}
@@ -90,6 +94,7 @@ pub fn lex(src string) []Token {
 			mode = 1
 			has_cur = true
 			q = true
+			cur += c.ascii_str()
 			i++
 			continue
 		}
@@ -97,6 +102,7 @@ pub fn lex(src string) []Token {
 			mode = 2
 			has_cur = true
 			q = true
+			cur += c.ascii_str()
 			i++
 			continue
 		}

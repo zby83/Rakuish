@@ -1,6 +1,8 @@
 module main
 
 import os
+import shell_repl
+import selftest
 import rakuish
 import raku_engine
 
@@ -19,11 +21,8 @@ fn show(mut s rakuish.Session, label string, line string) rakuish.ExecOutcome {
 }
 
 // 送引擎并打印。白皮书 §4：每次求值前注入 shell 变量的 %*ENV 镜像。
-// 注意：env_prefix 必须改**调用方的** eng，函数内的 mut 副本无效。
-// 这里直接接收 &Engine 引用来改。
-// %*ENV 镜像直接前置到代码里，不再依赖 Engine.env_prefix ——
-// V 里跨函数改 &T 的字段太容易踩坑（改成副本、改不到真身），
-// 而这里「拼接前缀」本来就是白皮书 §4 认可的机制。
+// %*ENV 镜像直接前置到代码里，不依赖 Engine.env_prefix ——
+// V 里跨函数改 &T 的字段太容易踩坑，而「拼接前缀」本就是白皮书认可的机制。
 fn ev(eng &raku_engine.Engine, label string, code string, prefix string) {
 	println('  [raku] ${label}')
 	println('        > eval "${prefix}${code}"')
@@ -35,13 +34,12 @@ fn ev(eng &raku_engine.Engine, label string, code string, prefix string) {
 	println('')
 }
 
-fn main() {
+fn run_demo(prog string) {
 	println('Rakuish v0.2 演示')
 	println('路由：裸词默认走 shell；只有 eval "..." / raku { } 进 Raku 引擎')
 	println('')
 
 	mut s := rakuish.Session{ vars: {} }
-	prog := os.getenv_opt('RAKUISH_ENGINE') or { '/home/zby/.rakupp/bin/rakupp' }
 	mut eng := raku_engine.start(prog, []) or {
 		println('引擎启动失败: ${err}')
 		exit(1)
@@ -74,4 +72,19 @@ fn main() {
 
 	raku_engine.stop(&eng)
 	println('演示结束')
+}
+
+fn main() {
+	prog := os.getenv_opt('RAKUISH_ENGINE') or { '/home/zby/.rakupp/bin/rakupp' }
+	arg := if os.args.len > 1 { os.args[1] } else { '' }
+	if arg == '--selftest' {
+		n := selftest.run()
+		if n > 0 {
+			exit(1)
+		}
+	} else if arg == '--demo' {
+		run_demo(prog)
+	} else {
+		shell_repl.run(prog)
+	}
 }

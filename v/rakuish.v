@@ -81,6 +81,9 @@ fn C.chdir(&u8) int
 pub struct Session {
 pub mut:
 	vars map[string]string
+	// true = 外部命令直接继承 stdio（交互式 REPL 用，保留颜色/进度条）；
+	// false = 捕获 stdout（批处理/测试用）
+	passthrough bool
 }
 
 // 归一化路径（处理 .. 与重复 /）
@@ -152,27 +155,83 @@ fn run_builtin(mut s Session, name string, args []string) ExecOutcome {
 	return ExecOutcome{ handled: false, ok: false, stdout: '', code: 127 }
 }
 
+// 把单个参数重新引用成 shell 安全的词。
+// 批处理模式走 shell 字符串，unquote 之后 "a b" 变成裸值，
+// 不重新加引号会被 shell 拆成两个词（实测踩坑：多行 echo 的第二段
+// 被当成独立命令执行，报 sh: not found）。
+fn shq(s string) string {
+	if s.len == 0 {
+		return "''"
+	}
+	mut safe := true
+	mut i := 0
+	for i < s.len {
+		c := s[i]
+		if c == 32 || c == 9 || c == 34 || c == 0x27 || c == 36 || c == 96 || c == 92
+			|| c == 42 || c == 63 || c == 91 || c == 35 || c == 126 {
+			safe = false
+			break
+		}
+		i++
+	}
+	if safe {
+		return s
+	}
+	mut r := ''
+	i = 0
+	for i < s.len {
+		c := s[i]
+		if c == 34 || c == 36 || c == 96 || c == 92 {
+			r += '\\'
+		}
+		r += c.ascii_str()
+		i++
+	}
+	return '"' + r + '"'
+}
+
 // ── 执行一行 shell 命令（单命令 MVP；管道后面补）─────────────────
 fn run_shell(mut s Session, cmd shell_parser.Command) ExecOutcome {
 	if cmd.args.len == 0 {
 		return ExecOutcome{ handled: false, ok: true, stdout: '', code: 0 }
 	}
-	name := shell_expand.unquote(cmd.args[0])
+	// expand_arg = 引号感知的「展开 + 剥引号」一步完成
+	//（先剥后展会把单引号内容也展开 —— 实测踩坑）
+	name := shell_expand.expand_arg(cmd.args[0])
 	mut rest := []string{}
 	for i in 1 .. cmd.args.len {
-		rest << shell_expand.expand_vars(shell_expand.unquote(cmd.args[i]))
+		rest << shell_expand.expand_arg(cmd.args[i])
 	}
 	// 内建？
 	bi := run_builtin(mut s, name, rest)
 	if bi.handled {
 		return bi
 	}
-	// 外部命令：V 的 os.execute(cmd string) !Result —— 只接一个字符串且
-	// 走 shell，正好符合「一整行交给 shell 执行」的需要
-	// （V 没有 os.execute(name, args) 这种带参数数组的重载）。
-	mut cmdline := name
-	if rest.len > 0 {
-		cmdline += ' ' + rest.join(' ')
+	if s.passthrough {
+		// REPL 模式：参数数组直通 execvp（**不走 shell**）——
+		// 引号语义天然保留（"a b" 是一个参数）、无注入风险、
+		// stdio 直接继承（颜色/进度条/交互式子命令都不丢）
+		mut argv := []string{}
+		argv << name
+		for a in rest {
+			argv << a
+		}
+		code := os.system_args(argv)
+		if code < 0 {
+			return ExecOutcome{
+				handled: false
+				ok: false
+				stdout: '${name}: 命令未找到'
+				code: 127
+			}
+		}
+		return ExecOutcome{ handled: false, ok: code == 0, stdout: '', code: code }
+	}
+	// 批处理模式：拼回带引号的命令行交给 shell 捕获 stdout
+	// （不能裸 join —— unquote 之后 "a b" 是裸值，会被 shell 拆成两个词）
+	mut cmdline := shq(name)
+	for a in rest {
+		cmdline += ' ' + shq(a)
 	}
 	r := os.execute_opt(cmdline) or {
 		msg := err.msg()
