@@ -7,22 +7,38 @@
 
 ## 当前状态
 
-设计提案在 [`docs/DESIGN.md`](docs/DESIGN.md)。按顺序推进中：
+**主线是 Raku 实现**（`lib/` + `bin/rakuish`）—— 2026-10-30 定案（依据见
+[`HANDOFF.md`](HANDOFF.md) 第 5 节）。`v/` 下的 V 实现**已停止维护**，保留下来
+只作 shell 层（lexer / parser / expand）的**移植素材**，详见
+[`v/README.md`](v/README.md)。
 
 | 组件 | 状态 |
 |---|---|
 | 交互层依赖（Prompt / Terminal::LineEditor / Commands） | ✅ 已装，两个实现都能 `use` |
-| `Rakuish::Incomplete`（多行输入判定） | ✅ 34 条断言，**MoarVM 与 rakupp 两个实现上都全绿** |
-| `Rakuish::Platform`（实现差异隔离层） | ✅ 25 条断言，两个实现全绿 |
-| `Rakuish::Eval`（快档求值 + `Out[n]` + 错误渲染） | ✅ 44 条断言，两个实现全绿 |
-| `Rakuish::Loop`（交互主循环：分流 / 多行 / magic） | ✅ 22 组，两个实现全绿 |
-| `Rakuish::Slow`（慢档：真 sh 跑 shell） | ✅ 17 组，两个实现全绿 |
-| `%run` 跑整脚本（带汇总块 + `--numbers` 行号） | ✅ 已完成（t/07-summary.t、t/08-run.t，各 4 组，两实现全绿） |
-| TAB 补全（`complete-at`：magic / shell 命令 / store 键 / 文件名） | ✅ 已完成（t/09-complete.t，5 组，两实现全绿） |
-| `%time` 计时求值（`%time 表达式` → `Out[n]` + 耗时框） | ✅ 已完成（t/10-time.t，两实现全绿） |
-| `%load` 载入文件进 workspace 并保留状态（`%load 文件 [-r A-B] [-s 名称]`） | ✅ 已完成（t/11-load.t，两实现全绿） |
-| Ctrl-C 中断（REPL 保活 + `已中断（Ctrl-C）` 提示；`%run` 脚本被真正杀掉） | ✅ 已完成（t/12-ctrlc.t，4 组，两实现全绿 + 真实 SIGINT 冒烟） |
-| 会话持久化（`.repl` 重放：启动自动恢复 %STORE；`%repl` 看/关/开/清空） | ✅ 已完成（t/13-repl.t，9 组，两实现全绿 + 真实 run-loop 跨会话冒烟） |
+| `Rakuish::Incomplete`（多行输入判定） | ✅ 13 条断言，两实现全绿 |
+| `Rakuish::Platform`（实现差异隔离层） | ✅ 30 条断言，两实现全绿 |
+| `Rakuish::Eval`（快档求值 + `Out[n]` + 错误渲染） | ✅ 57 条断言，两实现全绿 |
+| `Rakuish::Loop`（交互主循环：分流 / 多行 / magic） | ✅ 94 条断言，两实现全绿 |
+| `Rakuish::Slow`（慢档：真 sh 跑 shell） | ✅ 77 条断言，两实现全绿 |
+| `%run` 跑整脚本（汇总块 + `--numbers` 行号） | ✅ t/07、t/08 |
+| `%time` 计时求值 | ✅ t/10 |
+| `%load` 载入文件进 workspace（`-r` 行范围 / `-s` 符号提取） | ✅ t/11 |
+| Ctrl-C 中断（REPL 保活 + `%run` 脚本真被杀） | ✅ t/12 + 真实 SIGINT 冒烟 |
+| 会话持久化（`.repl` 回放 / `%repl` 看开关清） | ✅ t/13、t/23 |
+| 报错美化（分级 + 源码高亮 + 到位提示） | ✅ t/24 |
+| `%help` 结构化命令总览 | ✅ t/25 |
+| `~/.rakuishrc` 启动配置（color / replay / history） | ✅ t/27 |
+| 多行块（行尾运算符续行 / heredoc / Ctrl-D 不误杀） | ✅ t/28 |
+| Raku 求值失败自动转交 shell（`auto-shell` 可关） | ✅ t/29 |
+| 反引号捕获（`` `cmd` `` → 当值用） | ✅ t/18 |
+| TAB 补全（magic / shell 命令 / store 键 / 路径 / Raku 变量 / 关键字 / 例程） | ✅ t/09、t/20、t/26、t/30 |
+| `cd` 原生 chdir / 彩色 `ls` / `ll` | ✅ t/19、t/22 |
+| 命令高亮 / 值渲染 / 颜色开关 / 词法作用域 | ✅ t/15、t/17、t/21、t/16 |
+| 启动器冒烟（shebang / 可执行位 / 语法检查） | ✅ t/14 |
+
+**测试规模**：30 个 `.t`、**785 条断言**，**MoarVM 与 rakupp 两个实现上都必须全绿**
+（`bash tools/run-all.sh`）。只测一个后端等于没测 —— 两个实现的正则、异常、
+字符串语义都有已知差异。
 
 自写的多行判定不是权宜之计：**两个 Raku 实现在这件事上都靠不住**。rakupp 既没有
 `<HERE>` 位置标记，也不区分"未写完"与"写错了"（`1 +` 和 `1 +)` 的消息一模一样），
@@ -92,10 +108,42 @@ zef uninstall Rakuish
 
 ## 与前作的关系
 
-前作 `raku-shell`（Windows 版 POSIX shell，阶段十七、15 套件全绿）已于 2026-10-09
-**冻结归档**，在 Windows 侧保留作为参考实现。**不搬它的执行内核，按 Linux 重写** ——
-Linux 上 `run(:in)` 可用、参数原样传递、没有文本句柄 CRLF、信号投得出去，
+### 前作 `raku-shell`（Windows 版 POSIX shell）
+
+已于 2026-10-09 **冻结归档**，在 Windows 侧保留作为参考实现。**不搬它的执行内核，按
+Linux 重写** —— Linux 上 `run(:in)` 可用、参数原样传递、没有文本句柄 CRLF、信号投得出去，
 要绕的坑根本不存在。详见设计文档第 0.1 节。
+
+### 曾经的 V 实现（`v/`）
+
+2026-10-13 起曾用 V 重写一版 v0.2，想用自写的 lexer/parser/expand 拿到原生管道与
+重定向语义。2026-10-30 **定案：主线回到 Raku 实现**，`v/` 停止维护。
+
+定案依据（实测，不是推测）：
+
+- **依赖漂移时 Raku 路线优雅降级、V 路线硬崩**。rakupp 5.3.0→5.5.0 只回归了 1 个
+  测试（正则跨后端语义，根因已定位、修复已验证）；V 编译器一升级，**整个构建失败**，
+  REPL 根本跑不起来。
+- **V 重写把功能全丢了**：TAB 补全、历史、magic 命令、`Out[n]` 值渲染、报错美化、
+  会话回放、`~/.rakuishrc`、Ctrl-C 保活 —— Raku 版有的，V 版一个都没有。
+- **V 路线要求 pty 常驻、ANSI 剥离、提示符边界识别、`%*ENV` 字符串桥**，而这套复杂度
+  在 Raku 里全部消失（`EVAL` 就在同一进程内）。设计文档第 0.1 节早就论证过。
+
+`v/` 里的 **shell 层（lexer / parser / expand，537 行纯逻辑）质量不错**，保留下来
+作为移植素材 —— 把它们移植进 Raku 实现，就能同时拿到原生管道/重定向语义和现有全部
+交互打磨。坑位清单见 [`v/README.md`](v/README.md)。
+
+## 仓库与远端
+
+远端：**Gitee** — <https://gitee.com/skyter10086/rakuish.git>
+
+```bash
+git remote -v                     # origin → gitee
+git push origin main              # 主线在 main
+```
+
+本地仓库早期没有远端，历史只存在这一台机器上；2026-10-30 起已配好 Gitee 远端。
+换机器前先 `git bundle` 备份仍然更保险。
 
 ## 开发
 

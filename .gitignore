@@ -20,3 +20,7 @@ rakuish-history
 v/rakuish
 v/v
 v/rk-*
+
+# 外部工具产物
+.aider*
+raku-pm.lock
