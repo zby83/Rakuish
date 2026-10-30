@@ -2157,8 +2157,21 @@ our sub slice-range(@lines, Str $spec --> List) is export {
 # 直到净括号数归零（含起始行的 `{`）。忽略 `#` 注释与字符串里的 `{}`。
 # 单行声明（如 `my $x = 1;`，无花括号）只收起始行。
 our sub extract-symbol(@lines, Str $name --> List) is export {
-    my $re = / ^ \s* [sub|my|our|class|grammar|role|module|constant|enum|subset|proto|multi|only]
-                    \s+ $name <[ ( : \s { \[ . , ; ]> /;
+    # 这条正则有三条**跨后端**硬约束（2026-10-30 实测踩出来的）：
+    #
+    # 1. **必须写成一行**。多行正则字面量里 rakupp 把换行当**显著**字符，
+    #    MoarVM 则当无意义空白忽略 —— 同一个模式在 MoarVM 上能匹配、
+    #    在 rakupp 上永远匹配不上（%load -s 静默失效）。
+    # 2. **结尾的分隔符不要用 `<[ ... ]>` 字符类**。rakupp 在「正则存进变量」
+    #    这一路径上会把带**空格分隔** item 的 `<[...]>` 拆坏（MoarVM 不会）。
+    #    改用**带引号的括号式交替** `(\s | ' ' | '(' | ... )`：两个后端上
+    #    匹配集合**逐字符一致**，且 item 集合与原意一致（空白 ∪ `(: { [ . , ;`）。
+    # 3. **`$name` 与后面的分隔符组之间要留空格**。`$name<[...]>` 会被 rakupp
+    #    解析成「下标」而不是「正则」（MoarVM 只警告一句
+    #    "Apparent subscript will be treated as regex" 后仍按正则处理）。
+    #
+    # 判据：两个后端上 t/11-load.t 必须全绿 —— 只测一个等于没测。
+    my $re = /^\s*[sub|my|our|class|grammar|role|module|constant|enum|subset|proto|multi|only]\s+$name (\s | ' ' | '(' | ':' | '{' | '[' | '.' | ',' | ';' )/;
     my $start = -1;
     for @lines.kv -> $k, $line {
         if $line ~~ $re {
