@@ -1,8 +1,16 @@
 module main
 
+// ─────────────────────────────────────────────────────────────
+// ⚠️ 本文件属于 **Rakuish v0.2（V 实现）—— 已停止维护**。
+//    项目主线是 Raku 实现（../lib + ../bin/rakuish）。
+//    本目录保留只为把 shell 层（lexer/parser/expand）移植进 Raku 实现。
+//    详见 v/README.md（含 V 0.5 的 14 条坑）。
+// ─────────────────────────────────────────────────────────────
+
 import os
 import shell_repl
 import selftest
+import pty_selftest
 import rakuish
 import raku_engine
 
@@ -24,9 +32,11 @@ fn show(mut s rakuish.Session, label string, line string) rakuish.ExecOutcome {
 // %*ENV 镜像直接前置到代码里，不依赖 Engine.env_prefix ——
 // V 里跨函数改 &T 的字段太容易踩坑，而「拼接前缀」本就是白皮书认可的机制。
 fn ev(eng &raku_engine.Engine, label string, code string, prefix string) {
-	println('  [raku] ${label}')
-	println('        > eval "${prefix}${code}"')
+	// 真正发给引擎的是**拼好前缀的一行**（不是 eval "..."）——显示要与实际一致，
+	// 否则排查时会被显示内容误导。
 	send := if prefix != '' { prefix + ' ' + code } else { code }
+	println('  [raku] ${label}')
+	println('        > ${send}')
 	r := raku_engine.eval_line(eng, send)
 	if r.trim_space() != '' {
 		println('        ${r.trim_space()}')
@@ -64,7 +74,7 @@ fn run_demo(prog string) {
 	ev(&eng, '强类型结果保留', '1..5', prefix)
 	ev(&eng, '惰性序列 + grep', '(1..10).grep(* %% 3)', prefix)
 	ev(&eng, '正则提取', "'a1b2c3'.comb(/<[a..z]>/).join('-')", prefix)
-	ev(&eng, '哈希排序', "%h{'a':1,'b':2}.keys.sort.join(',')", prefix)
+	ev(&eng, '哈希排序', "%('a' => 1, 'b' => 2).keys.sort.join(',')", prefix)
 
 	println('── 四、错误处理（不杀引擎）────────────────────────')
 	ev(&eng, '触发错误', '1/0', prefix)
@@ -79,6 +89,11 @@ fn main() {
 	arg := if os.args.len > 1 { os.args[1] } else { '' }
 	if arg == '--selftest' {
 		n := selftest.run()
+		if n > 0 {
+			exit(1)
+		}
+	} else if arg == '--ptytest' {
+		n := pty_selftest.run()
 		if n > 0 {
 			exit(1)
 		}

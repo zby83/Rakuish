@@ -208,16 +208,22 @@ pub fn start(prog string, args []string) !Engine {
 		unsafe { C._exit(127) }
 	}
 	mut e := Engine{ pid: pid, master: master, alive: true }
-	drain_banner(mut e)
+	drain_banner(&e)
 	return e
 }
 
 // 丢弃 banner：一直读到首个提示符
-fn drain_banner(mut e &Engine) {
+//
+// 形参写 `&Engine`（不可变引用）再在体内 `mut ee := unsafe { e }` ——
+// 写 `mut e &Engine`（可变引用形参）会被新版 V 拒：
+//   "parameter `e` is `mut e &Engine` ... pass `mut` of a `&Engine` variable"
+// 这与本文件 eval_line 的写法一致（见该函数上方注释）。
+fn drain_banner(e &Engine) {
+	mut ee := unsafe { e }
 	mut acc := ''
 	mut guard := 0
 	for guard < 2000 {
-		chunk := read_available(e.master)
+		chunk := read_available(ee.master)
 		if chunk.len > 0 {
 			acc += chunk
 			if ends_with_prompt(acc) {
