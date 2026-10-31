@@ -97,13 +97,21 @@ subtest "不原生支持的语法会被标记出来（交给 sh）", {
     ok lex('echo ' ~ $BT ~ 'date' ~ $BT).unsupported ne q{}, '反引号命令替换';
     ok lex('{ echo x; }').unsupported ne q{}, '{ } 复合命令';
     ok lex('(cd /tmp)').unsupported ne q{}, '( ) 子 shell';
-    ok lex('echo $?').unsupported ne q{}, '$? 特殊参数';
+    # 2026-11-04 起 `$?` / `$$` **原生支持**了（见 t/39-shell-special-params.t）
+    is lex('echo $?').unsupported, q{}, '$? 现在原生支持';
+    is lex('echo $$').unsupported, q{}, '$$ 现在原生支持';
     # 2026-11-03 起这两条**原生支持**了（heredoc / ~user 家目录展开）
     ok lex('cat <<EOF').unsupported eq q{}, '<< heredoc 现在原生支持';
     ok lex('echo ~user').unsupported eq q{}, '~user 现在原生支持';
     ok lex('cat <<<EOF').unsupported ne q{}, '<<< herestring 仍交 sh';
     ok lex('echo a').unsupported eq q{}, '普通命令不受影响';
-    ok lex('echo "a $?"').unsupported ne q{}, '双引号内的特殊参数';
+    is lex('echo "a $?"').unsupported, q{}, '双引号内的 $? 现在原生支持';
+    # 仍然交 sh 的特殊参数（后台 PID / 参数个数 / 位置参数 / 选项标志）
+    ok lex('echo $!').unsupported ne q{}, '$! 仍交 sh';
+    ok lex('echo $#').unsupported ne q{}, '$# 仍交 sh';
+    ok lex('echo $@').unsupported ne q{}, '$@ 仍交 sh';
+    # `${VAR}` 是**变量**（不是 brace 组），也原生支持
+    is lex('echo ${HOME}').unsupported, q{}, '${VAR} 原生支持';
 }
 
 subtest "has-unquoted-glob：只有裸位置的 * / ? 才算 glob", {

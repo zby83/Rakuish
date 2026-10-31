@@ -526,6 +526,62 @@ our sub run-shell-native(Str $line, Bool :$capture = False --> SlowResult) is ex
     exec-native(@plans, False, $capture)
 }
 
+# ── 交给 sh 之前的**最后加工** ─────────────────────────────────────
+#
+# 三件事（都是为了跟「原生路径」保持一致）：
+#
+# ① **brace 展开**：sh 是 **dash**，**不支持** brace 展开
+#    （实测：dash 的 `echo {a,b}` 原样输出 `{a,b}`）⇒ 自己展开。
+#    按**词**展开（bash 语义：一个词里的组展开成多个词；
+#    不同词之间是**拼接**而不是笛卡尔积 —— `{a,b} {c,d}` → a b c d）。
+#
+# ② **`$$` → PID 字面量**：sh 的 `$$` 是 **sh 子进程**自己的 PID，
+#    而 Rakuish 的 `$$` 语义是「Rakuish 进程的 PID」（会话内恒定）。
+#    不换的话，同一个 `$$` 在两条路径上是**两个不同的值**。
+#
+# ③ **`$?` → 行首加 `(exit N);`**：sh 启动时 `$?` 是 0，
+#    而 Rakuish 的 `$?` 应该是**会话里上一条命令的退出码**。
+#    用 `(exit N);` 前缀实现，而不是把 `$?` 换成字面量 ——
+#    因为 `$?` 在行内是**动态**的：`false; echo $?` 在 bash 里是 1
+#    （echo 看到的是同一脚本里刚跑完的 false 的退出码）。
+#    前缀只影响**行首**那一刻的值，行内的动态语义原样保留。
+#
+# ⚠ 改写必须**按原文位置**替换（用 token 的区间），不能重拼整行 ——
+#    重拼会毁掉 `2>&1`（数字紧贴操作符）：重拼成 `2 >& 1` 是语法错误。
+our sub prepare-for-sh(Str $line --> Str) is export {
+    my $lexed = lex($line, :cmdsub(True));
+    my @toks = @($lexed.tokens);
+    my @pieces;
+    my $pos = 0;
+    my $need-status = False;
+    for @toks -> $t {
+        next unless $t.kind eq 'word';
+        my $w = $t.text;
+        # 行内有没有**真正的** `$?`（单引号里的不算）
+        $need-status = True if has-dollar-question($w);
+        # ① brace 展开（词级）
+        my @alts = brace-expand-text($w);
+        # ② `$$` → PID 字面量
+        my @new;
+        for @alts -> $a {
+            @new.push: rewrite-pid-in-word($a);
+        }
+        # 一个词展开成多个词 ⇒ 用空格连起来（就是「多个词」）
+        my $rep = @new.join(' ');
+        # 按**原文位置**替换（token 的区间）
+        @pieces.push: $line.substr($pos, $t.start - $pos);
+        @pieces.push: $rep;
+        $pos = $t.end;
+    }
+    @pieces.push: $line.substr($pos);
+    my $out = @pieces.join;
+    # ③ 行首补 `(exit N);`
+    if $need-status {
+        $out = '(exit ' ~ last-status() ~ '); ' ~ $out;
+    }
+    $out
+}
+
 # ── 带 heredoc 的行整行交 sh ───────────────────────────────────────
 #
 # ⚠⚠ 为什么**不能**用 `sh -c`：
@@ -558,10 +614,16 @@ our sub run-shell-heredoc(Str $line, Hash $bodies, List $specs,
 # 整行交 sh：带 heredoc 的行走「脚本文本」那条路（见 run-shell-heredoc）。
 our sub fall-back-to-sh(Str $line, Hash $bodies, List $specs,
                         Bool :$capture = False --> SlowResult) is export {
+    my $r;
     if @($specs).elems {
-        return run-shell-heredoc($line, $bodies, $specs, :capture($capture));
+        $r = run-shell-heredoc(prepare-for-sh($line), $bodies, $specs, :capture($capture));
     }
-    run-shell-native($line, :capture($capture))
+    else {
+        $r = run-shell-native(prepare-for-sh($line), :capture($capture));
+    }
+    # 会话退出码：整行的退出码 = 最后一条命令的退出码（bash 语义）
+    set-last-status($r.code);
+    $r
 }
 
 # ── 命令替换的求值 ────────────────────────────────────────────────
@@ -578,7 +640,7 @@ our sub subst-cmd(Str $inner, Hash $envover = Hash.new --> Str) is export {
     #     提前展开会把 `printf 'a\n\n'` 的引号剥掉，
     #     `\n` 就被当成转义而不是 printf 的格式串了）
     #   → 与其自己重实现一遍 sh 的解析，不如让 sh 干它擅长的事。
-    my @argv = ['sh', '-c', $inner];
+    my @argv = ['sh', '-c', prepare-for-sh($inner)];
     my @redirs = [];
     # ⚠ 内层命令带 heredoc 时，正文我们**没收集**（bash 从同一个输入流读，
     #   而我们的输入流是 REPL 的终端）→ 给它空 stdin，
@@ -986,6 +1048,8 @@ our sub run-shell-line(Str $line, Hash $bodies = Hash.new,
                 if $sr.defined {
                     $code = $sr.code;
                     $found = $sr.found;
+                    # 会话退出码：每条 pipeline 执行完就更新（bash 语义）
+                    set-last-status($code);
                     if $capture {
                         $acc-out ~= $sr.stdout;
                         $acc-err ~= $sr.stderr;
@@ -1043,11 +1107,15 @@ our sub run-shell-line(Str $line, Hash $bodies = Hash.new,
             my $r = exec-fast(@plans[0].argv);
             $code = $r.code;
             $found = $r.found;
+            # 会话退出码：每条 pipeline 执行完就更新（bash 语义）
+            set-last-status($code);
             next;
         }
         my $r = exec-native(@plans, $pl.negated, $capture);
         $code = $r.code;
         $found = $r.found;
+        # 会话退出码：每条 pipeline 执行完就更新（bash 语义）
+        set-last-status($code);
         if $capture {
             $acc-out ~= $r.stdout;
             $acc-err ~= $r.stderr;

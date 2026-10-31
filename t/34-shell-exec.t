@@ -166,12 +166,15 @@ subtest "不原生支持的语法 → 整段回退给 sh", {
     ok native-supported('echo $(date)'), '$(...) 现在原生支持';
     ok native-supported('echo a | grep a'), '管道原生支持';
     ok native-supported('echo a > /tmp/x'), '重定向原生支持';
-    ok !native-supported('echo $?'), '$? 特殊参数仍不原生支持';
+    ok native-supported('echo $?'), '$? 现在原生支持';
+    ok !native-supported('echo $!'), '$! 仍不原生支持';
 
-    # 回退路径的行为必须与 sh 一致（这是「不原生支持」的全部意义）
+    # `$?` 是**会话状态**（上一条命令的退出码），语义断言在
+    # t/39-shell-special-params.t。这里只验「能跑通」。
+    run-shell-line('true', :capture(True));    # 先把退出码归零
     my $r = run-shell-line('echo $?', :capture(True));
     is $r.code, 0, '退出码 0';
-    is $r.stdout.trim, '0', '特殊参数交给 sh 解释';
+    is $r.stdout.trim, '0', '$? 展开成上一条命令的退出码';
 }
 
 subtest "空行与纯空白", {

@@ -104,6 +104,21 @@ our sub expand-var-at(Str $s, Int $i, @adv, Hash $over = Hash.new --> Str) is ex
         return '${';            # 没闭合 → 当字面量
     }
 
+    # `$?` —— 上一条命令的退出码（会话状态，见 Session）
+    #
+    # bash 语义：`$?` 在**双引号内也展开**（`echo "$?"` → 0），
+    # 且**不分词**（它是数字，本来也没有空白）。
+    if $nx eq '?' {
+        @adv[0] = 2;
+        return last-status().Str;
+    }
+
+    # `$$` —— shell 的 PID（Rakuish 进程自己的 PID，会话内恒定）
+    if $nx eq '$' {
+        @adv[0] = 2;
+        return shell-pid().Str;
+    }
+
     # $VAR
     if is-name-char($nx) {
         my $j = $i + 1;
@@ -825,4 +840,87 @@ our sub expand-words(List $args, Hash $over = Hash.new, &subst = &default-subst)
 # ── 展开一整条命令的参数（兼容入口）────────────────────────────────
 our sub expand-args(List $args, Hash $over = Hash.new) is export {
     expand-words($args, $over, &default-subst)
+}
+
+# ══════════════════════════════════════════════════════════════════════
+# 特殊参数的位置扫描（给「整行交 sh」那条路用）
+# ══════════════════════════════════════════════════════════════════════
+#
+# 为什么要扫「**没被引号保护**」的特殊参数：
+#   整行交 sh 之前要判断「这一行里有没有**真正的** `$?`」——
+#   `echo '$?'` 里的 `$?` 是**字面量**（单引号内一切原样），
+#   sh 不会展开它 ⇒ 不该为它改写整行。
+#
+# `$which` = '?'（找 `$?`）或 '$'（找 `$$`）。
+#
+# 扫描规则（与本文件的引号状态机一致）：
+#   · 单引号内：一切原样 ⇒ **不**算
+#   · 双引号内：`$?` / `$$` **会**展开 ⇒ 算
+#   · 裸位置  ：算
+#   · 反斜杠转义过的（`\$?`）⇒ 不算
+our sub find-special-in-word(Str $w, Str $which) is export {
+    my @out;
+    my @ch = $w.comb;
+    my $n = @ch.elems;
+    my $i = 0;
+    my $mode = 'bare';
+    while $i < $n {
+        my $c = @ch[$i];
+
+        if $mode eq 'single' {
+            $mode = 'bare' if $c eq $SQUOTE;
+            $i++;
+            next;
+        }
+        if $mode eq 'double' {
+            if $c eq $BSL and $i + 1 < $n { $i += 2; next }
+            if $c eq $DQUOTE { $mode = 'bare'; $i++; next }
+            if $c eq $DOLLAR and $i + 1 < $n and @ch[$i + 1] eq $which {
+                @out.push: $i;
+                $i += 2;
+                next;
+            }
+            $i++;
+            next;
+        }
+
+        # 裸位置
+        if $c eq $BSL and $i + 1 < $n { $i += 2; next }
+        if $c eq $SQUOTE { $mode = 'single'; $i++; next }
+        if $c eq $DQUOTE { $mode = 'double'; $i++; next }
+        if $c eq $DOLLAR and $i + 1 < $n and @ch[$i + 1] eq $which {
+            @out.push: $i;
+            $i += 2;
+            next;
+        }
+        $i++;
+    }
+    @out
+}
+
+# 这个词里有没有**真正的** `$?`？（单引号里的不算）
+our sub has-dollar-question(Str $w --> Bool) is export {
+    find-special-in-word($w, '?').elems > 0
+}
+
+# 把词里未被引号保护的 `$$` 换成 **PID 字面量**。
+#
+# 为什么要在交 sh 之前换掉：sh 的 `$$` 是 **sh 子进程**自己的 PID，
+# 而 Rakuish 的 `$$` 语义是「Rakuish 进程的 PID」（会话内恒定）。
+# 不换的话，同一个 `$$` 在「原生路径」与「交 sh 路径」上会是**两个不同的值**。
+#
+# 单引号里的 `$$` 是字面量 ⇒ 不换 ✓
+our sub rewrite-pid-in-word(Str $w --> Str) is export {
+    my @pos = find-special-in-word($w, '$');
+    return $w if @pos.elems == 0;
+    my $pid = shell-pid().Str;
+    my @out;
+    my $prev = 0;
+    for @pos -> $p {
+        @out.push: $w.substr($prev, $p - $prev);
+        @out.push: $pid;
+        $prev = $p + 2;
+    }
+    @out.push: $w.substr($prev);
+    @out.join
 }

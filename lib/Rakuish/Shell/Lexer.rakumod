@@ -131,10 +131,18 @@ our sub find-backtick-end(Str $s, Int $open --> Int) is export {
 # **word 的 text 里保留引号字符**（`"'a b'"` 存成 `'a b'`）——
 # 展开阶段要靠引号区分单/双/裸三种上下文，剥早了就会把 `'a $B'` 错误展开
 # （bash 语义：单引号内一切原样）。
+#
+# `start` / `end` = 这个记号在**源串**里的下标区间（`text` 恰好等于
+# `src.substr(start, end - start)`）。为什么需要：整行交 sh 之前要
+# **就地改写某些词**（brace 展开、`$$` 换成 PID），
+# 而重拼整行会毁掉 `2>&1` 这种「数字紧贴操作符」的写法
+# （重拼成 `2 >& 1` 就是语法错误）⇒ 只能按**原文位置**替换。
 class Token is export {
     has Str  $.kind;           # 'word' | 'op'
     has Str  $.text;
     has Bool $.quoted = False; # 这个词里出现过引号
+    has Int  $.start = 0;      # 源串里的起始下标
+    has Int  $.end   = 0;      # 源串里的结束下标（不含）
 }
 
 # 词法结果。`unsupported` 非空 = 这行里有**本层不原生支持**的语法，
@@ -160,14 +168,380 @@ our sub is-name-char(Str $c --> Bool) is export {
 }
 
 # `$` 后面跟的不是变量名、也不是 `{` ⇒ 是 bash 的特殊参数
-# （`$?` `$#` `$$` `$!` `$0`…`$9`）。这些我们**不实现**（没有会话状态），
-# 标记成 unsupported 交给 sh。
+# （`$?` `$#` `$$` `$!` `$0`…`$9`）。
+#
+# ⚠ 改动记录（第五批）：`$?` 与 `$$` 现在**原生支持**了
+#   （见 Expand 的特殊参数展开、Session 的会话退出码），
+#   所以这里不再把它们标成 unsupported。
+#   仍然交 sh 的：`$!`（后台作业 PID）、`$#`（参数个数）、
+#   `$@` / `$*`（位置参数）、`$-`（选项标志）。
+#   `$0`…`$9` 里数字是「名字字符」，走**普通变量**那条路
+#   （`$1` 展开成空串 —— bash 里它也是空的：我们没有位置参数）。
 our sub special-dollar(Str $src, Int $i --> Bool) is export {
     return False if $i + 1 >= $src.chars;
     my $nx = $src.substr($i + 1, 1);
-    return True if $nx eq '{';
-    return False if is-name-char($nx);
+    return False if $nx eq '{';         # ${VAR} 是**变量**（原生支持）
+    return False if is-name-char($nx);  # $VAR / $1
+    return False if $nx eq '?';         # $?  → 上一条命令的退出码
+    return False if $nx eq '$';         # $$  → shell 的 PID
     True
+}
+
+# ══════════════════════════════════════════════════════════════════════
+# brace 展开（bash 语义）
+# ══════════════════════════════════════════════════════════════════════
+#
+# bash 的展开顺序是「**切词** → brace 展开 → 变量展开 → 分词 → glob」。
+# 于是 brace 展开是**词级**的：
+#   · 一个词里的 `{a,b}` 展开成**多个词**
+#   · `{1..5}` / `{a..e}` 是区间（可带步长 `{1..10..2}`）
+#   · 既没有逗号也没有 `..` ⇒ **不展开**（`{a}` 是字面量）
+#   · 引号里的 `{` `}` **不参与**（`"{a,b}"` 是字面量）
+#   · 空的候选项被**丢掉**（`{,a}` → `a`）
+#   · `${VAR}` 是**变量**，不是 brace 组
+#
+# 期望值全部来自真 bash 实测（bash 5.3），逐条对拍过：
+#   {a,b} → a b          {a,{b,c}} → a b c      {a{b,c}} → {ab} {ac}
+#   {1..5} → 1..5        {01..03} → 01 02 03     {5..1} → 5 4 3 2 1
+#   {a..e} → a b c d e   {a} → {a}（字面）        {} → {}（字面）
+#   {a,b}{c,d} → ac ad bc bd（**笛卡尔积**）
+#   {a,b} {c,d} → a b c d（**两个词各展开后拼接**，不是笛卡尔积）
+#   {a, b} → {a, b}（**不展开**：bash 先切词，组里有空白就断了）
+#   {1..3,x} → 1..3 x（有逗号时区间不再展开）
+#
+# 为什么住在**词法**模块（而不是 Expand）：
+#   brace 展开必须夹在「切词」与「变量展开」之间 ——
+#   `x=1; echo {a,$x}` 在 bash 里是 `a 1`（变量在 brace 展开**之后**
+#   才展开，所以 `$x` 是被 brace 展开分出来那个词里的变量）。
+#   而「切词」正是词法做的事 ⇒ brace 展开住在词法层最自然。
+#   （Expand 模块 use Lexer、不反向依赖，所以也不能放那边。）
+
+# 组里出现这些字符（且**没被引号保护**）⇒ 这个 `{` 不是 brace 组。
+#
+# 判据来自 bash 的**词法顺序**：bash 先切词，词里出现裸的
+# `;` `|` `&` `<` `>` `(` `)` 就是操作符，词在那儿就断了
+# —— 于是 `{a,b;c}` 不是一个词，brace 展开**不会发生**。
+# 同样的道理，组里若有**裸空白**，词法阶段就已经把它切成两个词了
+# （`{a, b}` 在 bash 里原样输出 —— 实测 bash 5.3）。
+our $BRACE-BLOCKED = ';|&<>()`' ~ "\t\n ";
+
+# 一个 brace 组的内容分析结果。
+class BraceGroup is export {
+    has List $.commas = [];     # 顶层逗号在内容里的下标
+    has Bool $.blocked = False; # 里面有裸空白 / 裸操作符
+}
+
+# 找 `{` 的配对 `}`（认引号、认嵌套）。找不到返回 -1。
+our sub brace-match-end(Str $s, Int $open --> Int) is export {
+    my @ch = $s.comb;
+    my $n = @ch.elems;
+    my $depth = 1;
+    my $i = $open + 1;
+    my $mode = 'bare';
+    while $i < $n {
+        my $c = @ch[$i];
+        if $mode eq 'single' {
+            $mode = 'bare' if $c eq $SQUOTE;
+            $i++;
+            next;
+        }
+        if $mode eq 'double' {
+            if $c eq $BSL and $i + 1 < $n { $i += 2; next }
+            if $c eq $DQUOTE { $mode = 'bare'; $i++; next }
+            $i++;
+            next;
+        }
+        if $c eq $BSL and $i + 1 < $n { $i += 2; next }
+        if $c eq $SQUOTE { $mode = 'single'; $i++; next }
+        if $c eq $DQUOTE { $mode = 'double'; $i++; next }
+        if $c eq '{' { $depth++; $i++; next }
+        if $c eq '}' {
+            $depth--;
+            return $i if $depth == 0;
+            $i++;
+            next;
+        }
+        $i++;
+    }
+    -1
+}
+
+# 分析一个 brace 组的内容：顶层逗号在哪儿、有没有裸空白/裸操作符。
+our sub scan-brace-group(Str $content --> BraceGroup) is export {
+    my @commas;
+    my $blocked = False;
+    my @ch = $content.comb;
+    my $n = @ch.elems;
+    my $i = 0;
+    my $depth = 0;
+    my $mode = 'bare';
+    while $i < $n {
+        my $c = @ch[$i];
+        if $mode eq 'single' {
+            $mode = 'bare' if $c eq $SQUOTE;
+            $i++;
+            next;
+        }
+        if $mode eq 'double' {
+            if $c eq $BSL and $i + 1 < $n { $i += 2; next }
+            if $c eq $DQUOTE { $mode = 'bare'; $i++; next }
+            $i++;
+            next;
+        }
+        if $c eq $BSL and $i + 1 < $n { $i += 2; next }
+        if $c eq $SQUOTE { $mode = 'single'; $i++; next }
+        if $c eq $DQUOTE { $mode = 'double'; $i++; next }
+        if $c eq '{' { $depth++; $i++; next }
+        if $c eq '}' { $depth--; $i++; next }
+        if $depth == 0 {
+            if $c eq ',' { @commas.push: $i }
+            elsif $BRACE-BLOCKED.contains($c) { $blocked = True }
+        }
+        $i++;
+    }
+    my @c-snap = @commas;
+    BraceGroup.new(:commas(@c-snap), :blocked($blocked))
+}
+
+# 按顶层逗号切开内容。
+#
+# ⚠ **不要写 `--> List`**：容器返回标注跨实现不兼容（见 Slow.rakumod 文件头）。
+our sub split-top-commas(Str $content, List $commas) is export {
+    my @out;
+    my $prev = 0;
+    for @($commas) -> $p {
+        @out.push: $content.substr($prev, $p - $prev);
+        $prev = $p + 1;
+    }
+    @out.push: $content.substr($prev);
+    @out
+}
+
+# 这个字符串是不是一个整数？（可带 +/- 号）
+our sub is-int-str(Str $s --> Bool) is export {
+    return False if $s.chars == 0;
+    my $t = $s;
+    if $t.starts-with('-') or $t.starts-with('+') { $t = $t.substr(1) }
+    return False if $t.chars == 0;
+    for $t.comb -> $c { return False unless $c ge '0' and $c le '9' }
+    True
+}
+
+# 字符串 → 整数（手写，不靠 `Int()` —— 两后端对 `Int("+5")` 的处理
+# 不完全一样，手写就没有这个分歧）。
+our sub str-to-int(Str $s --> Int) is export {
+    my $neg = False;
+    my $t = $s;
+    if $t.starts-with('-') { $neg = True; $t = $t.substr(1) }
+    elsif $t.starts-with('+') { $t = $t.substr(1) }
+    my $v = 0;
+    for $t.comb -> $c { $v = $v * 10 + (ord($c) - 48) }
+    $neg ?? -$v !! $v
+}
+
+# 区间的**补零宽度**（bash：`{01..10}` → 01 02 … 10）。
+#
+# 规则：**以 0 开头**的端点决定宽度，宽度 = 那个字符串的**长度**。
+#   "01" → 2    "001" → 3    "010" → 3
+#   "10" → 0（不以 0 开头）   "0" → 0（只有一位）
+#   "3"  → 0
+# 取两端宽度的**较大者**（`{01..3}` → 2；`{3..01}` → 2）。
+our sub zero-width(Str $s --> Int) is export {
+    return 0 if $s.chars < 2;
+    return 0 unless $s.substr(0, 1) eq '0';
+    $s.chars
+}
+
+# 补零到指定宽度（bash：`{01..10}` → 01 02 … 10）。
+our sub pad-int(Int $v, Int $w --> Str) is export {
+    my $s = $v.Str;
+    return $s if $w <= 0 or $s.chars >= $w;
+    ('0' x ($w - $s.chars)) ~ $s
+}
+
+# 区间：`X..Y` 或 `X..Y..Z`。不是合法区间时返回**空数组**。
+#
+# 规则（实测 bash 5.3）：
+#   · 两端都是整数 ⇒ 数值区间；**前导零**决定补零宽度
+#     （`{01..03}` → 01 02 03；`{1..10}` → 1 … 10；`{10..01}` → 10 09 … 01）
+#   · 两端都是**单个字符** ⇒ 字符区间（`{a..e}` → a b c d e）
+#   · 混合（`{a..5}`）或两端不止一个字符（`{ab..ad}`）⇒ **不展开**
+#   · 步长：`{1..10..2}` → 1 3 5 7 9；步长 0 当 1；
+#     方向由起止决定（`{5..1..-1}` → 5 4 3 2 1；`{a..c..-1}` → a b c）
+#
+# ⚠ **不要写 `--> List`**：容器返回标注跨实现不兼容（Slow.rakumod 文件头）。
+our sub range-items(Str $content) is export {
+    # 含引号 / 反斜杠 ⇒ 不是区间（bash 也不认）
+    my @none;
+    return @none if $content.contains($SQUOTE);
+    return @none if $content.contains($DQUOTE);
+    return @none if $content.contains($BSL);
+    my $p = index($content, '..') // -1;
+    return @none if $p < 0;
+    my $a = $content.substr(0, $p);
+    my $rest = $content.substr($p + 2);
+    my $b = $rest;
+    my $step = 1;
+    my $q = index($rest, '..') // -1;
+    if $q >= 0 {
+        $b = $rest.substr(0, $q);
+        my $st = $rest.substr($q + 2);
+        return @none unless is-int-str($st);
+        $step = str-to-int($st);
+    }
+    return @none if $a.chars == 0 or $b.chars == 0;
+
+    my $st = abs($step);
+    if $st == 0 { $st = 1 }
+
+    # 数值区间
+    if is-int-str($a) and is-int-str($b) {
+        my $from = str-to-int($a);
+        my $to = str-to-int($b);
+        my $w = zero-width($a);
+        my $w2 = zero-width($b);
+        if $w2 > $w { $w = $w2 }
+        my @out;
+        if $from <= $to {
+            my $v = $from;
+            while $v <= $to { @out.push: pad-int($v, $w); $v += $st }
+        }
+        else {
+            my $v = $from;
+            while $v >= $to { @out.push: pad-int($v, $w); $v -= $st }
+        }
+        return @out;
+    }
+
+    # 字符区间（两端都是单个字符，且都不是数字）
+    if $a.chars == 1 and $b.chars == 1 {
+        my $ca = $a.substr(0, 1);
+        my $cb = $b.substr(0, 1);
+        return @none if $ca ge '0' and $ca le '9';
+        return @none if $cb ge '0' and $cb le '9';
+        my $from = ord($ca);
+        my $to = ord($cb);
+        my @out;
+        if $from <= $to {
+            my $v = $from;
+            while $v <= $to { @out.push: chr($v); $v += $st }
+        }
+        else {
+            my $v = $from;
+            while $v >= $to { @out.push: chr($v); $v -= $st }
+        }
+        return @out;
+    }
+
+    @none
+}
+
+# ── brace 展开的主入口 ────────────────────────────────────────────
+#
+# 返回**展开后的词列表**（1 个或多个）。
+#   `brace-expand-text('{a,b}')`  →  ('a', 'b')
+#   `brace-expand-text('x{1..3}y')` →  ('x1y', 'x2y', 'x3y')
+#   `brace-expand-text('{a}')`    →  ('{a}')     ← 没有逗号也没有 `..`
+#
+# 算法（与 bash 一致）：
+#   1. 从左往右找**第一个可展开**的组（`{a}` 这种不可展开的跳过，继续找下一个）
+#   2. 逗号组 → 按顶层逗号切候选项；区间组 → 生成序列
+#   3. 每个候选项与前后缀拼起来，**递归**再展开一次
+#      （于是多个组形成笛卡尔积，且**最左边的组变化最慢**）
+#
+# ⚠⚠ **Raku 陷阱（本轮实测踩到，两后端一致）**：
+#   `@a = $someList` **不摊平** —— 数组里只有**一个**元素（那个 List 本身）；
+#   而 `@a = f()`（**调用**结果）会摊平。
+#   ⇒ 想把一个 List 摊进数组，必须**直接赋值调用结果**，
+#     中间存进变量再赋值就会变成「一个元素」（症状：区间展开成
+#     `x1 2 3y` 这种把整个列表拼进一个词的样子）。
+#   ⇒ 本函数**不要**写 `--> List`（容器返回标注跨实现不兼容），
+#     一律返回普通 Array，调用点直接赋值。
+our sub brace-expand-text(Str $s) is export {
+    my @ch = $s.comb;
+    my $n = @ch.elems;
+    my $i = 0;
+    my $mode = 'bare';
+
+    while $i < $n {
+        my $c = @ch[$i];
+
+        if $mode eq 'single' {
+            $mode = 'bare' if $c eq $SQUOTE;
+            $i++;
+            next;
+        }
+        if $mode eq 'double' {
+            if $c eq $BSL and $i + 1 < $n { $i += 2; next }
+            if $c eq $DQUOTE { $mode = 'bare'; $i++; next }
+            $i++;
+            next;
+        }
+
+        # 裸段
+        if $c eq $BSL and $i + 1 < $n { $i += 2; next }
+        if $c eq $SQUOTE { $mode = 'single'; $i++; next }
+        if $c eq $DQUOTE { $mode = 'double'; $i++; next }
+
+        if $c eq $DOLLAR and $i + 1 < $n {
+            my $nx = @ch[$i + 1];
+            # `${...}` 是**变量**，不是 brace 组 → 整块跳过
+            if $nx eq '{' {
+                my $end = brace-match-end($s, $i + 1);
+                if $end >= 0 { $i = $end + 1; next }
+                $i += 2;
+                next;
+            }
+            # `$$` 是 PID 参数 → 吃掉两个 `$`
+            # （后面的 `{` 是**独立**的组：`$${a,b}` 在 bash 里是「PID + 展开」）
+            if $nx eq '$' { $i += 2; next }
+            $i++;
+            next;
+        }
+
+        if $c eq '{' {
+            my $end = brace-match-end($s, $i);
+            if $end < 0 { $i++; next }          # 没配对 → 字面量
+            my $content = $s.substr($i + 1, $end - $i - 1);
+            my $g = scan-brace-group($content);
+            my @alts;
+            if $g.blocked {
+                @alts = ();                    # 组里有裸空白/操作符 → 不是 brace 组
+            }
+            elsif $g.commas.elems > 0 {
+                @alts = split-top-commas($content, $g.commas);
+            }
+            else {
+                # ⚠ **直接赋值调用结果**（见本函数上头的 Raku 陷阱说明）
+                @alts = range-items($content);
+            }
+            if @alts.elems == 0 {
+                # 这个组不可展开（既没有逗号也不是区间）→ **继续往里找**
+                # （只跳过 `{` 这一个字符，不跳过整组 ——
+                #   否则嵌套在里面的组就永远找不到了：
+                #   `{a{b,c}}` 在 bash 里是 `{ab}` `{ac}`，不是字面量）
+                $i++;
+                next;
+            }
+            # 空候选项丢掉（bash：`{,a}` → `a`，`{a,,b}` → a b）
+            my @keep;
+            for @alts -> $a { @keep.push: $a if $a.chars }
+            my $prefix = $s.substr(0, $i);
+            my $suffix = $s.substr($end + 1);
+            my @out;
+            for @keep -> $alt {
+                for @(brace-expand-text($prefix ~ $alt ~ $suffix)) -> $r {
+                    @out.push: $r;
+                }
+            }
+            return @out;
+        }
+
+        $i++;
+    }
+
+    my @one = ($s);
+    @one
 }
 
 # ── 主词法 ──────────────────────────────────────────────────────────
@@ -189,6 +563,8 @@ our sub lex(Str $src, Bool :$cmdsub = False --> Lexed) is export {
     my $quoted = False;
     my $mode = 'bare';
     my $bad = q{};
+    # 当前词在**源串**里的起始下标（Token 的 start/end 字段用）。
+    my $word-start = 0;
 
     # `.comb` 给字符列表（不是 `.chars` —— 见文件头规矩 ①）
     my @ch = $src.comb;
@@ -259,6 +635,7 @@ our sub lex(Str $src, Bool :$cmdsub = False --> Lexed) is export {
         # 反斜杠转义：反斜杠 + 任意字符算**同一个词的一部分**
         # （`a\ b` 是一个词，不是两个词）。成对保留，Expand 再剥。
         if $c eq $BSL and $i + 1 < $n {
+            $word-start = $i if not $has-cur;
             $cur ~= $c ~ @ch[$i + 1];
             $has-cur = True;
             $quoted = True;        # 转义过的字符不参与 glob
@@ -269,7 +646,8 @@ our sub lex(Str $src, Bool :$cmdsub = False --> Lexed) is export {
         # 空白分词
         if $c eq ' ' or $c eq $TAB {
             if $has-cur {
-                @toks.push: Token.new(:kind('word'), :text($cur), :quoted($quoted));
+                @toks.push: Token.new(:kind('word'), :text($cur), :quoted($quoted),
+                                      :start($word-start), :end($i));
                 $cur = q{};
                 $has-cur = False;
                 $quoted = False;
@@ -280,6 +658,7 @@ our sub lex(Str $src, Bool :$cmdsub = False --> Lexed) is export {
 
         # 单引号：开启单引号段
         if $c eq $SQUOTE {
+            $word-start = $i if not $has-cur;
             $mode = 'single';
             $has-cur = True;
             $quoted = True;
@@ -290,6 +669,7 @@ our sub lex(Str $src, Bool :$cmdsub = False --> Lexed) is export {
 
         # 双引号：开启双引号段
         if $c eq $DQUOTE {
+            $word-start = $i if not $has-cur;
             $mode = 'double';
             $has-cur = True;
             $quoted = True;
@@ -301,7 +681,8 @@ our sub lex(Str $src, Bool :$cmdsub = False --> Lexed) is export {
         # ── 操作符 ────────────────────────────────────────────────
         if $c eq '|' or $c eq ';' or $c eq '&' {
             if $has-cur {
-                @toks.push: Token.new(:kind('word'), :text($cur), :quoted($quoted));
+                @toks.push: Token.new(:kind('word'), :text($cur), :quoted($quoted),
+                                      :start($word-start), :end($i));
                 $cur = q{};
                 $has-cur = False;
                 $quoted = False;
@@ -310,12 +691,12 @@ our sub lex(Str $src, Bool :$cmdsub = False --> Lexed) is export {
             # 两条流水线（`a && b` 变成 `a` 与 `b` 两条），语义全错。
             # 合并后由 parser 标记 unsupported → 整段交 sh。
             if $c eq '|' and $i + 1 < $n and @ch[$i + 1] eq '|' {
-                @toks.push: Token.new(:kind('op'), :text('||'));
+                @toks.push: Token.new(:kind('op'), :text('||'), :start($i), :end($i + 2));
                 $i += 2;
                 next;
             }
             if $c eq '&' and $i + 1 < $n and @ch[$i + 1] eq '&' {
-                @toks.push: Token.new(:kind('op'), :text('&&'));
+                @toks.push: Token.new(:kind('op'), :text('&&'), :start($i), :end($i + 2));
                 $i += 2;
                 next;
             }
@@ -324,11 +705,11 @@ our sub lex(Str $src, Bool :$cmdsub = False --> Lexed) is export {
             # 重定向落到错误的 command 上。
             if $c eq '&' and $i + 1 < $n and @ch[$i + 1] eq '>' {
                 if $i + 2 < $n and @ch[$i + 2] eq '>' {
-                    @toks.push: Token.new(:kind('op'), :text('&>>'));
+                    @toks.push: Token.new(:kind('op'), :text('&>>'), :start($i), :end($i + 3));
                     $i += 3;
                 }
                 else {
-                    @toks.push: Token.new(:kind('op'), :text('&>'));
+                    @toks.push: Token.new(:kind('op'), :text('&>'), :start($i), :end($i + 2));
                     $i += 2;
                 }
                 next;
@@ -337,14 +718,14 @@ our sub lex(Str $src, Bool :$cmdsub = False --> Lexed) is export {
             if $c eq '&' {
                 $bad = 'background job (&)';
             }
-            @toks.push: Token.new(:kind('op'), :text($c));
+            @toks.push: Token.new(:kind('op'), :text($c), :start($i), :end($i + 1));
             $i++;
             next;
         }
 
         # `!` 只在**词首**切出 op（`echo hi!` 里的 ! 属于词内容）
         if $c eq '!' and !$has-cur {
-            @toks.push: Token.new(:kind('op'), :text('!'));
+            @toks.push: Token.new(:kind('op'), :text('!'), :start($i), :end($i + 1));
             $i++;
             next;
         }
@@ -352,7 +733,8 @@ our sub lex(Str $src, Bool :$cmdsub = False --> Lexed) is export {
         # `<` / `>` 家族
         if $c eq '<' or $c eq '>' {
             if $has-cur {
-                @toks.push: Token.new(:kind('word'), :text($cur), :quoted($quoted));
+                @toks.push: Token.new(:kind('word'), :text($cur), :quoted($quoted),
+                                      :start($word-start), :end($i));
                 $cur = q{};
                 $has-cur = False;
                 $quoted = False;
@@ -360,12 +742,12 @@ our sub lex(Str $src, Bool :$cmdsub = False --> Lexed) is export {
             if $c eq '>' and $i + 1 < $n and @ch[$i + 1] eq '>' {
                 if $i + 2 < $n and @ch[$i + 2] eq '>' {
                     # `>>>` 不是我们要的语法 → 交 sh
-                    @toks.push: Token.new(:kind('op'), :text('>>>'));
+                    @toks.push: Token.new(:kind('op'), :text('>>>'), :start($i), :end($i + 3));
                     $bad = '>>> redirect';
                     $i += 3;
                 }
                 else {
-                    @toks.push: Token.new(:kind('op'), :text('>>'));
+                    @toks.push: Token.new(:kind('op'), :text('>>'), :start($i), :end($i + 2));
                     $i += 2;
                 }
                 next;
@@ -373,7 +755,7 @@ our sub lex(Str $src, Bool :$cmdsub = False --> Lexed) is export {
             if $c eq '<' and $i + 1 < $n and @ch[$i + 1] eq '<' {
                 if $i + 2 < $n and @ch[$i + 2] eq '<' {
                     # `<<<` herestring（字符串当 stdin）—— 不实现 → 交 sh
-                    @toks.push: Token.new(:kind('op'), :text('<<<'));
+                    @toks.push: Token.new(:kind('op'), :text('<<<'), :start($i), :end($i + 3));
                     $bad = 'herestring (<<<)';
                     $i += 3;
                     next;
@@ -387,17 +769,18 @@ our sub lex(Str $src, Bool :$cmdsub = False --> Lexed) is export {
                     $strip = True;
                     $adv = 3;
                 }
-                @toks.push: Token.new(:kind('op'), :text($strip ?? '<<-' !! '<<'));
+                @toks.push: Token.new(:kind('op'), :text($strip ?? '<<-' !! '<<'),
+                                              :start($i), :end($i + ($strip ?? 3 !! 2)));
                 $i += $adv;
                 next;
             }
             # `>&` / `<&` = fd 复制（2>&1 / >&2）
             if $i + 1 < $n and @ch[$i + 1] eq '&' {
-                @toks.push: Token.new(:kind('op'), :text($c ~ '&'));
+                @toks.push: Token.new(:kind('op'), :text($c ~ '&'), :start($i), :end($i + 2));
                 $i += 2;
                 next;
             }
-            @toks.push: Token.new(:kind('op'), :text($c));
+            @toks.push: Token.new(:kind('op'), :text($c), :start($i), :end($i + 1));
             $i++;
             next;
         }
@@ -410,6 +793,7 @@ our sub lex(Str $src, Bool :$cmdsub = False --> Lexed) is export {
         if $c eq $DOLLAR and $i + 1 < $n and @ch[$i + 1] eq '(' {
             my $end = $cmdsub ?? find-cmdsub-end($src, $i + 1) !! -1;
             if $end >= 0 {
+                $word-start = $i if not $has-cur;
                 $cur ~= $src.substr($i, $end - $i + 1);
                 $has-cur = True;
                 $i = $end + 1;
@@ -420,6 +804,7 @@ our sub lex(Str $src, Bool :$cmdsub = False --> Lexed) is export {
         if $c eq $TICK {
             my $end = $cmdsub ?? find-backtick-end($src, $i) !! -1;
             if $end >= 0 {
+                $word-start = $i if not $has-cur;
                 $cur ~= $src.substr($i, $end - $i + 1);
                 $has-cur = True;
                 $i = $end + 1;
@@ -429,18 +814,35 @@ our sub lex(Str $src, Bool :$cmdsub = False --> Lexed) is export {
         }
 
         # ── 不原生支持的裸字符 ────────────────────────────────────
-        # 子 shell / 复合命令 / 花括号展开 / 命令替换 —— 一律交 sh。
+        # 子 shell / 复合命令 —— 一律交 sh。
         # 判据是**裸位置**（引号内不算）：`awk '{print $1}'` 里的 `{` 是字面量。
+        #
+        # ⚠ `{` / `}` **不再**一律判为不支持（第五批起 brace 展开原生支持）：
+        #   bash 里 `{` 只有在「**独立成词**且后面跟空白」时才是**保留字**
+        #   （复合命令 `{ cmd; }`）；否则它就是普通字符（brace 展开的候选）。
+        #   判据：当前词为空（词的起点）且下一个字符是空白。
         if $c eq '(' or $c eq ')' {
             $bad = 'subshell ( )';
         }
-        if $c eq '{' or $c eq '}' {
-            $bad = 'brace / compound command';
+        if $c eq '{' {
+            if not $has-cur and $i + 1 < $n {
+                my $nx = @ch[$i + 1];
+                if $nx eq ' ' or $nx eq $TAB {
+                    $bad = 'compound command ({ })';
+                }
+            }
+        }
+        if $c eq '}' {
+            # 独立的 `}` 是 bash 的保留字（复合命令的结尾）→ 交 sh
+            if not $has-cur {
+                $bad = 'compound command ({ })';
+            }
         }
         if $c eq $DOLLAR and special-dollar($src, $i) {
-            $bad = 'special parameter ($? / $$ / $1 ...)';
+            $bad = 'special parameter ($! / $# / $@ / $* / $-)';
         }
 
+        $word-start = $i if not $has-cur;
         $cur ~= $c;
         $has-cur = True;
         $i++;
@@ -448,7 +850,8 @@ our sub lex(Str $src, Bool :$cmdsub = False --> Lexed) is export {
 
     # 收尾：没闭合的引号照样出词（展开阶段会看到没配对的引号）
     if $has-cur {
-        @toks.push: Token.new(:kind('word'), :text($cur), :quoted($quoted));
+        @toks.push: Token.new(:kind('word'), :text($cur), :quoted($quoted),
+                              :start($word-start), :end($n));
     }
 
     # ⚠ 先拷贝再传：命名实参里的数组是**后期绑定**的（保存变量而不是值）。

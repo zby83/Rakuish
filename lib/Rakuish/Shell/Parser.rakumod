@@ -83,6 +83,8 @@ our sub parse(List $tokens --> Parsed) is export {
 
     my $n = $tokens.elems;
     my $i = 0;
+    # 上一个**词**记号（用来判断 fd 前缀是否紧邻操作符，见下面 `2>` 的处理）
+    my $prev-tok;
 
     # ⚠ 短路判断**不在这里做** —— 语法层不知道上一条命令的退出码。
     # 这里只把连接符**记在 Pipeline 上**（`op` 字段），
@@ -98,7 +100,18 @@ our sub parse(List $tokens --> Parsed) is export {
         my $t = $tokens[$i];
 
         if $t.kind eq 'word' {
-            @args.push: $t.text;
+            # ── brace 展开（bash 语义）────────────────────────────
+            # 一个词可能展开成**多个**词：`{a,b}` → `a` `b`。
+            # 展开发生在**变量展开之前**（bash 的顺序），
+            # 所以放在语法层（切词之后、展开之前）是对的位置。
+            #
+            # ⚠ `@args = f()`（**调用**结果）会摊平；写成
+            #   `my @t = f(); @args = @t;` 就**不会**摊平（Raku 陷阱，
+            #   见 Lexer::brace-expand-text 的说明）。
+            for @(brace-expand-text($t.text)) -> $w {
+                @args.push: $w;
+            }
+            $prev-tok = $t;
             $i++;
             next;
         }
@@ -117,8 +130,13 @@ our sub parse(List $tokens --> Parsed) is export {
             # 默认值随方向不同 —— `<` 是 stdin(0)，`>`/`>>` 是 stdout(1)。
             # 【V 版实测踩坑】`<` 的默认 fd 必须是 0：写成 1 会让 cat 去读
             # 终端，**抢走 REPL 的下一行输入**。
+            #
+            # ⚠ bash 规则：fd 前缀必须**紧邻**操作符 ——
+            #   `2>file` 的 2 是 fd，而 `echo 2 > file` 里的 2 是**参数**。
+            #   判据用 token 的区间：前一个词的 end == 本操作符的 start。
             my $fd = $kind eq 'in' ?? 0 !! 1;
-            if @args.elems > 0 {
+            if @args.elems > 0 and $prev-tok.defined
+            and $prev-tok.kind eq 'word' and $prev-tok.end == $t.start {
                 my $lastw = @args[*-1];
                 if is-digits($lastw) {
                     $fd = $lastw.Int;
@@ -131,7 +149,10 @@ our sub parse(List $tokens --> Parsed) is export {
                 $i++;
                 $target = $tokens[$i].text;
             }
-            @redirs.push: Redirect.new(:kind($kind), :target($target), :fd($fd));
+            # brace 展开：`> {a,b}` 在 bash 里是**两个**重定向（后者生效）
+            for @(brace-expand-text($target)) -> $tg {
+                @redirs.push: Redirect.new(:kind($kind), :target($tg), :fd($fd));
+            }
         }
 
         elsif $op eq '<<' or $op eq '<<-' {
@@ -170,8 +191,12 @@ our sub parse(List $tokens --> Parsed) is export {
             # `2>&1` / `>&2` —— 源 fd 取自紧邻的数字前缀。
             # 无前缀时：`>&` 默认 fd=1（stdout）→ dup-fd=2；
             #           `<&` 默认 fd=0（stdin）。
+            #
+            # ⚠ 前缀必须**紧邻**（bash 规则）：`2>&1` 的 2 是 fd，
+            #   而 `ls 2 >&1` 里的 2 是**参数**。判据同 `>` 分支。
             my $fd = $op eq '<&' ?? 0 !! 1;
-            if @args.elems > 0 {
+            if @args.elems > 0 and $prev-tok.defined
+            and $prev-tok.kind eq 'word' and $prev-tok.end == $t.start {
                 my $lastw = @args[*-1];
                 if is-digits($lastw) {
                     $fd = $lastw.Int;
@@ -195,7 +220,9 @@ our sub parse(List $tokens --> Parsed) is export {
                 $i++;
                 $target = $tokens[$i].text;
             }
-            @redirs.push: Redirect.new(:kind($kind), :target($target), :fd(1));
+            for @(brace-expand-text($target)) -> $tg {
+                @redirs.push: Redirect.new(:kind($kind), :target($tg), :fd(1));
+            }
             @redirs.push: Redirect.new(:kind('dup'), :target(q{}), :fd(2), :dup-fd(1));
         }
 
@@ -240,6 +267,8 @@ our sub parse(List $tokens --> Parsed) is export {
             $bad = 'unsupported operator: ' ~ $op;
         }
 
+        # 「前一个记号」= 本操作符自己（下一个记号要拿它判断 fd 前缀是否紧邻）
+        $prev-tok = $t;
         $i++;
     }
 

@@ -1,6 +1,8 @@
 unit module Rakuish::Shell::Session;
 
-# Rakuish::Shell::Session —— 外壳层的**会话状态**（shell 变量表）
+use NativeCall;
+
+# Rakuish::Shell::Session —— 外壳层的**会话状态**（shell 变量表 + 退出码）
 #
 # 移植自 v/rakuish.v 的 `Session.vars`（V 版第 81-87 行）。
 #
@@ -168,4 +170,56 @@ our sub assignment-parts(Str $raw --> Any) is export {
 # 这个词是赋值词吗？（`FOO=bar` → True；`FOO` → False；`'FOO=bar'` → False）
 our sub is-assignment(Str $raw --> Bool) is export {
     assignment-parts($raw).defined
+}
+
+# ══════════════════════════════════════════════════════════════════════
+# 会话退出码（`$?`）与 shell PID（`$$`）
+# ══════════════════════════════════════════════════════════════════════
+#
+# ── `$?`：上一条命令的退出码 ──────────────────────────────────────
+#
+# bash 语义：`$?` 是**最近执行过的那条命令**的退出状态。
+# 「最近执行过」指的是**每一条 pipeline**（不是每一行）：
+#   false && echo $?     →  echo 根本不执行（短路）
+#   false; echo $?       →  1
+#   false || echo $?     →  1（echo 执行了，但 `$?` 此刻还是 false 的 1）
+#   false && true; echo $?  →  1（true 没执行，退出码还是 false 的）
+#
+# → 所以退出码必须在**每条 pipeline 执行完**就更新（见 Exec 的执行遍），
+#   而不是「一行结束时」更新。
+#
+# ⚠ 会话里存的是**状态**，不是「每行重置」—— bash 的 `$?` 跨命令存活，
+#   REPL 里下一格仍然看得到上一条命令的退出码。
+our $LAST-STATUS = 0;
+
+our sub set-last-status(Int $code) is export {
+    $LAST-STATUS = $code;
+}
+
+our sub last-status(--> Int) is export {
+    $LAST-STATUS
+}
+
+# ── `$$`：shell 的 PID ─────────────────────────────────────────────
+#
+# bash 的 `$$` 是**那个 shell 进程**的 PID。对 Rakuish 来说，
+# 「shell 进程」就是 Rakuish 自己 ⇒ `$$` = Rakuish 进程的 PID，
+# 在整个会话里**恒定**（不像 sh 子进程那样每次都变）。
+#
+# ⚠ 与 sh 回退路径的一致性：整行交 sh 时，sh 会把 `$$` 展开成
+#   **它自己**（子进程）的 PID —— 那样同一个值在两条路径上就变了。
+#   → Exec 在把行交给 sh 之前，会把 `$$` 换成 Rakuish 的 PID 字面量
+#     （见 Exec 的 prepare-for-sh）。
+#
+# `c-getpid` 的写法：**必须两个独立 trait**（`is native is symbol<...>`）。
+sub c-getpid() is native is symbol<getpid> returns int32 { * }
+
+# PID 缓存（进程生命周期内不变，算一次就够）。
+our $SHELL-PID = 0;
+
+our sub shell-pid(--> Int) is export {
+    if $SHELL-PID == 0 {
+        $SHELL-PID = c-getpid();
+    }
+    $SHELL-PID
 }
