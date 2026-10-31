@@ -109,10 +109,12 @@ subtest "glob 不匹配隐藏文件（除非模式以 . 开头）", {
     try { unlink $dir ~ '/vis' };
 }
 
-subtest "glob-supportable：目录部分含通配或含字符类 → 不支持", {
+subtest "glob-supportable：目录部分含通配 → 不支持（字符类现已支持）", {
     ok glob-supportable('/tmp/*.txt'), '普通模式支持';
     ok !glob-supportable('/tmp/*/x.txt'), '目录部分含 * 不支持';
-    ok !glob-supportable('/tmp/[ab].txt'), '字符类不支持';
+    # 字符类 `[abc]` 从 2026-11 起**原生支持**了（见 glob-match-at）
+    ok glob-supportable('/tmp/[ab].txt'), '字符类在末段 → 支持';
+    ok !glob-supportable('/tmp/[ab]/*.txt'), '目录部分含字符类仍不支持（目录部分不 glob）';
 }
 
 subtest "expand-args：引号保护的不做 glob", {

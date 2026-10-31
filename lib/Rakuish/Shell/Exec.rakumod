@@ -176,7 +176,7 @@ sub make-argv(List $args --> CArray[Pointer]) {
 # 所以：**永远显式构造 envp** —— 基础环境取 `%*ENV`（两后端都是
 # 「REPL 启动时继承的那份」），再用会话变量覆盖。
 # 这样两个后端行为一致，且会话变量**确定**能进到子进程。
-sub make-envp(--> CArray[Pointer]) {
+sub make-envp(Hash $over = Hash.new --> CArray[Pointer]) {
     my $envp = CArray[Pointer].new;
     my $i = 0;
 
@@ -193,6 +193,8 @@ sub make-envp(--> CArray[Pointer]) {
         #   → 绝不让同一个 key 出现两次。
         #   会话变量的值由下面那个循环统一写入（优先级更高）。
         next if %VARS.EXISTS-KEY($k);
+        # 覆盖层（命令替换的子 shell 用）优先级最高，也不能重复出现
+        next if $over.EXISTS-KEY($k);
         my $v = %*ENV{$k};
         $envp[$i] = c-strdup($k ~ q{=} ~ (($v // q{}).Str));
         $i++;
@@ -202,7 +204,15 @@ sub make-envp(--> CArray[Pointer]) {
     # 注意 `set-var` 也会把它镜像进 `%*ENV`，所以这里其实是**兜底**：
     # 万一镜像失败（`%*ENV` 写入被拒），子进程仍能看到这个变量。
     for %VARS.keys -> Str $k {
+        next if $over.EXISTS-KEY($k);   # 覆盖层优先，不能重复
         my $v = %VARS{$k};
+        $envp[$i] = c-strdup($k ~ q{=} ~ (($v // q{}).Str));
+        $i++;
+    }
+
+    # 覆盖层（预扫描的影子表 / 命令替换子 shell 的临时变量）
+    for $over.keys -> Str $k {
+        my $v = $over{$k};
         $envp[$i] = c-strdup($k ~ q{=} ~ (($v // q{}).Str));
         $i++;
     }
@@ -260,7 +270,8 @@ sub add-redir-actions(Pointer $acts, List $redirs) {
 #   · 末段 stdout：直通时继承父进程；捕获时写临时文件后读回
 #     （用文件而不是管道收集：父进程先 wait 再读，彻底避免管道缓冲区打满的死锁）
 #   · 重定向用 posix_spawn file actions 描述（可覆盖管道布局）
-sub exec-native(List $plans, Bool $negated, Bool $capture --> SlowResult) {
+sub exec-native(List $plans, Bool $negated, Bool $capture,
+                 Hash $envover = Hash.new --> SlowResult) {
     my $n = $plans.elems;
     return SlowResult.new(:code(0), :found(True)) if $n == 0;
 
@@ -336,7 +347,7 @@ sub exec-native(List $plans, Bool $negated, Bool $capture --> SlowResult) {
         # 的注释），显式传才能保证行为一致 + 会话变量一定传得进去。
         my $rc = c-posix-spawnp($pid-arr, $prog, $acts,
                                 c-getenv($NULL-ENV-NAME), $argv,
-                                make-envp);
+                                make-envp($envover));
         c-free($acts);
         if $rc != 0 {
             # 启动失败（最常见：命令不存在）。bash 语义：127 + 一行提示。
@@ -425,6 +436,54 @@ my sub exec-fast(List $argv --> SlowResult) {
     SlowResult.new(:code($code), :found($code != 127))
 }
 
+# ── 整行交 sh（不原生支持时用）────────────────────────────────────
+#
+# ⚠ 为什么**不直接用** `Slow::run-shell`：
+#   `run-shell` 用 `run('sh','-c',…)` → 继承**进程真实环境**。
+#   而两个后端对「`%*ENV` 的改动是否进到子进程」的语义**不同**
+#   （MoarVM 进、rakupp 不进 —— 见 make-envp 的注释）。
+#   → 交给 sh 的那一段会**丢掉会话变量**（`export FOO=bar` 之后
+#     `!echo $FOO | grep x` 这类回退路径就看不到 FOO）。
+#
+# 这里改成用我们自己的 spawn（**显式 envp**）跑 sh：
+# 会话变量确定看得见，且两个后端行为一致。
+our sub run-shell-native(Str $line, Bool :$capture = False --> SlowResult) is export {
+    my @argv = ['sh', '-c', $line];
+    my @redirs = [];
+    my @plans = Plan.new(:argv(@argv), :redirs(@redirs));
+    exec-native(@plans, False, $capture)
+}
+
+# ── 命令替换的求值 ────────────────────────────────────────────────
+#
+# bash 语义：
+#   · 只捕获 **stdout**（stderr 透传到终端）
+#   · 结果的**尾部换行被去掉**（`$(printf 'a\n\n')` → `a`）
+#   · 内层命令在**子 shell** 里跑（内层的 export 不影响当前会话）
+our sub subst-cmd(Str $inner, Hash $envover = Hash.new --> Str) is export {
+    # ⚠⚠ 内层命令交给 **`sh -c`**（不是我们的原生路径）——
+    #   bash 的命令替换是在**子 shell** 里跑的，所以：
+    #   · 内层的 `export` **不该**影响当前会话（子 shell 的改动随进程消失）
+    #   · 内层的引号/转义由 sh 自己解析（我们**不能**提前展开 ——
+    #     提前展开会把 `printf 'a\n\n'` 的引号剥掉，
+    #     `\n` 就被当成转义而不是 printf 的格式串了）
+    #   → 与其自己重实现一遍 sh 的解析，不如让 sh 干它擅长的事。
+    my @argv = ['sh', '-c', $inner];
+    my @redirs = [];
+    my @plans = Plan.new(:argv(@argv), :redirs(@redirs));
+    # 环境：base + 会话变量 + 覆盖层（预扫描时是影子表）
+    my $res = exec-native(@plans, False, True, $envover);
+    my $out = ($res.stdout // q{}).Str;
+    # 尾部换行去掉（bash：命令替换的结果 strip 掉所有尾随换行）
+    my $t = $out;
+    $t = $t.substr(0, $t.chars - 1) while $t.ends-with("\n");
+    # stderr 不属于命令替换的结果 —— 直接透出去（bash 语义）
+    if $res.stderr.chars {
+        try { $*ERR.print($res.stderr) };
+    }
+    $t
+}
+
 # ── 这一行能不能原生跑？──────────────────────────────────────────
 # 返回 False 表示「有我们不实现的语法」→ 调用方应把**原样文本**交 sh。
 #
@@ -434,7 +493,7 @@ my sub exec-fast(List $argv --> SlowResult) {
 our sub native-supported(Str $line --> Bool) is export {
     my $trimmed = $line.trim;
     return True if $trimmed eq q{};
-    my $lexed = lex($trimmed);
+    my $lexed = lex($trimmed, :cmdsub(True));
     return False if $lexed.unsupported ne q{};
     my $parsed = parse($lexed.tokens);
     return False if $parsed.unsupported ne q{};
@@ -450,19 +509,41 @@ our sub native-supported(Str $line --> Bool) is export {
                 return False;
             }
             for @raws -> $raw {
-                next unless has-unquoted-glob($raw);
-                return False unless glob-supportable(expand-arg($raw, %shadow));
+                for @(word-frags($raw, %shadow)) -> $w {
+                    next unless frag-has-meta($w);
+                    return False unless glob-supportable(frag-pattern($w));
+                }
             }
             # 内建：命令名要看**展开后**的（`$CMD` 也可能是内建）
-            my $name = q{};
-            for @raws -> $raw {
-                $name = expand-arg($raw, %shadow);
-                last;
-            }
+            my $name = first-word(@raws, %shadow, &default-subst);
             return False if $name (elem) $SH-BUILTINS;
         }
     }
     True
+}
+
+# ── 展开辅助：词 → 片段列表 ───────────────────────────────────────
+#
+# 展开的**完整前半段**：展开变量 → 命令替换求值 → 分词。
+# 返回的是「词」的列表，每个词是一个片段列表。
+# （glob 展开放在最后一步，因为 glob 要按**模式**而不是按结果做。）
+sub word-frags(Str $raw, Hash $ovr, &subst = &default-subst) {
+    my @frags = expand-frags($raw, $ovr);
+    @frags = subst-frags(@frags, &subst);
+    split-frags(@frags)
+}
+
+# 第一条命令的**命令名**（展开 + 分词后的第一个词）。
+#
+# ⚠ `$raws` 用**标量**形参而不是 `@raws`：Raku 里 `@` 形参会**吞掉后面
+#   所有位置实参**（ slurpy ），放在中间会把 `&subst` 也吞掉。
+sub first-word($raws, Hash $ovr, &subst = &default-subst --> Str) {
+    for @($raws) -> $raw {
+        my @words = word-frags($raw, $ovr, &subst);
+        return q{} if @words.elems == 0;
+        return frag-text(@words[0]);
+    }
+    q{}
 }
 
 # ── 会话内建：export / unset / VAR=value ─────────────────────────
@@ -476,10 +557,11 @@ our sub native-supported(Str $line --> Bool) is export {
 # ⚠ **不要写返回类型标注** `--> SlowResult`：这里要返回 Nil 表示
 #   「不是内建」，标了类型就等于把 Nil 判成类型错误
 #   （两个后端都会报 "expected SlowResult but got Nil"）。
-our sub run-session-builtin(List $args, Bool :$dry = False) is export {
+our sub run-session-builtin(List $args, Hash $ovr = Hash.new,
+                             &subst = &default-subst, Bool :$dry = False) is export {
     return Nil if $args.elems == 0;
 
-    my $name = expand-arg($args[0]);
+    my $name = expand-arg-sub($args[0], $ovr, &subst);
 
     # ── export ──────────────────────────────────────────────────
     if $name eq 'export' {
@@ -494,12 +576,12 @@ our sub run-session-builtin(List $args, Bool :$dry = False) is export {
                                   :out($text), :stdout($text));
         }
         for @rest -> $a {
-            my $w = expand-arg($a);
+            my $w = expand-arg-sub($a, $ovr, &subst);
             my $parts = assignment-parts($w);
             if $parts.defined {
                 my ($k, $v) = $parts;
                 # value 部分**单独展开**：`FOO="a b"` 的值是 `a b`。
-                set-var($k, expand-arg($v)) unless $dry;
+                set-var($k, expand-arg-sub($v, $ovr, &subst)) unless $dry;
             }
             else {
                 # `export NAME` —— 导出已有变量（没有就当空）
@@ -512,7 +594,7 @@ our sub run-session-builtin(List $args, Bool :$dry = False) is export {
     # ── unset ───────────────────────────────────────────────────
     if $name eq 'unset' {
         for @($args)[1..$args.elems - 1] -> $a {
-            unset-var(expand-arg($a)) unless $dry;
+            unset-var(expand-arg-sub($a, $ovr, &subst)) unless $dry;
         }
         return SlowResult.new(:code(0), :found(True));
     }
@@ -522,7 +604,7 @@ our sub run-session-builtin(List $args, Bool :$dry = False) is export {
         my $parts = assignment-parts($args[0]);
         if $parts.defined {
             my ($k, $v) = $parts;
-            set-var($k, expand-arg($v)) unless $dry;
+            set-var($k, expand-arg-sub($v, $ovr, &subst)) unless $dry;
             return SlowResult.new(:code(0), :found(True));
         }
     }
@@ -536,17 +618,18 @@ our sub run-session-builtin(List $args, Bool :$dry = False) is export {
 # 前面的 export 设了什么，但**不能**真的改真表（那会让 export 跑两次）。
 #
 # `$shadow` 是普通的 Hash（名字 → 值）。
-our sub simulate-session-command(List $args, Hash $shadow) is export {
+our sub simulate-session-command(List $args, Hash $shadow,
+                                 &subst = &default-subst) is export {
     return if $args.elems == 0;
-    my $name = expand-arg($args[0]);
+    my $name = expand-arg-sub($args[0], $shadow, &subst);
 
     if $name eq 'export' {
         for @($args)[1..$args.elems - 1] -> $a {
-            my $w = expand-arg($a);
+            my $w = expand-arg-sub($a, $shadow, &subst);
             my $parts = assignment-parts($w);
             if $parts.defined {
                 my ($k, $v) = $parts;
-                $shadow{$k} = expand-arg($v);
+                $shadow{$k} = expand-arg-sub($v, $shadow, &subst);
             }
             else {
                 # `export NAME` —— 导出已有变量（没有就当空）
@@ -558,7 +641,7 @@ our sub simulate-session-command(List $args, Hash $shadow) is export {
 
     if $name eq 'unset' {
         for @($args)[1..$args.elems - 1] -> $a {
-            my $w = expand-arg($a);
+            my $w = expand-arg-sub($a, $shadow, &subst);
             $shadow{$w} = q{} if $shadow.EXISTS-KEY($w);
             $shadow{$w} = q{};
         }
@@ -570,7 +653,7 @@ our sub simulate-session-command(List $args, Hash $shadow) is export {
         my $parts = assignment-parts($args[0]);
         if $parts.defined {
             my ($k, $v) = $parts;
-            $shadow{$k} = expand-arg($v);
+            $shadow{$k} = expand-arg-sub($v, $shadow, &subst);
         }
     }
 }
@@ -589,9 +672,9 @@ our sub simulate-session-command(List $args, Hash $shadow) is export {
 #
 # 反过来，`export X=1 | cat` 里 export 在**管道子进程**里跑，
 # 不会影响当前 shell ⇒ 那种情况**不该**进会话表。
-our sub is-session-command(List $args --> Bool) is export {
+our sub is-session-command(List $args, &subst = &default-subst --> Bool) is export {
     return False if $args.elems == 0;
-    my $name = expand-arg($args[0]);
+    my $name = expand-arg-sub($args[0], Hash.new, &subst);
     return True if $name eq 'export' or $name eq 'unset';
     # `NAME=VALUE`（单词）
     if $args.elems == 1 {
@@ -604,7 +687,7 @@ our sub is-session-command(List $args --> Bool) is export {
 #
 # 路由：
 #   · 能原生跑 → 原生执行（管道 / 重定向 / argv 全部自己实现）
-#   · 不能原生跑（`&&` `||` `$(...)` `{...}` 内建 …）→ **原样文本交 sh**
+#   · 不能原生跑（`{...}` 内建、heredoc …）→ **原样文本交 sh**
 #
 # 交 sh 时传的是**原始那一行**，不是我们重新拼的 —— 重拼会改变语义
 # （引号、空白、转义都可能变样）。宁可让 sh 干它擅长的事。
@@ -612,17 +695,51 @@ our sub run-shell-line(Str $line, Bool :$capture = False --> SlowResult) is expo
     my $trimmed = $line.trim;
     return SlowResult.new(:code(0), :found(True)) if $trimmed eq q{};
 
-    my $lexed = lex($trimmed);
+    my $lexed = lex($trimmed, :cmdsub(True));
     if $lexed.unsupported ne q{} {
-        return run-shell($trimmed, :capture($capture));
+        return run-shell-native($trimmed, :capture($capture));
     }
     my $parsed = parse($lexed.tokens);
     if $parsed.unsupported ne q{} {
-        return run-shell($trimmed, :capture($capture));
+        return run-shell-native($trimmed, :capture($capture));
     }
     if $parsed.pipelines.elems == 0 {
         return SlowResult.new(:code(0), :found(True));
     }
+
+    # ══════════════════════════════════════════════════════════════
+    # 命令替换的求值器（每行一个）
+    # ══════════════════════════════════════════════════════════════
+    #
+    # `$(cmd)` 要**真的跑一条命令**。放在哪里跑？放在这里 —— 执行层
+    # （Expand 层不该有进程副作用）。
+    #
+    # ⚠ **缓存**为什么必须有：
+    #   这一行会被扫**两遍**（预扫描 + 执行遍）。如果每遍都求值一次，
+    #   `$(rm -f x)` 就会**跑两次** —— 而 bash 只跑一次。
+    #
+    #   缓存键 = **原始**内层文本（不能是展开后的：展开会剥掉引号，
+    #   而展开后的文本不能拿去执行 —— 见 subst-cmd 的注释）。
+    #   「预扫描用影子表、执行遍用真表」这件事由 **envp** 解决：
+    #   内层命令拿到的环境 = base + 会话变量 + 当前覆盖表（见 make-envp）。
+    #
+    # ⚠ 内层命令的 **stderr 不属于结果**（bash 语义）→ 直接透传出去。
+    my %subst-cache;
+    # 覆盖表：预扫描阶段是**影子表**，执行阶段清空（用真表 %VARS）。
+    # 一个 Hash 复用两段 —— 免得闭包捕获的「当前表」指针换不掉。
+    my %ovr;
+    my &subst = sub (Str $inner, Str $whole) {
+        # 缓存键 = **原始**内层文本。
+        #   为什么不展开后再当键：展开会剥掉引号（`printf 'a\n'` → `printf a\n`），
+        #   而展开后的文本**不能**拿去执行（sh 需要原样解析引号）。
+        #   原始文本当键 → 预扫描与执行遍命中同一个条目 ⇒ 命令只跑一次。
+        if %subst-cache.EXISTS-KEY($inner) {
+            return %subst-cache{$inner};
+        }
+        my $v = subst-cmd($inner, %ovr);
+        %subst-cache{$inner} = $v;
+        $v
+    };
 
     # ══════════════════════════════════════════════════════════════
     # 两遍扫描
@@ -635,15 +752,12 @@ our sub run-shell-line(Str $line, Bool :$capture = False --> SlowResult) is expo
     #
     # **第二遍（执行）**：按 pipeline 顺序逐条执行。
     #
-    # ⚠ 为什么预扫描要带「影子表」`%shadow`：
+    # ⚠ 为什么预扫描要带「影子表」`%ovr`：
     #   判断「这条命令能不能原生跑」需要**展开**参数（看命令名、看 glob），
     #   而展开结果取决于**同一条命令里更早的 export 设了什么**：
     #     `export CMD=ls && $CMD`  →  `$CMD` 要展开成 `ls`（不是空）
     #   → 预扫描时用影子表模拟 export 的效果，真跑的时候用真表。
     #   这也是为什么第一遍不能直接改真表（那会让 export 跑两次）。
-
-    # ── 影子表：预扫描期间模拟会话变量的变化 ──
-    my %shadow;
 
     # 第一遍：预扫描（只判断，不执行、不改真表）
     my $need-sh = False;
@@ -653,13 +767,13 @@ our sub run-shell-line(Str $line, Bool :$capture = False --> SlowResult) is expo
             my @raws = @($cmd.args);
 
             # 会话内建（export / unset / NAME=VALUE）
-            if is-session-command(@raws) {
+            if is-session-command(@raws, &subst) {
                 # ⚠ 只有**单条 command** 的 pipeline 才算会话内建。
                 # `export X=1 | cat` 里 export 跑在**管道子进程**里，
                 # 不影响当前 shell ⇒ 那种情况交给 sh（语义才对）。
                 if @cmds.elems == 1 {
                     # 模拟它对变量的影响（不碰真表）
-                    simulate-session-command(@raws, %shadow);
+                    simulate-session-command(@raws, %ovr, &subst);
                     last;
                 }
                 $need-sh = True;
@@ -667,22 +781,28 @@ our sub run-shell-line(Str $line, Bool :$capture = False --> SlowResult) is expo
             }
 
             # 展开 + 预检（不可处理的 glob）
+            #
+            # ⚠ **含命令替换的参数不做 glob 预检**：
+            #   预检要按**展开后**的模式判断，而展开命令替换 = **真的跑一条命令**。
+            #   预扫描跑一遍、执行遍再跑一遍 ⇒ 命令被执行两次（bash 只跑一次）。
+            #   → 含命令替换的参数**跳过预检**（宁可少判，也不多跑命令）。
             for @raws -> $raw {
-                my $expanded = expand-arg($raw, %shadow);
-                next unless has-unquoted-glob($raw);
-                if not glob-supportable($expanded) {
-                    $need-sh = True;
-                    last;
+                my @frags = expand-frags($raw, %ovr);   # 不求值
+                my $has-cmdsub = False;
+                for @frags -> $f { $has-cmdsub = True if $f.is-cmdsub }
+                next if $has-cmdsub;
+                for @(split-frags(@frags)) -> $w {
+                    next unless frag-has-meta($w);
+                    if not glob-supportable(frag-pattern($w)) {
+                        $need-sh = True;
+                        last;
+                    }
                 }
             }
             last if $need-sh;
 
             # 内建：命令名要看**展开后**的（`$CMD` 也可能是内建）
-            my $name = q{};
-            for @raws -> $raw {
-                $name = expand-arg($raw, %shadow);
-                last;
-            }
+            my $name = first-word(@raws, %ovr, &subst);
             if $name (elem) $SH-BUILTINS {
                 $need-sh = True;
                 last;
@@ -691,7 +811,7 @@ our sub run-shell-line(Str $line, Bool :$capture = False --> SlowResult) is expo
         last if $need-sh;
     }
     if $need-sh {
-        return run-shell($trimmed, :capture($capture));
+        return run-shell-native($trimmed, :capture($capture));
     }
 
     # ── 第二遍：逐条执行 ────────────────────────────────────────
@@ -717,6 +837,10 @@ our sub run-shell-line(Str $line, Bool :$capture = False --> SlowResult) is expo
     my $acc-out = q{};
     my $acc-err = q{};
 
+    # ⚠ 覆盖表清空：执行阶段用**真表**（%VARS + %*ENV），
+    #   影子表只在预扫描阶段有效（它模拟的是「假如这条命令跑完会怎样」）。
+    for %ovr.keys -> Str $k { %ovr{$k}:delete }
+
     for @($parsed.pipelines) -> $pl {
         my $op = $pl.op;
 
@@ -734,8 +858,8 @@ our sub run-shell-line(Str $line, Bool :$capture = False --> SlowResult) is expo
         # ── 会话内建：不 spawn，直接改会话状态 ──────────────────
         if @cmds.elems == 1 {
             my @raws = @(@cmds[0].args);
-            if is-session-command(@raws) {
-                my $sr = run-session-builtin(@raws);
+            if is-session-command(@raws, &subst) {
+                my $sr = run-session-builtin(@raws, %ovr, &subst);
                 if $sr.defined {
                     $code = $sr.code;
                     $found = $sr.found;
@@ -751,16 +875,8 @@ our sub run-shell-line(Str $line, Bool :$capture = False --> SlowResult) is expo
         # ── 普通命令：展开 + 执行 ──────────────────────────────
         my @plans;
         for @cmds -> $cmd {
-            my @argv;
-            for @($cmd.args) -> $raw {
-                my $expanded = expand-arg($raw);
-                if has-unquoted-glob($raw) {
-                    for @(glob-expand($expanded)) -> $g { @argv.push: $g }
-                }
-                else {
-                    @argv.push: $expanded;
-                }
-            }
+            # 展开 → 分词 → glob（bash 的顺序）
+            my @argv = expand-words(@($cmd.args), %ovr, &subst);
             # 重定向目标在**解析阶段**就展开好
             my @redirs;
             for @($cmd.redirs) -> $r {
@@ -770,7 +886,7 @@ our sub run-shell-line(Str $line, Bool :$capture = False --> SlowResult) is expo
                 }
                 else {
                     @redirs.push: Redirect.new(:kind($r.kind),
-                                               :target(expand-arg($r.target)),
+                                               :target(expand-arg-sub($r.target, %ovr, &subst)),
                                                :fd($r.fd));
                 }
             }

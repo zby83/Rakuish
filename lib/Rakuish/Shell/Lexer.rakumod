@@ -32,6 +32,100 @@ our $TICK   = chr(96);        # 反引号
 our $DOLLAR = chr(36);        # $
 our $TAB    = chr(9);         # 制表符
 
+# ── 命令替换的边界扫描 ────────────────────────────────────────────
+#
+# `$(cmd)` 与 `` `cmd` `` 必须**整块**处理：里面的空格不能切词
+# （bash 语义：命令替换是**一个词**，空格只在替换**之后**才参与分词）。
+# 所以词法阶段就要把整块吞掉，不能逐字符走。
+#
+# 括号配对要**认引号**：`$(echo ")")` 里的 `)` 在双引号内，
+# 不该被当成配对的右括号。嵌套的 `$(` 递归处理。
+#
+# 返回值：匹配的右括号下标；**找不到返回 -1**（不是 Nil ——
+# `index` 找不到时返回 Nil，直接比 >= 0 会报 "Use of Nil in numeric context"，
+# 见 Expand 的同类注释）。
+our sub find-cmdsub-end(Str $s, Int $open --> Int) is export {
+    my @ch = $s.comb;
+    my $n = @ch.elems;
+    my $depth = 1;
+    my $i = $open + 1;
+    my $mode = 'bare';
+
+    while $i < $n {
+        my $c = @ch[$i];
+
+        # ── 单引号段：一切原样 ──
+        if $mode eq 'single' {
+            $mode = 'bare' if $c eq $SQUOTE;
+            $i++;
+            next;
+        }
+
+        # ── 双引号段 ──
+        if $mode eq 'double' {
+            if $c eq $BSL and $i + 1 < $n { $i += 2; next }
+            if $c eq $DQUOTE { $mode = 'bare'; $i++; next }
+            if $c eq $DOLLAR and $i + 1 < $n and @ch[$i + 1] eq '(' {
+                my $e = find-cmdsub-end($s, $i + 1);
+                return -1 if $e < 0;
+                $i = $e + 1;
+                next;
+            }
+            if $c eq $TICK {
+                my $e = find-backtick-end($s, $i);
+                return -1 if $e < 0;
+                $i = $e + 1;
+                next;
+            }
+            $i++;
+            next;
+        }
+
+        # ── 裸段 ──
+        if $c eq $BSL and $i + 1 < $n { $i += 2; next }
+        if $c eq $SQUOTE { $mode = 'single'; $i++; next }
+        if $c eq $DQUOTE { $mode = 'double'; $i++; next }
+        if $c eq $DOLLAR and $i + 1 < $n and @ch[$i + 1] eq '(' {
+            # 嵌套的 `$(`：递归找它的配对右括号，整块跳过
+            my $e = find-cmdsub-end($s, $i + 1);
+            return -1 if $e < 0;
+            $i = $e + 1;
+            next;
+        }
+        if $c eq $TICK {
+            my $e = find-backtick-end($s, $i);
+            return -1 if $e < 0;
+            $i = $e + 1;
+            next;
+        }
+        if $c eq '(' { $depth++; $i++; next }
+        if $c eq ')' {
+            $depth--;
+            return $i if $depth == 0;
+            $i++;
+            next;
+        }
+        $i++;
+    }
+    -1
+}
+
+# 反引号命令替换的边界（`` `cmd` ``）。
+# bash 的老式反引号里 `\` 可以转义 `$` / `` ` `` / `\` ——
+# 词法阶段只管找**配对的反引号**（被反斜杠转义的不算）。
+our sub find-backtick-end(Str $s, Int $open --> Int) is export {
+    my @ch = $s.comb;
+    my $n = @ch.elems;
+    my $i = $open + 1;
+    while $i < $n {
+        my $c = @ch[$i];
+        if $c eq $BSL and $i + 1 < $n { $i += 2; next }
+        if $c eq $TICK { return $i }
+        $i++;
+    }
+    -1
+}
+
 # 词法记号。kind 只有两种：'word'（一个词）与 'op'（操作符）。
 #
 # **word 的 text 里保留引号字符**（`"'a b'"` 存成 `'a b'`）——
@@ -81,7 +175,14 @@ our sub special-dollar(Str $src, Int $i --> Bool) is export {
 #   bare   —— 空格/制表符分词；`\` 转义下一个字符；引号开启对应模式
 #   single —— 单引号内一切原样（连 `\` 都不转义，bash 语义）
 #   double —— 双引号内保留 `\` + 下一字符成对；`"` 结束本段
-our sub lex(Str $src --> Lexed) is export {
+#
+# `:cmdsub` = 是否支持命令替换（`$(...)` 与 `` `...` ``）。
+#   · False（默认）：命令替换标记成 unsupported → 整行交 sh。
+#     **保持默认行为不变**，是为了不破坏既有调用方与测试。
+#   · True：命令替换被当作**一个整体**吞进当前的词里
+#     （里面的空格不切词 —— bash 语义：命令替换是一个词，
+#      空格只在替换**之后**才参与分词）。
+our sub lex(Str $src, Bool :$cmdsub = False --> Lexed) is export {
     my @toks;
     my $cur = q{};
     my $has-cur = False;
@@ -126,10 +227,25 @@ our sub lex(Str $src --> Lexed) is export {
                 $i++;
                 next;
             }
-            # 双引号内的命令替换同样不实现 → 交 sh
-            $bad = 'command substitution inside double quotes' if $c eq $TICK;
+            # 双引号内的命令替换：`$(...)` / `` `...` ``
+            # 开启 `:cmdsub` 时整块吞掉（不切词）；否则标记成不支持。
             if $c eq $DOLLAR and $i + 1 < $n and @ch[$i + 1] eq '(' {
+                my $end = $cmdsub ?? find-cmdsub-end($src, $i + 1) !! -1;
+                if $end >= 0 {
+                    $cur ~= $src.substr($i, $end - $i + 1);
+                    $i = $end + 1;
+                    next;
+                }
                 $bad = 'command substitution $(...) inside double quotes';
+            }
+            if $c eq $TICK {
+                my $end = $cmdsub ?? find-backtick-end($src, $i) !! -1;
+                if $end >= 0 {
+                    $cur ~= $src.substr($i, $end - $i + 1);
+                    $i = $end + 1;
+                    next;
+                }
+                $bad = 'command substitution inside double quotes';
             }
             if $c eq $DOLLAR and special-dollar($src, $i) {
                 $bad = 'special parameter ($? / $$ / $1 ...) inside double quotes';
@@ -272,6 +388,32 @@ our sub lex(Str $src --> Lexed) is export {
             next;
         }
 
+        # ── 命令替换：$(...) 与 `...`（整块算**一个词**的一部分）──
+        #
+        # 必须整块吞掉：`$(echo a b)` 里有一个空格，
+        # 按普通字符处理会被切成两个词 —— 而 bash 里命令替换是**一个词**，
+        # 空格只在替换**之后**才参与分词（Expand 的 split-frags 负责）。
+        if $c eq $DOLLAR and $i + 1 < $n and @ch[$i + 1] eq '(' {
+            my $end = $cmdsub ?? find-cmdsub-end($src, $i + 1) !! -1;
+            if $end >= 0 {
+                $cur ~= $src.substr($i, $end - $i + 1);
+                $has-cur = True;
+                $i = $end + 1;
+                next;
+            }
+            $bad = 'command substitution $(...)';
+        }
+        if $c eq $TICK {
+            my $end = $cmdsub ?? find-backtick-end($src, $i) !! -1;
+            if $end >= 0 {
+                $cur ~= $src.substr($i, $end - $i + 1);
+                $has-cur = True;
+                $i = $end + 1;
+                next;
+            }
+            $bad = 'command substitution (`)';
+        }
+
         # ── 不原生支持的裸字符 ────────────────────────────────────
         # 子 shell / 复合命令 / 花括号展开 / 命令替换 —— 一律交 sh。
         # 判据是**裸位置**（引号内不算）：`awk '{print $1}'` 里的 `{` 是字面量。
@@ -280,12 +422,6 @@ our sub lex(Str $src --> Lexed) is export {
         }
         if $c eq '{' or $c eq '}' {
             $bad = 'brace / compound command';
-        }
-        if $c eq $TICK {
-            $bad = 'command substitution (`)';
-        }
-        if $c eq $DOLLAR and $i + 1 < $n and @ch[$i + 1] eq '(' {
-            $bad = 'command substitution $(...)';
         }
         if $c eq $DOLLAR and special-dollar($src, $i) {
             $bad = 'special parameter ($? / $$ / $1 ...)';
@@ -321,7 +457,15 @@ our sub lex(Str $src --> Lexed) is export {
 #   `a\*b*`  → glob（只有第一个 * 被保护，第二个仍生效）
 # 所以判据不能是「词里含不含引号」（V 版的 is_quoted 就是这么粗的），
 # 必须**逐字符按上下文**看。
-our sub has-unquoted-glob(Str $s --> Bool) is export {
+#
+# `:cmdsub` = 命令替换区域要不要跳过。跳过是对的：`$(echo *.txt)` 里的
+# `*` 属于**内层**命令，不是外层词的 glob 模式。
+#
+# ⚠ **展开流水线已经不用这个函数了** —— 片段模型（Expand::Frag）能直接
+#   看出每个字符来自哪种上下文，glob 活性是**逐片段**判断的，比这里
+#   「整词里有没有裸位置的 `*`」精确（能区分 `a"*"b`）。
+#   本函数保留给外部调用者与测试。
+our sub has-unquoted-glob(Str $s, Bool :$cmdsub = False --> Bool) is export {
     my @ch = $s.comb;
     my $n = @ch.elems;
     my $i = 0;
@@ -342,6 +486,10 @@ our sub has-unquoted-glob(Str $s --> Bool) is export {
         if $c eq $BSL and $i + 1 < $n { $i += 2; next }
         if $c eq $SQUOTE { $mode = 'single'; $i++; next }
         if $c eq $DQUOTE { $mode = 'double'; $i++; next }
+        if $cmdsub and $c eq $DOLLAR and $i + 1 < $n and @ch[$i + 1] eq '(' {
+            my $e = find-cmdsub-end($s, $i + 1);
+            if $e >= 0 { $i = $e + 1; next }
+        }
         if $c eq '*' or $c eq '?' { return True }
         $i++;
     }
