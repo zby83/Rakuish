@@ -1,0 +1,195 @@
+unit module Rakuish::Shell::Parser;
+
+use Rakuish::Shell::Lexer;
+
+# Rakuish::Shell::Parser —— 外壳层语法（shell-design §4.2）
+#
+# 移植自 v/shell_parser.v（V 版 176 行）。
+#
+# 结构（bash 的三层）：
+#   一行  →  多个 Pipeline（用 `;` 分隔）
+#   Pipeline → 多个 Command（用 `|` 分隔）
+#   Command → 若干参数 + 若干重定向
+#
+# ── 与 V 版的一处结构差异 ──────────────────────────────────────────
+# V 版把重定向类型存成 `kind`（enum）与 `kind_i`（int）两份，原因是
+# **V 0.5 的 enum 跨模块比较不可靠**（实测 `r.kind == .dup` 恒为假，
+# `.dup` 分支从不执行）—— 于是它被迫在构造时多存一份整数。
+# Raku 没有这个问题：直接用 Str（'in' / 'out' / 'append' / 'dup'），
+# 比较是字符串比较，两个实现上行为一致。**不要**为此再加一份 int。
+
+# 一条重定向。
+#   kind    : 'in' | 'out' | 'append' | 'dup'
+#   target  : 文件名（'dup' 时为空）
+#   fd      : 被重定向的源 fd（`<` 默认 0 = stdin，`>`/`>>` 默认 1 = stdout）
+#   dup-fd  : kind='dup' 时的目标 fd（`2>&1` ⇒ fd=2, dup-fd=1）
+class Redirect is export {
+    has Str $.kind;
+    has Str $.target = q{};
+    has Int $.fd = 1;
+    has Int $.dup-fd = 2;
+}
+
+# 一条命令：参数 + 重定向。
+class Command is export {
+    has List $.args;      # List of Str
+    has List $.redirs;    # List of Redirect
+}
+
+# 一条流水线。
+class Pipeline is export {
+    has List $.commands;  # List of Command
+    has Bool $.negated = False;   # 前缀 `!` ⇒ 退出码取反
+}
+
+# 解析结果。`unsupported` 非空 ⇒ 有我们不原生支持的语法，
+# 调用方应把**原样文本**交给真 sh。
+class Parsed is export {
+    has List $.pipelines;             # List of Pipeline
+    has Str  $.unsupported = q{};
+}
+
+# 词是不是纯数字（用于 `2>&1` 的 fd 前缀识别）。
+# 注意不能用正则：`$s ~~ /^\d+$/` 在两个实现上都能用，但**纯数字判定**
+# 用 `.comb` 更省事，也避免"正则语义两后端可能不同"这条通用坑。
+our sub is-digits(Str $s --> Bool) is export {
+    return False if $s.chars == 0;
+    for $s.comb -> Str $c {
+        return False if $c lt '0' or $c gt '9';
+    }
+    True
+}
+
+# ── 主解析 ──────────────────────────────────────────────────────────
+our sub parse(List $tokens --> Parsed) is export {
+    my @pipes;
+    my @args;
+    my @redirs;
+    my @cmds;
+    my $negated = False;
+    my $bad = q{};
+
+    my $n = $tokens.elems;
+    my $i = 0;
+
+    while $i < $n {
+        my $t = $tokens[$i];
+
+        if $t.kind eq 'word' {
+            @args.push: $t.text;
+            $i++;
+            next;
+        }
+
+        # ── op ────────────────────────────────────────────────────
+        my $op = $t.text;
+
+        if $op eq '<' or $op eq '>' or $op eq '>>' {
+            # 重定向**属于当前 command** —— 不能在这里 flush，
+            # 否则 `echo x >> log` 会把重定向甩给下一个 command。
+            my $kind = 'out';
+            $kind = 'in'    if $op eq '<';
+            $kind = 'append' if $op eq '>>';
+
+            # fd 前缀：紧邻重定向符号的数字 word 是源 fd。
+            # 默认值随方向不同 —— `<` 是 stdin(0)，`>`/`>>` 是 stdout(1)。
+            # 【V 版实测踩坑】`<` 的默认 fd 必须是 0：写成 1 会让 cat 去读
+            # 终端，**抢走 REPL 的下一行输入**。
+            my $fd = $kind eq 'in' ?? 0 !! 1;
+            if @args.elems > 0 {
+                my $lastw = @args[*-1];
+                if is-digits($lastw) {
+                    $fd = $lastw.Int;
+                    @args.pop;
+                }
+            }
+
+            my $target = q{};
+            if $i + 1 < $n {
+                $i++;
+                $target = $tokens[$i].text;
+            }
+            @redirs.push: Redirect.new(:kind($kind), :target($target), :fd($fd));
+        }
+
+        elsif $op eq '>&' or $op eq '<&' {
+            # `2>&1` / `>&2` —— 源 fd 取自紧邻的数字前缀。
+            # 无前缀时：`>&` 默认 fd=1（stdout）→ dup-fd=2；
+            #           `<&` 默认 fd=0（stdin）。
+            my $fd = $op eq '<&' ?? 0 !! 1;
+            if @args.elems > 0 {
+                my $lastw = @args[*-1];
+                if is-digits($lastw) {
+                    $fd = $lastw.Int;
+                    @args.pop;
+                }
+            }
+            my $dst = 2;
+            if $i + 1 < $n {
+                $i++;
+                my $nxt = $tokens[$i].text;
+                $dst = is-digits($nxt) ?? $nxt.Int !! 2;
+            }
+            @redirs.push: Redirect.new(:kind('dup'), :target(q{}), :fd($fd), :dup-fd($dst));
+        }
+
+        elsif $op eq '&>' or $op eq '&>>' {
+            # `cmd &> f` = `> f 2>&1`（展开成两条，简化执行器）
+            my $kind = $op eq '&>>' ?? 'append' !! 'out';
+            my $target = q{};
+            if $i + 1 < $n {
+                $i++;
+                $target = $tokens[$i].text;
+            }
+            @redirs.push: Redirect.new(:kind($kind), :target($target), :fd(1));
+            @redirs.push: Redirect.new(:kind('dup'), :target(q{}), :fd(2), :dup-fd(1));
+        }
+
+        elsif $op eq '!' {
+            $negated = True;
+        }
+
+        elsif $op eq ';' or $op eq '|' {
+            # 这里才结束当前 command
+            if @args.elems > 0 or @redirs.elems > 0 {
+                # ⚠ 必须**先拷贝再传**。`:args(@args)` 里的 `@args` 是
+                # **后期绑定**的：命名实参保存的是**变量**而不是当时的值，
+                # 于是所有 Command 最后都看到同一份（最后一份）参数 ——
+                # 症状是管道里两段命令跑成了同一条。
+                # 实测两个后端行为一致。`my @x = @y;` 是真拷贝。
+                my @a-snap = @args;
+                my @r-snap = @redirs;
+                @cmds.push: Command.new(:args(@a-snap), :redirs(@r-snap));
+            }
+            @args = ();
+            @redirs = ();
+            if $op eq ';' {
+                if @cmds.elems > 0 {
+                    my @c-snap = @cmds;      # 同上：先拷贝（后期绑定的坑）
+                    @pipes.push: Pipeline.new(:commands(@c-snap), :negated($negated));
+                }
+                @cmds = ();
+                $negated = False;
+            }
+        }
+
+        else {
+            # 其余 op（`&&` `||` `<<` `>>>` …）我们不原生实现 → 整段交 sh
+            $bad = 'unsupported operator: ' ~ $op;
+        }
+
+        $i++;
+    }
+
+    # 收尾
+    if @args.elems > 0 or @redirs.elems > 0 {
+        @cmds.push: Command.new(:args(@args), :redirs(@redirs));
+    }
+    if @cmds.elems > 0 {
+        my @c-snap = @cmds;              # 同上：先拷贝
+        @pipes.push: Pipeline.new(:commands(@c-snap), :negated($negated));
+    }
+
+    my @p-snap = @pipes;                # 同上：先拷贝
+    Parsed.new(:pipelines(@p-snap), :unsupported($bad))
+}

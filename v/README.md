@@ -3,6 +3,17 @@
 > **状态：2026-10-30 定案 —— 项目主线回到 Raku 实现（`lib/` + `bin/rakuish`）。**
 > 本目录保留下来**只为一件事**：里面的 shell 层（lexer / parser / expand）质量不错，
 > 是移植进 Raku 实现（拿到原生管道 / 重定向语义）的素材。
+>
+> **2026-10-31：移植已完成** —— shell 层已进入 Raku 实现，落在
+> `lib/Rakuish/Shell/{Lexer,Parser,Expand,Exec}.rakumod`。
+> `!cmd` 与反引号捕获不再整段丢给 `sh -c`，而是**自己解析 + 自己执行**
+> （`posix_spawn` + `pipe(2)` + `dup2`）。
+> 验收基线 `selftest.v` 的 24 项已逐条搬进 `t/31`~`t/34`（两后端全绿）。
+> 移植时相对本目录的**三处刻意差异**（都写在新模块注释里）：
+> 进程创建改用 `posix_spawn(3)` 而不是「fork + 子进程里 execvp」
+> （MoarVM 的 fork 锁死，见 `HANDOFF.md` §4.5）、
+> argv 数组用 libc `strdup` + `CArray[Pointer]` 造、修掉 V 版两个真 bug
+> （双引号内 `"` 提前结束引号段；`a ; b` 只剩 b 的输出）。
 
 ## 为什么停下来
 

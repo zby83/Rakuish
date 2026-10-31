@@ -66,7 +66,8 @@ use Rakuish::Platform;
 # 于是 `变量c.process(...)` 报 "No such method 'process' for invocant of type 'Any'"。
 # 同一个类在脚本顶层 `use Commands` 后new 出来是正常的。
 use Commands;
-use Rakuish::Slow;   # 慢档：让真 sh 跑 shell
+use Rakuish::Slow;   # 慢档：让真 sh 跑 shell（原生层不支持的语法回退到它）
+use Rakuish::Shell::Exec;   # 原生 shell 层：自己解析 + fork/pipe/dup2 执行
 use NativeCall;
 use Terminal::ANSIColor;  # ls 内建给目录列表上色（用户要求）      # cd 内建需要真正的 chdir 系统调用（两后端一致）
 sub chdir-native(Str $p --> int32) is native is symbol<chdir> { * }
@@ -760,13 +761,13 @@ our sub shell-dispatch(Str $cmd --> Nil) is export {
     if $want-numbers {
         # 加工路径：捕获回来，加行号。
         # 直通路径**不要读 .out** —— 那会把已经流到终端的输出变成空串。
-        my $cap = run-shell($real, :capture(True));
+        my $cap = run-shell-line($real, :capture(True));
         my $text = $cap.out;
         out-line(number-lines($text, :numbers(True))) if $text.trim ne q{};
         out-line(summary-line(q{!} ~ $real, $cap.code)) if $cap.code != 0;
     }
     else {
-        my $direct = run-shell($real, :capture(False));
+        my $direct = run-shell-line($real, :capture(False));
         out-line(summary-line(q{!} ~ $real, $direct.code)) if $direct.code != 0;
     }
     Nil
@@ -1445,7 +1446,7 @@ our sub drive(&read-line, Bool :$color = True,
             # bash 式反引号：执行 shell，把 stdout 捕获为**本 cell 的值**，
             # 显示在 Out[n]，并存入 %STORE<_> 供后续 cell 复用。
             my $cmd = strip-backticks($src);
-            my $res = run-shell($cmd, :capture(True));
+            my $res = run-shell-line($cmd, :capture(True));
             my $val = ($res.stdout // q{}).Str;
             $val = $val.subst(/\n+ $/, q{}, :g) if $val.chars;   # 去尾部换行
             out-line(render-shell-capture($index, $val, :$color));

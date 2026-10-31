@@ -2,6 +2,8 @@
 
 > 面向接手的新开发者 / 新 AI Agent。
 > **2026-10-30 重写**：上一版的选型阻塞项已定案，三个缺陷已修，本文按当前实测状态重写。
+> **2026-10-31 更新**：V 版 shell 层已移植进 Raku 实现（原生管道 / 重定向），
+> 途中踩到 5 个「Raku 语义级」的坑，记在 §4.5 / §4.6 —— **接手的先读那两节**。
 
 ---
 
@@ -13,10 +15,15 @@
 
 | 实现 | 位置 | 状态 |
 |---|---|---|
-| **Raku 版（主线）** | `lib/` + `bin/rakuish` | ✅ 功能完整，可日常使用。30 个 `.t` / 785 条断言，**两后端全绿** |
+| **Raku 版（主线）** | `lib/` + `bin/rakuish` | ✅ 功能完整，可日常使用。34 个 `.t` / 1012 条断言，**两后端全绿** |
 | V 版（已弃用） | `v/` | ⛔ **停止维护**，仅作 shell 层移植素材。编译干净、selftest 24/24、pty 5/5 |
 
 **上一版的阻塞问题（选 V 还是 Raku）已定案**：**用 Raku**。依据见 §5。
+
+**2026-10-31 追加**：§5.2 说的「把 V 的 shell 层移植进 Raku 实现」**已完成** ——
+新增 `Rakuish::Shell::{Lexer,Parser,Expand,Exec}` 四个模块，
+`!cmd` 与反引号捕获不再整段丢给 `sh -c`，而是**自己解析 + 自己执行**
+（`posix_spawn` + `pipe(2)` + `dup2`）。详见 §5.2。
 
 ---
 
@@ -69,6 +76,11 @@ lib/Rakuish/
   Slow.rakumod              shell 慢路径（外部命令）（310 行）
   Platform.rakumod          平台分支（NativeCall chdir）（203 行）
   Incomplete.rakumod        未闭合引号/块的续行检测（214 行）
+  Shell/
+    Lexer.rakumod           原生 shell 层 · 词法（引号边界）
+    Parser.rakumod          原生 shell 层 · 语法（管道/命令/重定向）
+    Expand.rakumod          原生 shell 层 · 展开（变量/引号/glob）
+    Exec.rakumod            原生 shell 层 · 执行（posix_spawn/pipe/dup2）
 docs/DESIGN.md              设计白皮书（实现依据）
 docs/ARCHITECTURE.md        架构说明
 ```
@@ -192,6 +204,75 @@ cd v && /home/zby/v/v -o rakuish .   # 编译干净
 25. **rakupp 字符串内用 `q[...]`**，避免 `$` 在 shell heredoc 被插值。
 26. 改了 `lib/` 不生效时，删 `~/Rakuish/lib/.precomp` 与 `~/.raku/precomp`。
 
+### 4.5 ⭐⭐ MoarVM：**不要用 fork + 在子进程里 exec**（2026-10-31，最贵的一条）
+
+**症状**：管道执行**随机卡死**（实测约 1/20 概率）。父进程停在 `waitpid`，
+子进程停在 `futex_wait`（`/proc/<pid>/wchan` 可见）。同样的代码有时跑通、
+有时卡死 —— 看起来像「管道没接好」，极易误判成 fd 布局问题。
+
+**根因**：MoarVM 是**多线程**运行时（GC 线程、异步调度器线程…）。
+`fork()` 只复制调用线程 —— 其它线程在 fork 那一刻正持有的锁，
+在子进程里**永远解不开**。子进程里只要触发一次 GC 或调度器，就永久卡死。
+
+**实测结论**（越往下越安全）：
+
+| 子进程里做什么 | 结果 |
+|---|---|
+| 调 Raku 的 `run()`（要分配、要等子进程） | ❌ 约 1/20 概率卡死 |
+| 调 `try` / `catch`（异常状态不一致） | ❌ 同上 |
+| 只调 libc 原生函数（`dup2` / `execvp`） | ⚠️ **仍不安全**：NativeCall 的调度器自己会分配内存，分配可能触发 GC → 一样卡死（实测 480 次里卡死 1 次，约 0.2%） |
+| **完全不用 fork**（让 libc 自己创建进程） | ✅ 一直正常 |
+
+**因此 `Rakuish::Shell::Exec` 的最终方案是 `posix_spawn(3)`**：
+
+- 进程创建由 **libc** 负责（内部 `clone(CLONE_VM|CLONE_VFORK)`），
+  **我们的运行时完全不参与** ⇒ 没有锁继承问题 ✅
+- 管道/重定向靠 **`posix_spawn_file_actions_adddup2`** 描述 ——
+  **不需要子进程**去执行 dup2 ✅（也就没有「子进程里跑 Raku 代码」的风险）
+- argv 数组用 `strdup` + `CArray[Pointer]` 造，NULL 终止符用
+  `getenv` 取一个**必然不存在**的变量名（返回 NULL 指针）
+- **所有管道 fd 必须打 `FD_CLOEXEC`**：posix_spawn 的子进程会继承父进程
+  所有没有 CLOEXEC 的 fd —— 管道两端若不继承，读端就永远等不到 EOF。
+  （dup2 出来的 fd 0/1/2 会自动清掉标记 ✅，POSIX 规定。）
+
+两个后端实测 `posix_spawnp` + file actions 都能正确跑管道 ✅。
+压力测试：**2400 次原生执行，零失败，12 秒**（MoarVM 与 rakupp 同）。
+
+V 版是「fork + 子进程里 dup2 + execvp」—— V 的运行时是单线程的，
+所以它没这个问题；Raku 这边必须换成 posix_spawn。
+
+**踩过的副产物**（写 native 胶水时会遇到）：
+
+- `NativeCall::Allocator` 与 `NativeCall.cast` **两个后端都不可用**
+  → argv 数组只能靠 libc `strdup` + `CArray[Pointer]` 造。
+- **`CArray` 没有 `.push`**（两后端都报
+  `Cannot resolve caller push(CArray[Pointer])`）—— 只能用下标赋值
+  （赋值会自动扩容）。
+- **`CArray[int32].new(2)` 只建 1 个槽位**（实测 `.elems = 1`），
+  native 写不进第二个元素（`pipe()` 的 fds 会变成 `[3,0]`）。
+- `posix_spawn_file_actions_t` 是**不透明结构体**，大小随平台变 ——
+  这里直接 `malloc(512)`（实测两个后端都够用）。
+
+### 4.6 ⭐ Raku 的几个「后期绑定」陷阱（2026-10-31，两个后端行为一致）
+
+这三个坑**症状都是「数据莫名其妙全变成最后一份」**，极难定位：
+
+| # | 陷阱 | 实测 | 正确写法 |
+|---|---|---|---|
+| A | **命名实参里的数组是后期绑定的**：`:args(@args)` 保存的是**变量**而不是当时的值 | 10 条 Command 最后都看到同一份（最后一份）参数 | 先拷贝：`my @snap = @args;` 再 `:args(@snap)` |
+| B | **`for $list -> $x` 只迭代一次**（拿到 List 本身） | `for @($list) -> $x` 迭代 3 次 | 一律写 `for @($list) -> $x` |
+| C | **`my @x = <表达式>` 会把数组包成单个元素** | `my @d = %h<k>` → `@d.elems = 1` 且 `[0]` 是 Array | 用 `@(...)` 或 `.List` 强制摊平 |
+
+补充两条同源的语义（不是 bug，但会咬人）：
+
+- **Raku 的 `&` `|` `^` 是 Junction 运算符，不是位运算**。位运算要用
+  `+&` `+|` `+^`。写成 `&` 会得到一个 Junction，赋给 Int 属性时直接报
+  `expected Int but got Junction`。
+- **`CArray[int32].new(2)` 只建 1 个槽位**（实测 `.elems = 1`），
+  native 写不进第二个元素（`pipe()` 的 fds 会变成 `[3,0]`）。
+  要先 `CArray[int32].new` 再**赋值**下标（赋值自动扩容）。
+- **`IO::Path` 没有 `.name` 方法**（两后端都没有）—— basename 用字符串切。
+
 ---
 
 ## 5. ✅ 选型已定案：主线用 Raku（2026-10-30）
@@ -211,21 +292,44 @@ cd v && /home/zby/v/v -o rakuish .   # 编译干净
 历史、magic 命令、`Out[n]` 值渲染、报错美化、会话回放、`~/.rakuishrc`、Ctrl-C 保活
 **全部丢了**。到 2026-10-30 为止，V 版 REPL 仍只是个裸的读-求值-打印循环。
 
-### 5.2 下一步该做什么
+### 5.2 ✅ 移植已完成（2026-10-31）：V 的 shell 层进了 Raku 实现
 
-**把 V 的 shell 层移植进 Raku 实现**，拿到原生管道 / 重定向语义，同时保住现有打磨。
+**目标**：拿到原生管道 / 重定向语义，同时保住现有打磨。
 
-移植目标（按价值排序）：
+**成果**：新增四个模块（`lib/Rakuish/Shell/`）：
 
-1. `v/shell_lexer.v` —— 引号语义必须**一步到位**地处理
-   （引号感知展开 + 剥引号不能拆成两步，否则 `echo 'a $B'` 会错误展开）。
-2. `v/shell_parser.v` —— Pipeline / Command / Redirect 结构。
-3. `v/shell_expand.v` —— 变量、引号剥离、glob。
-4. `v/rakuish.v` 的 `run_pipeline` —— fork/pipe/dup2 的管道与重定向语义。
+| 模块 | 对应 V 文件 | 行数 | 职责 |
+|---|---|---|---|
+| `Rakuish::Shell::Lexer` | `v/shell_lexer.v` | ~330 | 逐字符状态机切词；引号边界、转义、`&>`/`>>`/`&&` 合并 |
+| `Rakuish::Shell::Parser` | `v/shell_parser.v` | ~200 | Pipeline / Command / Redirect 三层结构；fd 前缀识别 |
+| `Rakuish::Shell::Expand` | `v/shell_expand.v` | ~290 | 引号感知展开（一步完成「展开 + 剥引号」）、变量、glob |
+| `Rakuish::Shell::Exec` | `v/rakuish.v` 的 `run_pipeline` | ~430 | `posix_spawn` + `pipe(2)` + `dup2` 执行层 |
 
-**不要**移植：`v/raku_engine.v`（pty 引擎）与 `v/shell_repl.v`（交互循环）。
+`!cmd`、自动 shell 回退、反引号捕获三条路径**全部**改走新层（`Loop.rakumod`
+里的 `run-shell` → `run-shell-line`）。`Rakuish::Slow` 保留为**回退实现**：
+遇到我们不原生支持的语法（`&&` `||` `$(...)` `{...}` 子 shell、shell 内建等）
+就**把原始那一行原样交给 sh** —— 不重拼、不改语义。
 
-移植后建议新增 `t/31-*.t` 一组，参照 `v/selftest.v` 的 24 项作验收基线。
+**与 V 版的三处刻意差异**（都写在新模块的注释里）：
+
+1. **进程创建改用 `posix_spawn(3)`**，而不是 V 版的「fork + 子进程里 execvp」。
+   原因见 §4.5：MoarVM 多线程运行时 fork 后跑任何东西都可能随机卡死
+   （V 的运行时是单线程的，所以它没这个问题）。
+   管道/重定向用 `posix_spawn_file_actions_adddup2` 描述，不需要子进程。
+2. **argv 数组用 libc `strdup` + `CArray[Pointer]` 造**，
+   而不是像 V 那样自己拼 C 字符串数组 —— 见 §4.5 末尾。
+3. **修掉 V 版的两个真 bug**：
+   - V 的词法在双引号里把反斜杠丢了 → `\"` 变成裸 `"` → **提前结束引号段**
+   - V 的 `run_line` 覆盖式赋值 → `a ; b` 只剩 b 的输出（本版改成累加）
+
+**验收**：`t/31`~`t/34` 四个新套件，**V 版 `v/selftest.v` 的 24 项基线逐条搬过来**
+（不适用于 Raku 的两条逃逸层用例除外），另加本实现特有的用例。
+两后端全绿；全量 34 个 `.t` × 2 后端**问题总数 = 0**。
+
+**下一步可以做什么**：原生层目前只覆盖「够用」的语法子集。要再往前推，
+要么扩语法覆盖（`&&`/`||` 顺序语义、`$(...)` 命令替换、heredoc），
+要么把 `cd`/`export` 等内建也接进 REPL 会话状态（V 版有 `Session.vars`，
+本版暂时交给 sh）。
 
 ---
 
@@ -263,18 +367,32 @@ MISSING: Env / Terminal::Print / IO::Prompt / Getopt::Long / JSON::Tiny / Pod::S
 - 新增 `v/pty_selftest.v`（**pty 引擎此前没有任何入库的测试** —— 引擎坏掉没人会发现）。
 - 文档同步：`README.md` 状态表、`docs/DESIGN.md` 头部、`v/README.md`、本文。
 
+## 7.1 2026-10-31 移植 shell 层时修掉的缺陷
+
+| # | 缺陷 | 位置 | 状态 |
+|---|---|---|---|
+| 4 | **管道执行随机卡死**（约 1/20；fork+exec 方案下约 0.2%）—— MoarVM 多线程运行时 fork 后锁永远解不开 | `lib/Rakuish/Shell/Exec.rakumod` | ✅ 已修（改用 `posix_spawn`，§4.5） |
+| 5 | **`a ; b` 只剩 b 的输出**（捕获模式下前一条被覆盖）—— V 版同款 bug | `lib/Rakuish/Shell/Exec.rakumod` | ✅ 已修（改成累加） |
+| 6 | **双引号内的 `\"` 提前结束引号段**（V 版权法在词法层丢了反斜杠） | `lib/Rakuish/Shell/Lexer.rakumod` | ✅ 已修（反斜杠成对保留，交给展开层按 bash 规则处理） |
+
+附带：
+
+- 新增 `t/31-shell-lexer.t` / `t/32-shell-parser.t` / `t/33-shell-expand.t` /
+  `t/34-shell-exec.t`（**V 版 `v/selftest.v` 的 24 项基线逐条搬过来** + 新增用例）。
+- `META6.json` 版本号 0.1.1 → **0.2.0**（新增能力 = minor，按 semver）。
+
 ---
 
 ## 8. 接手方 checklist
 
 - [ ] 读完 `docs/DESIGN.md`（设计白皮书）与本文档
 - [ ] 跑 §1.3 的自检，确认环境可复现
-- [ ] 读 §4 的坑，能避的坑直接避开（尤其 §4.1 的三条正则硬规矩）
+- [ ] 读 §4 的坑，能避的坑直接避开（尤其 §4.1 的三条正则硬规矩、**§4.5 的 fork 铁律**、**§4.6 的三个后期绑定陷阱**）
 - [ ] 改动前先读 §4 的坑，能避的坑直接避开
 - [ ] **改代码必须加回归测试**：`t/*.t`（Raku 版）/ `v/selftest.v`、`v/pty_selftest.v`（V 版）
 - [ ] 新增能力后跑**双后端**（Raku 版）/ `--selftest` 与 `--ptytest`（V 版）
 - [ ] **版本号随改动递增** `META6.json`（用户明确要求，semver）
-- [ ] 下一步：按 §5.2 把 V 的 shell 层移植进 Raku 实现
+- [ ] 写 fork / 管道相关代码前，**先读 §4.5**（子进程里不许跑 Raku 代码）
 
 ---
 
