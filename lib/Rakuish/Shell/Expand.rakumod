@@ -173,6 +173,36 @@ our sub merge-frags(@frags) is export {
     @out
 }
 
+# ── 家目录展开：`~user` ────────────────────────────────────────────
+#
+# bash 语义：`~name` 展开成**该用户**的家目录（查 `/etc/passwd` 的第 6 段）。
+# 用户不存在时 bash 会报错并**原样保留**；我们不报错（只原样保留）——
+# 报错是登录 shell 的行为，这里只是命令展开。
+#
+# 结果**缓存**起来：`/etc/passwd` 不会在进程生命周期里变，
+# 而展开每个词都查一遍太浪费。
+our %HOME-OF = Hash.new;
+
+our sub home-of(Str $user --> Str) is export {
+    return q{} if $user.chars == 0;
+    return %HOME-OF{$user} if %HOME-OF.EXISTS-KEY($user);
+    my $home = q{};
+    my $text = try { slurp('/etc/passwd') };
+    if not $! and $text.defined {
+        for $text.lines -> $line {
+            next unless $line.chars;
+            # passwd 格式： name:passwd:uid:gid:gecos:home:shell
+            my @f = $line.split(':');
+            next if @f.elems < 6;
+            next unless @f[0] eq $user;
+            $home = @f[5];
+            last;
+        }
+    }
+    %HOME-OF{$user} = $home;
+    $home
+}
+
 # ── 展开一个词 → 片段序列 ─────────────────────────────────────────
 #
 # bash 规则：
@@ -183,12 +213,16 @@ our sub merge-frags(@frags) is export {
 # 命令替换（`$(...)` 与 `` `...` ``）在这里**只做标记**，不求值 ——
 # 求值要**跑命令**，那是执行层的事（Expand 不该有进程副作用）。
 # 求值由 `subst-frags` 完成。
-our sub expand-frags(Str $s, Hash $over = Hash.new) is export {
+our sub expand-frags(Str $s, Hash $over = Hash.new,
+                    Bool :$heredoc = False) is export {
     my @frags;
     my @ch = $s.comb;          # 逐字符必须 `.comb`（`.chars` 是字符数！见 Lexer 文件头）
     my $n = @ch.elems;
     my $i = 0;
-    my $mode = 'bare';
+    # `:$heredoc` = 这段文本是 **heredoc 正文**。
+    #   bash 语义：正文里的引号是**字面量**（不开启引号上下文），
+    #   但变量 / 命令替换照常展开 —— 相当于「整体当双引号，但引号不生效」。
+    my $mode = $heredoc ?? 'double' !! 'bare';
 
     while $i < $n {
         my $c = @ch[$i];
@@ -203,9 +237,24 @@ our sub expand-frags(Str $s, Hash $over = Hash.new) is export {
 
         # ── 双引号段 ──────────────────────────────────────────────
         if $mode eq 'double' {
-            if $c eq $DQUOTE { $mode = 'bare'; $i++; next }
+            if $c eq $DQUOTE {
+                # heredoc 正文里，引号是**字面量**（bash：正文不是引号上下文）
+                if $heredoc {
+                    @frags.push: Frag.new(:text($c), :inert(True));
+                    $i++;
+                    next;
+                }
+                $mode = 'bare';
+                $i++;
+                next;
+            }
             if $c eq $BSL and $i + 1 < $n {
                 my $nx = @ch[$i + 1];
+                # heredoc 正文里 `\` + 换行 = **续行**（换行被吃掉）
+                if $heredoc and $nx eq "\n" {
+                    $i += 2;
+                    next;
+                }
                 # bash：双引号内反斜杠只对 " \ $ ` 有转义意义，
                 # 其余情况反斜杠**保留**（`\n` 在双引号里就是 `\n` 两个字符）
                 if $nx eq $DQUOTE or $nx eq $BSL or $nx eq '$' or $nx eq $TICK {
@@ -257,7 +306,7 @@ our sub expand-frags(Str $s, Hash $over = Hash.new) is export {
         }
 
         # ── 裸位置 ────────────────────────────────────────────────
-        # 词首的 ~ / ~/ → 家目录展开（bash 语义）。
+        # 词首的 ~ / ~/ / ~user → 家目录展开（bash 语义）。
         # 必须在**裸位置**才做：引号里的 `~` 是字面量。
         if $i == 0 and $c eq '~' {
             my $home = env-get('HOME', $over);
@@ -270,6 +319,27 @@ our sub expand-frags(Str $s, Hash $over = Hash.new) is export {
                 @frags.push: Frag.new(:text($home ~ '/'));
                 $i += 2;
                 next;
+            }
+            # `~user` → 查 /etc/passwd
+            if is-name-char(@ch[$i + 1]) {
+                my $j = $i + 1;
+                my $user = q{};
+                while $j < $n and is-name-char(@ch[$j]) {
+                    $user ~= @ch[$j];
+                    $j++;
+                }
+                my $uh = home-of($user);
+                if $uh.chars {
+                    my $text = $uh;
+                    if $j < $n and @ch[$j] eq '/' {
+                        $text ~= '/';
+                        $j++;
+                    }
+                    @frags.push: Frag.new(:text($text));
+                    $i = $j;
+                    next;
+                }
+                # 用户不存在 → **原样保留**（bash 会报错；我们不报错）
             }
         }
         if $c eq $SQUOTE { $mode = 'single'; $i++; next }
@@ -719,8 +789,9 @@ our sub expand-arg(Str $s, Hash $over = Hash.new --> Str) is export {
 #
 # 用于「要一个字符串」的场合：赋值右侧、重定向目标、内建参数。
 # 与 `expand-arg` 的区别只在于**命令替换被求值**了。
-our sub expand-arg-sub(Str $s, Hash $over = Hash.new, &subst = &default-subst) is export {
-    my @frags = expand-frags($s, $over);
+our sub expand-arg-sub(Str $s, Hash $over = Hash.new, &subst = &default-subst,
+                       Bool :$heredoc = False) is export {
+    my @frags = expand-frags($s, $over, :heredoc($heredoc));
     @frags = subst-frags(@frags, &subst);
     frag-text(@frags)
 }

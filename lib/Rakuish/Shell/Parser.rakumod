@@ -19,15 +19,19 @@ use Rakuish::Shell::Lexer;
 # 比较是字符串比较，两个实现上行为一致。**不要**为此再加一份 int。
 
 # 一条重定向。
-#   kind    : 'in' | 'out' | 'append' | 'dup'
-#   target  : 文件名（'dup' 时为空）
+#   kind    : 'in' | 'out' | 'append' | 'dup' | 'heredoc'
+#   target  : 文件名（'dup' 时为空；'heredoc' 时是**分隔符**）
 #   fd      : 被重定向的源 fd（`<` 默认 0 = stdin，`>`/`>>` 默认 1 = stdout）
 #   dup-fd  : kind='dup' 时的目标 fd（`2>&1` ⇒ fd=2, dup-fd=1）
+#   literal : kind='heredoc' 时 —— 分隔符**被引号包住** ⇒ 正文不做展开
+#   strip   : kind='heredoc' 时 —— `<<-` ⇒ 去掉正文行首的制表符
 class Redirect is export {
     has Str $.kind;
     has Str $.target = q{};
     has Int $.fd = 1;
     has Int $.dup-fd = 2;
+    has Bool $.literal = False;
+    has Bool $.strip = False;
 }
 
 # 一条命令：参数 + 重定向。
@@ -128,6 +132,38 @@ our sub parse(List $tokens --> Parsed) is export {
                 $target = $tokens[$i].text;
             }
             @redirs.push: Redirect.new(:kind($kind), :target($target), :fd($fd));
+        }
+
+        elsif $op eq '<<' or $op eq '<<-' {
+            # heredoc：分隔符是**下一个词**（`<<EOF` / `<<'EOF'` / `<<-EOF`）
+            #
+            # bash 规则：
+            #   · 分隔符被**任何引号**包住 ⇒ 正文**不做展开**（原样）
+            #   · `<<-` ⇒ 去掉正文行首的制表符
+            #   · 分隔符本身要去掉引号与反斜杠（`<<E"OF"` → `EOF`）
+            my $strip = $op eq '<<-';
+            my $target = q{};
+            my $literal = False;
+            if $i + 1 < $n {
+                $i++;
+                my $raw = $tokens[$i].text;
+                $literal = $raw.contains(chr(39)) or $raw.contains(chr(34));
+                my @keep;
+                for $raw.comb -> $c {
+                    next if $c eq chr(39) or $c eq chr(34) or $c eq chr(92);
+                    @keep.push: $c;
+                }
+                $target = @keep.join;
+            }
+            if $target eq q{} {
+                # 没有分隔符 —— bash 是语法错误，我们交 sh
+                $bad = 'heredoc without delimiter';
+            }
+            else {
+                @redirs.push: Redirect.new(:kind('heredoc'), :target($target),
+                                           :fd(0), :literal($literal),
+                                           :strip($strip));
+            }
         }
 
         elsif $op eq '>&' or $op eq '<&' {

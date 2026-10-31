@@ -1,6 +1,7 @@
 use lib 'lib';
 use Test;
 use Rakuish::Shell::Exec;
+use Rakuish::Shell::Expand;
 
 # t/34-shell-exec.t —— 原生 shell 层的执行（端到端）
 #
@@ -136,6 +137,16 @@ subtest "变量展开", {
 subtest "带空格的引号参数不被拆开", {
     my $r = run-shell-line('echo ' ~ $DQ ~ 'a b' ~ $DQ, :capture(True));
     is $r.stdout.trim, 'a b', '是一个参数';
+}
+
+subtest "家目录展开 ~user（端到端）", {
+    my $root-home = home-of('root');
+    ok $root-home.chars > 0, 'root 的家目录查得到';
+    my $r = run-shell-line('echo ~root', :capture(True));
+    is $r.stdout.trim, $root-home, 'echo ~root → 家目录';
+    my $r2 = run-shell-line('ls -d ~root', :capture(True));
+    is $r2.stdout.trim, $root-home, 'ls -d ~root → 家目录';
+    is $r2.code, 0, '退出码 0';
 }
 
 subtest "glob 展开进参数", {

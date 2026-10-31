@@ -371,10 +371,24 @@ our sub lex(Str $src, Bool :$cmdsub = False --> Lexed) is export {
                 next;
             }
             if $c eq '<' and $i + 1 < $n and @ch[$i + 1] eq '<' {
-                # heredoc → 交 sh
-                @toks.push: Token.new(:kind('op'), :text('<<'));
-                $bad = 'heredoc (<<)';
-                $i += 2;
+                if $i + 2 < $n and @ch[$i + 2] eq '<' {
+                    # `<<<` herestring（字符串当 stdin）—— 不实现 → 交 sh
+                    @toks.push: Token.new(:kind('op'), :text('<<<'));
+                    $bad = 'herestring (<<<)';
+                    $i += 3;
+                    next;
+                }
+                # `<<` / `<<-`：heredoc。分隔符是**下一个词**（由 Parser 取）。
+                # `<<-` 的 `-` 必须**紧跟** `<<`（bash 规则：`<< -EOF` 的分隔符
+                # 是 `-EOF`，不是 `EOF`）。
+                my $strip = False;
+                my $adv = 2;
+                if $i + 2 < $n and @ch[$i + 2] eq '-' {
+                    $strip = True;
+                    $adv = 3;
+                }
+                @toks.push: Token.new(:kind('op'), :text($strip ?? '<<-' !! '<<'));
+                $i += $adv;
                 next;
             }
             # `>&` / `<&` = fd 复制（2>&1 / >&2）
@@ -425,13 +439,6 @@ our sub lex(Str $src, Bool :$cmdsub = False --> Lexed) is export {
         }
         if $c eq $DOLLAR and special-dollar($src, $i) {
             $bad = 'special parameter ($? / $$ / $1 ...)';
-        }
-        # `~user`（非 `~` / `~/`）不实现 —— 交 sh
-        if $c eq '~' and $i + 1 < $n {
-            my $nx = @ch[$i + 1];
-            if $nx ne '/' and (is-name-char($nx)) {
-                $bad = '~user home expansion';
-            }
         }
 
         $cur ~= $c;

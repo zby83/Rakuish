@@ -117,7 +117,9 @@ subtest "重定向属于当前 command（不会被甩给下一条）", {
 }
 
 subtest "不认识的算子 → 标记不支持（整段交 sh）", {
-    ok parse-line('cat <<EOF').unsupported ne q{}, '<<';
+    # `<<` heredoc 从 2026-11-03 起原生支持（语义断言在 t/38）
+    ok parse-line('cat <<EOF').unsupported eq q{}, '<< 现在原生支持';
+    ok parse-line('cat <<<EOF').unsupported ne q{}, '<<<';
     ok parse-line('a >>> b').unsupported ne q{}, '>>>';
     ok parse-line('echo hi').unsupported eq q{}, '普通命令不受影响';
     # `&&` / `||` 现在**原生支持**了（2026-10-31 起）——

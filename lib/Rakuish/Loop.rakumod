@@ -647,6 +647,9 @@ our sub magic-help(--> Nil) is export {
         '  !a && !b            a 成功才跑 b；!a || !b 是 a 失败才跑 b',
         '  !echo $(pwd)        命令替换（反引号也行）；裸位置的结果会分词',
         '  !echo *.txt         通配（含 [abc] / [a-z]）；引号内不展开',
+        '  !cat <<EOF          heredoc：接着输入正文，以 EOF 行结束',
+        '                      （<<\'EOF\' 不展开正文；<<-EOF 去掉行首制表符）',
+        '  !echo ~user         家目录展开（查 /etc/passwd）',
         '',
         '跨格状态 / 特殊变量',
         '  %STORE       跨格共享哈希（our %STORE）；%STORE<_> 是最近一次反引号捕获',
@@ -752,7 +755,7 @@ our sub shell-note(Str $exe, Bool :$color = False --> Str) is export {
     $tag ~ $exe
 }
 
-our sub shell-dispatch(Str $cmd --> Nil) is export {
+our sub shell-dispatch(Str $cmd, Hash $bodies = Hash.new --> Nil) is export {
     # 选项写**前置**：先写选项、再写命令。理由与 IPython 的 magic 一致——
     # 前缀在一行开头一眼看得见；写成末尾时分不清是选项还是
     # 要传给被调用的程序的同名参数。
@@ -776,13 +779,13 @@ our sub shell-dispatch(Str $cmd --> Nil) is export {
     if $want-numbers {
         # 加工路径：捕获回来，加行号。
         # 直通路径**不要读 .out** —— 那会把已经流到终端的输出变成空串。
-        my $cap = run-shell-line($real, :capture(True));
+        my $cap = run-shell-line($real, $bodies, :capture(True));
         my $text = $cap.out;
         out-line(number-lines($text, :numbers(True))) if $text.trim ne q{};
         out-line(summary-line(q{!} ~ $real, $cap.code)) if $cap.code != 0;
     }
     else {
-        my $direct = run-shell-line($real, :capture(False));
+        my $direct = run-shell-line($real, $bodies, :capture(False));
         out-line(summary-line(q{!} ~ $real, $direct.code)) if $direct.code != 0;
     }
     Nil
@@ -1374,6 +1377,41 @@ our sub drive(&read-line, Bool :$color = True,
         my $first = $line.Str;
         next if $first.trim eq q{};
 
+        # ── heredoc：shell 行带 `<<EOF` → **接着读正文行** ──
+        #
+        # bash 的 heredoc 正文不在命令行里 —— 它是**后续的输入行**，
+        # 直到出现分隔符为止。所以 REPL 必须替用户把那些行读出来。
+        #
+        # ⚠ 只对 `!` 开头的 shell 行做（`kind-of` 判据）——
+        #   反引号整行捕获（`` `cmd` ``）里的 heredoc 是**内层**的，
+        #   正文在同一个输入流里（我们收集不到），交给 sh 处理。
+        my %heredocs;
+        my $hd-aborted = False;
+        if kind-of($first) eq 'shell' {
+            my @specs = heredoc-specs(strip-prefix($first));
+            for @specs -> $spec {
+                my @body;
+                loop {
+                    my $more = &read-line(prompt-for(True, $*CWD.Str, :color($color)));
+                    if !defined $more {
+                        # Ctrl-D：这一块作废（和 Raku 多行块一样）
+                        $hd-aborted = True;
+                        last;
+                    }
+                    # ⚠ **先判断再收**：结束行**不属于**正文（bash 语义）
+                    last if heredoc-end($more.Str, $spec);
+                    @body.push: $more.Str;
+                }
+                last if $hd-aborted;
+                # 正文每行都带换行（bash 语义）
+                %heredocs{$spec.delim} = @body.join("\n") ~ "\n";
+            }
+        }
+        if $hd-aborted {
+            out-line(q{已取消这一块（Ctrl-D）});
+            next;
+        }
+
         # ── 组装输入（可能是多行）──
         my @parts = $first;
         my $aborted = False;
@@ -1454,7 +1492,7 @@ our sub drive(&read-line, Bool :$color = True,
             }
         }
         elsif $kind eq 'shell' {
-            shell-dispatch(strip-prefix($src));
+            shell-dispatch(strip-prefix($src), %heredocs);
             log-parts(@parts);
         }
         elsif $kind eq 'shellq' {

@@ -98,8 +98,10 @@ subtest "不原生支持的语法会被标记出来（交给 sh）", {
     ok lex('{ echo x; }').unsupported ne q{}, '{ } 复合命令';
     ok lex('(cd /tmp)').unsupported ne q{}, '( ) 子 shell';
     ok lex('echo $?').unsupported ne q{}, '$? 特殊参数';
-    ok lex('cat <<EOF').unsupported ne q{}, '<< heredoc';
-    ok lex('echo ~user').unsupported ne q{}, '~user 家目录展开';
+    # 2026-11-03 起这两条**原生支持**了（heredoc / ~user 家目录展开）
+    ok lex('cat <<EOF').unsupported eq q{}, '<< heredoc 现在原生支持';
+    ok lex('echo ~user').unsupported eq q{}, '~user 现在原生支持';
+    ok lex('cat <<<EOF').unsupported ne q{}, '<<< herestring 仍交 sh';
     ok lex('echo a').unsupported eq q{}, '普通命令不受影响';
     ok lex('echo "a $?"').unsupported ne q{}, '双引号内的特殊参数';
 }

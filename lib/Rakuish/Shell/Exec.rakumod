@@ -436,6 +436,70 @@ my sub exec-fast(List $argv --> SlowResult) {
     SlowResult.new(:code($code), :found($code != 127))
 }
 
+# ── heredoc ────────────────────────────────────────────────────────
+#
+# 一条 heredoc 的描述：分隔符 + 两个开关。
+class HeredocSpec is export {
+    has Str  $.delim = q{};
+    has Bool $.literal = False;   # 分隔符带引号 → 正文**不**展开
+    has Bool $.strip = False;     # `<<-` → 去掉正文行首的制表符
+}
+
+# 这一行里有哪几个 heredoc？（按出现顺序）
+our sub heredoc-specs(Str $line) is export {
+    my $t = $line.trim;
+    return () unless $t.chars;
+    my $lexed = lex($t, :cmdsub(True));
+    return () if $lexed.unsupported ne q{};
+    my $parsed = parse($lexed.tokens);
+    return () if $parsed.unsupported ne q{};
+    my @specs;
+    for @($parsed.pipelines) -> $pl {
+        for @($pl.commands) -> $cmd {
+            for @($cmd.redirs) -> $r {
+                next unless $r.kind eq 'heredoc';
+                @specs.push: HeredocSpec.new(:delim($r.target),
+                                             :literal($r.literal),
+                                             :strip($r.strip));
+            }
+        }
+    }
+    @specs
+}
+
+# 这一行是不是某条 heredoc 的**结束行**？
+our sub heredoc-end(Str $line, HeredocSpec $spec --> Bool) is export {
+    my $t = $line;
+    # `<<-` 允许结束行用制表符缩进（bash 规则）
+    $t = $t.substr(1) while $spec.strip and $t.starts-with("\t");
+    $t.trim eq $spec.delim
+}
+
+# heredoc 正文用的临时文件序号
+our $HD-SEQ = 0;
+
+# 写一个临时文件（正文 / 脚本文本都用它）
+sub write-temp-text(Str $text --> Str) {
+    my $path = '/tmp/rakuish-hd-' ~ c-getpid() ~ '-' ~ ($HD-SEQ++);
+    try { spurt($path, $text) };
+    $path
+}
+
+# 去掉每行开头的制表符（`<<-` 用）
+#
+# ⚠ 不用正则（两后端正则语义可能不一致，见 HANDOFF §4.1）——
+#   逐字符扫，记住「当前是不是行首」。
+sub strip-leading-tabs(Str $s --> Str) {
+    my $out = q{};
+    my $at-start = True;
+    for $s.comb -> $c {
+        next if $at-start and $c eq "\t";
+        $out ~= $c;
+        $at-start = ($c eq "\n");
+    }
+    $out
+}
+
 # ── 整行交 sh（不原生支持时用）────────────────────────────────────
 #
 # ⚠ 为什么**不直接用** `Slow::run-shell`：
@@ -450,8 +514,54 @@ my sub exec-fast(List $argv --> SlowResult) {
 our sub run-shell-native(Str $line, Bool :$capture = False --> SlowResult) is export {
     my @argv = ['sh', '-c', $line];
     my @redirs = [];
-    my @plans = Plan.new(:argv(@argv), :redirs(@redirs));
+    # ⚠ 安全网：这一行里有 `<<` 却**没能解析出** heredoc（说明整行要交 sh）——
+    #   sh 会从**我们的 stdin** 去读 heredoc 正文 ⇒ 把 REPL 的输入吃掉！
+    #   → 给它一个空 stdin（/dev/null），至少不会卡住/抢输入。
+    if $line.contains('<<') {
+        @redirs.push: Redirect.new(:kind('in'), :target('/dev/null'), :fd(0));
+    }
+    my @argv-snap = @argv;
+    my @redirs-snap = @redirs;
+    my @plans = Plan.new(:argv(@argv-snap), :redirs(@redirs-snap));
     exec-native(@plans, False, $capture)
+}
+
+# ── 带 heredoc 的行整行交 sh ───────────────────────────────────────
+#
+# ⚠⚠ 为什么**不能**用 `sh -c`：
+#   实测（dash 与 bash 都一样）：
+#     printf 'body\nEOF\n' | sh -c 'cat <<EOF'   →  输出是**空的**
+#   —— `sh -c` 的命令里写的 heredoc，sh 会去读**它自己的 stdin**，
+#   而我们的 stdin 是 REPL 的终端（会把用户的输入吃掉）。
+#
+# → 正确做法：把正文**内联进脚本文本**，让 sh 从 **stdin** 读整个脚本。
+#   printf 'cat <<EOF\nbody\nEOF\n' | sh   →  输出 body ✅（实测）
+our sub run-shell-heredoc(Str $line, Hash $bodies, List $specs,
+                          Bool :$capture = False --> SlowResult) is export {
+    my $script = $line ~ "\n";
+    for @($specs) -> $spec {
+        my $body = $bodies{$spec.delim};
+        $body = q{} unless $body.defined;
+        $script ~= $body ~ $spec.delim ~ "\n";
+    }
+    my $path = write-temp-text($script);
+    my @argv = ['sh'];
+    my @redirs = [Redirect.new(:kind('in'), :target($path), :fd(0))];
+    my @argv-snap = @argv;
+    my @redirs-snap = @redirs;
+    my @plans = Plan.new(:argv(@argv-snap), :redirs(@redirs-snap));
+    my $r = exec-native(@plans, False, $capture);
+    try { unlink $path };
+    $r
+}
+
+# 整行交 sh：带 heredoc 的行走「脚本文本」那条路（见 run-shell-heredoc）。
+our sub fall-back-to-sh(Str $line, Hash $bodies, List $specs,
+                        Bool :$capture = False --> SlowResult) is export {
+    if @($specs).elems {
+        return run-shell-heredoc($line, $bodies, $specs, :capture($capture));
+    }
+    run-shell-native($line, :capture($capture))
 }
 
 # ── 命令替换的求值 ────────────────────────────────────────────────
@@ -470,7 +580,15 @@ our sub subst-cmd(Str $inner, Hash $envover = Hash.new --> Str) is export {
     #   → 与其自己重实现一遍 sh 的解析，不如让 sh 干它擅长的事。
     my @argv = ['sh', '-c', $inner];
     my @redirs = [];
-    my @plans = Plan.new(:argv(@argv), :redirs(@redirs));
+    # ⚠ 内层命令带 heredoc 时，正文我们**没收集**（bash 从同一个输入流读，
+    #   而我们的输入流是 REPL 的终端）→ 给它空 stdin，
+    #   否则 sh 会去抢 REPL 的输入（把用户的下一行吃掉）。
+    if heredoc-specs($inner).elems {
+        @redirs.push: Redirect.new(:kind('in'), :target('/dev/null'), :fd(0));
+    }
+    my @argv-snap = @argv;
+    my @redirs-snap = @redirs;
+    my @plans = Plan.new(:argv(@argv-snap), :redirs(@redirs-snap));
     # 环境：base + 会话变量 + 覆盖层（预扫描时是影子表）
     my $res = exec-native(@plans, False, True, $envover);
     my $out = ($res.stdout // q{}).Str;
@@ -691,17 +809,22 @@ our sub is-session-command(List $args, &subst = &default-subst --> Bool) is expo
 #
 # 交 sh 时传的是**原始那一行**，不是我们重新拼的 —— 重拼会改变语义
 # （引号、空白、转义都可能变样）。宁可让 sh 干它擅长的事。
-our sub run-shell-line(Str $line, Bool :$capture = False --> SlowResult) is export {
+our sub run-shell-line(Str $line, Hash $bodies = Hash.new,
+                       Bool :$capture = False --> SlowResult) is export {
     my $trimmed = $line.trim;
     return SlowResult.new(:code(0), :found(True)) if $trimmed eq q{};
 
+    # 这一行的 heredoc（分隔符 + 开关）。**先算出来** ——
+    # 三条回退路径都要用（lexer 不支持 / parser 不支持 / 预扫描判定要交 sh）。
+    my @hd-specs = heredoc-specs($trimmed);
+
     my $lexed = lex($trimmed, :cmdsub(True));
     if $lexed.unsupported ne q{} {
-        return run-shell-native($trimmed, :capture($capture));
+        return fall-back-to-sh($trimmed, $bodies, @hd-specs, :capture($capture));
     }
     my $parsed = parse($lexed.tokens);
     if $parsed.unsupported ne q{} {
-        return run-shell-native($trimmed, :capture($capture));
+        return fall-back-to-sh($trimmed, $bodies, @hd-specs, :capture($capture));
     }
     if $parsed.pipelines.elems == 0 {
         return SlowResult.new(:code(0), :found(True));
@@ -811,7 +934,7 @@ our sub run-shell-line(Str $line, Bool :$capture = False --> SlowResult) is expo
         last if $need-sh;
     }
     if $need-sh {
-        return run-shell-native($trimmed, :capture($capture));
+        return fall-back-to-sh($trimmed, $bodies, @hd-specs, :capture($capture));
     }
 
     # ── 第二遍：逐条执行 ────────────────────────────────────────
@@ -874,13 +997,30 @@ our sub run-shell-line(Str $line, Bool :$capture = False --> SlowResult) is expo
 
         # ── 普通命令：展开 + 执行 ──────────────────────────────
         my @plans;
+        my @hd-files;      # 本条流水线的 heredoc 临时文件（执行完删）
         for @cmds -> $cmd {
             # 展开 → 分词 → glob（bash 的顺序）
             my @argv = expand-words(@($cmd.args), %ovr, &subst);
             # 重定向目标在**解析阶段**就展开好
             my @redirs;
             for @($cmd.redirs) -> $r {
-                if $r.kind eq 'dup' {
+                if $r.kind eq 'heredoc' {
+                    # 正文 → 临时文件 → 当 **stdin** 重定向
+                    # （bash：heredoc 就是命令的 stdin）
+                    my $body = $bodies{$r.target};
+                    $body = q{} unless $body.defined;
+                    my $text = $body;
+                    # 分隔符**没加引号** → 正文要展开（bash 语义）
+                    if not $r.literal {
+                        $text = expand-arg-sub($body, %ovr, &subst, :heredoc(True));
+                    }
+                    # `<<-` → 去掉行首制表符
+                    $text = strip-leading-tabs($text) if $r.strip;
+                    my $path = write-temp-text($text);
+                    @hd-files.push: $path;
+                    @redirs.push: Redirect.new(:kind('in'), :target($path), :fd(0));
+                }
+                elsif $r.kind eq 'dup' {
                     @redirs.push: Redirect.new(:kind('dup'), :target(q{}),
                                                :fd($r.fd), :dup-fd($r.dup-fd));
                 }
@@ -912,6 +1052,8 @@ our sub run-shell-line(Str $line, Bool :$capture = False --> SlowResult) is expo
             $acc-out ~= $r.stdout;
             $acc-err ~= $r.stderr;
         }
+        # heredoc 的临时文件用完就删
+        for @hd-files -> $f { try { unlink $f } }
     }
 
 

@@ -1,8 +1,8 @@
 {
   "name": "Rakuish",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "auth": "zef:zby",
-  "description": "双语言交互式 REPL：在同一提示符下混合执行 shell 脚本与 Raku 语句，带 %magic 命令、TAB 补全、会话持久化、原生 shell 层（管道/重定向/顺序执行/命令替换自己实现）、跨格存活的 shell 会话变量。",
+  "description": "双语言交互式 REPL：在同一提示符下混合执行 shell 脚本与 Raku 语句，带 %magic 命令、TAB 补全、会话持久化、原生 shell 层（管道/重定向/顺序执行/命令替换/heredoc 自己实现）、跨格存活的 shell 会话变量。",
   "authors": ["zby"],
   "license": "MIT",
   "depends": ["Prompt", "Commands"],

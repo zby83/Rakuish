@@ -53,8 +53,8 @@ subtest "语法层：&& / || 不再标记为不支持", {
     ok parse-line('a || b').unsupported eq q{}, '|| 现在原生支持';
     ok native-supported('a && b'), 'native-supported 也放行';
     ok native-supported('a || b'), 'native-supported 也放行';
-    # 仍然不支持的还在
-    ok parse-line('cat <<EOF').unsupported ne q{}, 'heredoc 仍交 sh';
+    # 仍然不支持的还在（heredoc 从 2026-11-03 起原生支持了，语义断言在 t/38）
+    ok parse-line('a >>> b').unsupported ne q{}, '>>> 仍交 sh';
 }
 
 subtest "&&：成功才跑后面那条", {

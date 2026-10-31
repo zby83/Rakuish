@@ -72,6 +72,28 @@ subtest "家目录展开：~ 与 ~/（只在裸位置）", {
     is expand-arg($SQ ~ '~' ~ $SQ), '~', '引号里的 ~ 不展开';
 }
 
+subtest "家目录展开：~ / ~/ / ~user", {
+    my $home = %*ENV<HOME>;
+    is expand-arg('~'), $home, '~ → HOME';
+    is expand-arg('~/'), $home ~ '/', '~/ → HOME/';
+
+    # `~user` → 查 /etc/passwd（root 一定存在）
+    my $root-home = home-of('root');
+    ok $root-home.chars > 0, 'root 的家目录查得到';
+    is expand-arg('~root'), $root-home, '~root → root 的家目录';
+    is expand-arg('~root/'), $root-home ~ '/', '~root/ → 家目录 + /';
+    is expand-arg('~root/x'), $root-home ~ '/x', '~root/x → 家目录下的路径';
+
+    # 引号里的 ~ 不展开（bash 语义）
+    is expand-arg($SQ ~ '~root' ~ $SQ), '~root', '单引号内不展开';
+    is expand-arg($DQ ~ '~root' ~ $DQ), '~root', '双引号内不展开';
+
+    # 用户不存在 → 原样保留（bash 会报错并原样保留；我们不报错）
+    is home-of('rakuish-no-such-user-xyz'), q{}, '查不到的用户返回空';
+    is expand-arg('~rakuish-no-such-user-xyz'), '~rakuish-no-such-user-xyz',
+        '查不到的用户 → 原样保留';
+}
+
 subtest "glob 展开：无匹配时原样保留", {
     is @(glob-expand('/rakuish-no-such-dir-xyz/*')).elems, 1, '无匹配 → 1 个（原样）';
     is @(glob-expand('/rakuish-no-such-dir-xyz/*'))[0], '/rakuish-no-such-dir-xyz/*', '原样返回';
