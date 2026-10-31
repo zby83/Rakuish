@@ -150,15 +150,16 @@ subtest "glob 展开进参数", {
 }
 
 subtest "不原生支持的语法 → 整段回退给 sh", {
-    ok !native-supported('echo a && echo b'), '&& 不原生支持';
     ok !native-supported('echo $(date)'), '$(...) 不原生支持';
     ok native-supported('echo a | grep a'), '管道原生支持';
     ok native-supported('echo a > /tmp/x'), '重定向原生支持';
+    # `&&` / `||` 现在**原生支持**了（2026-10-31 起），
+    # 语义断言在 t/36-shell-andor.t。
 
     # 回退路径的行为必须与 sh 一致（这是「不原生支持」的全部意义）
-    my $r = run-shell-line('echo a && echo b', :capture(True));
+    my $r = run-shell-line('echo $(echo a)', :capture(True));
     is $r.code, 0, '退出码 0';
-    is $r.stdout.lines.elems, 2, '两行输出';
+    is $r.stdout.trim, 'a', '命令替换的结果';
 }
 
 subtest "空行与纯空白", {

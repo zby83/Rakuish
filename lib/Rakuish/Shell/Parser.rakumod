@@ -37,9 +37,17 @@ class Command is export {
 }
 
 # 一条流水线。
+#
+# `op` = **本条流水线前面的连接符**：`&&` / `||` / 空串。
+#   · 空串 = 行首，或前面是 `;`（无条件执行）
+#   · `&&` = 只在前一条**成功**时执行
+#   · `||` = 只在前一条**失败**时执行
+# bash 里 `&&` 与 `||` **同优先级、左结合** ⇒ 按顺序判断即可
+# （见 HANDOFF §5.3 的说明与 t/36 的断言）。
 class Pipeline is export {
     has List $.commands;  # List of Command
     has Bool $.negated = False;   # 前缀 `!` ⇒ 退出码取反
+    has Str  $.op = q{};          # 前置连接符：'&&' | '||' | ''
 }
 
 # 解析结果。`unsupported` 非空 ⇒ 有我们不原生支持的语法，
@@ -71,6 +79,16 @@ our sub parse(List $tokens --> Parsed) is export {
 
     my $n = $tokens.elems;
     my $i = 0;
+
+    # ⚠ 短路判断**不在这里做** —— 语法层不知道上一条命令的退出码。
+    # 这里只把连接符**记在 Pipeline 上**（`op` 字段），
+    # 由执行层（Exec）拿到实际退出码后决定下一条跑不跑。
+    # bash 里 `&&` 与 `||` 同优先级、左结合 ⇒ 执行层从左往右扫即可。
+    #
+    # ⚠ `$pending-op` 是「**下一条** pipeline 的连接符」。
+    #   连接符属于它**后面**的那条（`a && b` 里 `&&` 是 b 的前缀），
+    #   不是它前面那条 —— 写反了会出现「`false && echo NOPE` 照样打印 NOPE」。
+    my $pending-op = q{};
 
     while $i < $n {
         my $t = $tokens[$i];
@@ -149,7 +167,7 @@ our sub parse(List $tokens --> Parsed) is export {
             $negated = True;
         }
 
-        elsif $op eq ';' or $op eq '|' {
+        elsif $op eq ';' or $op eq '|' or $op eq '&&' or $op eq '||' {
             # 这里才结束当前 command
             if @args.elems > 0 or @redirs.elems > 0 {
                 # ⚠ 必须**先拷贝再传**。`:args(@args)` 里的 `@args` 是
@@ -163,18 +181,26 @@ our sub parse(List $tokens --> Parsed) is export {
             }
             @args = ();
             @redirs = ();
-            if $op eq ';' {
+
+            # `|` 只是管道内部的连接（同一批 commands 继续攒），
+            # `;` / `&&` / `||` 才结束一条 pipeline。
+            if $op ne '|' {
                 if @cmds.elems > 0 {
                     my @c-snap = @cmds;      # 同上：先拷贝（后期绑定的坑）
-                    @pipes.push: Pipeline.new(:commands(@c-snap), :negated($negated));
+                    @pipes.push: Pipeline.new(:commands(@c-snap),
+                                             :negated($negated),
+                                             :op($pending-op));
                 }
                 @cmds = ();
                 $negated = False;
+                # 连接符属于**下一条** pipeline。
+                # `;` 之后的下一条是无条件执行 ⇒ op 清空。
+                $pending-op = ($op eq '&&' or $op eq '||') ?? $op !! q{};
             }
         }
 
         else {
-            # 其余 op（`&&` `||` `<<` `>>>` …）我们不原生实现 → 整段交 sh
+            # 其余 op（`<<` `>>>` `&` …）我们不原生实现 → 整段交 sh
             $bad = 'unsupported operator: ' ~ $op;
         }
 
@@ -187,7 +213,8 @@ our sub parse(List $tokens --> Parsed) is export {
     }
     if @cmds.elems > 0 {
         my @c-snap = @cmds;              # 同上：先拷贝
-        @pipes.push: Pipeline.new(:commands(@c-snap), :negated($negated));
+        @pipes.push: Pipeline.new(:commands(@c-snap),
+                                   :negated($negated), :op($pending-op));
     }
 
     my @p-snap = @pipes;                # 同上：先拷贝

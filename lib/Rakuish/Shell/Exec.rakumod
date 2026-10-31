@@ -5,6 +5,7 @@ use NativeCall;
 use Rakuish::Shell::Lexer;
 use Rakuish::Shell::Parser;
 use Rakuish::Shell::Expand;
+use Rakuish::Shell::Session;
 use Rakuish::Slow;
 
 # Rakuish::Shell::Exec —— 原生管道 / 重定向执行层
@@ -69,7 +70,11 @@ sub c-free(Pointer) is native is symbol<free> returns int32 { * }
 sub c-fcntl(int32, int32, int32) is native is symbol<fcntl> returns int32 { * }
 sub c-posix-spawn-file-actions-init(Pointer) is native is symbol<posix_spawn_file_actions_init> returns int32 { * }
 sub c-posix-spawn-file-actions-adddup2(Pointer, int32, int32) is native is symbol<posix_spawn_file_actions_adddup2> returns int32 { * }
-sub c-posix-spawnp(CArray[int32], Str, Pointer, Pointer, CArray[Pointer], Pointer) is native is symbol<posix_spawnp> returns int32 { * }
+# ⚠ 第 6 个参数（envp）是 `CArray[Pointer]`，**不是** `Pointer`。
+#   之前这里写的是 `Pointer` + 传 NULL（= 继承父进程环境）——
+#   实测两个后端对「`%*ENV` 的改动进不进子进程」的处理**不一致**
+#   （MoarVM 进、rakupp 不进），所以改成显式传 envp。
+sub c-posix-spawnp(CArray[int32], Str, Pointer, Pointer, CArray[Pointer], CArray[Pointer]) is native is symbol<posix_spawnp> returns int32 { * }
 
 # Linux x86_64 的常量
 our $O-RDONLY  = 0;
@@ -96,7 +101,11 @@ class Plan is export {
 # 这些命令的语义依赖**会话状态**（cd 改进程目录、export 改环境、
 # read 读 stdin、exit 退出会话）。自己实现一半比交给 sh 更糟，
 # 所以整段交 sh —— 行为与改造前完全一致（改造前也是 `sh -c`）。
-our $SH-BUILTINS = <cd export unset set alias source . eval exec trap ulimit
+#
+# ⚠ `export` / `unset` **不在表里**了 —— 它们由本模块自己处理
+#   （见 `run-session-builtin`），因为它们要改的是**跨行存活**的
+#   会话状态，交给 `sh -c` 的话进程一退出就没了。
+our $SH-BUILTINS = <cd alias source . eval exec trap ulimit
                     local readonly declare jobs fg bg wait umask shopt type
                     command builtin hash let times return exit break continue
                     shift getopts read enable>;
@@ -150,6 +159,56 @@ sub make-argv(List $args --> CArray[Pointer]) {
     }
     $argv[$i] = c-getenv($NULL-ENV-NAME); # NULL 终止符
     $argv
+}
+
+# ── envp 数组（posix_spawnp 的 envp 参数）──────────────────────────
+#
+# ⚠⚠ 为什么必须**显式构造** envp，而不是传 NULL（= 继承父进程环境）⚠⚠
+#
+# 实测（两个后端都验过）：
+#   · MoarVM：`%*ENV` **就是**进程真实环境 ⇒ 传 NULL 时子进程能看到
+#     REPL 里新写的 `%*ENV`。
+#   · rakupp：`%*ENV` 与进程真实环境**不是同一份** ⇒ 传 NULL 时子进程
+#     **看不到** REPL 里新写的 `%*ENV`。
+# → 同一段代码在两个后端上**行为不同**，而且**不报错**。
+#
+# 这正是 HANDOFF §4.1 那类「静默给出不同结果」的坑。
+# 所以：**永远显式构造 envp** —— 基础环境取 `%*ENV`（两后端都是
+# 「REPL 启动时继承的那份」），再用会话变量覆盖。
+# 这样两个后端行为一致，且会话变量**确定**能进到子进程。
+sub make-envp(--> CArray[Pointer]) {
+    my $envp = CArray[Pointer].new;
+    my $i = 0;
+
+    # 基础环境：`%*ENV` 全量。
+    # ⚠ `%*ENV.keys` 而不是 `for %*ENV -> $k, $v`：后者在两个后端上
+    #   **都不支持**解构（rakupp 直接报 "Too few positionals passed"）。
+    #   `for %*ENV -> $pair` 可以，但 key/value 要用 `.key` / `.value` 取。
+    for %*ENV.keys -> Str $k {
+        next if $k eq q{};              # 空 key 不合法
+        next if $k.contains(q{=});      # key 里带 '=' 不合法
+        # ⚠ **跳过会话变量**：同一个 key 出现两次时，各家 libc 的
+        #   行为**不一致** —— 实测 `sh -c printenv` 看到的是**后者**，
+        #   但 glibc 的 `getenv()` 返回的是**前者**（POSIX 也没规定）。
+        #   → 绝不让同一个 key 出现两次。
+        #   会话变量的值由下面那个循环统一写入（优先级更高）。
+        next if %VARS.EXISTS-KEY($k);
+        my $v = %*ENV{$k};
+        $envp[$i] = c-strdup($k ~ q{=} ~ (($v // q{}).Str));
+        $i++;
+    }
+
+    # 会话变量（`export` 过的）。
+    # 注意 `set-var` 也会把它镜像进 `%*ENV`，所以这里其实是**兜底**：
+    # 万一镜像失败（`%*ENV` 写入被拒），子进程仍能看到这个变量。
+    for %VARS.keys -> Str $k {
+        my $v = %VARS{$k};
+        $envp[$i] = c-strdup($k ~ q{=} ~ (($v // q{}).Str));
+        $i++;
+    }
+
+    $envp[$i] = c-getenv($NULL-ENV-NAME); # NULL 终止符
+    $envp
 }
 
 # ── 重定向 → posix_spawn file actions ─────────────────────────────
@@ -272,9 +331,12 @@ sub exec-native(List $plans, Bool $negated, Bool $capture --> SlowResult) {
 
         my $pid-arr = CArray[int32].new;
         $pid-arr[0] = 0;
+        # envp **显式构造**（不传 NULL = 继承）：两个后端对
+        # 「`%*ENV` 的改动是否进到子进程」的语义不同（见 make-envp
+        # 的注释），显式传才能保证行为一致 + 会话变量一定传得进去。
         my $rc = c-posix-spawnp($pid-arr, $prog, $acts,
                                 c-getenv($NULL-ENV-NAME), $argv,
-                                c-getenv($NULL-ENV-NAME));
+                                make-envp);
         c-free($acts);
         if $rc != 0 {
             # 启动失败（最常见：命令不存在）。bash 语义：127 + 一行提示。
@@ -365,6 +427,10 @@ my sub exec-fast(List $argv --> SlowResult) {
 
 # ── 这一行能不能原生跑？──────────────────────────────────────────
 # 返回 False 表示「有我们不实现的语法」→ 调用方应把**原样文本**交 sh。
+#
+# ⚠ 这只是**静态**判断（不执行任何东西）。真正的判断在
+#   `run-shell-line` 的预扫描里做（那里还要模拟 export 的效果）。
+#   这个函数给外部/测试用。
 our sub native-supported(Str $line --> Bool) is export {
     my $trimmed = $line.trim;
     return True if $trimmed eq q{};
@@ -372,22 +438,166 @@ our sub native-supported(Str $line --> Bool) is export {
     return False if $lexed.unsupported ne q{};
     my $parsed = parse($lexed.tokens);
     return False if $parsed.unsupported ne q{};
+    my %shadow;
     for @($parsed.pipelines) -> $pl {
-        for @($pl.commands) -> $cmd {
-            for @($cmd.args) -> $raw {
+        my @cmds = @($pl.commands);
+        for @cmds -> $cmd {
+            my @raws = @($cmd.args);
+            # 会话内建：单条 command 时原生支持；管道里则要交 sh
+            # （bash 里它在子进程里跑，不影响当前 shell）。
+            if is-session-command(@raws) {
+                return True if @cmds.elems == 1;
+                return False;
+            }
+            for @raws -> $raw {
                 next unless has-unquoted-glob($raw);
-                return False unless glob-supportable(expand-arg($raw));
+                return False unless glob-supportable(expand-arg($raw, %shadow));
             }
             # 内建：命令名要看**展开后**的（`$CMD` 也可能是内建）
             my $name = q{};
-            for @($cmd.args) -> $raw {
-                $name = expand-arg($raw);
+            for @raws -> $raw {
+                $name = expand-arg($raw, %shadow);
                 last;
             }
             return False if $name (elem) $SH-BUILTINS;
         }
     }
     True
+}
+
+# ── 会话内建：export / unset / VAR=value ─────────────────────────
+#
+# 这些命令改的是**会话状态**（跨行存活的变量表），
+# 交给 `sh -c` 的话进程一退出就没了 —— 改造前 `!export FOO=bar` 之后
+# `!echo $FOO` 是空的，正是这个原因。
+#
+# 返回 Nil 表示「不是会话内建，交给正常执行路径」。
+#
+# ⚠ **不要写返回类型标注** `--> SlowResult`：这里要返回 Nil 表示
+#   「不是内建」，标了类型就等于把 Nil 判成类型错误
+#   （两个后端都会报 "expected SlowResult but got Nil"）。
+our sub run-session-builtin(List $args, Bool :$dry = False) is export {
+    return Nil if $args.elems == 0;
+
+    my $name = expand-arg($args[0]);
+
+    # ── export ──────────────────────────────────────────────────
+    if $name eq 'export' {
+        my @rest = @($args)[1..$args.elems - 1];
+        if @rest.elems == 0 {
+            # `export` 不带参数 → 列出（bash 是 `declare -x` 格式）
+            my $text = q{};
+            for var-names() -> $k {
+                $text ~= q{export } ~ $k ~ q{=} ~ get-var($k) ~ "\n";
+            }
+            return SlowResult.new(:code(0), :found(True), :passed(True),
+                                  :out($text), :stdout($text));
+        }
+        for @rest -> $a {
+            my $w = expand-arg($a);
+            my $parts = assignment-parts($w);
+            if $parts.defined {
+                my ($k, $v) = $parts;
+                # value 部分**单独展开**：`FOO="a b"` 的值是 `a b`。
+                set-var($k, expand-arg($v)) unless $dry;
+            }
+            else {
+                # `export NAME` —— 导出已有变量（没有就当空）
+                set-var($w, get-var($w)) unless $dry;
+            }
+        }
+        return SlowResult.new(:code(0), :found(True));
+    }
+
+    # ── unset ───────────────────────────────────────────────────
+    if $name eq 'unset' {
+        for @($args)[1..$args.elems - 1] -> $a {
+            unset-var(expand-arg($a)) unless $dry;
+        }
+        return SlowResult.new(:code(0), :found(True));
+    }
+
+    # ── 纯赋值：NAME=VALUE（整行只有一个词）──────────────────────
+    if $args.elems == 1 {
+        my $parts = assignment-parts($args[0]);
+        if $parts.defined {
+            my ($k, $v) = $parts;
+            set-var($k, expand-arg($v)) unless $dry;
+            return SlowResult.new(:code(0), :found(True));
+        }
+    }
+
+    Nil
+}
+
+# ── 模拟一条会话内建对变量表的影响（**只改影子表**）───────────────
+#
+# 预扫描时用：判断「后面那条命令展开后会是什么」时，需要知道
+# 前面的 export 设了什么，但**不能**真的改真表（那会让 export 跑两次）。
+#
+# `$shadow` 是普通的 Hash（名字 → 值）。
+our sub simulate-session-command(List $args, Hash $shadow) is export {
+    return if $args.elems == 0;
+    my $name = expand-arg($args[0]);
+
+    if $name eq 'export' {
+        for @($args)[1..$args.elems - 1] -> $a {
+            my $w = expand-arg($a);
+            my $parts = assignment-parts($w);
+            if $parts.defined {
+                my ($k, $v) = $parts;
+                $shadow{$k} = expand-arg($v);
+            }
+            else {
+                # `export NAME` —— 导出已有变量（没有就当空）
+                $shadow{$w} = get-var($w);
+            }
+        }
+        return;
+    }
+
+    if $name eq 'unset' {
+        for @($args)[1..$args.elems - 1] -> $a {
+            my $w = expand-arg($a);
+            $shadow{$w} = q{} if $shadow.EXISTS-KEY($w);
+            $shadow{$w} = q{};
+        }
+        return;
+    }
+
+    # 纯赋值 NAME=VALUE
+    if $args.elems == 1 {
+        my $parts = assignment-parts($args[0]);
+        if $parts.defined {
+            my ($k, $v) = $parts;
+            $shadow{$k} = expand-arg($v);
+        }
+    }
+}
+
+# ── 这一条 pipeline 是不是「纯会话内建」？─────────────────────────
+#
+# 判据：**只有一条 command**，且它是 `export` / `unset` / `NAME=VALUE`。
+#
+# ⚠ 为什么要求「只有一条 command」：
+#   `export X=1 && echo $X` —— 这里 export 是**一条 pipeline 里的一条
+#   command**，整条 pipeline 还有别的 command ⇒ **不是**纯内建。
+#   bash 的语义：`export` 在**当前 shell** 里执行（不是子 shell），
+#   所以 `export X=1 && echo $X` 里 echo 能看到 X。
+#   → 这条路径由「按 pipeline 逐条执行」处理（见 run-shell-line），
+#     而不是在这里整行拦下来。
+#
+# 反过来，`export X=1 | cat` 里 export 在**管道子进程**里跑，
+# 不会影响当前 shell ⇒ 那种情况**不该**进会话表。
+our sub is-session-command(List $args --> Bool) is export {
+    return False if $args.elems == 0;
+    my $name = expand-arg($args[0]);
+    return True if $name eq 'export' or $name eq 'unset';
+    # `NAME=VALUE`（单词）
+    if $args.elems == 1 {
+        return True if is-assignment($args[0]);
+    }
+    False
 }
 
 # ── 顶层：跑一行 shell ───────────────────────────────────────────
@@ -414,31 +624,142 @@ our sub run-shell-line(Str $line, Bool :$capture = False --> SlowResult) is expo
         return SlowResult.new(:code(0), :found(True));
     }
 
-    # 展开 + 预检（内建 / 不可处理的 glob）
-    my @pipe-plans;
+    # ══════════════════════════════════════════════════════════════
+    # 两遍扫描
+    # ══════════════════════════════════════════════════════════════
+    #
+    # **第一遍（预扫描）**：判断这一行能不能**整行**原生跑。
+    # 只要有**任何一条** pipeline 需要交 sh（内建、不可处理的 glob、
+    # 管道里的会话内建），整行就原样交给 sh ——
+    # 半原生半 sh 的混合执行会让语义变得不可预测。
+    #
+    # **第二遍（执行）**：按 pipeline 顺序逐条执行。
+    #
+    # ⚠ 为什么预扫描要带「影子表」`%shadow`：
+    #   判断「这条命令能不能原生跑」需要**展开**参数（看命令名、看 glob），
+    #   而展开结果取决于**同一条命令里更早的 export 设了什么**：
+    #     `export CMD=ls && $CMD`  →  `$CMD` 要展开成 `ls`（不是空）
+    #   → 预扫描时用影子表模拟 export 的效果，真跑的时候用真表。
+    #   这也是为什么第一遍不能直接改真表（那会让 export 跑两次）。
+
+    # ── 影子表：预扫描期间模拟会话变量的变化 ──
+    my %shadow;
+
+    # 第一遍：预扫描（只判断，不执行、不改真表）
+    my $need-sh = False;
     for @($parsed.pipelines) -> $pl {
+        my @cmds = @($pl.commands);
+        for @cmds -> $cmd {
+            my @raws = @($cmd.args);
+
+            # 会话内建（export / unset / NAME=VALUE）
+            if is-session-command(@raws) {
+                # ⚠ 只有**单条 command** 的 pipeline 才算会话内建。
+                # `export X=1 | cat` 里 export 跑在**管道子进程**里，
+                # 不影响当前 shell ⇒ 那种情况交给 sh（语义才对）。
+                if @cmds.elems == 1 {
+                    # 模拟它对变量的影响（不碰真表）
+                    simulate-session-command(@raws, %shadow);
+                    last;
+                }
+                $need-sh = True;
+                last;
+            }
+
+            # 展开 + 预检（不可处理的 glob）
+            for @raws -> $raw {
+                my $expanded = expand-arg($raw, %shadow);
+                next unless has-unquoted-glob($raw);
+                if not glob-supportable($expanded) {
+                    $need-sh = True;
+                    last;
+                }
+            }
+            last if $need-sh;
+
+            # 内建：命令名要看**展开后**的（`$CMD` 也可能是内建）
+            my $name = q{};
+            for @raws -> $raw {
+                $name = expand-arg($raw, %shadow);
+                last;
+            }
+            if $name (elem) $SH-BUILTINS {
+                $need-sh = True;
+                last;
+            }
+        }
+        last if $need-sh;
+    }
+    if $need-sh {
+        return run-shell($trimmed, :capture($capture));
+    }
+
+    # ── 第二遍：逐条执行 ────────────────────────────────────────
+    #
+    # 三种连接符，语义各不相同（bash）：
+    #   `;`   无条件执行下一条
+    #   `&&`  上一条**成功**（退出码 0）才执行下一条
+    #   `||`  上一条**失败**（退出码 ≠ 0）才执行下一条
+    #
+    # `&&` 与 `||` **同优先级、左结合** ⇒ 从左往右顺序扫描即可：
+    # `a && b || c` = `(a && b) || c`
+    #   a 失败 → 跳过 b → 因为 a 失败，`||` 触发 → 跑 c
+    #   a 成功 → 跑 b → b 成功 → `||` 不触发 → 不跑 c
+    #
+    # ⚠ 跳过的流水线**不产生输出、也不改退出码**（退出码保留上一条的）。
+    #   bash 里 `false && echo NO` 的退出码是 1（false 的），不是 0。
+    #
+    # 捕获模式下要**累加**各条流水线的输出：`echo one ; echo two` 的
+    # 完整输出是 "one\ntwo\n"。只留最后一条的话前半段就丢了
+    # （V 版有这个同样的 bug：run_line 里 `last = run_pipeline(...)` 覆盖）。
+    my $code = 0;
+    my $found = True;
+    my $acc-out = q{};
+    my $acc-err = q{};
+
+    for @($parsed.pipelines) -> $pl {
+        my $op = $pl.op;
+
+        # ── 短路判断 ────────────────────────────────────────────
+        # 连接符决定「这一条要不要跑」，依据是**上一条的退出码**。
+        if $op eq '&&' and $code != 0 {
+            next;         # 跳过：不改 $code、不产生输出
+        }
+        if $op eq '||' and $code == 0 {
+            next;         # 跳过
+        }
+
+        my @cmds = @($pl.commands);
+
+        # ── 会话内建：不 spawn，直接改会话状态 ──────────────────
+        if @cmds.elems == 1 {
+            my @raws = @(@cmds[0].args);
+            if is-session-command(@raws) {
+                my $sr = run-session-builtin(@raws);
+                if $sr.defined {
+                    $code = $sr.code;
+                    $found = $sr.found;
+                    if $capture {
+                        $acc-out ~= $sr.stdout;
+                        $acc-err ~= $sr.stderr;
+                    }
+                    next;
+                }
+            }
+        }
+
+        # ── 普通命令：展开 + 执行 ──────────────────────────────
         my @plans;
-        for @($pl.commands) -> $cmd {
+        for @cmds -> $cmd {
             my @argv;
-            my $bad = False;
             for @($cmd.args) -> $raw {
                 my $expanded = expand-arg($raw);
                 if has-unquoted-glob($raw) {
-                    if not glob-supportable($expanded) {
-                        $bad = True;
-                        last;
-                    }
                     for @(glob-expand($expanded)) -> $g { @argv.push: $g }
                 }
                 else {
                     @argv.push: $expanded;
                 }
-            }
-            if $bad {
-                return run-shell($trimmed, :capture($capture));
-            }
-            if @argv.elems > 0 and @argv[0] (elem) $SH-BUILTINS {
-                return run-shell($trimmed, :capture($capture));
             }
             # 重定向目标在**解析阶段**就展开好
             my @redirs;
@@ -454,30 +775,12 @@ our sub run-shell-line(Str $line, Bool :$capture = False --> SlowResult) is expo
                 }
             }
             # ⚠ 先拷贝再传：命名实参里的数组是**后期绑定**的
-            # （`:argv(@argv)` 保存的是变量而不是当时的值）——
+            # （`:argv(@argv)` 保存的是变量而不是值）——
             # 不拷贝的话所有 Plan 都会拿到最后一条命令的参数。
             my @argv-snap = @argv;
             my @redirs-snap = @redirs;
             @plans.push: Plan.new(:argv(@argv-snap), :redirs(@redirs-snap));
         }
-        my %pp;
-        %pp<plans> = @plans;
-        %pp<negated> = $pl.negated;
-        @pipe-plans.push: %pp;
-    }
-
-    # ── 逐条流水线执行（`;` 分隔：bash 语义 —— 后面的照跑）──
-    #
-    # 捕获模式下要**累加**各条流水线的输出：`echo one ; echo two` 的
-    # 完整输出是 "one\ntwo\n"。只留最后一条的话前半段就丢了
-    # （V 版有这个同样的 bug：run_line 里 `last = run_pipeline(...)` 覆盖）。
-    my $code = 0;
-    my $found = True;
-    my $acc-out = q{};
-    my $acc-err = q{};
-    for @pipe-plans -> $pp {
-        my @plans = @($pp<plans>);
-        my $negated = $pp<negated>;
 
         # 快路径：单命令、无重定向、且不捕获
         if @plans.elems == 1 and @plans[0].redirs.elems == 0 and !$capture {
@@ -486,7 +789,7 @@ our sub run-shell-line(Str $line, Bool :$capture = False --> SlowResult) is expo
             $found = $r.found;
             next;
         }
-        my $r = exec-native(@plans, $negated, $capture);
+        my $r = exec-native(@plans, $pl.negated, $capture);
         $code = $r.code;
         $found = $r.found;
         if $capture {
@@ -494,6 +797,7 @@ our sub run-shell-line(Str $line, Bool :$capture = False --> SlowResult) is expo
             $acc-err ~= $r.stderr;
         }
     }
+
 
     if $capture {
         return SlowResult.new(

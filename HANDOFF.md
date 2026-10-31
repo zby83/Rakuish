@@ -4,6 +4,10 @@
 > **2026-10-30 重写**：上一版的选型阻塞项已定案，三个缺陷已修，本文按当前实测状态重写。
 > **2026-10-31 更新**：V 版 shell 层已移植进 Raku 实现（原生管道 / 重定向），
 > 途中踩到 5 个「Raku 语义级」的坑，记在 §4.5 / §4.6 —— **接手的先读那两节**。
+> **2026-11-01 更新**：原生层再进一步 —— ① `&&`/`||` 顺序语义原生实现；
+> ② **会话变量**（`export`/`unset`/`FOO=bar`）跨格存活（新增 `Rakuish::Shell::Session`）。
+> 途中发现一个**跨后端语义分叉**（`%*ENV` 与进程真实环境的关系两后端不同），
+> 记在 §4.7 —— **这条直接影响你写的任何 native 代码**。
 
 ---
 
@@ -15,7 +19,7 @@
 
 | 实现 | 位置 | 状态 |
 |---|---|---|
-| **Raku 版（主线）** | `lib/` + `bin/rakuish` | ✅ 功能完整，可日常使用。34 个 `.t` / 1012 条断言，**两后端全绿** |
+| **Raku 版（主线）** | `lib/` + `bin/rakuish` | ✅ 功能完整，可日常使用。36 个 `.t` / 1050+ 条断言，**两后端全绿** |
 | V 版（已弃用） | `v/` | ⛔ **停止维护**，仅作 shell 层移植素材。编译干净、selftest 24/24、pty 5/5 |
 
 **上一版的阻塞问题（选 V 还是 Raku）已定案**：**用 Raku**。依据见 §5。
@@ -24,6 +28,10 @@
 新增 `Rakuish::Shell::{Lexer,Parser,Expand,Exec}` 四个模块，
 `!cmd` 与反引号捕获不再整段丢给 `sh -c`，而是**自己解析 + 自己执行**
 （`posix_spawn` + `pipe(2)` + `dup2`）。详见 §5.2。
+
+**2026-11-01 追加**：原生层又推进了两步 —— `&&`/`||` 顺序语义原生实现，
+以及**会话变量**跨格存活（`Rakuish::Shell::Session`）。
+详见 §5.3。
 
 ---
 
@@ -78,9 +86,10 @@ lib/Rakuish/
   Incomplete.rakumod        未闭合引号/块的续行检测（214 行）
   Shell/
     Lexer.rakumod           原生 shell 层 · 词法（引号边界）
-    Parser.rakumod          原生 shell 层 · 语法（管道/命令/重定向）
+    Parser.rakumod          原生 shell 层 · 语法（管道/命令/重定向/&&/||）
     Expand.rakumod          原生 shell 层 · 展开（变量/引号/glob）
     Exec.rakumod            原生 shell 层 · 执行（posix_spawn/pipe/dup2）
+    Session.rakumod         原生 shell 层 · 会话状态（跨格存活的变量表）
 docs/DESIGN.md              设计白皮书（实现依据）
 docs/ARCHITECTURE.md        架构说明
 ```
@@ -275,6 +284,38 @@ V 版是「fork + 子进程里 dup2 + execvp」—— V 的运行时是单线程
 
 ---
 
+## 4.7 ⭐⭐ `%*ENV` 与「进程真实环境」的关系，两后端**不一样**（2026-11-01）
+
+**这是本项目目前发现的最隐蔽的一条跨后端分叉** —— 不报错，
+但**同一段代码在两个后端上行为不同**。
+
+| 操作 | MoarVM | rakupp |
+|---|---|---|
+| `%*ENV<X> = 'v'` → `%*ENV<X>` 读回 | ✅ | ✅ |
+| `%*ENV<X> = 'v'` → **子进程**（`run`）能看到 | ✅ | ✅ |
+| `%*ENV<X> = 'v'` → **子进程**（`posix_spawnp`，envp=NULL）能看到 | ❌ | ❌ |
+| libc `setenv` → `%*ENV` 读得到 | ❌ | ❌ |
+| libc `setenv` → 子进程能看到 | ✅ | ✅ |
+| `run(:env(%hash))` | ✅（**替换**整个环境） | ✅ |
+
+**症状**：用 `posix_spawnp` 传 `envp = NULL`（= 继承父进程环境）时，
+REPL 里新写的 `%*ENV` 变量**进不到子进程** —— 而走 `run` 的路径能进。
+于是「同一行命令，捕获模式看不到变量、直通模式看得到」这种
+**只在某些路径上出现**的诡异差异。
+
+**本项目的做法**（`Exec.rakumod` 的 `make-envp`）：
+**永远显式构造 envp**，内容 = `%*ENV` 全量 + 会话变量覆盖，
+再传给 `posix_spawnp`。这样：
+
+- 两个后端行为**一致**（不依赖 `%*ENV` 与真实环境的对应关系）；
+- 会话变量**确定**能进到子进程；
+- `run()` 那条路径靠 `%*ENV` 镜像（`set-var` 同时写 `%*ENV`）。
+
+**教训**：`%*ENV` 在两个实现上**不是**「进程环境的同义词」。
+凡是「我要把变量传给子进程」的场景，**别靠继承环境，显式传 envp**。
+
+---
+
 ## 5. ✅ 选型已定案：主线用 Raku（2026-10-30）
 
 上一版把「V 版 vs Raku 版」列为阻塞项。2026-10-30 实测给出了答案：
@@ -307,7 +348,7 @@ V 版是「fork + 子进程里 dup2 + execvp」—— V 的运行时是单线程
 
 `!cmd`、自动 shell 回退、反引号捕获三条路径**全部**改走新层（`Loop.rakumod`
 里的 `run-shell` → `run-shell-line`）。`Rakuish::Slow` 保留为**回退实现**：
-遇到我们不原生支持的语法（`&&` `||` `$(...)` `{...}` 子 shell、shell 内建等）
+遇到我们不原生支持的语法（`$(...)` `{...}` 子 shell、shell 内建等）
 就**把原始那一行原样交给 sh** —— 不重拼、不改语义。
 
 **与 V 版的三处刻意差异**（都写在新模块的注释里）：
@@ -326,20 +367,81 @@ V 版是「fork + 子进程里 dup2 + execvp」—— V 的运行时是单线程
 （不适用于 Raku 的两条逃逸层用例除外），另加本实现特有的用例。
 两后端全绿；全量 34 个 `.t` × 2 后端**问题总数 = 0**。
 
+---
+
+## 5.3 ✅ 原生层第二步（2026-11-01）：顺序语义 + 会话变量
+
+上一节列的「下一步可以做什么」有两条路（扩语法 / 接会话状态），
+这次**两条都走了** —— 因为它们共用同一套基础设施。
+
+### 5.3.1 `&&` / `||` 顺序语义（原生）
+
+bash 规则：`&&` 是前一条**成功**才跑后一条，`||` 是**失败**才跑；
+两者**同优先级、左结合**（`a && b || c` = `(a && b) || c`）。
+
+实现要点：
+
+- **连接符属于它后面那条 pipeline**（`a && b` 里 `&&` 是 b 的前缀）。
+  写反的症状是「`false && echo NOPE` 照样打印 NOPE」—— 实现时踩过。
+- 语法层只**记录**连接符（`Pipeline.op`），**不判断**要不要跑 ——
+  语法层不知道上一条的退出码。
+- 执行层从左往右扫，拿上一条的实际退出码决定。
+- **跳过的流水线不改退出码**（`false && echo NO` 的退出码是 1，不是 0）。
+
+### 5.3.2 会话变量（跨格存活）
+
+新增 `Rakuish::Shell::Session`（移植自 V 版的 `Session.vars`）：
+
+| 形态 | 语义 |
+|---|---|
+| `!export FOO=bar` | 设变量，**跨格存活** |
+| `!export FOO` | 导出已有变量（值从 `%*ENV` 继承的也能取到） |
+| `!export` | 列出全部会话变量 |
+| `!unset FOO` | 删变量 |
+| `!FOO=bar` | 纯赋值（不进会话表之外的地方，但会话表里有了） |
+
+**三边可见**（这是「字符串桥」在 Raku 版的落地）：
+
+1. **shell 展开**：`!echo $FOO` → `bar`
+2. **子进程**：`!printenv FOO` → `bar`（靠**显式 envp**，见 §4.7）
+3. **Raku 侧**：`%*ENV<FOO>` → `bar`（靠镜像，`set-var` 同时写 `%*ENV`）
+
+**同一条命令里也有效**：`!export FOO=1 && !echo $FOO` → `1`
+（bash 里 `export` 在当前 shell 执行，不是子 shell）。
+
+**但管道里不生效**：`!export FOO=1 | cat` 之后 `!echo $FOO` 是空的 ——
+bash 里 export 跑在管道子进程里，不影响当前 shell。这条**对拍过真 sh**。
+
+### 5.3.3 两遍扫描（预扫描 + 执行）
+
+`run-shell-line` 改成两遍：
+
+- **第一遍（预扫描）**：判断这一行能不能**整行**原生跑。
+  只要有任何一条 pipeline 要交 sh，**整行**原样交 sh ——
+  半原生半 sh 的混合执行语义不可预测。
+  预扫描带一个**影子表** `%shadow`：它要展开参数（看命令名、看 glob），
+  而展开结果取决于同一条命令里更早的 `export` 设了什么
+  （`export CMD=ls && $CMD` → `$CMD` 要展开成 `ls`）。
+  影子表只模拟、不碰真表（否则 export 会跑两次）。
+- **第二遍（执行）**：按 pipeline 顺序逐条执行，连接符决定跑不跑。
+
+**验收**：`t/35-shell-session.t`（22 项）+ `t/36-shell-andor.t`（14 项），
+其中 `&&`/`||` 的期望值是**真 `sh -c` 实测**出来的，不是推想的。
+全量 36 个 `.t` × 2 后端**问题总数 = 0**。
+
 **下一步可以做什么**：原生层目前只覆盖「够用」的语法子集。要再往前推，
-要么扩语法覆盖（`&&`/`||` 顺序语义、`$(...)` 命令替换、heredoc），
-要么把 `cd`/`export` 等内建也接进 REPL 会话状态（V 版有 `Session.vars`，
-本版暂时交给 sh）。
+要么扩语法覆盖（`$(...)` 命令替换、heredoc、字符类 glob），
+要么把 `cd` 也接进会话状态（`cd` 目前是 Loop 层的内建，改进程目录）。
 
 ---
 
 ## 6. 环境缺陷（非代码问题）
 
-**两个引擎的标准库都不完整**：
+**两个引擎的标准库都不完整**（2026-11-01 实测）：
 
 ```
 MISSING: Env / Terminal::Print / IO::Prompt / Getopt::Long / JSON::Tiny / Pod::Simple
-可用：    Terminal::ANSIColor / File::Temp / JSON::Fast / NativeCall
+可用：    Terminal::ANSIColor / File::Temp / JSON::Fast / NativeCall / OO::Monitors
 ```
 
 两个引擎一视同仁 ⇒ 是 **zef 装了但发行版没装完整标准库**，不是 rakupp 残缺。
@@ -349,8 +451,20 @@ MISSING: Env / Terminal::Print / IO::Prompt / Getopt::Long / JSON::Tiny / Pod::S
 - `IO::Prompt` 不可用 → REPL 自己读行
 - `Terminal::Print` 不可用 → 自己管颜色
 
-**建议接手后第一件事：把标准库补齐**（`zef install` 对应的 dist）。
-补齐后 §4.2 的坑 16/17 可能自动消失。
+**⚠ 2026-11-01 实测：`zef install` 补不齐。**
+试过 `zef install Env IO::Prompt Terminal::Print JSON::Tiny Pod::Simple`：
+
+- `Terminal::Print` **编译失败** —— 缺 `OO::Monitors`（它是 `Terminal::Print::Grid`
+  的依赖）。单独装上 `OO::Monitors` 后 `Terminal::Print` 本体仍没装上。
+- 其余四个**装完仍然找不到** —— zef 把 dist 放进 `~/.zef/store/`，
+  但两个引擎的 `@INC` **不包含那个目录**（MoarVM 看 `~/.raku-pm/site`，
+  rakupp 看 `lib rakulib` + `inst#/home/zby/.raku-pm/site`）。
+  zef store 与 site 目录之间那层链接没建起来。
+
+**结论**：这条**不是当前项目的阻塞项** —— 代码里已经把这几处都绕开了
+（自己读行、自己管颜色、用 `%*ENV` 而不是 `use Env`）。
+要真装上，得手工把 `~/.zef/store/<dist>/<hash>/lib` 加进 `RAKULIB`，
+或者改用 `zef install --lib` 指定目录。**除非要用 `use Env`，否则可以先放着。**
 
 ---
 
@@ -381,18 +495,35 @@ MISSING: Env / Terminal::Print / IO::Prompt / Getopt::Long / JSON::Tiny / Pod::S
   `t/34-shell-exec.t`（**V 版 `v/selftest.v` 的 24 项基线逐条搬过来** + 新增用例）。
 - `META6.json` 版本号 0.1.1 → **0.2.0**（新增能力 = minor，按 semver）。
 
+## 7.2 2026-11-01 推进原生层时修掉的缺陷
+
+| # | 缺陷 | 位置 | 状态 |
+|---|---|---|---|
+| 7 | **会话变量传不进子进程**：原生路径用 `posix_spawnp` 且 envp=NULL ⇒ REPL 里新写的 `%*ENV` 进不到子进程（而 `run` 那条路径能进）—— 跨后端语义分叉（§4.7） | `lib/Rakuish/Shell/Exec.rakumod` | ✅ 已修（改为**显式构造 envp**） |
+| 8 | **`export` 与 `&&` 同一条时报 "command not found"** —— 内建判定要求「整行只有一条 command」，于是 `export X=1 && echo $X` 里的 export 漏网 | `lib/Rakuish/Shell/Exec.rakumod` | ✅ 已修（改成**按 pipeline 逐条判定**） |
+| 9 | **连接符挂错流水线** —— `&&` 被记在它**前面**那条上，导致 `false && echo NOPE` 照样打印 NOPE | `lib/Rakuish/Shell/Parser.rakumod` | ✅ 已修（连接符属于**后面**那条） |
+| 10 | **`export NAME`（不带值）把继承来的变量清空** —— 查表只查会话表，不查 `%*ENV` | `lib/Rakuish/Shell/Session.rakumod` | ✅ 已修（`get-var` 回退 `%*ENV`） |
+| 11 | **显式设成空串时错误地回退到 `%*ENV` 的旧值** —— 判据是「值非空」而不是「在不在表里」 | `lib/Rakuish/Shell/Session.rakumod` | ✅ 已修（改用 `EXISTS-KEY`） |
+
+附带：
+
+- 新增 `lib/Rakuish/Shell/Session.rakumod`（会话变量表 + `%*ENV` 镜像）。
+- 新增 `t/35-shell-session.t`（22 项）/ `t/36-shell-andor.t`（14 项）。
+- `META6.json` 版本号 0.2.0 → **0.3.0**（新增能力 = minor，按 semver）。
+
 ---
 
 ## 8. 接手方 checklist
 
 - [ ] 读完 `docs/DESIGN.md`（设计白皮书）与本文档
 - [ ] 跑 §1.3 的自检，确认环境可复现
-- [ ] 读 §4 的坑，能避的坑直接避开（尤其 §4.1 的三条正则硬规矩、**§4.5 的 fork 铁律**、**§4.6 的三个后期绑定陷阱**）
+- [ ] 读 §4 的坑，能避的坑直接避开（尤其 §4.1 的三条正则硬规矩、**§4.5 的 fork 铁律**、**§4.6 的三个后期绑定陷阱**、**§4.7 的 envp 铁律**）
 - [ ] 改动前先读 §4 的坑，能避的坑直接避开
 - [ ] **改代码必须加回归测试**：`t/*.t`（Raku 版）/ `v/selftest.v`、`v/pty_selftest.v`（V 版）
 - [ ] 新增能力后跑**双后端**（Raku 版）/ `--selftest` 与 `--ptytest`（V 版）
 - [ ] **版本号随改动递增** `META6.json`（用户明确要求，semver）
 - [ ] 写 fork / 管道相关代码前，**先读 §4.5**（子进程里不许跑 Raku 代码）
+- [ ] 写「把变量传给子进程」的代码前，**先读 §4.7**（别靠继承环境，显式传 envp）
 
 ---
 

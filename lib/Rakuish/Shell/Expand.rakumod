@@ -1,6 +1,7 @@
 unit module Rakuish::Shell::Expand;
 
 use Rakuish::Shell::Lexer;
+use Rakuish::Shell::Session;
 
 # Rakuish::Shell::Expand —— 外壳层展开（shell-design §4.3）
 #
@@ -27,10 +28,18 @@ our $DQUOTE = chr(34);
 our $TICK   = chr(96);
 
 # ── 环境变量取值（未定义 → 空串，与 bash 一致）────────────────────
-our sub env-get(Str $name --> Str) is export {
-    my $v = %*ENV{$name};
-    return q{} unless $v.defined;
-    $v.Str
+#
+# 查表顺序：**会话变量优先**，再退到 `%*ENV`。
+#
+# 为什么会话变量优先（而不是反过来）：会话变量是 REPL 里**显式设置**的
+# （`!export FOO=bar`），它是「用户的意思」；而 `%*ENV` 里可能还留着
+# 同名的旧值（例如从父进程继承来的）。bash 的语义也是「后设的覆盖先设的」。
+#
+# 委托给 `Session::get-var` —— 那边是**唯一**的实现
+# （两边各写一份的话，改一处忘另一处就会出现「展开层看到了、
+# 内建层看不到」这种极难查的不一致）。
+our sub env-get(Str $name, Hash $over = Hash.new --> Str) is export {
+    lookup($name, $over)
 }
 
 # ── 从 $i（`$` 处）展开一个变量 ───────────────────────────────────
@@ -39,7 +48,7 @@ our sub env-get(Str $name --> Str) is export {
 # 用数组当「输出参数」而不是标量：Raku 的 sub 形参默认**不可变**，
 # 标量形参改了调用方看不见（`my $x = 0; f($x)` 里 f 改 $x 无效），
 # 而数组是**可变容器**且按引用传递 —— 这是 Raku 里传输出参数的标准做法。
-our sub expand-var-at(Str $s, Int $i, @adv --> Str) is export {
+our sub expand-var-at(Str $s, Int $i, @adv, Hash $over = Hash.new --> Str) is export {
     @adv[0] = 1;
     return '$' if $i + 1 >= $s.chars;
 
@@ -54,7 +63,7 @@ our sub expand-var-at(Str $s, Int $i, @adv --> Str) is export {
         if $close >= 0 {
             my $name = $rest.substr(0, $close);
             @adv[0] = 2 + $close + 1;
-            return env-get($name);
+            return env-get($name, $over);
         }
         return '${';            # 没闭合 → 当字面量
     }
@@ -70,7 +79,7 @@ our sub expand-var-at(Str $s, Int $i, @adv --> Str) is export {
             $j++;
         }
         @adv[0] = $j - $i;
-        return env-get($name);
+        return env-get($name, $over);
     }
 
     '$'                        # 落单的 $ → 字面量
@@ -81,7 +90,7 @@ our sub expand-var-at(Str $s, Int $i, @adv --> Str) is export {
 #   单引号内：一切原样（**连反斜杠都不转义**）
 #   双引号内：$VAR 展开；`\` 只对 " \ $ ` 四个字符有转义意义
 #   裸位置  ：$VAR 展开；`\` 转义任意字符（反斜杠本身被去掉）
-our sub expand-arg(Str $s --> Str) is export {
+our sub expand-arg(Str $s, Hash $over = Hash.new --> Str) is export {
     my $out = q{};
     my @ch = $s.comb;          # 逐字符必须 `.comb`（`.chars` 是字符数！见 Lexer 文件头）
     my $n = @ch.elems;
@@ -114,7 +123,7 @@ our sub expand-arg(Str $s --> Str) is export {
             }
             if $c eq '$' {
                 my @adv = 0;
-                my $txt = expand-var-at($s, $i, @adv);
+                my $txt = expand-var-at($s, $i, @adv, $over);
                 $out ~= $txt;
                 $i += @adv[0];
                 next;
@@ -150,7 +159,7 @@ our sub expand-arg(Str $s --> Str) is export {
         }
         if $c eq '$' {
             my @adv = 0;
-            my $txt = expand-var-at($s, $i, @adv);
+            my $txt = expand-var-at($s, $i, @adv, $over);
             $out ~= $txt;
             $i += @adv[0];
             next;
@@ -267,10 +276,10 @@ our sub glob-expand(Str $pattern) is export {
 # glob 必须在展开之后：模式里可能有变量（`$DIR/*.txt`）。
 # 而「是否 glob」要看**原始词**里有没有裸位置的 `*`/`?`
 # （引号里/转义掉的都不算）—— 判据见 Lexer::has-unquoted-glob。
-our sub expand-args(List $args) is export {
+our sub expand-args(List $args, Hash $over = Hash.new) is export {
     my @out;
     for @($args) -> $raw {
-        my $expanded = expand-arg($raw);
+        my $expanded = expand-arg($raw, $over);
         if has-unquoted-glob($raw) {
             for @(glob-expand($expanded)) -> $g { @out.push: $g }
         }
