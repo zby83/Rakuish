@@ -54,7 +54,7 @@ shell 语义（展开 / 管道 / heredoc / glob / 算术）在**独立的引擎�
 | 命令高亮 / 值渲染 / 颜色开关 / 词法作用域 | ✅ t/15、t/17、t/21、t/16 |
 | 启动器冒烟（shebang / 可执行位 / 语法检查） | ✅ t/14 |
 
-**测试规模**：42 个 `.t`、**1609 条断言**，`bash tools/run-all.sh` 全绿
+**测试规模**：42 个 `.t`、**1613 条断言**，`bash tools/run-all.sh` 全绿
 （问题总数 = 0）。
 
 自写的多行判定不是权宜之计：**Raku 实现在这件事上都靠不住** —— 它既没有
@@ -137,7 +137,7 @@ shell 语义（展开 / 管道 / heredoc / glob / 算术）在**独立的引擎�
 | 不支持的语法 | `{ cmd; }` 复合命令、`( cmd )` 子 shell、`<<<` herestring、`cd` 等 shell 内建、`$!` `$#` `$@` 等特殊参数、`${V@Q}`、算术里的命令替换、管道里的 `export` 等 → **明确报错 + 退出码 2 + 委托提示**（`!@bash …` / `%engine bash`）。⚠ **绝不偷偷交给 `sh -c`** —— 本机 `/bin/sh` 是 dash，差异会静默泄漏 |
 
 **全部期望值都来自真 bash 5.3.9 的逐条对拍**（对拍工具：`bash tools/diff-check.sh`，
-用例在 `tools/diff-cases/`，**127 条**，**stdout 严格比对**）。
+用例在 `tools/diff-cases/`，**126 条**，**stdout 严格比对**）。
 
 其中 **8 条是「标记用例」**（行尾带 `  #!unsupported`）—— 那是被 raku 引擎
 **明确拒绝**的语法（子 shell / 复合命令 / `cd` / 管道里的 `export`）⇒
@@ -202,8 +202,12 @@ zef uninstall Rakuish
 ⚠ **还有第二个可执行文件**：`bin/rakuish-sh` —— **shell 引擎**
 （REPL 把 shell 命令交给它跑，默认真 bash；见下面「架构」一节）。
 它与 `bin/rakuish` 一起安装（`META6.json` 的 `bin` 字段里有两个）。
-⚠ `Rakuish::Shell::Engine::engine-path()` 是按**模块自身位置**推算引擎路径的
-（`<根>/bin/rakuish-sh`）⇒ 从任意目录调用都找得到，不依赖 cwd ✓
+⚠ `Rakuish::Shell::Engine::engine-path()` 会依次尝试：`RAKUISH_SH` 环境变量 →
+`<安装前缀>/bin/rakuish-sh`（从 `$*REPO` 的 prefix 推）→ **源码树**的
+`<repo>/bin/rakuish-sh` → launcher 同目录 → `PATH`。
+⇒ **源码运行和 zef / raku-pm 安装后**都能找到引擎，不依赖 cwd ✓
+（zef 把模块源码放在 `<前缀>/sources/<HASH>`，不能按模块文件的父目录推算 ——
+这是 0.9.3 修掉的真 bug。）
 
 > 注意：本项目**只支持 Linux**（LineEditor 依赖真实 pty，且 `%run` 走真 `sh`）。
 

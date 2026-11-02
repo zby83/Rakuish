@@ -6,9 +6,23 @@ my $tmp     = $*TMPDIR.add('rakuish-rc-' ~ $*PID ~ '.txt');
 my $missing = $*TMPDIR.add('rakuish-rc-nope-' ~ $*PID ~ '.txt');
 my $repl    = $*TMPDIR.add('rakuish-rc-repl-' ~ $*PID ~ '.txt');
 %*ENV<RAKUISH_REPL> = $repl.Str;
+
+# ⚠ 测试必须与环境无关：调用方（CI、`zef install` 的 wrapper、编辑器…）
+#   可能已经设了 NO_COLOR / RAKUISH_COLOR。它们优先级**高于 rc**
+#   （见 run-loop 的「默认值 < rc < 环境变量」），会让第 7 节
+#   「rc color=true -> 有 ANSI」变成假失败。这里先清掉，END 里原样恢复。
+my $saved-no-color      = %*ENV<NO_COLOR>;
+my $saved-rakuish-color = %*ENV<RAKUISH_COLOR>;
+%*ENV<NO_COLOR>:delete;
+%*ENV<RAKUISH_COLOR>:delete;
+
 END {
     try { $tmp.unlink  if $tmp.e }
     try { $repl.unlink if $repl.e }
+    %*ENV<NO_COLOR>:delete;
+    %*ENV<RAKUISH_COLOR>:delete;
+    %*ENV<NO_COLOR>      = $saved-no-color      if $saved-no-color.defined;
+    %*ENV<RAKUISH_COLOR> = $saved-rakuish-color if $saved-rakuish-color.defined;
 }
 
 # ── 1. coerce-bool：各种写法 ─────────────────────────────────────────

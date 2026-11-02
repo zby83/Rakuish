@@ -70,11 +70,66 @@ our @ENV-NOISE = ('SHLVL', '_', 'PWD', 'OLDPWD');
 
 # ── 引擎可执行文件的位置 ────────────────────────────────────────────
 #
-# 按本模块自身位置推算（`lib/Rakuish/Shell/Engine.rakumod` → `<根>/bin/rakuish-sh`），
-# 所以从任意目录调用都找得到（不依赖 cwd）。
-our sub engine-path(--> Str) is export {
-    $?FILE.IO.dirname.IO.parent.IO.parent.IO.parent
-        .add('bin').add('rakuish-sh').Str
+# 三种布局都要能找到 `rakuish-sh`：
+#
+#   ① **源码树**：`<repo>/lib/Rakuish/Shell/Engine.rakumod` → `<repo>/bin/rakuish-sh`
+#   ② **zef / raku-pm 安装**：模块源码放在 `<repo>/sources/<HASH>`（不是 lib 下面！）
+#      ⇒ `$?FILE` 的父目录推算会落到 `<HOME>/bin`（不存在）。
+#      正确做法是从 `$*REPO.repo-chain` 的 Installation prefix 拼 `<prefix>/bin`。
+#   ③ **通过 launcher 运行**：`rakuish` 与 `rakuish-sh` 通常装在同一个 bin 目录。
+#
+# 另外支持 `RAKUISH_SH` 环境变量显式覆盖（自定义引擎路径 / 测试）。
+#
+# ⚠ 这个函数在 **2026-11-02** 修过一次真 bug：安装后 `engine-path()` 返回
+#   `~/bin/rakuish-sh`，导致所有 `!cmd` 都 exit 127。根因就是 ②。
+#   `t/42` 现在锁住了「安装布局」这条路径。
+
+sub repo-prefixes(--> List) {
+    my @prefixes;
+    for $*REPO.repo-chain -> $r {
+        my $p = try { $r.prefix.Str } // q{};
+        next if $p eq q{} or not $p.IO.e;
+        @prefixes.push: $p.IO.absolute.Str;
+    }
+    @prefixes.List
+}
+
+our sub engine-path(Str :$module-file = $?FILE.Str,
+                    Str :$program = $*PROGRAM.Str,
+                    Str :$path = (%*ENV<PATH> // q{}),
+                    Str :$override = (%*ENV<RAKUISH_SH> // q{}),
+                    :@repos = repo-prefixes() --> Str) is export {
+    return $override if $override ne q{};
+
+    my $module = $module-file.IO.absolute.Str;
+
+    # ① 安装布局：模块在 <prefix>/sources/<HASH> 或 <prefix>/lib/...
+    for @repos -> $prefix0 {
+        my $prefix = $prefix0.IO.absolute.Str;
+        next unless $module.starts-with($prefix ~ '/sources/')
+                 or $module.starts-with($prefix ~ '/lib/');
+        my $cand = $prefix.IO.add('bin').add('rakuish-sh');
+        return $cand.Str if $cand.e;
+    }
+
+    # ② 源码树：<repo>/lib/Rakuish/Shell/Engine.rakumod → <repo>/bin/rakuish-sh
+    my $from-module = $module.IO.dirname.IO.parent.IO.parent.IO.parent
+        .add('bin').add('rakuish-sh');
+    return $from-module.Str if $from-module.e;
+
+    # ③ launcher 旁边（`rakuish` ↔ `rakuish-sh`）
+    my $from-program = $program.IO.absolute.IO.parent.add('rakuish-sh');
+    return $from-program.Str if $from-program.e;
+
+    # ④ PATH（zef / rakubrew 的 site/bin）
+    for $path.split(':') -> $dir {
+        next if $dir eq q{};
+        my $cand = $dir.IO.add('rakuish-sh');
+        return $cand.Str if $cand.e;
+    }
+
+    # ⑤ 都找不到 ⇒ 返回源码树推算路径（调用方会得到 127，消息里能看出找过哪里）
+    $from-module.Str
 }
 
 # ── 协议编解码 ──────────────────────────────────────────────────────

@@ -1,5 +1,18 @@
 # Rakuish 架构决策记录（v0.2 · 转向后）
 
+> ⛔ **历史文档（2026-10-13 的 v0.2 设计草案）—— 已被取代，不要按它实现。**
+>
+> 本文描述的是「默认按 shell 解析 / Raku 走 `eval` 逃逸层 / rakupp 常驻 pty」
+> 的旧方案。当前实现是：
+>
+> - **默认按 Raku 求值**；`!` / 自动回退 / 反引号走 shell（不是默认 shell）；
+> - shell 语义在**独立引擎进程** `bin/rakuish-sh` 里，**默认真 bash**，
+>   `%engine raku` 才切到自研 Raku shell 层（2026-11-05 架构转向）；
+> - 只跑 **Rakudo（MoarVM）**，rakupp 不再作为验收基线。
+>
+> 当前架构以 [`../HANDOFF.md`](../HANDOFF.md) §2 / §5.8 与
+> [`../README.md`](../README.md) 为准；本文仅留作决策历史。
+>
 > 基线文档：`rakuish-core-subset`（功能范围）/ `rakuish-agent-mode`（AI 接口）
 > / `rakuish-shell-design`（V 实现蓝图），三者均为 v0.1 草案。
 

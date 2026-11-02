@@ -26,7 +26,7 @@
 >    命令替换的**内层**不支持时外层照跑；
 > ③ 对拍工具新增「标记用例」机制（`#!unsupported`）⇒
 >    「不许跨引擎委托」这条规则本身也被**锁进对拍**。
-> **回归基线**：42 个 `.t` ⇒ **问题总数 0**；对拍 127 条 ⇒ stdout **0 差异**。
+> **回归基线**：42 个 `.t` ⇒ **问题总数 0**；对拍 126 条 ⇒ stdout **0 差异**。
 > 版本号 **0.9.0**。详见 §5.8.7.4 与 §7.7。
 
 ---
@@ -78,7 +78,15 @@ brace 展开住在**词法层**（切词之后、变量展开之前 —— 这�
 
 **2026-11-05 收尾**：引擎纯化全部完成（两个真 bug + 对拍「标记用例」机制 +
 文档 + 版本号 **0.9.0**）；回归基线 **42 个 `.t` ⇒ 问题总数 0**，
-对拍 **127 条 ⇒ stdout 0 差异**。详见 §5.8.7.4 与 §7.7。
+对拍 **126 条 ⇒ stdout 0 差异**。详见 §5.8.7.4 与 §7.7。
+
+**本轮修复（安装失败）**：`zef install .` 在测试阶段中止 —— `t/27-rc.t`
+不隔离调用方的 `NO_COLOR` / `RAKUISH_COLOR`（它们按设计**优先于 rc**）；
+另修掉 `eval-cell` 的「最后一个表达式是 Failure」留下的
+`unhandled Failure detected in DESTROY` 警告。另外修掉**安装后** `engine-path()`
+指向不存在的 `~/bin/rakuish-sh`（zef 把模块源码放在 `<前缀>/sources/<HASH>`）。
+版本号 **0.9.0 → 0.9.3**（0.9.1 / 0.9.2 修前三项；0.9.3 补 `api: 1`，否则
+Rakudo 解析器会优先加载带 `api<1>` 的旧 0.9.0）。详见 §7.8。
 
 ---
 
@@ -93,9 +101,9 @@ main：ed1582b（比 origin/main 领先 4 个提交）
 远端：https://gitee.com/skyter10086/rakuish.git   （2026-10-30 加）
 ```
 
-⚠ **推送状态（2026-11-05 实测）**：
-`origin/main` 停在 `f4b458c`，本地比它**领先 9 个提交**
-（`main` 上 4 个 + 开发分支上 5 个）⇒ **都还没 push**。
+⚠ **推送状态（2026-11-02 实测）**：
+`origin/main` 停在 `f4b458c`，本地比它**领先 10 个提交**
+（`main` 上 4 个 + 开发分支上 6 个）⇒ **都还没 push**。
 
 ⚠ **别在 `main` 上直接开发**：主线改动都走 `feat/native-shell-batch6`
 （原生 shell 层 / 引擎化这两批都在这条分支上）。
@@ -106,7 +114,7 @@ main：ed1582b（比 origin/main 领先 4 个提交）
 |---|---|---|
 | rakupp（Raku++） | `/home/zby/.rakupp/bin/rakupp` | **5.5.0**（2026-10-22；旧版 5.3.0） |
 | MoarVM raku | `/home/zby/.rakubrew/versions/moar-2026.09/install/bin/raku` | 2026.09 |
-| V | `/home/zby/v/v` | 0.5.2 `cdfaf29`（旧版 `8471a2a`） |
+| V | `/home/zby/v/v` | 0.5.2 `e999c32`（2026-11-02 实测） |
 
 **⚠️ `v` 命令不在 PATH 里**，直接写 `v` 会报 `command not found`。
 
@@ -142,7 +150,7 @@ bin/rakuish                 REPL 入口（35 行）
 bin/rakuish-sh              **shell 引擎**可执行文件（167 行）—— 见 §5.8
 lib/Rakuish/
   Loop.rakumod              REPL 主循环（2342 行）
-  Eval.rakumod              Raku 求值 + 报错美化（584 行）
+  Eval.rakumod              Raku 求值 + 报错美化（619 行）
   Slow.rakumod              shell 慢路径（外部命令）（361 行）
   Platform.rakumod          平台分支（NativeCall chdir）（203 行）
   Incomplete.rakumod        未闭合引号/块的续行检测（214 行）
@@ -153,10 +161,10 @@ lib/Rakuish/
     Arith.rakumod           算术展开求值器（`$((…))`）（662 行）
     Exec.rakumod            执行（posix_spawn/pipe/dup2）（1120 行）
     Session.rakumod         会话状态（跨格存活的变量表 + 退出码）（247 行）
-    Engine.rakumod          **引擎客户端**（协议编解码 / 环境回传）（222 行）
+    Engine.rakumod          **引擎客户端**（协议编解码 / 环境回传 / 引擎路径解析）（277 行）
     Heredoc.rakumod         heredoc 正文收集（**纯词法**，REPL 侧用）（56 行）
 docs/DESIGN.md              设计白皮书（实现依据）
-docs/ARCHITECTURE.md        架构说明
+docs/ARCHITECTURE.md        **旧 v0.2 架构草案**（历史，已被取代 —— 见文件头横幅）
 ```
 
 ⚠ **两个进程、两种语义**（2026-11-05 架构转向，§5.8）：
@@ -894,7 +902,7 @@ bash 的交互式行为是：**报错 + 这一条命令不执行 + 退出码非 
 - `t/40-shell-arith.t`（**期望值全部来自真 bash 5.3.9 实测**）
 - `t/41-shell-param.t`（同上）
 - **对拍工具**（**已入库**）：`bash tools/diff-check.sh` ——
-  `tools/diff-cases/*.txt`（**127 条用例**）分别喂给 bash 与 Rakuish，
+  `tools/diff-cases/*.txt`（**126 条用例**）分别喂给 bash 与 Rakuish，
   **stdout 严格比对**、stderr 只提示（已知两处措辞差异）。
   单独跑：`bash tools/diff-bash.sh <用例>` / `raku tools/diff-rakuish.raku <用例>`。
   本轮用它抓到了「复合赋值全失效」「除零不中止」两个 bug
@@ -1144,7 +1152,7 @@ REPL 端到端（`printf '!@raku echo from-raku\n!@bash echo from-bash\n' | raku
 | 3 | `t/35` / `t/39` / `t/40` 的断言改成**新行为** | ✅ |
 | 4 | `t/42` 补 `!@bash` / `!@raku` 的回归测试 | ✅（新增 3 组 subtest） |
 | 5 | `bash tools/run-all.sh` ⇒ **问题总数 0** | ✅（42 个 `.t`） |
-| 6 | `bash tools/diff-check.sh` ⇒ stdout **0 差异** | ✅（127 条用例） |
+| 6 | `bash tools/diff-check.sh` ⇒ stdout **0 差异** | ✅（126 条用例） |
 | 7 | 文档同步（本文 / `README.md` / `docs/DESIGN.md`） | ✅ |
 | 8 | `META6.json` 版本号 **0.8.0 → 0.9.0** | ✅ |
 
@@ -1206,7 +1214,7 @@ our Int $ABORT-CODE = 0;
 
 ⇒ 这样「不许跨引擎委托」这条规则本身也被**锁进对拍**了。
 
-**新增用例文件** `tools/diff-cases/unsupported.txt`（8 条）：
+**新增用例文件** `tools/diff-cases/unsupported.txt`（7 条）：
 子 shell / 复合命令 / `cd` / 管道里的 `export`、`unset`。
 
 ⚠ 对拍工具本身也修了两个真问题（不然新增的用例文件会让记录**错位**）：
@@ -1262,6 +1270,9 @@ our Int $ABORT-CODE = 0;
 MISSING: Env / Terminal::Print / IO::Prompt / Getopt::Long / JSON::Tiny / Pod::Simple
 可用：    Terminal::ANSIColor / File::Temp / JSON::Fast / NativeCall / OO::Monitors
 ```
+
+> **2026-11-02 复测**：`Getopt::Long` 已可用；`Env` / `IO::Prompt` /
+> `Terminal::Print` / `JSON::Tiny` / `Pod::Simple` 仍然缺。
 
 两个引擎一视同仁 ⇒ 是 **zef 装了但发行版没装完整标准库**，不是 rakupp 残缺。
 
@@ -1399,7 +1410,7 @@ MISSING: Env / Terminal::Print / IO::Prompt / Getopt::Long / JSON::Tiny / Pod::S
 - 新增 `t/40-shell-arith.t`（**期望值全部来自 bash 5.3.9 实测**）/
   `t/41-shell-param.t`（同上）；
 - 新增**对拍工具**（已入库）：`tools/diff-check.sh` + `tools/diff-bash.sh` +
-  `tools/diff-rakuish.raku` + 用例 `tools/diff-cases/*.txt`（**127 条**，含 8 条「标记用例」）
+  `tools/diff-rakuish.raku` + 用例 `tools/diff-cases/*.txt`（**126 条**，含 8 条「标记用例」）
   （同一用例文件分别喂 bash 与 Rakuish，**stdout 严格比对**）；
 - `META6.json` 版本号 0.6.0 → **0.7.0**（新增能力 = minor，按 semver），
   并把 `Rakuish::Shell::Arith` 加进 `provides`；
@@ -1433,6 +1444,42 @@ MISSING: Env / Terminal::Print / IO::Prompt / Getopt::Long / JSON::Tiny / Pod::S
 ⚠ 另有一条 Raku 的坑值得记：**正则字面量里 `#` 是注释起始符** ⇒
 `/\s+\#!unsupported/` 直接编译失败（`Unrecognized regex metacharacter !`）。
 ⇒ 对拍脚本改用 `rindex` + `substr`（字符串操作，绕开正则）。
+
+---
+
+## 7.8 本轮修复：`zef install` 中止 + eval 的 unhandled Failure + 安装后 engine-path
+
+| # | 缺陷 | 位置 | 症状 | 状态 |
+|---|---|---|---|---|
+| 35 | **测试泄漏调用方环境变量** —— `t/27-rc.t` 假定 `NO_COLOR` / `RAKUISH_COLOR` 未设置 | `t/27-rc.t` | `zef install .` 在测试阶段中止：`rc color=true -> 欢迎语有 ANSI` 失败（`NO_COLOR=1` 按设计**优先于 rc**）。同理，CI / 编辑器 / `zef` 的 wrapper 只要设了这两个变量就假失败 | ✅ 已修（测试开头保存并清掉 `NO_COLOR` / `RAKUISH_COLOR`，`END` 原样恢复） |
+| 36 | **最后一个表达式是 Failure 时留下 unhandled Failure** | `lib/Rakuish/Eval.rakumod::eval-cell` | `my @a=(1,2,3); @a<0>` → 异常已归为「下标错误」，但稍后 GC 打 `WARNING: unhandled Failure detected in DESTROY`（污染 REPL / 测试输出；`t/24` 稳定复现） | ✅ 已修（`wrap-eval-source`：`my $x = do { 源码 }; __eval-wrap($x)` ⇒ 赋值上下文不 sink Failure；拆包后把 Failure 当错误并先 `.Bool` 标记 handled） |
+| 37 | **安装后 `engine-path()` 找不到 `rakuish-sh`** | `lib/Rakuish/Shell/Engine.rakumod::engine-path` | `zef install` 后 `!cmd` 一律 `exit 127`。根因：zef / raku-pm 把模块源码放在 `<前缀>/sources/<HASH>`，旧实现按 `$?FILE` 的父目录推算 ⇒ `~/bin/rakuish-sh`（不存在） | ✅ 已修（优先级：`RAKUISH_SH` → `<prefix>/bin`（由 `$*REPO` 的 Installation prefix 推）→ 源码树 → launcher 同目录 → `PATH`；`t/42` 新增 3 条安装布局断言） |
+| 38 | **`META6.json` 缺 `api` ⇒ 旧安装遮住新版** | `META6.json` | 装上 0.9.2 后 `raku -M Rakuish::Shell::Engine` 仍加载 **0.9.0**（`$*REPO.resolve` 返回 `0.9.0` / `api v1`）；`!cmd` 继续 127。旧 0.5.0 / 0.9.0 的安装记录带 `api<1>`，而新版本没有 api ⇒ 解析器优先选 api 组 | ✅ 已修（`META6.json` 加 `"api": "1"`，版本 **0.9.3**；重装后解析到 0.9.3） |
+
+**验收**：
+
+```bash
+bash tools/run-all.sh          # 42 个 .t，问题总数 0
+zef install --force-install .  # 测试阶段通过，安装成功
+
+# 安装后的引擎路径与一次真实执行（在仓库外跑，确保用的是安装产物）
+cd /tmp && raku -M Rakuish::Shell::Engine -e '
+    say engine-path(); say engine-path().IO.e;
+    my $r = run-engine("echo installed-ok", :capture(True));
+    say "{$r.code}:{$r.stdout.trim}"'
+# ⇒ /home/zby/.raku-pm/site/bin/rakuish-sh
+# ⇒ True
+# ⇒ 0:installed-ok
+```
+
+⚠ **为什么 `t/27` 的失败只在 `zef install` 里出现**：`tools/run-all.sh`
+通常从开发者 shell 启动（没设 `NO_COLOR`），而 `zef` 的测试进程继承了
+调用方环境。**测试读环境变量 ⇒ 必须自己隔离它**，不能假定外部干净。
+
+⚠ **`eval-cell` 的包装为什么必要**：Raku 的块返回值若最后一个是 Failure，
+运行时会 FATALIZE 并把 Failure 留在废弃帧里 —— 即使 `try` 已经接住异常，
+GC 仍会警告。`my $x = do { … }` **不是** sink 上下文，Failure 会被正常赋给
+`$x`；再用非 Failure 的包装对象返回，就不会有未处理的 Failure。
 
 ---
 

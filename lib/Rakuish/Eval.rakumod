@@ -223,6 +223,28 @@ our sub __shellq__(Str $cmd --> Str) is export {
     $out.subst(/\n+$/, '', :g)
 }
 
+# EVAL 的返回值包装。见 wrap-eval-source 的注释。
+my class EvalWrap { has $.value }
+
+our sub __eval-wrap($v) { EvalWrap.new(:value($v)) }
+
+# 把要 EVAL 的源码包成：
+#
+#     my $__rakuish-eval = do { <源码>
+#     }; Rakuish::Eval::__eval-wrap($__rakuish-eval)
+#
+# 为什么不能直接 `EVAL($src)`：
+#   EVAL 块的**最后一个表达式**就是 EVAL 的返回值。若它是 Failure
+#   （例：`my @a=(1,2,3); @a<0>`），MoarVM 会 FATALIZE（抛异常）并把那个
+#   Failure 留在已废弃的帧里 —— 即使 `try` 已经接住异常，后续 GC 仍会打
+#   `WARNING: unhandled Failure detected in DESTROY`（污染 REPL 与测试输出）。
+#   赋值上下文 `my $x = do { … }` **不会** sink Failure；再用一个非 Failure
+#   的包装对象返回，就不会留下未处理的 Failure。拆包在 eval-cell 里做。
+sub wrap-eval-source(Str $src --> Str) {
+    'my $__rakuish-eval = do { ' ~ $src ~ "\n"
+        ~ '}; Rakuish::Eval::__eval-wrap($__rakuish-eval)'
+}
+
 our sub eval-cell(Str $src, Int :$index = 0, LexState :$state --> CellResult) is export {
     my $accumulate = $state.defined;
     my $raw = $src;
@@ -240,17 +262,30 @@ our sub eval-cell(Str $src, Int :$index = 0, LexState :$state --> CellResult) is
         my $trial = "no worries;\n" ~ $eval-src;
         my $sink = CapturingOut.new;
         my $*OUT = $sink;
-        $v = try { EVAL($trial) };
+        $v = try { EVAL(wrap-eval-source($trial)) };
         $cap = $sink.cap.join;
     }
     else {
         # 旧行为：直接打到真实 stdout，不捕获（magic 走这，其跨 cell 状态靠 %STORE）
-        $v = try { EVAL($eval-src) };
+        $v = try { EVAL(wrap-eval-source($eval-src)) };
     }
 
     # 注意：`try` 失败时返回**未定义值**，所以只能看 `$!`判断成败（Platform 规则 1）。
     if $! {
         return CellResult.new(:ok(False), :value(Nil), :error($!), :source($src), :index($index), :extra-output(q{}));
+    }
+
+    # 拆包（见 wrap-eval-source）。最后一个表达式是 Failure 时，赋值上下文
+    # 不会 sink 它 ⇒ 这里把它当**错误**处理，并先标记 handled，避免 GC 时
+    # 打 "unhandled Failure detected in DESTROY"。
+    if $v ~~ EvalWrap {
+        my $val = $v.value;
+        if $val ~~ Failure {
+            my $ex = $val.exception;
+            $val.Bool;      # 标记已处理（.Bool 只做处置，不抛）
+            return CellResult.new(:ok(False), :value(Nil), :error($ex), :source($src), :index($index), :extra-output(q{}));
+        }
+        $v = $val;
     }
 
     my $delta = q{};

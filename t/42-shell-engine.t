@@ -80,6 +80,46 @@ subtest "引擎可执行文件在", {
     ok engine-path().ends-with('rakuish-sh'), '路径指向 rakuish-sh';
 }
 
+# ⚠ 回归：zef / raku-pm 把**模块源码**放在 `<安装前缀>/sources/<HASH>`，
+#   不是 `<前缀>/lib/Rakuish/...`。旧实现按 `$?FILE` 的父目录推算 ⇒ 安装后
+#   得到 `~/bin/rakuish-sh`（不存在）⇒ 所有 `!cmd` exit 127。
+subtest 'engine-path：安装布局（sources/<hash>）', {
+    my $root = $*TMPDIR.add('rakuish-inst-' ~ $*PID);
+    my $src  = $root.add('sources');
+    my $bin  = $root.add('bin');
+    $src.mkdir;
+    $bin.mkdir;
+    my $mf  = $src.add('HASH');
+    my $exe = $bin.add('rakuish-sh');
+    $mf.spurt(q{});
+    $exe.spurt(q{});
+
+    is engine-path(:module-file($mf.Str),
+                   :program($root.add('cli').add('rakuish.raku').Str),
+                   :path(q{}), :override(q{}), :repos([$root.Str])).Str,
+       $exe.Str,
+       '模块在 <prefix>/sources/<hash> ⇒ <prefix>/bin/rakuish-sh';
+
+    is engine-path(:module-file($mf.Str),
+                   :program($root.add('cli').add('rakuish.raku').Str),
+                   :path($bin.Str), :override(q{}), :repos([])).Str,
+       $exe.Str,
+       '仓库里找不到时回退 PATH';
+
+    is engine-path(:module-file($mf.Str),
+                   :program('/no/such/rakuish.raku'),
+                   :path($bin.Str), :override('/custom/rakuish-sh'),
+                   :repos([$root.Str])).Str,
+       '/custom/rakuish-sh',
+       'RAKUISH_SH 显式覆盖优先';
+
+    $mf.unlink;
+    $exe.unlink;
+    $src.rmdir;
+    $bin.rmdir;
+    $root.rmdir;
+}
+
 # ══════════════════════════════════════════════════════════════════════
 # ② 引擎客户端
 # ══════════════════════════════════════════════════════════════════════
