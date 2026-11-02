@@ -69,12 +69,16 @@ Expand 层为此**重写**成「片段模型」（每个片段记住自己来自
 brace 展开住在**词法层**（切词之后、变量展开之前 —— 这正是 bash 的顺序）。
 详见 §5.6。
 
-**2026-11-05 追加（🚧 进行中）**：**架构转向** —— shell 语义搬进**独立的引擎进程**
+**2026-11-05 追加（✅ 已完成）**：**架构转向** —— shell 语义搬进**独立的引擎进程**
 （默认**真 bash**；`%engine raku` 可切到本项目自研的 Raku shell 层）。
 ⇒ REPL 进程里现在**一行 libc 调用都没有**，而且 shell 语义 100% 准。
-配套在做**引擎纯化**：raku 引擎**不许**偷偷把整行交给 `sh -c`，
+配套的**引擎纯化**也已完成：raku 引擎**不许**偷偷把整行交给 `sh -c`，
 不支持就**明确报错 + 退出码 2 + 委托提示**（`!@bash …`）。
 详见 §5.8 与 §5.8.7。
+
+**2026-11-05 收尾**：引擎纯化全部完成（两个真 bug + 对拍「标记用例」机制 +
+文档 + 版本号 **0.9.0**）；回归基线 **42 个 `.t` ⇒ 问题总数 0**，
+对拍 **127 条 ⇒ stdout 0 差异**。详见 §5.8.7.4 与 §7.7。
 
 ---
 
@@ -84,9 +88,17 @@ brace 展开住在**词法层**（切词之后、变量展开之前 —— 这�
 
 ```
 位置：WSL  ~/Rakuish          （= /home/zby/Rakuish）
-分支：main
-远端：https://gitee.com/skyter10086/rakuish.git   （2026-10-30 加；此前 52 次提交只在本机）
+当前分支：feat/native-shell-batch6     （开发分支，**未 push**）
+main：ed1582b（比 origin/main 领先 4 个提交）
+远端：https://gitee.com/skyter10086/rakuish.git   （2026-10-30 加）
 ```
+
+⚠ **推送状态（2026-11-05 实测）**：
+`origin/main` 停在 `f4b458c`，本地比它**领先 9 个提交**
+（`main` 上 4 个 + 开发分支上 5 个）⇒ **都还没 push**。
+
+⚠ **别在 `main` 上直接开发**：主线改动都走 `feat/native-shell-batch6`
+（原生 shell 层 / 引擎化这两批都在这条分支上）。
 
 ### 1.2 工具链（路径务必照抄，都不在 PATH 里）
 
@@ -126,22 +138,36 @@ cd ~/Rakuish/v && /home/zby/v/v -o rakuish . && ./rakuish --selftest && ./rakuis
 ### 2.1 模块划分
 
 ```
-bin/rakuish                 入口
+bin/rakuish                 REPL 入口（35 行）
+bin/rakuish-sh              **shell 引擎**可执行文件（167 行）—— 见 §5.8
 lib/Rakuish/
-  Loop.rakumod              REPL 主循环（2199 行）
-  Eval.rakumod              Raku 求值 + 报错美化（580 行）
-  Slow.rakumod              shell 慢路径（外部命令）（310 行）
+  Loop.rakumod              REPL 主循环（2342 行）
+  Eval.rakumod              Raku 求值 + 报错美化（584 行）
+  Slow.rakumod              shell 慢路径（外部命令）（361 行）
   Platform.rakumod          平台分支（NativeCall chdir）（203 行）
   Incomplete.rakumod        未闭合引号/块的续行检测（214 行）
-  Shell/
-    Lexer.rakumod           原生 shell 层 · 词法（引号边界）
-    Parser.rakumod          原生 shell 层 · 语法（管道/命令/重定向/&&/||）
-    Expand.rakumod          原生 shell 层 · 展开（变量/引号/glob）
-    Exec.rakumod            原生 shell 层 · 执行（posix_spawn/pipe/dup2）
-    Session.rakumod         原生 shell 层 · 会话状态（跨格存活的变量表）
+  Shell/                    ← **raku 引擎**（自研 shell 层）
+    Lexer.rakumod           词法（引号边界 / brace 展开 / heredoc 探测）（1204 行）
+    Parser.rakumod          语法（管道/命令/重定向/&&/||）（287 行）
+    Expand.rakumod          展开（变量/引号/glob/参数展开）（1487 行）
+    Arith.rakumod           算术展开求值器（`$((…))`）（662 行）
+    Exec.rakumod            执行（posix_spawn/pipe/dup2）（1120 行）
+    Session.rakumod         会话状态（跨格存活的变量表 + 退出码）（247 行）
+    Engine.rakumod          **引擎客户端**（协议编解码 / 环境回传）（222 行）
+    Heredoc.rakumod         heredoc 正文收集（**纯词法**，REPL 侧用）（56 行）
 docs/DESIGN.md              设计白皮书（实现依据）
 docs/ARCHITECTURE.md        架构说明
 ```
+
+⚠ **两个进程、两种语义**（2026-11-05 架构转向，§5.8）：
+REPL 进程里**只有 Raku 语义**（`$` 永远是 Raku 变量）；
+shell 语义全在**引擎进程**里（默认真 bash，`%engine raku` 切到上面 `Shell/` 那一套）。
+⇒ `Shell::Exec`（唯一做裸 libc 调用的模块）**只跑在引擎进程里**，
+REPL 侧**不许** `use` 它（§8 的硬规矩）。
+
+⚠ **`Shell::Heredoc` 为什么要单独拆出来**：
+REPL 只需要「这一行有没有 heredoc、正文到哪结束」，
+**不需要**执行层 ⇒ 不用 `use Shell::Exec` ⇒ REPL 进程里一行 libc 调用都没有 ✓
 
 ### 2.2 输入分类（kind-of）—— 理解本项目的关键
 
@@ -149,8 +175,9 @@ docs/ARCHITECTURE.md        架构说明
 
 | 输入 | 去向 |
 |---|---|
-| `%help` `%time` `%load` `%run` `%quit` `%exit` `%repl` `%cd` `%hist` | magic 命令（**9 个**，其余当 Raku） |
+| `%help` `%time` `%load` `%run` `%quit` `%exit` `%repl` `%cd` `%hist` `%engine` | magic 命令（**10 个**，其余当 Raku） |
 | `!cmd` | shell 直通，流式输出到终端 |
+| `!@bash cmd` / `!@raku cmd` | **逐行指定引擎**（`@` 起头不可能与真实命令冲突） |
 | `` `cmd` `` | **shellq**：执行后捕获 stdout 存进 `%STORE<_>`，显示于 `Out[n]` |
 | `eval "..."` / `raku { }` | 逃逸层 → Raku |
 | 其它裸词 | 判别式：像 Raku 就走 Raku，否则走 shell |
@@ -1434,6 +1461,10 @@ MISSING: Env / Terminal::Print / IO::Prompt / Getopt::Long / JSON::Tiny / Pod::S
       会把 REPL 进程拖进崩溃风险（要什么纯逻辑就单独拆模块，见 `Shell::Heredoc`）
 - [ ] **新写 bash 语义 ⇒ 必须做 bash 对拍**（§5.7.4 的脚本）——
       静默失效（不报错、结果错）只能靠对拍抓出来
+- [ ] **新写「不支持的语法」⇒ 在 `tools/diff-cases/unsupported.txt` 里加一条
+      标记用例**（行尾 `  #!unsupported`）——
+      不支持的写法**必须**被「明确报错 + 退出码 2」锁住，
+      不能悄悄变成另一种结果（§5.8.7.4）
 - [ ] **不许跨引擎委托** —— raku 引擎不支持的语法 ⇒ **明确报错 + 退出码 2 + 委托提示**，
       绝不偷偷交给 bash/sh（§5.8.7.1）；跨引擎只能走显式委托命令 `!@bash …` / `!@raku …`
 - [ ] 改命令替换（`$(...)`）前，**先读 §5.8.7.4 修复②**（内层不支持 ⇒ 外层也要中止）

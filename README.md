@@ -199,6 +199,12 @@ zef uninstall Rakuish
 安装后依赖 `Prompt`（行编辑器 / TAB 补全）与 `Commands`（magic 分发）会一并装上；
 `bin/rakuish` 会被装到 Raku 的 bin 目录，直接进入 PATH。
 
+⚠ **还有第二个可执行文件**：`bin/rakuish-sh` —— **shell 引擎**
+（REPL 把 shell 命令交给它跑，默认真 bash；见下面「架构」一节）。
+它与 `bin/rakuish` 一起安装（`META6.json` 的 `bin` 字段里有两个）。
+⚠ `Rakuish::Shell::Engine::engine-path()` 是按**模块自身位置**推算引擎路径的
+（`<根>/bin/rakuish-sh`）⇒ 从任意目录调用都找得到，不依赖 cwd ✓
+
 > 注意：本项目**只支持 Linux**（LineEditor 依赖真实 pty，且 `%run` 走真 `sh`）。
 
 ## 核心设计（摘要，详见设计文档）
