@@ -239,8 +239,59 @@ our sub run-script-file(Str $path --> SlowResult) is export {
     my $f = $path.IO;
     return SlowResult.new(:code(127), :found(False)) unless $f.e;
 
-    my $r = run-shell(q{sh } ~ sh-quote($path), :capture(False));
+    my $r = run-shell(script-interpreter($path) ~ ' ' ~ sh-quote($path), :capture(False));
     SlowResult.new(:code($r.code), :found($r.found), :passed(False))
+}
+
+# ── 跑脚本用哪个解释器 ────────────────────────────────────────────────
+#
+# 判据（按顺序）：
+#
+#   ① **shebang**（`#!`）—— 最权威，脚本自己说了算
+#      `#!/bin/bash` → bash      `#!/usr/bin/env bash` → bash
+#      `#!/usr/bin/env python3` → python3
+#   ② 后缀 `.sh` → **bash**
+#   ③ 其它 → `sh`
+#
+# ⚠⚠ **为什么 `.sh` 要用 bash 而不是 `sh`**：
+#   本机 `/bin/sh` 是 **dash**（实测：`ls -l /bin/sh` → dash），
+#   dash 不是 POSIX 之外的 bash：没有 brace 展开 `{a,b}`、
+#   没有 `[[ ]]`、没有 `local`、数组行为也不同。
+#   → 脚本写的是 bash 语法却用 dash 跑 ⇒ 静默跑出**另一种结果**
+#   （这是「同��份脚本在别人机器上行为不同」的经典来源）。
+#   → `.sh` 一律用 bash；写了 `#!/bin/sh` 的**尊重它**（脚本自己要求的）。
+#
+# ⚠ 环境变量是**单向继承**的：REPL 的 `%*ENV` + 会话变量 → 脚本进程；
+#   脚本里的 `export` **不回传**（子进程改不了父进程的环境）。
+#   这跟 docker exec / make 的惯例一致。
+our sub script-interpreter(Str $path --> Str) is export {
+    my $f = $path.IO;
+    return 'sh' unless $f.e;
+
+    my $first = q{};
+    try {
+        # ⚠ 用 `.lines[0]` 而不是 `getline`：MoarVM 的 `IO::Handle`
+        #   **没有** `getline` 方法（只有 `readline`）⇒ 直接调会抛
+        #   "No such method 'getline'"（实测）。
+        #   `.lines` 是惰性的，取 [0] 只会读第一行 ✓
+        $first = $f.lines[0] // q{};
+    }
+    if $first.starts-with('#!') {
+        my @w = $first.substr(2).trim.words;
+        if @w.elems {
+            # `#!/usr/bin/env bash` → 取 env 后面的那个
+            my $base = @w[0];
+            if ($base eq '/usr/bin/env' or $base eq '/bin/env')
+            and @w.elems > 1 {
+                return @w[1];
+            }
+            return $base;
+        }
+    }
+
+    my $ext = $f.extension;
+    return 'bash' if $ext eq 'sh';
+    'sh'
 }
 
 # ── 行数统计 ──────────────────────────────────────────────────────────

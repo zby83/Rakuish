@@ -750,11 +750,15 @@ our sub shell-candidate(Str $src --> Str) is export {
     executable-in-path($w)
 }
 
-# 转交 shell 时打一行暗色标记：让用户看见「这一行被 Rakuish 判给了 shell」，
+# 转交 shell 时打一行标记：让用户看见「这一行被 Rakuish 判给了 shell」，
 # 而不是以为自己在跑 Raku。顺带把解析到的绝对路径显示出来，方便核对。
+#
+# ⚠ 用**黄色**而不是暗色：这一行是「语义换了」的提示，必须一眼看见
+#   （用户反馈：暗色的 `[shell]` 几乎看不见 ⇒ 以为还在跑 Raku）。
+#   文本本身保持 `[shell]`（t/29 断言的就是它）。
 our sub shell-note(Str $exe, Bool :$color = False --> Str) is export {
     my $tag = q{[shell] };
-    $tag = $C-DIM ~ $tag ~ $C-RESET if $color;
+    $tag = $C-YELLOW ~ $tag ~ $C-RESET if $color;
     $tag ~ $exe
 }
 
@@ -2040,7 +2044,10 @@ our sub run-magic(Str $line) is export {
     }
 
     my $t0 = now;
-    my $res = run-shell(q{sh } ~ sh-quote($f.Str), :capture(True));
+    # ⚠ 解释器由 **shebang / 后缀**决定（见 Slow::script-interpreter）：
+    #   `.sh` 走 **bash**（不是 dash！dash 没有 brace 展开、没有 [[ ]]）。
+    my $res = run-shell(script-interpreter($f.Str) ~ ' ' ~ sh-quote($f.Str),
+                        :capture(True));
     my $dt = (now - $t0).Real;
 
     if $want-numbers && $res.stdout.trim ne q{} {
