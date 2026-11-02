@@ -96,14 +96,15 @@ Rakudo 解析器会优先加载带 `api<1>` 的旧 0.9.0）。详见 §7.8。
 
 ```
 位置：WSL  ~/Rakuish          （= /home/zby/Rakuish）
-当前分支：feat/native-shell-batch6     （开发分支，**未 push**）
-main：ed1582b（比 origin/main 领先 4 个提交）
+当前分支：feat/native-shell-batch6     （已 push）
+main：与 origin/main 同步（fast-forward，无独立提交）
 远端：https://gitee.com/skyter10086/rakuish.git   （2026-10-30 加）
 ```
 
-⚠ **推送状态（2026-11-02 实测）**：
-`origin/main` 停在 `f4b458c`，本地比它**领先 10 个提交**
-（`main` 上 4 个 + 开发分支上 6 个）⇒ **都还没 push**。
+⚠ **推送状态（2026-11-02 更新）**：
+`main` 与 `feat/native-shell-batch6` **都已 push** 到 Gitee，且两者指向
+**同一个提交**（`main` 由 `feat/native-shell-batch6` fast-forward 而来）。
+（历史记录：`origin/main` 曾停在 `f4b458c`，本地曾领先 10 个提交。）
 
 ⚠ **别在 `main` 上直接开发**：主线改动都走 `feat/native-shell-batch6`
 （原生 shell 层 / 引擎化这两批都在这条分支上）。
