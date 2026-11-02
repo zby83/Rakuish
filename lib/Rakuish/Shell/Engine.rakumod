@@ -17,13 +17,16 @@ use Rakuish::Slow;
 #    shell 语义（展开 / 管道 / heredoc / glob / 算术…）全在引擎那边。
 #    「一个进程两套语法」的混乱从根上没了。
 #
-# ── 引擎有两个实现 ──────────────────────────────────────────────────
+# ── 引擎有两个 **shell 后端** ────────────────────────────────────────
 #
-#   bash  —— 真 bash（`bash -c`）：**语义 100% 准、零维护**（默认）
-#   raku  —— 本项目自己实现的 Raku shell 层（Lexer/Parser/Expand/Arith/Exec）：
-#            不依赖系统 bash，但只覆盖 bash 的一部分
+#   bash    —— 真 bash（`bash -c`）：**语义 100% 准、零维护**（默认）
+#   native  —— 本项目自己实现的 Raku shell 层（Lexer/Parser/Expand/Arith/Exec）：
+#              不依赖系统 bash，但只覆盖 bash 的一部分
 #
-# 切换：`%engine raku` / `%engine bash`（见 Loop 的 magic 命令）。
+#   ⚠ `native` 是**用 Raku 实现的 shell**，不是 Raku 求值器；
+#     裸输入仍然在 REPL 进程里走 Raku `EVAL`，与 `%shell` 无关。
+#
+# 切换：`%shell native` / `%shell bash`（见 Loop 的 magic 命令）。
 #
 # ── 协议 ────────────────────────────────────────────────────────────
 #
@@ -50,14 +53,14 @@ use Rakuish::Slow;
 #     REPL 拿它跟自己的环境**求差** ⇒ 会话变量能跨格存活
 #
 #   为什么回传**整个环境**而不是「差量」：
-#   引擎是 bash 的话，它没法知道「用户 export 了哪些」——
+#   后端是 bash 的话，它没法知道「用户 export 了哪些」——
 #   唯一能拿到的就是 bash 进程结束时的完整环境。
 #   求差这步放在 REPL 侧做（REPL 知道哪些是**会话变量**）。
 
 # ⚠ `our` 变量默认**不导出** —— 要给别的模块用必须写 `is export`
-#   （否则调用方报 "Variable '$ENGINE' is not declared"）。
-our Str $ENGINE is export = 'bash';        # 当前引擎（%engine magic 改它）
-our @ENGINES is export = ('bash', 'raku'); # 可选的引擎
+#   （否则调用方报 "Variable '$SHELL-BACKEND' is not declared"）。
+our Str $SHELL-BACKEND is export = 'bash';              # 当前 shell 后端（%shell 改它）
+our @SHELL-BACKENDS is export = ('bash', 'native');     # 可选的 shell 后端
 
 # 协议分隔符（NUL）
 our Str $SEP = "\0";
@@ -180,9 +183,10 @@ our sub temp-path(Str $tag --> Str) is export {
 # （保留流式输出与 ANSI 颜色 —— 与 `Slow::run-shell` 的直通路径同理）。
 our sub run-engine(Str $line, Hash $bodies = Hash.new,
                    Bool :$capture = False,
-                   Str :$engine = q{} --> SlowResult) is export {
-    # `$engine` = 逐行指定的引擎（`!@bash …` / `!@raku …`）；空 = 用当前引擎
-    my $eng = $engine ne q{} ?? $engine !! $ENGINE;
+                   Str :$backend = q{} --> SlowResult) is export {
+    # `$backend` = 逐行指定的 shell 后端（`!@bash …` / `!@native …`）；
+    # 空 = 用当前后端（`%shell` 设的那个）
+    my $backend-name = $backend ne q{} ?? $backend !! $SHELL-BACKEND;
     my $exe = engine-path();
     unless $exe.IO.e {
         return SlowResult.new(:code(127), :found(False));
@@ -192,7 +196,7 @@ our sub run-engine(Str $line, Hash $bodies = Hash.new,
     my $inpath  = temp-path('in');
 
     my @argv = ($exe,
-                '--engine', $eng,
+                '--backend', $backend-name,
                 '--last-status', last-status().Str,
                 '--env-out', $envpath,
                 '--in', $inpath);

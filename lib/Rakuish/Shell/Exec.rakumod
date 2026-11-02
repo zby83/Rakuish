@@ -110,7 +110,7 @@ class Plan is export {
 # ⚠ 模块级变量：Rakuish 是单线程顺序执行 REPL，一行一行来 ⇒ 安全。
 our Str $INNER-ERR = q{};
 
-# 「这一行 raku 引擎跑不了」的退出码。0 = 没中止；2 = bash 的语法错误码。
+# 「这一行 native 后端跑不了」的退出码。0 = 没中止；2 = bash 的语法错误码。
 #
 # 为什么需要它（2026-11-05）：**命令替换的内层**不支持时，
 # 错误发生在**内层**，而外层（`echo $( (echo a) )`）只是把内层的
@@ -480,16 +480,16 @@ sub strip-leading-tabs(Str $s --> Str) {
     $out
 }
 
-# ── 「这个引擎不支持」⇒ **明确报错**，不偷偷交给 bash/sh ─────────────
+# ── 「这个后端不支持」⇒ **明确报错**，不偷偷交给 bash/sh ─────────────
 #
 # ⚠⚠ **这里曾经是 `fall-back-to-sh`**（整行交 `sh -c`）——
-#   那是「**在一个引擎里干另一个引擎的活**」：
-#   · raku 引擎于是永远只是「近似 bash」（bash 的特性要一个个自己补）；
+#   那是「**在一个后端里干另一个后端的活**」：
+#   · native 后端于是永远只是「近似 bash」（bash 的特性要一个个自己补）；
 #   · 更糟的是**静默**：本机 `/bin/sh` 是 **dash**，它与 bash 的差异
 #     （没有 brace 展开、没有 `[[ ]]`、数组行为不同…）会**悄悄泄漏**进来
 #     —— 用户写的是 bash 语法，跑出来的却是另一种结果。
 #
-# → 现在：**明确报错 + 告诉用户怎么委托**（`!@bash ...` 或 `%engine bash`）。
+# → 现在：**明确报错 + 告诉用户怎么委托**（`!@bash ...` 或 `%shell bash`）。
 #
 # 退出码取 **2**（bash 的语法错误码就是 2）。
 our sub fail-unsupported(Str $why, Bool :$capture = False --> SlowResult) is export {
@@ -497,9 +497,9 @@ our sub fail-unsupported(Str $why, Bool :$capture = False --> SlowResult) is exp
     #   这一行可能是**命令替换的内层** ⇒ 外层要跟着中止
     #   （否则外层 echo 照跑、退出码 0 —— 错）。
     $ABORT-CODE = 2;
-    my $msg = "raku 引擎不支持这一行：$why\n"
-             ~ "  这一行要的是 bash 的语义 —— 用 `!@bash ...` **委托**给 bash 引擎，\n"
-             ~ "  或 `%engine bash` 把默认引擎切过去。\n";
+    my $msg = "native 后端不支持这一行：$why\n"
+             ~ "  这一行要的是 bash 的语义 —— 用 `!@bash ...` **委托**给 bash 后端，\n"
+             ~ "  或 `%shell bash` 把默认 shell 后端切过去。\n";
     if $capture {
         return SlowResult.new(:code(2), :found(True), :passed(True),
                               :out($msg), :stdout(q{}), :stderr($msg));
@@ -840,7 +840,7 @@ our sub run-shell-line(Str $line, Hash $bodies = Hash.new,
     # 第一遍：预扫描（只判断，不执行、不改真表）
     #
     # ⚠ 这一遍的结论叫「need-sh」，但**现在没有 sh 了** ——
-    #   它变成「这一行 raku 引擎跑不了」⇒ 明确报错（fail-unsupported）。
+    #   它变成「这一行 native 后端跑不了」⇒ 明确报错（fail-unsupported）。
     #   `$need-sh-why` 记下**原因**（报错要说人话）。
     my $need-sh = False;
     my $need-sh-why = q{这一行需要 bash 的语义};
@@ -1028,7 +1028,7 @@ our sub run-shell-line(Str $line, Hash $bodies = Hash.new,
             @plans.push: Plan.new(:argv(@argv-snap), :redirs(@redirs-snap));
         }
 
-        # ── 「raku 引擎跑不了这一行」⇒ **中止这一行** ─────────────
+        # ── 「native 后端跑不了这一行」⇒ **中止这一行** ─────────────
         #
         # ⚠ 什么时候会置上这个标记？
         #   · **命令替换的内层**不支持（`echo $( (echo a) )`）——

@@ -15,12 +15,12 @@
 #
 # ① **普通用例** ⇒ stdout 必须与真 bash **逐条一致**。
 #
-# ② **标记用例**（行尾带 `  #!unsupported`）⇒ 这条语法 raku 引擎
+# ② **标记用例**（行尾带 `  #!unsupported`）⇒ 这条语法 native 后端
 #    **还没实现** ⇒ 不比对 stdout，改为断言「raku 侧**明确报错**了」
 #    （退出码 2 + 文本里有「不支持」）。
 #
 #    ⚠ 为什么要这一类（2026-11-05 引擎纯化）：
-#      引擎纯化之后 raku 引擎**不再**把不支持的语法偷偷交给 `sh -c`
+#      引擎纯化之后 native 后端**不再**把不支持的语法偷偷交给 `sh -c`
 #      （本机 `/bin/sh` 是 dash，差异会静默泄漏）⇒
 #      不支持的用例**必然**与 bash 不同。
 #      与其让工具一直报 DIFF（噪声），不如把「不支持」也**变成断言** ——
@@ -45,7 +45,7 @@ for f in "${files[@]}"; do
     bash tools/diff-bash.sh "$f" > "tmp/.diff-bash.out"
     "$R" tools/diff-rakuish.raku "$f" > "tmp/.diff-rakuish.out"
 
-    # 标记用例的行号（raku 引擎不支持的那些）
+    # 标记用例的行号（native 后端不支持的那些）
     # ⚠ 排除**注释行**（`grep -v '^[0-9]*:[[:space:]]*#'`）——
     #   用例文件的说明文字里也可能出现 `#!unsupported` 这个词。
     grep -n '#!unsupported' "$f" | grep -v '^[0-9]*:[[:space:]]*#' \

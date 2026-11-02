@@ -1,6 +1,6 @@
-# tools/diff-cases/unsupported.txt —— **raku 引擎不支持**的语法
+# tools/diff-cases/unsupported.txt —— **native 后端不支持**的语法
 #
-# 这一批用例断言的是**反面**语义：这些写法 raku 引擎**还没实现**，
+# 这一批用例断言的是**反面**语义：这些写法 native 后端**还没实现**，
 # 所以它必须**明确报错 + 退出码 2 + 给出委托提示**，
 # **绝不**偷偷把整行交给 `sh -c`（本机 `/bin/sh` 是 dash，
 # 差异会静默泄漏 —— 用户写 bash 语法却跑出另一种结果，比明确报错更糟）。
@@ -13,18 +13,18 @@
 # ⚠ 这些用例在**真 bash** 里大多能正常跑（所以 bash 侧的 stdout 有内容）——
 #   这正是重点：差异必须是**显式**的（明确报错），不是**静默**的。
 
-# 子 shell `( … )` —— bash 支持，raku 引擎还没实现
+# 子 shell `( … )` —— bash 支持，native 后端还没实现
 echo $( (echo a) )  #!unsupported
 ( echo a )  #!unsupported
 
-# 复合命令 `{ …; }` —— bash 支持，raku 引擎还没实现
+# 复合命令 `{ …; }` —— bash 支持，native 后端还没实现
 { echo a; }  #!unsupported
 
-# shell 内建 `cd` —— raku 引擎还没实现（会话内建只做了 export / unset / 赋值）
+# shell 内建 `cd` —— native 后端还没实现（会话内建只做了 export / unset / 赋值）
 cd /tmp  #!unsupported
 cd /tmp && echo x  #!unsupported
 
 # 会话内建出现在**管道**里 —— bash 里它跑在管道子进程里（不影响会话），
-# 这个语义 raku 引擎还没实现 ⇒ 明确报错
+# 这个语义 native 后端还没实现 ⇒ 明确报错
 export RK_UNSUP=1 | cat  #!unsupported
 unset RK_UNSUP | cat  #!unsupported

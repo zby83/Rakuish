@@ -24,7 +24,7 @@ while IFS= read -r line; do
     case "$trimmed" in
         ""|\#*) continue ;;
     esac
-    # 去掉「raku 引擎不支持」的标记（对 bash 来说它只是句尾注释）
+    # 去掉「native 后端不支持」的标记（对 bash 来说它只是句尾注释）
     line=${line%%  #!unsupported*}
     err="tmp/.diff-err.$$"
     out=$(bash -c "$line" 2>"$err")

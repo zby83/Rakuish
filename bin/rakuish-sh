@@ -8,10 +8,10 @@
 #   · **语义单一** —— REPL 进程里只有 Raku 语义，shell 语义全在这里。
 #
 # 用法：
-#   rakuish-sh [--engine bash|raku] [--last-status N]
+#   rakuish-sh [--backend bash|native] [--last-status N]
 #              [--env-out PATH] [--in PATH] [--stream]
 #
-#   --engine       bash（默认，真 bash）| raku（本项目自己实现的 Raku shell 层）
+#   --backend       bash（默认，真 bash）| native（本项目自己实现的 Raku shell 层）
 #   --last-status  `$?` 的初值（上一条命令的退出码）
 #   --env-out      把**跑完之后的环境**写到这个文件（NUL 分隔的 KEY=VALUE）
 #   --in           协议文件（见下）
@@ -27,7 +27,7 @@ use lib $?FILE.IO.dirname.IO.parent.add('lib');
 use Rakuish::Shell::Engine;    # 协议（编解码）
 use Rakuish::Shell::Session;   # last-status / 会话表
 use Rakuish::Shell::Heredoc;   # heredoc 识别（纯逻辑）
-use Rakuish::Shell::Exec;      # 原生层（只有 raku 引擎用得到）
+use Rakuish::Shell::Exec;      # 原生层（只有 native 后端用得到）
 use Rakuish::Slow;             # SlowResult
 
 # 临时脚本文件的序号
@@ -46,7 +46,7 @@ my $term = %*ENV<TERM> // q{};
 %*ENV<TERM> = 'xterm-256color' if $term eq q{} or $term eq 'dumb';
 
 # ── 参数 ────────────────────────────────────────────────────────────
-my $engine   = 'bash';
+my $backend   = 'bash';
 my $last     = 0;
 my $envout   = q{};
 my $inpath   = q{};
@@ -55,13 +55,13 @@ my $stream   = False;
 my @argv = @*ARGS;
 while @argv.elems {
     my $a = @argv.shift;
-    if $a eq '--engine'       { $engine = @argv.shift // 'bash'; next }
+    if $a eq '--backend'       { $backend = @argv.shift // 'bash'; next }
     if $a eq '--last-status'  { $last = (@argv.shift // '0').Int; next }
     if $a eq '--env-out'      { $envout = @argv.shift // q{}; next }
     if $a eq '--in'           { $inpath = @argv.shift // q{}; next }
     if $a eq '--stream'       { $stream = True; next }
     if $a eq '--help' {
-        print "用法: rakuish-sh [--engine bash|raku] [--last-status N] "
+        print "用法: rakuish-sh [--backend bash|native] [--last-status N] "
             ~ "[--env-out PATH] [--in PATH] [--stream]\n";
         exit 0;
     }
@@ -85,8 +85,8 @@ my $code = 0;
 if $cmd.trim eq q{} {
     $code = 0;
 }
-elsif $engine eq 'raku' {
-    # ── raku 引擎：本项目自己实现的 shell 层 ──
+elsif $backend eq 'native' {
+    # ── native 后端：本项目自己实现的 shell 层 ──
     set-last-status($last);
     my $r = run-shell-line($cmd, %bodies, :capture(not $stream));
     $code = $r.code;
@@ -97,29 +97,29 @@ elsif $engine eq 'raku' {
     }
 }
 else {
-    # ── bash 引擎：真 bash ──
+    # ── bash 后端：真 bash ──
     $code = run-bash($cmd, %bodies, $last, $envout);
 }
 
 # ── 回传环境（会话变量跨格存活靠它）────────────────────────────────
 #
 # ⚠ **谁写这个文件，取决于引擎**：
-#   · bash 引擎 —— **bash 自己写**（脚本里的 `trap 'env -0 > …' EXIT`）：
+#   · bash 后端 —— **bash 自己写**（脚本里的 `trap 'env -0 > …' EXIT`）：
 #     bash 的 export 只影响它自己的进程，父进程拿不到 ⇒ 只能让 bash
 #     在退出时把自己的环境吐出来。
-#   · raku 引擎 —— **本进程写**（原生层的会话表就在本进程里）。
+#   · native 后端 —— **本进程写**（原生层的会话表就在本进程里）。
 #
 # ⚠ 千万别两边都写：CLI 写的那份是**引擎进程的环境**（没有用户 export 的
 #   变量），会把 bash trap 写的那份**覆盖掉** ⇒ 会话变量全丢
 #   （实测踩过：`export FOO=bar` 之后 env-out 里没有 FOO）。
-if $envout ne q{} and $engine eq 'raku' {
+if $envout ne q{} and $backend eq 'native' {
     write-env-out($envout);
 }
 
 exit $code;
 
 # ══════════════════════════════════════════════════════════════════════
-# bash 引擎
+# bash 后端
 # ══════════════════════════════════════════════════════════════════════
 
 # 跑一条命令（bash）。

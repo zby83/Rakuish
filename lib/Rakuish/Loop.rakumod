@@ -67,7 +67,7 @@ use Rakuish::Platform;
 # 同一个类在脚本顶层 `use Commands` 后new 出来是正常的。
 use Commands;
 use Rakuish::Slow;   # 慢档：让真 sh 跑 shell（原生层不支持的语法回退到它）
-use Rakuish::Shell::Engine;   # shell 引擎客户端（默认 bash；%engine 可切）
+use Rakuish::Shell::Engine;   # shell 引擎客户端（默认 bash；%shell 可切）
 use Rakuish::Shell::Heredoc;   # heredoc 识别（纯逻辑）——⚠ 刻意**不** use Shell::Exec：
                                # 那个模块做裸 libc 调用，会把 REPL 进程拖进崩溃风险里
 use NativeCall;
@@ -443,7 +443,8 @@ our sub kind-of(Str $line --> Str) is export {
         my $name = ($t.substr(1).words[0] // q{});
         return 'magic' if $name eq 'help' || $name eq 'time' || $name eq 'load'
                       || $name eq 'run' || $name eq 'quit' || $name eq 'repl'
-                      || $name eq 'exit' || $name eq 'hist' || $name eq 'engine';
+                      || $name eq 'exit' || $name eq 'hist' || $name eq 'shell'
+                      || $name eq 'engine';
         return 'raku';
     }
     return 'shell' if $t.starts-with($SHELL-PREFIX);
@@ -545,7 +546,7 @@ our sub welcome-text(Str $editor, Bool :$color = False --> Str) is export {
     $banner ~ "\n" ~ $sub ~ "\n"
     ~ '编辑器: ' ~ $editor ~ '。' ~ ($color ?? $C-GREEN ~ 'TAB 补全' ~ $C-RESET !! 'TAB 补全')
       ~ '，Ctrl-C 中断当前 cell，Ctrl-D 或 %quit 退出。' ~ "\n"
-    ~ '%-magic 看命令；裸输入默认按 Raku 求值，! 或 `cmd` 跑 shell（shell 引擎默认 bash）；cd / !cd / %cd 切换目录。'
+    ~ '%-magic 看命令；裸输入默认按 Raku 求值，! 或 `cmd` 跑 shell（shell 后端默认 bash）；cd / !cd / %cd 切换目录。'
 }
 
 # 设置终端窗口/标签页标题（OSC 0 转义）。非 tty 时不输出，避免污染管道与测试捕获。
@@ -577,7 +578,8 @@ sub magic-handler($name --> Nil) {
         when 'repl'  { repl-magic($*INPUT) }
         when 'cd'    { my $a = ($*INPUT ~~ /^ \s* 'cd' \s+ (.*?) \s* $/ ?? ~$0 !! q{}); out-line(change-dir($a)); }
         when 'hist'  { hist-magic($*INPUT) }
-        when 'engine' { engine-magic($*INPUT) }
+        when 'shell'  { shell-magic($*INPUT) }
+        when 'engine' { out-line('`%engine` 已改名为 `%shell`（后端 bash / native）；`raku` 后端已改名 `native`。') }
         default      { $*OUT.say(q{未知 magic: } ~ $*INPUT) }
     }
     Nil
@@ -607,33 +609,33 @@ our sub magic-dispatch(Str $line, :$session) is export {
     Nil
 }
 
-# ── %engine：切换 shell 引擎 ────────────────────────────────────────
+# ── %shell：切换 shell 后端 ────────────────────────────────────────
 #
-#   %engine          → 显示当前引擎
-#   %engine bash     → 切到真 bash（默认；语义 100% 准）
-#   %engine raku     → 切到本项目自己实现的 Raku shell 层
+#   %shell          → 显示当前 shell 后端
+#   %shell bash     → 切到真 bash（默认；语义 100% 准）
+#   %shell native   → 切到本项目自己实现的 Raku shell 层
 #
-# ⚠ 两个引擎的**语义不完全一样**：bash 是完整的 bash；
-#   raku 引擎只覆盖了一部分（数组 / case / [[ ]] / 函数还没有）。
-#   切引擎只是换「谁来解析这一行」，会话变量两边都互通。
-our sub engine-magic(Str $line --> Nil) is export {
+# ⚠ 两个 shell 后端的**语义不完全一样**：bash 是完整的 bash；
+#   native 后端只覆盖了一部分（数组 / case / [[ ]] / 函数还没有）。
+#   切后端只是换「谁来解析这一行」，会话变量两边都互通。
+our sub shell-magic(Str $line --> Nil) is export {
     my $arg = q{};
-    if $line ~~ /^ \s* 'engine' \s+ (.*?) \s* $/ {
+    if $line ~~ /^ \s* 'shell' \s+ (.*?) \s* $/ {
         $arg = ~$0;
     }
     $arg = $arg.trim;
     if $arg eq q{} {
-        out-line('当前 shell 引擎: ' ~ $ENGINE
-                 ~ '（可选: ' ~ @ENGINES.join(' / ') ~ '；不影响裸输入的 Raku 求值）');
+        out-line('当前 shell 后端: ' ~ $SHELL-BACKEND
+                 ~ '（可选: ' ~ @SHELL-BACKENDS.join(' / ') ~ '；不影响裸输入的 Raku 求值）');
         return Nil;
     }
-    unless $arg (elem) @ENGINES {
-        out-line('未知 shell 引擎: ' ~ $arg
-                 ~ '（可选: ' ~ @ENGINES.join(' / ') ~ '）');
+    unless $arg (elem) @SHELL-BACKENDS {
+        out-line('未知 shell 后端: ' ~ $arg
+                 ~ '（可选: ' ~ @SHELL-BACKENDS.join(' / ') ~ '）');
         return Nil;
     }
-    $ENGINE = $arg;
-    out-line('shell 引擎已切换: ' ~ $arg ~ '（Raku 求值不受影响）');
+    $SHELL-BACKEND = $arg;
+    out-line('shell 后端已切换: ' ~ $arg ~ '（Raku 求值不受影响）');
     Nil
 }
 
@@ -659,7 +661,7 @@ our sub magic-help(--> Nil) is export {
         '  %repl    会话记录开关：%repl [off|on|clear]',
         '  %hist    历史反查：%hist [子串] [--put] [--pick N] [--all]',
         '  %cd      切换目录：%cd [目录]（默认回家）',
-        '  %engine  切换 shell 引擎：%engine [bash|raku]（默认 bash；不影响 Raku 求值）',
+        '  %shell  切换 shell 后端：%shell [bash|native]（默认 bash；不影响 Raku 求值）',
         '  %quit    退出（别名 %exit）',
         '',
         '内建命令（直接写，不经 %）',
@@ -784,27 +786,27 @@ our sub shell-candidate(Str $src --> Str) is export {
     executable-in-path($w)
 }
 
-# ── shell 行的**引擎前缀** ────────────────────────────────────────────
+# ── shell 行的**后端前缀** ────────────────────────────────────────────
 #
-#   !@bash  echo hi     → 这一行用 **bash 引擎**跑
-#   !@raku  echo hi     → 这一行用 **raku 引擎**跑（自研实现）
-#   !      echo hi      → 用**当前引擎**（`%engine` 设的那个，默认 bash）
+#   !@bash  echo hi     → 这一行用 **bash 后端**跑
+#   !@native  echo hi     → 这一行用 **native 后端**跑（自研实现）
+#   !      echo hi      → 用**当前后端**（`%shell` 设的那个，默认 bash）
 #
 # ⚠ 为什么用 `@` 起头：shell 的命令名**不可能**以 `@` 开头
 #   （bash 里 `@` 是数组下标操作符，不是命令名的一部分）
 #   ⇒ 这个前缀**不可能**与真实命令冲突 ✓
 #
-# 用途：**逐行委托** —— 某个引擎不支持的写法，用另一个引擎跑那一行，
-#   而不用把默认引擎切来切去。
+# 用途：**逐行委托** —— 某个后端不支持的写法，用另一个后端跑那一行，
+#   而不用把默认后端切来切去。
 #
-# 返回：(引擎名 q{} = 用当前引擎, 命令正文)
-our sub split-engine-prefix(Str $cmd --> List) is export {
+# 返回：(后端名 q{} = 用当前后端, 命令正文)
+our sub split-backend-prefix(Str $cmd --> List) is export {
     my $t = $cmd.trim;
     if $t.starts-with('@') {
         my $sp = $t.index(' ') // -1;
         if $sp > 1 {
             my $name = $t.substr(1, $sp - 1);
-            if $name (elem) @ENGINES {
+            if $name (elem) @SHELL-BACKENDS {
                 return ($name, $t.substr($sp + 1).trim);
             }
         }
@@ -845,11 +847,11 @@ our sub shell-dispatch(Str $cmd, Hash $bodies = Hash.new --> Nil) is export {
         $real = $real.substr($opt.chars);
     }
 
-    # ⚠ **逐行指定引擎**：`!@bash …` / `!@raku …`
+    # ⚠ **逐行指定后端**：`!@bash …` / `!@native …`
     #   （`@` 起头不可能是真实命令名 ⇒ 不会与命令冲突 ✓）
-    my ($eng, $body) = split-engine-prefix($real);
+    my ($backend, $body) = split-backend-prefix($real);
 
-    # ⚠ `ls-colorize` 必须在**去掉 `--numbers` / `@engine` 之后**做 ——
+    # ⚠ `ls-colorize` 必须在**去掉 `--numbers` / `@bash` / `@native` 之后**做 ——
     #   否则 `! --numbers ls`、`!@bash ls` 的命令首词不是 `ls`，不会补
     #   `--color=always`（实测这两条都曾静默不上色）。
     my $shown = $body;                 # 摘要行显示原命令（不含 --color）
@@ -858,13 +860,13 @@ our sub shell-dispatch(Str $cmd, Hash $bodies = Hash.new --> Nil) is export {
     if $want-numbers {
         # 加工路径：捕获回来，加行号。
         # 直通路径**不要读 .out** —— 那会把已经流到终端的输出变成空串。
-        my $cap = run-engine($body, $bodies, :capture(True), :engine($eng));
+        my $cap = run-engine($body, $bodies, :capture(True), :backend($backend));
         my $text = $cap.out;
         out-line(number-lines($text, :numbers(True))) if $text.trim ne q{};
         out-line(summary-line(q{!} ~ $shown, $cap.code)) if $cap.code != 0;
     }
     else {
-        my $direct = run-engine($body, $bodies, :capture(False), :engine($eng));
+        my $direct = run-engine($body, $bodies, :capture(False), :backend($backend));
         out-line(summary-line(q{!} ~ $shown, $direct.code)) if $direct.code != 0;
     }
     Nil
@@ -1578,9 +1580,9 @@ our sub drive(&read-line, Bool :$color = True,
             # bash 式反引号：执行 shell，把 stdout 捕获为**本 cell 的值**，
             # 显示在 Out[n]，并存入 %STORE<_> 供后续 cell 复用。
             my $cmd = strip-backticks($src);
-            # 反引号里也认引擎前缀（`` `@raku cmd` ``）
-            my ($eng, $body) = split-engine-prefix($cmd);
-            my $res = run-engine($body, :capture(True), :engine($eng));
+            # 反引号里也认后端前缀（`` `@native cmd` ``）
+            my ($backend, $body) = split-backend-prefix($cmd);
+            my $res = run-engine($body, :capture(True), :backend($backend));
             my $val = ($res.stdout // q{}).Str;
             $val = $val.subst(/\n+ $/, q{}, :g) if $val.chars;   # 去尾部换行
             out-line(render-shell-capture($index, $val, :$color));

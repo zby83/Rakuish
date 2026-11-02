@@ -19,11 +19,11 @@ use Rakuish::Shell::Session;
 #   ④ **`$?` 跨格存活**
 #   ⑤ **bash 语义**（brace 展开 / 算术 / 参数展开 / 管道 / 重定向）
 #   ⑥ REPL 的三个 shell 入口（`!` / 反引号 / 自动回退）都走引擎
-#   ⑦ `%engine` 切换引擎
+#   ⑦ `%shell` 切换引擎
 #   ⑧ heredoc 穿过引擎
 #
 # ⚠ 期望值来自**真 bash 5.3.9**（不是我们的实现）——
-#   默认引擎就是 bash，所以这些断言同时也是「引擎接对了」的验收。
+#   默认后端就是 bash，所以这些断言同时也是「引擎接对了」的验收。
 #
 # ⚠ 为什么大部分断言用 `run-engine(..., :capture(True))` 而不是走 REPL：
 #   REPL 的 `!cmd` 是**直通**模式（输出直接写终端，保留流式与 ANSI），
@@ -177,11 +177,11 @@ subtest '$? 是上一条命令的退出码', {
 }
 
 # ══════════════════════════════════════════════════════════════════════
-# ⑤ 默认引擎是 bash ⇒ bash 的语义一个都不少
+# ⑤ 默认后端是 bash ⇒ bash 的语义一个都不少
 # ══════════════════════════════════════════════════════════════════════
 
-subtest 'bash 语义（默认引擎）', {
-    is $ENGINE, 'bash', '默认引擎是 bash';
+subtest 'bash 语义（默认后端）', {
+    is $SHELL-BACKEND, 'bash', '默认后端是 bash';
 
     is eng-out('echo {a,b}'), 'a b', 'brace 展开';
     is eng-out('echo $((1+2))'), '3', '算术展开';
@@ -207,33 +207,35 @@ subtest 'REPL 的 shell 入口都走引擎', {
 }
 
 # ══════════════════════════════════════════════════════════════════════
-# ⑦ `%engine` 切换引擎
+# ⑦ `%shell` 切换 shell 后端
 # ══════════════════════════════════════════════════════════════════════
 
-subtest '%engine 切换引擎', {
-    my $show = run1('%engine');
-    ok $show.contains('bash'), '显示当前引擎';
-    ok $show.contains('不影响裸输入的 Raku 求值'), '说明 shell 引擎不影响 Raku 求值';
+subtest '%shell 切换 shell 后端', {
+    my $show = run1('%shell');
+    ok $show.contains('bash'), '显示当前后端';
+    ok $show.contains('不影响裸输入的 Raku 求值'), '说明 shell 后端不影响 Raku 求值';
 
-    ok run1('%engine raku').contains('raku'), '切到 raku 引擎';
-    is $ENGINE, 'raku', '变量真的改了';
+    ok run1('%shell native').contains('native'), '切到 native 后端';
+    is $SHELL-BACKEND, 'native', '变量真的改了';
 
-    # raku 引擎也能跑普通命令
-    is eng-out('echo via-raku-engine'), 'via-raku-engine', 'raku 引擎能跑命令';
+    # native 后端也能跑普通命令
+    is eng-out('echo via-raku-engine'), 'via-raku-engine', 'native 后端能跑命令';
 
-    ok run1('%engine nope').contains('未知 shell 引擎'), '未知引擎给提示';
+    ok run1('%shell nope').contains('未知 shell 后端'), '未知后端给提示';
 
-    run1('%engine bash');
-    is $ENGINE, 'bash', '切回 bash';
+    ok run1('%engine').contains('已改名为'), '旧 %engine 提示改名（不执行切换）';
+
+    run1('%shell bash');
+    is $SHELL-BACKEND, 'bash', '切回 bash';
 }
 
-subtest 'raku 引擎：原生层的能力还在（不是被砍掉）', {
-    run1('%engine raku');
+subtest 'native 后端：原生层的能力还在（不是被砍掉）', {
+    run1('%shell native');
     is eng-out('echo {a,b}'), 'a b', 'brace 展开';
     is eng-out('echo $((1+2))'), '3', '算术展开';
     is eng-out('echo ${RK_UNSET_ENG:-fallback}'), 'fallback', '参数展开';
     is eng-out('echo hi | tr a-z A-Z'), 'HI', '管道';
-    run1('%engine bash');
+    run1('%shell bash');
 }
 
 # ══════════════════════════════════════════════════════════════════════
@@ -253,57 +255,57 @@ subtest 'heredoc 穿过引擎', {
 }
 
 # ══════════════════════════════════════════════════════════════════════
-# ⑨ 逐行委托：`!@bash …` / `!@raku …`
+# ⑨ 逐行委托：`!@bash …` / `!@native …`
 # ══════════════════════════════════════════════════════════════════════
 #
 # ⚠ 为什么需要「逐行委托」：
-#   两个引擎的语义**不完全一样**（raku 引擎还没实现 `cd` / 数组 / `[[ ]]`）。
-#   但用户**不该**为了跑一条命令就去切默认引擎 ⇒ 有了逐行前缀。
+#   两个后端的语义**不完全一样**（native 后端还没实现 `cd` / 数组 / `[[ ]]`）。
+#   但用户**不该**为了跑一条命令就去切默认后端 ⇒ 有了逐行前缀。
 #
 # ⚠ 为什么用 `@` 起头：shell 的命令名**不可能**以 `@` 开头
 #   （bash 里 `@` 是数组下标操作符）⇒ 这个前缀不可能与真实命令冲突 ✓
 
-subtest 'split-engine-prefix：前缀怎么切', {
-    is split-engine-prefix('@bash echo hi').join('|'), 'bash|echo hi',
-        '`@bash` ⇒ bash 引擎';
-    is split-engine-prefix('@raku echo hi').join('|'), 'raku|echo hi',
-        '`@raku` ⇒ raku 引擎';
-    is split-engine-prefix('echo hi').join('|'), '|echo hi',
-        '没有前缀 ⇒ 用当前引擎（空串）';
-    is split-engine-prefix('@bogus echo hi').join('|'), '|@bogus echo hi',
-        '未知引擎名 ⇒ **原样**（不能把 `@bogus` 当成命令名吃掉）';
+subtest 'split-backend-prefix：前缀怎么切', {
+    is split-backend-prefix('@bash echo hi').join('|'), 'bash|echo hi',
+        '`@bash` ⇒ bash 后端';
+    is split-backend-prefix('@native echo hi').join('|'), 'native|echo hi',
+        '`@native` ⇒ native 后端';
+    is split-backend-prefix('echo hi').join('|'), '|echo hi',
+        '没有前缀 ⇒ 用当前后端（空串）';
+    is split-backend-prefix('@bogus echo hi').join('|'), '|@bogus echo hi',
+        '未知后端名 ⇒ **原样**（不能把 `@bogus` 当成命令名吃掉）';
 }
 
 subtest 'REPL 端到端：逐行委托', {
     # ⚠ `!cmd` 是**直通**模式（输出直接写终端）⇒ 要断言输出内容
     #   就用 `--numbers`（走捕获模式）。
     ok run1('! --numbers @bash echo from-bash').contains('from-bash'),
-        '`!@bash` 走 bash 引擎';
-    ok run1('! --numbers @raku echo from-raku').contains('from-raku'),
-        '`!@raku` 走 raku 引擎';
+        '`!@bash` 走 bash 后端';
+    ok run1('! --numbers @native echo from-raku').contains('from-raku'),
+        '`!@native` 走 native 后端';
 
     # 反引号里也认前缀
-    ok run1('`@raku echo via-backtick`').contains('via-backtick'),
-        '反引号里也认引擎前缀';
+    ok run1('`@native echo via-backtick`').contains('via-backtick'),
+        '反引号里也认后端前缀';
 
-    # ⚠ **逐行委托不改全局引擎** —— 这是「逐行」的意义
-    is $ENGINE, 'bash', '逐行委托之后默认引擎没变';
+    # ⚠ **逐行委托不改全局后端** —— 这是「逐行」的意义
+    is $SHELL-BACKEND, 'bash', '逐行委托之后默认后端没变';
 }
 
-subtest 'raku 引擎不支持 ⇒ 退出码 2 + 委托提示', {
-    # `cd` 是 shell 内建（raku 引擎还没实现）⇒ 明确报错，**不**偷偷交给 bash
-    my $r = run-engine('cd /tmp && echo x', :capture(True), :engine('raku'));
+subtest 'native 后端不支持 ⇒ 退出码 2 + 委托提示', {
+    # `cd` 是 shell 内建（native 后端还没实现）⇒ 明确报错，**不**偷偷交给 bash
+    my $r = run-engine('cd /tmp && echo x', :capture(True), :backend('native'));
     is $r.code, 2, '退出码 2（bash 的语法错误码）';
     ok $r.stderr.contains('不支持'), '说清楚「不支持」';
     ok $r.stderr.contains('@bash'), '并给出委托办法';
 
-    # ⚠ 同一个命令给 bash 引擎 ⇒ **正常跑**（语义 100% 准）
-    my $b = run-engine('cd /tmp && echo x', :capture(True), :engine('bash'));
-    is $b.code, 0, 'bash 引擎跑同一个命令 ⇒ 退出码 0';
+    # ⚠ 同一个命令给 bash 后端 ⇒ **正常跑**（语义 100% 准）
+    my $b = run-engine('cd /tmp && echo x', :capture(True), :backend('bash'));
+    is $b.code, 0, 'bash 后端跑同一个命令 ⇒ 退出码 0';
     is $b.stdout.trim, 'x', '输出也对';
 
     # REPL 层：退出码非 0 ⇒ 摘要行里能看到 `exit 2`
-    ok run1('! @raku cd /tmp && echo x').contains('exit 2'),
+    ok run1('! @native cd /tmp && echo x').contains('exit 2'),
         'REPL 层的摘要行报出退出码 2';
 }
 

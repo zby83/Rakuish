@@ -20,7 +20,7 @@
 > fd 前缀 `2>` 没做「紧邻」判断（`echo 2 > f` 里的 2 被当成 fd）。
 > 这一轮又踩到一个 Raku 语义坑（`@a = $list` **不摊平**），记在 §4.8 坑 26。详见 §5.6。
 > **2026-11-05 收尾**：**引擎纯化**（§5.8.7）全部完成 ——
-> ① raku 引擎**不再**把整行交给 `sh -c`（dash 的差异会静默泄漏）
+> ① native 后端**不再**把整行交给 `sh -c`（dash 的差异会静默泄漏）
 >    ⇒ 不支持的语法一律**明确报错 + 退出码 2 + 委托提示**；
 > ② 顺带修掉两个**真 bug**：`$$` 被误判成「特殊参数」（双引号内 **和** 裸位置）、
 >    命令替换的**内层**不支持时外层照跑；
@@ -70,9 +70,9 @@ brace 展开住在**词法层**（切词之后、变量展开之前 —— 这�
 详见 §5.6。
 
 **2026-11-05 追加（✅ 已完成）**：**架构转向** —— shell 语义搬进**独立的引擎进程**
-（默认**真 bash**；`%engine raku` 可切到本项目自研的 Raku shell 层）。
+（默认**真 bash**；`%shell native` 可切到本项目自研的 Raku shell 层）。
 ⇒ REPL 进程里现在**一行 libc 调用都没有**，而且 shell 语义 100% 准。
-配套的**引擎纯化**也已完成：raku 引擎**不许**偷偷把整行交给 `sh -c`，
+配套的**引擎纯化**也已完成：native 后端**不许**偷偷把整行交给 `sh -c`，
 不支持就**明确报错 + 退出码 2 + 委托提示**（`!@bash …`）。
 详见 §5.8 与 §5.8.7。
 
@@ -88,9 +88,13 @@ brace 展开住在**词法层**（切词之后、变量展开之前 —— 这�
 **0.9.4** 再修两件：`TERM=dumb` 时引擎里的 `ls` 不上色（uutils `ls` 即使
 `--color=always` 也拒绝），以及 `bin/*` 在 git 里的可执行位丢失。
 **0.9.5** 澄清两层语义：**裸输入默认按 Raku 求值**，而 **shell 引擎默认 bash** ——
-两者互不影响；欢迎语 / `%engine` / `%help` / README 都写明了。
-版本号 **0.9.0 → 0.9.5**（0.9.1 / 0.9.2 修安装与 engine-path；0.9.3 补 `api: 1`；
-0.9.4 修颜色与可执行位；0.9.5 澄清文案）。详见 §7.8。
+两者互不影响；欢迎语 / `%shell` / `%help` / README 都写明了。
+版本号 **0.9.0 → 0.10.0**（0.9.1 / 0.9.2 修安装与 engine-path；0.9.3 补 `api: 1`；
+0.9.4 修颜色与可执行位；0.9.5 澄清文案；0.10.0 改名 `%shell` / `native`）。详见 §7.8。
+
+> **2026-11-02 改名（0.10.0）**：`%engine` → `%shell`；shell 后端 `raku` → `native`；
+> `!@raku` → `!@native`；`run-engine` 的 `:engine` → `:backend`；`--engine` → `--backend`。
+> 下文已统一用新名（历史提交信息仍保留旧名）。
 
 ---
 
@@ -154,19 +158,19 @@ cd ~/Rakuish/v && /home/zby/v/v -o rakuish . && ./rakuish --selftest && ./rakuis
 bin/rakuish                 REPL 入口（35 行）
 bin/rakuish-sh              **shell 引擎**可执行文件（179 行）—— 见 §5.8
 lib/Rakuish/
-  Loop.rakumod              REPL 主循环（2350 行）
+  Loop.rakumod              REPL 主循环（2352 行）
   Eval.rakumod              Raku 求值 + 报错美化（619 行）
   Slow.rakumod              shell 慢路径（外部命令）（361 行）
   Platform.rakumod          平台分支（NativeCall chdir）（203 行）
   Incomplete.rakumod        未闭合引号/块的续行检测（214 行）
-  Shell/                    ← **raku 引擎**（自研 shell 层）
+  Shell/                    ← **native 后端**（自研 shell 层）
     Lexer.rakumod           词法（引号边界 / brace 展开 / heredoc 探测）（1204 行）
     Parser.rakumod          语法（管道/命令/重定向/&&/||）（287 行）
     Expand.rakumod          展开（变量/引号/glob/参数展开）（1487 行）
     Arith.rakumod           算术展开求值器（`$((…))`）（662 行）
     Exec.rakumod            执行（posix_spawn/pipe/dup2）（1120 行）
     Session.rakumod         会话状态（跨格存活的变量表 + 退出码）（247 行）
-    Engine.rakumod          **引擎客户端**（协议编解码 / 环境回传 / 引擎路径解析）（279 行）
+    Engine.rakumod          **引擎客户端**（协议编解码 / 环境回传 / 引擎路径解析）（283 行）
     Heredoc.rakumod         heredoc 正文收集（**纯词法**，REPL 侧用）（56 行）
 docs/DESIGN.md              设计白皮书（实现依据）
 docs/ARCHITECTURE.md        **旧 v0.2 架构草案**（历史，已被取代 —— 见文件头横幅）
@@ -174,7 +178,7 @@ docs/ARCHITECTURE.md        **旧 v0.2 架构草案**（历史，已被取代 �
 
 ⚠ **两个进程、两种语义**（2026-11-05 架构转向，§5.8）：
 REPL 进程里**只有 Raku 语义**（`$` 永远是 Raku 变量）；
-shell 语义全在**引擎进程**里（默认真 bash，`%engine raku` 切到上面 `Shell/` 那一套）。
+shell 语义全在**引擎进程**里（默认真 bash，`%shell native` 切到上面 `Shell/` 那一套）。
 ⇒ `Shell::Exec`（唯一做裸 libc 调用的模块）**只跑在引擎进程里**，
 REPL 侧**不许** `use` 它（§8 的硬规矩）。
 
@@ -188,9 +192,9 @@ REPL 只需要「这一行有没有 heredoc、正文到哪结束」，
 
 | 输入 | 去向 |
 |---|---|
-| `%help` `%time` `%load` `%run` `%quit` `%exit` `%repl` `%cd` `%hist` `%engine` | magic 命令（**10 个**，其余当 Raku） |
+| `%help` `%time` `%load` `%run` `%quit` `%exit` `%repl` `%cd` `%hist` `%shell` | magic 命令（**10 个**，其余当 Raku） |
 | `!cmd` | shell 直通，流式输出到终端 |
-| `!@bash cmd` / `!@raku cmd` | **逐行指定引擎**（`@` 起头不可能与真实命令冲突） |
+| `!@bash cmd` / `!@native cmd` | **逐行指定后端**（`@` 起头不可能与真实命令冲突） |
 | `` `cmd` `` | **shellq**：执行后捕获 stdout 存进 `%STORE<_>`，显示于 `Out[n]` |
 | `eval "..."` / `raku { }` | 逃逸层 → Raku |
 | 其它裸词 | 判别式：像 Raku 就走 Raku，否则走 shell |
@@ -279,7 +283,7 @@ cd v && /home/zby/v/v -o rakuish .   # 编译干净
     `%( ... )` 或先 `my %x = {...}`。
 16. **`$*ENV<KEY> = 'value'` 的 KEY 不能加单引号**。`%*ENV<'KEY'>`
     **静默失效**，不报错。
-17. **`use Env` 在两个引擎上都不可用**（标准库没装齐，见 §6）。
+17. **`use Env` 在两个 shell 后端上都不可用**（标准库没装齐，见 §6）。
     环境变量镜像只能靠 `os.setenv` + 求值前前缀注入。
 18. `$*CWD = $path` 在 rakupp 上**只改 Raku 变量、不 chdir 进程**；
     MoarVM 上则会顺带 chdir。真正切换要 `NativeCall` 的 `chdir`。
@@ -501,7 +505,7 @@ REPL 里新写的 `%*ENV` 变量**进不到子进程** —— 而走 `run` 的�
 
 > ⚠⚠ **这段是 2026-11-01 的历史**（当时「交 sh」是**回退实现**）。
 > **2026-11-05 引擎纯化之后，这条路已经彻底删掉**（§5.8.7）：
-> 现在 raku 引擎遇到不支持的语法 ⇒ **明确报错 + 退出码 2 + 委托提示**，
+> 现在 native 后端遇到不支持的语法 ⇒ **明确报错 + 退出码 2 + 委托提示**，
 > **绝不**偷偷交给 `sh -c`（本机 `/bin/sh` 是 dash，差异会静默泄漏）。
 > §5.2 ～ §5.7 里凡是提到「交 sh / 回退路径」的地方，**都按历史读**。
 
@@ -935,7 +939,7 @@ bash 的交互式行为是：**报错 + 这一条命令不执行 + 退出码非 
 
 | | 删掉原生层 | **引擎化**（本节） |
 |---|---|---|
-| bash 语义准确度 | 100%（直接用 bash） | 100%（默认引擎就是 bash） |
+| bash 语义准确度 | 100%（直接用 bash） | 100%（默认 shell 后端就是 bash） |
 | 代码量 | 少 3600 行 | **一样少**（原生层变成引擎的实现） |
 | REPL 崩溃风险 | 无 | **无**（见下） |
 | 「两套语法混在一个进程」 | 没了 | 也没了（更彻底：两个进程各一套语法） |
@@ -993,9 +997,9 @@ argv 里只放**路径**（不是内容 ⇒ 不泄漏到 `ps`，也没有长度�
 ⚠ **环境「噪声」黑名单**：`SHLVL` / `_` / `PWD` / `OLDPWD` 是 bash 自己动的
 （`SHLVL` 每跑一次 +1 ⇒ 不排除的话会一行行往上爬）。
 
-### 5.8.4 两个引擎的实现差异
+### 5.8.4 两个 shell 后端的实现差异
 
-| | bash 引擎 | raku 引擎 |
+| | bash 后端 | native 后端 |
 |---|---|---|
 | 谁来解析 | 真 bash | 我们的 Lexer/Parser/Expand/Arith/Exec |
 | bash 特性覆盖 | **100%** | 一部分（数组 / `case` / `[[ ]]` / 函数还没有） |
@@ -1010,18 +1014,18 @@ argv 里只放**路径**（不是内容 ⇒ 不泄漏到 `ps`，也没有长度�
 ### 5.8.5 切换引擎
 
 ```
-%engine          → 显示当前引擎
-%engine bash     → 切到真 bash（默认）
-%engine raku     → 切到本项目自己实现的 Raku shell 层
+%shell          → 显示当前 shell 后端
+%shell bash     → 切到真 bash（默认）
+%shell native     → 切到本项目自己实现的 Raku shell 层
 ```
 
-⚠ 两个引擎的语义**不完全一样**（raku 引擎缺 bash 的一些特性），
+⚠ 两个 shell 后端的语义**不完全一样**（native 后端缺 bash 的一些特性），
 但**会话变量两边都互通** ✓。
 
 ### 5.8.6 验收
 
 - `t/42-shell-engine.t`（13 组）：协议往返、输出/退出码、会话变量跨格、
-  `$?` 跨格、bash 语义、REPL 三个入口、`%engine` 切换、raku 引擎仍可用、heredoc。
+  `$?` 跨格、bash 语义、REPL 三个入口、`%shell` 切换、native 后端仍可用、heredoc。
 - 原有 41 个套件**全绿**（原生层的测试改成直接测库函数，不受影响 ✓）。
 
 **已知限制**：
@@ -1034,20 +1038,20 @@ argv 里只放**路径**（不是内容 ⇒ 不泄漏到 `ps`，也没有长度�
 ### 5.8.7 ✅ 引擎纯化：**不许在一个引擎里做另一个引擎的活**（2026-11-05，**已收尾**）
 
 用户拍板（原话大意）：「既然把 bash 和 raku 拆开了，你得在 shell 里做个开关让两种引擎
-可以切换吧，而且你默认是 bash 引擎就别默认是 raku 了，**不要在一个引擎里做另一个的事，
+可以切换吧，而且你默认是 bash 后端就别默认是 raku 了，**不要在一个引擎里做另一个的事，
 除非用委托命令**。」
 
 ⇒ 三条要求：
 
 | # | 要求 | 状态 |
 |---|---|---|
-| 1 | shell 里能切换引擎 | ✅ `%engine bash|raku`（全局）+ `!@bash …` / `!@raku …`（**逐行**） |
-| 2 | 默认引擎是 bash | ✅ `$ENGINE = 'bash'`（`Engine.rakumod:59`） |
+| 1 | shell 里能切换后端 | ✅ `%shell bash|native`（全局）+ `!@bash …` / `!@native …`（**逐行**） |
+| 2 | 默认 shell 后端是 bash | ✅ `$SHELL-BACKEND = 'bash'`（`Engine.rakumod:62`） |
 | 3 | **不许跨引擎委托**（除非显式委托命令） | ✅ **已收尾**（代码 + 测试 + 对拍 + 文档 + 版本号） |
 
 #### 5.8.7.1 原则
 
-**raku 引擎不支持某条 shell 语法时 ⇒ 明确报错，绝不偷偷交给 bash/sh。**
+**native 后端不支持某条 shell 语法时 ⇒ 明确报错，绝不偷偷交给 bash/sh。**
 
 理由（§5.8.1 的延伸）：原来的 `fall-back-to-sh` 把整行丢给 `sh -c`，
 而本机 `/bin/sh` 是 **dash** ⇒ dash 与 bash 的差异（没有 brace 展开、没有 `[[ ]]`、
@@ -1081,9 +1085,9 @@ argv 里只放**路径**（不是内容 ⇒ 不泄漏到 `ps`，也没有长度�
 - 退出码 **2**（bash 的语法错误码就是 2）；
 - 消息形如：
   ```
-  raku 引擎不支持这一行：<原因>
-    这一行要的是 bash 的语义 —— 用 `!@bash ...` **委托**给 bash 引擎，
-    或 `%engine bash` 把默认引擎切过去。
+  native 后端不支持这一行：<原因>
+    这一行要的是 bash 的语义 —— 用 `!@bash ...` **委托**给 bash 后端，
+    或 `%shell bash` 把默认 shell 后端切过去。
   ```
 
 **改** `run-shell-line`：
@@ -1095,58 +1099,58 @@ argv 里只放**路径**（不是内容 ⇒ 不泄漏到 `ps`，也没有长度�
 - 内层 stderr 改由模块级 `$INNER-ERR` 收集，再并进外层结果
   （stdout 属于替换结果，stderr 不属于但要透传 —— bash 语义）。
 
-`lib/Rakuish/Loop.rakumod`：**新增 `split-engine-prefix`** —— 逐行委托前缀：
+`lib/Rakuish/Loop.rakumod`：**新增 `split-backend-prefix`** —— 逐行委托前缀：
 
 ```
-!@bash  echo hi     → 这一行走 bash 引擎
-!@raku  echo hi     → 这一行走 raku 引擎
-!      echo hi      → 走当前引擎（%engine 设的那个，默认 bash）
+!@bash  echo hi     → 这一行走 bash 后端
+!@native  echo hi     → 这一行走 native 后端
+!      echo hi      → 走当前 shell 后端（%shell 设的那个，默认 bash）
 ```
 
 ⚠ 用 `@` 起头是刻意的：**shell 的命令名不可能以 `@` 开头** ⇒ 这个前缀
 **不可能与真实命令冲突** ✓。（`@` 在 bash 里是数组下标操作符。）
 
 `lib/Rakuish/Shell/Engine.rakumod`：`run-engine` 加 `Str :$engine = q{}`
-（逐行指定引擎；空 = 用 `$ENGINE`）。
+（逐行指定后端；空 = 用 `$SHELL-BACKEND`）。
 
-#### 5.8.7.3 已知缺口（raku 引擎现在**明确不支持**的东西）
+#### 5.8.7.3 已知缺口（native 后端现在**明确不支持**的东西）
 
-| 写法 | 现在的行为 | bash 引擎 |
+| 写法 | 现在的行为 | bash 后端 |
 |---|---|---|
 | `cd /tmp && ls` | ❌ 退出码 2（`cd` 是 shell 内建，没实现） | ✅ 正常 |
 | `{ cmd; }` 复合命令 | ❌ 退出码 2 | ✅ |
-| `( cmd )` 子 shell | ❌ 退出码 2 | ✅ **（真 bash 是支持的！子 shell 是 raku 引擎的缺口）** |
+| `( cmd )` 子 shell | ❌ 退出码 2 | ✅ **（真 bash 是支持的！子 shell 是 native 后端的缺口）** |
 | `export X=1 \| cat`（会话内建在管道里） | ❌ 退出码 2 | ✅（子进程里跑，不影响会话） |
 | `[[ ... ]]` / 数组 / `case` / 函数 | ❌ 退出码 2 | ✅ |
 
-⚠ **这批缺口不影响日常使用** —— 默认引擎是 bash。
-只有显式 `%engine raku` 或 `!@raku …` 才会碰到。
+⚠ **这批缺口不影响日常使用** —— 默认 shell 后端是 bash。
+只有显式 `%shell native` 或 `!@native …` 才会碰到。
 
 ⚠ **一处语义差异要记住**（不是 bug，是架构的必然）：
 bash 在**解析期**就发现语法错误 ⇒ 那一行**一条命令都不跑**；
 我们是**运行期**才发现（内层命令替换跑起来才炸）⇒
 `echo a; echo $( (echo b) )` 在 bash 里输出为空，在我们是 `a` + 退出码 2。
 
-⚠️ **默认引擎是 bash ⇒ 这些缺口不影响日常使用**；只有显式 `%engine raku` 才碰到。
-REPL 层的裸 `cd`（整行就是 `cd …`）由 REPL 自己拦截并改 REPL 的 cwd ⇒ 两个引擎都不受影响。
+⚠️ **默认 shell 后端是 bash ⇒ 这些缺口不影响日常使用**；只有显式 `%shell native` 才碰到。
+REPL 层的裸 `cd`（整行就是 `cd …`）由 REPL 自己拦截并改 REPL 的 cwd ⇒ 两个 shell 后端都不受影响。
 
 #### 5.8.7.4 ✅ 收尾清单（**已完成**，2026-11-05）
 
 **已实测通过的部分**：
 
 ```raku
-# split-engine-prefix
+# split-backend-prefix
 '@bash echo hi'  → ('bash', 'echo hi')
-'@raku echo hi'  → ('raku', 'echo hi')
+'@native echo hi'  → ('native', 'echo hi')
 'echo hi'        → ('',    'echo hi')
-'@bogus echo hi' → ('',    '@bogus echo hi')   # 未知引擎名 ⇒ 原样
+'@bogus echo hi' → ('',    '@bogus echo hi')   # 未知后端名 ⇒ 原样
 ```
 
-REPL 端到端（`printf '!@raku echo from-raku\n!@bash echo from-bash\n' | raku -Ilib bin/rakuish`）
+REPL 端到端（`printf '!@native echo from-raku\n!@bash echo from-bash\n' | raku -Ilib bin/rakuish`）
 ⇒ 分别打出 `from-raku` / `from-bash` ✓。
 
-`run-engine(..., :engine('raku'))` 遇不支持的语法 ⇒ 退出码 2 + 委托提示 ✓；
-同一个命令给 `:engine('bash')` ⇒ 正常输出 `a` ✓（与真 bash 一致）。
+`run-engine(..., :backend('native'))` 遇不支持的语法 ⇒ 退出码 2 + 委托提示 ✓；
+同一个命令给 `:backend('bash')` ⇒ 正常输出 `a` ✓（与真 bash 一致）。
 
 **收尾做的事**（本轮）：
 
@@ -1155,7 +1159,7 @@ REPL 端到端（`printf '!@raku echo from-raku\n!@bash echo from-bash\n' | raku
 | 1 | **修复①**：`$$` 被误判成「特殊参数」⇒ 整行不支持 | ✅ 已修（见下） |
 | 2 | **修复②**：命令替换**内层**不支持 ⇒ 外层照跑（退出码 0） | ✅ 已修（见下） |
 | 3 | `t/35` / `t/39` / `t/40` 的断言改成**新行为** | ✅ |
-| 4 | `t/42` 补 `!@bash` / `!@raku` 的回归测试 | ✅（新增 3 组 subtest） |
+| 4 | `t/42` 补 `!@bash` / `!@native` 的回归测试 | ✅（新增 3 组 subtest） |
 | 5 | `bash tools/run-all.sh` ⇒ **问题总数 0** | ✅（42 个 `.t`） |
 | 6 | `bash tools/diff-check.sh` ⇒ stdout **0 差异** | ✅（126 条用例） |
 | 7 | 文档同步（本文 / `README.md` / `docs/DESIGN.md`） | ✅ |
@@ -1188,7 +1192,7 @@ REPL 端到端（`printf '!@raku echo from-raku\n!@bash echo from-bash\n' | raku
 **修法**（`Exec.rakumod`）：加一个模块级「中止码」
 
 ```raku
-# 「这一行 raku 引擎跑不了」的退出码。0 = 没中止；2 = bash 的语法错误码。
+# 「这一行 native 后端跑不了」的退出码。0 = 没中止；2 = bash 的语法错误码。
 our Int $ABORT-CODE = 0;
 ```
 
@@ -1269,7 +1273,7 @@ our Int $ABORT-CODE = 0;
 
 ## 6. 环境缺陷（非代码问题）
 
-**两个引擎的标准库都不完整**（2026-11-01 实测）：
+**两个 shell 后端的标准库都不完整**（2026-11-01 实测）：
 
 ```
 MISSING: Env / Terminal::Print / IO::Prompt / Getopt::Long / JSON::Tiny / Pod::Simple
@@ -1279,7 +1283,7 @@ MISSING: Env / Terminal::Print / IO::Prompt / Getopt::Long / JSON::Tiny / Pod::S
 > **2026-11-02 复测**：`Getopt::Long` 已可用；`Env` / `IO::Prompt` /
 > `Terminal::Print` / `JSON::Tiny` / `Pod::Simple` 仍然缺。
 
-两个引擎一视同仁 ⇒ 是 **zef 装了但发行版没装完整标准库**，不是 rakupp 残缺。
+两个 shell 后端一视同仁 ⇒ 是 **zef 装了但发行版没装完整标准库**，不是 rakupp 残缺。
 
 影响：
 - `use Env` 不可用 → 只能 `os.setenv` + 前缀注入
@@ -1292,7 +1296,7 @@ MISSING: Env / Terminal::Print / IO::Prompt / Getopt::Long / JSON::Tiny / Pod::S
 - `Terminal::Print` **编译失败** —— 缺 `OO::Monitors`（它是 `Terminal::Print::Grid`
   的依赖）。单独装上 `OO::Monitors` 后 `Terminal::Print` 本体仍没装上。
 - 其余四个**装完仍然找不到** —— zef 把 dist 放进 `~/.zef/store/`，
-  但两个引擎的 `@INC` **不包含那个目录**（MoarVM 看 `~/.raku-pm/site`，
+  但两个 shell 后端的 `@INC` **不包含那个目录**（MoarVM 看 `~/.raku-pm/site`，
   rakupp 看 `lib rakulib` + `inst#/home/zby/.raku-pm/site`）。
   zef store 与 site 目录之间那层链接没建起来。
 
@@ -1426,7 +1430,7 @@ MISSING: Env / Terminal::Print / IO::Prompt / Getopt::Long / JSON::Tiny / Pod::S
 
 | # | 缺陷 | 位置 | 症状 | 状态 |
 |---|---|---|---|---|
-| 29 | **raku 引擎偷偷把整行交给 `sh -c`** —— dash 与 bash 的差异静默泄漏 | `Shell/Exec.rakumod` | 用户写 bash 语法、跑出 dash 的结果（没有 brace 展开、没有 `[[ ]]`） | ✅ **已修**（删掉 4 处委托 + `fail-unsupported` 明确报错，退出码 2）；测试 / 对拍 / 文档全部收尾 |
+| 29 | **native 后端偷偷把整行交给 `sh -c`** —— dash 与 bash 的差异静默泄漏 | `Shell/Exec.rakumod` | 用户写 bash 语法、跑出 dash 的结果（没有 brace 展开、没有 `[[ ]]`） | ✅ **已修**（删掉 4 处委托 + `fail-unsupported` 明确报错，退出码 2）；测试 / 对拍 / 文档全部收尾 |
 | 30 | **命令替换的**内层**不支持时，外层照跑** —— 退出码错（0，应为 2） | `Shell/Exec.rakumod::subst-cmd` | `echo $( (echo a) )` → 内层报了「不支持」，外层 echo 仍执行 | ✅ **已修**（模块级 `$ABORT-CODE` + 缓存条目带 `abort` 标记，见 §5.8.7.4 修复②） |
 | 31 | **`$$` 被误判成「特殊参数」** | `Shell/Lexer.rakumod` | `echo "$$"` → 词法层判 unsupported ⇒ 整行不支持（以前靠 sh 回退蒙混过关） | ✅ **已修**（`$$` **成对**吃掉，见 §5.8.7.4 修复①） |
 | 32 | **会话内建出现在管道里** —— 语义缺失（bash 里它跑在管道子进程里，不影响会话） | `Shell/Exec.rakumod` | `export X=1 \| cat` → 以前交 sh（语义对），现在明确报错（退出码 2） | ✅ 行为已改，**测试断言已更新**（`t/35`） |
@@ -1462,7 +1466,8 @@ MISSING: Env / Terminal::Print / IO::Prompt / Getopt::Long / JSON::Tiny / Pod::S
 | 38 | **`META6.json` 缺 `api` ⇒ 旧安装遮住新版** | `META6.json` | 装上 0.9.2 后 `raku -M Rakuish::Shell::Engine` 仍加载 **0.9.0**（`$*REPO.resolve` 返回 `0.9.0` / `api v1`）；`!cmd` 继续 127。旧 0.5.0 / 0.9.0 的安装记录带 `api<1>`，而新版本没有 api ⇒ 解析器优先选 api 组 | ✅ 已修（`META6.json` 加 `"api": "1"`，版本 **0.9.3**；重装后解析到 0.9.3） |
 | 39 | **`TERM=dumb` 时系统命令不上色** | `bin/rakuish-sh`、`Loop::shell-dispatch` | 本机 `ls` 是 **uutils coreutils**：`TERM=dumb` 时即使显式 `--color=always` 也不上色（GNU 会）。另外 `! --numbers ls` / `!@bash ls` 的首词不是 `ls`，`ls-colorize` 没加上 `--color` | ✅ 已修：引擎把 `dumb`/空 `TERM` 提升为 `xterm-256color`（只影响引擎进程；`TERM` 加入 `@ENV-NOISE`，不反写 REPL）；`ls-colorize` 移到剥离 `--numbers` / `@engine` **之后**。`t/22` 新增 2 条断言 |
 | 40 | **`bin/rakuish` / `bin/rakuish-sh` 在 git 里是 `100644`** | `bin/*`、`tools/install.sh` | fresh clone 后引擎不可执行 ⇒ `run-engine` 返回 `-1/127`，所有 `!cmd` 失效（本机磁盘上曾是 755，靠 `core.filemode=false` 侥幸能跑） | ✅ 已修：git index 改 `100755`；`tools/install.sh` 同时 `chmod +x` 两个脚本 |
-| 41 | **「默认引擎 bash」与「默认按 Raku 求值」容易混** | 欢迎语 / `%engine` / `%help` / README | 用户看到「默认当 Raku 求值」误以为 shell 引擎也是 raku；实际上这是**输入分流**（裸输入走 Raku，`!`/反引号走 shell），与 `%engine` 无关 | ✅ 已澄清：欢迎语改成「裸输入默认按 Raku 求值 …（shell 引擎默认 bash）」；`%engine` 显示「当前 shell 引擎」并注明不影响 Raku 求值；`%help` / README 同步 |
+| 41 | **「默认 shell 后端 bash」与「默认按 Raku 求值」容易混** | 欢迎语 / `%shell` / `%help` / README | 用户看到「默认当 Raku 求值」误以为 shell 后端也是 raku；实际上这是**输入分流**（裸输入走 Raku，`!`/反引号走 shell），与 `%shell` 无关 | ✅ 已澄清：欢迎语改成「裸输入默认按 Raku 求值 …（shell 后端默认 bash）」；`%shell` 显示「当前 shell 后端」并注明不影响 Raku 求值；`%help` / README 同步 |
+| 42 | **`raku` 这个名字同时指「Raku 求值」和「自研 shell 后端」** | 全项目命名 | 用户以为 `%shell raku` 会让裸输入按 Raku 求值，或以为自研后端能做 Raku 求值；实际 `native` 只是**用 Raku 实现的 shell**，不做 Raku 求值 | ✅ 已改名：命令 `%engine` → `%shell`；后端 `raku` → `native`；逐行 `!@raku` → `!@native`；CLI `--engine` → `--backend`；变量 `$ENGINE` → `$SHELL-BACKEND`、`split-engine-prefix` → `split-backend-prefix`。`%engine` 保留**改名提示**（不执行切换） |
 
 **验收**：
 
@@ -1509,7 +1514,7 @@ GC 仍会警告。`my $x = do { … }` **不是** sink 上下文，Failure 会�
 - [ ] 改 Expand / Exec 的展开逻辑前，**先读 §5.4**（片段模型 + bash 的展开顺序）
 - [ ] 改 heredoc / 多行输入前，**先读 §5.5**（heredoc 跨执行层与交互层两层）
 - [ ] 改算术 / 参数展开前，**先读 §5.7**（算术优先级不是 C 的；参数展开的「空 vs 没设置」）
-- [ ] 改 shell 执行路径前，**先读 §5.8**（引擎协议 / 环境回传 / 两个引擎的差异）
+- [ ] 改 shell 执行路径前，**先读 §5.8**（引擎协议 / 环境回传 / 两个 shell 后端的差异）
 - [x] ✅ **「引擎纯化」这批活已收尾**（2026-11-05）⇒ 读 §5.8.7 + §7.7
       （含 2 个真 bug 的修法、对拍工具的「标记用例」机制、以及那批「交 sh」历史说法的更正）
 - [ ] **REPL 侧不许 `use Rakuish::Shell::Exec`** —— 那个模块做裸 libc 调用，
@@ -1520,8 +1525,8 @@ GC 仍会警告。`my $x = do { … }` **不是** sink 上下文，Failure 会�
       标记用例**（行尾 `  #!unsupported`）——
       不支持的写法**必须**被「明确报错 + 退出码 2」锁住，
       不能悄悄变成另一种结果（§5.8.7.4）
-- [ ] **不许跨引擎委托** —— raku 引擎不支持的语法 ⇒ **明确报错 + 退出码 2 + 委托提示**，
-      绝不偷偷交给 bash/sh（§5.8.7.1）；跨引擎只能走显式委托命令 `!@bash …` / `!@raku …`
+- [ ] **不许跨引擎委托** —— native 后端不支持的语法 ⇒ **明确报错 + 退出码 2 + 委托提示**，
+      绝不偷偷交给 bash/sh（§5.8.7.1）；跨引擎只能走显式委托命令 `!@bash …` / `!@native …`
 - [ ] 改命令替换（`$(...)`）前，**先读 §5.8.7.4 修复②**（内层不支持 ⇒ 外层也要中止）
 
 ---
