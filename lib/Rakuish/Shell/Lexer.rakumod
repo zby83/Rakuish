@@ -66,6 +66,11 @@ our sub find-cmdsub-end(Str $s, Int $open --> Int) is export {
             if $c eq $BSL and $i + 1 < $n { $i += 2; next }
             if $c eq $DQUOTE { $mode = 'bare'; $i++; next }
             if $c eq $DOLLAR and $i + 1 < $n and @ch[$i + 1] eq '(' {
+                # ⚠ `$((...))` 是**算术**展开，不是命令替换 → 整块跳过
+                if $i + 2 < $n and @ch[$i + 2] eq '(' {
+                    my $ae = find-arith-end($s, $i);
+                    if $ae >= 0 { $i = $ae + 1; next }
+                }
                 my $e = find-cmdsub-end($s, $i + 1);
                 return -1 if $e < 0;
                 $i = $e + 1;
@@ -86,6 +91,11 @@ our sub find-cmdsub-end(Str $s, Int $open --> Int) is export {
         if $c eq $SQUOTE { $mode = 'single'; $i++; next }
         if $c eq $DQUOTE { $mode = 'double'; $i++; next }
         if $c eq $DOLLAR and $i + 1 < $n and @ch[$i + 1] eq '(' {
+            # ⚠ `$((...))` 是**算术**展开，不是命令替换 → 整块跳过
+            if $i + 2 < $n and @ch[$i + 2] eq '(' {
+                my $ae = find-arith-end($s, $i);
+                if $ae >= 0 { $i = $ae + 1; next }
+            }
             # 嵌套的 `$(`：递归找它的配对右括号，整块跳过
             my $e = find-cmdsub-end($s, $i + 1);
             return -1 if $e < 0;
@@ -124,6 +134,184 @@ our sub find-backtick-end(Str $s, Int $open --> Int) is export {
         $i++;
     }
     -1
+}
+
+# ── 算术展开 `$((...))` 的边界 ──────────────────────────────────
+#
+# bash 的 `$((expr))` 里 expr **可以有括号**（`$(((1+2)*3))` → 9），
+# 所以要**数括号**；引号内的括号不算。
+#
+# ⚠ `$((` 与 `$(` 的区分：**紧挨着的第二个 `(`** 才算算术展开。
+#   `$( (echo a) )`（`(` 前面有空格）是**命令替换**（bash 语义）。
+#
+# 返回：配对的**第二个**右括号的下标；找不到返回 -1。
+our sub find-arith-end(Str $s, Int $dollar --> Int) is export {
+    my @ch = $s.comb;
+    my $n = @ch.elems;
+    # $dollar+1 是第一个 '('，$dollar+2 是第二个 '('
+    my $i = $dollar + 3;
+    my $depth = 1;
+    my $mode = 'bare';
+    while $i < $n {
+        my $c = @ch[$i];
+
+        if $mode eq 'single' {
+            $mode = 'bare' if $c eq $SQUOTE;
+            $i++;
+            next;
+        }
+        if $mode eq 'double' {
+            if $c eq $BSL and $i + 1 < $n { $i += 2; next }
+            if $c eq $DQUOTE { $mode = 'bare'; $i++; next }
+            $i++;
+            next;
+        }
+
+        if $c eq $BSL and $i + 1 < $n { $i += 2; next }
+        if $c eq $SQUOTE { $mode = 'single'; $i++; next }
+        if $c eq $DQUOTE { $mode = 'double'; $i++; next }
+        if $c eq '(' { $depth++; $i++; next }
+        if $c eq ')' {
+            $depth--;
+            if $depth == 0 {
+                # 必须**紧跟**第二个 ')'
+                return -1 if $i + 1 >= $n or @ch[$i + 1] ne ')';
+                return $i + 1;
+            }
+            $i++;
+            next;
+        }
+        $i++;
+    }
+    -1
+}
+
+# 算术表达式里有命令替换（`$(...)` 或 `` `...` ``）吗？
+#
+# 我们**不实现**算术里的命令替换 —— 但 bash 支持
+# （`$(( $(echo 3) + 1 ))` → 4，实测）。
+# → 判出来之后整行交 sh（语义就对了）✓
+our sub arith-has-cmdsub(Str $s --> Bool) is export {
+    my @ch = $s.comb;
+    my $n = @ch.elems;
+    my $i = 0;
+    my $mode = 'bare';
+    while $i < $n {
+        my $c = @ch[$i];
+        if $mode eq 'single' {
+            $mode = 'bare' if $c eq $SQUOTE;
+            $i++;
+            next;
+        }
+        if $mode eq 'double' {
+            if $c eq $BSL and $i + 1 < $n { $i += 2; next }
+            if $c eq $DQUOTE { $mode = 'bare'; $i++; next }
+            $i++;
+            next;
+        }
+        if $c eq $BSL and $i + 1 < $n { $i += 2; next }
+        if $c eq $SQUOTE { $mode = 'single'; $i++; next }
+        if $c eq $DQUOTE { $mode = 'double'; $i++; next }
+        if $c eq $DOLLAR and $i + 1 < $n and @ch[$i + 1] eq '(' { return True }
+        if $c eq $TICK { return True }
+        $i++;
+    }
+    False
+}
+
+# ── 参数展开 `${...}` 的算子表 ──────────────────────────────────
+#
+# bash 的参数展开有一整套算子。`${` 与 `}` 之间的内容分成
+# 「名字」+「算子」+「操作数」三段：
+#
+#   ${VAR}            取值
+#   ${#VAR}           长度
+#   ${VAR:-w}         未设置**或**为空 → 用 w
+#   ${VAR-w}          未设置 → 用 w
+#   ${VAR:=w}         未设置或为空 → **赋值** w
+#   ${VAR=w}          未设置 → **赋值** w
+#   ${VAR:?w}         未设置或为空 → 报错（bash 会中止 shell）
+#   ${VAR?w}          未设置 → 报错
+#   ${VAR:+w}         设置了**且**非空 → 用 w
+#   ${VAR+w}          设置了 → 用 w
+#   ${VAR#p}          删掉最短的匹配前缀
+#   ${VAR##p}         删掉最长的匹配前缀
+#   ${VAR%p}          删掉最短的匹配后缀
+#   ${VAR%%p}         删掉最长的匹配后缀
+#   ${VAR/p/r}        替换第一处
+#   ${VAR//p/r}       替换所有处
+#   ${VAR/#p/r}       替换前缀
+#   ${VAR/%p/r}       替换后缀
+#   ${VAR^} ${VAR^^}  转大写（首字符 / 全部）
+#   ${VAR,} ${VAR,,}  转小写（首字符 / 全部）
+#   ${VAR:o} ${VAR:o:l}  截取子串
+#
+# ⚠ **两字符的算子必须先匹配**（`##` 先于 `#`，`:-` 先于 `-`，
+#   `//` 先于 `/`）—— 顺序反了 `${V##p}` 会被当成 `${V#}` + `#p`。
+class ParamSpec is export {
+    has Str  $.name    = q{};   # 变量名
+    has Str  $.op      = q{};   # 算子（q{} = 纯 ${VAR}）
+    has Str  $.operand = q{};   # 操作数原文
+    has Bool $.ok      = True;  # 认得出来吗？
+}
+
+# 解析 `${...}` 的内容（不含 `${` 与 `}`）。
+#
+# `ok = False` 表示「不认识的写法」（例如 `${V@Q}`）——
+# 调用方据此把整行交 sh（bash 自己会报 "bad substitution"，
+# 但交 sh 的语义更接近 bash）。
+our sub parse-param-spec(Str $content --> ParamSpec) is export {
+    my $c = $content;
+
+    # `${#VAR}` —— 长度
+    if $c.starts-with('#') {
+        my $rest = $c.substr(1);
+        my $name = leading-name($rest);
+        # `${#}` 是「位置参数个数」，我们没有位置参数 → 不认
+        return ParamSpec.new(:ok(False)) if $name.chars == 0;
+        return ParamSpec.new(:name($name), :op('len'));
+    }
+
+    my $name = leading-name($c);
+    return ParamSpec.new(:ok(False)) if $name.chars == 0;
+    my $rest = $c.substr($name.chars);
+
+    my $op = q{};
+    my $operand = q{};
+    if    $rest.starts-with(':-') { $op = ':-'; $operand = $rest.substr(2) }
+    elsif $rest.starts-with(':=') { $op = ':='; $operand = $rest.substr(2) }
+    elsif $rest.starts-with(':?') { $op = ':?'; $operand = $rest.substr(2) }
+    elsif $rest.starts-with(':+') { $op = ':+'; $operand = $rest.substr(2) }
+    elsif $rest.starts-with('-')  { $op = '-';  $operand = $rest.substr(1) }
+    elsif $rest.starts-with('=')  { $op = '=';  $operand = $rest.substr(1) }
+    elsif $rest.starts-with('?')  { $op = '?';  $operand = $rest.substr(1) }
+    elsif $rest.starts-with('+')  { $op = '+';  $operand = $rest.substr(1) }
+    elsif $rest.starts-with('##') { $op = '##'; $operand = $rest.substr(2) }
+    elsif $rest.starts-with('#')  { $op = '#';  $operand = $rest.substr(1) }
+    elsif $rest.starts-with('%%') { $op = '%%'; $operand = $rest.substr(2) }
+    elsif $rest.starts-with('%')  { $op = '%';  $operand = $rest.substr(1) }
+    elsif $rest.starts-with('//') { $op = '//'; $operand = $rest.substr(2) }
+    elsif $rest.starts-with('/#') { $op = '/#'; $operand = $rest.substr(2) }
+    elsif $rest.starts-with('/%') { $op = '/%'; $operand = $rest.substr(2) }
+    elsif $rest.starts-with('/')  { $op = '/';  $operand = $rest.substr(1) }
+    elsif $rest.starts-with('^^') { $op = '^^' }
+    elsif $rest.starts-with('^')  { $op = '^' }
+    elsif $rest.starts-with(',,') { $op = ',,' }
+    elsif $rest.starts-with(',')  { $op = ',' }
+    elsif $rest.starts-with(':')  { $op = ':';  $operand = $rest.substr(1) }
+    elsif $rest.chars > 0         { return ParamSpec.new(:ok(False)) }
+
+    ParamSpec.new(:name($name), :op($op), :operand($operand))
+}
+
+# 开头连续的「名字字符」
+sub leading-name(Str $s --> Str) is export {
+    my $name = q{};
+    for $s.comb -> $c {
+        last unless is-name-char($c);
+        $name ~= $c;
+    }
+    $name
 }
 
 # 词法记号。kind 只有两种：'word'（一个词）与 'op'（操作符）。
@@ -177,10 +365,16 @@ our sub is-name-char(Str $c --> Bool) is export {
 #   `$@` / `$*`（位置参数）、`$-`（选项标志）。
 #   `$0`…`$9` 里数字是「名字字符」，走**普通变量**那条路
 #   （`$1` 展开成空串 —— bash 里它也是空的：我们没有位置参数）。
+#
+# ⚠ 改动记录（第六批）：`$(` **不再**算特殊参数 ——
+#   `$(...)`（命令替换）与 `$((...))`（算术展开）都是原生支持的，
+#   由词法主循环单独整块吞掉（见 `lex`）。
+#   这里必须放行，否则会误判成 unsupported ⇒ 整行交 sh。
 our sub special-dollar(Str $src, Int $i --> Bool) is export {
     return False if $i + 1 >= $src.chars;
     my $nx = $src.substr($i + 1, 1);
     return False if $nx eq '{';         # ${VAR} 是**变量**（原生支持）
+    return False if $nx eq '(';         # $(...) / $((...))（原生支持）
     return False if is-name-char($nx);  # $VAR / $1
     return False if $nx eq '?';         # $?  → 上一条命令的退出码
     return False if $nx eq '$';         # $$  → shell 的 PID
@@ -603,6 +797,38 @@ our sub lex(Str $src, Bool :$cmdsub = False --> Lexed) is export {
                 $i++;
                 next;
             }
+            # ── 参数展开 `${...}` 与算术展开 `$((...))`（双引号内）──
+            # 必须**整块吞掉**：`${V:-a b}` 里有一个空格，
+            # 按普通字符处理会被切成两个词 —— 而 bash 里参数展开是**一个词**，
+            # 空格只在替换**之后**才参与分词。
+            if $c eq $DOLLAR and $i + 1 < $n {
+                my $nx = @ch[$i + 1];
+                if $nx eq '(' and $i + 2 < $n and @ch[$i + 2] eq '(' {
+                    my $aend = find-arith-end($src, $i);
+                    if $aend >= 0 {
+                        my $inner = $src.substr($i + 3, $aend - $i - 4);
+                        if arith-has-cmdsub($inner) {
+                            $bad = 'command substitution inside arithmetic expansion';
+                        }
+                        $cur ~= $src.substr($i, $aend - $i + 1);
+                        $i = $aend + 1;
+                        next;
+                    }
+                    $bad = 'arithmetic expansion $((...))';
+                }
+                if $nx eq '{' {
+                    my $pend = brace-match-end($src, $i + 1);
+                    if $pend >= 0 {
+                        my $inner = $src.substr($i + 2, $pend - $i - 2);
+                        my $spec = parse-param-spec($inner);
+                        $bad = 'parameter expansion' if not $spec.ok;
+                        $cur ~= $src.substr($i, $pend - $i + 1);
+                        $i = $pend + 1;
+                        next;
+                    }
+                    $bad = 'unterminated ${...}';
+                }
+            }
             # 双引号内的命令替换：`$(...)` / `` `...` ``
             # 开启 `:cmdsub` 时整块吞掉（不切词）；否则标记成不支持。
             if $c eq $DOLLAR and $i + 1 < $n and @ch[$i + 1] eq '(' {
@@ -783,6 +1009,48 @@ our sub lex(Str $src, Bool :$cmdsub = False --> Lexed) is export {
             @toks.push: Token.new(:kind('op'), :text($c), :start($i), :end($i + 1));
             $i++;
             next;
+        }
+
+        # ── 参数展开 `${...}` 与算术展开 `$((...))`（整块算一个词）──
+        #
+        # 必须整块吞掉：`${V:-a b}` 里有一个空格，
+        # 按普通字符处理会被切成两个词 —— 而 bash 里参数展开是**一个词**，
+        # 空格只在替换**之后**才参与分词（Expand 的 split-frags 负责）。
+        if $c eq $DOLLAR and $i + 1 < $n {
+            my $nx = @ch[$i + 1];
+            # ⚠ `$((` 必须**先于** `$(` 判断：`$(` 后面紧跟第二个 `(`
+            #   才是算术展开（`$( (echo a) )` 是命令替换，括号前面有空格）。
+            if $nx eq '(' and $i + 2 < $n and @ch[$i + 2] eq '(' {
+                my $aend = find-arith-end($src, $i);
+                if $aend >= 0 {
+                    my $inner = $src.substr($i + 3, $aend - $i - 4);
+                    if arith-has-cmdsub($inner) {
+                        $bad = 'command substitution inside arithmetic expansion';
+                    }
+                    $word-start = $i if not $has-cur;
+                    $cur ~= $src.substr($i, $aend - $i + 1);
+                    $has-cur = True;
+                    $i = $aend + 1;
+                    next;
+                }
+                $bad = 'arithmetic expansion $((...))';
+            }
+            if $nx eq '{' {
+                my $pend = brace-match-end($src, $i + 1);
+                if $pend >= 0 {
+                    my $inner = $src.substr($i + 2, $pend - $i - 2);
+                    my $spec = parse-param-spec($inner);
+                    # 不认识的写法（`${V@Q}` 之类）→ 整行交 sh
+                    # （bash 自己会报 "bad substitution"，交 sh 更接近）
+                    $bad = 'parameter expansion' if not $spec.ok;
+                    $word-start = $i if not $has-cur;
+                    $cur ~= $src.substr($i, $pend - $i + 1);
+                    $has-cur = True;
+                    $i = $pend + 1;
+                    next;
+                }
+                $bad = 'unterminated ${...}';
+            }
         }
 
         # ── 命令替换：$(...) 与 `...`（整块算**一个词**的一部分）──

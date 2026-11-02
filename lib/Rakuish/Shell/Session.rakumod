@@ -113,6 +113,24 @@ our sub get-var(Str $name --> Str) is export {
     lookup($name)
 }
 
+# ── 这个变量「设置」了吗？───────────────────────────────────────
+#
+# bash 区分「**没设置**」与「**设置成空**」：
+#   unset V; echo "[${V:-d}]"  →  [d]   （没设置 → 用默认值）
+#   V=;     echo "[${V:-d}]"  →  [d]   （设置成空 → 也用默认值，`:-` 看「空」）
+#   V=;     echo "[${V-d}]"   →  []    （但 `-` 只看「没设置」）
+#   V=;     echo "[${V+r}]"   →  [r]   （设置了就是设置了，空也算）
+#
+# → 参数展开的 `:?` `?` `:+` `+` 全都靠它。
+#
+# 判据是「键在不在表里」，不是「值非空」——
+# `export FOO=` 明确设成空串时，它就是「设置了的空值」。
+our sub is-set(Str $name, Hash $over = Hash.new --> Bool) is export {
+    return True if $over.EXISTS-KEY($name);
+    return True if %VARS.EXISTS-KEY($name);
+    %*ENV.EXISTS-KEY($name)
+}
+
 # 删一个会话变量（并从 `%*ENV` 镜像里删掉）。
 our sub unset-var(Str $name --> Bool) is export {
     return False unless valid-name($name);

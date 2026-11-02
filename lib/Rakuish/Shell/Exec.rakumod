@@ -614,6 +614,9 @@ our sub run-shell-heredoc(Str $line, Hash $bodies, List $specs,
 # 整行交 sh：带 heredoc 的行走「脚本文本」那条路（见 run-shell-heredoc）。
 our sub fall-back-to-sh(Str $line, Hash $bodies, List $specs,
                         Bool :$capture = False --> SlowResult) is export {
+    # 交 sh 之前把**我们**收集到的诊断信息丢掉 ——
+    # sh 自己会报它那条消息（`bash: V: msg`），我们再报一遍就是重复。
+    diag-clear();
     my $r;
     if @($specs).elems {
         $r = run-shell-heredoc(prepare-for-sh($line), $bodies, $specs, :capture($capture));
@@ -999,6 +1002,15 @@ our sub run-shell-line(Str $line, Hash $bodies = Hash.new,
         return fall-back-to-sh($trimmed, $bodies, @hd-specs, :capture($capture));
     }
 
+    # ⚠ **清掉预扫描阶段留下的「致命」标记**（消息留着 —— 靠文本去重）。
+    #
+    # 为什么必须清：预扫描也做展开（要判断这条命令能不能原生跑），
+    # 于是 `${V:?msg}` / `$((1/0))` 在预扫描阶段就置了致命标记。
+    # 如果不清，执行遍会在**第一条** pipeline 就中止 ——
+    # 但错误其实在第三条（bash 的语义是：前两条照跑，第三条报错中止）。
+    # → 清掉后，执行遍的展开会**重新**置上标记，位置就准了 ✓
+    diag-fatal-reset();
+
     # ── 第二遍：逐条执行 ────────────────────────────────────────
     #
     # 三种连接符，语义各不相同（bash）：
@@ -1102,6 +1114,22 @@ our sub run-shell-line(Str $line, Hash $bodies = Hash.new,
             @plans.push: Plan.new(:argv(@argv-snap), :redirs(@redirs-snap));
         }
 
+        # ── 致命诊断 ⇒ **中止这一行**（bash 语义）──────────────
+        #
+        # 两种情况：`${V:?msg}`（V 未设置或为空）与 `$((1/0))`（除零）。
+        # bash 的做法是：报错 + **这一条命令不执行** + 退出码非 0
+        # （交互式 shell 报错后回到提示符，shell 本身还活着）。
+        #
+        # ⚠ 放在**展开之后、执行之前**：错误是展开阶段发现的
+        #   （bash 也是这样：`echo ${V:?msg}` 里 echo 根本不跑）。
+        # ⚠ 退出码取 1（bash 里参数展开失败是 1）。
+        if diag-has-fatal() {
+            $code = 1;
+            $found = True;
+            set-last-status($code);
+            last;          # 中止整行（后面的 pipeline 都不跑）
+        }
+
         # 快路径：单命令、无重定向、且不捕获
         if @plans.elems == 1 and @plans[0].redirs.elems == 0 and !$capture {
             my $r = exec-fast(@plans[0].argv);
@@ -1124,6 +1152,22 @@ our sub run-shell-line(Str $line, Hash $bodies = Hash.new,
         for @hd-files -> $f { try { unlink $f } }
     }
 
+
+    # 诊断信息（`${V:?msg}` / 除零的报错）在这里统一取走 ——
+    # 展开阶段只**收集**不打印（一行会扫两遍，直接打印会打两遍）。
+    #
+    # ⚠ 捕获模式 ⇒ 进 `stderr`（而不是直接写 `$*ERR`）：
+    #   这样 `!cmd --numbers` 的行数统计、以及 REPL 里 stdout/stderr
+    #   的相对顺序都对（bash 也是两条流分开）。
+    my $diag-text = diag-flush();
+    if $diag-text.chars {
+        if $capture {
+            $acc-err ~= $diag-text ~ "\n";
+        }
+        else {
+            try { $*ERR.print($diag-text ~ "\n") };
+        }
+    }
 
     if $capture {
         return SlowResult.new(
