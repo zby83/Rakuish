@@ -122,7 +122,10 @@ our sub temp-path(Str $tag --> Str) is export {
 # `$capture` = True ⇒ 捕获 stdout / stderr；False ⇒ 直接透传到终端
 # （保留流式输出与 ANSI 颜色 —— 与 `Slow::run-shell` 的直通路径同理）。
 our sub run-engine(Str $line, Hash $bodies = Hash.new,
-                   Bool :$capture = False --> SlowResult) is export {
+                   Bool :$capture = False,
+                   Str :$engine = q{} --> SlowResult) is export {
+    # `$engine` = 逐行指定的引擎（`!@bash …` / `!@raku …`）；空 = 用当前引擎
+    my $eng = $engine ne q{} ?? $engine !! $ENGINE;
     my $exe = engine-path();
     unless $exe.IO.e {
         return SlowResult.new(:code(127), :found(False));
@@ -132,7 +135,7 @@ our sub run-engine(Str $line, Hash $bodies = Hash.new,
     my $inpath  = temp-path('in');
 
     my @argv = ($exe,
-                '--engine', $ENGINE,
+                '--engine', $eng,
                 '--last-status', last-status().Str,
                 '--env-out', $envpath,
                 '--in', $inpath);

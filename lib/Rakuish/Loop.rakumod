@@ -782,6 +782,34 @@ our sub shell-candidate(Str $src --> Str) is export {
     executable-in-path($w)
 }
 
+# ── shell 行的**引擎前缀** ────────────────────────────────────────────
+#
+#   !@bash  echo hi     → 这一行用 **bash 引擎**跑
+#   !@raku  echo hi     → 这一行用 **raku 引擎**跑（自研实现）
+#   !      echo hi      → 用**当前引擎**（`%engine` 设的那个，默认 bash）
+#
+# ⚠ 为什么用 `@` 起头：shell 的命令名**不可能**以 `@` 开头
+#   （bash 里 `@` 是数组下标操作符，不是命令名的一部分）
+#   ⇒ 这个前缀**不可能**与真实命令冲突 ✓
+#
+# 用途：**逐行委托** —— 某个引擎不支持的写法，用另一个引擎跑那一行，
+#   而不用把默认引擎切来切去。
+#
+# 返回：(引擎名 q{} = 用当前引擎, 命令正文)
+our sub split-engine-prefix(Str $cmd --> List) is export {
+    my $t = $cmd.trim;
+    if $t.starts-with('@') {
+        my $sp = $t.index(' ') // -1;
+        if $sp > 1 {
+            my $name = $t.substr(1, $sp - 1);
+            if $name (elem) @ENGINES {
+                return ($name, $t.substr($sp + 1).trim);
+            }
+        }
+    }
+    (q{}, $t)
+}
+
 # 转交 shell 时打一行标记：让用户看见「这一行被 Rakuish 判给了 shell」，
 # 而不是以为自己在跑 Raku。顺带把解析到的绝对路径显示出来，方便核对。
 #
@@ -815,16 +843,20 @@ our sub shell-dispatch(Str $cmd, Hash $bodies = Hash.new --> Nil) is export {
         $real = $real.substr($opt.chars);
     }
 
+    # ⚠ **逐行指定引擎**：`!@bash …` / `!@raku …`
+    #   （`@` 起头不可能是真实命令名 ⇒ 不会与命令冲突 ✓）
+    my ($eng, $body) = split-engine-prefix($real);
+
     if $want-numbers {
         # 加工路径：捕获回来，加行号。
         # 直通路径**不要读 .out** —— 那会把已经流到终端的输出变成空串。
-        my $cap = run-engine($real, $bodies, :capture(True));
+        my $cap = run-engine($body, $bodies, :capture(True), :engine($eng));
         my $text = $cap.out;
         out-line(number-lines($text, :numbers(True))) if $text.trim ne q{};
         out-line(summary-line(q{!} ~ $real, $cap.code)) if $cap.code != 0;
     }
     else {
-        my $direct = run-engine($real, $bodies, :capture(False));
+        my $direct = run-engine($body, $bodies, :capture(False), :engine($eng));
         out-line(summary-line(q{!} ~ $real, $direct.code)) if $direct.code != 0;
     }
     Nil
@@ -1538,7 +1570,9 @@ our sub drive(&read-line, Bool :$color = True,
             # bash 式反引号：执行 shell，把 stdout 捕获为**本 cell 的值**，
             # 显示在 Out[n]，并存入 %STORE<_> 供后续 cell 复用。
             my $cmd = strip-backticks($src);
-            my $res = run-engine($cmd, :capture(True));
+            # 反引号里也认引擎前缀（`` `@raku cmd` ``）
+            my ($eng, $body) = split-engine-prefix($cmd);
+            my $res = run-engine($body, :capture(True), :engine($eng));
             my $val = ($res.stdout // q{}).Str;
             $val = $val.subst(/\n+ $/, q{}, :g) if $val.chars;   # 去尾部换行
             out-line(render-shell-capture($index, $val, :$color));

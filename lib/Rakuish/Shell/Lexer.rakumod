@@ -190,7 +190,7 @@ our sub find-arith-end(Str $s, Int $dollar --> Int) is export {
 #
 # 我们**不实现**算术里的命令替换 —— 但 bash 支持
 # （`$(( $(echo 3) + 1 ))` → 4，实测）。
-# → 判出来之后整行交 sh（语义就对了）✓
+# → 判出来之后整行**明确报错**（语义不将就）✓
 our sub arith-has-cmdsub(Str $s --> Bool) is export {
     my @ch = $s.comb;
     my $n = @ch.elems;
@@ -258,8 +258,7 @@ class ParamSpec is export {
 # 解析 `${...}` 的内容（不含 `${` 与 `}`）。
 #
 # `ok = False` 表示「不认识的写法」（例如 `${V@Q}`）——
-# 调用方据此把整行交 sh（bash 自己会报 "bad substitution"，
-# 但交 sh 的语义更接近 bash）。
+# 调用方据此把整行**明确报错**（退出码 2 + 委托提示）。
 our sub parse-param-spec(Str $content --> ParamSpec) is export {
     my $c = $content;
 
@@ -321,7 +320,7 @@ sub leading-name(Str $s --> Str) is export {
 # （bash 语义：单引号内一切原样）。
 #
 # `start` / `end` = 这个记号在**源串**里的下标区间（`text` 恰好等于
-# `src.substr(start, end - start)`）。为什么需要：整行交 sh 之前要
+# `src.substr(start, end - start)`）。为什么需要：**改写整行**之前要
 # **就地改写某些词**（brace 展开、`$$` 换成 PID），
 # 而重拼整行会毁掉 `2>&1` 这种「数字紧贴操作符」的写法
 # （重拼成 `2 >& 1` 就是语法错误）⇒ 只能按**原文位置**替换。
@@ -361,7 +360,7 @@ our sub is-name-char(Str $c --> Bool) is export {
 # ⚠ 改动记录（第五批）：`$?` 与 `$$` 现在**原生支持**了
 #   （见 Expand 的特殊参数展开、Session 的会话退出码），
 #   所以这里不再把它们标成 unsupported。
-#   仍然交 sh 的：`$!`（后台作业 PID）、`$#`（参数个数）、
+#   仍然**不支持**的：`$!`（后台作业 PID）、`$#`（参数个数）、
 #   `$@` / `$*`（位置参数）、`$-`（选项标志）。
 #   `$0`…`$9` 里数字是「名字字符」，走**普通变量**那条路
 #   （`$1` 展开成空串 —— bash 里它也是空的：我们没有位置参数）。
@@ -369,7 +368,7 @@ our sub is-name-char(Str $c --> Bool) is export {
 # ⚠ 改动记录（第六批）：`$(` **不再**算特殊参数 ——
 #   `$(...)`（命令替换）与 `$((...))`（算术展开）都是原生支持的，
 #   由词法主循环单独整块吞掉（见 `lex`）。
-#   这里必须放行，否则会误判成 unsupported ⇒ 整行交 sh。
+#   这里必须放行，否则会误判成 unsupported ⇒ 整行被判不支持。
 our sub special-dollar(Str $src, Int $i --> Bool) is export {
     return False if $i + 1 >= $src.chars;
     my $nx = $src.substr($i + 1, 1);
@@ -745,7 +744,7 @@ our sub brace-expand-text(Str $s) is export {
 #   double —— 双引号内保留 `\` + 下一字符成对；`"` 结束本段
 #
 # `:cmdsub` = 是否支持命令替换（`$(...)` 与 `` `...` ``）。
-#   · False（默认）：命令替换标记成 unsupported → 整行交 sh。
+#   · False（默认）：命令替换标记成 unsupported → 整行判不支持。
 #     **保持默认行为不变**，是为了不破坏既有调用方与测试。
 #   · True：命令替换被当作**一个整体**吞进当前的词里
 #     （里面的空格不切词 —— bash 语义：命令替换是一个词，
@@ -849,6 +848,21 @@ our sub lex(Str $src, Bool :$cmdsub = False --> Lexed) is export {
                 }
                 $bad = 'command substitution inside double quotes';
             }
+            # ── `$$`（PID 参数）→ **成对**吃掉 ──────────────────
+            #
+            # ⚠⚠ **必须成对**（真 bug，2026-11-05 修）：
+            #   这个分支是**逐字符**扫描的 —— 第一个 `$` 被当普通字符收下，
+            #   第二个 `$` 就**单独**落进下面的 `special-dollar` 检查，
+            #   而它看的是「下一个字符」= `"` ⇒ 判成「不支持的特殊参数」
+            #   ⇒ `echo "$$"` 整行被判 unsupported。
+            #
+            # ⚠ **裸位置分支有同一个 bug**（`echo $$ x`）—— 一并修了，
+            #   见下面裸模式里的同名注释。
+            if $c eq $DOLLAR and $i + 1 < $n and @ch[$i + 1] eq '$' {
+                $cur ~= $c ~ @ch[$i + 1];
+                $i += 2;
+                next;
+            }
             if $c eq $DOLLAR and special-dollar($src, $i) {
                 $bad = 'special parameter ($? / $$ / $1 ...) inside double quotes';
             }
@@ -915,7 +929,7 @@ our sub lex(Str $src, Bool :$cmdsub = False --> Lexed) is export {
             }
             # `&&` / `||` 必须合并成**单个** op：拆成两个会让 parser 看成
             # 两条流水线（`a && b` 变成 `a` 与 `b` 两条），语义全错。
-            # 合并后由 parser 标记 unsupported → 整段交 sh。
+            # 合并后由 parser 标记 unsupported → 整段判不支持。
             if $c eq '|' and $i + 1 < $n and @ch[$i + 1] eq '|' {
                 @toks.push: Token.new(:kind('op'), :text('||'), :start($i), :end($i + 2));
                 $i += 2;
@@ -940,7 +954,7 @@ our sub lex(Str $src, Bool :$cmdsub = False --> Lexed) is export {
                 }
                 next;
             }
-            # 裸 `&` = 后台作业 —— 不实现（要作业控制），交 sh
+            # 裸 `&` = 后台作业 —— 不实现（要作业控制）⇒ 判不支持
             if $c eq '&' {
                 $bad = 'background job (&)';
             }
@@ -967,7 +981,7 @@ our sub lex(Str $src, Bool :$cmdsub = False --> Lexed) is export {
             }
             if $c eq '>' and $i + 1 < $n and @ch[$i + 1] eq '>' {
                 if $i + 2 < $n and @ch[$i + 2] eq '>' {
-                    # `>>>` 不是我们要的语法 → 交 sh
+                    # `>>>` 不是我们要的语法 ⇒ 判不支持
                     @toks.push: Token.new(:kind('op'), :text('>>>'), :start($i), :end($i + 3));
                     $bad = '>>> redirect';
                     $i += 3;
@@ -980,7 +994,7 @@ our sub lex(Str $src, Bool :$cmdsub = False --> Lexed) is export {
             }
             if $c eq '<' and $i + 1 < $n and @ch[$i + 1] eq '<' {
                 if $i + 2 < $n and @ch[$i + 2] eq '<' {
-                    # `<<<` herestring（字符串当 stdin）—— 不实现 → 交 sh
+                    # `<<<` herestring（字符串当 stdin）—— 不实现 ⇒ 判不支持
                     @toks.push: Token.new(:kind('op'), :text('<<<'), :start($i), :end($i + 3));
                     $bad = 'herestring (<<<)';
                     $i += 3;
@@ -1018,6 +1032,21 @@ our sub lex(Str $src, Bool :$cmdsub = False --> Lexed) is export {
         # 空格只在替换**之后**才参与分词（Expand 的 split-frags 负责）。
         if $c eq $DOLLAR and $i + 1 < $n {
             my $nx = @ch[$i + 1];
+            # ── `$$`（PID 参数）→ **成对**吃掉 ──────────────────
+            #
+            # ⚠⚠ **必须成对**（真 bug，2026-11-05 修）：
+            #   裸位置也是**逐字符**扫描 —— 第一个 `$` 收下后，
+            #   第二个 `$` 会**单独**落进 `special-dollar`，
+            #   而它看的是「下一个字符」= 空格 ⇒ 判成「不支持的特殊参数」
+            #   ⇒ `echo $$ x` 整行被判 unsupported
+            #   （只有 `$$` 恰好在**行尾**时才侥幸躲过）。
+            if $nx eq '$' {
+                $word-start = $i if not $has-cur;
+                $cur ~= $c ~ $nx;
+                $has-cur = True;
+                $i += 2;
+                next;
+            }
             # ⚠ `$((` 必须**先于** `$(` 判断：`$(` 后面紧跟第二个 `(`
             #   才是算术展开（`$( (echo a) )` 是命令替换，括号前面有空格）。
             if $nx eq '(' and $i + 2 < $n and @ch[$i + 2] eq '(' {
@@ -1040,8 +1069,8 @@ our sub lex(Str $src, Bool :$cmdsub = False --> Lexed) is export {
                 if $pend >= 0 {
                     my $inner = $src.substr($i + 2, $pend - $i - 2);
                     my $spec = parse-param-spec($inner);
-                    # 不认识的写法（`${V@Q}` 之类）→ 整行交 sh
-                    # （bash 自己会报 "bad substitution"，交 sh 更接近）
+                    # 不认识的写法（`${V@Q}` 之类）⇒ 整行判不支持
+                    # （bash 自己会报 "bad substitution"，我们照它的意思报）
                     $bad = 'parameter expansion' if not $spec.ok;
                     $word-start = $i if not $has-cur;
                     $cur ~= $src.substr($i, $pend - $i + 1);
@@ -1082,7 +1111,7 @@ our sub lex(Str $src, Bool :$cmdsub = False --> Lexed) is export {
         }
 
         # ── 不原生支持的裸字符 ────────────────────────────────────
-        # 子 shell / 复合命令 —— 一律交 sh。
+        # 子 shell / 复合命令 —— 一律判不支持（明确报错）。
         # 判据是**裸位置**（引号内不算）：`awk '{print $1}'` 里的 `{` 是字面量。
         #
         # ⚠ `{` / `}` **不再**一律判为不支持（第五批起 brace 展开原生支持）：
@@ -1101,7 +1130,7 @@ our sub lex(Str $src, Bool :$cmdsub = False --> Lexed) is export {
             }
         }
         if $c eq '}' {
-            # 独立的 `}` 是 bash 的保留字（复合命令的结尾）→ 交 sh
+            # 独立的 `}` 是 bash 的保留字（复合命令的结尾）⇒ 判不支持
             if not $has-cur {
                 $bad = 'compound command ({ })';
             }

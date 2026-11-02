@@ -206,9 +206,17 @@ subtest "export 与 ; 同一条：后面的命令看得到", {
 subtest "export 在管道里 → 不进会话表（bash 的子 shell 语义）", {
     # bash：`export X=3 | cat` 里 export 跑在**管道子进程**里，
     # 不影响当前 shell ⇒ 后面 `echo $X` 是空的。
+    #
+    # ⚠⚠ **2026-11-05 行为变更**：raku 引擎**不再**把整行交给 sh ——
+    #   「会话内建出现在管道里」这个语义我们**还没实现**
+    #   （bash 里它跑在管道子进程里，不影响会话）⇒
+    #   **明确报错 + 退出码 2 + 委托提示**（§5.8.7「不跨引擎委托」）。
+    #   以前这条是靠「整行交 sh」蒙混过关的（行为对，但违反引擎纯化原则）。
     reset-session();
     my $r = run-shell-line('export RK_SUB=3 | cat', :capture(True));
-    is $r.code, 0, '退出码 0';
+    is $r.code, 2, '退出码 2（bash 的语法错误码 = 「这一行跑不了」）';
+    ok $r.stderr.contains('不支持'), '并且说清楚「不支持」';
+    ok $r.stderr.contains('@bash'), '并告诉用户怎么委托给 bash 引擎';
     is get-var('RK_SUB'), q{}, '没有进会话表';
     my $r2 = run-shell-line('echo [$RK_SUB]', :capture(True));
     is $r2.stdout.trim, '[]', '后续也看不到';

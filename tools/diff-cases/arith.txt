@@ -42,6 +42,6 @@ export AR6=5; echo $((AR6/=2))
 echo "$((1+2))"
 echo "x$((1+2))y"
 echo $((AR7+1))
-echo $( (echo a) )
+echo $( (echo a) )  #!unsupported
 echo $((1+2
 ))

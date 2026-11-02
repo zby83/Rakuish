@@ -228,7 +228,7 @@ our sub last-status(--> Int) is export {
 # 「shell 进程」就是 Rakuish 自己 ⇒ `$$` = Rakuish 进程的 PID，
 # 在整个会话里**恒定**（不像 sh 子进程那样每次都变）。
 #
-# ⚠ 与 sh 回退路径的一致性：整行交 sh 时，sh 会把 `$$` 展开成
+# ⚠（历史）曾与 sh 回退路径对齐：整行交 sh 时，sh 会把 `$$` 展开成
 #   **它自己**（子进程）的 PID —— 那样同一个值在两条路径上就变了。
 #   → Exec 在把行交给 sh 之前，会把 `$$` 换成 Rakuish 的 PID 字面量
 #     （见 Exec 的 prepare-for-sh）。

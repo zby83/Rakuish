@@ -177,7 +177,7 @@ our sub parse(List $tokens --> Parsed) is export {
                 $target = @keep.join;
             }
             if $target eq q{} {
-                # 没有分隔符 —— bash 是语法错误，我们交 sh
+                # 没有分隔符 —— bash 是语法错误，我们判不支持
                 $bad = 'heredoc without delimiter';
             }
             else {
@@ -263,7 +263,7 @@ our sub parse(List $tokens --> Parsed) is export {
         }
 
         else {
-            # 其余 op（`<<` `>>>` `&` …）我们不原生实现 → 整段交 sh
+            # 其余 op（`<<` `>>>` `&` …）我们不原生实现 → 整段判不支持
             $bad = 'unsupported operator: ' ~ $op;
         }
 

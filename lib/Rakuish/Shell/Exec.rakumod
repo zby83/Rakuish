@@ -106,6 +106,20 @@ class Plan is export {
 # ⚠ `export` / `unset` **不在表里**了 —— 它们由本模块自己处理
 #   （见 `run-session-builtin`），因为它们要改的是**跨行存活**的
 #   会话状态，交给 `sh -c` 的话进程一退出就没了。
+# 内层命令（命令替换）的 stderr 暂存处。
+# ⚠ 模块级变量：Rakuish 是单线程顺序执行 REPL，一行一行来 ⇒ 安全。
+our Str $INNER-ERR = q{};
+
+# 「这一行 raku 引擎跑不了」的退出码。0 = 没中止；2 = bash 的语法错误码。
+#
+# 为什么需要它（2026-11-05）：**命令替换的内层**不支持时，
+# 错误发生在**内层**，而外层（`echo $( (echo a) )`）只是把内层的
+# stdout 当替换结果 —— 内层的退出码/错误被**丢掉**了 ⇒
+# 外层 echo 照跑、退出码 0（错！bash 这里是语法错误，退出码 2）。
+#
+# ⇒ 内层中止时把这个标记**传回外层**，外层在展开之后、执行之前中止。
+our Int $ABORT-CODE = 0;
+
 our $SH-BUILTINS = <cd alias source . eval exec trap ulimit
                     local readonly declare jobs fg bg wait umask shopt type
                     command builtin hash let times return exit break continue
@@ -466,133 +480,32 @@ sub strip-leading-tabs(Str $s --> Str) {
     $out
 }
 
-# ── 整行交 sh（不原生支持时用）────────────────────────────────────
+# ── 「这个引擎不支持」⇒ **明确报错**，不偷偷交给 bash/sh ─────────────
 #
-# ⚠ 为什么**不直接用** `Slow::run-shell`：
-#   `run-shell` 用 `run('sh','-c',…)` → 继承**进程真实环境**。
-#   而两个后端对「`%*ENV` 的改动是否进到子进程」的语义**不同**
-#   （MoarVM 进、rakupp 不进 —— 见 make-envp 的注释）。
-#   → 交给 sh 的那一段会**丢掉会话变量**（`export FOO=bar` 之后
-#     `!echo $FOO | grep x` 这类回退路径就看不到 FOO）。
+# ⚠⚠ **这里曾经是 `fall-back-to-sh`**（整行交 `sh -c`）——
+#   那是「**在一个引擎里干另一个引擎的活**」：
+#   · raku 引擎于是永远只是「近似 bash」（bash 的特性要一个个自己补）；
+#   · 更糟的是**静默**：本机 `/bin/sh` 是 **dash**，它与 bash 的差异
+#     （没有 brace 展开、没有 `[[ ]]`、数组行为不同…）会**悄悄泄漏**进来
+#     —— 用户写的是 bash 语法，跑出来的却是另一种结果。
 #
-# 这里改成用我们自己的 spawn（**显式 envp**）跑 sh：
-# 会话变量确定看得见，且两个后端行为一致。
-our sub run-shell-native(Str $line, Bool :$capture = False --> SlowResult) is export {
-    my @argv = ['sh', '-c', $line];
-    my @redirs = [];
-    # ⚠ 安全网：这一行里有 `<<` 却**没能解析出** heredoc（说明整行要交 sh）——
-    #   sh 会从**我们的 stdin** 去读 heredoc 正文 ⇒ 把 REPL 的输入吃掉！
-    #   → 给它一个空 stdin（/dev/null），至少不会卡住/抢输入。
-    if $line.contains('<<') {
-        @redirs.push: Redirect.new(:kind('in'), :target('/dev/null'), :fd(0));
+# → 现在：**明确报错 + 告诉用户怎么委托**（`!@bash ...` 或 `%engine bash`）。
+#
+# 退出码取 **2**（bash 的语法错误码就是 2）。
+our sub fail-unsupported(Str $why, Bool :$capture = False --> SlowResult) is export {
+    # ⚠ **中止标记**要在这里置上（不只是返回退出码）：
+    #   这一行可能是**命令替换的内层** ⇒ 外层要跟着中止
+    #   （否则外层 echo 照跑、退出码 0 —— 错）。
+    $ABORT-CODE = 2;
+    my $msg = "raku 引擎不支持这一行：$why\n"
+             ~ "  这一行要的是 bash 的语义 —— 用 `!@bash ...` **委托**给 bash 引擎，\n"
+             ~ "  或 `%engine bash` 把默认引擎切过去。\n";
+    if $capture {
+        return SlowResult.new(:code(2), :found(True), :passed(True),
+                              :out($msg), :stdout(q{}), :stderr($msg));
     }
-    my @argv-snap = @argv;
-    my @redirs-snap = @redirs;
-    my @plans = Plan.new(:argv(@argv-snap), :redirs(@redirs-snap));
-    exec-native(@plans, False, $capture)
-}
-
-# ── 交给 sh 之前的**最后加工** ─────────────────────────────────────
-#
-# 三件事（都是为了跟「原生路径」保持一致）：
-#
-# ① **brace 展开**：sh 是 **dash**，**不支持** brace 展开
-#    （实测：dash 的 `echo {a,b}` 原样输出 `{a,b}`）⇒ 自己展开。
-#    按**词**展开（bash 语义：一个词里的组展开成多个词；
-#    不同词之间是**拼接**而不是笛卡尔积 —— `{a,b} {c,d}` → a b c d）。
-#
-# ② **`$$` → PID 字面量**：sh 的 `$$` 是 **sh 子进程**自己的 PID，
-#    而 Rakuish 的 `$$` 语义是「Rakuish 进程的 PID」（会话内恒定）。
-#    不换的话，同一个 `$$` 在两条路径上是**两个不同的值**。
-#
-# ③ **`$?` → 行首加 `(exit N);`**：sh 启动时 `$?` 是 0，
-#    而 Rakuish 的 `$?` 应该是**会话里上一条命令的退出码**。
-#    用 `(exit N);` 前缀实现，而不是把 `$?` 换成字面量 ——
-#    因为 `$?` 在行内是**动态**的：`false; echo $?` 在 bash 里是 1
-#    （echo 看到的是同一脚本里刚跑完的 false 的退出码）。
-#    前缀只影响**行首**那一刻的值，行内的动态语义原样保留。
-#
-# ⚠ 改写必须**按原文位置**替换（用 token 的区间），不能重拼整行 ——
-#    重拼会毁掉 `2>&1`（数字紧贴操作符）：重拼成 `2 >& 1` 是语法错误。
-our sub prepare-for-sh(Str $line --> Str) is export {
-    my $lexed = lex($line, :cmdsub(True));
-    my @toks = @($lexed.tokens);
-    my @pieces;
-    my $pos = 0;
-    my $need-status = False;
-    for @toks -> $t {
-        next unless $t.kind eq 'word';
-        my $w = $t.text;
-        # 行内有没有**真正的** `$?`（单引号里的不算）
-        $need-status = True if has-dollar-question($w);
-        # ① brace 展开（词级）
-        my @alts = brace-expand-text($w);
-        # ② `$$` → PID 字面量
-        my @new;
-        for @alts -> $a {
-            @new.push: rewrite-pid-in-word($a);
-        }
-        # 一个词展开成多个词 ⇒ 用空格连起来（就是「多个词」）
-        my $rep = @new.join(' ');
-        # 按**原文位置**替换（token 的区间）
-        @pieces.push: $line.substr($pos, $t.start - $pos);
-        @pieces.push: $rep;
-        $pos = $t.end;
-    }
-    @pieces.push: $line.substr($pos);
-    my $out = @pieces.join;
-    # ③ 行首补 `(exit N);`
-    if $need-status {
-        $out = '(exit ' ~ last-status() ~ '); ' ~ $out;
-    }
-    $out
-}
-
-# ── 带 heredoc 的行整行交 sh ───────────────────────────────────────
-#
-# ⚠⚠ 为什么**不能**用 `sh -c`：
-#   实测（dash 与 bash 都一样）：
-#     printf 'body\nEOF\n' | sh -c 'cat <<EOF'   →  输出是**空的**
-#   —— `sh -c` 的命令里写的 heredoc，sh 会去读**它自己的 stdin**，
-#   而我们的 stdin 是 REPL 的终端（会把用户的输入吃掉）。
-#
-# → 正确做法：把正文**内联进脚本文本**，让 sh 从 **stdin** 读整个脚本。
-#   printf 'cat <<EOF\nbody\nEOF\n' | sh   →  输出 body ✅（实测）
-our sub run-shell-heredoc(Str $line, Hash $bodies, List $specs,
-                          Bool :$capture = False --> SlowResult) is export {
-    my $script = $line ~ "\n";
-    for @($specs) -> $spec {
-        my $body = $bodies{$spec.delim};
-        $body = q{} unless $body.defined;
-        $script ~= $body ~ $spec.delim ~ "\n";
-    }
-    my $path = write-temp-text($script);
-    my @argv = ['sh'];
-    my @redirs = [Redirect.new(:kind('in'), :target($path), :fd(0))];
-    my @argv-snap = @argv;
-    my @redirs-snap = @redirs;
-    my @plans = Plan.new(:argv(@argv-snap), :redirs(@redirs-snap));
-    my $r = exec-native(@plans, False, $capture);
-    try { unlink $path };
-    $r
-}
-
-# 整行交 sh：带 heredoc 的行走「脚本文本」那条路（见 run-shell-heredoc）。
-our sub fall-back-to-sh(Str $line, Hash $bodies, List $specs,
-                        Bool :$capture = False --> SlowResult) is export {
-    # 交 sh 之前把**我们**收集到的诊断信息丢掉 ——
-    # sh 自己会报它那条消息（`bash: V: msg`），我们再报一遍就是重复。
-    diag-clear();
-    my $r;
-    if @($specs).elems {
-        $r = run-shell-heredoc(prepare-for-sh($line), $bodies, $specs, :capture($capture));
-    }
-    else {
-        $r = run-shell-native(prepare-for-sh($line), :capture($capture));
-    }
-    # 会话退出码：整行的退出码 = 最后一条命令的退出码（bash 语义）
-    set-last-status($r.code);
-    $r
+    try { $*ERR.print($msg) };
+    SlowResult.new(:code(2), :found(True))
 }
 
 # ── 命令替换的求值 ────────────────────────────────────────────────
@@ -602,43 +515,38 @@ our sub fall-back-to-sh(Str $line, Hash $bodies, List $specs,
 #   · 结果的**尾部换行被去掉**（`$(printf 'a\n\n')` → `a`）
 #   · 内层命令在**子 shell** 里跑（内层的 export 不影响当前会话）
 our sub subst-cmd(Str $inner, Hash $envover = Hash.new --> Str) is export {
-    # ⚠⚠ 内层命令交给 **`sh -c`**（不是我们的原生路径）——
+    # ⚠⚠ 内层命令走**原生路径**（`run-shell-line(..., :inner(True))`），
+    #   **不再** `sh -c` —— 那也是「在一个引擎里干另一个引擎的活」：
+    #   dash 与 bash 的差异会静默泄漏进来。
+    #
     #   bash 的命令替换是在**子 shell** 里跑的，所以：
     #   · 内层的 `export` **不该**影响当前会话（子 shell 的改动随进程消失）
-    #   · 内层的引号/转义由 sh 自己解析（我们**不能**提前展开 ——
+    #     → `:inner(True)` 让内层**不走会话内建**那条路 ✓
+    #   · 内层的引号/转义由**我们自己的词法层**解析（不是提前展开 ——
     #     提前展开会把 `printf 'a\n\n'` 的引号剥掉，
     #     `\n` 就被当成转义而不是 printf 的格式串了）
-    #   → 与其自己重实现一遍 sh 的解析，不如让 sh 干它擅长的事。
-    my @argv = ['sh', '-c', prepare-for-sh($inner)];
-    my @redirs = [];
-    # ⚠ 内层命令带 heredoc 时，正文我们**没收集**（bash 从同一个输入流读，
-    #   而我们的输入流是 REPL 的终端）→ 给它空 stdin，
-    #   否则 sh 会去抢 REPL 的输入（把用户的下一行吃掉）。
-    if heredoc-specs($inner).elems {
-        @redirs.push: Redirect.new(:kind('in'), :target('/dev/null'), :fd(0));
-    }
-    my @argv-snap = @argv;
-    my @redirs-snap = @redirs;
-    my @plans = Plan.new(:argv(@argv-snap), :redirs(@redirs-snap));
-    # 环境：base + 会话变量 + 覆盖层（预扫描时是影子表）
-    my $res = exec-native(@plans, False, True, $envover);
+    my $res = run-shell-line($inner, :inner(True), :capture(True));
     my $out = ($res.stdout // q{}).Str;
     # 尾部换行去掉（bash：命令替换的结果 strip 掉所有尾随换行）
     my $t = $out;
     $t = $t.substr(0, $t.chars - 1) while $t.ends-with("\n");
-    # stderr 不属于命令替换的结果 —— 直接透出去（bash 语义）
-    if $res.stderr.chars {
-        try { $*ERR.print($res.stderr) };
-    }
+    # ⚠ stderr **不属于替换的结果**（bash 语义：只取 stdout），
+    #   但它**要透传出去**（不能吞掉）——
+    #   收集起来交给调用方（捕获模式下并进结果的 stderr，直通模式下写终端）✓
+    $INNER-ERR ~= $res.stderr;
     $t
 }
 
+
 # ── 这一行能不能原生跑？──────────────────────────────────────────
-# 返回 False 表示「有我们不实现的语法」→ 调用方应把**原样文本**交 sh。
+# 返回 False 表示「有我们不实现的语法」。
 #
 # ⚠ 这只是**静态**判断（不执行任何东西）。真正的判断在
 #   `run-shell-line` 的预扫描里做（那里还要模拟 export 的效果）。
 #   这个函数给外部/测试用。
+#
+# ⚠⚠ **现在没有「交 sh」这条路了**（2026-11-05 引擎纯化）——
+#   返回 False 的后果是**明确报错 + 退出码 2**（`fail-unsupported`）。
 our sub native-supported(Str $line --> Bool) is export {
     my $trimmed = $line.trim;
     return True if $trimmed eq q{};
@@ -836,26 +744,36 @@ our sub is-session-command(List $args, &subst = &default-subst --> Bool) is expo
 #
 # 路由：
 #   · 能原生跑 → 原生执行（管道 / 重定向 / argv 全部自己实现）
-#   · 不能原生跑（`{...}` 内建、heredoc …）→ **原样文本交 sh**
+#   · 不能原生跑（`{...}` 复合命令、`( … )` 子 shell、shell 内建 …）
+#     → **明确报错 + 退出码 2 + 委托提示**（`fail-unsupported`）
 #
-# 交 sh 时传的是**原始那一行**，不是我们重新拼的 —— 重拼会改变语义
-# （引号、空白、转义都可能变样）。宁可让 sh 干它擅长的事。
+# ⚠⚠ **不再有「交 sh」这条路**（2026-11-05 引擎纯化，见 §5.8.7）：
+#   偷偷交给 `sh -c` 会让 **dash** 的语义泄漏进来
+#   （本机 `/bin/sh` 是 dash：没有 brace 展开、没有 `[[ ]]`…）——
+#   用户写的是 bash 语法，跑出来的却是另一种结果。
 our sub run-shell-line(Str $line, Hash $bodies = Hash.new,
-                       Bool :$capture = False --> SlowResult) is export {
+                       Bool :$capture = False,
+                       Bool :$inner = False --> SlowResult) is export {
     my $trimmed = $line.trim;
     return SlowResult.new(:code(0), :found(True)) if $trimmed eq q{};
+    # 内层命令的 stderr 暂存（这一行开始重新收集）
+    $INNER-ERR = q{};
+    # ⚠ **中止标记重置**（这一行开始重新算）。
+    #   命令替换的**内层**也会调 `run-shell-line` ⇒ 内层会把标记清零 ——
+    #   所以内层失败时要**重新置上**（`fail-unsupported` 负责），
+    #   内层成功时清零才是对的（外层继续跑）✓
+    $ABORT-CODE = 0;
 
-    # 这一行的 heredoc（分隔符 + 开关）。**先算出来** ——
-    # 三条回退路径都要用（lexer 不支持 / parser 不支持 / 预扫描判定要交 sh）。
+    # 这一行的 heredoc（分隔符 + 开关）。
     my @hd-specs = heredoc-specs($trimmed);
 
     my $lexed = lex($trimmed, :cmdsub(True));
     if $lexed.unsupported ne q{} {
-        return fall-back-to-sh($trimmed, $bodies, @hd-specs, :capture($capture));
+        return fail-unsupported($lexed.unsupported, :capture($capture));
     }
     my $parsed = parse($lexed.tokens);
     if $parsed.unsupported ne q{} {
-        return fall-back-to-sh($trimmed, $bodies, @hd-specs, :capture($capture));
+        return fail-unsupported($parsed.unsupported, :capture($capture));
     }
     if $parsed.pipelines.elems == 0 {
         return SlowResult.new(:code(0), :found(True));
@@ -888,10 +806,16 @@ our sub run-shell-line(Str $line, Hash $bodies = Hash.new,
         #   而展开后的文本**不能**拿去执行（sh 需要原样解析引号）。
         #   原始文本当键 → 预扫描与执行遍命中同一个条目 ⇒ 命令只跑一次。
         if %subst-cache.EXISTS-KEY($inner) {
-            return %subst-cache{$inner};
+            my $e = %subst-cache{$inner};
+            # ⚠ 缓存命中也要**恢复中止标记** ——
+            #   「预扫描里就失败」的那次会被下面的重置清掉标记，
+            #   命中缓存时必须把它**带回来**，否则外层不中止 ⇒ 退出码错。
+            $ABORT-CODE = 2 if $e<abort>;
+            return $e<v>;
         }
         my $v = subst-cmd($inner, %ovr);
-        %subst-cache{$inner} = $v;
+        # 缓存条目存**值 + 是否中止**（中止也要缓存，否则会跑两次）
+        %subst-cache{$inner} = { v => $v, abort => ($ABORT-CODE != 0) };
         $v
     };
 
@@ -914,7 +838,12 @@ our sub run-shell-line(Str $line, Hash $bodies = Hash.new,
     #   这也是为什么第一遍不能直接改真表（那会让 export 跑两次）。
 
     # 第一遍：预扫描（只判断，不执行、不改真表）
+    #
+    # ⚠ 这一遍的结论叫「need-sh」，但**现在没有 sh 了** ——
+    #   它变成「这一行 raku 引擎跑不了」⇒ 明确报错（fail-unsupported）。
+    #   `$need-sh-why` 记下**原因**（报错要说人话）。
     my $need-sh = False;
+    my $need-sh-why = q{这一行需要 bash 的语义};
     for @($parsed.pipelines) -> $pl {
         my @cmds = @($pl.commands);
         for @cmds -> $cmd {
@@ -927,10 +856,14 @@ our sub run-shell-line(Str $line, Hash $bodies = Hash.new,
                 # 不影响当前 shell ⇒ 那种情况交给 sh（语义才对）。
                 if @cmds.elems == 1 {
                     # 模拟它对变量的影响（不碰真表）
-                    simulate-session-command(@raws, %ovr, &subst);
+                    # ⚠ `:inner`（命令替换的内层）**不模拟** ——
+                    #   bash 的命令替换跑在**子 shell** 里，它的 export 带不回来 ✓
+                    simulate-session-command(@raws, %ovr, &subst) unless $inner;
                     last;
                 }
                 $need-sh = True;
+                $need-sh-why = '会话内建（export / unset / 赋值）出现在管道里 —— '
+                             ~ 'bash 里它跑在**管道子进程**里，我们还没实现这个语义';
                 last;
             }
 
@@ -949,6 +882,7 @@ our sub run-shell-line(Str $line, Hash $bodies = Hash.new,
                     next unless frag-has-meta($w);
                     if not glob-supportable(frag-pattern($w)) {
                         $need-sh = True;
+                        $need-sh-why = '这个 glob 模式我们处理不了（' ~ frag-pattern($w) ~ '）';
                         last;
                     }
                 }
@@ -959,13 +893,14 @@ our sub run-shell-line(Str $line, Hash $bodies = Hash.new,
             my $name = first-word(@raws, %ovr, &subst);
             if $name (elem) $SH-BUILTINS {
                 $need-sh = True;
+                $need-sh-why = 'shell 内建命令 `' ~ $name ~ '`（我们还没实现内建）';
                 last;
             }
         }
         last if $need-sh;
     }
     if $need-sh {
-        return fall-back-to-sh($trimmed, $bodies, @hd-specs, :capture($capture));
+        return fail-unsupported($need-sh-why, :capture($capture));
     }
 
     # ⚠ **清掉预扫描阶段留下的「致命」标记**（消息留着 —— 靠文本去重）。
@@ -976,6 +911,16 @@ our sub run-shell-line(Str $line, Hash $bodies = Hash.new,
     # 但错误其实在第三条（bash 的语义是：前两条照跑，第三条报错中止）。
     # → 清掉后，执行遍的展开会**重新**置上标记，位置就准了 ✓
     diag-fatal-reset();
+
+    # ⚠ **清掉预扫描阶段的「中止」标记**（理由同上）。
+    #
+    # 预扫描也会做展开（要判断命令名、glob），于是命令替换的**内层**
+    # 可能在那里就失败了。预扫描的位置**不准**（bash 是「前面的照跑、
+    # 出错那条中止」）⇒ 清掉标记，让执行遍重新判定。
+    #
+    # ⚠ 清掉不会丢信息：命令替换的**缓存条目里记着「中止」**，
+    #   执行遍命中缓存时会把标记**带回来** ✓（见上面 `&subst` 的注释）。
+    $ABORT-CODE = 0;
 
     # ── 第二遍：逐条执行 ────────────────────────────────────────
     #
@@ -1022,7 +967,10 @@ our sub run-shell-line(Str $line, Hash $bodies = Hash.new,
         if @cmds.elems == 1 {
             my @raws = @(@cmds[0].args);
             if is-session-command(@raws, &subst) {
-                my $sr = run-session-builtin(@raws, %ovr, &subst);
+                # ⚠ `:inner`（命令替换的内层）**不走会话内建** ——
+                #   bash 的命令替换跑在**子 shell** 里：内层的 export
+                #   **不该**影响当前会话（改动随进程消失）✓
+                my $sr = $inner ?? Nil !! run-session-builtin(@raws, %ovr, &subst);
                 if $sr.defined {
                     $code = $sr.code;
                     $found = $sr.found;
@@ -1080,6 +1028,23 @@ our sub run-shell-line(Str $line, Hash $bodies = Hash.new,
             @plans.push: Plan.new(:argv(@argv-snap), :redirs(@redirs-snap));
         }
 
+        # ── 「raku 引擎跑不了这一行」⇒ **中止这一行** ─────────────
+        #
+        # ⚠ 什么时候会置上这个标记？
+        #   · **命令替换的内层**不支持（`echo $( (echo a) )`）——
+        #     内层的错误**不能被丢掉**：bash 里这是语法错误（退出码 2），
+        #     外层的 echo **根本不执行**。以前内层报完错、外层照跑 ⇒ 退出码 0（错）。
+        #   · 这一行本身不支持（但那种情况预扫描就 `return` 了）。
+        #
+        # ⚠ 放在**展开之后、执行之前**（与下面的致命诊断并列）。
+        # ⚠ 退出码取 `$ABORT-CODE`（2 = bash 的语法错误码）。
+        if $ABORT-CODE != 0 {
+            $code = $ABORT-CODE;
+            $found = True;
+            set-last-status($code);
+            last;          # 中止整行（后面的 pipeline 都不跑）
+        }
+
         # ── 致命诊断 ⇒ **中止这一行**（bash 语义）──────────────
         #
         # 两种情况：`${V:?msg}`（V 未设置或为空）与 `$((1/0))`（除零）。
@@ -1125,6 +1090,13 @@ our sub run-shell-line(Str $line, Hash $bodies = Hash.new,
     # ⚠ 捕获模式 ⇒ 进 `stderr`（而不是直接写 `$*ERR`）：
     #   这样 `!cmd --numbers` 的行数统计、以及 REPL 里 stdout/stderr
     #   的相对顺序都对（bash 也是两条流分开）。
+    # 内层命令的 stderr ⇒ 并进结果（捕获模式）或写终端（直通模式）
+    if $INNER-ERR.chars {
+        if $capture { $acc-err ~= $INNER-ERR }
+        else { try { $*ERR.print($INNER-ERR) } }
+        $INNER-ERR = q{};
+    }
+
     my $diag-text = diag-flush();
     if $diag-text.chars {
         if $capture {

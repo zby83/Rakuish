@@ -210,4 +210,59 @@ subtest 'heredoc 穿过引擎', {
     ok $o.contains('body-line2'), 'REPL 收集的正文送到了命令';
 }
 
+# ══════════════════════════════════════════════════════════════════════
+# ⑨ 逐行委托：`!@bash …` / `!@raku …`
+# ══════════════════════════════════════════════════════════════════════
+#
+# ⚠ 为什么需要「逐行委托」：
+#   两个引擎的语义**不完全一样**（raku 引擎还没实现 `cd` / 数组 / `[[ ]]`）。
+#   但用户**不该**为了跑一条命令就去切默认引擎 ⇒ 有了逐行前缀。
+#
+# ⚠ 为什么用 `@` 起头：shell 的命令名**不可能**以 `@` 开头
+#   （bash 里 `@` 是数组下标操作符）⇒ 这个前缀不可能与真实命令冲突 ✓
+
+subtest 'split-engine-prefix：前缀怎么切', {
+    is split-engine-prefix('@bash echo hi').join('|'), 'bash|echo hi',
+        '`@bash` ⇒ bash 引擎';
+    is split-engine-prefix('@raku echo hi').join('|'), 'raku|echo hi',
+        '`@raku` ⇒ raku 引擎';
+    is split-engine-prefix('echo hi').join('|'), '|echo hi',
+        '没有前缀 ⇒ 用当前引擎（空串）';
+    is split-engine-prefix('@bogus echo hi').join('|'), '|@bogus echo hi',
+        '未知引擎名 ⇒ **原样**（不能把 `@bogus` 当成命令名吃掉）';
+}
+
+subtest 'REPL 端到端：逐行委托', {
+    # ⚠ `!cmd` 是**直通**模式（输出直接写终端）⇒ 要断言输出内容
+    #   就用 `--numbers`（走捕获模式）。
+    ok run1('! --numbers @bash echo from-bash').contains('from-bash'),
+        '`!@bash` 走 bash 引擎';
+    ok run1('! --numbers @raku echo from-raku').contains('from-raku'),
+        '`!@raku` 走 raku 引擎';
+
+    # 反引号里也认前缀
+    ok run1('`@raku echo via-backtick`').contains('via-backtick'),
+        '反引号里也认引擎前缀';
+
+    # ⚠ **逐行委托不改全局引擎** —— 这是「逐行」的意义
+    is $ENGINE, 'bash', '逐行委托之后默认引擎没变';
+}
+
+subtest 'raku 引擎不支持 ⇒ 退出码 2 + 委托提示', {
+    # `cd` 是 shell 内建（raku 引擎还没实现）⇒ 明确报错，**不**偷偷交给 bash
+    my $r = run-engine('cd /tmp && echo x', :capture(True), :engine('raku'));
+    is $r.code, 2, '退出码 2（bash 的语法错误码）';
+    ok $r.stderr.contains('不支持'), '说清楚「不支持」';
+    ok $r.stderr.contains('@bash'), '并给出委托办法';
+
+    # ⚠ 同一个命令给 bash 引擎 ⇒ **正常跑**（语义 100% 准）
+    my $b = run-engine('cd /tmp && echo x', :capture(True), :engine('bash'));
+    is $b.code, 0, 'bash 引擎跑同一个命令 ⇒ 退出码 0';
+    is $b.stdout.trim, 'x', '输出也对';
+
+    # REPL 层：退出码非 0 ⇒ 摘要行里能看到 `exit 2`
+    ok run1('! @raku cd /tmp && echo x').contains('exit 2'),
+        'REPL 层的摘要行报出退出码 2';
+}
+
 done-testing;

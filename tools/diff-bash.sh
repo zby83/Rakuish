@@ -15,6 +15,17 @@ casefile=${1:?用法: bash tools/diff-bash.sh 用例文件}
 i=0
 while IFS= read -r line; do
     i=$(( i + 1 ))
+    # ⚠ **空行与注释行都跳过**（行号仍然计数 —— 两边的行号要对齐）：
+    #   · 注释里可能有反引号 / 引号 ⇒ `bash -c` 会把它当命令替换；
+    #   · 空行：Raku 侧不产出记录 ⇒ 这边也不产出，否则**记录会错位**
+    #     （按行号配对时就对不上了）。
+    trimmed="${line#"${line%%[![:space:]]*}"}"
+    trimmed="${trimmed%"${trimmed##*[![:space:]]}"}"
+    case "$trimmed" in
+        ""|\#*) continue ;;
+    esac
+    # 去掉「raku 引擎不支持」的标记（对 bash 来说它只是句尾注释）
+    line=${line%%  #!unsupported*}
     err="tmp/.diff-err.$$"
     out=$(bash -c "$line" 2>"$err")
     e=$(cat "$err")

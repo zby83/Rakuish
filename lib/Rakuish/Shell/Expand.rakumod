@@ -206,7 +206,7 @@ our sub expand-var-at(Str $s, Int $i, @adv, Hash $over = Hash.new --> Str) is ex
 # ══════════════════════════════════════════════════════════════════════
 #
 # 算子表在 **Lexer::parse-param-spec** 里（词法层要靠它判断
-# 「这个写法我们认不认识」→ 不认识就整行交 sh）。
+# 「这个写法我们认不认识」→ 不认识就整行判不支持）。
 # 这里只管**语义**。
 #
 # 两条贯穿全局的规则：
@@ -569,7 +569,7 @@ sub split-colon(Str $s) {
 #   一行会被扫**两遍**（预扫描 + 执行遍，见 Exec 的两遍扫描），
 #   直接打印会打**两遍**。
 #   → 收集起来，执行完统一打印（Exec 负责 flush）。
-#   交 sh 的那条路要把收集到的**丢掉**（sh 自己会报它那条消息）。
+#   交 sh 的那条路（**已删**）要把收集到的**丢掉**。
 our @DIAG = [];
 
 # 「致命」诊断：bash 语义里这两种错误会**中止整条命令**：
@@ -606,7 +606,7 @@ our sub diag-flush() is export {
     $text
 }
 
-# 清空但不打印（整行交 sh 时用）
+# 清空但不打印（**已删**的「整行交 sh」那条路用）
 our sub diag-clear() is export {
     @DIAG = ();
     $DIAG-FATAL = False;
@@ -1313,7 +1313,7 @@ sub class-hit(List $items, Str $c --> Bool) {
 #
 # 不能的情况：**目录部分**也含未加引号保护的通配（`*/foo`）。
 # 我们只 glob 路径的**最后一段**（bash 的 globstar / 递归语义不实现），
-# 目录部分带通配的话就得整体交 sh —— 半懂半猜比不支持更糟。
+# 目录部分带通配的话就得整体判不支持 —— 半懂半猜比不支持更糟。
 #
 # 字符类 `[abc]` 现在**支持**了（见 glob-match-at），
 # 但目录部分里的字符类仍然不支持（目录部分根本不 glob）。
@@ -1463,84 +1463,25 @@ our sub expand-args(List $args, Hash $over = Hash.new) is export {
 }
 
 # ══════════════════════════════════════════════════════════════════════
-# 特殊参数的位置扫描（给「整行交 sh」那条路用）
+# 特殊参数的位置扫描 —— **已删**（2026-11-05 引擎纯化）
 # ══════════════════════════════════════════════════════════════════════
 #
-# 为什么要扫「**没被引号保护**」的特殊参数：
-#   整行交 sh 之前要判断「这一行里有没有**真正的** `$?`」——
-#   `echo '$?'` 里的 `$?` 是**字面量**（单引号内一切原样），
-#   sh 不会展开它 ⇒ 不该为它改写整行。
+# ⚠⚠ 原来这里有 `find-special-in-word`（扫「**没被引号保护**」的 `$?` / `$$`），
+#   它只服务于**「整行交 sh」那条路**（`prepare-for-sh` 用它判断
+#   「这一行里有没有**真正的** `$?`」，并把 `$$` 换成 PID 字面量）。
+#   纯化之后**没有交 sh 这条路了** ⇒ 它成了**死代码** ⇒ 连同
+#   `has-dollar-question` / `rewrite-pid-in-word` 一起删掉。
 #
-# `$which` = '?'（找 `$?`）或 '$'（找 `$$`）。
+#   （`$$` 的 PID 一致性现在由**原生路径**保证：
+#     `Expand::expand-var-at` 直接把 `$$` 展开成 `Session::shell-pid()`；
+#     `$?` 由 `last-status()` 展开。）
+
+# ⚠⚠ **已删**（2026-11-05 引擎纯化）：
 #
-# 扫描规则（与本文件的引号状态机一致）：
-#   · 单引号内：一切原样 ⇒ **不**算
-#   · 双引号内：`$?` / `$$` **会**展开 ⇒ 算
-#   · 裸位置  ：算
-#   · 反斜杠转义过的（`\$?`）⇒ 不算
-our sub find-special-in-word(Str $w, Str $which) is export {
-    my @out;
-    my @ch = $w.comb;
-    my $n = @ch.elems;
-    my $i = 0;
-    my $mode = 'bare';
-    while $i < $n {
-        my $c = @ch[$i];
-
-        if $mode eq 'single' {
-            $mode = 'bare' if $c eq $SQUOTE;
-            $i++;
-            next;
-        }
-        if $mode eq 'double' {
-            if $c eq $BSL and $i + 1 < $n { $i += 2; next }
-            if $c eq $DQUOTE { $mode = 'bare'; $i++; next }
-            if $c eq $DOLLAR and $i + 1 < $n and @ch[$i + 1] eq $which {
-                @out.push: $i;
-                $i += 2;
-                next;
-            }
-            $i++;
-            next;
-        }
-
-        # 裸位置
-        if $c eq $BSL and $i + 1 < $n { $i += 2; next }
-        if $c eq $SQUOTE { $mode = 'single'; $i++; next }
-        if $c eq $DQUOTE { $mode = 'double'; $i++; next }
-        if $c eq $DOLLAR and $i + 1 < $n and @ch[$i + 1] eq $which {
-            @out.push: $i;
-            $i += 2;
-            next;
-        }
-        $i++;
-    }
-    @out
-}
-
-# 这个词里有没有**真正的** `$?`？（单引号里的不算）
-our sub has-dollar-question(Str $w --> Bool) is export {
-    find-special-in-word($w, '?').elems > 0
-}
-
-# 把词里未被引号保护的 `$$` 换成 **PID 字面量**。
+#   `has-dollar-question` / `rewrite-pid-in-word` 这两个公开 sub
+#   是给**「整行交 sh」那条路**用的（`prepare-for-sh` 靠它们
+#   判断「这一行有没有真正的 `$?`」并把 `$$` 换成 PID 字面量）。
+#   纯化之后**没有交 sh 这条路了** ⇒ 两个函数成了**死代码** ⇒ 删掉。
 #
-# 为什么要在交 sh 之前换掉：sh 的 `$$` 是 **sh 子进程**自己的 PID，
-# 而 Rakuish 的 `$$` 语义是「Rakuish 进程的 PID」（会话内恒定）。
-# 不换的话，同一个 `$$` 在「原生路径」与「交 sh 路径」上会是**两个不同的值**。
-#
-# 单引号里的 `$$` 是字面量 ⇒ 不换 ✓
-our sub rewrite-pid-in-word(Str $w --> Str) is export {
-    my @pos = find-special-in-word($w, '$');
-    return $w if @pos.elems == 0;
-    my $pid = shell-pid().Str;
-    my @out;
-    my $prev = 0;
-    for @pos -> $p {
-        @out.push: $w.substr($prev, $p - $prev);
-        @out.push: $pid;
-        $prev = $p + 2;
-    }
-    @out.push: $w.substr($prev);
-    @out.join
-}
+#   （`$$` 的 PID 一致性现在由**原生路径**保证：
+#     `Expand::expand-var-at` 直接把 `$$` 展开成 `Session::shell-pid()`。）
