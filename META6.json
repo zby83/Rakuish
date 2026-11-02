@@ -1,11 +1,16 @@
 {
   "name": "Rakuish",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "auth": "zef:zby",
-  "description": "双语言交互式 REPL：在同一提示符下混合执行 shell 脚本与 Raku 语句，带 %magic 命令、TAB 补全、会话持久化、原生 shell 层（管道/重定向/顺序执行/命令替换/heredoc/brace 展开/特殊参数/算术展开/参数展开 自己实现）、跨格存活的 shell 会话变量与退出码。",
-  "authors": ["zby"],
+  "description": "双语言交互式 REPL：Raku 语义在 REPL 进程里，shell 语义在**独立的引擎进程**里（默认真 bash，`%engine raku` 可切到本项目自己实现的 Raku shell 层）；带 %magic 命令、TAB 补全、会话持久化、跨格存活的 shell 会话变量与退出码。",
+  "authors": [
+    "zby"
+  ],
   "license": "MIT",
-  "depends": ["Prompt", "Commands"],
+  "depends": [
+    "Prompt",
+    "Commands"
+  ],
   "provides": {
     "Rakuish::Loop": "lib/Rakuish/Loop.rakumod",
     "Rakuish::Eval": "lib/Rakuish/Eval.rakumod",
@@ -17,10 +22,17 @@
     "Rakuish::Shell::Expand": "lib/Rakuish/Shell/Expand.rakumod",
     "Rakuish::Shell::Exec": "lib/Rakuish/Shell/Exec.rakumod",
     "Rakuish::Shell::Session": "lib/Rakuish/Shell/Session.rakumod",
+    "Rakuish::Shell::Heredoc": "lib/Rakuish/Shell/Heredoc.rakumod",
+    "Rakuish::Shell::Engine": "lib/Rakuish/Shell/Engine.rakumod",
     "Rakuish::Shell::Arith": "lib/Rakuish/Shell/Arith.rakumod"
   },
-  "bin": ["bin/rakuish"],
-  "test-depends": ["Test"],
+  "bin": [
+    "bin/rakuish",
+    "bin/rakuish-sh"
+  ],
+  "test-depends": [
+    "Test"
+  ],
   "source-url": "https://gitee.com/skyter10086/rakuish.git",
   "support": {
     "source": "https://gitee.com/skyter10086/rakuish.git",

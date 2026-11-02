@@ -67,7 +67,9 @@ use Rakuish::Platform;
 # 同一个类在脚本顶层 `use Commands` 后new 出来是正常的。
 use Commands;
 use Rakuish::Slow;   # 慢档：让真 sh 跑 shell（原生层不支持的语法回退到它）
-use Rakuish::Shell::Exec;   # 原生 shell 层：自己解析 + fork/pipe/dup2 执行
+use Rakuish::Shell::Engine;   # shell 引擎客户端（默认 bash；%engine 可切）
+use Rakuish::Shell::Heredoc;   # heredoc 识别（纯逻辑）——⚠ 刻意**不** use Shell::Exec：
+                               # 那个模块做裸 libc 调用，会把 REPL 进程拖进崩溃风险里
 use NativeCall;
 use Terminal::ANSIColor;  # ls 内建给目录列表上色（用户要求）      # cd 内建需要真正的 chdir 系统调用（两后端一致）
 sub chdir-native(Str $p --> int32) is native is symbol<chdir> { * }
@@ -441,7 +443,7 @@ our sub kind-of(Str $line --> Str) is export {
         my $name = ($t.substr(1).words[0] // q{});
         return 'magic' if $name eq 'help' || $name eq 'time' || $name eq 'load'
                       || $name eq 'run' || $name eq 'quit' || $name eq 'repl'
-                      || $name eq 'exit' || $name eq 'hist';
+                      || $name eq 'exit' || $name eq 'hist' || $name eq 'engine';
         return 'raku';
     }
     return 'shell' if $t.starts-with($SHELL-PREFIX);
@@ -575,6 +577,7 @@ sub magic-handler($name --> Nil) {
         when 'repl'  { repl-magic($*INPUT) }
         when 'cd'    { my $a = ($*INPUT ~~ /^ \s* 'cd' \s+ (.*?) \s* $/ ?? ~$0 !! q{}); out-line(change-dir($a)); }
         when 'hist'  { hist-magic($*INPUT) }
+        when 'engine' { engine-magic($*INPUT) }
         default      { $*OUT.say(q{未知 magic: } ~ $*INPUT) }
     }
     Nil
@@ -604,6 +607,34 @@ our sub magic-dispatch(Str $line, :$session) is export {
     Nil
 }
 
+# ── %engine：切换 shell 引擎 ────────────────────────────────────────
+#
+#   %engine          → 显示当前引擎
+#   %engine bash     → 切到真 bash（默认；语义 100% 准）
+#   %engine raku     → 切到本项目自己实现的 Raku shell 层
+#
+# ⚠ 两个引擎的**语义不完全一样**：bash 是完整的 bash；
+#   raku 引擎只覆盖了一部分（数组 / case / [[ ]] / 函数还没有）。
+#   切引擎只是换「谁来解析这一行」，会话变量两边都互通。
+our sub engine-magic(Str $line --> Nil) is export {
+    my $arg = q{};
+    if $line ~~ /^ \s* 'engine' \s+ (.*?) \s* $/ {
+        $arg = ~$0;
+    }
+    $arg = $arg.trim;
+    if $arg eq q{} {
+        out-line('当前引擎: ' ~ $ENGINE ~ '（可选: ' ~ @ENGINES.join(' / ') ~ '）');
+        return Nil;
+    }
+    unless $arg (elem) @ENGINES {
+        out-line('未知引擎: ' ~ $arg ~ '（可选: ' ~ @ENGINES.join(' / ') ~ '）');
+        return Nil;
+    }
+    $ENGINE = $arg;
+    out-line('引擎已切换: ' ~ $arg);
+    Nil
+}
+
 our sub magic-help(--> Nil) is export {
     my @lines = (
         'Rakuish · 命令总览',
@@ -626,6 +657,7 @@ our sub magic-help(--> Nil) is export {
         '  %repl    会话记录开关：%repl [off|on|clear]',
         '  %hist    历史反查：%hist [子串] [--put] [--pick N] [--all]',
         '  %cd      切换目录：%cd [目录]（默认回家）',
+        '  %engine  切换 shell 引擎：%engine [bash|raku]（默认 bash）',
         '  %quit    退出（别名 %exit）',
         '',
         '内建命令（直接写，不经 %）',
@@ -786,13 +818,13 @@ our sub shell-dispatch(Str $cmd, Hash $bodies = Hash.new --> Nil) is export {
     if $want-numbers {
         # 加工路径：捕获回来，加行号。
         # 直通路径**不要读 .out** —— 那会把已经流到终端的输出变成空串。
-        my $cap = run-shell-line($real, $bodies, :capture(True));
+        my $cap = run-engine($real, $bodies, :capture(True));
         my $text = $cap.out;
         out-line(number-lines($text, :numbers(True))) if $text.trim ne q{};
         out-line(summary-line(q{!} ~ $real, $cap.code)) if $cap.code != 0;
     }
     else {
-        my $direct = run-shell-line($real, $bodies, :capture(False));
+        my $direct = run-engine($real, $bodies, :capture(False));
         out-line(summary-line(q{!} ~ $real, $direct.code)) if $direct.code != 0;
     }
     Nil
@@ -1506,7 +1538,7 @@ our sub drive(&read-line, Bool :$color = True,
             # bash 式反引号：执行 shell，把 stdout 捕获为**本 cell 的值**，
             # 显示在 Out[n]，并存入 %STORE<_> 供后续 cell 复用。
             my $cmd = strip-backticks($src);
-            my $res = run-shell-line($cmd, :capture(True));
+            my $res = run-engine($cmd, :capture(True));
             my $val = ($res.stdout // q{}).Str;
             $val = $val.subst(/\n+ $/, q{}, :g) if $val.chars;   # 去尾部换行
             out-line(render-shell-capture($index, $val, :$color));

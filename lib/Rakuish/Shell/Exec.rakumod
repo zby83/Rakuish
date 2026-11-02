@@ -6,6 +6,7 @@ use Rakuish::Shell::Lexer;
 use Rakuish::Shell::Parser;
 use Rakuish::Shell::Expand;
 use Rakuish::Shell::Session;
+use Rakuish::Shell::Heredoc;   # heredoc 的识别（纯逻辑，见该模块的文件头）
 use Rakuish::Slow;
 
 # Rakuish::Shell::Exec —— 原生管道 / 重定向执行层
@@ -438,43 +439,8 @@ my sub exec-fast(List $argv --> SlowResult) {
 
 # ── heredoc ────────────────────────────────────────────────────────
 #
-# 一条 heredoc 的描述：分隔符 + 两个开关。
-class HeredocSpec is export {
-    has Str  $.delim = q{};
-    has Bool $.literal = False;   # 分隔符带引号 → 正文**不**展开
-    has Bool $.strip = False;     # `<<-` → 去掉正文行首的制表符
-}
-
-# 这一行里有哪几个 heredoc？（按出现顺序）
-our sub heredoc-specs(Str $line) is export {
-    my $t = $line.trim;
-    return () unless $t.chars;
-    my $lexed = lex($t, :cmdsub(True));
-    return () if $lexed.unsupported ne q{};
-    my $parsed = parse($lexed.tokens);
-    return () if $parsed.unsupported ne q{};
-    my @specs;
-    for @($parsed.pipelines) -> $pl {
-        for @($pl.commands) -> $cmd {
-            for @($cmd.redirs) -> $r {
-                next unless $r.kind eq 'heredoc';
-                @specs.push: HeredocSpec.new(:delim($r.target),
-                                             :literal($r.literal),
-                                             :strip($r.strip));
-            }
-        }
-    }
-    @specs
-}
-
-# 这一行是不是某条 heredoc 的**结束行**？
-our sub heredoc-end(Str $line, HeredocSpec $spec --> Bool) is export {
-    my $t = $line;
-    # `<<-` 允许结束行用制表符缩进（bash 规则）
-    $t = $t.substr(1) while $spec.strip and $t.starts-with("\t");
-    $t.trim eq $spec.delim
-}
-
+# ⚠ 识别部分挪到 `Shell::Heredoc`（纯逻辑、无 libc）——
+#   REPL 侧只需要「有没有 heredoc / 正文到哪结束」，**不必**加载执行层
 # heredoc 正文用的临时文件序号
 our $HD-SEQ = 0;
 

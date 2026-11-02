@@ -32,6 +32,7 @@ unit module Rakuish::Eval;
 
 use Rakuish::Platform;
 use Rakuish::Slow;
+use Rakuish::Shell::Engine;   # shell 引擎（`cmd` 内嵌在 Raku 表达式里也走它）
 
 # 跨 cell 的共享存储。cell 里的代码写 `%STORE{'k'}` 或 `store-set('k', ...)` 会命中这里，
 # 因为 EVAL 能看到外层词法（语义 2）。
@@ -213,8 +214,11 @@ our sub expand-backticks(Str $src --> Str) is export {
 
 # 真正执行 shell 并把 stdout 作为字符串返回（剥掉尾部换行，对齐 bash 行为）。
 # 放在 Eval 包里，EVAL 出的用户代码通过全限定名直接引用。
+#
+# ⚠ 走**引擎**（不是 `Slow::run-shell`）：后者是 `sh -c` ⇒ 本机是 **dash**
+#   （没有 brace 展开、没有 `[[ ]]`），而且**看不到会话变量**。
 our sub __shellq__(Str $cmd --> Str) is export {
-    my $r = Rakuish::Slow::run-shell($cmd, :capture(True));
+    my $r = Rakuish::Shell::Engine::run-engine($cmd, :capture(True));
     my $out = ($r.stdout // '').Str;
     $out.subst(/\n+$/, '', :g)
 }

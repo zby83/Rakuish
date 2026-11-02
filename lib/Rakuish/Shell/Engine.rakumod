@@ -1,0 +1,219 @@
+unit module Rakuish::Shell::Engine;
+
+use Rakuish::Shell::Session;
+use Rakuish::Slow;
+
+# Rakuish::Shell::Engine —— REPL 侧的 **shell 引擎客户端**
+#
+# ── 为什么要有「引擎」这一层 ────────────────────────────────────────
+#
+# ① **崩溃隔离**（最主要的好处）
+#    `Shell::Exec` 做的是**裸 libc 调用**（pipe / dup2 / posix_spawnp /
+#    malloc / waitpid / fcntl …）—— 一个野指针就是**段错误**。
+#    放在独立进程里，引擎崩了只是**这一条命令**失败，REPL 活着。
+#    （HANDOFF §4.5 记的那个「管道随机卡死」就是这块的伤。）
+#
+# ② **语义单一**：REPL 进程里**只有 Raku 语义**（`$` 永远是 Raku 变量）；
+#    shell 语义（展开 / 管道 / heredoc / glob / 算术…）全在引擎那边。
+#    「一个进程两套语法」的混乱从根上没了。
+#
+# ── 引擎有两个实现 ──────────────────────────────────────────────────
+#
+#   bash  —— 真 bash（`bash -c`）：**语义 100% 准、零维护**（默认）
+#   raku  —— 本项目自己实现的 Raku shell 层（Lexer/Parser/Expand/Arith/Exec）：
+#            不依赖系统 bash，但只覆盖 bash 的一部分
+#
+# 切换：`%engine raku` / `%engine bash`（见 Loop 的 magic 命令）。
+#
+# ── 协议 ────────────────────────────────────────────────────────────
+#
+# **REPL → 引擎**（**临时文件** `--in`，NUL 分隔）：
+#
+#     <命令文本> \0 [<heredoc 分隔符> \0 <正文> \0]*
+#
+#   ⚠⚠ **为什么走文件而不是 stdin**：引擎的 stdin 必须**原样继承给命令**
+#     （`cat`、`grep` 之类要读终端输入的 —— `run('bash', …)` 继承的就是它）。
+#     如果协议占用 stdin，命令就会读到协议内容 ⇒ 完全错乱。
+#     → 协议走文件；argv 里只放**路径**（不是内容 ⇒ 不泄漏到 `ps`，
+#       也没有 argv 长度上限）。
+#
+#   ⚠ 引擎是**一次性进程**（每次命令起一个）—— 不做常驻守护进程：
+#   常驻要处理「引擎挂了怎么办」「REPL 重启怎么接上」这些事，
+#   而会话状态其实**很小**（就是环境变量 + 上次退出码），
+#   用「环境回传」带回来更简单（见下面）。
+#
+# **引擎 → REPL**：
+#
+#   stdout / stderr —— 命令自己的输出
+#   退出码          —— 命令的退出码
+#   `--env-out` 指向的文件 —— **跑完之后的完整环境**（NUL 分隔的 KEY=VALUE）
+#     REPL 拿它跟自己的环境**求差** ⇒ 会话变量能跨格存活
+#
+#   为什么回传**整个环境**而不是「差量」：
+#   引擎是 bash 的话，它没法知道「用户 export 了哪些」——
+#   唯一能拿到的就是 bash 进程结束时的完整环境。
+#   求差这步放在 REPL 侧做（REPL 知道哪些是**会话变量**）。
+
+# ⚠ `our` 变量默认**不导出** —— 要给别的模块用必须写 `is export`
+#   （否则调用方报 "Variable '$ENGINE' is not declared"）。
+our Str $ENGINE is export = 'bash';        # 当前引擎（%engine magic 改它）
+our @ENGINES is export = ('bash', 'raku'); # 可选的引擎
+
+# 协议分隔符（NUL）
+our Str $SEP = "\0";
+
+# ── 环境「噪声」黑名单 ──────────────────────────────────────────────
+#
+# bash 每跑一次都会自己动这几个变量 —— 它们**不是**用户 export 的，
+# 回传 diff 时必须忽略，否则 SHLVL 会一行一行往上爬。
+our @ENV-NOISE = ('SHLVL', '_', 'PWD', 'OLDPWD');
+
+# ── 引擎可执行文件的位置 ────────────────────────────────────────────
+#
+# 按本模块自身位置推算（`lib/Rakuish/Shell/Engine.rakumod` → `<根>/bin/rakuish-sh`），
+# 所以从任意目录调用都找得到（不依赖 cwd）。
+our sub engine-path(--> Str) is export {
+    $?FILE.IO.dirname.IO.parent.IO.parent.IO.parent
+        .add('bin').add('rakuish-sh').Str
+}
+
+# ── 协议编解码 ──────────────────────────────────────────────────────
+
+our sub encode-input(Str $cmd, Hash $bodies --> Str) is export {
+    my $s = $cmd ~ $SEP;
+    for $bodies.keys.sort -> $k {
+        my $v = $bodies{$k};
+        $v = q{} unless $v.defined;
+        $s ~= $k ~ $SEP ~ $v ~ $SEP;
+    }
+    $s
+}
+
+# 解出「命令文本」与「heredoc 正文表」。
+#
+# ⚠ 返回 **Hash**（不是 `(Str, Hash)`）—— Raku 的返回类型标注
+#   **不支持**多值 tuple（写 `--> (Str, Hash)` 会报
+#   "Malformed return value"）。
+our sub decode-input(Str $text --> Hash) is export {
+    my @parts = $text.split($SEP);
+    my $cmd = @parts.elems ?? @parts[0] !! q{};
+    my %bodies;
+    my $i = 1;
+    while $i + 1 < @parts.elems {
+        %bodies{@parts[$i]} = @parts[$i + 1];
+        $i += 2;
+    }
+    # ⚠ 奇数个字段 ⇒ 最后一个分隔符后面是**空正文**（`cat <<EOF` 空 heredoc）
+    if $i < @parts.elems {
+        %bodies{@parts[$i]} = q{};
+    }
+    { cmd => $cmd, bodies => %bodies }
+}
+
+# ── 临时文件（输入 / 环境回传各一个）────────────────────────────────
+our $SEQ = 0;
+
+our sub temp-path(Str $tag --> Str) is export {
+    '/tmp/rakuish-' ~ $tag ~ '-' ~ $*PID ~ '-' ~ ($SEQ++)
+}
+
+# ── 跑一条 shell 命令（走引擎）─────────────────────────────────────
+#
+# `$capture` = True ⇒ 捕获 stdout / stderr；False ⇒ 直接透传到终端
+# （保留流式输出与 ANSI 颜色 —— 与 `Slow::run-shell` 的直通路径同理）。
+our sub run-engine(Str $line, Hash $bodies = Hash.new,
+                   Bool :$capture = False --> SlowResult) is export {
+    my $exe = engine-path();
+    unless $exe.IO.e {
+        return SlowResult.new(:code(127), :found(False));
+    }
+
+    my $envpath = temp-path('envout');
+    my $inpath  = temp-path('in');
+
+    my @argv = ($exe,
+                '--engine', $ENGINE,
+                '--last-status', last-status().Str,
+                '--env-out', $envpath,
+                '--in', $inpath);
+    @argv.push: '--stream' unless $capture;
+
+    try { $inpath.IO.spurt: encode-input($line, $bodies) };
+    unless $inpath.IO.e {
+        return SlowResult.new(:code(127), :found(False));
+    }
+
+    my $r;
+    if $capture {
+        my $p = run(@argv, :out, :err);
+        # ⚠ slurp 顺序：**先 err 后 out** —— 反过来时 out 管道写满，
+        #   子进程会阻塞等着。
+        my $err = $p.err.slurp(:close);
+        my $out = $p.out.slurp(:close);
+        $r = SlowResult.new(
+            :code($p.exitcode),
+            :found($p.exitcode != 127),
+            :passed(True),
+            :out($out ~ $err),
+            :stdout($out),
+            :stderr($err),
+        );
+    }
+    else {
+        # 直通路径：**不接返回值** —— 继承 fd1，保留流式与 ANSI。
+        my $p = run(@argv);
+        $r = SlowResult.new(:code($p.exitcode), :found($p.exitcode != 127));
+    }
+
+    # 会话变量同步：引擎跑完后的环境 → 我们的会话表
+    apply-env-delta($envpath);
+
+    # 会话退出码：这一行的退出码 = **最后一条命令**的退出码（bash 语义）
+    # → 下一行的 `$?` 就是它（引擎启动时用 `--last-status` 拿到 ✓）
+    set-last-status($r.code);
+
+    try { unlink $inpath };
+    try { unlink $envpath };
+    $r
+}
+
+# ── 环境同步（引擎 → REPL 的会话表）────────────────────────────────
+#
+# 引擎把**跑完之后的完整环境**写在 `$path` 里（NUL 分隔的 KEY=VALUE）。
+# 这里跟我们的环境求差：
+#
+#   · 环境里有、值不同 ⇒ **设置**（`set-var`：会话表 + `%*ENV` 镜像）
+#   · 会话表里有、环境里没有 ⇒ **删除**（`unset Fatal` ⇒ `unset-var`）
+#
+# ⚠ 例外：`SHLVL` / `_` / `PWD` / `OLDPWD` 是 bash 自己动的
+#   （`SHLVL` 每跑一次 +1 ⇒ 不排除的话会一行行往上爬）。
+our sub apply-env-delta(Str $path --> Nil) is export {
+    return unless $path.IO.e;
+    my $text = q{};
+    try { $text = $path.IO.slurp };
+    return if $text eq q{};
+
+    my %new;
+    for $text.split($SEP) -> $pair {
+        next if $pair eq q{};
+        my $p = $pair.index('=') // -1;
+        next if $p < 1;
+        %new{$pair.substr(0, $p)} = $pair.substr($p + 1);
+    }
+    return unless %new.elems;
+
+    # 设置 / 改值
+    for %new.keys -> $k {
+        next if $k (elem) @ENV-NOISE;
+        my $old = %*ENV{$k};
+        next if $old.defined and $old eq %new{$k};
+        set-var($k, %new{$k});
+    }
+
+    # 删除：会话表里有、引擎的环境里没了（`unset FOO`）
+    for var-names() -> $k {
+        next if $k (elem) @ENV-NOISE;
+        next if %new.EXISTS-KEY($k);
+        unset-var($k);
+    }
+}

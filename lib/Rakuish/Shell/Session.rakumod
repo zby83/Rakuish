@@ -2,6 +2,10 @@ unit module Rakuish::Shell::Session;
 
 use NativeCall;
 
+# `use NativeCall` 只为了 `c-getpid`（`$$` 的值）——
+# `getpid()` 是**无害**的 libc 调用（不会野指针、不会崩），
+# 真正危险的是 Exec 里的 pipe/dup2/posix_spawnp 那一批。
+
 # Rakuish::Shell::Session —— 外壳层的**会话状态**（shell 变量表 + 退出码）
 #
 # 移植自 v/rakuish.v 的 `Session.vars`（V 版第 81-87 行）。
