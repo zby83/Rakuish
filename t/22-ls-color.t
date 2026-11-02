@@ -16,7 +16,7 @@ sub run-capture(*@script, Bool :$color = False --> Sink) {
     $sink
 }
 
-plan 14;
+plan 16;
 
 # ── 单元：list-dir-colored ──
 ok list-dir-colored('', :color(True)).contains("\e["),      '彩色含 ANSI 转义';
@@ -41,5 +41,16 @@ is ls-colorize('echo hello'),  'echo hello',              '非 ls 原样返回';
 
 # ── 集成：!ls 走真实 shell（直通路径，输出到终端而非收集器，只验证不崩）──
 lives-ok { run-capture('!ls', :color(False)) }, 'drive: !ls 走真实 shell 不崩';
+
+# ── 回归：`--numbers` 必须在 ls-colorize **之前**剥掉 ──
+# 否则首词是 `--numbers`，`ls --color=always` 不会加上；
+# 同时锁住「引擎把 dumb TERM 提升为可上色 TERM」这条路径。
+my $old-term = %*ENV<TERM>;
+%*ENV<TERM> = 'dumb';
+my $s3 = run-capture('! --numbers ls', :color(False));
+ok $s3.text.contains("\e["), 'drive: ! --numbers ls 仍然带 ANSI 颜色';
+is %*ENV<TERM>, 'dumb', 'REPL 的 TERM 不被引擎回写';
+%*ENV<TERM> = $old-term if $old-term.defined;
+%*ENV<TERM>:delete unless $old-term.defined;
 
 done-testing;

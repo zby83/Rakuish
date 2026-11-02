@@ -834,7 +834,7 @@ our sub shell-dispatch(Str $cmd, Hash $bodies = Hash.new --> Nil) is export {
     #     （No return arguments allowed ...）
     # → 结构化写法两边都过。
     my $want-numbers = False;
-    my $real = ls-colorize($cmd.trim);
+    my $real = $cmd.trim;
     # 长度按常量算，不手数 —— 我手数成 13（实际 11），把命令切成了
     # ntf ...，症状是 sh 报 "ntf: not found"，完全看不出是切多了。
     my $opt = '--numbers ';
@@ -847,17 +847,23 @@ our sub shell-dispatch(Str $cmd, Hash $bodies = Hash.new --> Nil) is export {
     #   （`@` 起头不可能是真实命令名 ⇒ 不会与命令冲突 ✓）
     my ($eng, $body) = split-engine-prefix($real);
 
+    # ⚠ `ls-colorize` 必须在**去掉 `--numbers` / `@engine` 之后**做 ——
+    #   否则 `! --numbers ls`、`!@bash ls` 的命令首词不是 `ls`，不会补
+    #   `--color=always`（实测这两条都曾静默不上色）。
+    my $shown = $body;                 # 摘要行显示原命令（不含 --color）
+    $body = ls-colorize($body);
+
     if $want-numbers {
         # 加工路径：捕获回来，加行号。
         # 直通路径**不要读 .out** —— 那会把已经流到终端的输出变成空串。
         my $cap = run-engine($body, $bodies, :capture(True), :engine($eng));
         my $text = $cap.out;
         out-line(number-lines($text, :numbers(True))) if $text.trim ne q{};
-        out-line(summary-line(q{!} ~ $real, $cap.code)) if $cap.code != 0;
+        out-line(summary-line(q{!} ~ $shown, $cap.code)) if $cap.code != 0;
     }
     else {
         my $direct = run-engine($body, $bodies, :capture(False), :engine($eng));
-        out-line(summary-line(q{!} ~ $real, $direct.code)) if $direct.code != 0;
+        out-line(summary-line(q{!} ~ $shown, $direct.code)) if $direct.code != 0;
     }
     Nil
 }

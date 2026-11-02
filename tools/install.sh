@@ -5,8 +5,8 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$here"
 
-# 确保启动器有可执行位
-chmod +x bin/rakuish
+# 确保启动器与 shell 引擎都有可执行位（引擎由 run-engine 直接 exec）
+chmod +x bin/rakuish bin/rakuish-sh
 
 if ! command -v zef >/dev/null 2>&1; then
     echo "未找到 zef。请先安装 Raku 工具链（rakubrew / rakudo 自带 zef）。" >&2

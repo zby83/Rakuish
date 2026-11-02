@@ -66,7 +66,9 @@ our Str $SEP = "\0";
 #
 # bash 每跑一次都会自己动这几个变量 —— 它们**不是**用户 export 的，
 # 回传 diff 时必须忽略，否则 SHLVL 会一行一行往上爬。
-our @ENV-NOISE = ('SHLVL', '_', 'PWD', 'OLDPWD');
+# `TERM` 也在这里：`bin/rakuish-sh` 会把 dumb/空 TERM 提升为 xterm，
+# 那是**子进程的终端方言**，不该反写回 REPL 的 `%*ENV`。
+our @ENV-NOISE = ('SHLVL', '_', 'PWD', 'OLDPWD', 'TERM');
 
 # ── 引擎可执行文件的位置 ────────────────────────────────────────────
 #

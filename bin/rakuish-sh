@@ -33,6 +33,18 @@ use Rakuish::Slow;             # SlowResult
 # 临时脚本文件的序号
 our $SCRIPT-SEQ = 0;
 
+# ── 终端方言兜底 ────────────────────────────────────────────────────
+#
+# 有些实现（本机 WSL 的 uutils `ls` 实测）在 `TERM=dumb` 时**即使**
+# 显式 `--color=always` 也不上色；`TERM` 为空同理。Rakuish 自己的 UI
+# 已经假定 ANSI 终端（颜色由 `%RC<color>` / `NO_COLOR` 决定），
+# 所以子命令也统一给一个能上色的 `TERM`。
+#
+# ⚠ 只改**引擎进程**的环境；REPL 侧的 `%*ENV<TERM>` 不被回传覆盖
+#   （`TERM` 在 Engine 的 @ENV-NOISE 里）。
+my $term = %*ENV<TERM> // q{};
+%*ENV<TERM> = 'xterm-256color' if $term eq q{} or $term eq 'dumb';
+
 # ── 参数 ────────────────────────────────────────────────────────────
 my $engine   = 'bash';
 my $last     = 0;

@@ -85,8 +85,10 @@ brace 展开住在**词法层**（切词之后、变量展开之前 —— 这�
 另修掉 `eval-cell` 的「最后一个表达式是 Failure」留下的
 `unhandled Failure detected in DESTROY` 警告。另外修掉**安装后** `engine-path()`
 指向不存在的 `~/bin/rakuish-sh`（zef 把模块源码放在 `<前缀>/sources/<HASH>`）。
-版本号 **0.9.0 → 0.9.3**（0.9.1 / 0.9.2 修前三项；0.9.3 补 `api: 1`，否则
-Rakudo 解析器会优先加载带 `api<1>` 的旧 0.9.0）。详见 §7.8。
+**0.9.4** 再修两件：`TERM=dumb` 时引擎里的 `ls` 不上色（uutils `ls` 即使
+`--color=always` 也拒绝），以及 `bin/*` 在 git 里的可执行位丢失。
+版本号 **0.9.0 → 0.9.4**（0.9.1 / 0.9.2 修前三项；0.9.3 补 `api: 1`；0.9.4 修颜色与可执行位）。
+详见 §7.8。
 
 ---
 
@@ -148,9 +150,9 @@ cd ~/Rakuish/v && /home/zby/v/v -o rakuish . && ./rakuish --selftest && ./rakuis
 
 ```
 bin/rakuish                 REPL 入口（35 行）
-bin/rakuish-sh              **shell 引擎**可执行文件（167 行）—— 见 §5.8
+bin/rakuish-sh              **shell 引擎**可执行文件（179 行）—— 见 §5.8
 lib/Rakuish/
-  Loop.rakumod              REPL 主循环（2342 行）
+  Loop.rakumod              REPL 主循环（2348 行）
   Eval.rakumod              Raku 求值 + 报错美化（619 行）
   Slow.rakumod              shell 慢路径（外部命令）（361 行）
   Platform.rakumod          平台分支（NativeCall chdir）（203 行）
@@ -162,7 +164,7 @@ lib/Rakuish/
     Arith.rakumod           算术展开求值器（`$((…))`）（662 行）
     Exec.rakumod            执行（posix_spawn/pipe/dup2）（1120 行）
     Session.rakumod         会话状态（跨格存活的变量表 + 退出码）（247 行）
-    Engine.rakumod          **引擎客户端**（协议编解码 / 环境回传 / 引擎路径解析）（277 行）
+    Engine.rakumod          **引擎客户端**（协议编解码 / 环境回传 / 引擎路径解析）（279 行）
     Heredoc.rakumod         heredoc 正文收集（**纯词法**，REPL 侧用）（56 行）
 docs/DESIGN.md              设计白皮书（实现依据）
 docs/ARCHITECTURE.md        **旧 v0.2 架构草案**（历史，已被取代 —— 见文件头横幅）
@@ -1456,6 +1458,8 @@ MISSING: Env / Terminal::Print / IO::Prompt / Getopt::Long / JSON::Tiny / Pod::S
 | 36 | **最后一个表达式是 Failure 时留下 unhandled Failure** | `lib/Rakuish/Eval.rakumod::eval-cell` | `my @a=(1,2,3); @a<0>` → 异常已归为「下标错误」，但稍后 GC 打 `WARNING: unhandled Failure detected in DESTROY`（污染 REPL / 测试输出；`t/24` 稳定复现） | ✅ 已修（`wrap-eval-source`：`my $x = do { 源码 }; __eval-wrap($x)` ⇒ 赋值上下文不 sink Failure；拆包后把 Failure 当错误并先 `.Bool` 标记 handled） |
 | 37 | **安装后 `engine-path()` 找不到 `rakuish-sh`** | `lib/Rakuish/Shell/Engine.rakumod::engine-path` | `zef install` 后 `!cmd` 一律 `exit 127`。根因：zef / raku-pm 把模块源码放在 `<前缀>/sources/<HASH>`，旧实现按 `$?FILE` 的父目录推算 ⇒ `~/bin/rakuish-sh`（不存在） | ✅ 已修（优先级：`RAKUISH_SH` → `<prefix>/bin`（由 `$*REPO` 的 Installation prefix 推）→ 源码树 → launcher 同目录 → `PATH`；`t/42` 新增 3 条安装布局断言） |
 | 38 | **`META6.json` 缺 `api` ⇒ 旧安装遮住新版** | `META6.json` | 装上 0.9.2 后 `raku -M Rakuish::Shell::Engine` 仍加载 **0.9.0**（`$*REPO.resolve` 返回 `0.9.0` / `api v1`）；`!cmd` 继续 127。旧 0.5.0 / 0.9.0 的安装记录带 `api<1>`，而新版本没有 api ⇒ 解析器优先选 api 组 | ✅ 已修（`META6.json` 加 `"api": "1"`，版本 **0.9.3**；重装后解析到 0.9.3） |
+| 39 | **`TERM=dumb` 时系统命令不上色** | `bin/rakuish-sh`、`Loop::shell-dispatch` | 本机 `ls` 是 **uutils coreutils**：`TERM=dumb` 时即使显式 `--color=always` 也不上色（GNU 会）。另外 `! --numbers ls` / `!@bash ls` 的首词不是 `ls`，`ls-colorize` 没加上 `--color` | ✅ 已修：引擎把 `dumb`/空 `TERM` 提升为 `xterm-256color`（只影响引擎进程；`TERM` 加入 `@ENV-NOISE`，不反写 REPL）；`ls-colorize` 移到剥离 `--numbers` / `@engine` **之后**。`t/22` 新增 2 条断言 |
+| 40 | **`bin/rakuish` / `bin/rakuish-sh` 在 git 里是 `100644`** | `bin/*`、`tools/install.sh` | fresh clone 后引擎不可执行 ⇒ `run-engine` 返回 `-1/127`，所有 `!cmd` 失效（本机磁盘上曾是 755，靠 `core.filemode=false` 侥幸能跑） | ✅ 已修：git index 改 `100755`；`tools/install.sh` 同时 `chmod +x` 两个脚本 |
 
 **验收**：
 
