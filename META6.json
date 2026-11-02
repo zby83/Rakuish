@@ -1,6 +1,6 @@
 {
   "name": "Rakuish",
-  "version": "0.9.4",
+  "version": "0.9.5",
   "api": "1",
   "auth": "zef:zby",
   "description": "双语言交互式 REPL：Raku 语义在 REPL 进程里，shell 语义在**独立的引擎进程**里（默认真 bash，`%engine raku` 可切到本项目自己实现的 Raku shell 层）；带 %magic 命令、TAB 补全、会话持久化、跨格存活的 shell 会话变量与退出码。",

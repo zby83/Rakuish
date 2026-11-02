@@ -545,7 +545,7 @@ our sub welcome-text(Str $editor, Bool :$color = False --> Str) is export {
     $banner ~ "\n" ~ $sub ~ "\n"
     ~ '编辑器: ' ~ $editor ~ '。' ~ ($color ?? $C-GREEN ~ 'TAB 补全' ~ $C-RESET !! 'TAB 补全')
       ~ '，Ctrl-C 中断当前 cell，Ctrl-D 或 %quit 退出。' ~ "\n"
-    ~ '%-magic 看命令，! 或 `cmd` 跑 shell（反引号捕获输出为值），cd / !cd / %cd 切换目录，默认当 Raku 求值。'
+    ~ '%-magic 看命令；裸输入默认按 Raku 求值，! 或 `cmd` 跑 shell（shell 引擎默认 bash）；cd / !cd / %cd 切换目录。'
 }
 
 # 设置终端窗口/标签页标题（OSC 0 转义）。非 tty 时不输出，避免污染管道与测试捕获。
@@ -623,15 +623,17 @@ our sub engine-magic(Str $line --> Nil) is export {
     }
     $arg = $arg.trim;
     if $arg eq q{} {
-        out-line('当前引擎: ' ~ $ENGINE ~ '（可选: ' ~ @ENGINES.join(' / ') ~ '）');
+        out-line('当前 shell 引擎: ' ~ $ENGINE
+                 ~ '（可选: ' ~ @ENGINES.join(' / ') ~ '；不影响裸输入的 Raku 求值）');
         return Nil;
     }
     unless $arg (elem) @ENGINES {
-        out-line('未知引擎: ' ~ $arg ~ '（可选: ' ~ @ENGINES.join(' / ') ~ '）');
+        out-line('未知 shell 引擎: ' ~ $arg
+                 ~ '（可选: ' ~ @ENGINES.join(' / ') ~ '）');
         return Nil;
     }
     $ENGINE = $arg;
-    out-line('引擎已切换: ' ~ $arg);
+    out-line('shell 引擎已切换: ' ~ $arg ~ '（Raku 求值不受影响）');
     Nil
 }
 
@@ -657,7 +659,7 @@ our sub magic-help(--> Nil) is export {
         '  %repl    会话记录开关：%repl [off|on|clear]',
         '  %hist    历史反查：%hist [子串] [--put] [--pick N] [--all]',
         '  %cd      切换目录：%cd [目录]（默认回家）',
-        '  %engine  切换 shell 引擎：%engine [bash|raku]（默认 bash）',
+        '  %engine  切换 shell 引擎：%engine [bash|raku]（默认 bash；不影响 Raku 求值）',
         '  %quit    退出（别名 %exit）',
         '',
         '内建命令（直接写，不经 %）',

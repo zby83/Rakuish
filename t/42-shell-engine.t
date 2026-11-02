@@ -211,7 +211,9 @@ subtest 'REPL 的 shell 入口都走引擎', {
 # ══════════════════════════════════════════════════════════════════════
 
 subtest '%engine 切换引擎', {
-    ok run1('%engine').contains('bash'), '显示当前引擎';
+    my $show = run1('%engine');
+    ok $show.contains('bash'), '显示当前引擎';
+    ok $show.contains('不影响裸输入的 Raku 求值'), '说明 shell 引擎不影响 Raku 求值';
 
     ok run1('%engine raku').contains('raku'), '切到 raku 引擎';
     is $ENGINE, 'raku', '变量真的改了';
@@ -219,7 +221,7 @@ subtest '%engine 切换引擎', {
     # raku 引擎也能跑普通命令
     is eng-out('echo via-raku-engine'), 'via-raku-engine', 'raku 引擎能跑命令';
 
-    ok run1('%engine nope').contains('未知引擎'), '未知引擎给提示';
+    ok run1('%engine nope').contains('未知 shell 引擎'), '未知引擎给提示';
 
     run1('%engine bash');
     is $ENGINE, 'bash', '切回 bash';

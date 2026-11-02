@@ -87,8 +87,10 @@ brace 展开住在**词法层**（切词之后、变量展开之前 —— 这�
 指向不存在的 `~/bin/rakuish-sh`（zef 把模块源码放在 `<前缀>/sources/<HASH>`）。
 **0.9.4** 再修两件：`TERM=dumb` 时引擎里的 `ls` 不上色（uutils `ls` 即使
 `--color=always` 也拒绝），以及 `bin/*` 在 git 里的可执行位丢失。
-版本号 **0.9.0 → 0.9.4**（0.9.1 / 0.9.2 修前三项；0.9.3 补 `api: 1`；0.9.4 修颜色与可执行位）。
-详见 §7.8。
+**0.9.5** 澄清两层语义：**裸输入默认按 Raku 求值**，而 **shell 引擎默认 bash** ——
+两者互不影响；欢迎语 / `%engine` / `%help` / README 都写明了。
+版本号 **0.9.0 → 0.9.5**（0.9.1 / 0.9.2 修安装与 engine-path；0.9.3 补 `api: 1`；
+0.9.4 修颜色与可执行位；0.9.5 澄清文案）。详见 §7.8。
 
 ---
 
@@ -152,7 +154,7 @@ cd ~/Rakuish/v && /home/zby/v/v -o rakuish . && ./rakuish --selftest && ./rakuis
 bin/rakuish                 REPL 入口（35 行）
 bin/rakuish-sh              **shell 引擎**可执行文件（179 行）—— 见 §5.8
 lib/Rakuish/
-  Loop.rakumod              REPL 主循环（2348 行）
+  Loop.rakumod              REPL 主循环（2350 行）
   Eval.rakumod              Raku 求值 + 报错美化（619 行）
   Slow.rakumod              shell 慢路径（外部命令）（361 行）
   Platform.rakumod          平台分支（NativeCall chdir）（203 行）
@@ -1460,6 +1462,7 @@ MISSING: Env / Terminal::Print / IO::Prompt / Getopt::Long / JSON::Tiny / Pod::S
 | 38 | **`META6.json` 缺 `api` ⇒ 旧安装遮住新版** | `META6.json` | 装上 0.9.2 后 `raku -M Rakuish::Shell::Engine` 仍加载 **0.9.0**（`$*REPO.resolve` 返回 `0.9.0` / `api v1`）；`!cmd` 继续 127。旧 0.5.0 / 0.9.0 的安装记录带 `api<1>`，而新版本没有 api ⇒ 解析器优先选 api 组 | ✅ 已修（`META6.json` 加 `"api": "1"`，版本 **0.9.3**；重装后解析到 0.9.3） |
 | 39 | **`TERM=dumb` 时系统命令不上色** | `bin/rakuish-sh`、`Loop::shell-dispatch` | 本机 `ls` 是 **uutils coreutils**：`TERM=dumb` 时即使显式 `--color=always` 也不上色（GNU 会）。另外 `! --numbers ls` / `!@bash ls` 的首词不是 `ls`，`ls-colorize` 没加上 `--color` | ✅ 已修：引擎把 `dumb`/空 `TERM` 提升为 `xterm-256color`（只影响引擎进程；`TERM` 加入 `@ENV-NOISE`，不反写 REPL）；`ls-colorize` 移到剥离 `--numbers` / `@engine` **之后**。`t/22` 新增 2 条断言 |
 | 40 | **`bin/rakuish` / `bin/rakuish-sh` 在 git 里是 `100644`** | `bin/*`、`tools/install.sh` | fresh clone 后引擎不可执行 ⇒ `run-engine` 返回 `-1/127`，所有 `!cmd` 失效（本机磁盘上曾是 755，靠 `core.filemode=false` 侥幸能跑） | ✅ 已修：git index 改 `100755`；`tools/install.sh` 同时 `chmod +x` 两个脚本 |
+| 41 | **「默认引擎 bash」与「默认按 Raku 求值」容易混** | 欢迎语 / `%engine` / `%help` / README | 用户看到「默认当 Raku 求值」误以为 shell 引擎也是 raku；实际上这是**输入分流**（裸输入走 Raku，`!`/反引号走 shell），与 `%engine` 无关 | ✅ 已澄清：欢迎语改成「裸输入默认按 Raku 求值 …（shell 引擎默认 bash）」；`%engine` 显示「当前 shell 引擎」并注明不影响 Raku 求值；`%help` / README 同步 |
 
 **验收**：
 
