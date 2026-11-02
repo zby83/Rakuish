@@ -1,0 +1,214 @@
+# Rakuish 重设计（C 方案）：真 bash 做兼容层，火力转向 Raku 脚本 DSL
+
+> 决策记录：用户已确认「不再追 bash 100% 兼容」。
+> 版本基线：0.11.0（P0 已落地）。
+
+---
+
+## 1. 为什么停
+
+两条路同时走，结果是两条都不到位：
+
+| 现状 | 问题 |
+| --- | --- |
+| native 引擎是 bash 的不完整克隆 | 21 个内建（`cd` `export` `read` `exit` `type` `alias` `source` `test` …）在 `$SH-BUILTINS` 里直接 fail-unsupported，越补越发现边角无穷 |
+| 目标是「用 Raku 写 shell 脚本」 | `bin/rakuish` 原本 36 行、无 `@*ARGS`，**根本没有脚本入口**，Raku 侧只能当 REPL 用 |
+| 会话状态活引擎进程里 | REPL 侧看不到 cwd / 环境变化，两边各有半个 shell |
+
+结论：bash 兼容性做成「能用真 bash 就用真 bash」，自研层不再扩张；
+把工程预算全部投到**只有 Rakuish 能提供的东西**——Raku 当脚本语言的 shell。
+
+---
+
+## 2. 分层
+
+| 层 | 内容 | 状态 |
+| --- | --- | --- |
+| **L0 进程原语** | `posix_spawnp` 直接拉起二进制（`Shell::Exec`，只在引擎进程用） | 已有，冻结 |
+| **L1 bash 兼容层** | 现有 native bash 子集（词法/解析/展开/管道/&&/重定向/heredoc/参数） | **冻结：只修 bug，不加语法** |
+| **L2 Raku shell DSL** | `run()` 返回 Result、管道对象化、内建归宿主、DSL 糖 | **主战场（P1–P3）** |
+| **L3 驱动层** | REPL + 脚本模式（同一个 `drive`）、shebang | P0 已通 |
+
+判定规则（写进 CONTRIBUTING 级别的硬规矩）：
+
+1. 遇到 bash 语法缺口 → **不实现**，报错并给出 Raku 等价写法。
+2. 遇到真 bash 能做的事 → 走 `%shell bash`（默认），不要自研。
+3. 新能力只允许加在 L2，且必须有 `.t` 用例。
+
+---
+
+## 3. 三种运行形态
+
+| 形态 | 入口 | 行为 |
+| --- | --- | --- |
+| 交互 REPL | `rakuish` | 有提示符 / 回显 / `Out[n]` / `%hist` 等全套装饰 |
+| 脚本 | `rakuish run foo.rakuish`、`rakuish foo.rakuish`、shebang | 无装饰，只有程序输出；出错即停 |
+| 兼容 shell | REPL 里的 `!cmd`、脚本里的 `!cmd` | 交给引擎进程（默认真 bash） |
+
+三种形态共用 `drive`，语义不会分叉。
+
+---
+
+## 4. P0：脚本模式（已落地 0.11.0）
+
+### 4.1 实现
+
+不另写执行器，只把「输入从哪来」换掉：
+
+```raku
+our sub run-script(Str $path --> Int) is export {
+    ...
+    drive(reader-from(@lines), :color(False), :auto-shell(False), :script(True))
+}
+```
+
+`drive(&read-line, …)` 本来就是可注入的（测试早就这么用），于是
+heredoc、多行续接（`needs-more`）、`%STORE`、跨行词法状态全部免费继承。
+
+新增 `:script` 一个开关，只做三件事：
+
+1. **装饰分流**：`say-ui` 是「人看的」出口（`In[n]` 回显、`Out[n]` 值渲染、
+   `↪ shell` 提示、`cd` 提示、反引号捕获框），脚本模式静音；
+   `say` / 外部命令 / `$r.extra-output` 走程序输出，原样落地。
+2. **不猜外部命令**：`:auto-shell(False)`。REPL 里求值失败会猜「这行像不像命令」，
+   脚本里这是有害的——打错一个变量名会被当命令执行，错误被静默吞掉。
+3. **出错即停**：错误写 stderr（不污染 `> out.txt`），退出码 1。
+   继续跑只会把错误拖到更远的地方爆发。
+
+### 4.2 交付
+
+| 文件 | 变更 |
+| --- | --- |
+| `lib/Rakuish/Loop.rakumod` | `drive` 加 `:$script`；新增 `run-script`；`out-line(` 在 drive 体内共 12 处按「装饰 / 程序输出 / 错误流」三分流 |
+| `bin/rakuish` | 参数解析（`run <file>` / 裸文件 / `--help` / `--version`）；**脚本模式不加载 Prompt**（CI 不必为批处理装行编辑器） |
+| `t/43-script.t` | 13 条断言，全部通过真实子进程验证 stdout / stderr / 退出码 |
+| `META6.json` | 0.10.0 → 0.11.0 |
+
+回归：`tools/run-all.sh` 43 个 .t 文件，问题总数 0。
+
+### 4.3 已知限制（P0 明确不做）
+
+- `$*PROGRAM` 仍是 `bin/rakuish` 的路径，不是脚本路径（需要跨进程改写动态变量，留 P2 一起处理）。
+- 行号/文件名在报错里指向 `EVAL`，不是脚本第 N 行（同上，需 eval 层带 `:file`）。
+- 脚本里 `%magic` 命令可用但输出未做脚本化裁剪（`%help` 之类）。
+- bash 风格 `set -e` / 函数 / `trap` 不做——脚本语言是 Raku，不是 bash。
+
+---
+
+## 5. P1：Result 对象化与管道对象化
+
+### 5.1 目标
+
+```raku
+my $r = run 'ls -la';          # 立即执行，得到结果对象
+$r.code; $r.out; $r.err;       # 三个基本字段
+$r.lines;                      # 惰性切行
+$r.json;                       # 自动 from-json，失败给 Nil + 提示
+
+run('ls').grep(rx/\.raku$/).head(5).out.say;   # 进程内管道（小数据）
+run-pipe <ls grep sort head-5>;                 # 真管道（大数据，不进 REPL 内存）
+```
+
+现状缺口：`!cmd` 只能把输出甩到终端，Raku 侧拿不到结构化结果；
+反引号 `` `cmd` `` 只给一个字符串，`code` / `stderr` 全丢。
+
+### 5.2 设计
+
+新模块 `lib/Rakuish/Result.rakumod`：
+
+```
+class Rk::Result {
+    has Str  $.out;    # 已 chomp 尾换行
+    has Str  $.err;
+    has Int  $.code;
+    has Str  $.cmd;
+    method lines(--> Seq)      # $!out.lines，惰性
+    method ok(--> Bool)        # $!code == 0
+    method json(--> Mu)        # try from-json($!out)，失败 Nil
+    method grep($m --> Rk::Result)
+    method head(Int $n)
+    method tail(Int $n)
+    method sort(*%opts)
+    method uniq
+    method wc(--> Int)
+    method !derive(Str $out)   # 派生新结果，保留 code/cmd
+}
+
+sub run(Str $cmd, :$in, :%env --> Rk::Result) is export
+```
+
+暴露方式：在 `Eval.wrap-eval-source` 的源码前缀里加 `use Rakuish::Result;`
+（与现在注入 `__shellq__` 同一个位置），用户自己 `my sub run` 自然遮蔽。
+
+**为什么 `run-pipe` 要单独存在**：`.grep().head()` 是进程内流，中间结果要全进内存；
+`ls | grep | head` 在真 shell 里是流水线，`head` 一退前面全停。给 `run-pipe`
+直接走引擎的多进程管道，`run` 走单进程捕获。
+
+### 5.3 验收
+
+- `run('false').code == 1`
+- `run('echo a b').lines.elems == 1`
+- `run('printf "{\"a\":1}"').json<a> == 1`
+- stderr 不进 `.out`
+- `run-pipe` 在 100MB 输出 + `head -1` 下不 OOM
+- `Rakupp` 后端同样通过（正则/字符串运算都要避开回溯写法，见既有踩坑记录）
+
+---
+
+## 6. P2：内建与会话状态归位
+
+### 6.1 问题
+
+21 个内建在 native 引擎里是硬黑名单。而 REPL 已经自己实现了 `cd` / `ls`，
+两边各有一份状态：引擎里的 `export` 改不到 REPL 的 `%ENV`，REPL 的 `cd`
+也要额外 `change-dir` 才能同步进程 cwd。
+
+### 6.2 设计
+
+原则：**谁拥有会话，谁实现内建**。宿主是 REPL 进程，所以内建归 REPL：
+
+| 内建 | 归属 | 落地方式 |
+| --- | --- | --- |
+| `cd` `pwd` `export` `unset` `alias` `type` `exit` `read` `source` `test` | REPL 宿主 | 在 drive 里按行拦截（`cd` / `ls` 已是这个模式），直接改宿主 `%ENV` / cwd |
+| 引擎侧状态同步 | —— | 复用已有 `--env-out` / `apply-env-delta` 协议：引擎每次执行后回传 env 增量，宿主 merge；宿主改 env 则通过 `--env-in` 下传 |
+
+这样 `%shell native` 也有一致的会话语义；而 `%shell bash`（默认）下 bash 自己管内建，互不干扰。
+
+顺带解决 P0 遗留：`$*PROGRAM` / 报错行号传参（`EVAL` 支持 `:file` / 行号偏移）。
+
+### 6.3 验收
+
+- `export FOO=1` 后 `!printenv FOO` 与 `%ENV<FOO>` 都看得到
+- `cd /tmp` 后 `pwd`、`!pwd`、`run('pwd')` 三者一致
+- `alias ll='ls -l'` 在 REPL 内生效，且不影响 `!` 行（`!` 行是 bash 的领域）
+
+---
+
+## 7. P3：补全与语法糖
+
+- 补全：`complete-at` 增加 PATH 扫描（命令名）+ 目录/文件按 token 位置区分 + `run` 首参数补全。
+- 糖：
+  - `run 'x' :in('data')` 管道输入
+  - `Rk::Result` 与 `IO::Path` 互转（`$r.paths` 用于 `ls` 类输出）
+  - `.out.say` 之外的简写：REPL 里裸 `run 'ls'` 直接把 `.out` 当 Out[n] 展示（脚本里不自动打印）
+
+---
+
+## 8. 不做清单（写死，避免再次跑偏）
+
+1. 不再实现任何新的 bash 内建 / bash 语法（`$SH-BUILTINS` 黑名单只缩不增）。
+2. `%shell native` 的语法层冻结；新增 bash 语义需求 → 让用户用 `%shell bash`。
+3. 不追 `set -e` / `trap` / bash 函数 / 数组语法。
+4. 不再为「bash 边角」写对拍用例；新用例只覆盖 L2 的 DSL 行为。
+   既有 `diff-cases/` 用例保留做回归（防止 L1 退化）。
+
+---
+
+## 9. 里程碑
+
+| 阶段 | 内容 | 状态 |
+| --- | --- | --- |
+| P0 | 脚本模式 + shebang + 出错即停 | **完成** |
+| P1 | `Rk::Result` + `run` / `run-pipe` | 待做 |
+| P2 | 内建归宿主 + env 双向同步 + `$*PROGRAM` | 待做 |
+| P3 | 补全 + DSL 糖 | 待做 |

@@ -31,6 +31,7 @@ shell 语义（展开 / 管道 / heredoc / glob / 算术）在**独立的引擎�
 | `Rakuish::Platform`（实现差异隔离层） | ✅ 30 条断言，MoarVM 全绿 |
 | `Rakuish::Eval`（快档求值 + `Out[n]` + 错误渲染） | ✅ 57 条断言，MoarVM 全绿 |
 | `Rakuish::Loop`（交互主循环：分流 / 多行 / magic） | ✅ 94 条断言，MoarVM 全绿 |
+| 脚本模式（`rakuish run x.rakuish` / shebang） | ✅ t/43 13 条断言，MoarVM 全绿 |
 | `Rakuish::Slow`（慢档：真 sh 跑 shell） | ✅ 77 条断言，MoarVM 全绿 |
 | `Rakuish::Shell::Lexer`（引号感知词法） | ✅ t/31，MoarVM 全绿 |
 | `Rakuish::Shell::Parser`（Pipeline / Command / Redirect） | ✅ t/32，MoarVM 全绿 |
@@ -190,6 +191,37 @@ zef install Prompt
 ```bash
 ~/bin/rakuish-dev raku bin/rakuish
 ```
+
+## 运行脚本（0.11.0 起）
+
+脚本模式和 REPL 共用同一个主循环，只是关掉全部交互装饰。
+
+```bash
+raku bin/rakuish run hello.rakuish          # 显式 run
+raku bin/rakuish hello.rakuish              # 裸路径也认
+chmod +x hello.rakuish && ./hello.rakuish   # shebang: #!/usr/bin/env rakuish
+```
+
+`hello.rakuish`：
+
+```raku
+say 'hello';
+say 1 + 1;        # 3 —— 要输出就 say，裸表达式不打印
+!ls -l            # ! 开头交给 shell 引擎（默认真 bash）
+exit 7;           # 退出码透传
+```
+
+| | REPL | 脚本 |
+|---|---|---|
+| `In[n]` 回显 / `Out[n]` 值渲染 | 有 | 无 |
+| 求值失败后猜「这行像不像外部命令」 | 有 | **关**（打错变量名不会被当命令执行） |
+| 出错 | 美化后继续 | 写 stderr，**立即停止**，退出码 1 |
+| 参数 | —— | `@*ARGS` 可用 |
+
+所以 `raku bin/rakuish run x.rakuish > out.txt` 里只有程序输出，错误全在 stderr。
+
+设计与路线图见 [`docs/PLAN-C.md`](docs/PLAN-C.md)：真 bash 留作兼容层、native 语法层冻结、
+自研预算全部投到 Raku shell DSL（P0 脚本模式 → P1 Result 对象化 → P2 内建与会话状态归位 → P3 补全与糖）。
 
 ## 安装（作为 Raku 模块）
 

@@ -1440,16 +1440,24 @@ our sub reader-from(*@script --> Callable) is export {
 # 否则主循环的判定/分流/渲染全只能在真 pty 里测 —— 而那些逻辑才是
 # 值得测的部分（读一行是库的活）。`@script` 就是测试时喂进来的输入序列。
 our sub drive(&read-line, Bool :$color = True,
-            Bool :$auto-shell = True --> Int) is export {
+            Bool :$auto-shell = True, Bool :$script = False --> Int) is export {
     my $session = Loop.new;
     my @history;
     my $lex-state = LexState.new;   # 跨行词法持久状态（让 my 跨行可见）
+
+    # ── REPL 装饰 vs 程序输出 ──────────────────────────────────────
+    # `say-ui` 只走「人看的装饰」：命令回显、Out[n] 值渲染、`↪ shell`
+    # 提示、cd 提示、反引号捕获框。脚本模式（:script）把这些全静音，
+    # 否则 `rakuish foo.rakuish | wc -l` 会被 Out[1] 之类灌满。
+    # **程序自己的输出不走这里**：`say`/`print` 直接进 stdout，
+    # 外部命令的输出由引擎进程继承终端，`$r.extra-output` 也照原样打。
+    my &say-ui = $script ?? sub (Str $s --> Nil) { } !! &out-line;
 
     loop {
         # Ctrl-C 可能在上一轮 cell 求值途中被按下：标志在信号线程置位，
         # 这里在下一轮开头消费并提示，会话不丢。
         if take-interrupt() {
-            out-line(q{已中断（Ctrl-C）});
+            say-ui(q{已中断（Ctrl-C）});
         }
 
         my $line = &read-line(prompt-for(False, $*CWD.Str, :color($color)));
@@ -1489,7 +1497,7 @@ our sub drive(&read-line, Bool :$color = True,
             }
         }
         if $hd-aborted {
-            out-line(q{已取消这一块（Ctrl-D）});
+            say-ui(q{已取消这一块（Ctrl-D）});
             next;
         }
 
@@ -1511,7 +1519,7 @@ our sub drive(&read-line, Bool :$color = True,
             @parts.push: $more.Str;
         }
         if $aborted {
-            out-line(q{已取消这一块（Ctrl-D）});   # 与其他提示一样用中文
+            say-ui(q{已取消这一块（Ctrl-D）});   # 与其他提示一样用中文
             next;
         }
         my $src   = join-lines(@parts);
@@ -1519,7 +1527,7 @@ our sub drive(&read-line, Bool :$color = True,
         my $index = $session.next-index;
 
         # 命令记录高亮：回车后把这一格输入按词法着色回显（仅在开颜色时）
-        out-line(command-record($index, $src, :$color)) if $color;
+        say-ui(command-record($index, $src, :$color)) if $color;
 
         # 历史只记**首行**（记全部片段会把 `say 1;` 也存进去，
         # 上下键翻出来是碎的）。只去掉**连续重复**（对齐 bash 的
@@ -1534,7 +1542,7 @@ our sub drive(&read-line, Bool :$color = True,
         if $cd-stripped ~~ /^ \s* 'cd' [ \s+ (.*?) ]? \s* $/ {
             $cd-target = ($0 // '').Str;
             my $cd-msg = change-dir($cd-target, :color($color));
-            out-line($cd-msg);
+            say-ui($cd-msg);
             $session.record($src, True, $cd-msg, q{});
             log-parts(@parts);
             $session.advance;
@@ -1585,9 +1593,9 @@ our sub drive(&read-line, Bool :$color = True,
             my $res = run-engine($body, :capture(True), :backend($backend));
             my $val = ($res.stdout // q{}).Str;
             $val = $val.subst(/\n+ $/, q{}, :g) if $val.chars;   # 去尾部换行
-            out-line(render-shell-capture($index, $val, :$color));
+            say-ui(render-shell-capture($index, $val, :$color));
             $session.record($src, True, $val, q{});
-            out-line(summary-line("`$cmd", $res.code)) if $res.code != 0;
+            say-ui(summary-line("`$cmd", $res.code)) if $res.code != 0;
             store-set('_', $val) if $val.defined;
             log-parts(@parts);
         }
@@ -1602,7 +1610,7 @@ our sub drive(&read-line, Bool :$color = True,
                 my $exe = shell-candidate($src);
                 if $exe ne q{} {
                     $shelled = True;
-                    out-line(shell-note($exe, :$color));
+                    say-ui(shell-note($exe, :$color));
                     shell-dispatch($src);
                     log-parts(@parts);
                 }
@@ -1610,14 +1618,28 @@ our sub drive(&read-line, Bool :$color = True,
 
             if !$shelled {
                 if $r.ok {
-                    out-line($r.extra-output) if $r.extra-output.chars;
+                    # 程序输出必须原样落地：extra-output 自带行尾换行，
+                    # 走 out-line 会再补一个，脚本模式就成了「每句一个空行」。
+                    if $r.extra-output.chars {
+                        if $script { $*OUT.print($r.extra-output) }
+                        else       { out-line($r.extra-output) }
+                    }
                     $session.record($src, True, $r.value, q{});
-                    out-line(render-out($index, $r.value, :color($color)));
+                    say-ui(render-out($index, $r.value, :color($color)));
                 }
                 else {
                     my $msg = render-error($r, :color($color));
                     $session.record($src, False, Nil, $msg);
-                    out-line($msg);
+                    # 脚本模式的错误必须走 stderr：既符合 unix 习惯，
+                    # 也让 `cmd >out.txt` 不会把报错一起收进结果文件。
+                    if $script {
+                        $*ERR.say($msg);
+                        # 脚本不是 REPL：一行失败后继续跑下去只会把错误
+                        # 拖到更远的地方爆发。出错即停、退出码 1。
+                        $session.request-exit(1);
+                        last;
+                    }
+                    else { say-ui($msg) }
                 }
                 log-parts(@parts) if $r.ok;
             }
@@ -2349,4 +2371,34 @@ our sub scan-braces(Str $line --> List) is export {
         elsif $c eq '}' { $net--; }
     }
     ($net, $opened).List
+}
+
+# ══════════════════════════════════════════════════════════════════════
+# 脚本模式（C 方案 P0）
+#
+# 刻意**不另写一套执行器**：把文件行序列塞进 `drive` 那个「可注入
+# read-line」的入口，heredoc / 多行续接（needs-more）/ %STORE / 跨行
+# 词法状态就全部免费继承，REPL 与脚本永远共用同一条语义通道。
+#
+# 与 REPL 的差别只有三处：
+#   1. read-line 来自文件而非行编辑器（无提示符、无 tty 依赖）
+#   2. :script → 静音 REPL 装饰，只留程序输出
+#   3. :auto-shell(False) → 脚本里的 Raku 语法错误必须是错误。
+#      REPL 那种「求值失败就猜成外部命令」的兜底在脚本里是有害的：
+#      打错一个变量名会被当成命令去执行，错误被静默吞掉。
+# ══════════════════════════════════════════════════════════════════════
+our sub run-script(Str $path --> Int) is export {
+    my $io = $path.IO;
+    unless $io.e {
+        $*ERR.say: "rakuish: 找不到脚本文件：{$path}";
+        return 2;                    # 2 = 用法/输入错误（对齐 bash 的 127 语义归属）
+    }
+    my $text = try { $io.slurp };
+    if $! or !defined $text {
+        $*ERR.say: "rakuish: 读不了脚本文件：{$path}";
+        return 2;
+    }
+    # `lines` 会丢掉末尾空行，但保留「最后一行没有换行符」的内容。
+    my @lines = $text.lines;
+    drive(reader-from(@lines), :color(False), :auto-shell(False), :script(True))
 }
