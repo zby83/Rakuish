@@ -14,23 +14,25 @@
 
 | 组件 | 状态 |
 |---|---|
-| 交互层依赖（Prompt / Terminal::LineEditor / Commands） | ✅ 已装，两个实现都能 `use` |
-| `Rakuish::Incomplete`（多行输入判定） | ✅ 13 条断言，两实现全绿 |
-| `Rakuish::Platform`（实现差异隔离层） | ✅ 30 条断言，两实现全绿 |
-| `Rakuish::Eval`（快档求值 + `Out[n]` + 错误渲染） | ✅ 57 条断言，两实现全绿 |
-| `Rakuish::Loop`（交互主循环：分流 / 多行 / magic） | ✅ 94 条断言，两实现全绿 |
-| `Rakuish::Slow`（慢档：真 sh 跑 shell） | ✅ 77 条断言，两实现全绿 |
-| `Rakuish::Shell::Lexer`（引号感知词法） | ✅ t/31，两实现全绿 |
-| `Rakuish::Shell::Parser`（Pipeline / Command / Redirect） | ✅ t/32，两实现全绿 |
-| `Rakuish::Shell::Expand`（引号感知展开 + glob） | ✅ t/33，两实现全绿 |
-| `Rakuish::Shell::Exec`（原生管道 / 重定向：posix_spawn + pipe + dup2） | ✅ t/34，两实现全绿 |
-| `Rakuish::Shell::Session`（跨格存活的 shell 变量表） | ✅ t/35，两实现全绿 |
-| 原生 `&&` / `||` 顺序语义（左结合，与真 sh 逐条对拍） | ✅ t/36，两实现全绿 |
-| 原生命令替换 `$(...)` 与反引号 + bash 展开顺序（展开→分词→glob） | ✅ t/37，两实现全绿 |
-| 原生 heredoc（`<<EOF` / `<<'EOF'` / `<<-EOF`） | ✅ t/38，两实现全绿 |
-| 原生特殊参数 `$?` / `$$` + brace 展开 `{a,b}` / `{1..5}` | ✅ t/39，两实现全绿 |
+| 交互层依赖（Prompt / Terminal::LineEditor / Commands） | ✅ 已装 |
+| `Rakuish::Incomplete`（多行输入判定） | ✅ 13 条断言，MoarVM 全绿 |
+| `Rakuish::Platform`（实现差异隔离层） | ✅ 30 条断言，MoarVM 全绿 |
+| `Rakuish::Eval`（快档求值 + `Out[n]` + 错误渲染） | ✅ 57 条断言，MoarVM 全绿 |
+| `Rakuish::Loop`（交互主循环：分流 / 多行 / magic） | ✅ 94 条断言，MoarVM 全绿 |
+| `Rakuish::Slow`（慢档：真 sh 跑 shell） | ✅ 77 条断言，MoarVM 全绿 |
+| `Rakuish::Shell::Lexer`（引号感知词法） | ✅ t/31，MoarVM 全绿 |
+| `Rakuish::Shell::Parser`（Pipeline / Command / Redirect） | ✅ t/32，MoarVM 全绿 |
+| `Rakuish::Shell::Expand`（引号感知展开 + glob） | ✅ t/33，MoarVM 全绿 |
+| `Rakuish::Shell::Exec`（原生管道 / 重定向：posix_spawn + pipe + dup2） | ✅ t/34，MoarVM 全绿 |
+| `Rakuish::Shell::Session`（跨格存活的 shell 变量表） | ✅ t/35，MoarVM 全绿 |
+| 原生 `&&` / `||` 顺序语义（左结合，与真 sh 逐条对拍） | ✅ t/36，MoarVM 全绿 |
+| 原生命令替换 `$(...)` 与反引号 + bash 展开顺序（展开→分词→glob） | ✅ t/37，MoarVM 全绿 |
+| 原生 heredoc（`<<EOF` / `<<'EOF'` / `<<-EOF`） | ✅ t/38，MoarVM 全绿 |
+| 原生特殊参数 `$?` / `$$` + brace 展开 `{a,b}` / `{1..5}` | ✅ t/39，MoarVM 全绿 |
+| 原生算术展开 `$((...))`（含 `**` 优先级、进制、赋值副作用） | ✅ t/40，MoarVM 全绿 |
+| 原生参数展开 `${V:-w}` / `${V#p}` / `${V//p/r}` / `${V^^}` / `${V:off:len}` 全套算子 | ✅ t/41，MoarVM 全绿 |
 | 原生 shell 层接入（`!` 直通 / 自动 shell / 反引号捕获） | ✅ t/34 + 既有套件无回归 |
-| `%run` 跑整脚本（汇总块 + `--numbers` 行号） | ✅ t/07、t/08 |
+| `%run` 跑整脚本（汇总块 + `--numbers` 行号）—— **按 shebang 选解释器**，`.sh` 默认 **bash**（不是 dash！） | ✅ t/07、t/08 |
 | `%time` 计时求值 | ✅ t/10 |
 | `%load` 载入文件进 workspace（`-r` 行范围 / `-s` 符号提取） | ✅ t/11 |
 | Ctrl-C 中断（REPL 保活 + `%run` 脚本真被杀） | ✅ t/12 + 真实 SIGINT 冒烟 |
@@ -46,16 +48,20 @@
 | 命令高亮 / 值渲染 / 颜色开关 / 词法作用域 | ✅ t/15、t/17、t/21、t/16 |
 | 启动器冒烟（shebang / 可执行位 / 语法检查） | ✅ t/14 |
 
-**测试规模**：39 个 `.t`、**1366 条断言**，**MoarVM 与 rakupp 两个实现上都必须全绿**
-（`bash tools/run-all.sh`）。只测一个后端等于没测 —— 两个实现的正则、异常、
-字符串语义都有已知差异。
+**测试规模**：41 个 `.t`、**1527 条断言**，`bash tools/run-all.sh` 全绿
+（问题总数 = 0）。
 
-自写的多行判定不是权宜之计：**两个 Raku 实现在这件事上都靠不住**。rakupp 既没有
+自写的多行判定不是权宜之计：**Raku 实现在这件事上都靠不住** —— 它既没有
 `<HERE>` 位置标记，也不区分"未写完"与"写错了"（`1 +` 和 `1 +)` 的消息一模一样），
-所以只能自己扫。它是纯逻辑，因此在两个实现上行为一致 —— 这正是
+所以只能自己扫。它是纯逻辑，因此行为可预期 —— 这正是
 [Platform 层隔离](docs/DESIGN.md)思路的第一块试金石。
 
-### 原生 shell 层（2026-10-31 起，2026-11-02 / 11-03 更新）
+⚠ **2026-11-05 起只跑 MoarVM**（不再跑 rakupp）：rakupp 的实现差异逼出了一堆
+「为了兼容它而写」的变通，让代码偏离 idiomatic Raku、也偏离 bash 语义。
+项目**只在 Rakudo（MoarVM）上实现与验收** —— 详见
+[HANDOFF.md](HANDOFF.md) §1.3。
+
+### 原生 shell 层（2026-10-31 起，2026-11-05 更新）
 
 `!cmd` 与反引号捕获**不再整段丢给 `sh -c`**：现在由本项目自己的 shell 层解析并执行
 —— 词法（引号边界）/ 语法（管道、重定向、顺序执行）/ 展开（变量、命令替换、glob）三件套，
@@ -75,9 +81,14 @@
 | 家目录展开 | `~` `~/` `~user`（查 `/etc/passwd`）—— 词首裸位置才展开，引号内不展开 |
 | brace 展开 | `!echo {a,b}` → `a b`；`{1..5}` / `{a..e}` 区间、`{01..03}` 补零、`{1..10..2}` 步长；引号内不展开；无逗号无 `..` 的 `{a}` 是字面量 |
 | 特殊参数 | `!echo $?` → **上一条命令的退出码**（每条 pipeline 都更新）；`!echo $$` → **本 shell 的 PID**（会话内恒定） |
-| 不支持的语法 | `{ cmd; }` 复合命令、`<<<` herestring、`$!` `$#` `$@` 等特殊参数、管道里的 `export` 等 → **原样整行交 sh**（不重拼、不改语义） |
+| 算术展开 | `!echo $((1+2))` → `3`；位运算、比较、三元、逗号、`0x`/八进制/`2#101` 进制；**变量参与**（`$((X+1))`，裸名字 `X` 也算变量）；**赋值有副作用**（`$((X=9))` 真的把 X 改成 9）。⚠ 优先级是 **bash 的不是 C 的**：`$((-2**2))` = **4** |
+| 参数展开 | `${V:-w}` `${V-w}` `${V:=w}` `${V=w}` `${V:?msg}` `${V?msg}` `${V:+w}` `${V+w}` `${#V}` `${V#p}` `${V##p}` `${V%p}` `${V%%p}` `${V/p/r}` `${V//p/r}` `${V/#p/r}` `${V/%p/r}` `${V^}` `${V^^}` `${V,}` `${V,,}` `${V:off}` `${V:off:len}` —— 全套算子，语义逐条与真 bash 对拍 |
+| 致命诊断 | `${V:?msg}` 与 `$((1/0))` ⇒ **报错 + 中止这条命令** + 退出码 1（bash 语义：stdout 空、shell 活着） |
+| 不支持的语法 | `{ cmd; }` 复合命令、`<<<` herestring、`$!` `$#` `$@` 等特殊参数、`${V@Q}`、算术里的命令替换、管道里的 `export` 等 → **原样整行交 sh**（不重拼、不改语义） |
 
-两个实现上行为**逐条一致**（纯逻辑部分 + 端到端断言都双跑）。
+**全部期望值都来自真 bash 5.3.9 的逐条对拍**（对拍工具：`bash tools/diff-check.sh`，
+用例在 `tools/diff-cases/`，**stdout 严格比对**）。
+新写 bash 语义**必须**做对拍 —— 这类偏差是**静默的**（不报错、结果错）。
 
 > ⚠ 一条硬约束（实测踩出来的）：**不要用 fork + 在子进程里 exec**。
 > MoarVM 是多线程运行时，fork 后其它线程持有的锁在子进程里永远解不开 ——

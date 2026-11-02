@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
-# 全套件回归：每个套件在**两个 Raku 实现**上都跑，结果写 tmp/all.log。
+# 全套件回归：每个套件在 **Rakudo（MoarVM）** 上跑，结果写 tmp/all.log。
 #
-# 为什么两个都跑：Platform 层隔离的价值就在于"纯逻辑部分两个实现必须
-# 逐条断言一致"，所以只跑一个等于没验证。
+# ⚠⚠ 变更记录（第六批）：**不再跑 rakupp**。
+#   原因：rakupp 的实现差异逼出了一堆「为了兼容 rakupp 而写」的变通
+#   （Hash 当状态、前向引用禁令、`~` 的位取反手写…），
+#   而这些变通让代码偏离 idiomatic Raku、也偏离 bash 语义。
+#   项目**只在 Rakudo（MoarVM）平台上实现** ⇒ rakupp 不再是验收基线。
+#   （差异清单见 HANDOFF §4.1 / §4.8）
 #
 # **退出码和 not ok 计数必须一起看**。本项目踩过：测试崩在中途
 # （后面 subtest 根本没跑）时 `not ok` 计数是 0，但退出码非 0 ——
@@ -13,7 +17,6 @@
 cd "$(dirname "$0")/.." || exit 1
 
 R=~/.rakubrew/versions/moar-2026.09/install/bin/raku
-P=~/.rakupp/bin/rakupp
 mkdir -p tmp
 
 total=0
@@ -22,20 +25,14 @@ total=0
 for t in t/[0-9]*.t; do
     name=$(basename "$t")
 
-    timeout 300 "$R" "$t" > "tmp/$name.moarvm" 2>&1
+    timeout 300 "$R" "$t" > "tmp/$name.out" 2>&1
     rc_m=$?
-    n_m=$(grep -c 'not ok' "tmp/$name.moarvm")
+    n_m=$(grep -c 'not ok' "tmp/$name.out")
     printf '%-24s MoarVM rc=%s notok=%s\n' "$name" "$rc_m" "$n_m" >> tmp/all.log
 
-    timeout 300 "$P" "$t" > "tmp/$name.rakupp" 2>&1
-    rc_r=$?
-    n_r=$(grep -c 'not ok' "tmp/$name.rakupp")
-    printf '%-24s rakupp rc=%s notok=%s\n' "$name" "$rc_r" "$n_r" >> tmp/all.log
-
-    total=$(( total + n_m + n_r ))
+    total=$(( total + n_m ))
     # 退出码非 0 也要计入（测试崩在中途的情形）
     [ "$rc_m" -ne 0 ] && total=$(( total + 1 ))
-    [ "$rc_r" -ne 0 ] && total=$(( total + 1 ))
 done
 
 echo "-----------------------------------------" >> tmp/all.log
