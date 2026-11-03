@@ -21,13 +21,29 @@
 use lib $?FILE.IO.dirname.IO.parent.add('lib');
 use Rakuish::Loop;
 
+my constant FALLBACK_VERSION = '0.16.1';   # 与 META6.json 同步（t/51 守护）
+
+
+sub meta-fallback(--> Str) {
+    # zef 安装后 bin 旁边没有 META6.json —— 退回分发元数据
+    my $v = try { $?DISTRIBUTION.meta<version> };
+    return $v.Str if $v.defined && $v.Str.chars;
+    FALLBACK_VERSION;
+}
+
 sub meta-version(--> Str) {
+    # 源码树里直接读 META6.json
     my $f = $?FILE.IO.dirname.IO.parent.add('META6.json');
-    return '0.11.0' unless $f.e;
-    my $t = try { $f.slurp };
-    return '0.11.0' unless defined $t;
-    my $m = $t ~~ /'"version"' \s* ':' \s* '"' (<-["]>+) '"'/;
-    $m ?? $m[0].Str !! '0.11.0';
+    if $f.e {
+        my $t = try { $f.slurp };
+        if $t.defined && $t ~~ /'"version"' \s* ':' \s* '"' (<-["]>+) '"'/ {
+            return $0.Str;
+        }
+    }
+    # zef 安装后 bin 旁边没有 META6.json —— 退回分发元数据
+    my $v = try { $?DISTRIBUTION.meta<version> };
+    return $v.Str if $v.defined && $v.Str.chars;
+    FALLBACK_VERSION;
 }
 
 sub usage(--> Nil) {
