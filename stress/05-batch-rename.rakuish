@@ -8,6 +8,8 @@ my $box = $*TMPDIR.add("rk-stress-ren-{$*PID}");
 my $mk = run 'mkdir', '-p', $box.Str;
 die "mkdir 失败: {$mk.err}" unless $mk.ok;
 # FIXME(engine): 原设计用 END 收尾，句级求值下 END 会提前触发（GAPS-P4.md #1）
+# FIXME(engine): 本脚本目前**故意**失败 —— 卡在 G3（每格重跑整份缓冲，spurt 把 .txt 造回来），
+#                 修法是脚本模式整文件一次 EVAL，见 GAPS-P4.md §6.5。不是 cell 切分的回归。
 
 # 造一批 .txt，故意留一个只有 .md 的同名文件制造冲突
 for <alpha beta gamma> -> $n { $box.add("{$n}.txt").spurt: "content of $n\n" }

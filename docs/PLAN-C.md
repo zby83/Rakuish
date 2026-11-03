@@ -359,6 +359,24 @@ sub run(Str $cmd, :$in, :%env --> Rk::Result) is export
 
 ---
 
+### 7.6 落地记录（0.15.0 / P4 脚本正确性）
+
+真实脚本压测（`tools/stress.sh`）暴露的 G1/G2 两条，本阶段修完；G3 记入 P5。
+
+| 文件 | 改动 |
+| --- | --- |
+| `lib/Rakuish/Incomplete.rakumod` | quote 帧支持**同种括号嵌套**：`q{...}` 里再遇到 `{` 就压一层，`}` 逐层收（原来遇第一个 `}` 就闭，awk 脚本必挂） |
+| `lib/Rakuish/Loop.rakumod` | 新增导出 `else-capable-block` / `is-else-continuation`；`:script` 下块尾 `}` 属 `if/unless/with/without` 时探一行，续行合并、非续行**推回缓冲区**（`$pending-line`，行号不重算）；EOF 时块未闭合 → `report-script-incomplete` 打 `文件:行号: …` 并 exit 2 |
+| `t/49-p4-cells.t` | 23 条断言：7 条判定函数单测 + 16 条真实子进程（G1 三个最小样例、跨行 if/else、elsif 链不吞行、`q{}` 嵌套、两种未闭合形态 rc=2 带行号、EOF 前 if 块不被吞） |
+
+stress 复测 9/10；剩下 05 是 G3（整份缓冲重复 EVAL → 副作用重复执行），与 cell 切分无关。
+
+两处偏差：
+
+1. **`else` 探测只能用在 `:script`**：REPL 的 `read-line` 是阻塞的，交互式仍维持"`}` 收尾立即执行"。
+2. **`elsif` 不能当"已合过 else"**：一开始把 `elsif` 和 `else` 都当终点，`if/elsif/else`
+   三段式里 `else` 又单飞；只有**裸 `else`**才算终点。
+
 ## 8. 不做清单（写死，避免再次跑偏）
 
 1. 不再实现任何新的 bash 内建 / bash 语法（`$SH-BUILTINS` 黑名单只缩不增）。
@@ -377,3 +395,4 @@ sub run(Str $cmd, :$in, :%env --> Rk::Result) is export
 | P1 | `Rakuish::Result` + `run` / `run-pipe` | **完成**（0.12.0）|
 | P2 | 内建归宿主 + env 双向同步 + `$*PROGRAM`（0.13.0） | **完成** |
 | P3 | 补全 + DSL 糖（0.14.0） | **完成** |
+| P4 | 脚本正确性：cell 切分 + 不静默终止（0.15.0） | **完成** |

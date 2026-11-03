@@ -57,82 +57,123 @@ our $ADVERB-CHARS = q{abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ012345
 # 这里是一个启发式判定（不读 token 流），必须按**REPL 里的频率**而不是语法严格度取舍。
 our @TRAILING = q{ + - * // ** %% == != <= >= = := += -= *= //= .= => , && || ^^ and or but so }.split(' ');
 
-# 扫描器的状态：一个"期望遇到的闭合记号"栈
-#   want  = 期望的闭合字符
-#   quote = 是否处于引号内（引号内才有反斜杠转义）
+# 扫描器的状态：一个"还没闭合的东西"栈
+#   kind   = 'code'（代码：括号/花括号要配对）或 'quote'（引号内：只认闭合记号）
+#   want   = 期望的闭合字符
+#   interp = 该引号是否**可插值**（`"..."` / `qq(...)`）。
+#
+# **为什么引号帧要带 interp（P4-1 的根因）**：可插值引号里的 `{...}` 是**代码**，
+# 必须压一个 code 帧进去配对。老实现只用一个「是否在引号内」的布尔量，而且
+# 一旦进了任何帧就把后续字符**全跳过**（连 `"` 都不认），于是块体里
+# `say "v={$i}"` 的那个 `}` 被当成**代码块的收尾**，把外层 `for ... {` 的帧
+# 弹掉 —— cell 边界就此判错。结局取决于切在哪儿：`Missing block`，
+# 或者在"引号"里一路吃到文件尾 ⇒ 整段被吞、rc=0、零输出（静默终止）。
 class Frame is Mu {
-    has Str  $.want  = '';
-    has Bool $.quote = False;
+    has Str  $.kind   = 'code';
+    has Str  $.want   = '';
+    has Bool $.interp = False;
+}
+
+# 扫完整个源码，返回还开着的帧。
+# Hash：frames = 未闭合的帧（空 = 全配平）；mismatch = 出现了多余的闭括号。
+# mismatch 为真表示「确定写错了」，调用方应立刻报错而不是继续等输入。
+sub scan-frames(Str $src --> Hash) {
+    my @stack;
+
+    for $src.split("\n", :keepempty) -> $line {
+        my Int $len = $line.chars;
+        my Int $i   = 0;
+
+        while $i < $len {
+            my $top = @stack.elems ?? @stack[*-1] !! Nil;
+            my $c   = $line.substr($i, 1);
+
+            # ── 引号内：只认闭合记号 / 转义 / 内插起点 ──
+            if $top.defined and $top.kind eq 'quote' {
+                if $c eq $BS { $i += 2; next }          # 转义：连下一个字符一起跳过
+                if $top.interp and $c eq '{' {          # `"a-{$x}"`：内插表达式按代码配对
+                    @stack.push: Frame.new(:kind('code'), :want('}'));
+                    $i++; next;
+                }
+                if $c eq $top.want { @stack.pop; $i++; next }
+                # 括号当分隔符的引号（`q{...}` / `qq(...)`）里，**同种括号是可嵌套的**：
+                #   q{/*.dat | awk '{ a += NF } END { b }'}
+                # 不数这一层，内层第一个 `}` 就把引号关了，后面全错位 ——
+                # 10-pipeline-glue 就是这样被判成"文件读完了还没写完"。
+                if $top.want ne q{} and %OPEN-TO-CLOSE{$c}:exists
+                   and %OPEN-TO-CLOSE{$c} eq $top.want {
+                    @stack.push: Frame.new(:kind('quote'), :want($top.want),
+                                           :interp($top.interp));
+                    $i++; next;
+                }
+                $i++; next;
+            }
+
+            # ── 代码态 ──
+            last if $c eq '#';                          # 行注释：本行剩下的都不用管
+
+            if $c eq 'q' or $c eq 'Q' {
+                my $pair = smart-quote-at($line, $i);
+                if $pair {
+                    @stack.push: Frame.new(:kind('quote'), :want($pair<close>),
+                                           :interp($pair<interp>));
+                    $i = $pair<next-index>;
+                    next;
+                }
+            }
+            if $c eq "'" {
+                @stack.push: Frame.new(:kind('quote'), :want("'"));
+                $i++; next;
+            }
+            if $c eq '"' {
+                @stack.push: Frame.new(:kind('quote'), :want('"'), :interp(True));
+                $i++; next;
+            }
+            if %OPEN-TO-CLOSE{$c}:exists {
+                @stack.push: Frame.new(:kind('code'), :want(%OPEN-TO-CLOSE{$c}));
+                $i++; next;
+            }
+            if $c eq ')' or $c eq ']' or $c eq '}' {
+                # 闭括号必须和栈顶**对得上**才算配平。对不上（或栈已空）就是
+                # 确定写错了：立刻返 mismatch，别让调用方傻等下一行。
+                return %( frames => ().List, mismatch => True )
+                    unless $top.defined and $top.want eq $c;
+                @stack.pop;
+                $i++; next;
+            }
+            $i++;
+        }
+    }
+    %( frames => @stack.List, mismatch => False )
 }
 
 # 主判定。
 # `is export` 不能省：Raku 2018.04 起模块成员**默认私有**，不写这一句
 # 调用方会得到 `Undeclared routine: is-incomplete`。
 our sub is-incomplete(Str $src --> Bool) is export {
-    my @stack = Array[Frame].new;
+    my %scan = scan-frames($src);
 
-    my @lines = $src.split("\n", :keepempty);
+    # 多出来的闭括号：**立刻**说写错了，不要傻等下一行
+    return False if %scan<mismatch>;
+    return True if %scan<frames>.elems;
 
-    for @lines -> $line {
-        my Int  $len = $line.chars;
-        my Int  $i   = 0;
-        my Bool $esc = False;
-
-        while $i < $len {
-            my $c = $line.substr($i, 1);
-
-            if $esc { $esc = False; $i++; next }
-            # 注意：空数组上的 `@stack[*-1]` 会抛 "Cannot resolve caller"（不是返回 Nil），
-            # 所以先判 elems 再取顶。
-            if @stack.elems > 0
-               and @stack[*-1].quote
-               and $c eq $BS { $esc = True; $i++; next }
-            if $c eq '#' and @stack.elems == 0 { last }   # 行注释：本行剩下的都不用管
-
-            if @stack.elems > 0 {
-                # 引号 / smart quote 内部：只在遇到期望的闭合记号时出栈
-                if $c eq @stack[*-1].want { @stack.pop; $i++; next }
-                $i++;
-                next;
-            }
-
-            # 栈空：这里只可能是"开启"或"多余的闭括号"
-
-            # smart quote：q( qq( q:q( Q( qw:q(
-            if $c eq 'q' or $c eq 'Q' {
-                my $pair = smart-quote-at($line, $i);
-                if $pair {
-                    @stack.push: Frame.new(:want($pair<close>), :quote(True));
-                    $i = $pair<next-index>;
-                    next;
-                }
-            }
-            if $c eq "'" or $c eq '"' {
-                @stack.push: Frame.new(:want($c), :quote(True));
-                $i++;
-                next;
-            }
-            if %OPEN-TO-CLOSE{$c}:exists {
-                @stack.push: Frame.new(:want(%OPEN-TO-CLOSE{$c}));
-                $i++;
-                next;
-            }
-            if $c eq ')' or $c eq ']' or $c eq '}' {
-                return False;                       # 多出来的闭括号 = 确定写错了
-            }
-            $i++;
-        }
-    }
-
-    return True if @stack;
-
+    # 括号/引号都配平：还剩"行尾悬空运算符"那一半（见文件头）。
     # 取**最后一行非空**，不是 @lines[*-1]。原因：调用方 join-lines 会在源码
     # 末尾补一个 "\n"，拆行后最后一项是空串，直接用它会让行尾运算符
-    # 判定被跳过。后果很隐蔽：`my $x = 1 +` 永远不续行（若不是若干快看
-    # 花括号块能续行，纯因为它走的是「括号未闭合」那条分支，恰好绕开了这里）。
-    my @non-empty = @lines.grep(*.trim ne q{});
+    # 判定被跳过。后果很隐蔽：`my $x = 1 +` 永远不续行。
+    my @non-empty = $src.split("\n", :keepempty).grep(*.trim ne q{});
     return False unless @non-empty.elems;
     ends-on-trailing-token(@non-empty[*-1].trim)
+}
+
+# 报错用：还差什么没闭合（例：`}` 与 `"`）。全配平返回空串。
+# 有了它，P4-2 的「文件读完还没写完」才能给出**可行动**的提示，不只是行号。
+our sub unclosed-hint(Str $src --> Str) is export {
+    my %scan = scan-frames($src);
+    return q{} if %scan<mismatch>;
+    my @w = %scan<frames>.map({ .want }).unique;
+    return q{} unless @w.elems;
+    @w.join(' ')
 }
 
 # 【已删除】原 heredoc-tag-at-end：两后端的 EVAL 都不支持 heredoc，
@@ -165,19 +206,33 @@ sub _removed-heredoc-tag-at-end(Str $line --> Str) {
     $tag eq '' ?? Nil !! $tag;
 }
 
-# 位置 i 处若是 smart quote，返回 { close => 闭合记号, next-index => 下一个要扫的字符下标 }
+# 位置 i 处若是 smart quote，返回
+#   %( close => 闭合记号, next-index => 下一个要扫的字符下标, interp => 是否可插值 )
 sub smart-quote-at(Str $line, Int $i --> Hash) {
     return Nil unless $line.substr($i, 1) eq 'q' or $line.substr($i, 1) eq 'Q';
 
-    my $rest = $line.substr($i, ($line.chars - $i) min 8);
+    # 前一个字符必须是「一个式子的开头」。否则 `unique(...)` 里的 `q`
+    # 会被当成 `q(` 引号，整行从此按字符串算（连带把后面的 `{` 一起吃掉）。
+    if $i > 0 {
+        my $prev = $line.substr($i - 1, 1);
+        return Nil if $prev ~~ /\w/ or $prev eq '_' or $prev eq '.' or $prev eq '$';
+    }
+
+    # 10 足够覆盖 `qq:to<...>` 这类最长的前缀；不够就让下面的 return Nil 兜住。
+    my $rest = $line.substr($i, ($line.chars - $i) min 10);
     return Nil if $rest.chars < 2;
 
-    my Int $j = 1;
-    if $j < $rest.chars {
+    my Int $j   = 1;
+    my Str $var = $line.substr($i, 1);       # q / Q
+    # 区分 q / qq / qw / qx / Q / QQ —— **只有 qq / QQ / qx 会插值**
+    while $j < $rest.chars {
         my $c1 = $rest.substr($j, 1);
-        $j++ if $c1 eq 'q' or $c1 eq 'Q' or $c1 eq 'w';
+        last unless $c1 eq 'q' or $c1 eq 'Q' or $c1 eq 'w' or $c1 eq 'x';
+        $var ~= $c1;
+        $j++;
     }
     # 跳过 :adverb（形如 :s :x :2,4 —— 冒号后是字母数字逗号）
+    my Str $adv = q{};
     if $j < $rest.chars and $rest.substr($j, 1) eq ':' {
         $j++;
         while $j < $rest.chars {
@@ -186,6 +241,7 @@ sub smart-quote-at(Str $line, Int $i --> Hash) {
             # 注意 Raku 的 `index` **找不到时返回 Nil 而不是 -1**，直接 `< 0` 会报
             # "Use of Nil in numeric context" —— 要先判 defined。
             last unless index($ADVERB-CHARS, $ch).defined;
+            $adv ~= $ch;
             $j++;
         }
     }
@@ -199,7 +255,9 @@ sub smart-quote-at(Str $line, Int $i --> Hash) {
     $close = '>' if $opener eq '<';
     return Nil if $close eq '';
 
-    %( close => $close, next-index => $i + $j + 1 );
+    my Bool $interp = ($var eq 'qq' or $var eq 'QQ' or $var eq 'qx'
+                       or $adv.contains('x'));
+    %( close => $close, next-index => $i + $j + 1, interp => $interp );
 }
 
 # 一行以运算符 / 逗号结尾 -> 没写完

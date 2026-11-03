@@ -92,6 +92,20 @@ class CellResult is export {
     has Int  $.line-shift = 0;
     has Int  $.line-base  = 0;
     has Str  $.source-file = '';
+
+    # 用户在本格写了 `exit N`（P4-2）。undefined ⇒ 没有退出请求。
+    # 用 undefined 而不是 0 做哨兵：`exit 0` 也是**明确要求退出**，
+    # 写成 `= 0` 就没法把"没写 exit"和"exit 0"分开。
+    has Int  $.exit-code;
+}
+
+# `exit` 在 cell 里不能真的退进程 —— $*OUT 被换成了内存缓冲，真 exit 会把
+# 本格已经 say 出来的东西一起带走（脚本表现成"rc=1 但零输出"）。
+# 所以 prelude 里的 `exit` 只抛这个异常，由 eval-cell 转成带退出码的
+# CellResult，Loop 拿到后再决定什么时候真正结束会话。
+class ExitRequest is Exception is export {
+    has Int $.code = 0;
+    method message(--> Str) { "exit {$!code}" }
 }
 
 # 跨 cell 的持久词法状态。会话开头 new 一个，每次成功求值后由 eval-cell 更新。
@@ -273,6 +287,7 @@ my constant DSL-PRELUDE = q:to/PRE/;
     sub pwd(--> Str) { Rakuish::Builtins::pwd() }
     sub test(*@a --> Bool) { Rakuish::Builtins::test-args(|@a) }
     sub type(Str $w --> Str) { Rakuish::Builtins::type-of($w) }
+    sub exit(Int $code = 0 --> Nil) { Rakuish::Eval::ExitRequest.new(:$code).throw }
     PRE
 
 # ── EVAL 壳子的拼装（唯一定义点）────────────────────────────────────
@@ -331,12 +346,13 @@ our sub eval-cell(Str $src, Int :$index = 0, LexState :$state,
 
     my $v;
     my $cap = q{};
+    my $sink;                       # 声明在外：exit 路径要从中取已产出的输出
     if $accumulate {
         # no worries 仅在此处加一次，抑制重跑历史表达式时产生的
         # "Useless use of X in sink context" 软警告（对齐官方 REPL 不重跑故不告警）。
         # P2：改由 wrap-eval-source 的 :noworries 注入（壳子行数才算得准）。
         my $trial = $eval-src;
-        my $sink = CapturingOut.new;
+        $sink = CapturingOut.new;
         my $*OUT = $sink;
         $v = try { EVAL(wrap-eval-source($trial, :noworries($nw))) };
         $cap = $sink.cap.join;
@@ -348,7 +364,23 @@ our sub eval-cell(Str $src, Int :$index = 0, LexState :$state,
 
     # 注意：`try` 失败时返回**未定义值**，所以只能看 `$!`判断成败（Platform 规则 1）。
     if $! {
-        return CellResult.new(:ok(False), :value(Nil), :error($!), :source($src),
+        my $ex = $!;
+        if $ex ~~ ExitRequest {
+            # `exit N` 不是错误：把这一格已经打印的输出照 delta 规则交回去，
+            # 再由 Loop 决定何时结束（脚本模式 = 打印后立刻退出，退出码 N）。
+            $cap = $sink ?? $sink.cap.join !! q{};
+            my $d = $cap;
+            if $accumulate {
+                my $start = min($state.prev-out.chars, $cap.chars);
+                $d = $cap.substr($start);
+                $state.accum    = $raw;
+                $state.prev-out = $cap;
+            }
+            return CellResult.new(:ok(True), :value(Nil), :error(Nil),
+                                  :exit-code($ex.code), :source($src),
+                                  :index($index), :extra-output($d), |%loc);
+        }
+        return CellResult.new(:ok(False), :value(Nil), :error($ex), :source($src),
                               :index($index), :extra-output(q{}), |%loc);
     }
 

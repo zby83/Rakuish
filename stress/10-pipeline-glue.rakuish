@@ -24,7 +24,7 @@ my $cnt = run "cat {$box.Str}/*.dat | wc -l";
 say "总行数: {$cnt.out.trim}";
 
 # 3) 多级管道：awk 求和
-my $sum = run "cat {$box.Str}/*.dat | awk '{ n += NF } END { print n }'";
+my $sum = run 'cat ' ~ $box.Str ~ q{/*.dat | awk '{ n += NF } END { print n }'};
 die "awk 失败: {$sum.err}" unless $sum.ok;
 my $fields = $sum.out.trim;
 say "字段总数(awk): {$fields}";
@@ -44,7 +44,10 @@ say "失败管道 ok={$bad.ok} code={$bad.code} out={$bad.out.trim} err={$bad.er
 # 6) 把 Raku 结果喂回 shell（写到临时文件再交给命令）
 my $nums = $box.add('nums.txt');
 $nums.spurt: (1..10).map(* * 3).join("\n") ~ "\n";
-my $avg = run "awk '{ s += \$1 } END { printf \"%.2f\", s / NR }' {$nums.Str}";
+# ⚠ 官方 raku 里这行**编译不过**：`"..."` 内插的 `{...}` 按代码解析，
+#   里面的 `\"` 不是 Raku 转义（awk 脚本用 shell 的转义习惯写会炸）。
+#   所以 awk 脚本整体放 q{}（不插值），路径单独拼。
+my $avg = run q{awk '{ s += $1 } END { printf "%.2f", s / NR }'} ~ ' ' ~ $nums.Str;
 die "喂回 shell 失败: {$avg.err}" unless $avg.ok;
 say "数列均值(shell 算): {$avg.out}";
 say "数列均值(Raku 验算): {(1..10).map(* * 3).sum / 10}";

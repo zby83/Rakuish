@@ -54,7 +54,7 @@ if $excess > 0 {
 
 my @keep = $dst.dir.grep(*.basename.ends-with('.tar.gz')).sort({ .modified });
 say "保留清单: {@keep.map(*.basename).join(', ')}";
-die "保留数量 {$keep.elems} 不等于 {$KEEP}" unless @keep.elems == $KEEP;
+die "保留数量 {@keep.elems} 不等于 {$KEEP}" unless @keep.elems == $KEEP;
 die '最新备份被误删' unless @keep.tail.basename eq $tgz.basename;
 say '轮转校验通过';
 

@@ -475,6 +475,30 @@ our sub strip-backticks(Str $line --> Str) is export {
     $t
 }
 
+# ── 块尾 else 续行（P4-1）─────────────────────────────────────────────
+# 本格是否"可能在等 else"：全配平、以 `}` 收尾、且首个词是可能有 else
+# 分支的构造。已经合并过 else（有以 else/elsif 开头的行）就不再探了。
+our sub else-capable-block(Str $src --> Bool) is export {
+    my $t = $src.trim;
+    return False if $t.chars < 2;
+    return False unless $t.substr($t.chars - 1, 1) eq '}';
+    return False if is-incomplete($src);        # 没配平 —— 交给 needs-more
+    # 已经有**裸 `else`** 分支了：else 之后不可能再接 else，不用再探。
+    # `elsif` 不算终点 —— `if/elsif/else` 三段式里 elsif 后面还可能有 else。
+    return False if $t ~~ / ^^ \s* 'else' /;
+    my $first = $t.words[0] // q{};
+    $first eq 'if' || $first eq 'unless' || $first eq 'with' || $first eq 'without';
+}
+
+# 下一行是不是"接着上一块"的续行关键字（缩进随意，后面可跟 `{`）。
+our sub is-else-continuation(Str $line --> Bool) is export {
+    my $t = $line.trim;
+    return False if $t eq q{};
+    my $w = $t.words[0] // q{};
+    $w eq 'else' || $w eq 'elsif' || $w eq 'catch'
+        || $w eq 'andthen' || $w eq 'orwith' || $w eq 'notandthen' || $w eq 'notwith';
+}
+
 # ── 是否需要续行 ─────────────────────────────────────────────────────
 # magic 与 shell 都是单行动作，不参与续行判定。
 our sub needs-more(Str $line --> Bool) is export {
@@ -1532,6 +1556,9 @@ our sub drive(&read-line, Bool :$color = True,
     #   后面一碰 `$session.advance` 就炸 "assign requires a concrete object"。
     my @history;
     my $line-no = 0;                # 脚本模式的物理行号（报错定位用）
+    # 探测 `else` 续行时可能**多读一行**：读到不是续行的那一行要能退回去。
+    # 只退一行就够（探测每次至多读一行），所以这里就是一个单槽。
+    my $pending-line;               # 退回的那一行（物理行号在探测时已加过）
 
     # ── REPL 装饰 vs 程序输出 ──────────────────────────────────────
     # `say-ui` 只走「人看的装饰」：命令回显、Out[n] 值渲染、`↪ shell`
@@ -1566,10 +1593,19 @@ our sub drive(&read-line, Bool :$color = True,
             say-ui(q{已中断（Ctrl-C）});
         }
 
-        my $line = &read-line(prompt-for(False, $*CWD.Str, :color($color)));
+        my $line;
+        my $from-pending = False;
+        if $pending-line.defined {
+            $line = $pending-line;
+            $pending-line = Nil;
+            $from-pending = True;
+        }
+        else {
+            $line = &read-line(prompt-for(False, $*CWD.Str, :color($color)));
+        }
         last without $line;                        # Ctrl-D
 
-        $line-no++;
+        $line-no++ unless $from-pending;
         my $first = $line.Str;
         my $cell-line = $line-no;      # 这一格的第一行在文件里的行号
         next if $first.trim eq q{};
@@ -1613,7 +1649,9 @@ our sub drive(&read-line, Bool :$color = True,
         # ── 组装输入（可能是多行）──
         my @parts = $first;
         my $aborted = False;
-        while needs-more(join-lines(@parts)) {
+        my Bool $probed = False;
+        loop {
+          while needs-more(join-lines(@parts)) {
             my $more = &read-line(prompt-for(True, $*CWD.Str, :color($color)));
             if !defined $more {
                 # Ctrl-D during a continuation cancels ONLY this block and
@@ -1627,8 +1665,41 @@ our sub drive(&read-line, Bool :$color = True,
             }
             @parts.push: $more.Str;
             $line-no++;
+          }
+          # ── 块尾 `else` 续行（P4-1 的尾巴）──
+          #
+          # `if $x { ... }` 收在 `}` 上是**配平**的，光看本格源码无法判断
+          # 后面还有没有 `else` / `elsif`。对拍官方 raku REPL：这类输入要
+          # 等到下一行才知道结没结束（所以它的快照是"打完 `}` 还没动作"）。
+          # 这里同样**只往前探一行**：
+          #   是续行关键字  -> 合并进本格，回到上面的 needs-more 继续读
+          #   不是          -> 退回去（$pending-line），本格照常执行
+          # 只对 if/unless/with/without 这四种**可能有 else 分支**的块生效，
+          # for/while 之类没有 else，仍按老行为立即执行（不拖一拍）。
+          last if $aborted or $probed;
+          $probed = True;
+          last unless else-capable-block(join-lines(@parts));
+          my $peek = &read-line(prompt-for(False, $*CWD.Str, :color($color)));
+          last without $peek;                  # 读到文件尾：本格照常执行
+          $line-no++;                          # 这一行确实被消费掉了
+          if is-else-continuation($peek.Str) {
+              @parts.push: $peek.Str;
+              $probed = False;                 # 合并后可能又没收尾，再走一遍
+              next;
+          }
+          $pending-line = $peek.Str;           # 不是续行：退回，留给下一轮
+          last;
         }
         if $aborted {
+            # 脚本模式：**文件读完了，这一格却还没写完** —— 绝不能静默跳过。
+            # 老行为只打一句「已取消」然后 next，脚本里就成了 rc=0 + 零输出，
+            # 用户完全看不出脚本被吞了（GAPS-P4 的 G2：5 个真实脚本踩中）。
+            # 报「文件:行号 + 还差什么没闭合」，退出码 2（对齐 bash 的语法错误）。
+            if $script {
+                report-script-incomplete(join-lines(@parts), $cell-line);
+                $session.request-exit(2);
+                last;
+            }
             say-ui(q{已取消这一块（Ctrl-D）});   # 与其他提示一样用中文
             next;
         }
@@ -1773,6 +1844,13 @@ our sub drive(&read-line, Bool :$color = True,
                         else       { out-line($r.extra-output) }
                     }
                     $session.record($src, True, $r.value, q{});
+                    # 用户写了 `exit N`（P4-2）：本格该打的输出上面已经落地，
+                    # 这里只负责收尾。REPL 与脚本一视同仁 —— 都结束会话，
+                    # 退出码取 N（脚本靠它给 CI 传信号）。
+                    if $r.exit-code.defined {
+                        $session.request-exit($r.exit-code);
+                        last;
+                    }
                     # P3 糖：**裸** `run 'ls'` 的 Out[n] 直接给命令输出，
                     # 不套 `Result(code=… · N 行 · …)` 摘要（脚本模式不会走到
                     # 这里 —— say-ui 在脚本模式下被静音，不会自动打印值）。
@@ -2529,6 +2607,17 @@ our sub scan-braces(Str $line --> List) is export {
     ($net, $opened).List
 }
 
+# P4-2：脚本模式下「文件读完而这一格还没写完」的报错。
+# 三个要件：**带文件:行号**、**说清还差什么没闭合**、**非零退出码**
+#（调用方置 2）。缺任何一条，用户就只能拿到一个 rc=0 的空跑。
+sub report-script-incomplete(Str $partial, Int $from-line) {
+    my $file  = $Rakuish::Eval::SOURCE-FILE;
+    my $where = $file.chars ?? "{$file}:{$from-line}" !! "第 {$from-line} 行";
+    my $hint  = unclosed-hint($partial);
+    my $tail  = $hint.chars ?? "；未闭合：{$hint}" !! q{};
+    $*ERR.say("rakuish: {$where}: 文件结束时输入还没写完（块或引号没有闭合）{$tail}");
+}
+
 # ══════════════════════════════════════════════════════════════════════
 # 脚本模式（C 方案 P0）
 #
@@ -2560,7 +2649,24 @@ our sub run-script(Str $path --> Int) is export {
     # 遮蔽掉不可变的那个（P0 遗留：脚本里拿不到自己的路径）。
     my $prev-file = $Rakuish::Eval::SOURCE-FILE;
     $Rakuish::Eval::SOURCE-FILE = $io.absolute.Str;
-    my $rc = drive(reader-from(@lines), :color(False), :auto-shell(False), :script(True));
+    # 自己数游标（不用 reader-from）：drive 停下时要知道"文件里还剩几行没喂进去"，
+    # 那是 P4-2 的第二道防线 —— 第一道是"没闭合就报错"，这一道堵的是
+    # "明明没报错、却提前 return"的其它路径。
+    my Int $cursor = 0;
+    my $session = Loop.new;
+    my $rc = drive(sub (Str $p) {
+        $cursor < @lines.elems ?? @lines[$cursor++] !! Nil
+    }, :color(False), :auto-shell(False), :script(True), :$session);
     $Rakuish::Eval::SOURCE-FILE = $prev-file;
+
+    # 脚本提前停了，而文件里还剩**非空行**没执行 ⇒ 引擎丢了行。
+    # 用户主动 `exit` / `%quit` 会把 should-exit 置真，正常放行。
+    if !$session.should-exit and $cursor < @lines.elems {
+        my @rest = @lines[$cursor .. *].grep({ .trim ne q{} });
+        if @rest.elems {
+            $*ERR.say("rakuish: {$io.absolute}:{$cursor + 1}: 还有 {@rest.elems} 行没有执行（脚本被提前终止）");
+            return 2 if $rc == 0;
+        }
+    }
     $rc
 }
