@@ -1,0 +1,36 @@
+#!/usr/bin/env -S rakuish run
+# 08 端口巡检：解析 ss/netstat 监听表 → 判定关键端口 → 汇总
+#
+# 压测点：命令不存在时的降级（ss ⇄ netstat）、.code 判定、
+#         空输出/表头差异、正则抓端口、exit 码分级。
+
+# FIXME(engine): 子程序只能写成单行（多行函数体会 Missing block，GAPS-P4.md #2）
+sub listen-table() { for <ss netstat> -> $cmd { my $r = ($cmd eq 'ss') ?? run('ss -ltnH') !! run('netstat -ltn'); return $r if $r.ok }; die 'ss 和 netstat 都不可用' }
+
+my $r = listen-table();
+my @ports;
+
+for $r.lines -> $l {
+    next unless $l.chars;
+    # ss -ltnH:  LISTEN 0 4096 0.0.0.0:22 0.0.0.0:*
+    # netstat :  tcp 0 0 0.0.0.0:22 0.0.0.0:* LISTEN
+    my ($addr) = $l.words.grep({ $_ ~~ /':' \d+ $/ });
+    next unless $addr;
+    my $p = $addr.match(/':' (\d+) $/)<0>;
+    next unless $p;
+    @ports.push: $p.Int;
+}
+
+my @uniq = @ports.unique.sort;
+say "监听端口 {+@uniq} 个: {@uniq.join(' ')}" if @uniq;
+say '监听端口 0 个（当前环境无监听服务也算正常）' unless @uniq;
+
+my @expect = (22, 80, 443, 5432);
+my (@up, @down);
+for @expect -> $p { (@uniq.first($p)) ?? @up.push($p) !! @down.push($p) }
+printf "关键端口在线 %d/%d: %s\n",  +@up, +@expect, (@up ?? @up.join(',') !! '-');
+printf "关键端口离线: %s\n", (@down ?? @down.join(',') !! '无');
+
+my $code = @down.elems == 0 ?? 0 !! (@down.elems <= 2 ?? 1 !! 2);
+say "巡检结论退出码: {$code}";
+exit $code;

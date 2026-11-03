@@ -1,0 +1,56 @@
+#!/usr/bin/env -S rakuish run
+# 03 CSV 汇总：造销售明细 → 按地区汇总 → 算占比 → 输出对齐表格
+#
+# 压测点：run 取 wc -l、.lines.skip、split、哈希累加、排序切片、
+#         百分比格式化、除零边界。
+
+my $box = $*TMPDIR.add("rk-stress-csv-{$*PID}");
+$box.mkdir;
+# FIXME(engine): 原设计用 END 收尾，句级求值下 END 会提前触发（GAPS-P4.md #1）
+
+my $csv = $box.add('sales.csv');
+my @rows = (
+    'region,sku,qty,price',
+    '华东,SKU-1,3,19.90',
+    '华东,SKU-2,1,199.00',
+    '华北,SKU-1,10,19.90',
+    '华南,SKU-3,2,49.50',
+    '华北,SKU-3,5,49.50',
+    '西南,SKU-2,1,199.00',
+);
+$csv.spurt: @rows.join("\n") ~ "\n";
+
+# 用真命令数行，验证 run 的 .out 是纯 stdout、没有 REPL 装饰
+my $wc = run "wc -l {$csv.Str}";
+die "wc 失败: {$wc.err}" unless $wc.ok;
+my $n-line = $wc.out.trim.split(/\s+/)[0].Int;
+say "行数(含表头, by wc): {$n-line}";
+
+my @data = $csv.lines.skip(1).grep(*.trim).map(*.split(','));
+die '列数不对' unless @data.all.elems == 4;
+
+my %by;
+my $total = 0e0;
+for @data -> @c {
+    my $amt = @c[2].Int * @c[3].Num;
+    %by{@c[0]} += $amt;
+    $total += $amt;
+}
+
+say "总额: {$total.fmt('%.2f')}";
+my @rank = %by.sort({ -$^b.value }).map({ %( region => .key, amt => .value ) });
+
+printf "%-8s %10s %8s %s\n", '地区', '金额', '占比', '条形';
+for @rank -> %r {
+    my $pct = $total ?? %r<amt> / $total * 100 !! 0;
+    my $bar = '#' x (%r<amt> / $total * 30).round;
+    printf "%-8s %10.2f %7.1f%% %s\n", %r<region>, %r<amt>, $pct, $bar;
+}
+
+my $top = @rank[0];
+say "第一: {$top<region>}（{$top<amt>.fmt('%.2f')}）";
+say "地区数: {@rank.elems}，明细行: {@data.elems}，两者一致?: " ~ (@rank.elems <= @data.elems ?? 'yes' !! 'no');
+
+# 显式收尾（替代 END 块）
+$box.dir.grep(*.f).map(*.unlink);
+$box.rmdir if $box.d;

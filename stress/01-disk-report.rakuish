@@ -1,0 +1,47 @@
+#!/usr/bin/env -S rakuish run
+# 01 磁盘占用报告：抓 df -h → 解析 → 排序 → 阈值告警
+#
+# 压测点：run 的 shell 行形式、.lines、.words、Result.ok、数值列过滤、
+#         排序、printf 对齐输出。
+
+my $WARN = 80;
+
+my $df = run 'df -h -x tmpfs -x devtmpfs -x overlay';
+die "df 失败（退出码 {$df.code}）: {$df.err}" unless $df.ok;
+
+my @rows;
+for $df.lines.skip(1) -> $line {
+    my @f = $line.words;
+    next unless @f.elems >= 6;
+    # 使用率列形如 45%；挂载点里可能带空格（被 words 拆开），取最后一片
+    my $use = @f[4].subst('%', '');
+    next unless $use ~~ /^\d+$/;
+    @rows.push: %(
+        dev   => @f[0],
+        size  => @f[1],
+        used  => @f[2],
+        avail => @f[3],
+        pct   => $use.Int,
+        mnt   => @f[*-1],
+    );
+}
+
+die 'df 输出解析不出任何分区' unless @rows;
+
+@rows = @rows.sort({ -$^b<pct> });
+
+say "分区数: {@rows.elems}";
+printf "%-16s %6s %6s %6s %5s  %s\n", '设备', '容量', '已用', '可用', '使用', '挂载点';
+for @rows -> %r {
+    printf "%-16s %6s %6s %6s %4d%%  %s%s\n",
+        %r<dev>, %r<size>, %r<used>, %r<avail>, %r<pct>, %r<mnt>,
+        %r<pct> >= $WARN ?? '  ⚠' !! '';
+}
+
+my @hot = @rows.grep({ .<pct> >= $WARN });
+if @hot.elems {
+    say "告警: {+@hot} 个分区达到或超过 {$WARN}% —— " ~ @hot.map({ .<mnt> }).join(' ');
+}
+else {
+    say "全部 {@rows.elems} 个分区低于 {$WARN}%";
+}

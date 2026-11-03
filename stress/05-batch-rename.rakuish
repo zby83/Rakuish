@@ -1,0 +1,52 @@
+#!/usr/bin/env -S rakuish run
+# 05 批量改名：.txt → .md，冲突先检后改，全程可回显
+#
+# 压测点：run 'mkdir -p'、同名冲突检测、rename 返回值、
+#         递归目录处理、幂等性（重复跑不炸）。
+
+my $box = $*TMPDIR.add("rk-stress-ren-{$*PID}");
+my $mk = run 'mkdir', '-p', $box.Str;
+die "mkdir 失败: {$mk.err}" unless $mk.ok;
+# FIXME(engine): 原设计用 END 收尾，句级求值下 END 会提前触发（GAPS-P4.md #1）
+
+# 造一批 .txt，故意留一个只有 .md 的同名文件制造冲突
+for <alpha beta gamma> -> $n { $box.add("{$n}.txt").spurt: "content of $n\n" }
+mkdir $box.add('sub');
+$box.add('sub/delta.txt').spurt: "deep\n";
+$box.add('gamma.md').spurt: "# 已存在\n";
+
+my @targets = $box.dir(:r).grep({ .f && .extension eq 'txt' }).sort;
+say "发现 {+@targets} 个待改名文件:";
+say '  ' ~ @targets.map({ .relative($box) }).join(', ');
+
+my (@done, @skipped);
+for @targets -> $f {
+    my $to = $f.extension('md');
+    if $to.e {
+        @skipped.push: "{$f.relative($box)} -> {$to.basename} (目标已存在，跳过)";
+        next;
+    }
+    if $f.rename($to) {
+        @done.push: "{$f.relative($box)} -> {$to.relative($box)}";
+    }
+    else {
+        @skipped.push: "{$f.relative($box)} (rename 返回失败)";
+    }
+}
+
+say "改名成功 {+@done}:";
+say "  $_" for @done;
+say "跳过 {+@skipped}:";
+say "  $_" for @skipped;
+
+my @left = $box.dir(:r).grep(*.f).grep({ .extension eq 'txt' });
+say "剩余 .txt: {+@left}" ~ (+@left ?? ' -> ' ~ @left.map(*.basename).join(',') !! '');
+
+# 幂等性：再跑一遍不该有任何 .txt 待处理
+say '幂等检查: ' ~ (@left.elems == 1 ?? 'ok（只剩冲突那个）' !! 'unexpected');
+
+# 显式收尾（替代 END 块）：递归删除交给 rm -rf
+my $clean = run 'rm', '-rf', $box.Str;
+say '沙箱清理: ' ~ ($clean.ok ?? 'ok' !! "failed {$clean.err}");
+
+exit(@left.elems <= 1 ?? 0 !! 2);

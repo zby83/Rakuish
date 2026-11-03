@@ -1,0 +1,38 @@
+#!/usr/bin/env -S rakuish run
+# 09 环境守卫：脚本开头做前置检查（命令、目录、环境变量、变量值合法性）
+#
+# 压测点：which/test 判定、run 失败不 die 的探测模式、多条检查汇总、统一 fail 出口。
+# FIXME(engine): 本文件全部子程序都写成单行 —— 因为脚本模式下
+# 「sub xxx(...) {」换行写函数体会报 Missing block。见 GAPS-P4.md #2。
+
+my @errors;
+
+sub check-command(Str $cmd, Str $hint) { my $r = run "command -v {$cmd}"; @errors.push: "缺少命令 {$cmd}（{$hint}）" unless $r.ok && $r.out.trim.chars; say "命令 {$cmd}: " ~ ($r.ok && $r.out.trim.chars ?? $r.out.trim !! 'MISSING') }
+
+sub check-dir(Str $path) { my $r = run "test -d {$path}"; @errors.push: "目录不存在: {$path}" unless $r.ok; say "目录 {$path}: " ~ ($r.ok ?? 'ok' !! 'missing') }
+
+sub need-env(Str $name, Str $default?) { if %*ENV{$name}:exists { say "变量 {$name} = {%*ENV{$name}}"; return %*ENV{$name} }; if $default.defined { %*ENV{$name} = $default; say "变量 {$name} 未设置，用默认值 {$default}"; return $default }; @errors.push: "必需环境变量未设置: {$name}"; return Any }
+
+check-command 'bash', 'glue 层依赖';
+check-command 'tar', '备份脚本依赖';
+check-command 'this-cmd-should-not-exist-xyz', '这条必须报缺失';
+check-dir '/tmp';
+check-dir '/definitely/not/here';
+
+my $profile = need-env('APP_PROFILE', 'dev');
+my $db-url  = need-env('DATABASE_URL');   # 故意不给默认 -> 报错
+my $workers = need-env('WORKERS', '4');
+
+if $workers ~~ /^\d+$/ && $workers.Int < 1 {
+    @errors.push: "WORKERS 必须 >= 1，当前 {$workers}";
+}
+
+printf "profile=%s workers=%s db=%s\n", $profile // '-', $workers // '-', $db-url // '-';
+
+if @errors {
+    say "前置检查失败 {+@errors} 项:";
+    say "  - $_" for @errors;
+    say '（其中 this-cmd-should-not-exist-xyz 与 DATABASE_URL 是故意制造的两项）';
+    exit 3;
+}
+say '前置检查全部通过';

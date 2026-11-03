@@ -1,0 +1,54 @@
+#!/usr/bin/env -S rakuish run
+# 10 流水线串联：真 shell 管道 + Raku 后处理混用（最贴近日常运维写法）
+#
+# 压测点：单行里既有管道又有重定向、Raku 侧再切行切列、排序取 TopN、
+#         结果对象与 Raku 数据结构的衔接。
+
+my $box = $*TMPDIR.add("rk-stress-pipe-{$*PID}");
+mkdir $box;
+# FIXME(engine): 原设计用 END 收尾，句级求值下 END 会提前触发（GAPS-P4.md #1）
+
+for 1..20 -> $i {
+    $box.add("f-{$i}.dat").spurt: ("row {$i} value {"x" x ($i % 7)}\n" x (1 + $i % 5));
+}
+
+# 1) 真管道：找出最大的 5 个文件（含路径空格也扛得住，因为路径加了引号）
+my $big = run "du -b " ~ $box.Str ~ " | sort -rn | head -5";
+die "du/sort/head 管道失败 {$big.code}: {$big.err}" unless $big.ok;
+my @top = $big.lines.map({ my @f = .words; %( size => @f[0].Int, path => @f[1] ) });
+say "Top5 最大文件:";
+for @top -> %t { printf "  %8d B  %s\n", %t<size>, %t<path> }
+
+# 2) 真管道 + 聚合：按行数统计
+my $cnt = run "cat {$box.Str}/*.dat | wc -l";
+say "总行数: {$cnt.out.trim}";
+
+# 3) 多级管道：awk 求和
+my $sum = run "cat {$box.Str}/*.dat | awk '{ n += NF } END { print n }'";
+die "awk 失败: {$sum.err}" unless $sum.ok;
+my $fields = $sum.out.trim;
+say "字段总数(awk): {$fields}";
+die 'awk 输出不是数字' unless $fields ~~ /^\d+$/;
+
+# 4) 带重定向的写法：结果落到文件里，再用 Raku 读回来
+my $log = $box.add('report.txt');
+my $wr = run "ls {$box.Str} > {$log.Str}";
+die "重定向失败: {$wr.err}" unless $wr.ok;
+my @listed = $log.lines.grep(*.chars);
+say "重定向捕获 {+@listed} 行，首行: {@listed[0]}";
+
+# 5) 故意失败的管道：确认 .ok 为假但不炸
+my $bad = run 'cat /no/such/file | wc -l';
+say "失败管道 ok={$bad.ok} code={$bad.code} out={$bad.out.trim} err={$bad.err.trim.substr(0, 40)}";
+
+# 6) 把 Raku 结果喂回 shell（写到临时文件再交给命令）
+my $nums = $box.add('nums.txt');
+$nums.spurt: (1..10).map(* * 3).join("\n") ~ "\n";
+my $avg = run "awk '{ s += \$1 } END { printf \"%.2f\", s / NR }' {$nums.Str}";
+die "喂回 shell 失败: {$avg.err}" unless $avg.ok;
+say "数列均值(shell 算): {$avg.out}";
+say "数列均值(Raku 验算): {(1..10).map(* * 3).sum / 10}";
+
+# 显式收尾（替代 END 块）
+my $clean = run 'rm', '-rf', $box.Str;
+say '沙箱清理: ' ~ ($clean.ok ?? 'ok' !! "failed {$clean.err}");

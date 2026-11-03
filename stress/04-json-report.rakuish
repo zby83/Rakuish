@@ -1,0 +1,57 @@
+#!/usr/bin/env -S rakuish run
+# 04 JSON 报告：造结构化数据 → 用 Result.json 读回 → 过滤 → 生成摘要
+#
+# 压测点：run('cat file').json 这条 Result.json 糖、嵌套哈希访问、
+#         grep 过滤、Summary 里数字/布尔的处理。
+
+my $box = $*TMPDIR.add("rk-stress-json-{$*PID}");
+$box.mkdir;
+# FIXME(engine): 原设计用 END 收尾，句级求值下 END 会提前触发（GAPS-P4.md #1）
+
+my $f = $box.add('builds.json');
+my @builds = (
+    %( id => 101, svc => 'api',    status => 'pass', ms => 800,  retries => 0 ),
+    %( id => 102, svc => 'api',    status => 'fail', ms => 5200, retries => 3 ),
+    %( id => 103, svc => 'worker', status => 'pass', ms => 1200, retries => 1 ),
+    %( id => 104, svc => 'worker', status => 'fail', ms => 980,  retries => 0 ),
+    %( id => 105, svc => 'web',    status => 'pass', ms => 350,  retries => 0 ),
+    %( id => 106, svc => 'web',    status => 'skip', ms => 0,    retries => 0 ),
+);
+my @json = @builds.map({ '{"id":%d,"svc":"%s","status":"%s","ms":%d,"retries":%d}'.sprintf($_<id>, $_<svc>, $_<status>, $_<ms>, $_<retries>) });
+$f.spurt: '[' ~ @json.join(',') ~ ']';
+
+# 真正走一遍 shell 拿文本，再靠 .json 反序列化
+my $cat = run "cat {$f.Str}";
+die "cat 失败: {$cat.err}" unless $cat.ok;
+my @got = $cat.json;
+
+say "读回 {+@got} 条构建记录";
+die '条数不匹配' unless +@got == +@builds;
+
+my @fail = @got.grep({ .<status> eq 'fail' });
+my @pass = @got.grep({ .<status> eq 'pass' });
+my @skip = @got.grep({ .<status> eq 'skip' });
+printf "pass=%d fail=%d skip=%d\n", @pass.elems, @fail.elems, @skip.elems;
+
+my $avg = @got.grep({ .<status> ne 'skip' }).map({ .<ms> }).sum / (@got.elems - @skip.elems);
+say "平均耗时（不含 skip）: {$avg.fmt('%.0f')} ms";
+
+my %per-svc;
+for @got -> %b { %per-svc{%b<svc>}.push: %b<status> }
+for %per-svc.keys.sort -> $svc {
+    my @s = %per-svc{$svc};
+    printf "  %-8s 总数 %d, fail %d\n", $svc, @s.elems, @s.grep(* eq 'fail').elems;
+}
+
+if @fail {
+    say '失败清单:';
+    for @fail -> %b {
+        printf "  #%d %s 耗时 %dms retries=%d\n", %b<id>, %b<svc>, %b<ms>, %b<retries>;
+    }
+    exit 1;   # 有失败就退出码非 0，交给 CI 判断
+}
+say '全部通过';
+
+# 显式收尾（替代 END 块）
+$box.dir.grep(*.f).map(*.unlink);
+$box.rmdir if $box.d;
