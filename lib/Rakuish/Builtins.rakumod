@@ -131,6 +131,12 @@ my constant BUILTIN-NAMES = ('cd', 'pwd', 'export', 'unset', 'alias',
                              'unalias', 'type', 'exit', 'read', 'source',
                              '.', 'test', '[');
 
+# 补全用：内建名列表。P3 把 `!` 行首的候选从「只有 PATH 命令」扩到
+# 「PATH 命令 + 内建 + 别名」—— 内建和别名确实能当命令敲，缺了就是漏。
+our sub builtin-names(--> List) is export {
+    BUILTIN-NAMES.List
+}
+
 # 这一行的第一个词是哪个内建？（不是内建 ⇒ 空串）
 our sub builtin-name(Str $line --> Str) is export {
     return q{} if $line.trim eq q{};

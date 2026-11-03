@@ -34,6 +34,8 @@ shell 语义（展开 / 管道 / heredoc / glob / 算术）在**独立的引擎�
 | 脚本模式（`rakuish run x.rakuish` / shebang） | ✅ t/43 13 条断言，MoarVM 全绿 |
 | **`Rakuish::Result`**（`run` → 结果对象 / 链式加工 / `run-pipe` 真管道） | ✅ t/44 26 条断言，MoarVM 全绿 |
 | **`Rakuish::Builtins`**（`cd`/`pwd`/`export`/`unset`/`alias`/`type`/`exit`/`read`/`source`/`test` 归 REPL 宿主） | ✅ t/45 76 条断言，MoarVM 全绿 |
+| **DSL 糖**（`run … :in('data')` / `Result.paths` / 裸 `run` 直接展示 `.out`） | ✅ t/46 13 + t/47 15 条断言，MoarVM 全绿 |
+| **PATH 补全**（命令 + 内建 + 别名合并去重 / `run` 首参补成带引号 / 按 PATH 串缓存） | ✅ t/48 17 条断言，MoarVM 全绿 |
 | `Rakuish::Slow`（慢档：真 sh 跑 shell） | ✅ 77 条断言，MoarVM 全绿 |
 | `Rakuish::Shell::Lexer`（引号感知词法） | ✅ t/31，MoarVM 全绿 |
 | `Rakuish::Shell::Parser`（Pipeline / Command / Redirect） | ✅ t/32，MoarVM 全绿 |
@@ -59,12 +61,12 @@ shell 语义（展开 / 管道 / heredoc / glob / 算术）在**独立的引擎�
 | 多行块（行尾运算符续行 / heredoc / Ctrl-D 不误杀） | ✅ t/28 |
 | Raku 求值失败自动转交 shell（`auto-shell` 可关） | ✅ t/29 |
 | 反引号捕获（`` `cmd` `` → 当值用） | ✅ t/18 |
-| TAB 补全（magic / shell 命令 / store 键 / 路径 / Raku 变量 / 关键字 / 例程） | ✅ t/09、t/20、t/26、t/30 |
+| TAB 补全（magic / shell 命令 + 内建 + 别名 / store 键 / 路径 / Raku 变量 / 关键字 / 例程） | ✅ t/09、t/20、t/26、t/30、t/48 |
 | `cd` 原生 chdir / 彩色 `ls` / `ll` | ✅ t/19、t/22 |
 | 命令高亮 / 值渲染 / 颜色开关 / 词法作用域 | ✅ t/15、t/17、t/21、t/16 |
 | 启动器冒烟（shebang / 可执行位 / 语法检查） | ✅ t/14 |
 
-**测试规模**：42 个 `.t`、**1617 条断言**，`bash tools/run-all.sh` 全绿
+**测试规模**：48 个 `.t`、**2552 条断言**，`bash tools/run-all.sh` 全绿
 （问题总数 = 0）。
 
 自写的多行判定不是权宜之计：**Raku 实现在这件事上都靠不住** —— 它既没有
@@ -223,7 +225,7 @@ exit 7;           # 退出码透传
 所以 `raku bin/rakuish run x.rakuish > out.txt` 里只有程序输出，错误全在 stderr。
 
 设计与路线图见 [`docs/PLAN-C.md`](docs/PLAN-C.md)：真 bash 留作兼容层、native 语法层冻结、
-自研预算全部投到 Raku shell DSL。进度：**P0 脚本模式 ✅**（0.11.0）→ **P1 Result 对象化 ✅**（0.12.0）→ **P2 内建与会话状态归位 ✅**（0.13.0）→ P3 补全与糖。
+自研预算全部投到 Raku shell DSL。进度：**P0 脚本模式 ✅**（0.11.0）→ **P1 Result 对象化 ✅**（0.12.0）→ **P2 内建与会话状态归位 ✅**（0.13.0）→ **P3 补全与 DSL 糖 ✅**（0.14.0）。
 
 ## 会话内建归 REPL 宿主（0.13.0 起 / C 方案 P2）
 
@@ -281,6 +283,66 @@ run-pipe('ls', 'grep .raku', 'head -3');             # 真管道（大数据不�
 
 > ⚠ `run` 在 **EVAL 里遮蔽了 Raku 内建 `run`**（这是有意的：Rakuish 里 `run('ls')`
 > 就该拿到 `Result`）。要原生 `Proc`，显式写 `my &cr = &CORE::run;` 再用 `cr(...)`。
+
+## 补全与三颗小糖（0.14.0 起 / C 方案 P3）
+
+P0–P2 解决「能不能用」，P3 全是手感。
+
+**补全**
+
+`!` 行首与 `run` 的首个参数，现在补的是「PATH 命令 + 内建 + 别名」合并去重后的结果 ——
+`!cd` / `!export` / `!ll` 敲一半按 TAB 就有反应了（`ll` 是你在 `.rakuishrc` 里
+`alias ll='ls -l'` 定义的）。
+
+`run` 的首参补出来**自带引号**：
+
+```
+rakuish> run 'gr<TAB>
+          run 'grep'
+```
+
+因为 `run ls` 在 Raku 里是「调用例程 `ls`」，`run 'ls'` 才是「执行命令 ls」。
+
+PATH 扫描结果按 PATH 串缓存（补全每敲一个字符都要算候选，几千个可执行文件逐个 `stat`
+是主要卡顿源），`export PATH=…` 之后键变了自动失效，不会拿到过期候选。
+
+WSL 特例：默认会把 Windows 的 PATH 追加进来，而 drvfs 上每个文件都报 `+x` ——
+所以 `/mnt/` 下的目录改按扩展名认命令（`exe` / `bat` / `cmd` / `com` / 无扩展名），
+不会把 `.dll` / `.json` 塞进候选表。
+
+**糖**
+
+```rakuish
+(run 'grep -c raku', :in("a\nraku\nraku\n")).out.trim;  # :in 喂 stdin（shell 行形式）→ "2"
+(run 'wc', '-l', :in($text)).out.trim;                  # 同上，argv 形式（直接 exec）
+
+(run 'ls -1 *.rakumod').paths».basename;                # .paths：输出当 IO::Path 列表
+(run 'ls -1 *.rakumod').paths.grep(*.f);                # 接着当文件用
+
+run 'ls'                                                # 裸 run：直接把 .out 展示成 Out[n]
+# Out[3]:
+#   bin
+#   docs
+#   lib
+#   t
+
+my $r = run 'ls'                                        # 赋值 ⇒ 仍是 Result 摘要，不刷屏
+# Out[4]: Result(code=0 · 12 行 · bin)
+```
+
+判定在**源码**上（`bare-run-src`），所以只影响「这行就是这个命令」的写法；赋值、当实参、
+`say run 'ls'` 都不受影响。脚本模式下不自动打印，与「脚本只输出程序自己 say 的东西」一致。
+
+`stderr` 有内容单列一行，退出码非 0 标 `[退出码 N]`：
+
+```rakuish
+run 'ls /nope'
+# Out[5]: (无输出)
+# stderr: ls: cannot access '/nope': No such file or directory
+# [退出码 2]
+```
+
+`:in` 只收字符串；要传句柄或拿原生 `Proc`，显式 `my &cr = &CORE::run;` 再用 `cr(...)`。
 
 ## 安装（作为 Raku 模块）
 

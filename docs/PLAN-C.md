@@ -268,19 +268,94 @@ sub run(Str $cmd, :$in, :%env --> Rk::Result) is export
   用户对未设置变量直接字符串化（`"$x" ~ %*ENV<GONE>`）会触发 Rakudo 的
   "Use of uninitialized value ... Any" 警告，并带一条 `in block at EVAL_n` 回溯尾巴 ——
   这是 Rakudo 的警告格式，尚未美化。写 `(%*ENV<GONE> // '')` 即无警告。
-- `alias` 不参与制表符补全（补全仍按 PATH / 内建表扫）。
+- `alias` 不参与制表符补全（补全仍按 PATH / 内建表扫）。→ **P3 已修**：别名进 `!` 首词与 `run` 首参候选。
 
 ---
 
 ---
 
-## 7. P3：补全与语法糖
+## 7. P3：补全与 DSL 糖（已落地 0.14.0）
 
-- 补全：`complete-at` 增加 PATH 扫描（命令名）+ 目录/文件按 token 位置区分 + `run` 首参数补全。
-- 糖：
-  - `run 'x' :in('data')` 管道输入
-  - `Rk::Result` 与 `IO::Path` 互转（`$r.paths` 用于 `ls` 类输出）
-  - `.out.say` 之外的简写：REPL 里裸 `run 'ls'` 直接把 `.out` 当 Out[n] 展示（脚本里不自动打印）
+### 7.1 目标
+
+到 P2 为止「能不能用」已经不是问题，剩下的全是**手感**问题：
+
+1. 补全只认 PATH 里的可执行文件 —— `!cd` / `!export` / `!myalias` 敲一半按 TAB 没反应。
+   而这些恰恰是 P2 刚归到宿主的、用户最常敲的词。
+2. `run` 的首个参数是命令名，补全却给 Raku 变量 / 关键字；就算补对了，补出来的裸词
+   （`run ls`）在 Raku 里根本不是命令名，还得手动加引号。
+3. 给命令喂 stdin 只能 `echo x | cmd`（多一层管道、多一次 fork），表达式里没处下手。
+4. `ls` 类输出拿到手是一坨文本，想当路径用还得 `.lines».IO`；REPL 里 `run 'ls'`
+   只回一句 `Result(code=0 · 12 行 · …)`，用户想看的是那份文件列表。
+
+### 7.2 设计
+
+**补全（Loop）**
+
+- `shell-command-names()` 的结果按 **PATH 串**缓存（`%CMD-CACHE`）：补全每敲一个字符
+  就调一次，PATH 里常有几千个可执行文件，逐个 `stat` 是主要卡顿源。键用 PATH 串 ⇒
+  `export PATH=…` 之后键变了，缓存自动失效，不需要额外的失效钩子。
+- 新增 `command-candidates()` = PATH 命令 + `builtin-names()` + `%ALIASES.keys`（去重保序）。
+  `!` 行首与 `run` 首参共用这一份 —— 内建与别名不在 PATH 里，但它们确实能当命令敲。
+- drvfs 例外：WSL 默认把 Windows 的 PATH 追加进来，而 drvfs 上**每个**文件都报 `+x`，
+  只看可执行位会把几千个 `.dll` / `.json` 当成命令。所以 `/mnt/` 下的目录改按扩展名
+  判定（空 / `exe` / `bat` / `cmd` / `com`），原生 Linux 目录照旧看 `+x`。
+- `run-arg-kind($rest)`：只看光标**之前**的文本，判当前词在 `run` 的什么位置 ——
+  `cmd`（首个参数，补命令名）/ `arg`（首参之后，只补路径）/ `''`（不在 run 参数里）。
+  括号形式按「括号里有没有逗号」判位置。
+- `run` 首参的候选**一律补成带引号形式**（借 `is-path` 这条「插入前要引号」的通道）：
+  Raku 里 `run ls` 会被当成例程调用，裸词是错的。
+
+**糖（Result / Eval / Loop）**
+
+- `run(*@args, :$in)`：`$in` 是喂给 stdin 的**字符串正文**。
+  shell 行形式 → 引擎新增的 `:stdin`（临时文件 + `< file` 重定向）；
+  argv 形式 → 临时文件 + `CORE::run(:in($fh))`（原生 `:in` 只收句柄或 Bool）。
+  两条链路都在 `await` 之后删临时文件。
+- `Result.paths`：输出按行 `.IO`，空行丢弃，相对路径**保持相对**（按当前 CWD 解析，
+  与 shell 里敲的一致）。
+- 裸 `run` 展示：`bare-run-src($src)` 在**源码**上判定（`my $r = run …` / `say run …`
+  这类「要的是对象」的场合不受影响），命中则用 `render-result-out` 渲染 `.out`
+  （多行缩进两格）/ `(无输出)` / 单独一行 `stderr:` / `[退出码 N]`。
+  脚本模式不受影响：`say-ui` 在脚本模式下被静音，不会自动打印值。
+
+### 7.3 验收
+
+- `t/46-rdsl-sugar.t`（13 条）：`:in` 的 argv / shell 行 / `run-pipe` 三路、`:in("")`
+  与「不传」区分、临时文件不残留、`.paths` 的空行与相对形态。
+- `t/47-run-display.t`（15 条）：`bare-run-src` 七种边界、`render-result-out` 五种形态，
+  外加 drive 级集成 —— 裸 `run` 出现命令输出且**不**出现 `Result(`，赋值则反过来。
+- `t/48-complete-p3.t`（17 条）：候选合并与去重、别名进候选、`run-arg-kind` 六种位置、
+  `run` 首参补全带引号、缓存按 PATH 串失效。
+- 全套 48 个 `.t`、**2552 条断言**，`bash tools/run-all.sh` 问题总数 0。
+
+### 7.4 落地记录（0.14.0）
+
+| 文件 | 改动 |
+| --- | --- |
+| `lib/Rakuish/Shell/Engine.rakumod` | `run-engine` 增加 `Str :$stdin`：写临时文件并以 `:in($fh)` 交给 `sh`（capture 与直通两路都处理） |
+| `lib/Rakuish/Result.rakumod` | `run` 加 `:$in`（两种链路）、新增 `method paths`、`run-pipe` 透传 `:in` |
+| `lib/Rakuish/Builtins.rakumod` | 导出 `builtin-names()`（补全要用） |
+| `lib/Rakuish/Loop.rakumod` | PATH 缓存 + `command-candidates` + `run-arg-kind` + `run` 首参补全分支 + 裸 run 展示分派 |
+| `lib/Rakuish/Eval.rakumod` | `bare-run-src()` 与 `render-result-out()` |
+
+三处偏差（原计划没写到的）：
+
+1. **括号形式怎么判「填到第几个」**：原本想按内部空格数，实测 `run('ls', '/t`
+   里没有空格却已经是第二个参数 ⇒ 改成看逗号。代价：引号里的逗号会误判成 `arg`
+   （那一格少补命令名，多补路径），可接受。
+2. **drvfs 扩展名白名单**：本机是 WSL，实测补全列表里冒出 `lsaadt.dll` / `*.json` ——
+   不做这层过滤，P3 的「PATH 补全」在 WSL 上等于给用户塞几千条垃圾。
+3. **`:in("")` 必须与「不传」分开**：一开始打算 `$in.defined` 一把梭，测试里用
+   `run 'cat', :in('')` 当探针才发现语义差别（空 stdin vs 继承终端会挂住）。
+
+同时消掉 P2 的一条已知限制：`alias` 现在进 `!` 首词与 `run` 首参候选。
+
+### 7.5 已知限制（P3 明确不做）
+
+- `:in` 只收字符串；要传句柄 / 走原生 `Proc`，显式 `my &cr = &CORE::run`。
+- 不做子命令级补全（`git ch<TAB>`）：那需要每个命令自己的 schema，属于「不追 bash」范畴。
+- 补全列表的宽字符对齐仍按字符数算（既有问题，与本阶段无关）。
 
 ---
 
@@ -301,4 +376,4 @@ sub run(Str $cmd, :$in, :%env --> Rk::Result) is export
 | P0 | 脚本模式 + shebang + 出错即停 | **完成** |
 | P1 | `Rakuish::Result` + `run` / `run-pipe` | **完成**（0.12.0）|
 | P2 | 内建归宿主 + env 双向同步 + `$*PROGRAM`（0.13.0） | **完成** |
-| P3 | 补全 + DSL 糖 | 待做 |
+| P3 | 补全 + DSL 糖（0.14.0） | **完成** |

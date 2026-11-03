@@ -515,6 +515,37 @@ our sub render-shell-capture(Int $n, Str $val, Bool :$color = False --> Str) is 
     $label ~ "\n" ~ @lines.map({ '  ' ~ $_ }).join("\n");
 }
 
+# ── P3：裸 `run` 的展示 ───────────────────────────────────────────────
+#
+# REPL 里敲 `run 'ls'`，要看的就是命令输出，而不是
+# `Result(code=0 · 12 行 · …)` 这种摘要。所以**裸 run 调用**把 stdout
+# 直接当本 cell 的输出渲染（多行缩进两格，与反引号捕获一致）。
+#
+# 判定落在**源码**上而不是结果上：`my $r = run 'ls'` 这种赋值不该刷屏，
+# 它仍走 Result 摘要；脚本模式也不会自动打印（say-ui 被静音）。
+our sub bare-run-src(Str $src --> Bool) is export {
+    my $t = $src.trim;
+    so $t ~~ /^ ['run'|'run-pipe'] [ '(' | \s ]/
+}
+
+our sub render-result-out(Int $n, $r, Bool :$color = False --> Str) is export {
+    my $label = paint('out', "Out[{$n}]:", $color);
+    my $out = $r.out.subst(/\n+$/, q{}, :g);
+    my $err = $r.err.subst(/\n+$/, q{}, :g);
+    my @parts;
+    if $out ne q{} {
+        my @lines = $out.split("\n");
+        @parts.push(@lines.elems == 1 ?? $label ~ ' ' ~ @lines[0]
+                                      !! $label ~ "\n" ~ @lines.map({ '  ' ~ $_ }).join("\n"));
+    }
+    else {
+        @parts.push($label ~ ' ' ~ paint('nil', '(无输出)', $color));
+    }
+    @parts.push('stderr: ' ~ $err) if $err ne q{};
+    @parts.push("[退出码 {$r.code}]") if $r.code != 0;
+    @parts.join("\n")
+}
+
 # ── 错误渲染 ──────────────────────────────────────────────────────────
 
 # 错误块自己的配色（与值渲染的 %COLOR 解耦：错误需要更多层级——

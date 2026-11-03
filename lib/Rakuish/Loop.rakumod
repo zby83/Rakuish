@@ -70,6 +70,7 @@ use Rakuish::Slow;   # 慢档：让真 sh 跑 shell（原生层不支持的语�
 use Rakuish::Shell::Engine;   # shell 引擎客户端（默认 bash；%shell 可切）
 use Rakuish::Shell::Heredoc;
 use Rakuish::Shell::Session;   # 内建改会话变量（export/unset 落在这里）
+use Rakuish::Result;         # P3：裸 `run 'ls'` 直接展示 .out（按结果类型分派）
 use Rakuish::Builtins;         # P2：内建归宿主（cd/pwd/export/alias/type/…）   # heredoc 识别（纯逻辑）——⚠ 刻意**不** use Shell::Exec：
                                # 那个模块做裸 libc 调用，会把 REPL 进程拖进崩溃风险里
 use NativeCall;
@@ -1263,7 +1264,7 @@ our sub gather-candidates(Str $pc, Str $rest, Str $word, Bool $sp-def --> Hash) 
             %is-path{$_} = 1 for @words;
         }
         else {
-            @words = shell-command-names();
+            @words = command-candidates();
         }
     }
     else {
@@ -1271,6 +1272,20 @@ our sub gather-candidates(Str $pc, Str $rest, Str $word, Bool $sp-def --> Hash) 
         # 变量只在**带 sigil** 时补，裸词只补例程名/关键字 —— 这样
         # `%STORE{...}` 这类以 % 开头的 Raku 代码不会被关键字污染。
         my $c0 = $word.chars ?? $word.substr(0, 1) !! q{};
+        my $rk = run-arg-kind($rest);
+        if $rk eq 'cmd' {
+            # `run 'xxx'` / `run-pipe 'xxx'` 的**首个参数**是命令名：
+            # 候选 = PATH 命令 + 内建 + 别名，外加文件（脚本本身也能当命令跑）。
+            # Raku 里裸词不是命令名（`run ls` 会被当成例程调用），所以这批
+            # 候选**一律要加引号** —— 借 is-path 这个「插入前要引号」的通道。
+            my @cmds = command-candidates();
+            %is-path{$_} = 1 for @cmds;
+            @words = @cmds;
+            my @rf = file-entries($word);
+            @words.append: @rf;
+            %is-path{$_} = 1 for @rf;
+            return { words => @words, is-path => %is-path };
+        }
         if is-sigil($c0) {
             @words = raku-var-names($c0, $word.substr(1));
         }
@@ -1392,19 +1407,82 @@ sub file-entries(Str $word --> List) {
     @names.map({ $dir-str ~ $_ }).List
 }
 
+# PATH 扫描结果缓存。补全每敲一个字符就会调一次，PATH 里常有几千个
+# 可执行文件，每个都 stat 一遍会让补全明显发卡。
+# 键用 **PATH 串**：`export PATH=…` 之后键变了，缓存自动失效，不用额外失效逻辑。
+my %CMD-CACHE;
+
+# 测试用：清掉缓存（`temp $*ENV<PATH>` 换目录后仍要重扫的场景）。
+our sub reset-command-cache(--> Nil) is export {
+    %CMD-CACHE = ();
+    Nil
+}
+
 sub shell-command-names(--> List) {
-    my @dirs = (%*ENV<PATH> // q{}).split(q{:}).grep(*.chars);
+    my $path = (%*ENV<PATH> // q{}).Str;
+    return %CMD-CACHE{$path}.List if %CMD-CACHE.EXISTS-KEY($path);
+    my @dirs = $path.split(q{:}).grep(*.chars);
     my %seen;
     for @dirs -> $d {
         my $p = $d.IO;
         next unless $p.e && $p.d;
+        # WSL 默认会把 Windows 的 PATH 追加进来（/mnt/c/...），而 drvfs 上
+        # **每个**文件都报 +x，光看可执行位会把几千个 .dll/.json 全算成命令。
+        # 所以 /mnt/ 下的目录改用扩展名判定；原生 Linux 目录照旧看 +x。
+        my $drvfs = $d.starts-with('/mnt/');
         for $p.dir -> $f {
+            if $drvfs {
+                next unless $f.f;
+                my $ext = $f.extension // q{};
+                next unless $ext eq q{} || $ext.lc (elem) <exe bat cmd com>;
+                %seen{$f.basename} = 1;
+                next;
+            }
             my $ok = try { $f.f && $f.x };
             next unless $ok ~~ Bool && $ok;
             %seen{$f.basename} = 1;
         }
     }
-    %seen.keys.sort.List
+    my @names = %seen.keys.sort.List;
+    %CMD-CACHE{$path} = @names;
+    @names
+}
+
+# 命令名候选：PATH + 内建 + 别名（去重保序）。`!` 行首与 `run '…'` 首参共用。
+our sub command-candidates(--> List) is export {
+    my @c = shell-command-names();
+    @c.append: builtin-names();
+    @c.append: %ALIASES.keys.sort.List;
+    @c.unique.List
+}
+
+# 当前词落在 `run` 的什么位置？
+#   'cmd' = run / run-pipe 的**首个参数**（补命令名）
+#   'arg' = 首参之后（只补路径）
+#   ''    = 不在 run 参数里，走常规 Raku 补全
+# 只看光标**之前**那段文本（$rest），不看光标之后。
+our sub run-arg-kind(Str $rest --> Str) is export {
+    return q{} if $rest.trim eq q{};
+    my @t = $rest.words;
+    return q{} unless @t.elems;
+
+    # `run(` / `run-pipe(`：括号还没收尾，整个括号里都是参数。
+    # 判「填到第几个」只看有没有逗号 —— 有逗号就已经填过至少一个了。
+    # （引号里的逗号会误判成 'arg'，代价是那一格少补命令名，可接受。）
+    if $rest ~~ /^ \s* ['run'|'run-pipe'] '(' $<a> = (.*) $/ {
+        return $<a>.Str.contains(q{,}) ?? 'arg' !! 'cmd';
+    }
+
+    my $prev = @t.elems >= 2 ?? @t[*-2] !! q{};
+    return q{} unless $prev eq 'run' or $prev eq 'run-pipe';
+
+    # 当前词带引号且引号内已有空格 ⇒ `run 'ls -l'` 已经进到第二个 shell 词，
+    # 那里补命令名没意义，交给路径补全。
+    my $cur = @t[*-1];
+    my $q0 = $cur.substr(0, 1);
+    return 'arg' if ($q0 eq q{'} or $q0 eq q{"}) and $cur.substr(1).contains(q{ });
+
+    'cmd'
 }
 
 # ── 从一个字符串数组造出「读一行」函数（测试与脚本模式用）─────────────
@@ -1695,7 +1773,15 @@ our sub drive(&read-line, Bool :$color = True,
                         else       { out-line($r.extra-output) }
                     }
                     $session.record($src, True, $r.value, q{});
-                    say-ui(render-out($index, $r.value, :color($color)));
+                    # P3 糖：**裸** `run 'ls'` 的 Out[n] 直接给命令输出，
+                    # 不套 `Result(code=… · N 行 · …)` 摘要（脚本模式不会走到
+                    # 这里 —— say-ui 在脚本模式下被静音，不会自动打印值）。
+                    if bare-run-src($src) and $r.value ~~ Rakuish::Result::Result {
+                        say-ui(render-result-out($index, $r.value, :color($color)));
+                    }
+                    else {
+                        say-ui(render-out($index, $r.value, :color($color)));
+                    }
                 }
                 else {
                     my $msg = render-error($r, :color($color));

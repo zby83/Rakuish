@@ -192,6 +192,19 @@ class Result is export {
     }
     method join(Str $sep = '' --> Str) { self.lines.join($sep) }
 
+    # ls / find / fd 这类**一行一个路径**的输出 → IO::Path 列表（P3）。
+    # 空行丢掉（不少工具会留尾空行）。相对路径保持相对 —— 后续
+    # `.slurp` / `.e` 按当前 CWD 解析，与在 shell 里敲的一致。
+    method paths(--> List) {
+        my @p;
+        for self.lines -> $l {
+            my $t = $l.trim;
+            next if $t eq q{};
+            @p.push: $t.IO;
+        }
+        @p.List
+    }
+
     # 文本太长时的预览（REPL Out[n] 用）：首行 + 行数
     method summary(--> Str) {
         my @l = self.lines;
@@ -229,15 +242,23 @@ class Result is export {
 # 模块内部保留一份**内建 run**（下面 our sub run 会遮蔽它）
 my &CORE-RUN = &CORE::run;
 
-our sub run(*@args, Bool :$check = False, *%opts --> Result) is export {
+# `:in` = 喂给命令标准输入的正文（P3 的 DSL 糖）：
+#     run 'grep -c x' :in("x\ny\n")        # shell 行形式
+#     run 'grep', '-c', 'x', :in("x\ny")    # argv 形式
+# 只接字符串：给 IO 句柄没有意义 —— 想那样用就 `my &cr = &CORE::run` 拿回内建。
+our sub run(*@args, Bool :$check = False, :$in, *%opts --> Result) is export {
     die 'run: 至少需要一个命令（例：run("ls -l") / run("ls", "-l")）' unless @args.elems;
+
+    my $stdin = $in.defined ?? $in.Str !! Str;
 
     my ($cmd, $out, $err, $code);
 
     if @args.elems == 1 {
         # shell 行：管道 / 重定向 / 变量展开全部交给引擎
         $cmd = ~@args[0];
-        my $r = Rakuish::Shell::Engine::run-engine($cmd, :capture(True));
+        my $r = $stdin.defined
+            ?? Rakuish::Shell::Engine::run-engine($cmd, :capture(True), :stdin($stdin))
+            !! Rakuish::Shell::Engine::run-engine($cmd, :capture(True));
         $code = $r.code;
         $out  = ($r.stdout // '').Str;
         $err  = ($r.stderr // '').Str;
@@ -245,11 +266,23 @@ our sub run(*@args, Bool :$check = False, *%opts --> Result) is export {
     }
     else {
         # argv：直接 exec，不过 shell —— 参数里有空格 / 引号也不用转义
-        my $p = CORE-RUN(|@args, :out, :err, |%opts);
+        my $tmp;
+        my $fh;
+        if $stdin.defined {
+            # 原生 run 的 `:in` 要句柄（Bool 表示「继承终端」，给不了正文），
+            # 落到临时文件再 open 是最省事、也不会和句柄生命周期打架的做法。
+            $tmp = $*TMPDIR.add("rakuish-run-in-{$*PID}-{(100000..999999).pick}.txt");
+            $tmp.spurt: $stdin;
+            $fh = $tmp.open(:r);
+        }
+        my $p = $fh.defined ?? CORE-RUN(|@args, :out, :err, :in($fh), |%opts)
+                            !! CORE-RUN(|@args, :out, :err, |%opts);
         $err  = $p.err.slurp(:close);
         $out  = $p.out.slurp(:close);
         $code = $p.exitcode;
         $cmd  = @args.map(*.Str).join(' ');
+        try { $fh.close } if $fh.defined;
+        try { $tmp.unlink } if $tmp.defined;
     }
 
     my $res = Result.new(:$cmd, :$out, :$err, :$code);
@@ -257,7 +290,7 @@ our sub run(*@args, Bool :$check = False, *%opts --> Result) is export {
     $res
 }
 
-our sub run-pipe(*@cmds, Bool :$check = False --> Result) is export {
+our sub run-pipe(*@cmds, Bool :$check = False, :$in --> Result) is export {
     die 'run-pipe: 至少需要一个命令' unless @cmds.elems;
-    run(@cmds.map(*.Str).join(' | '), :$check)
+    run(@cmds.map(*.Str).join(' | '), :$check, |($in.defined ?? (:$in) !! ()))
 }

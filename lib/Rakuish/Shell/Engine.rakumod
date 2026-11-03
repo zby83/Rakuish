@@ -207,7 +207,12 @@ our sub temp-path(Str $tag --> Str) is export {
 # （保留流式输出与 ANSI 颜色 —— 与 `Slow::run-shell` 的直通路径同理）。
 our sub run-engine(Str $line, Hash $bodies = Hash.new,
                    Bool :$capture = False,
-                   Str :$backend = q{} --> SlowResult) is export {
+                   Str :$backend = q{},
+                   Str :$stdin --> SlowResult) is export {
+    # `$stdin` = 喂给命令的标准输入正文（P3：`run 'cat' :in('data')`）。
+    # 引擎本来**原样继承**自己的 stdin 给命令，所以只要把这段文本挂成
+    # 引擎进程自己的 stdin 即可 —— 不占协议文件，也不改命令文本。
+    # 不给 `$stdin` 时完全维持旧行为（继承终端，`cat` / `grep` 照常读键盘）。
     # `$backend` = 逐行指定的 shell 后端（`!@bash …` / `!@native …`）；
     # 空 = 用当前后端（`%shell` 设的那个）
     my $backend-name = $backend ne q{} ?? $backend !! $SHELL-BACKEND;
@@ -235,9 +240,20 @@ our sub run-engine(Str $line, Hash $bodies = Hash.new,
         return SlowResult.new(:code(127), :found(False));
     }
 
+    # stdin 正文（给了才挂）：临时文件当 stdin 比用管道省事，且不会
+    # 与 Raku 的 Proc 句柄生命周期打架。
+    my $stdin-fh;
+    my $stdin-path;
+    if $stdin.defined {
+        $stdin-path = temp-path('stdin');
+        try { $stdin-path.IO.spurt: $stdin };
+        $stdin-fh = try { $stdin-path.IO.open(:r) };
+    }
+
     my $r;
     if $capture {
-        my $p = run(@argv, :out, :err);
+        my $p = $stdin-fh.defined ?? run(@argv, :out, :err, :in($stdin-fh))
+                                  !! run(@argv, :out, :err);
         # ⚠ slurp 顺序：**先 err 后 out** —— 反过来时 out 管道写满，
         #   子进程会阻塞等着。
         my $err = $p.err.slurp(:close);
@@ -253,7 +269,7 @@ our sub run-engine(Str $line, Hash $bodies = Hash.new,
     }
     else {
         # 直通路径：**不接返回值** —— 继承 fd1，保留流式与 ANSI。
-        my $p = run(@argv);
+        my $p = $stdin-fh.defined ?? run(@argv, :in($stdin-fh)) !! run(@argv);
         $r = SlowResult.new(:code($p.exitcode), :found($p.exitcode != 127));
     }
 
@@ -264,6 +280,8 @@ our sub run-engine(Str $line, Hash $bodies = Hash.new,
     # → 下一行的 `$?` 就是它（引擎启动时用 `--last-status` 拿到 ✓）
     set-last-status($r.code);
 
+    try { $stdin-fh.close if $stdin-fh.defined };
+    try { unlink $stdin-path } if $stdin-path.defined;
     try { unlink $inpath };
     try { unlink $envpath };
     try { unlink $envinpath };
