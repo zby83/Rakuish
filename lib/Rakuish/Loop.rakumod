@@ -58,6 +58,7 @@ unit module Rakuish::Loop;
 
 use Rakuish::Incomplete;
 use Rakuish::Eval;
+use Rakuish::Script;   # P5-1：把规划出的格拼成整份编译单元
 use Rakuish::Platform;
 
 # Commands 只在 magic 分发时用，但**必须在模块头部 use**：
@@ -87,6 +88,12 @@ our Str $C-RED   = "\e[31m";
 our Str $C-GREEN = "\e[32m";
 our Str $C-BOLD  = "\e[1m";
 our Str $C-MAGENTA = "\e[35m";
+
+# P5-1：脚本模式「一次 EVAL」期间驱动层要用到的会话句柄。
+# session / lex-state 让 __script-cell__ 里的 cd、%exit、alias 落到同一个会话；
+# run-script 是给 source 用的递归入口（脚本 source 脚本也走整份编译）。
+# 声明必须早于 drive —— Raku 的 our 变量也要求先声明后使用。
+our %SCRIPT-CTX;
 
 # ── 命令记录高亮（回车后把输入行按词法上色，不引外部依赖）────────────
 # 设计：只做"回车后命令回显"这一档（不做实时输入高亮——Prompt 行编辑器
@@ -458,6 +465,29 @@ our sub kind-of(Str $line --> Str) is export {
 
 # 去掉前缀得到命令体。magic 后面可能还带参数（`%load f.txt`），
 # 所以只去前缀、不动其余部分。
+# `ls` / `ll` 内建（不带 flag 时列目录、上色）。带 flag 的交给真 ls。
+our sub ls-cell(Str $src --> Bool) is export {
+    so $src ~~ /^ \s* [ 'ls' | 'll' ] [ \s+ (.*?) ]? \s* $/
+}
+
+# P5-1：这一格是不是**真的**交给 Raku 求值？
+#
+# 脚本模式要一次性编译整份文件，所以规划阶段必须先回答这个问题：
+# 判成 Raku 的行会被原样放进编译单元；判成"宿主"的行只能换成一次
+# Rakuish::Loop::__script-cell__ 调用（它们要改 cwd / %ENV / 会话状态）。
+#
+# ⚠ 判据必须与 drive 的分流顺序**一致**（别名 → 内建 → ls → magic/shell）：
+#   判宽了，`cd /tmp` 会被当成 Raku 代码编译（语法错误）；
+#   判窄了，一段合法 Raku 会被塞给 shell 引擎。
+our sub is-raku-cell(Str $src --> Bool) is export {
+    return False unless kind-of($src) eq 'raku';
+    my Str $bare = strip-prefix($src);
+    return False if expand-alias($bare) ne $bare;   # 别名展开（\`hi\` → \`echo hi\`）
+    return False if builtin-name($bare) ne '';      # cd/pwd/export/alias/type/exit/source…
+    return False if ls-cell($src);                  # ls/ll 内建
+    True
+}
+
 our sub strip-prefix(Str $line --> Str) is export {
     my $t = $line.trim;
     for $MAGIC-PREFIX, $SHELL-PREFIX {
@@ -1546,7 +1576,11 @@ our sub reader-from(*@script --> Callable) is export {
 our sub drive(&read-line, Bool :$color = True,
             Bool :$auto-shell = True, Bool :$script = False,
             Loop :$session = Loop.new,
-            LexState :$lex-state = LexState.new --> Int) is export {
+            LexState :$lex-state = LexState.new,
+            Bool :$plan = False, Array :$cells --> Int) is export {
+    # `:plan` 只走「读行 → 分类 → 记账」，**不执行任何东西**（P5-1 第一步）。
+    # `$cells` 是调用方传进来的数组（必须是 Array：`:@cells` 会拿到副本，
+    # push 进去的格子调用方看不见）。
     # `source` 会**复用**外层的会话与词法状态（bash 的 source 就是"同一会话里
     # 接着跑"：变量、my 绑定、In[n] 都应共享）。默认值只为独立调用（测试）。
     #
@@ -1574,6 +1608,11 @@ our sub drive(&read-line, Bool :$color = True,
     # 被 source 的文件里出错 ⇒ 嵌套 drive 以非 0 返回 ⇒ 外层跟着结束
     #（脚本语义：出错即停）。
     my &source-runner = sub (Str $path --> Int) {
+        # P5-1：脚本模式下 source 也走「整份一次编译」——否则被 source 的文件
+        # 又回到逐格重放，G3 会在它身上原样复现。由 run-script 注入（递归调用）。
+        if $script and %SCRIPT-CTX<run-script>.defined {
+            return %SCRIPT-CTX<run-script>($path);
+        }
         my $abs = $path.IO.is-absolute ?? $path.IO !! $*CWD.add($path);
         return 1 unless $abs.e and $abs.f;
         my @lines = $abs.lines;
@@ -1707,6 +1746,20 @@ our sub drive(&read-line, Bool :$color = True,
         my $kind  = kind-of($src);
         my $index = $session.next-index;
 
+        # ── P5-1 规划阶段：只记账，不执行 ──────────────────────────
+        # 登记「首行行号 / 占几行 / 原文 / 是不是 Raku / heredoc 正文」，
+        # 交给 Rakuish::Script::assemble 拼成一个编译单元。
+        # span 的算法：探测 `else` 续行时可能**多读一行又退回**（$pending-line），
+        # 那一行的行号已经加过、下一次还要复用，所以要扣掉。
+        if $plan {
+            my Int $span = $pending-line.defined ?? ($line-no - $cell-line)
+                                                 !! ($line-no - $cell-line + 1);
+            $cells.push: %( line => $cell-line, span => ($span max 1),
+                            src => $src, raku => is-raku-cell($src),
+                            heredocs => %heredocs );
+            next;
+        }
+
         # 命令记录高亮：回车后把这一格输入按词法着色回显（仅在开颜色时）
         say-ui(command-record($index, $src, :$color)) if $color;
 
@@ -1768,7 +1821,7 @@ our sub drive(&read-line, Bool :$color = True,
         }
 
         # ── ls/ll 内建：彩色目录列表（纯白太丑）──
-        if $src ~~ /^ \s* [ 'ls' | 'll' ] [ \s+ (.*?) ]? \s* $/ {
+        if ls-cell($src) {
             my $cmd  = $src.words[0];
             my $rest = ($0 // q{}).Str.trim;
             # **带 flag 就不拦**：交给真实 ls（ls-colorize 会自动补 --color=always）。
@@ -1881,6 +1934,48 @@ our sub drive(&read-line, Bool :$color = True,
         $session.advance;
     }
     $session.exit-code
+}
+
+# ── P5-1：单次 EVAL 里执行一格「非 Raku」输入 ──────────────────────────
+#
+# Rakuish::Script 把 !cmd / %magic / cd / ls / 别名这些行改写成了对这里的
+# 调用。它们必须**原地、按顺序、只执行一次** —— 否则要么 cwd 变了后面全歪，
+# 要么副作用重放（G3 的原始症状：spurt 把 rename 掉的文件又造回来）。
+#
+# 实现上刻意**复用手 drive**：只喂它这一格（含 heredoc 正文），
+# 分流 / 内建 / shell 引擎 / 错误渲染全走同一份代码。两处各判一次迟早会漂
+#（`ls -la` 交给谁、别名先展开还是内建先拦，都是细活）。
+
+our sub __script-cell__(Str $src, %heredocs = %() --> Nil) {
+    my $ctx = %SCRIPT-CTX;
+    # 不在脚本上下文（例如有人手写这份调用）：静默放过，不要炸掉整份脚本。
+    return unless $ctx.defined and $ctx<session>.defined;
+
+    my @lines = $src.lines;
+    # heredoc 正文不在格子里（bash 语义：它在后续输入行里）。单次 EVAL 没有
+    # "后续输入"可读，所以按分隔符顺序把正文与结束行**接回**行队列，
+    # 让 drive 自己再走一遍收集逻辑（语义与 REPL 完全一致）。
+    for heredoc-specs(strip-prefix($src)) -> $spec {
+        my $body = %heredocs{$spec.delim};
+        @lines.append($body.Str.lines) if $body.defined;
+        @lines.push($spec.delim);
+    }
+
+    # Raku 侧的输出先落地：$*OUT 在非 tty 下常是块缓冲，不 flush 就会出现
+    # "脚本里 say 的内容跑到子进程输出之后"（顺序错乱比丢输出更难查）。
+    try { $*OUT.flush };
+    try { $*ERR.flush };
+
+    drive(sub (Str $p) { @lines.elems ?? @lines.shift !! Nil },
+          :color(False), :auto-shell(False), :script(True),
+          :session($ctx<session>), :lex-state($ctx<lex-state>));
+
+    # `exit N` / `%quit` 是**脚本退出**，不是"这一格结束"：
+    # 必须中断剩下的代码，否则 exit 之后的语句还会继续跑。
+    if $ctx<session>.should-exit {
+        Rakuish::Eval::ExitRequest.new(:code($ctx<session>.exit-code)).throw;
+    }
+    Nil
 }
 
 # ══════════════════════════════════════════════════════════════════════
@@ -2649,24 +2744,66 @@ our sub run-script(Str $path --> Int) is export {
     # 遮蔽掉不可变的那个（P0 遗留：脚本里拿不到自己的路径）。
     my $prev-file = $Rakuish::Eval::SOURCE-FILE;
     $Rakuish::Eval::SOURCE-FILE = $io.absolute.Str;
-    # 自己数游标（不用 reader-from）：drive 停下时要知道"文件里还剩几行没喂进去"，
-    # 那是 P4-2 的第二道防线 —— 第一道是"没闭合就报错"，这一道堵的是
-    # "明明没报错、却提前 return"的其它路径。
+
     my Int $cursor = 0;
     my $session = Loop.new;
+    my $lex     = LexState.new;
+    my Array $cells = [];
+
+    # ── 第一步：规划（只分类、不执行）──────────────────────────────
+    # 只回答问题：「每格从第几行起、占几行、是不是 Raku、heredoc 正文是什么」。
+    # 这一步碰不到文件系统，所以**不会**产生副作用。
     my $rc = drive(sub (Str $p) {
         $cursor < @lines.elems ?? @lines[$cursor++] !! Nil
-    }, :color(False), :auto-shell(False), :script(True), :$session);
-    $Rakuish::Eval::SOURCE-FILE = $prev-file;
+    }, :color(False), :auto-shell(False), :script(True), :$session,
+       :lex-state($lex), :plan(True), :cells($cells));
 
-    # 脚本提前停了，而文件里还剩**非空行**没执行 ⇒ 引擎丢了行。
-    # 用户主动 `exit` / `%quit` 会把 should-exit 置真，正常放行。
+    if $rc != 0 {
+        # 规划阶段就报错了（例如末块未闭合，P4-2 的 exit 2）：不再执行。
+        $Rakuish::Eval::SOURCE-FILE = $prev-file;
+        return $rc;
+    }
+    # 文件里还剩**非空行**没进规划 ⇒ 引擎丢了行。正常不会发生（规划阶段
+    # 从不中止），留着当第二道防线：宁可报错，也不要静默少跑半份脚本。
     if !$session.should-exit and $cursor < @lines.elems {
         my @rest = @lines[$cursor .. *].grep({ .trim ne q{} });
         if @rest.elems {
             $*ERR.say("rakuish: {$io.absolute}:{$cursor + 1}: 还有 {@rest.elems} 行没有执行（脚本被提前终止）");
-            return 2 if $rc == 0;
+            $Rakuish::Eval::SOURCE-FILE = $prev-file;
+            return 2;
         }
     }
-    $rc
+
+    # ── 第二步：拼成一个编译单元，**一次编译、一次执行** ───────────
+    # 这一步修掉 G3：以前每格把整份缓冲重 EVAL，spurt/rename/mkdir 会跟着
+    # 重跑一次，靠文件系统状态的脚本因此在终态上"假失败"。
+    my %asm = assemble($cells);
+    # 诊断开关：RAKUISH_DEBUG_ASM=1 时把拼好的编译单元原样打到 stderr。
+    # 脚本模式的 bug 十有八九是"拼错了"（行号错位、格没落位），
+    # 没有这面镜子就只能靠猜。
+    if %*ENV<RAKUISH_DEBUG_ASM> {
+        $*ERR.say: "==== ASSEMBLED (prepend) ====\n{%asm<hoist>}==== BODY :{@lines.elems} 行 ====";
+        for %asm<body>.lines.kv -> $i, $l { $*ERR.say: "{($i + 1).fmt('%3d')}| {$l}" }
+        $*ERR.say: "==== END ====";
+    }
+    my $prev-ctx = %SCRIPT-CTX;
+    %SCRIPT-CTX = %( :$session, :lex-state($lex),
+                     run-script => sub (Str $p --> Int) { run-script($p) } );
+    my $r = eval-program(%asm<body>, :prepend(%asm<hoist>), :line-base(1),
+                         :cell-hook(&__script-cell__));
+    %SCRIPT-CTX = $prev-ctx;
+    $Rakuish::Eval::SOURCE-FILE = $prev-file;
+    try { $*OUT.flush };
+    try { $*ERR.flush };
+
+    if !$r.ok {
+        # 报错走 stderr：既符合 unix 习惯，也让 `cmd >out.txt` 不会把报错
+        # 一起收进结果文件。脚本不是 REPL：出错即停，退出码 1。
+        $*ERR.say(render-error($r, :color(False)));
+        return 1;
+    }
+    # 退出码优先级：程序里的 `exit N` > 非 Raku 格里的 exit/%quit > 0
+    return $r.exit-code if $r.exit-code.defined;
+    return $session.exit-code if $session.should-exit;
+    0
 }

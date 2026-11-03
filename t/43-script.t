@@ -8,7 +8,7 @@ use Test;
 # （In[n] / Out[n] / ↪ shell）有没有漏进管道，而那正是这个特性唯一
 # 值得测的地方。
 
-plan 13;
+plan 16;
 
 my $root = $?FILE.IO.dirname.IO.parent;
 my @base = ($*EXECUTABLE.Str, '-I', $root.add('lib').Str,
@@ -56,10 +56,22 @@ say f(21);
 
 # ── 5. 出错即停 + 走 stderr（不污染 stdout）──
 {
+    # P5-1 后脚本模式是**整文件一次编译**：`foo bar baz` 是编译期错误，
+    # 整个编译单元编译失败 ⇒ 一行都不执行（连前面的 say 1 也不会跑）。
+    # 这和 `raku foo.raku` / bash 的表现一致，是刻意的语义。
     my %r = run-file("say 1;\nfoo bar baz;\nsay 2;\n");
-    is %r<out>, "1\n", '出错后不再继续执行（没有 2）';
+    is %r<out>, "", '编译期错误：整份文件不执行（没有 1 也没有 2）';
     ok %r<code> != 0, '语法 / 名称错误以非 0 退出';
     ok %r<err>.chars > 0, '错误写 stderr';
+}
+
+# ── 5b. 运行期错误：前面已执行完的部分输出要留住 ──
+{
+    # 双引号拼，别用单引号：Raku 单引号里 \n 是字面反斜杠+n，会把三行压成一行
+    my %r = run-file("say 1;\ndie \"boom\";\nsay 2;\n");
+    is %r<out>, "1\n", '运行期错误保留前面的输出（没有 2）';
+    ok %r<code> != 0, '运行期错误以非 0 退出';
+    ok %r<err>.contains('boom'), '运行期错误信息进 stderr';
 }
 
 # ── 6. 脚本参数进 @*ARGS ──

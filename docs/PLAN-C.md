@@ -377,6 +377,28 @@ stress 复测 9/10；剩下 05 是 G3（整份缓冲重复 EVAL → 副作用重
 2. **`elsif` 不能当"已合过 else"**：一开始把 `elsif` 和 `else` 都当终点，`if/elsif/else`
    三段式里 `else` 又单飞；只有**裸 `else`**才算终点。
 
+### 7.7 落地记录（0.16.0 / P5-1 整文件一次编译）
+
+| 文件 | 改动 |
+| --- | --- |
+| `lib/Rakuish/Script.rakumod` | 新增：读满整份文件 → `assemble` 拼单一编译单元 → `eval-program` 一次 `EVAL`；恢复 `use v6.d` / `class` / `sub MAIN` / heredoc / `END` 语义；出错按 `文件:行号` 写 stderr |
+| `lib/Rakuish/Eval.rakumod` | `eval-program` 增 `:&cell-hook`，注入 `$*RAKUISH-CELL-HOOK`，替代包限定名直调 |
+| `lib/Rakuish/Loop.rakumod` | `run-script` 传 `:cell-hook(&__script-cell__)`；脚本模式不再逐格 `drive` |
+| `t/50-p5-script.t` | 新增 12 条进程级断言：副作用不重放、rename 幂等、O(n) 耗时、文件级语义、编译期错误零输出 |
+| `t/43-script.t`、`t/49-p4-cells.t` | 断言按"整文件一次编译"改写（编译期错误整份不执行；运行期错误保留前输出） |
+
+全量 `prove -e raku -Ilib t/`：50 文件 / **729 条断言 / 0 失败**；stress 10/10 符合预期。
+
+两处踩坑（写这类测试必撞）：
+
+1. **双引号字符串里的 `{ ... }` 是闭包插值**，会当场执行并把返回值插进去——拼源码时
+   `END { say 'x' }` 必须用 `q{}` 包，否则源码变成 `END True`，而副作用已经打到真 stdout。
+2. **单引号里 `
+` 不是换行**（就是反斜杠 + n），多行脚本会被压成一行 → 语法错误。
+   本轮 t/50、t/43 各因此假失败一次。
+
+---
+
 ## 8. 不做清单（写死，避免再次跑偏）
 
 1. 不再实现任何新的 bash 内建 / bash 语法（`$SH-BUILTINS` 黑名单只缩不增）。
@@ -396,3 +418,4 @@ stress 复测 9/10；剩下 05 是 G3（整份缓冲重复 EVAL → 副作用重
 | P2 | 内建归宿主 + env 双向同步 + `$*PROGRAM`（0.13.0） | **完成** |
 | P3 | 补全 + DSL 糖（0.14.0） | **完成** |
 | P4 | 脚本正确性：cell 切分 + 不静默终止（0.15.0） | **完成** |
+| P5-1 | 脚本模式整文件一次编译（0.16.0） | **完成** |

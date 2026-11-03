@@ -145,7 +145,7 @@ my class CapturingOut {
 # 值参与表达式。例如 `my $x = `pwd`` → `my $x = Rakuish::Eval::__shellq__('pwd')`。
 
 # 把命令文本安全地嵌成 Raku 单引号字面量（Raku 单引号里只有 '' 是转义）。
-sub quote-str-for-raku(Str $s --> Str) {
+our sub quote-str-for-raku(Str $s --> Str) is export {
     "'" ~ $s.subst(q{'}, q{''}, :g) ~ "'"
 }
 
@@ -410,6 +410,64 @@ our sub eval-cell(Str $src, Int :$index = 0, LexState :$state,
     }
     CellResult.new(:ok(True), :value($v), :error(Nil), :source($src), :index($index),
                    :extra-output($delta), |%loc)
+}
+
+# ── P5-1：脚本模式整份文件当一个编译单元 ──────────────────────────────
+#
+# G3 的根因是「脚本也走 REPL 的句级驱动」：eval-cell 每格把整份缓冲重
+# EVAL，于是 spurt / mkdir / rename 这些副作用跟着重跑（stress/05 的幂等
+# 检查因此假失败），耗时还是 O(n²)。脚本不是 REPL —— 它本来就该整份
+# 编译一次、执行一次。
+#
+# 与 eval-cell 的三点不同（都是脚本语义要求的）：
+#
+# 1. **不累积、不重放**：整份 body 只 EVAL 一次，副作用只发生一次。
+# 2. **不包 `do { }`**：`use v6.d;` 必须是编译单元的第一条**语句**；
+#    包进 do 块后它就落在块首，实测照样报 "Too late to switch language
+#    version"（EVAL 的语言版本切换在编译单元层面生效）。所以 body 直接
+#    放在单元顶层。代价是失去"外层词法"这层容器 —— 脚本不需要它。
+# 3. **DSL prelude 挂在尾部**：同一编译单元里 sub 是全序可见的（与 REPL
+#    壳子同一机制，实测），挂尾部就不会把用户第一行的 `use v6.d;` 顶到
+#    非首位置。
+#
+# `$prepend` 由上层（Rakuish::Script）算：把用户写在文件里、但**必须置首**
+# 的 `use v6.x` 提到最前面，原位置留空行 —— 这样文件行号一个不差
+#（prepend 的行数已经算进 line-shift）。
+our sub eval-program(Str $body, Str :$prepend = q{}, Bool :$noworries = True,
+                     Int :$line-base = 1, :&cell-hook = Nil --> CellResult) is export {
+    my $pre = $prepend ~ ($noworries ?? "no worries;\n" !! q{}) ~ program-pre();
+    my $src = $pre ~ $body ~ "\n" ~ DSL-PRELUDE;
+    # 脚本模式的格回调走**动态变量**，不走 `Rakuish::Loop::__script-cell__`
+    # 这种包限定名：EVAL 单元里解析包限定名会退化成运行时 stash 查找，
+    # 在模块内部发起的 EVAL 里会莫名 "Could not find symbol"（实测）。
+    # 动态变量在编译期只是个 `$*` 名字，稳定且省一次 stash 查找。
+    my $*RAKUISH-CELL-HOOK := &cell-hook;
+    my %loc = (line-shift => $pre.comb("\n").elems, :$line-base,
+               source-file => $SOURCE-FILE);
+    if %*ENV<RAKUISH_DEBUG_ASM> {
+        $*ERR.say: "==== EVAL SOURCE ====";
+        for $src.lines.kv -> $i, $l { $*ERR.say: "{($i + 1).fmt('%3d')}| {$l}" }
+        $*ERR.say: "==== END EVAL SOURCE ====";
+    }
+    my $v = try { EVAL($src) };
+    if %*ENV<RAKUISH_DEBUG_ASM> and $! {
+        $*ERR.say: "==== EVAL FAIL BACKTRACE ====";
+        $*ERR.say: $!.backtrace.full;
+        $*ERR.say: "==== END BACKTRACE ====";
+    }
+    if $! {
+        my $ex = $!;
+        # `exit N` 不是错误：脚本模式由调用方决定退出码。
+        if $ex ~~ ExitRequest {
+            return CellResult.new(:ok(True), :value(Nil), :error(Nil),
+                                  :exit-code($ex.code), :source($body),
+                                  :extra-output(q{}), |%loc);
+        }
+        return CellResult.new(:ok(False), :value(Nil), :error($ex),
+                              :source($body), :extra-output(q{}), |%loc);
+    }
+    CellResult.new(:ok(True), :value(Nil), :error(Nil), :source($body),
+                   :extra-output(q{}), |%loc)
 }
 
 # ── 会话：In[n] / Out[n] / `_` ─────────────────────────────────────────

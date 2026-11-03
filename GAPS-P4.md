@@ -238,6 +238,30 @@ A B C D-in-if E ...
 改动集中在 `Loop.rakumod` 的 `drive`：`:script` 时先把 `read-line` 读满整个文件、一次性走
 `eval-cell`，旁路掉逐格渲染 / `In[n]` / 重放三条 REPL 专属逻辑。**建议列为 P5-1**。
 
+#### 6.5.1 已修（0.16.0 / P5-1）
+
+实装：新增 `Rakuish::Script`（读满整份文件 → `assemble` 拼编译单元 → 一次 `eval-program`），
+`bin/rakuish run` 走这条路径，不再进 REPL 的逐格 `drive`。
+
+顺带解决一个符号可见性问题：shell 格回调宿主时，原先写死
+`Rakuish::Loop::__script-cell__(...)` 这种包限定名，在 `EVAL` 单元里 `Stash.AT-KEY` 查不到
+（`Could not find symbol '&__script-cell__' in 'Rakuish::Loop'`）；改为
+`eval-program(:&cell-hook)` 把 hook 注入成动态变量 `$*RAKUISH-CELL-HOOK`，脚本里生成
+`$*RAKUISH-CELL-HOOK(...)` 调用。
+
+语义变化（刻意的，对齐 `raku` / bash）：
+
+| 情形 | 修前（逐格重放） | 修后（整文件一次编译） |
+| --- | --- | --- |
+| 编译期错误（`foo bar baz`） | 前面的格已执行，留下半截输出 | **一行都不执行**，rc 非 0 |
+| 运行期错误（`die`） | 保留前面输出 | 保留前面输出（不变） |
+| `spurt` / `rename` / `unlink` 副作用 | 每格重跑一次 | 只跑一次 |
+| `use v6.d` / `class` / `sub MAIN` / heredoc / `END` | 全部失效 | 正常 |
+
+证据：`t/50-p5-script.t` 12 条进程级断言（5 格 append 正好 5 行、`mkdir`+`touch` 幂等、
+rename 后源文件不被重建、40 格 append 正好 40 行、`use v6.d`+heredoc+`END`、编译期错误零输出）；
+`t/43-script.t` 按新语义改写（plan 13→16）；stress **10/10 符合预期**，05 从「故意失败」变真通过。
+
 ### 6.6 顺带发现（REPL 语义对齐）
 
 官方 `raku` REPL 对"整块收尾"的输入是**等下一行**再执行的（`if 1 { say "A" }` 单独一行
