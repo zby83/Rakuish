@@ -33,6 +33,7 @@ unit module Rakuish::Eval;
 use Rakuish::Platform;
 use Rakuish::Slow;
 use Rakuish::Shell::Engine;   # shell 引擎（`cmd` 内嵌在 Raku 表达式里也走它）
+use Rakuish::Result;   # P1：run() → Result（供 EVAL 的 DSL prelude 用）
 
 # 跨 cell 的共享存储。cell 里的代码写 `%STORE{'k'}` 或 `store-set('k', ...)` 会命中这里，
 # 因为 EVAL 能看到外层词法（语义 2）。
@@ -240,8 +241,21 @@ our sub __eval-wrap($v) { EvalWrap.new(:value($v)) }
 #   `WARNING: unhandled Failure detected in DESTROY`（污染 REPL 与测试输出）。
 #   赋值上下文 `my $x = do { … }` **不会** sink Failure；再用一个非 Failure
 #   的包装对象返回，就不会留下未处理的 Failure。拆包在 eval-cell 里做。
+# EVAL 的 DSL prelude：把 `run` / `run-pipe` 绑到 Rakuish::Result。
+#
+# 放在 do 块的**最前面**声明：Raku 的 sub 在本块内是全序可见的（实测——
+# 块内后续代码能直接调到），所以用户代码无论写在第几行都命中它。
+#
+# ⚠ 这层**遮蔽是有意的**：Rakuish 里 `run('ls')` 就该拿到 Result 而不是
+#   Proc。要原生 Process 请在自己的脚本里显式写 `my &cr = &CORE::run;`
+#   再用 cr(...)。
+my constant DSL-PRELUDE = q:to/PRE/;
+    sub run(*@a, *%n) { Rakuish::Result::run(|@a, |%n) }
+    sub run-pipe(*@a, *%n) { Rakuish::Result::run-pipe(|@a, |%n) }
+    PRE
+
 sub wrap-eval-source(Str $src --> Str) {
-    'my $__rakuish-eval = do { ' ~ $src ~ "\n"
+    'my $__rakuish-eval = do { ' ~ DSL-PRELUDE ~ $src ~ "\n"
         ~ '}; Rakuish::Eval::__eval-wrap($__rakuish-eval)'
 }
 

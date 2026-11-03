@@ -32,6 +32,7 @@ shell 语义（展开 / 管道 / heredoc / glob / 算术）在**独立的引擎�
 | `Rakuish::Eval`（快档求值 + `Out[n]` + 错误渲染） | ✅ 57 条断言，MoarVM 全绿 |
 | `Rakuish::Loop`（交互主循环：分流 / 多行 / magic） | ✅ 94 条断言，MoarVM 全绿 |
 | 脚本模式（`rakuish run x.rakuish` / shebang） | ✅ t/43 13 条断言，MoarVM 全绿 |
+| **`Rakuish::Result`**（`run` → 结果对象 / 链式加工 / `run-pipe` 真管道） | ✅ t/44 26 条断言，MoarVM 全绿 |
 | `Rakuish::Slow`（慢档：真 sh 跑 shell） | ✅ 77 条断言，MoarVM 全绿 |
 | `Rakuish::Shell::Lexer`（引号感知词法） | ✅ t/31，MoarVM 全绿 |
 | `Rakuish::Shell::Parser`（Pipeline / Command / Redirect） | ✅ t/32，MoarVM 全绿 |
@@ -221,7 +222,41 @@ exit 7;           # 退出码透传
 所以 `raku bin/rakuish run x.rakuish > out.txt` 里只有程序输出，错误全在 stderr。
 
 设计与路线图见 [`docs/PLAN-C.md`](docs/PLAN-C.md)：真 bash 留作兼容层、native 语法层冻结、
-自研预算全部投到 Raku shell DSL（P0 脚本模式 → P1 Result 对象化 → P2 内建与会话状态归位 → P3 补全与糖）。
+自研预算全部投到 Raku shell DSL。进度：**P0 脚本模式 ✅**（0.11.0）→ **P1 Result 对象化 ✅**（0.12.0）→ P2 内建与会话状态归位 → P3 补全与糖。
+
+## shell 结果对象化（0.12.0 起 / C 方案 P1）
+
+`!cmd` 把输出甩给终端、`` `cmd` `` 只给一个字符串——都是"看得见、拿不着"。
+`run` 把命令结果变成**值**，于是 shell 输出能直接进 Raku 表达式：
+
+```raku
+my $r = run 'ls -la';                 # 立即执行，得到 Result
+$r.code;   $r.out;   $r.err;          # 退出码 / stdout / stderr（互不污染）
+$r.ok;     $r.Int;                    # code == 0 / 退出码
+
+run('ls').grep(*.ends-with('.rakumod')).head;        # 进程内过滤
+run('git status --short').lines.elems;               # 数行
+run(q{printf '%s' '{"a":{"b":[1,2,3]}}'}).json<a><b>[1];   # → 2
+run('echo', '-n', 'a b').out;                        # 多参数 = 直接 exec，不过 shell
+run-pipe('ls', 'grep .raku', 'head -3');             # 真管道（大数据不进内存）
+```
+
+| 成员 | 说明 |
+|---|---|
+| `.out` / `.err` / `.code` | stdout（**不**含 stderr）/ stderr / 退出码 |
+| `.ok` / `.Bool` / `.Int` | `code == 0` / 同 / 退出码 |
+| `.Str` | bash `$(cmd)` 语义：剥掉尾部换行，内部换行保留 |
+| `.lines` / `.words` / `.elems` | 切行 / 分词 / 行数 |
+| `.head(n?)` / `.tail(n?)` / `.first(m)` | 取首尾（不传 `n` 返回单行） |
+| `.grep(m)` / `.map(&f)` / `.sort(&by?)` / `.join(sep)` | 在**行**上加工，返回 List |
+| `.json` | 解析 `.out`；装了 `JSON::Fast` 优先用它，否则走内置解析器 |
+| `.summary` / `.gist` / `.raku` | REPL 摘要 / 完整可读 / `Out[n]` 用的单行摘要 |
+
+语义与 `` `cmd` `` 完全一致（都走引擎，`%shell` 切后端时一起变），差别只在
+`run` 还带回了 `code` 与 `stderr`。
+
+> ⚠ `run` 在 **EVAL 里遮蔽了 Raku 内建 `run`**（这是有意的：Rakuish 里 `run('ls')`
+> 就该拿到 `Result`）。要原生 `Proc`，显式写 `my &cr = &CORE::run;` 再用 `cr(...)`。
 
 ## 安装（作为 Raku 模块）
 

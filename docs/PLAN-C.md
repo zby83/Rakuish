@@ -1,7 +1,7 @@
 # Rakuish 重设计（C 方案）：真 bash 做兼容层，火力转向 Raku 脚本 DSL
 
 > 决策记录：用户已确认「不再追 bash 100% 兼容」。
-> 版本基线：0.11.0（P0 已落地）。
+> 版本基线：0.12.0（P0 脚本模式、P1 Result 对象化均已落地）。
 
 ---
 
@@ -95,7 +95,7 @@ heredoc、多行续接（`needs-more`）、`%STORE`、跨行词法状态全部�
 
 ---
 
-## 5. P1：Result 对象化与管道对象化
+## 5. P1：Result 对象化与管道对象化（已落地 0.12.0）
 
 ### 5.1 目标
 
@@ -155,6 +155,42 @@ sub run(Str $cmd, :$in, :%env --> Rk::Result) is export
 
 ---
 
+### 5.4 落地记录（0.12.0）
+
+实现与 §5.2 草稿的三处偏差，都是踩出来的：
+
+| 草稿 | 实际 | 原因 |
+| --- | --- | --- |
+| 类名 `Rk::Result` | `Rakuish::Result::Result`（`Result` 由模块 export） | 项目里其它模块都是 `Rakuish::` 前缀，`Rk::` 是新的短命名空间，没必要为 4 个字符多一层 |
+| `grep`/`head` 返回派生 Result | 返回**行的 List** | 派生 Result 得伪造退出码与 cmd，语义会飘（`.code` 该等于多少？）—— 只保留「行序列」这一种可组合值，要重新变成 Result 用 `run-pipe` |
+| `.json` 依赖 JSON::Fast | 内置递归下降解析器，装了 JSON::Fast 时优先用它 | 环境里没装 JSON::Fast（META6 也没这依赖），而 `.json` 是招牌能力，不能"看环境给不给" |
+
+另外两处是**行为**层面的决定：
+
+1. **`run` 落在 EVAL prelude 里做遮蔽**：`Eval::wrap-eval-source` 的 `do { … }`
+   最前面注入两行 `sub run` / `sub run-pipe`。Raku 的 sub 在块内**全序可见**（实测），
+   所以用户代码写在哪儿都命中；想拿原生 `Proc` 显式写 `my &cr = &CORE::run;`。
+   先例是 `__shellq__` 已经在同一个位置注入，没有新机制。
+2. **`.raku` 只给一行摘要**（`Result(code=0 · 3 行 · a)`）。`Out[n]` 渲染走 `.raku`，
+   把几万行灌进终端会毁掉 REPL；要看全文用 `.out` / `.gist`。
+
+交付与回归：
+
+| 文件 | 变更 |
+| --- | --- |
+| `lib/Rakuish/Result.rakumod` | 新模块（264 行）：`Result` 类 + `run` / `run-pipe` + 零依赖 JSON |
+| `lib/Rakuish/Eval.rakumod` | 顶部 `use Rakuish::Result;`；`wrap-eval-source` 注入 `DSL-PRELUDE` |
+| `t/44-result.t` | 26 条断言：单元层 24 条 + EVAL 集成层 2 条 |
+| `META6.json` | 0.11.0 → 0.12.0，`provides` 加 `Rakuish::Result` |
+
+回归：`tools/run-all.sh` 44 个 .t 文件，问题总数 0。
+
+§5.3 验收项全部通过，其中「`run-pipe` 在 100MB 输出下不 OOM」按设计成立但
+**未做压测**（流水线是引擎进程里的真 pipe，`head` 退出后 SIGPIPE 由引擎侧处理，
+这一条留到 P2 做引擎侧改造时一起验）。
+
+---
+
 ## 6. P2：内建与会话状态归位
 
 ### 6.1 问题
@@ -209,6 +245,6 @@ sub run(Str $cmd, :$in, :%env --> Rk::Result) is export
 | 阶段 | 内容 | 状态 |
 | --- | --- | --- |
 | P0 | 脚本模式 + shebang + 出错即停 | **完成** |
-| P1 | `Rk::Result` + `run` / `run-pipe` | 待做 |
+| P1 | `Rakuish::Result` + `run` / `run-pipe` | **完成**（0.12.0）|
 | P2 | 内建归宿主 + env 双向同步 + `$*PROGRAM` | 待做 |
 | P3 | 补全 + DSL 糖 | 待做 |
