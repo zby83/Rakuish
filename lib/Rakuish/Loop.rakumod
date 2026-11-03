@@ -68,7 +68,9 @@ use Rakuish::Platform;
 use Commands;
 use Rakuish::Slow;   # 慢档：让真 sh 跑 shell（原生层不支持的语法回退到它）
 use Rakuish::Shell::Engine;   # shell 引擎客户端（默认 bash；%shell 可切）
-use Rakuish::Shell::Heredoc;   # heredoc 识别（纯逻辑）——⚠ 刻意**不** use Shell::Exec：
+use Rakuish::Shell::Heredoc;
+use Rakuish::Shell::Session;   # 内建改会话变量（export/unset 落在这里）
+use Rakuish::Builtins;         # P2：内建归宿主（cd/pwd/export/alias/type/…）   # heredoc 识别（纯逻辑）——⚠ 刻意**不** use Shell::Exec：
                                # 那个模块做裸 libc 调用，会把 REPL 进程拖进崩溃风险里
 use NativeCall;
 use Terminal::ANSIColor;  # ls 内建给目录列表上色（用户要求）      # cd 内建需要真正的 chdir 系统调用（两后端一致）
@@ -1440,10 +1442,18 @@ our sub reader-from(*@script --> Callable) is export {
 # 否则主循环的判定/分流/渲染全只能在真 pty 里测 —— 而那些逻辑才是
 # 值得测的部分（读一行是库的活）。`@script` 就是测试时喂进来的输入序列。
 our sub drive(&read-line, Bool :$color = True,
-            Bool :$auto-shell = True, Bool :$script = False --> Int) is export {
-    my $session = Loop.new;
+            Bool :$auto-shell = True, Bool :$script = False,
+            Loop :$session = Loop.new,
+            LexState :$lex-state = LexState.new --> Int) is export {
+    # `source` 会**复用**外层的会话与词法状态（bash 的 source 就是"同一会话里
+    # 接着跑"：变量、my 绑定、In[n] 都应共享）。默认值只为独立调用（测试）。
+    #
+    # ⚠ 默认值必须写在**签名**里（`Loop :$session = Loop.new`）。
+    #   不能写成函数体里的 `$session //= Loop.new` —— 带类型标注的可选参数
+    #   在"没传"时值是**类型对象**（defined 为真），`//=` 于是直接跳过，
+    #   后面一碰 `$session.advance` 就炸 "assign requires a concrete object"。
     my @history;
-    my $lex-state = LexState.new;   # 跨行词法持久状态（让 my 跨行可见）
+    my $line-no = 0;                # 脚本模式的物理行号（报错定位用）
 
     # ── REPL 装饰 vs 程序输出 ──────────────────────────────────────
     # `say-ui` 只走「人看的装饰」：命令回显、Out[n] 值渲染、`↪ shell`
@@ -1452,6 +1462,24 @@ our sub drive(&read-line, Bool :$color = True,
     # **程序自己的输出不走这里**：`say`/`print` 直接进 stdout，
     # 外部命令的输出由引擎进程继承终端，`$r.extra-output` 也照原样打。
     my &say-ui = $script ?? sub (Str $s --> Nil) { } !! &out-line;
+
+    # `source` 的执行入口（注入给 Builtins，避免 Loop ←→ Builtins 循环 use）。
+    # **共享** $session 与 $lex-state：source 进来的 `my $x` 在本会话里可见，
+    # In[n] 也接着编号（bash 的 source 就是"同一 shell 里接着跑"）。
+    # 被 source 的文件里出错 ⇒ 嵌套 drive 以非 0 返回 ⇒ 外层跟着结束
+    #（脚本语义：出错即停）。
+    my &source-runner = sub (Str $path --> Int) {
+        my $abs = $path.IO.is-absolute ?? $path.IO !! $*CWD.add($path);
+        return 1 unless $abs.e and $abs.f;
+        my @lines = $abs.lines;
+        my $prev-file = $Rakuish::Eval::SOURCE-FILE;
+        $Rakuish::Eval::SOURCE-FILE = $abs.absolute.Str;
+        my $rc = drive(sub (Str $p) { @lines.elems ?? @lines.shift !! Nil },
+                       :$color, :script(True),
+                       :$lex-state($lex-state), :$session($session));
+        $Rakuish::Eval::SOURCE-FILE = $prev-file;
+        $rc
+    };
 
     loop {
         # Ctrl-C 可能在上一轮 cell 求值途中被按下：标志在信号线程置位，
@@ -1463,7 +1491,9 @@ our sub drive(&read-line, Bool :$color = True,
         my $line = &read-line(prompt-for(False, $*CWD.Str, :color($color)));
         last without $line;                        # Ctrl-D
 
+        $line-no++;
         my $first = $line.Str;
+        my $cell-line = $line-no;      # 这一格的第一行在文件里的行号
         next if $first.trim eq q{};
 
         # ── heredoc：shell 行带 `<<EOF` → **接着读正文行** ──
@@ -1487,6 +1517,7 @@ our sub drive(&read-line, Bool :$color = True,
                         $hd-aborted = True;
                         last;
                     }
+                    $line-no++;
                     # ⚠ **先判断再收**：结束行**不属于**正文（bash 语义）
                     last if heredoc-end($more.Str, $spec);
                     @body.push: $more.Str;
@@ -1517,6 +1548,7 @@ our sub drive(&read-line, Bool :$color = True,
                 last;
             }
             @parts.push: $more.Str;
+            $line-no++;
         }
         if $aborted {
             say-ui(q{已取消这一块（Ctrl-D）});   # 与其他提示一样用中文
@@ -1535,18 +1567,55 @@ our sub drive(&read-line, Bool :$color = True,
         # 很难用。非连续的重复（上辆提一句相同的）仍然保留。
         @history = push-history(@history, $first);
 
-        # ── cd 内建：改 REPL 自己的 cwd（shell 子进程的 cd 不会回写）──
-        # 同时支持裸 `cd`、带 `!` 的 `!cd`、以及 `%cd` 三种写法。
-        my $cd-target;
-        my $cd-stripped = strip-prefix($src);   # 去掉可能的 % / ! 前缀，裸 cd / !cd / %cd 都拦
-        if $cd-stripped ~~ /^ \s* 'cd' [ \s+ (.*?) ]? \s* $/ {
-            $cd-target = ($0 // '').Str;
-            my $cd-msg = change-dir($cd-target, :color($color));
-            say-ui($cd-msg);
-            $session.record($src, True, $cd-msg, q{});
+        # ── 别名展开（宿主态，P2）──────────────────────────────────
+        # 放在分流之前：`hi` → `echo hello` 之后整行就该按 shell 走。
+        # 只展开"简单命令"的第一词（Builtins::expand-alias 内部判据：
+        # 带 `|` `;` `&&` 的行原样放过，由引擎里的 bash 自己处理别名）。
+        my $bare     = strip-prefix($src);
+        my $expanded = expand-alias($bare);
+        if $expanded ne $bare {
+            shell-dispatch($expanded, %heredocs);
             log-parts(@parts);
             $session.advance;
             next;
+        }
+
+        # ── 内建归宿主（P2）────────────────────────────────────────
+        # cd / pwd / export / unset / alias / unalias / type / exit / read /
+        # source / test —— 这些改的都是**会话状态**，必须由持有会话的
+        # REPL 进程执行（以前交给引擎子进程，结果全丢）。
+        # 裸写与 `!` 前缀都拦（`!export FOO=1` 与 `export FOO=1` 等价）；
+        # 带组合语法的行（`export A=1 && echo $A`）不拦，交回引擎。
+        if $kind eq 'raku' || $kind eq 'shell' {
+            if builtin-name($bare) ne '' {
+                my %b = dispatch($bare, :source-runner(&source-runner),
+                                 :last-status(Rakuish::Shell::Session::last-status()));
+                if %b<handled> {
+                    my $bout = %b<out>.Str;
+                    my $berr = %b<err>.Str;
+                    if $berr.chars {
+                        if $script { $*ERR.say($berr) }
+                        else       { say-ui(($color ?? $C-RED !! q{}) ~ $berr ~ ($color ?? $C-RESET !! q{})) }
+                    }
+                    if $bout.chars {
+                        # `ui => True` 的是「给人看的装饰」（如 `cd → /tmp`）：
+                        # 脚本模式必须静音，否则 `rakuish foo.rakuish > out.txt`
+                        # 里会混进 cd 的提示。
+                        if %b<ui> { say-ui($bout) }
+                        elsif $script { $*OUT.say($bout) }
+                        else { out-line($bout) }
+                    }
+                    $session.record($src, %b<code> == 0, $bout, $berr);
+                    Rakuish::Shell::Session::set-last-status(%b<code>);
+                    log-parts(@parts);
+                    if %b<quit> {
+                        $session.request-exit(%b<code>);
+                        last;
+                    }
+                    $session.advance;
+                    next;
+                }
+            }
         }
 
         # ── ls/ll 内建：彩色目录列表（纯白太丑）──
@@ -1600,7 +1669,8 @@ our sub drive(&read-line, Bool :$color = True,
             log-parts(@parts);
         }
         else {
-            my $r = eval-cell($src, :index($index), :state($lex-state));
+            my $r = eval-cell($src, :index($index), :state($lex-state),
+                              :line-base($cell-line));
             # 同步作用域源码，Raku 侧补全（关键字/变量）靠它取已声明的名字
             $SCOPE-SOURCE = $lex-state.accum;
 
@@ -2400,5 +2470,11 @@ our sub run-script(Str $path --> Int) is export {
     }
     # `lines` 会丢掉末尾空行，但保留「最后一行没有换行符」的内容。
     my @lines = $text.lines;
-    drive(reader-from(@lines), :color(False), :auto-shell(False), :script(True))
+    # $*PROGRAM 的来源：Eval 拼壳子时会 `my $*PROGRAM := IO::Path.new(路径)`
+    # 遮蔽掉不可变的那个（P0 遗留：脚本里拿不到自己的路径）。
+    my $prev-file = $Rakuish::Eval::SOURCE-FILE;
+    $Rakuish::Eval::SOURCE-FILE = $io.absolute.Str;
+    my $rc = drive(reader-from(@lines), :color(False), :auto-shell(False), :script(True));
+    $Rakuish::Eval::SOURCE-FILE = $prev-file;
+    $rc
 }

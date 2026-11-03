@@ -80,6 +80,18 @@ class CellResult is export {
     has Str  $.source = '';    # 原始输入（错误渲染要用）
     has Int  $.index  = 0;     # 第几个 cell，1 起（字段默认只读，序号在构造时传入）
     has Str  $.extra-output = '';  # 本 cell 自身产生的 stdout（不含历史 cell 的回声）
+
+    # ── 报错定位（P2 修的 $*PROGRAM / 行号偏移两个遗留问题）──────────
+    # EVAL 的源码是我们**拼出来**的：`no worries;` + `$*PROGRAM` 声明 +
+    # `do { ` + prelude + 历史累积 + 本格源码。所以异常里报的 `line N`
+    # 是**拼接后**的行号，离用户看到的差了一大截（P1 之前一律显示 line 1~3，
+    # 看起来像"报错行号瞎报"）。
+    #   line-shift  = 本格第一行**之前**有多少行是壳子（要减掉）
+    #   line-base   = 本格第一行在**源文件**里的行号（脚本 / source 才有）
+    #   source-file = 源文件路径（REPL 里为空 ⇒ 只显示格内相对行号）
+    has Int  $.line-shift = 0;
+    has Int  $.line-base  = 0;
+    has Str  $.source-file = '';
 }
 
 # 跨 cell 的持久词法状态。会话开头 new 一个，每次成功求值后由 eval-cell 更新。
@@ -249,17 +261,58 @@ our sub __eval-wrap($v) { EvalWrap.new(:value($v)) }
 # ⚠ 这层**遮蔽是有意的**：Rakuish 里 `run('ls')` 就该拿到 Result 而不是
 #   Proc。要原生 Process 请在自己的脚本里显式写 `my &cr = &CORE::run;`
 #   再用 cr(...)。
+#
+# P2 起再补三个**同名内建转发**：`pwd` / `test` / `type`。
+# 为什么不干脆都写成 Raku 方法：用户在 Raku 表达式里想用 shell 的判断
+# （`if test('-f', $f) {…}`）时，有个同名的 Raku 版最顺手；
+# 而裸写 `pwd` / `test -f x` 这类**命令行形态**由宿主内建拦（Builtins），
+# 走不到这里。两套入口共用一份实现（Builtins 里的 sub），语义不会漂。
 my constant DSL-PRELUDE = q:to/PRE/;
     sub run(*@a, *%n) { Rakuish::Result::run(|@a, |%n) }
     sub run-pipe(*@a, *%n) { Rakuish::Result::run-pipe(|@a, |%n) }
+    sub pwd(--> Str) { Rakuish::Builtins::pwd() }
+    sub test(*@a --> Bool) { Rakuish::Builtins::test-args(|@a) }
+    sub type(Str $w --> Str) { Rakuish::Builtins::type-of($w) }
     PRE
 
-sub wrap-eval-source(Str $src --> Str) {
-    'my $__rakuish-eval = do { ' ~ DSL-PRELUDE ~ $src ~ "\n"
+# ── EVAL 壳子的拼装（唯一定义点）────────────────────────────────────
+#
+# ⚠ 壳子有几行**必须**由一处算出来：`eval-cell` 用它算 `line-shift`
+#   （报错行号要减掉壳子），`wrap-eval-source` 用它拼源码。
+#   分成两份写就一定会漂（改一处忘了另一处 ⇒ 行号整体偏移）。
+#
+# $*PROGRAM 为什么要在这里遮蔽：Raku 的 `$*PROGRAM` 是**不可变**的
+# IO::Path，`$*PROGRAM = …` 直接抛 "Cannot modify an immutable"。但
+# `my $*PROGRAM := …`（**绑定**动态变量）在 do 块内可行（实测），
+# 于是用户代码里的 `$*PROGRAM` / `$*PROGRAM.basename` 在脚本模式下
+# 能拿到真脚本路径 —— P0 遗留问题，P2 一并修掉。
+our Str $SOURCE-FILE is export = q{};   # 非空 ⇒ 处于脚本 / source 模式
+
+sub program-pre(--> Str) {
+    return q{} unless $SOURCE-FILE.chars;
+    'my $*PROGRAM := IO::Path.new(' ~ quote-str-for-raku($SOURCE-FILE) ~ ");\n"
+}
+
+sub eval-prefix(Bool :$noworries = False --> Str) {
+    ($noworries ?? "no worries;\n" !! q{})
+        ~ program-pre()
+        ~ 'my $__rakuish-eval = do { ' ~ DSL-PRELUDE
+}
+
+# 壳子占了几行（= 用户第一行之前的换行数）
+sub prefix-lines(Bool :$noworries = False --> Int) {
+    my $p = eval-prefix(:$noworries);
+    # ⚠ Str 上**没有** `.count` 方法（那是 IO::Handle / List 的）—— 用 comb 数换行。
+    $p.chars ?? $p.comb("\n").elems !! 0
+}
+
+sub wrap-eval-source(Str $src, Bool :$noworries = False --> Str) {
+    eval-prefix(:$noworries) ~ $src ~ "\n"
         ~ '}; Rakuish::Eval::__eval-wrap($__rakuish-eval)'
 }
 
-our sub eval-cell(Str $src, Int :$index = 0, LexState :$state --> CellResult) is export {
+our sub eval-cell(Str $src, Int :$index = 0, LexState :$state,
+                  Int :$line-base = 0 --> CellResult) is export {
     my $accumulate = $state.defined;
     my $raw = $src;
     $raw = ($state.accum ?? $state.accum ~ ";\n" !! q{}) ~ $src if $accumulate;
@@ -268,25 +321,35 @@ our sub eval-cell(Str $src, Int :$index = 0, LexState :$state --> CellResult) is
     # 让 shell 输出能内嵌进 Raku 表达式（bash 式捕获，剥掉尾部换行、保留内部换行）。
     my $eval-src = $accumulate ?? expand-backticks($raw) !! expand-backticks($src);
 
+    # ── 定位信息（报错行号用）──────────────────────────────────────
+    # 壳子行数 + 历史累积行数 = 本格源码在 EVAL 源码里的偏移。
+    my $nw = $accumulate;
+    my $shift = prefix-lines(:noworries($nw));
+    $shift += ($state.accum ~ ";\n").comb("\n").elems if $accumulate and $state.accum.chars;
+    my %loc = (line-shift => $shift, line-base => $line-base,
+               source-file => $SOURCE-FILE);
+
     my $v;
     my $cap = q{};
     if $accumulate {
         # no worries 仅在此处加一次，抑制重跑历史表达式时产生的
         # "Useless use of X in sink context" 软警告（对齐官方 REPL 不重跑故不告警）。
-        my $trial = "no worries;\n" ~ $eval-src;
+        # P2：改由 wrap-eval-source 的 :noworries 注入（壳子行数才算得准）。
+        my $trial = $eval-src;
         my $sink = CapturingOut.new;
         my $*OUT = $sink;
-        $v = try { EVAL(wrap-eval-source($trial)) };
+        $v = try { EVAL(wrap-eval-source($trial, :noworries($nw))) };
         $cap = $sink.cap.join;
     }
     else {
         # 旧行为：直接打到真实 stdout，不捕获（magic 走这，其跨 cell 状态靠 %STORE）
-        $v = try { EVAL(wrap-eval-source($eval-src)) };
+        $v = try { EVAL(wrap-eval-source($eval-src, :noworries($nw))) };
     }
 
     # 注意：`try` 失败时返回**未定义值**，所以只能看 `$!`判断成败（Platform 规则 1）。
     if $! {
-        return CellResult.new(:ok(False), :value(Nil), :error($!), :source($src), :index($index), :extra-output(q{}));
+        return CellResult.new(:ok(False), :value(Nil), :error($!), :source($src),
+                              :index($index), :extra-output(q{}), |%loc);
     }
 
     # 拆包（见 wrap-eval-source）。最后一个表达式是 Failure 时，赋值上下文
@@ -297,7 +360,8 @@ our sub eval-cell(Str $src, Int :$index = 0, LexState :$state --> CellResult) is
         if $val ~~ Failure {
             my $ex = $val.exception;
             $val.Bool;      # 标记已处理（.Bool 只做处置，不抛）
-            return CellResult.new(:ok(False), :value(Nil), :error($ex), :source($src), :index($index), :extra-output(q{}));
+            return CellResult.new(:ok(False), :value(Nil), :error($ex), :source($src),
+                                  :index($index), :extra-output(q{}), |%loc);
         }
         $v = $val;
     }
@@ -312,7 +376,8 @@ our sub eval-cell(Str $src, Int :$index = 0, LexState :$state --> CellResult) is
     else {
         $delta = $cap;   # 未累积时捕获量本就只有本次（此分支 magic 不捕获，恒为空）
     }
-    CellResult.new(:ok(True), :value($v), :error(Nil), :source($src), :index($index), :extra-output($delta))
+    CellResult.new(:ok(True), :value($v), :error(Nil), :source($src), :index($index),
+                   :extra-output($delta), |%loc)
 }
 
 # ── 会话：In[n] / Out[n] / `_` ─────────────────────────────────────────
@@ -484,11 +549,15 @@ sub e-paint(Str $k, Str $t, Bool $color --> Str) {
 our sub render-error(CellResult $r, Bool :$color = False --> Str) is export {
     my $e    = $r.error;
     my $kind = classify-error($e);
-    my $msg  = clean-message($e);
+    my $msg  = remap-message-lines($r, clean-message($e));
 
     my @out;
     # 头部：粗红「错误」+ 暗灰「· 类别」
     @out.push: e-paint('head', '错误', $color) ~ e-paint('kind', " · {$kind}", $color);
+    # 出错位置：`/path/x.rakuish:4`。**只对编译期异常有**（`.line` 是编译器
+    # 给的，运行时异常靠 `.backtrace`，那串栈对用户没意义）。
+    my $loc = error-location($e, $r);
+    @out.push: e-paint('gutter', "  {$loc}", $color) if $loc ne q{};
     # 消息正文（可能多行），逐行缩进
     for $msg.lines -> $ml {
         @out.push: '  ' ~ e-paint('msg', $ml, $color);
@@ -506,9 +575,49 @@ our sub render-error(CellResult $r, Bool :$color = False --> Str) is export {
     @out.join("\n")
 }
 
+# ── 行号重映射 ───────────────────────────────────────────────────────
+#
+# 异常消息里的 `… used at line 7` 指的是**拼接后的 EVAL 源码**第 7 行。
+# 用户看到的是"我在第 2 行写的"，或者脚本的"文件第 12 行"。
+# 归一到用户视角：
+#   相对行 = 报出的行 - 壳子行数（line-shift），至少 1
+#   文件行 = line-base + 相对行 - 1（line-base 是本格第一行的文件行号）
+#
+# 只重写 `line N` 这一种写法：两个后端（MoarVM / rakupp）在编译错误里
+# 都是这个措辞；运行时异常的 `in block <unit> at … line N` 已被
+# clean-message 当栈回溯丢掉，不会出现。
+our sub remap-line(CellResult $r, Int $n --> Int) {
+    my $rel = $n - $r.line-shift;
+    $rel = 1 if $rel < 1;
+    $r.source-file.chars ?? ($r.line-base + $rel - 1) !! $rel
+}
+
+our sub remap-message-lines(CellResult $r, Str $msg --> Str) {
+    return $msg if $msg eq q{};
+    return $msg if $r.line-shift == 0 and $r.source-file eq q{};
+    $msg.subst(:g, / «line» \s+ (\d+) /, -> $/ {
+        my $n = remap-line($r, $0.Int);
+        $r.source-file.chars ?? "{$r.source-file}:{$n}" !! "line {$n}"
+    })
+}
+
 # 给异常分一个简短的中文类别，便于一眼定位问题性质。
 # 两个实现的异常类型名（X::Undeclared::Symbols 等）和消息措辞都不同，
 # 所以**以消息关键词为主**、异常类型名为辅来判定，保证双后端一致。
+# 编译期异常身上的 `.line` 是**拼接后 EVAL 源码**的行号（含壳子前缀），
+# 所以必须过一遍 `remap-line` 才是用户视角的行号。
+# `.file` **一律不用**：MoarVM 给的是 `EVAL_0` / `EVAL_xx` 这种内部临时名，
+# 真实文件由 `$SOURCE-FILE` 说了算。
+our sub error-location($e, CellResult $r --> Str) {
+    return q{} unless defined $e;
+    my $ln = try { $e.line };
+    return q{} if $! or not $ln.defined or $ln === Any;
+    my $n = try { $ln.Int };
+    return q{} if $! or not $n.defined or $n < 1;
+    my $f = remap-line($r, $n);
+    $r.source-file.chars ?? "{$r.source-file}:{$f}" !! "line {$f}"
+}
+
 our sub classify-error($e --> Str) {
     return '运行时错误' unless defined $e;
     # 容错分类的访问器在**两个后端**上都可能拿到 `Any` 类型对象

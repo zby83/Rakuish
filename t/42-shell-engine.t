@@ -201,7 +201,8 @@ subtest 'REPL 的 shell 入口都走引擎', {
     ok run1('`echo captured-value`').contains('captured-value'), '反引号捕获';
 
     # 自动回退：有 [shell] 标记 ⇒ 说明转交了（转交的那条路就是引擎）
-    my $o = run1('pwd');
+    # `pwd` 在 P2 之后是宿主内建（不再走引擎），这里用真正的外部命令。
+    my $o = run1('whoami');
     ok $o.contains('[shell]'), '自动回退有 [shell] 标记';
     ok !$o.contains('错误'), '没有 Raku 报错（说明确实转交了）';
 }

@@ -33,6 +33,7 @@ shell 语义（展开 / 管道 / heredoc / glob / 算术）在**独立的引擎�
 | `Rakuish::Loop`（交互主循环：分流 / 多行 / magic） | ✅ 94 条断言，MoarVM 全绿 |
 | 脚本模式（`rakuish run x.rakuish` / shebang） | ✅ t/43 13 条断言，MoarVM 全绿 |
 | **`Rakuish::Result`**（`run` → 结果对象 / 链式加工 / `run-pipe` 真管道） | ✅ t/44 26 条断言，MoarVM 全绿 |
+| **`Rakuish::Builtins`**（`cd`/`pwd`/`export`/`unset`/`alias`/`type`/`exit`/`read`/`source`/`test` 归 REPL 宿主） | ✅ t/45 76 条断言，MoarVM 全绿 |
 | `Rakuish::Slow`（慢档：真 sh 跑 shell） | ✅ 77 条断言，MoarVM 全绿 |
 | `Rakuish::Shell::Lexer`（引号感知词法） | ✅ t/31，MoarVM 全绿 |
 | `Rakuish::Shell::Parser`（Pipeline / Command / Redirect） | ✅ t/32，MoarVM 全绿 |
@@ -222,7 +223,30 @@ exit 7;           # 退出码透传
 所以 `raku bin/rakuish run x.rakuish > out.txt` 里只有程序输出，错误全在 stderr。
 
 设计与路线图见 [`docs/PLAN-C.md`](docs/PLAN-C.md)：真 bash 留作兼容层、native 语法层冻结、
-自研预算全部投到 Raku shell DSL。进度：**P0 脚本模式 ✅**（0.11.0）→ **P1 Result 对象化 ✅**（0.12.0）→ P2 内建与会话状态归位 → P3 补全与糖。
+自研预算全部投到 Raku shell DSL。进度：**P0 脚本模式 ✅**（0.11.0）→ **P1 Result 对象化 ✅**（0.12.0）→ **P2 内建与会话状态归位 ✅**（0.13.0）→ P3 补全与糖。
+
+## 会话内建归 REPL 宿主（0.13.0 起 / C 方案 P2）
+
+原则：**谁拥有会话，谁实现内建**。`cd` / `pwd` / `export` / `unset` / `alias` /
+`unalias` / `type` / `exit` / `read` / `source`（`.`）/ `test`（含 `[`）现在由
+REPL 进程自己实现，直接改宿主 `%*ENV` 与 `$*CWD`，不再甩给引擎进程。
+
+```rakuish
+export FOO=1        # 宿主 %*ENV<FOO> 立刻可见
+!printenv FOO       # 引擎是子进程，天然继承 → 1
+cd /tmp             # 三种视角同步
+pwd                 # /tmp
+!pwd                # /tmp
+run('pwd').out      # /tmp
+alias ll='ls -l'    # 只对 REPL 简单命令生效
+!ll                 # `!` 行归 bash，不受 alias 影响
+```
+
+引擎 → 宿主方向仍走 `--env-out` + `apply-env-delta`：`!export BAR=2` 之后
+`%ENV<BAR>` 也看得到。
+
+顺带修掉 P0 遗留：脚本模式 `$*PROGRAM` 指向脚本本身；报错渲染带上
+`文件:行号`（`.line` 经 `remap-line` 归算，`.file` 不用 MoarVM 的 `EVAL_0`）。
 
 ## shell 结果对象化（0.12.0 起 / C 方案 P1）
 

@@ -38,11 +38,13 @@ is shell-candidate(q{ls -la}), $ls-exe, q{带参数的 ls 同样按首个词判�
 is executable-in-path(q{绝对不存在的命令-xyzzy}), q{}, q{不在 PATH 的命令返回空};
 
 # ── 3. drive 集成：裸敲命令会转交 shell ──────────────────────────────
-my $o = run1(q{pwd});
-ok  $o.contains(q{[shell]}), q{裸敲 pwd 自动转交 shell（有 [shell] 标记）};
+# ⚠ 用 `whoami` 而不是 `pwd`：P2 之后 `pwd` 是**宿主内建**，不走自动回退
+#   （见 t/45-builtins.t）。自动回退测的是"PATH 里的外部命令"这条路径。
+my $o = run1(q{whoami});
+ok  $o.contains(q{[shell]}), q{裸敲外部命令自动转交 shell（有 [shell] 标记）};
 ok !$o.contains(q{错误}),    q{转交后不再报 Raku 错};
 
-$o = run1(q{pwd}, :auto(False));
+$o = run1(q{whoami}, :auto(False));
 ok  $o.contains(q{错误}),     q{auto-shell = false 时回到旧行为（报 Raku 错）};
 ok !$o.contains(q{[shell]}), q{关闭时不打 [shell] 标记};
 

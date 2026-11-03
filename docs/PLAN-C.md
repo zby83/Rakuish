@@ -88,8 +88,10 @@ heredoc、多行续接（`needs-more`）、`%STORE`、跨行词法状态全部�
 
 ### 4.3 已知限制（P0 明确不做）
 
-- `$*PROGRAM` 仍是 `bin/rakuish` 的路径，不是脚本路径（需要跨进程改写动态变量，留 P2 一起处理）。
-- 行号/文件名在报错里指向 `EVAL`，不是脚本第 N 行（同上，需 eval 层带 `:file`）。
+- ~~`$*PROGRAM` 仍是 `bin/rakuish` 的路径，不是脚本路径~~ → **P2 已修**（0.13.0，
+  `$SOURCE-FILE` 注入 `$*PROGRAM`）。
+- ~~行号/文件名在报错里指向 `EVAL`，不是脚本第 N 行~~ → **P2 已修**（0.13.0，
+  `error-location` + `remap-line`，现在报 `/tmp/x.rakuish:3`）。
 - 脚本里 `%magic` 命令可用但输出未做脚本化裁剪（`%help` 之类）。
 - bash 风格 `set -e` / 函数 / `trap` 不做——脚本语言是 Raku，不是 bash。
 
@@ -191,7 +193,7 @@ sub run(Str $cmd, :$in, :%env --> Rk::Result) is export
 
 ---
 
-## 6. P2：内建与会话状态归位
+## 6. P2：内建与会话状态归位（已落地 0.13.0）
 
 ### 6.1 问题
 
@@ -217,6 +219,58 @@ sub run(Str $cmd, :$in, :%env --> Rk::Result) is export
 - `export FOO=1` 后 `!printenv FOO` 与 `%ENV<FOO>` 都看得到
 - `cd /tmp` 后 `pwd`、`!pwd`、`run('pwd')` 三者一致
 - `alias ll='ls -l'` 在 REPL 内生效，且不影响 `!` 行（`!` 行是 bash 的领域）
+
+### 6.4 落地记录（0.13.0）
+
+新增 `lib/Rakuish/Builtins.rakumod`（宿主侧内建）+ `t/45-builtins.t`（76 断言）。
+
+**落地的是 13 个名字、10 类行为**：
+
+| 类别 | 名字 | 备注 |
+| --- | --- | --- |
+| 目录 | `cd` `pwd` | `cd` 写 `$*CWD` + 同步 `PWD`/`OLDPWD` 进 `%*ENV`；输出 `cd → /path` 标记 `ui`（脚本静音） |
+| 变量 | `export` `unset` | 会话表为准，同时镜像进 `%*ENV`（引擎子进程靠继承拿到） |
+| 别名 | `alias` `unalias` | 只对**简单命令**展开、**只展一层**（同 bash） |
+| 查询 | `type` | 别名 / 内建 / PATH 扫描三档 |
+| 退出 | `exit` | 超 255 取模；非数字 ⇒ 2 |
+| 输入 | `read` | `-p` 提示、`-r`；最后一个变量吃掉剩余全部词（bash 语义） |
+| 执行 | `source` `.` | 真执行由 Loop 以 `:&source-runner` 注入（避免 Builtins 反依赖 Loop） |
+| 判定 | `test` `[` | 一元 `-e -f -d -r -w -x -s -z -n -L`；二元 `= != -eq…-ge`；`!` 取反 |
+
+**与草稿的三处偏差**（记录原因，避免下次再纠结）：
+
+1. `true` / `false` **不搬**。它们不改会话状态，引擎一次 fork 就够；搬过来反而让
+   `!false` 失去「退出码摘要行」（t/04 会红）。
+2. `[` / `]` 从「元字符黑名单」里**拿掉**。否则 `[ -d /tmp ]` 的 `[` 被当成 glob，
+   这个内建永远进不了宿主。`*` / `?` / `|` / `;` / 重定向 / `$(` 仍然挡着，
+   宁可少拦（漏给引擎走默认路径）不可拦错。
+3. **env 下传没走 `--env-in`**：`set-var` 已把变量镜像进宿主的 `%*ENV`，引擎
+   作为子进程**天然继承**，再造一份 `--env-in` 只是多一条容易不同步的路径。
+   引擎 → 宿主方向仍走 `--env-out` + `apply-env-delta`（`!export` 之后宿主看得到）。
+
+**P0 遗留一并修掉**：
+
+- `$*PROGRAM` 在脚本模式指向脚本本身（`$SOURCE-FILE` P0 已接线，本次补回归断言）。
+- 报错带真实位置 `文件:行号`：编译期异常身上的 `.line` 是**拼接后 EVAL 源码**的行号，
+  新增 `error-location()` 过一遍 `remap-line` 再渲染。`.file` 一律不用 ——
+  MoarVM 给的是 `EVAL_0` 这种内部临时名。
+
+**顺手修的两个真 bug**（都是"只在测试里才炸"的类型）：
+
+- `expand-arg` 里 `<[A..Z a..z 0..9 _]>` 在 MoarVM 上只吃到首字母
+  （`$RK_DEBUG` 只捕获 `R`）→ 换 `(\w+)`。
+- `type-of` 写成 `$*ENV<PATH>` → 那是**标量**动态变量，根本不存在，
+  抛 "Dynamic variable $*ENV not found"；正确写法 `%*ENV<PATH>`。
+
+**已知限制（留给 P3）**：
+
+- `%*ENV` 是 Rakudo 的特殊容器，`:delete` 之后槽位残留 `Any`（`:exists` 已是 False）。
+  用户对未设置变量直接字符串化（`"$x" ~ %*ENV<GONE>`）会触发 Rakudo 的
+  "Use of uninitialized value ... Any" 警告，并带一条 `in block at EVAL_n` 回溯尾巴 ——
+  这是 Rakudo 的警告格式，尚未美化。写 `(%*ENV<GONE> // '')` 即无警告。
+- `alias` 不参与制表符补全（补全仍按 PATH / 内建表扫）。
+
+---
 
 ---
 
@@ -246,5 +300,5 @@ sub run(Str $cmd, :$in, :%env --> Rk::Result) is export
 | --- | --- | --- |
 | P0 | 脚本模式 + shebang + 出错即停 | **完成** |
 | P1 | `Rakuish::Result` + `run` / `run-pipe` | **完成**（0.12.0）|
-| P2 | 内建归宿主 + env 双向同步 + `$*PROGRAM` | 待做 |
+| P2 | 内建归宿主 + env 双向同步 + `$*PROGRAM`（0.13.0） | **完成** |
 | P3 | 补全 + DSL 糖 | 待做 |

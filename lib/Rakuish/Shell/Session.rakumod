@@ -42,6 +42,16 @@ use NativeCall;
 # 但模块状态是全局的，不受 EVAL 作用域影响）。
 our %VARS is export = Hash.new;
 
+# ── 被显式 unset 掉的变量名（P2 的 env 下行同步用）──────────────────
+#
+# 为什么需要它：宿主把会话变量**下传**给引擎（`--env-in`）时，
+# "设置"可以用 `K=V` 表达，"删除"没法表达 —— 引擎是个**新进程**，
+# 它从父进程继承了整个环境；宿主 `unset FOO` 之后必须让引擎也把它删掉，
+# 否则下一行 `!echo $FOO` 又从继承来的环境里读到旧值（实测会这样）。
+# 所以 unset-var 在这里留一条记录，Engine 下传时写成 `-FOO`。
+# set-var 会清掉这条记录（重新设置 ⇒ 不再是"已删除"）。
+our %REMOVED is export = Hash.new;
+
 # 变量名合法吗？（POSIX / bash 规则）
 our sub valid-name(Str $name --> Bool) is export {
     return False if $name.chars == 0;
@@ -69,6 +79,7 @@ our sub valid-name(Str $name --> Bool) is export {
 our sub set-var(Str $name, Str $value --> Bool) is export {
     return False unless valid-name($name);
     %VARS{$name} = $value;
+    %REMOVED{$name}:delete;      # 重新设置 ⇒ 撤销"已删除"记录
     my $w = try { %*ENV{$name} = $value; True };
     if $! {
         # 镜像失败**不影响会话变量本身**（会话表才是权威）。
@@ -139,6 +150,7 @@ our sub is-set(Str $name, Hash $over = Hash.new --> Bool) is export {
 our sub unset-var(Str $name --> Bool) is export {
     return False unless valid-name($name);
     %VARS{$name}:delete;
+    %REMOVED{$name} = True;      # 记一笔，下传给引擎时变成 `-NAME`
     try { %*ENV{$name}:delete };
     True
 }
@@ -166,6 +178,7 @@ our sub clear-vars(--> Nil) is export {
         next unless $k.starts-with('RK_');   # 只清我们自己造的镜像
         %*ENV{$k}:delete;
     }
+    for %REMOVED.keys -> Str $k { %REMOVED{$k}:delete }
     Nil
 }
 

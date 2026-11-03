@@ -63,7 +63,7 @@ our Str $SHELL-BACKEND is export = 'bash';              # 当前 shell 后端（
 our @SHELL-BACKENDS is export = ('bash', 'native');     # 可选的 shell 后端
 
 # 协议分隔符（NUL）
-our Str $SEP = "\0";
+our Str $SEP is export = "\0";
 
 # ── 环境「噪声」黑名单 ──────────────────────────────────────────────
 #
@@ -139,6 +139,30 @@ our sub engine-path(Str :$module-file = $?FILE.Str,
 
 # ── 协议编解码 ──────────────────────────────────────────────────────
 
+# ── 会话变量的**下行**编码（REPL → 引擎，P2）───────────────────────
+#
+# 协议：NUL 分隔的记录，`K=V` 表示设置，`-K` 表示删除。
+#
+# 为什么要下行：内建归宿主之后，`export FOO=1` 只改了 REPL 进程的
+# `%*ENV`；引擎是**每次新起**的子进程，虽然会继承父进程环境，
+# 但两个坑绕不过去：
+#   ① 引擎是**异步**运行的 —— 父进程 launch 之后的 export 它看不到；
+#      而 `%shell native` 引擎的会话表是**进程内**状态，更是全靠显式下传；
+#   ② `unset` 之后引擎会从继承环境里**又读到旧值**（删不掉）。
+# 所以每一行 shell 命令都带上"会话变量全量 + 已删除名单"，引擎先应用再跑。
+our sub env-in-text(--> Str) is export {
+    my @rec;
+    for %VARS.keys.sort -> $k {
+        next if $k (elem) @ENV-NOISE;
+        @rec.push($k ~ '=' ~ (%VARS{$k} // q{}));
+    }
+    for %REMOVED.keys.sort -> $k {
+        next if $k (elem) @ENV-NOISE;
+        @rec.push('-' ~ $k);
+    }
+    @rec.elems ?? @rec.join($SEP) ~ $SEP !! q{};
+}
+
 our sub encode-input(Str $cmd, Hash $bodies --> Str) is export {
     my $s = $cmd ~ $SEP;
     for $bodies.keys.sort -> $k {
@@ -194,11 +218,15 @@ our sub run-engine(Str $line, Hash $bodies = Hash.new,
 
     my $envpath = temp-path('envout');
     my $inpath  = temp-path('in');
+    my $envinpath = temp-path('envin');
+
+    try { $envinpath.IO.spurt: env-in-text() };
 
     my @argv = ($exe,
                 '--backend', $backend-name,
                 '--last-status', last-status().Str,
                 '--env-out', $envpath,
+                '--env-in', $envinpath,
                 '--in', $inpath);
     @argv.push: '--stream' unless $capture;
 
@@ -238,6 +266,7 @@ our sub run-engine(Str $line, Hash $bodies = Hash.new,
 
     try { unlink $inpath };
     try { unlink $envpath };
+    try { unlink $envinpath };
     $r
 }
 
@@ -274,10 +303,17 @@ our sub apply-env-delta(Str $path --> Nil) is export {
         set-var($k, %new{$k});
     }
 
-    # 删除：会话表里有、引擎的环境里没了（`unset FOO`）
+    # 删除：会话表里有、引擎的环境里没了（引擎侧 `unset FOO`）
     for var-names() -> $k {
         next if $k (elem) @ENV-NOISE;
         next if %new.EXISTS-KEY($k);
         unset-var($k);
+    }
+
+    # 宿主已经删掉的变量不许被引擎的继承环境"复活"：
+    # 引擎环境里若还有同名项，只可能是它**启动时继承**的旧值（不是用户新设的），压掉。
+    for %REMOVED.keys -> $k {
+        next if $k (elem) @ENV-NOISE;
+        try { %*ENV{$k}:delete };
     }
 }

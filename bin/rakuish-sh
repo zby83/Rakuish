@@ -9,11 +9,12 @@
 #
 # 用法：
 #   rakuish-sh [--backend bash|native] [--last-status N]
-#              [--env-out PATH] [--in PATH] [--stream]
+#              [--env-out PATH] [--env-in PATH] [--in PATH] [--stream]
 #
 #   --backend       bash（默认，真 bash）| native（本项目自己实现的 Raku shell 层）
 #   --last-status  `$?` 的初值（上一条命令的退出码）
 #   --env-out      把**跑完之后的环境**写到这个文件（NUL 分隔的 KEY=VALUE）
+#   --env-in       宿主**下传**的会话变量（NUL 分隔；`K=V` 设置，`-K` 删除）
 #   --in           协议文件（见下）
 #   --stream       直接把输出透传（不捕获）—— 由调用方（REPL）决定
 #
@@ -49,6 +50,7 @@ my $term = %*ENV<TERM> // q{};
 my $backend   = 'bash';
 my $last     = 0;
 my $envout   = q{};
+my $envin    = q{};
 my $inpath   = q{};
 my $stream   = False;
 
@@ -58,11 +60,12 @@ while @argv.elems {
     if $a eq '--backend'       { $backend = @argv.shift // 'bash'; next }
     if $a eq '--last-status'  { $last = (@argv.shift // '0').Int; next }
     if $a eq '--env-out'      { $envout = @argv.shift // q{}; next }
+    if $a eq '--env-in'       { $envin  = @argv.shift // q{}; next }
     if $a eq '--in'           { $inpath = @argv.shift // q{}; next }
     if $a eq '--stream'       { $stream = True; next }
     if $a eq '--help' {
         print "用法: rakuish-sh [--backend bash|native] [--last-status N] "
-            ~ "[--env-out PATH] [--in PATH] [--stream]\n";
+            ~ "[--env-out PATH] [--env-in PATH] [--in PATH] [--stream]\n";
         exit 0;
     }
     # 不是选项 ⇒ 当作命令文本（不推荐：会泄漏到 ps）
@@ -78,6 +81,13 @@ if $inpath ne q{} and $inpath.IO.e {
 my $in = decode-input($text);
 my $cmd = $in<cmd>;
 my %bodies = $in<bodies>;
+
+# ── 先应用宿主下传的会话变量（P2，内建归宿主之后必需）──────────────
+#
+# 必须在**跑命令之前**应用：bash 后端靠"改本进程的 %*ENV ⇒ bash 继承"，
+# native 后端靠 `%*ENV` 兜底查找（Session::lookup）。
+# `-K` 是"宿主已经 unset 了"——引擎从父进程继承到的还是旧值，必须删。
+apply-env-in($envin);
 
 # ── 跑 ──────────────────────────────────────────────────────────────
 my $code = 0;
@@ -117,6 +127,34 @@ if $envout ne q{} and $backend eq 'native' {
 }
 
 exit $code;
+
+# ══════════════════════════════════════════════════════════════════════
+# 会话变量下行（宿主 → 引擎）
+# ══════════════════════════════════════════════════════════════════════
+
+sub apply-env-in(Str $path --> Nil) {
+    return unless $path ne q{};
+    return unless $path.IO.e;
+    my $t = q{};
+    try { $t = $path.IO.slurp };
+    return if $t eq q{};
+    for $t.split($SEP) -> $rec {
+        next if $rec eq q{};
+        if $rec.starts-with('-') {
+            my $k = $rec.substr(1);
+            next if $k eq q{};
+            try { %*ENV{$k}:delete };
+            next;
+        }
+        my $i = $rec.index('=');
+        next unless $i.defined;
+        next if $i < 1;
+        my $k = $rec.substr(0, $i);
+        my $v = $rec.substr($i + 1);
+        %*ENV{$k} = $v;
+    }
+    Nil
+}
 
 # ══════════════════════════════════════════════════════════════════════
 # bash 后端
