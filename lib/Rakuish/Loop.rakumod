@@ -459,7 +459,7 @@ our sub kind-of(Str $line --> Str) is export {
         return 'magic' if $name eq 'help' || $name eq 'time' || $name eq 'load'
                       || $name eq 'run' || $name eq 'quit' || $name eq 'repl'
                       || $name eq 'exit' || $name eq 'hist' || $name eq 'shell'
-                      || $name eq 'engine';
+                      || $name eq 'engine' || $name eq 'inspect' || $name eq 'trace';
         return 'raku';
     }
     return 'shell' if $t.starts-with($SHELL-PREFIX);
@@ -678,8 +678,10 @@ sub magic-handler($name --> Nil) {
         when 'cd'    { my $a = ($*INPUT ~~ /^ \s* 'cd' \s+ (.*?) \s* $/ ?? ~$0 !! q{}); out-line(change-dir($a)); }
         when 'hist'  { hist-magic($*INPUT) }
         when 'shell'  { shell-magic($*INPUT) }
-        when 'engine' { out-line('`%engine` 已改名为 `%shell`（后端 bash / native）；`raku` 后端已改名 `native`。') }
-        default      { $*OUT.say(q{未知 magic: } ~ $*INPUT) }
+        when 'engine'  { out-line('`%engine` 已改名为 `%shell`（后端 bash / native）；`raku` 后端已改名 `native`。') }
+        when 'inspect' { inspect-magic($*INPUT) }
+        when 'trace'   { trace-magic($*INPUT) }
+        default        { $*OUT.say(q{未知 magic: } ~ $*INPUT) }
     }
     Nil
 }
@@ -700,7 +702,8 @@ our sub magic-dispatch(Str $line, :$session) is export {
     my $c = Commands.new(
         :commands( help => &magic-handler, time => &magic-handler,
                    load => &magic-handler, quit => &magic-handler, run => &magic-handler, repl => &magic-handler,
-                   cd => &magic-handler, exit => &magic-handler, hist => &magic-handler ),
+                   cd => &magic-handler, exit => &magic-handler, hist => &magic-handler,
+                   inspect => &magic-handler, trace => &magic-handler ),
         :default(&magic-handler),
         :out($*OUT), :err($*ERR),
     );
@@ -885,6 +888,109 @@ our sub shell-candidate(Str $src --> Str) is export {
     executable-in-path($w)
 }
 
+# 首词是 shell 前置赋值 / 裸赋值模式吗？
+#   my_var=hello → 是（bash 里裸设环境变量）
+#   FOO=1 cmd    → 是（bash 里临时给 cmd 注入环境变量）
+#   X=y ls       → 是
+#
+# 安全护栏（避免把 Raku 代码误判）：
+#   · 首词不含空格（shell-candidate 已经保证首词存在且是第一个 word）
+#   · 必须含 '='，且 '=' 之前是合法 shell 变量名 [A-Za-z_][A-Za-z0-9_]*
+#   · 不含 shell 元字符（| ; ( ) > <）—— 那些由 has-shell-ops / shell-candidate 另外处理
+#   · 不是 Raku 声明（my/our/state + $var 才是，这里 VAR=value 没有 sigil）
+our sub has-shell-assignment(Str $src --> Bool) is export {
+    my $line = $src.trim;
+    return False unless $line.chars;
+    my $w = $line.words[0] // q{};
+    return False unless $w.chars;
+
+    # 首词必须含 '='
+    return False unless $w.contains(q{=});
+
+    # '=' 之后的部分不能有 shell 元字符（有则是组合语法，让 has-shell-ops 拦）
+    my $eq-pos = $w.index(q{=});
+    return False if $eq-pos == 0;       # =var 不可能是 shell 赋值
+    my $before = $w.substr(0, $eq-pos);
+
+    # '=' 之前必须是合法 shell 变量名
+    return False unless $before ~~ /^ <[A..Z a..z _]> \w* $/;
+
+    # sigil 开头的首词 shell-candidate 已经拒了，这里再挡一层双保险
+    my $c0 = $before.substr(0, 1);
+    return False if $c0 eq q{$} or $c0 eq q{@} or $c0 eq q{%} or $c0 eq q{&};
+
+    True
+}
+
+# 整行看起来应该走 shell 吗？（组合判据：比 shell-candidate 更宽，但仍保守）
+#
+#   返回空串 → 不该 auto-shell
+#   返回非空串 → 应该，返回值用于 [shell] 提示行的显示
+#
+# 判据顺序（越靠前越精确、误伤概率越低）：
+#   1. shell-candidate：首词在 PATH → 返回其路径（最准，维持旧行为）
+#   2. has-shell-assignment：首词是 VAR=value → 返回 "shell assignment"
+#   3. 后续可加更多整行特征（未转义的 $VAR、管道等）
+our sub should-auto-shell(Str $src --> Str) is export {
+    my $cand = shell-candidate($src);
+    return $cand if $cand.chars;
+
+    if has-shell-assignment($src) {
+        my $line = $src.trim;
+        my $w = $line.words[0];
+        return "shell assignment: $w";
+    }
+
+    q{}
+}
+
+# ── shell 安全转义 ─────────────────────────────────────────────
+# 把字符串安全嵌进 shell 单引号：值整体用 '' 包，内部 ' 用 '\'' 转义。
+# 空串返回 ''（shell 里也是空串）。
+our sub shell-escape(Str $s --> Str) is export {
+    return q{''} if $s eq q{};
+    my $escaped = $s.subst(q{'}, q{'\''}, :g);
+    q{'} ~ $escaped ~ q{'}
+}
+
+# ── shell 命令里的 {{...}} Raku 插值 ────────────────────────────────
+#
+#   my $repo = "my project";
+#   !git clone https://github.com/user/{{$repo}}.git
+#                 → !git clone https://github.com/user/'my project'.git
+#
+# 为什么 {{...}} 而不是 Raku 原生 {...}：`!cmd` 整行交给 bash，
+# Raku 的单层 {...} 根本不会被 Raku 解释器看到。双花括号在 bash 里
+# 不是语法 token（只有 expansion 会用），零冲突。
+#
+# 求值策略：
+#   · 传了 LexState → 克隆一份（能访问已声明的 my/our/sub，
+#     但求值结果不写回外层 accum —— 避免污染跨 cell 状态）
+#   · 没传 → 新空 LexState（只能访问全局/动态变量）
+#   · 求值失败 → 替换为空串（给 bash 继续跑）
+#
+# 替换前必须 shell-escape！空格、引号、重定向字符都会被 bash 解释。
+our sub interpolate-raku-in-shell(Str $cmd, LexState :$state --> Str) is export {
+    return $cmd unless $cmd.contains('{{');
+
+    my $lex = $state.defined
+        ?? Rakuish::Eval::LexState.new(accum => $state.accum, prev-out => $state.prev-out)
+        !! Rakuish::Eval::LexState.new;
+
+    my $result = $cmd;
+    # 非贪婪匹配 {{...}}：内部分隔符必须是最靠里的 }}
+    while $result ~~ / \{\{ (.*?) \}\} / {
+        my $expr = $0.Str;
+        my $val = q{};
+        my $r = Rakuish::Eval::eval-cell($expr, :state($lex));
+        if $r.ok and $r.value.defined {
+            $val = shell-escape($r.value.Str);
+        }
+        $result = $result.subst(q{'{{' ~ $expr ~ '}}'}, $val);
+    }
+    $result
+}
+
 # ── shell 行的**后端前缀** ────────────────────────────────────────────
 #
 #   !@bash  echo hi     → 这一行用 **bash 后端**跑
@@ -925,7 +1031,11 @@ our sub shell-note(Str $exe, Bool :$color = False --> Str) is export {
     $tag ~ $exe
 }
 
-our sub shell-dispatch(Str $cmd, Hash $bodies = Hash.new --> Nil) is export {
+our sub shell-dispatch(Str $cmd, Hash $bodies = Hash.new,
+                                             LexState :$state --> Nil) is export {
+# ── C1: {{...}} Raku 插值 ── 在 bash 解释之前先过一遍插值。传克隆的 LexState
+#       （能访问 my/our，但求值结果不写回外层 accum —— 避免污染跨 cell 状态）。
+$cmd = interpolate-raku-in-shell($cmd, :$state) if $cmd.contains('{{');
     # 选项写**前置**：先写选项、再写命令。理由与 IPython 的 magic 一致——
     # 前缀在一行开头一眼看得见；写成末尾时分不清是选项还是
     # 要传给被调用的程序的同名参数。
@@ -1875,7 +1985,7 @@ our sub drive(&read-line, Bool :$color = True,
         my $bare     = strip-prefix($src);
         my $expanded = expand-alias($bare);
         if $expanded ne $bare {
-            shell-dispatch($expanded, %heredocs);
+            shell-dispatch($expanded, %heredocs, :state($lex-state));
             log-parts(@parts);
             $session.advance;
             next;
@@ -1931,7 +2041,7 @@ our sub drive(&read-line, Bool :$color = True,
             # 当成目录名去 list，报错的原文是 `ls: 不是目录或不存在: /tmp/-la`
             # （实测发现，且我曾在 %help 里误写过「带选项也走内建」）。
             if $rest ne q{} and $rest.starts-with(q{-}) {
-                shell-dispatch($src);
+                shell-dispatch($src, :state($lex-state));
                 log-parts(@parts);
                 $session.advance;
                 next;
@@ -1940,7 +2050,7 @@ our sub drive(&read-line, Bool :$color = True,
             #   `ls a b`、带空格的路径（`ls "my file.txt"`）都交给 bash
             #   —— 它对带引号的路径处理得更对（我们这里只是文本切分）。
             if $rest.words.elems > 1 {
-                shell-dispatch($src);
+                shell-dispatch($src, :state($lex-state));
                 log-parts(@parts);
                 $session.advance;
                 next;
@@ -1948,7 +2058,7 @@ our sub drive(&read-line, Bool :$color = True,
             # ⚠ **带 glob 字符也交给真 ls**（0.16.5）：`ls *.txt` 要的是
             #   **shell 的通配**（真 ls 前面由 bash 展开），内建不会展开。
             if $rest.contains(q{*}) or $rest.contains(q{?}) or $rest.contains(q{[}) {
-                shell-dispatch($src);
+                shell-dispatch($src, :state($lex-state));
                 log-parts(@parts);
                 $session.advance;
                 next;
@@ -1971,7 +2081,7 @@ our sub drive(&read-line, Bool :$color = True,
             }
         }
         elsif $kind eq 'shell' {
-            shell-dispatch(strip-prefix($src), %heredocs);
+            shell-dispatch(strip-prefix($src), %heredocs, :state($lex-state));
             log-parts(@parts);
         }
         elsif $kind eq 'shellq' {
@@ -1990,6 +2100,8 @@ our sub drive(&read-line, Bool :$color = True,
             log-parts(@parts);
         }
         else {
+            # C阶段 Debug: %trace 模式下打印即将 EVAL 的完整源码
+            maybe-trace-eval($src, $lex-state, $index);
             my $r = eval-cell($src, :index($index), :state($lex-state),
                               :line-base($cell-line));
             # 同步作用域源码，Raku 侧补全（关键字/变量）靠它取已声明的名字
@@ -1998,11 +2110,11 @@ our sub drive(&read-line, Bool :$color = True,
             # ── 自动回退 shell（只在 Raku 求值失败且这一行像外部命令时）──
             my $shelled = False;
             if !$r.ok and $auto-shell {
-                my $exe = shell-candidate($src);
-                if $exe ne q{} {
+                my $reason = should-auto-shell($src);
+                if $reason ne q{} {
                     $shelled = True;
-                    say-ui(shell-note($exe, :$color));
-                    shell-dispatch($src);
+                    say-ui(shell-note($reason, :$color));
+                    shell-dispatch($src, :state($lex-state));
                     log-parts(@parts);
                 }
             }
@@ -2969,4 +3081,156 @@ our sub run-script(Str $path --> Int) is export {
     return $r.exit-code if $r.exit-code.defined;
     return $session.exit-code if $session.should-exit;
     0
+}
+
+
+# ── %inspect：查看会话内部状态 ────────────────────────────────────
+#
+#   %inspect              → 总览（session 数、STORE key 数、shell 后端、daemon）
+#   %inspect store        → 列出所有 %STORE key
+#   %inspect env          → 列出非噪声 %*ENV（daemon 同步后的）
+#   %inspect session      → In[n] / Out[n] / _ 值
+#   %inspect lex          → 累积源码（LexState.accum，即跨 cell 重跑的完整源码）
+#   %inspect all          → 以上全部
+#   %inspect daemon       → daemon PID / 文件 / 状态
+#
+our sub inspect-magic(Str $line --> Nil) is export {
+
+
+    my $arg = q{};
+    if $line ~~ /^ \s* 'inspect' \s+ (.*?) \s* $/ { $arg = ~$0 }
+    $arg = $arg.trim;
+    my $what = $arg eq q{} ?? 'all' !! $arg;
+
+    my $session = $CURRENT-SESSION;
+    my $lex-state = $session.lex-state if $session.defined;
+
+    if $what eq 'all' or $what eq 'store' {
+        out-line("── %STORE (" ~ store-keys().elems ~ " keys) ──");
+        my @keys = store-keys();
+        if @keys {
+            for @keys -> $k {
+                my $v = store{$k};
+                my $vs = $v.defined ?? $v.Str !! 'Nil';
+                out-line("  store{$k} = $vs");
+            }
+        }
+        else {
+            out-line("  (empty)");
+        }
+    }
+
+    if $what eq 'all' or $what eq 'env' {
+        out-line("── %*ENV (non-noise) ──");
+        my @noise = <PATH HOME PWD SHELL USER LOGNAME TERM RAKUSH RAKU RAKUPATH PERL6LIB RAKULIB>;
+        my @env-keys = %*ENV.keys.sort.grep({ $_ ne any(@noise) });
+        if @env-keys {
+            for @env-keys -> $k {
+                out-line("  $k = {%*ENV{$k} // ''}");
+            }
+        }
+        else {
+            out-line("  (only noise vars)");
+        }
+    }
+
+    if $what eq 'all' or $what eq 'session' {
+        out-line("── Session ──");
+        if $session.defined {
+            out-line("  In count : " ~ $session.in-count);
+            out-line("  Out count: " ~ $session.out-count);
+            out-line("  _ (last) : " ~ ($session.last-value // 'Nil'));
+            if $session.out-count > 0 {
+                my $n = $session.out-count;
+                out-line("  Out[$n]  : " ~ ($session.out-at($n) // 'Nil'));
+            }
+        }
+        else {
+            out-line("  (no session)");
+        }
+    }
+
+    if $what eq 'all' or $what eq 'lex' or $what eq 'src' {
+        out-line("── LexState 累积源码 ──");
+        if $lex-state.defined and $lex-state.accum.chars > 0 {
+            my @ls = $lex-state.accum.split("\n");
+            my $n = @ls.elems;
+            out-line("  ($n lines total)");
+            # 显示最后 20 行
+            my @show = @ls[*-20 .. *];
+            if @show.elems > 20 { @show = @ls }
+            for @show.kv -> $idx, $ln {
+                my $real-line = $n - @show.elems + $idx + 1;
+                out-line("  [$real-line] $ln");
+            }
+        }
+        else {
+            out-line("  (empty -- first cell yet)");
+        }
+    }
+
+    if $what eq 'all' or $what eq 'daemon' {
+        out-line("── Daemon / Shell ──");
+        out-line("  backend  : $SHELL-BACKEND");
+        out-line("  daemon?  : " ~ (try { daemon-running } // 'unknown'));
+        my $pid-file = '/tmp/rakuish.pid';
+        if $pid-file.IO.e {
+            out-line("  PID file : $pid-file");
+            out-line("  PID      : {$pid-file.IO.slurp.chomp}");
+        }
+        else {
+            out-line("  PID file : (none)");
+        }
+    }
+
+    if $what eq 'all' or $what eq 'help' {
+        out-line("── %inspect 用法 ──");
+        out-line("  %inspect [store|env|session|lex|daemon|all]");
+    }
+
+    Nil
+}
+
+
+# ── %trace：显示每次 EVAL 前的完整源码（调试用）───────────────────
+#
+#   %trace on           → 开启：每格 EVAL 前打印拼接好的完整源码
+#   %trace off          → 关闭（默认）
+#   %trace              → 查看当前状态
+#
+# 实现：Loop.drive 的 eval-cell 调用前，如果 $TRACE-ON 为 True，
+#       把 lex-state.accum ~ ";\n" ~ src 打印出来（就是 eval-cell
+#       内部实际会执行的那一份）。
+#
+our $TRACE-ON = False;
+
+our sub trace-magic(Str $line --> Nil) is export {
+    my $arg = q{};
+    if $line ~~ /^ \s* 'trace' \s+ (.*?) \s* $/ { $arg = ~$0 }
+    $arg = $arg.trim;
+
+    if $arg eq 'on' or $arg eq '1' or $arg eq 'true' {
+        $TRACE-ON = True;
+        out-line('TRACE ON -- 每格 EVAL 前会打印完整源码');
+    }
+    elsif $arg eq 'off' or $arg eq '0' or $arg eq 'false' {
+        $TRACE-ON = False;
+        out-line('TRACE OFF');
+    }
+    else {
+        out-line('TRACE is ' ~ ($TRACE-ON ?? 'ON' !! 'OFF') ~ '（用法: %trace on/off）');
+    }
+    Nil
+}
+
+# 被 drive 调用：如果 $TRACE-ON，打印这一格实际会 EVAL 的完整源码
+our sub maybe-trace-eval(Str $cell-src, LexState $lex-state, Int $index --> Nil) is export {
+    return unless $TRACE-ON;
+    my $accum = $lex-state.defined ?? $lex-state.accum !! q{};
+    my $full = $accum.chars ?? $accum ~ ";\n" ~ $cell-src !! $cell-src;
+    out-line("── TRACE In[$index] ──");
+    for $full.split("\n").kv -> $i, $ln {
+        out-line("  " ~ ($i + 1).fmt('%3d') ~ ": $ln");
+    }
+    Nil
 }
