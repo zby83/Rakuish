@@ -30,14 +30,16 @@ shell 语义（展开 / 管道 / heredoc / glob / 算术）在**独立的引擎�
 | `Rakuish::Incomplete`（多行输入判定） | ✅ 13 条断言，MoarVM 全绿 |
 | `Rakuish::Platform`（实现差异隔离层） | ✅ 30 条断言，MoarVM 全绿 |
 | `Rakuish::Eval`（快档求值 + `Out[n]` + 错误渲染） | ✅ 57 条断言，MoarVM 全绿 |
-| `Rakuish::Loop`（交互主循环：分流 / 多行 / magic） | ✅ 94 条断言，MoarVM 全绿 |
+| `Rakuish::Loop`（交互主循环：分流 / 多行 / magic） | ✅ 97 条断言，MoarVM 全绿 |
 | 脚本模式（`rakuish run x.rakuish` / **按 shebang 选解释器**） | ✅ t/43 16 + t/52 14 条断言，MoarVM 全绿 |
 | **`Rakuish::Result`**（`run` → 结果对象 / 链式加工 / `run-pipe` 真管道） | ✅ t/44 26 条断言，MoarVM 全绿 |
-| **`Rakuish::Builtins`**（`cd`/`pwd`/`export`/`unset`/`alias`/`type`/`exit`/`read`/`source`/`test` 归 REPL 宿主） | ✅ t/45 76 条断言，MoarVM 全绿 |
+| **`Rakuish::Builtins`**（`cd`/`pwd`/`export`/`unset`/`alias`/`type`/`exit`/`read`/`source`/`test` 归 REPL 宿主） | ✅ t/45 81 条断言，MoarVM 全绿 |
 | **DSL 糖**（`run … :in('data')` / `Result.paths` / 裸 `run` 直接展示 `.out`） | ✅ t/46 13 + t/47 15 条断言，MoarVM 全绿 |
 | **PATH 补全**（命令 + 内建 + 别名合并去重 / `run` 首参补成带引号 / 按 PATH 串缓存） | ✅ t/48 17 条断言，MoarVM 全绿 |
 | **脚本模式认 shebang**（`rakuish run x.sh` 走 bash / python3，不再当 Raku 求值） | ✅ t/52 14 条断言，MoarVM 全绿 |
 | **脚本模式错误输出无装饰**（stderr 只有「文件:行号」+ 消息，没有 REPL 的分级头 / 出错行 / 提示） | ✅ t/43，MoarVM 全绿 |
+| **`cd -`**（回上一个目录；内建行不再被「未完成格」吃掉；两个实现都同步 `PWD`/`OLDPWD`） | ✅ t/19、t/04，MoarVM 全绿 |
+| **`read -p`** 提示语走 **stderr** 且**只在 stdin 是终端时**打印（bash 语义） | ✅ t/45、对拍 21-readp，MoarVM 全绿 |
 | `Rakuish::Slow`（慢档：真 sh 跑 shell） | ✅ 77 条断言，MoarVM 全绿 |
 | `Rakuish::Shell::Lexer`（引号感知词法） | ✅ t/31，MoarVM 全绿 |
 | `Rakuish::Shell::Parser`（Pipeline / Command / Redirect） | ✅ t/32，MoarVM 全绿 |

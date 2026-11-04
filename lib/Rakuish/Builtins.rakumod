@@ -369,6 +369,20 @@ our sub finish-exit(*@args --> Hash) is export {
 
 # ── read ───────────────────────────────────────────────────────────
 #
+# ⚠ 0.16.7（§10.1 #11）：`read -p` 的提示语语义。
+#
+# bash 的口径：
+#   · 提示语写 **stderr**（不是 stdout）；
+#   · 只有 **stdin 是终端**时才打印（非交互不打印）。
+#
+# 抽成独立函数的原因：`$*IN.t` 在测试里**总是 False**
+#（测试进程没有 tty）——如果写在 `read-into` 里面，
+# “tty 要打印”那一分支就**永远跟不到**（覆盖率为 0）。
+our sub read-prompt-text(Str $prompt, Bool $t --> Str) is export {
+    return q{} unless $prompt.chars and $t;
+    $prompt
+}
+
 # 从标准输入读一行，按 IFS 切词后写进会话变量。
 # REPL 的输入来自行编辑器（不是 $*IN），所以这个内建主要给**脚本**用
 #（`rakuish run.rakuish < data.txt`）——与 bash 一致。
@@ -391,7 +405,14 @@ our sub read-into(*@args --> Hash) is export {
         @names.push: $w;
         $i++;
     }
-    $*OUT.print($prompt) if $prompt.chars;
+    # ⚠ 0.16.7（§10.1 #11）：提示语写 **stderr**（bash 语义：
+    #   `read -p` 的提示语写到 stderr，不是 stdout）
+    #   —— 以前写 stdout ⇒ `rakuish x.rakuish > out.txt` 时
+    #   **提示语进了结果文件**，而不是留在终端上。
+    # ⚠ 而且**只在 stdin 是终端时**打印（bash 语义：非交互不打印提示语）
+    #   —— 实测 bash：`printf 'x\n' | bash -c 'read -p "P: " v'` ⇒ **不打印**。
+    my $shown = read-prompt-text($prompt, $*IN.t);
+    $*ERR.print($shown) if $shown.chars;
     my $line = $*IN.get;
     my $code = $line.defined ?? 0 !! 1;
     my $text = $line.defined ?? $line.Str !! q{};

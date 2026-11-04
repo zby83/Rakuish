@@ -57,6 +57,13 @@ subtest "续行判定：只有 Raku 参与", {
     is needs-more(q{1 +}),       True,  '悬空运算符 -> 续行';
     is needs-more(q{sub f } ~ $LB), True, '未闭合花括号 -> 续行';
     is needs-more(q{1 + 1}),     False, '完整表达式 -> 不续行';
+    # ⚠ 0.16.7（§10.1 #10）：**内建行不续行**。
+    #   `cd -` 的行尾 `-` 会被 `is-incomplete` 当成**悬空操作符**
+    #   ⇒ REPL 等续行 ⇒ Ctrl-D 后打印「已取消这一块（Ctrl-D）」，
+    #   `cd` 根本没执行。内建（cd/pwd/export/read/…）都是单行动作。
+    is needs-more(q{cd -}),      False, 'cd - -> 不续行（内建单行动作）';
+    is needs-more(q{%cd -}),     False, '%cd - -> 不续行（内建单行动作）';
+    is needs-more(q{read -p "P: " v}), False, 'read -p -> 不续行';
     is needs-more(q{}),          False, '空串 -> 不续行';
 }
 

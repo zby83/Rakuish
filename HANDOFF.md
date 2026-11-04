@@ -81,8 +81,8 @@
 |---|---|---|
 | 单元 / 集成回归 | `bash tools/run-all.sh` | **52 个 `.t` ⇒ 问题总数 0** |
 | 真实脚本压测 | `bash tools/stress.sh` | **10 / 10**（0.16.2 起判定标记已修对，见 §7.10） |
-| bash 兼容层对拍 | `bash tools/bash-parity.sh` | 单行构造 **20 / 20 一致，差异 0** |
-| `prove` 口径 | `prove -e raku -Ilib t/` | 52 文件 / **772 条断言 / 0 失败** |
+| bash 兼容层对拍 | `bash tools/bash-parity.sh` | 单行构造 **21 / 21 一致，差异 0** |
+| `prove` 口径 | `prove -e raku -Ilib t/` | 52 文件 / **781 条断言 / 0 失败** |
 
 > ⚠⚠ **接手第一坑（不看这条会以为项目烂了）**：
 > `bin/rakuish-sh` 的 shebang 是 `#!/usr/bin/env raku`，而本机 `raku`
@@ -177,17 +177,17 @@ export PATH=/home/zby/.rakubrew/versions/moar-2026.09/install/bin:$PATH
 cd ~/Rakuish && bash tools/run-all.sh
 #   预期：末行「问题总数（not ok + 非零退出码）: 0」
 
-# 2）prove 口径（看断言总数，772 条）
+# 2）prove 口径（看断言总数，781 条）
 prove -e raku -Ilib t/
 
 # 3）真实脚本压测（10 个 .rakuish，0.16.2 起 10/10 全绿）
 bash tools/stress.sh
 
-# 4）bash 兼容层对拍（20 / 20 一致）
+# 4）bash 兼容层对拍（21 / 21 一致）
 bash tools/bash-parity.sh
 ```
 
-**预期**：`run-all.sh` 问题总数 **0**；`prove` **52 文件 / 772 断言 / 0 失败**；
+**预期**：`run-all.sh` 问题总数 **0**；`prove` **52 文件 / 781 断言 / 0 失败**；
 `stress.sh` **10 / 10**；对拍 **差异 0**。
 
 V 版（已弃用，只要求"还能编译"）：
@@ -2009,6 +2009,79 @@ Two terms in a row across lines (missing semicolon or comma?)
 `stress.sh` **10 / 10**；`bash-parity.sh` **20 / 20 一致**；
 `diff-check.sh` 四个用例文件全 OK。
 
+### 7.15 ✅ 2026-11-04 `cd -` 与 `read -p` 对齐 bash（0.16.7）
+
+§10.1 第 10、11 条一起落地。两条的共同点：都是「**同一个 shell 语义，两套结果**」。
+
+---
+
+#### ① `cd -`：REPL 里根本没执行（不是报错是不执行）
+
+**修前的现象（用户真实反馈）**：在 REPL 里敲
+
+```
+rakuish:~$> cd -
+```
+
+不是报错，而是 **REPL 等待续行**（提示符变成 `....1> `），
+再按 Ctrl-D 才打印「已取消这一块（Ctrl-D）」。
+**`cd` 根本没跑。**
+
+**根因**：`needs-more`（判定「这一格写完了吗」）只排除了
+**magic 行**与 **shell 行**，**没有排除内建行**；而 `cd -` 的行尾 `-`
+被 `is-incomplete` 当成**悬空操作符** ⇒ 判定「还没写完」。
+
+**修法**：`needs-more` 里先把**内建行**排除掉（内建都是单行动作，
+不存在需要续行的情况）。判据用 `strip-prefix` 去掉 `%` 前缀后的
+`builtin-name` —— 这样 `%cd -` 也被排除掉。
+
+⚠ **一个容易误解的点**：`%cd` 实际走的是**内建通道**（`strip-prefix`
+去掉 `%` 后命中 `cd-into`），**不是** `magic-handler` 里那个 `cd` 分支（那个分支
+实际上到不了）。两条路的实现（`cd-into` / `change-dir`）本来就存在
+，本轮把它们**对齐**：
+
+| 要点 | `Builtins.cd-into` | `Loop.change-dir` |
+|---|---|---|
+| `cd -` | ✅ | ✅（本轮补上） |
+| `OLDPWD` 没设置时的报错 | `cd: OLDPWD 没设置` | `cd: OLDPWD 没设置`（逐字相同） |
+| 同步 `PWD` / `OLDPWD` 到 `%*ENV` | ✅ | ✅（本轮补上） |
+
+⚠ `PWD`/`OLDPWD` 为何必须自己维护：引擎是**每条命令重新 spawn** 的
+（靠 `--env-in` / `--env-out` 传状态）。不同步这两个变量，引擎就会看到**旧的**
+`$PWD`。
+
+**回归**：`t/19-cd.t` 新增 4 个 subtest（`cd -` 回返 / `PWD`、`OLDPWD` 同步 /
+`OLDPWD` 没设置时两个实现报错文案逐字相同 / drive 层 `cd -` 与 `%cd -` 都能执行）；
+`t/04-loop.t` 新增 3 条 `needs-more` 断言（内建行不续行）。
+
+---
+
+#### ② `read -p`：提示语走 stderr，且只在 tty 打印
+
+**修前**：提示语写 **stdout** ⇒ `rakuish x.rakuish > out.txt` 时提示语**进了结果文件**，
+而不是留在终端上；而 bash 的 `read -p` 提示语写 **stderr**，且**只在 stdin 是终端时**
+才打印（实测 bash：`printf 'x\n' | bash -c 'read -p "P: " v'` ⇒ **不打印**）。
+
+**修法**：提示语改走 `$*ERR`，并加上 `$*IN.t` 判定。
+为了让**两条分支都能被单测覆盖**（测试进程没有 tty，`$*IN.t` 总是 False），
+抽出了 `Builtins.read-prompt-text($prompt, $t)`：返回要不要打印的提示语文本，两条分支都是**纯函数**。
+
+**对拍**：`tools/bash-parity.sh` 新增用例 `21-readp`（`read -p "P: " v < /dev/null`，
+用 `</dev/null` 是为了**不阻塞**）—— bash 与 rakuish 一致，对拍总数到 **21 / 21**。
+
+**回归**：`t/45-builtins.t` 新增 5 条（3 条 `read-prompt-text` 单测 + 2 条真实调用
+`read-into`：非 tty 时提示语**不打印**、且**不进 stdout**）。
+
+---
+
+**验收**（0.16.7 改完后实测）：§1.3 五步 **全绿** ——
+`run-all.sh` 问题总数 **0**（52 个 `.t` 全带 plan）；
+`prove` **52 文件 / 781 断言 / 0 失败**；
+`stress.sh` **10 / 10**；`bash-parity.sh` **21 / 21 一致**；
+`diff-check.sh` 四个用例文件全 OK。
+
+---
+
 ---
 
 ## 8. 接手方 checklist
@@ -2083,8 +2156,8 @@ Two terms in a row across lines (missing semicolon or comma?)
 | 7 | ~~脚本模式（`rakuish run x.sh`）**不查 shebang** ⇒ `.sh` 被当 Raku 求值（报 `Two terms in a row`）~~ **✅ 0.16.4 已修** | 以前 `rakuish run` 只能跑 `.rakuish`；`.sh` 要走 REPL 里的 `%run`（那条路一直认 shebang） | 脚本模式现在**先看 shebang 再选解释器**：Raku 系 ⇒ Raku，其余 ⇒ 外部解释器（不经 shell，stdout/stderr 直通）；`.sh` / `.bash` 无 shebang ⇒ bash。回归 `t/52-script-shebang.t`（14 条断言）；**G5（`GAPS-P4.md` §2）落地**（§7.12） |
 | 8 | ~~脚本模式的 **stderr 仍带 REPL 装饰**（`提示: 错误只影响这一个 cell；会话还在，输入 _ 可以看上一个结果。`）~~ **✅ 0.16.6 已修** | 与 `PLAN-C.md`「脚本 \| … \| **无装饰，只有程序输出**；出错即停」矛盾 —— 脚本里没有 cell，也没有 `_` | 脚本模式的错误现在**只留「文件:行号」+ 消息正文**；REPL 那套（分级头 / 「» 出错行」/「提示:」）在脚本里**一个字都不出现**（`render-error` 加 `:script` 开关，REPL 侧不动）。回归 `t/43` 新增 8 条断言（§7.14） |
 | 9 | `use v6.d;` 写在**文件中段**不会被 hoist ⇒ `Too late to switch language version` | 与 Raku 语义一致（语言版本只能置首），不是 bug | §2.5 那一行的表述本轮已更正（见 §7.10）；`Script.rakumod` 自己的注释一直是准的 |
-| 10 | `%cd -` **不认 `cd -`**（裸 `cd -` 走 `cd-into`，是认的）⇒ 同一个 shell 语义两种结果 | `%cd -` 报「没有这个目录：-」，还会打印一行 Rakudo deprecation 噪声（`"".IO`，因为 `-` 被当成 stdin/stdout 的文件名） | 两条路都支持 `cd -`（要顺带维护 `OLDPWD`）属**行为补齐**，建议单独一轮；0.16.4 只记录，未改（§7.12） |
-| 11 | 宿主 `read -p` 的**提示语走 stdout**，bash 走 **stderr**（且 bash 只在 tty 打印） | `rakuish x.rakuish > out.txt` 时提示语进了文件而不是终端 ⇒ 输出**去向**不同 | 对齐要改 `Builtins::read-into` 的提示语去向（stdout → stderr），属**输出契约**，建议单独一轮；0.16.4 只记录，未改（§7.12） |
+| 10 | ~~`%cd -` **不认 `cd -`**（裸 `cd -` 走 `cd-into`，是认的）⇒ 同一个 shell 语义两种结果~~ **✅ 0.16.7 已修** | 修前真相比远比来的大：`cd -` / `%cd -` 在 REPL 里**根本没执行**（行尾 `-` 被当悬空操作符 ⇒ REPL 等续行 ⇒ Ctrl-D 后打印「已取消这一块（Ctrl-D）」），而不是报「没有这个目录：-」 | `needs-more` 现在**排除内建行**；`change-dir` 与 `cd-into` 都认 `cd -`、都同步 `PWD`/`OLDPWD`，`OLDPWD` 没设置时报错文案逐字相同（§7.15） |
+| 11 | ~~宿主 `read -p` 的**提示语走 stdout**，bash 走 **stderr**（且 bash 只在 tty 打印）~~ **✅ 0.16.7 已修** | 修前：`rakuish x.rakuish > out.txt` 时提示语进了文件而不是终端；且**不看 stdin 是不是终端** | 提示语改走 **stderr**，且**只在 stdin 是终端时**打印（bash 语义）；抽 `read-prompt-text` 让两条分支都有单测；对拍新增用例 21-readp（§7.15） |
 
 ### 10.2 更大的候选（需产品决策，别自己开工）
 
@@ -2129,7 +2202,7 @@ Two terms in a row across lines (missing semicolon or comma?)
 | 术语 | **cell / 格** = 一次完整输入；**引擎进程** = 跑 shell 语义的子进程；**宿主** = REPL 进程；**L1/L2/L3** = 分层（§5.9）；**委托** = 把整行交给别的引擎跑 |
 | 版本规则 | semver：patch = 修 bug、minor = 新能力、**major = 不兼容**（0.16.0 的脚本模式变更是后者级别的语义变化，见 §7.9.3） |
 | 不要碰 | `v/`（只要求能编译 + selftest）、L1 语义扩展、`Script.rakumod` 里另起一套行号 |
-| 验收口径 | `prove -e raku -Ilib t/` = **52 文件 / 772 断言 / 0 失败**；`run-all.sh` = 问题总数 0；压测 = 10 / 10；对拍 = 20 / 20 |
+| 验收口径 | `prove -e raku -Ilib t/` = **52 文件 / 781 断言 / 0 失败**；`run-all.sh` = 问题总数 0；压测 = 10 / 10；对拍 = 21 / 21 |
 
 ---
 

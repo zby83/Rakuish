@@ -32,6 +32,9 @@ cases=(
 '18-local|f() { local v=in; echo $v; }; v=out; f; echo $v'
 '19-teststr|[ -n "" ] && echo empty || echo nonempty'
 '20-exitcode|false; echo "rc=$?"'
+# 0.16.7（§10.1 #11）：read -p 的提示语去向。
+# `</dev/null` 是为了**不阻塞**（stdin 不是终端时 bash 不打印提示语）。
+'21-readp|read -p "P: " v < /dev/null; echo "v=[$v]"'
 )
 : > "$W"/f; : > "$W"/a.txt; : > "$W"/b.txt
 

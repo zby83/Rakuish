@@ -565,6 +565,16 @@ our sub is-else-continuation(Str $line --> Bool) is export {
 # magic 与 shell 都是单行动作，不参与续行判定。
 our sub needs-more(Str $line --> Bool) is export {
     return False if kind-of($line) ne 'raku';
+    # ⚠ 0.16.7（§10.1 #10）：**内建命令不参与续行判定**。
+    #   `cd -` 的行尾 `-` 会被 `is-incomplete` 当成**悬空操作符**
+    #   ⇒ REPL 等续行 ⇒ Ctrl-D 后打印「已取消这一块（Ctrl-D）」，
+    #   `cd` 根本没执行（实测 0.16.6 及以前）。
+    #   内建（cd/pwd/export/read/…）都是**单行动作**，不存在需要续行的情况。
+    #   ⚠ 去掉 `%` 前缀再判（`strip-prefix`）才能拿到 `%cd -`：
+    #   `kind-of` 的 magic 白名单**没有** `cd`（只有 help/time/load/run/quit/repl/exit/hist/shell/engine），
+    #   所以 `%cd -` 的 kind 是 'raku'，它靠**内建通道**执行（`cd-into`，本来就认 `cd -`）。
+    my Str $bare = strip-prefix($line);
+    return False if builtin-name($bare) ne '';
     is-incomplete($line)
 }
 
@@ -997,6 +1007,20 @@ sub expand-path(Str $s --> Str) {
 
 our sub change-dir(Str $target, Bool :$color = False --> Str) is export {
     my $raw = strip-quotes($target.trim);
+    # ⚠ 0.16.7（§10.1 #10）：`cd -` —— 回上一个目录（bash 行为）。
+    #   以前只有 `Builtins.cd-into`（裸 `cd` / `!cd` / 脚本那条路）认 `-`，
+    #   `%cd` 不认 ⇒ **同一个 shell 语义两套结果**。
+    #   报错措辞与 `cd-into` 逐字一致（0.16.4 的 C1 定的口径）。
+    my $here = $*CWD.absolute.Str;
+    if $raw eq '-' {
+        my $old = (%*ENV<OLDPWD> // q{});
+        if $old eq q{} {
+            return ($color ?? $C-RED !! q{})
+                ~ "cd: OLDPWD 没设置"
+                ~ ($color ?? $C-RESET !! q{});
+        }
+        $raw = $old;
+    }
     $raw = '~' if $raw eq q{};                 # 无参数 → 回家目录
     my $expanded = expand-path($raw);
     # ⚠ **归一化**（0.16.3 修）：上面拼出来的是**字面路径**，会带 `..` 与重复斜杠
@@ -1031,6 +1055,17 @@ our sub change-dir(Str $target, Bool :$color = False --> Str) is export {
             ~ ($color ?? $C-RESET !! q{});
     }
     $*CWD = $abs;   # 同步变量（rakupp 上 $*CWD= 不改进程目录，仅更新变量）
+
+    # ⚠ 0.16.7（§10.1 #10）：**同步 PWD / OLDPWD**（与 `cd-into` 一致）。
+    #   以前 `change-dir` 从不碰这两个 ⇒ 引擎（**每条命令重新 spawn**，
+    #   靠 `--env-in` / `--env-out` 传状态）看到的 `$PWD` 一直是**旧的**，
+    #   `cd -` 更是压根不认。
+    #   ⚠ 用**动态 key** 赋值（字面 key 在 rakupp 上会静默失效 —— 与 cd-into 同理）。
+    my $k-old = 'OLDPWD';
+    my $k-pwd = 'PWD';
+    %*ENV{$k-old} = $here;
+    %*ENV{$k-pwd} = $abs;
+
     return ($color ?? $C-GREEN !! q{})
         ~ "cd → " ~ $*CWD.Str
         ~ ($color ?? $C-RESET !! q{});

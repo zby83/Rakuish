@@ -112,6 +112,60 @@ subtest "C1：两处 cd 实现的报错文案一致", {
     is $b1, %b2<err>, '两处文案逐字相同（不是目录）';
 };
 
+# ── 0.16.7（§10.1 #10）：`cd -` ──────────────────────────────────
+#
+# 以前 `cd -` 在 REPL 里**根本没执行**：行尾的 `-` 被 `is-incomplete`
+# 当成**悬空操作符** ⇒ REPL 判定「本格没写完」 ⇒ 等续行
+# ⇒ Ctrl-D 后打印「已取消这一块（Ctrl-D）」，`cd` 哪根没跑。
+# 根因在 `needs-more`：它只排除了 magic 与 shell 行，**没排除内建行**。
+#
+# 另外：`cd -` 需要 `OLDPWD`，而 `OLDPWD` 是我们自己维护的
+#（`cd-into` / `change-dir` 都要同步它）——不能依赖 bash 的继承。
+subtest "0.16.7：cd - 回上一个目录", {
+    change-dir('/tmp');
+    my $back = $*CWD.Str;
+    change-dir('/usr');
+    ok $*CWD.Str ne $back, '先切走';
+    my $r = change-dir('-');
+    ok $r.contains('cd →'), 'cd - 成功';
+    is $*CWD.Str, $back, 'cd - 回到上一个目录';
+};
+
+subtest "0.16.7：cd - 的 PWD / OLDPWD 同步", {
+    change-dir('/tmp');
+    is %*ENV<PWD>, '/tmp', 'PWD 跟着走';
+    ok (%*ENV<OLDPWD> // q{}).chars, 'OLDPWD 被写入';
+    my $old = %*ENV<OLDPWD>;
+    change-dir('-');
+    is %*ENV<PWD>, $old, 'cd - 之后 PWD 回到 OLDPWD';
+};
+
+subtest "0.16.7：OLDPWD 没设置时报错（与 cd-into 逐字一致）", {
+    my $keep = %*ENV<OLDPWD>;
+    %*ENV<OLDPWD> = q{};
+    my $r = change-dir('-');
+    ok $r.contains('cd: OLDPWD 没设置'), 'change-dir 报错';
+    my %h = cd-into('-');
+    is %h<err>, 'cd: OLDPWD 没设置', 'cd-into 报错（文案逐字相同）';
+    %*ENV<OLDPWD> = $keep;
+};
+
+subtest "0.16.7：drive 层：cd - 与 %cd - 都能执行", {
+    change-dir('/tmp');
+    my $back = $*CWD.Str;
+    change-dir('/usr');
+    my $s1 = run-capture('cd -');
+    ok $s1.text.contains('cd →'), 'cd - 执行了（不是等续行）';
+    is $*CWD.Str, $back, '回到上一个目录';
+
+    change-dir('/tmp');
+    my $back2 = $*CWD.Str;
+    change-dir('/usr');
+    my $s2 = run-capture('%cd -');
+    ok $s2.text.contains('cd →'), '%cd - 执行了';
+    is $*CWD.Str, $back2, '%cd - 回到上一个目录';
+};
+
 # 复位，避免本进程遗留非预期 cwd
 change-dir($start);
 done-testing;

@@ -34,6 +34,32 @@ sub run-capture(*@script, Bool :$color = False --> Sink) {
 }
 
 # ── 1. 白名单与边界 ────────────────────────────────────────────────
+# ── 0.16.7（§10.1 #11）：read -p 提示语的去向与打印条件 ──────────
+#
+# 以前提示语写 **stdout** ⇒ `rakuish x.rakuish > out.txt` 时提示语进了
+# 结果文件（bash 写的是 stderr）；且**不看 stdin 是不是终端**——
+# bash 只在交互时打印（`printf 'x\n' | bash -c 'read -p "P: " v'` 不打印）。
+# ⚠ 这里不能用 subtest：`$*IN` / `%*ENV` 这类动态变量在子线程里拿不到。
+is read-prompt-text('P: ', False), q{},   '非 tty：不打印提示语（bash 语义）';
+is read-prompt-text('P: ', True),  'P: ', 'tty：打印提示语';
+is read-prompt-text(q{}, True),     q{},   '没提示语就不打印';
+
+class ErrSink {
+    has $.buf = q{};
+    method print($s --> Nil) { $!buf ~= $s.Str; Nil }
+    method say($s --> Nil)   { $!buf ~= $s.Str ~ "\n"; Nil }
+    method text(--> Str)     { $!buf }
+}
+
+{
+    my $fh = open('/dev/null');
+    temp $*IN  = $fh;
+    temp $*ERR = ErrSink.new;
+    my %h = read-into('-p', 'P: ', 'v');
+    is $*ERR.text, q{}, '非 tty 时提示语**不打印**（不进 stderr）';
+    ok !(%h<out>.contains('P: ')), '提示语不进 stdout（输出里没有提示语）';
+}
+
 is builtin-name('cd /tmp'),        'cd',    'cd 归宿主';
 is builtin-name('  pwd  '),        'pwd',   '前导空白不影响';
 is builtin-name('export A=1'),     'export','export 归宿主';
