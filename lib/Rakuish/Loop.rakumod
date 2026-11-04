@@ -471,8 +471,35 @@ our sub kind-of(Str $line --> Str) is export {
 # 去掉前缀得到命令体。magic 后面可能还带参数（`%load f.txt`），
 # 所以只去前缀、不动其余部分。
 # `ls` / `ll` 内建（不带 flag 时列目录、上色）。带 flag 的交给真 ls。
+# `ls` / `ll` 内建：这一格是不是 ls？**参数是什么？**
+#
+# ⚠⚠ 参数必须**返回出来**，不能指望 `$0` 往外传：
+#   match 对象变量（`$0`）是**词法作用域**的 —— 在本 sub 里做匹配，
+#   调用方的 `$0` **纹丝不动**（实测：调用前后都是 Nil）。
+#   0.16.0（P5-1 重构）把正则从 `drive` 里抽进本 sub 之后，
+#   `drive` 里的 `my $rest = ($0 // q{}).Str.trim;` 就永远拿到空串
+#   ⇒ **`ls <某个文件>` 的参数被静默吃掉**，一律退化成「列当前目录」
+#   （连 `ls -la` 的 flag 检查也跟着形同虚设）。0.16.5 修。
+#
+# 返回：不是 ls 这一格 ⇒ Nil；是 ls ⇒ 参数文本（`ls` 无参数时是空串）。
+our sub ls-arg(Str $src --> Str) is export {     # Nil = 不是 ls 这一格
+    # ⚠⚠ **不要用 `$0`**（match 对象变量）拿捕获组，两个坑：
+    #   ① 它是**块作用域**的 —— 匹配在别的 sub 里做，调用方**拿不到**
+    #      （0.16.0 起 `ls` 的参数被静默吃掉，就是这个原因）；
+    #   ② 它还会被**语句修饰符**（`unless`）的块**还原** ⇒ 偶尔是 Nil
+    #      （实测抛 "Use of Nil in string context"）。
+    #   ⇒ 用 `match` 的**返回值**拿：`.list`（= 全部捕获组的值）。
+    #   ⚠ 索引口径（实测）：`.list` / `.caps` 是**捕获组**（**不含整段匹配**），
+    #     `$m[0]` = 第一个捕获组；`$m[1]` 在只有一个捕获组时是 **Nil**。
+    my $m = $src.match(/^ \s* [ 'ls' | 'll' ] [ \s+ (.*?) ]? \s* $/);
+    return Nil unless $m;
+    my @caps = $m.list;
+    return q{} if @caps.elems == 0;          # `ls`（无参数）⇒ 空串
+    @caps[0].Str;
+}
+
 our sub ls-cell(Str $src --> Bool) is export {
-    so $src ~~ /^ \s* [ 'ls' | 'll' ] [ \s+ (.*?) ]? \s* $/
+    so ls-arg($src).defined;
 }
 
 # P5-1：这一格是不是**真的**交给 Raku 求值？
@@ -1021,26 +1048,41 @@ sub human-size(Int $bytes --> Str) {
 }
 
 our sub list-dir-colored(Str $arg, Bool :$long = False, Bool :$color = False --> Str) is export {
-    my $raw = $arg.trim;
-    my $dir = $raw eq q{}
+    my $raw = strip-quotes($arg.trim);
+    # ⚠ 0.16.5：目标**可以是文件** —— `ls <文件>` 打印它自己（bash 行为）。
+    #   以前一律当目录处理，文件 ⇒ 报「不是目录或不存在」；
+    #   而在 `drive` 那一层参数还没传进来之前，更是直接列当前目录。
+    my $exp = $raw eq q{} ?? q{} !! expand-path($raw);
+    my $target = $exp eq q{}
         ?? $*CWD
         !! do {
-            my $exp = expand-path($raw);
-            $exp.IO.is-absolute ?? $exp.IO !! $*CWD.add($exp)
+            my $e = $exp.IO;
+            $e.is-absolute ?? $e !! $*CWD.add($e)
         };
-    unless $dir.d {
-        return ($color ?? $C-RED !! q{}) ~ "ls: 不是目录或不存在: {$dir.Str}"
+    unless $target.e {
+        return ($color ?? $C-RED !! q{}) ~ "ls: 没有这个文件或目录：{$exp}"
              ~ ($color ?? $C-RESET !! q{});
     }
-    my @entries = $dir.dir
-        .grep(-> $e { !$e.basename.starts-with(q{.}) })
-        .sort(*.basename);
-    if @entries.elems == 0 {
-        return ($color ?? $C-DIM !! q{}) ~ "(空目录)" ~ ($color ?? $C-RESET !! q{});
+    # 每行 = [IO::Path, 显示名]
+    my @rows;
+    if $target.d {
+        for $target.dir
+            .grep(-> $e { !$e.basename.starts-with(q{.}) })
+            .sort(*.basename) -> $e {
+            @rows.push([$e, $e.basename]);
+        }
+        if @rows.elems == 0 {
+            return ($color ?? $C-DIM !! q{}) ~ "(空目录)" ~ ($color ?? $C-RESET !! q{});
+        }
+    }
+    else {
+        # 文件 / 符号链接：打印**它自己**。显示用户写的那个路径（与 bash 一致：
+        # `ls /tmp/x.txt` 打印 `/tmp/x.txt`，不是 `x.txt`）。
+        @rows.push([$target, $exp]);
     }
     my @lines;
-    for @entries -> $e {
-        my $name = $e.basename;
+    for @rows -> $row {
+        my ($e, $name) = $row;
         my ($c, $glyph);
         if $e.l { $c = 'cyan';           $glyph = '@' }
         elsif $e.d { $c = 'bold blue'; $glyph = '/' }
@@ -1845,12 +1887,32 @@ our sub drive(&read-line, Bool :$color = True,
         # ── ls/ll 内建：彩色目录列表（纯白太丑）──
         if ls-cell($src) {
             my $cmd  = $src.words[0];
-            my $rest = ($0 // q{}).Str.trim;
+            # ⚠ 参数要从 `ls-arg` **拿回来**（0.16.5 修）：
+            #   以前这里写的是 `($0 // q{}).Str.trim`，而 `$0` 是词法作用域的
+            #   ⇒ 抽进 `ls-cell` 之后永远是空串 ⇒ 参数被静默吃掉。
+            my $rest = (ls-arg($src) // q{}).Str.trim;
             # **带 flag 就不拦**：交给真实 ls（ls-colorize 会自动补 --color=always）。
             # 内建只负责「列一个目录」这件它做得好的事；之前把 `-la`
             # 当成目录名去 list，报错的原文是 `ls: 不是目录或不存在: /tmp/-la`
             # （实测发现，且我曾在 %help 里误写过「带选项也走内建」）。
             if $rest ne q{} and $rest.starts-with(q{-}) {
+                shell-dispatch($src);
+                log-parts(@parts);
+                $session.advance;
+                next;
+            }
+            # ⚠ **多个目标也交给真 ls**（0.16.5）：内建只处理「一个目标」。
+            #   `ls a b`、带空格的路径（`ls "my file.txt"`）都交给 bash
+            #   —— 它对带引号的路径处理得更对（我们这里只是文本切分）。
+            if $rest.words.elems > 1 {
+                shell-dispatch($src);
+                log-parts(@parts);
+                $session.advance;
+                next;
+            }
+            # ⚠ **带 glob 字符也交给真 ls**（0.16.5）：`ls *.txt` 要的是
+            #   **shell 的通配**（真 ls 前面由 bash 展开），内建不会展开。
+            if $rest.contains(q{*}) or $rest.contains(q{?}) or $rest.contains(q{[}) {
                 shell-dispatch($src);
                 log-parts(@parts);
                 $session.advance;
