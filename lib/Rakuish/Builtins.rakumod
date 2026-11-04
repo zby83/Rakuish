@@ -190,7 +190,12 @@ our sub cd-into(Str $arg --> Hash) is export {
     return { code => 1, out => q{}, err => 'cd: HOME 没设置' } if $target eq q{};
 
     my $here = $*CWD.absolute.Str;
-    my $want = $target.IO.is-absolute ?? $target.IO !! $*CWD.add($target);
+    # ⚠ **归一化**（0.16.3 修）：拼出来的字面路径带 `..` 与重复斜杠
+    #   （`cd ..` ⇒ `/home/zby/..`），而 CORE `chdir` 会**原样**把它写进 `$*CWD`
+    #   ⇒ 提示符与 `PWD` 一直是脏路径。`.resolve` 消掉 `.` / `..` / 重复斜杠，
+    #   符号链接按实际位置解析（与内核 chdir 的落点一致）。
+    my $raw-want = $target.IO.is-absolute ?? $target.IO !! $*CWD.add($target);
+    my $want = (try $raw-want.resolve) // $raw-want;
 
     unless $want.e {
         return { code => 1, out => q{}, err => "cd: 没有这个目录：{$target}" };
@@ -199,7 +204,7 @@ our sub cd-into(Str $arg --> Hash) is export {
         return { code => 1, out => q{}, err => "cd: 不是目录：{$target}" };
     }
 
-    my $abs = $want.absolute.Str;
+    my $abs = $want.Str;          # 已经是归一化后的绝对路径
     my $ok = try { chdir($abs); True };
     unless $ok {
         return { code => 1, out => q{}, err => "cd: 进不去：{$target}" };

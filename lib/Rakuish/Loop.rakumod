@@ -967,7 +967,13 @@ our sub change-dir(Str $target, Bool :$color = False --> Str) is export {
     my $raw = strip-quotes($target.trim);
     $raw = '~' if $raw eq q{};                 # 无参数 → 回家目录
     my $expanded = expand-path($raw);
-    my $abs = $expanded.IO.is-absolute ?? $expanded.IO !! $*CWD.add($expanded);
+    # ⚠ **归一化**（0.16.3 修）：上面拼出来的是**字面路径**，会带 `..` 与重复斜杠
+    #   （`cd ..` ⇒ `/home/zby/..`；`cd ../..` ⇒ `/home/zby/../..//..`）——
+    #   拿它当 cwd，提示符、`pwd`、`PWD` 就一直挂着脏路径（用户实测截图）。
+    #   `.resolve` 消掉 `.` / `..` / 重复斜杠，并把符号链接解析成实际位置
+    #   （与内核 chdir 的落点一致）。解析不了就原样返回（目标不存在由 `.d` 兜底）。
+    my $raw-abs = $expanded.IO.is-absolute ?? $expanded.IO !! $*CWD.add($expanded);
+    my $abs = (try $raw-abs.resolve) // $raw-abs;
     unless $abs.d {
         return ($color ?? $C-RED !! q{})
             ~ "cd: 不是目录或不存在: $expanded"
@@ -975,6 +981,8 @@ our sub change-dir(Str $target, Bool :$color = False --> Str) is export {
     }
     # 真正的 chdir 系统调用：MoarVM 上 $*CWD= 会顺带 chdir，rakupp 上不会，
     # 故两后端统一用 native chdir 切换进程目录，再同步 $*CWD 变量供提示符显示
+    # ⚠ 同步的是**归一化后**的 `$abs`（0.16.3 起）—— 以前同步的是拼出来的字面路径，
+    #   于是提示符会一直显示 `/home/zby/..` 这种脏路径。
     my $rc = chdir-native($abs.Str);
     if $rc != 0 {
         return ($color ?? $C-RED !! q{})

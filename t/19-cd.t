@@ -54,6 +54,39 @@ subtest "drive 拦截：相对路径 cd", {
     ok $s.text.contains('cd →'), 'cd .. 生效';
 };
 
+# ── 0.16.3：相对路径必须**归一化** ──────────────────────────────────────
+# 以前 `cd ..` 停在 `/tmp/..`、`cd ../..` 拼出 `/home/zby/../..//..` ——
+# 提示符、`pwd`、`PWD` 一直挂着脏路径（用户实测截图）。bash 的行为是
+# `cd ..` 之后 `pwd` 打印父目录本身，所以这里锁「归一化」而不是「能进」。
+subtest "相对路径 cd 归一化：裸 cd", {
+    change-dir('/tmp');
+    my $s = run-capture('cd ..');
+    is $*CWD.Str, '/', 'cd .. 落在父目录本身，不是 /tmp/..';
+    ok !$s.text.contains('/tmp/..'), "输出里不残留未归一化的路径：{$s.text}";
+};
+
+subtest "相对路径 cd 归一化：多段相对路径", {
+    change-dir('/tmp');
+    my $s = run-capture('cd ../..');
+    is $*CWD.Str, '/', 'cd ../.. 落在 /';
+    ok !$s.text.contains('//'), "输出里没有双斜杠：{$s.text}";
+};
+
+subtest "相对路径 cd 归一化：%cd（走 change-dir 那条路）", {
+    change-dir('/tmp');
+    my $s = run-capture('%cd ..');
+    is $*CWD.Str, '/', '%cd .. 落在父目录本身';
+    ok !$s.text.contains('/tmp/..'), "输出里不残留未归一化的路径：{$s.text}";
+};
+
+subtest "相对路径 cd 归一化：change-dir 直接调用", {
+    change-dir('/tmp');
+    my $m = change-dir('..');
+    ok $m.contains('cd →'), '返回成功信息';
+    is $*CWD.Str, '/', 'change-dir("..") 落在父目录本身';
+    ok !$m.contains('/tmp/..'), "输出里不残留未归一化的路径：{$m}";
+};
+
 # 复位，避免本进程遗留非预期 cwd
 change-dir($start);
 done-testing;
