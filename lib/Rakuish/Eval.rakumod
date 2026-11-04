@@ -281,6 +281,21 @@ our sub __eval-wrap($v) { EvalWrap.new(:value($v)) }
 # （`if test('-f', $f) {…}`）时，有个同名的 Raku 版最顺手；
 # 而裸写 `pwd` / `test -f x` 这类**命令行形态**由宿主内建拦（Builtins），
 # 走不到这里。两套入口共用一份实现（Builtins 里的 sub），语义不会漂。
+# ── ENV ↔ 动态变量桥接（方案 A 统一命名空间）────────────────
+#
+# 每次 eval-cell 重建 do 块 → 这些绑定每次都重新求值 → 自动读到
+#   最新的 %*ENV（export 之后下次 eval 立即可见；unset 之后变 Nil）。
+#
+# 为什么不在外层用 state/our 存一份快照：Raku 里写 export 改的是
+#   %*ENV，快照会 stale；而且每次只绑 10 来个变量，开销可以忽略。
+#
+# 为什么挑这几个：bash 程序员**真会敲**的那批。`export` / `my_var`
+#   之外最常见的就是读环境：PATH/PWD 改路径、TERM/LANG 调环境、
+#   EDITOR/VISUAL 改编辑器、HOSTNAME 取主机名。
+#
+# 注意：$*HOME / $*USER Raku 内置已有值，这里就不重复绑了。
+#       $*UID / $*GID / $*VERSION / $*OS Raku 声称有但实测 Nil，
+#       不在这里浪费绑定槽位。
 my constant DSL-PRELUDE = q:to/PRE/;
     sub run(*@a, *%n) { Rakuish::Result::run(|@a, |%n) }
     sub run-pipe(*@a, *%n) { Rakuish::Result::run-pipe(|@a, |%n) }
@@ -288,6 +303,23 @@ my constant DSL-PRELUDE = q:to/PRE/;
     sub test(*@a --> Bool) { Rakuish::Builtins::test-args(|@a) }
     sub type(Str $w --> Str) { Rakuish::Builtins::type-of($w) }
     sub exit(Int $code = 0 --> Nil) { Rakuish::Eval::ExitRequest.new(:$code).throw }
+    # C3: run 便捷变体 — 省掉 .out / .ok / .out.lines 样板
+    sub run-lines(*@a, *%n) { Rakuish::Result::run(|@a, |%n).out.lines }
+    sub run-out(*@a, *%n)   { Rakuish::Result::run(|@a, |%n).out }
+    sub run-ok(*@a, *%n)    { Rakuish::Result::run(|@a, |%n).ok }
+    # ENV → 动态变量桥接（每次 eval 重建，自动读最新值）
+    my $*PATH    := (%*ENV<PATH>    // Nil);
+    my $*PWD     := (%*ENV<PWD>     // Nil);
+    my $*OLDPWD  := (%*ENV<OLDPWD>  // Nil);
+    my $*SHELL   := (%*ENV<SHELL>   // Nil);
+    my $*TERM    := (%*ENV<TERM>    // Nil);
+    my $*LANG    := (%*ENV<LANG>    // Nil);
+    my $*LC_ALL  := (%*ENV<LC_ALL>  // Nil);
+    my $*EDITOR  := (%*ENV<EDITOR>  // Nil);
+    my $*VISUAL  := (%*ENV<VISUAL>  // Nil);
+    my $*HOSTNAME:= (%*ENV<HOSTNAME>// Nil);
+    my $*LOGNAME := (%*ENV<LOGNAME> // Nil);
+    my $*DISPLAY := (%*ENV<DISPLAY> // Nil);
     PRE
 
 # ── EVAL 壳子的拼装（唯一定义点）────────────────────────────────────
@@ -321,8 +353,25 @@ sub prefix-lines(Bool :$noworries = False --> Int) {
     $p.chars ?? $p.comb("\n").elems !! 0
 }
 
+# ── C2: $[VAR] → %*ENV<VAR> 预处理 ─────────────────────────────
+# 在源码进 EVAL 之前扫一遍，把 $[HOME] / $[PATH] 这种语法替换成 %*ENV<VAR>。
+#
+# 为什么是预处理：比自定义 term grammars 简单得多，且零副作用。
+#
+# 匹配规则：
+#   · $[ 后必须是字母或下划线开头的单词字符组 → 替换成 %*ENV<...>
+#   · $[数字开头]（如 $[1]、$[0..3]）是合法 Raku 数组索引 → 不匹配
+#
+# 在字符串/正则/注释内的 $[VAR] 也会被替换——但这些上下文里的
+# $[VAR] 本来就是语法错误（Raku 不认识），替换成 %*ENV<VAR> 反而能跑。
+our sub expand-shell-env-brackets(Str $src --> Str) is export {
+    return $src unless $src.contains('$[');
+    $src.subst(:g, / '$[' $<name>=(<[A..Z a..z _]> \w*) ']' /,
+               -> $/ { '%*ENV<' ~ $<name>.Str ~ '>' })
+}
+
 sub wrap-eval-source(Str $src, Bool :$noworries = False --> Str) {
-    eval-prefix(:$noworries) ~ $src ~ "\n"
+    eval-prefix(:$noworries) ~ expand-shell-env-brackets($src) ~ "\n"
         ~ '}; Rakuish::Eval::__eval-wrap($__rakuish-eval)'
 }
 
@@ -864,22 +913,34 @@ sub highlight-token(Str $line, Str $tok, Bool $color --> Str) {
 # 追加一句"下一步建议"。不是猜错误原因，而是给可操作的下一步。
 our sub hint-for(CellResult $r --> Str) {
     my $m = clean-message($r.error);
-    # 同一个意思、两种措辞：MoarVM 说 `Undeclared routine:`，
-    # rakupp 说 `Undefined routine '...'`。提示逻辑要同时认这两个。
+    my $src = $r.source // q{};
+
+    # Undeclared routine: 先查 shell 特征，给针对性建议
     if $m ~~ /Undeclared\s+routine|Undefined\s+routine|not\s+declared|never\s+declared/ {
-        return '这个名字不存在。如果是 shell 命令，在前面加 ! 试试。';
+        my $first = ($src.words[0] // q{});
+        if $first eq any(<export unset cd alias type pwd history source clear>) {
+            return q["%s" 是 shell 内建，加 ! 前缀：!%s].sprintf($first, $src);
+        }
+        if $src ~~ / \| | \> | \< / {
+            return q[这行像 shell 管道/重定向，加 ! 前缀：!%s].sprintf($src);
+        }
+        return q[这个名字不存在。如果是 shell 命令，在前面加 ! 试试：!%s].sprintf($src);
     }
+
     if $m ~~ /does\s+not\s+support\s+associative|Positional|out\s+of\s+range|index\s+out/ {
-        return '下标用错了容器：数组用 @a[0]，哈希才用 %h<key>。';
+        return q[下标用错了容器：数组用 @a[0]，哈希才用 %h<key>。];
     }
     if $m ~~ /Cannot\s+convert|does\s+not\s+support|expected\s+.+but\s+got|Type\s+check/ {
-        return '类型不匹配：检查运算符/调用两边的类型，必要时显式 coerce（如 +$x、~$x）。';
+        return q[类型不匹配：检查运算符/调用两边的类型，必要时显式 coerce（如 +$x、~$x）。];
     }
-    if $m ~~ /parse|Missing\s+required\s+term|Unexpected|Confused/ {
-        return '语法不完整或有错 —— 可以补全这一行，或在行首加 ! 改用 shell。';
+    if $m ~~ /parse|Missing\s+required\s+term|Unexpected|Confused|Two\s+terms/ {
+        if $src ~~ / \| | \> / {
+            return q[这行有 shell 语法特征，加 ! 前缀试试：!%s].sprintf($src);
+        }
+        return q[语法不完整或有错 —— 可以补全这一行，或在行首加 ! 改用 shell。];
     }
     if $m ~~ /unterminated|find\s+final|couldn.t\s+find/ {
-        return '引号（或括号）没闭合。';
+        return q[引号（或括号）没闭合。];
     }
-    '错误只影响这一个 cell；会话还在，输入 _ 可以看上一个结果。';
+    q[错误只影响这一个 cell；会话还在，输入 _ 可以看上一个结果。];
 }
