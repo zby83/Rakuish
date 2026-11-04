@@ -61,6 +61,30 @@ class Parsed is export {
     has Str  $.unsupported = q{};
 }
 
+# ── shell 保留字（控制流）────────────────────────────────
+#
+# bash 把这些词当作**保留字**：出现在**命令位置**时，后面的 `;`
+# `then` `do` 不是普通的「命令分隔符」，而是**复合命令**的一部分。
+#
+# ⚠ native 后端**不实现控制流**。以前这些行会被当成
+#   「一条名叫 `if` 的命令」⇒ spawn 失败 ⇒ stderr 冒
+#   `if: command not found` / `then: command not found` / `fi: command not found`（三行噪声），
+#   stdout 空、退出码 127 ⇒ **看起来跑了，其实什么都没跑**。
+#
+# ⇒ 按项目规矩「半懂半猜比不支持更坏」：识别出来就**明确报不支持**
+#   （退出码 2 + 「不支持」 + 委托提示），而不是被当成普通命令。
+#
+# ⚠ 不收 `in`：`in` 只在 `for x in ...` 的**中部**才是保留字，
+#   而它作为**第一个词**时可能是用户的命令名 ⇒ 不拦。
+# ⚠ 不收 `time`：bash 的 `time` 是关键字，但 `/usr/bin/time` 存在且语义接近 ⇒ 不拦。
+our sub reserved-word(Str $w --> Str) is export {
+    return $w if $w eq 'if'  or $w eq 'then' or $w eq 'else' or $w eq 'elif'
+              or $w eq 'fi'  or $w eq 'case' or $w eq 'esac' or $w eq 'for'
+              or $w eq 'while' or $w eq 'until' or $w eq 'do'  or $w eq 'done'
+              or $w eq 'select' or $w eq 'function' or $w eq 'coproc';
+    q{}
+}
+
 # 词是不是纯数字（用于 `2>&1` 的 fd 前缀识别）。
 # 注意不能用正则：`$s ~~ /^\d+$/` 在两个实现上都能用，但**纯数字判定**
 # 用 `.comb` 更省事，也避免"正则语义两后端可能不同"这条通用坑。
@@ -240,6 +264,15 @@ our sub parse(List $tokens --> Parsed) is export {
                 # 实测两个后端行为一致。`my @x = @y;` 是真拷贝。
                 my @a-snap = @args;
                 my @r-snap = @redirs;
+                # ⚠ 0.17.0（§10.2-2）：命令位置出现 **shell 保留字**（控制流）
+                #   ⇒ 整行判「不支持」（不是当成普通命令跑出一堆
+                #   `command not found`）。详见 `reserved-word` 的说明。
+                if @a-snap.elems {
+                    my $rw = reserved-word(@a-snap[0].Str);
+                    $bad = 'shell 保留字（控制流）：' ~ $rw if $rw ne q{};
+                    # bash 的算术命令 `(( … ))` 也是保留语法 ⇒ 明确报不支持
+                    $bad = 'shell 算术命令：(( … ))' if @a-snap[0].Str.starts-with('((');
+                }
                 @cmds.push: Command.new(:args(@a-snap), :redirs(@r-snap));
             }
             @args = ();
@@ -274,7 +307,14 @@ our sub parse(List $tokens --> Parsed) is export {
 
     # 收尾
     if @args.elems > 0 or @redirs.elems > 0 {
-        @cmds.push: Command.new(:args(@args), :redirs(@redirs));
+        my @a-snap = @args;
+        my @r-snap = @redirs;
+        if @a-snap.elems {
+            my $rw = reserved-word(@a-snap[0].Str);
+            $bad = 'shell 保留字（控制流）：' ~ $rw if $rw ne q{};
+            $bad = 'shell 算术命令：(( … ))' if @a-snap[0].Str.starts-with('((');
+        }
+        @cmds.push: Command.new(:args(@a-snap), :redirs(@r-snap));
     }
     if @cmds.elems > 0 {
         my @c-snap = @cmds;              # 同上：先拷贝

@@ -37,6 +37,7 @@ shell 语义（展开 / 管道 / heredoc / glob / 算术）在**独立的引擎�
 | **DSL 糖**（`run … :in('data')` / `Result.paths` / 裸 `run` 直接展示 `.out`） | ✅ t/46 13 + t/47 15 条断言，MoarVM 全绿 |
 | **PATH 补全**（命令 + 内建 + 别名合并去重 / `run` 首参补成带引号 / 按 PATH 串缓存） | ✅ t/48 17 条断言，MoarVM 全绿 |
 | **脚本模式认 shebang**（`rakuish run x.sh` 走 bash / python3，不再当 Raku 求值） | ✅ t/52 14 条断言，MoarVM 全绿 |
+| **native 后端语义对齐矩阵**（99 条 bash 构造：**一致 / 明确不支持**两档，**0 静默不同**；清单入对拍每次验收都回归） | ✅ `tools/native-scan.sh` + [`docs/NATIVE-PARITY.md`](docs/NATIVE-PARITY.md)，MoarVM 全绿 |
 | **脚本模式错误输出无装饰**（stderr 只有「文件:行号」+ 消息，没有 REPL 的分级头 / 出错行 / 提示） | ✅ t/43，MoarVM 全绿 |
 | **`cd -`**（回上一个目录；内建行不再被「未完成格」吃掉；两个实现都同步 `PWD`/`OLDPWD`） | ✅ t/19、t/04，MoarVM 全绿 |
 | **`read -p`** 提示语走 **stderr** 且**只在 stdin 是终端时**打印（bash 语义） | ✅ t/45、对拍 21-readp，MoarVM 全绿 |
@@ -71,7 +72,7 @@ shell 语义（展开 / 管道 / heredoc / glob / 算术）在**独立的引擎�
 | 命令高亮 / 值渲染 / 颜色开关 / 词法作用域 | ✅ t/15、t/17、t/21、t/16 |
 | 启动器冒烟（shebang / 可执行位 / 语法检查） | ✅ t/14 |
 
-**测试规模**：52 个 `.t`、**772 条断言**（prove 口径），`bash tools/run-all.sh` 全绿
+**测试规模**：53 个 `.t`、**789 条断言**（prove 口径），`bash tools/run-all.sh` 全绿
 （问题总数 = 0）。
 
 自写的多行判定不是权宜之计：**Raku 实现在这件事上都靠不住** —— 它既没有

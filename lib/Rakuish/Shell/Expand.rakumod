@@ -729,12 +729,30 @@ our sub expand-frags(Str $s, Hash $over = Hash.new,
     #   所以操作数用这个入口重新展开一遍。
     my $mode = $heredoc ?? 'double' !! $start-mode;
 
+    # ⚠ 0.17.0（§10.2-2）：**引号段是空的时候，要补一个空片段**。
+    #
+    # 为什么：bash 里 `echo ""` 是**一个空参数**（不是「没有参数」）：
+    #   `echo ""` 输出一个空行；`[ -n "" ]` 判定为**假**（非空）。
+    # ⚠ 之前引号**本身不产生片段**⇒ `""` 这个词根本不存在
+    #   ⇒ 空参数被**静默丢掉**。后果：`[ -n "" ]` 变成 `[ -n ]`
+    #   → 单参数测试「非空字符串 -n」⇒ **恒为真**（bash 是假）。
+    #   这是**静默分歧**（两边都「成功」，结果不一样）。
+    #
+    # 判据：进入引号段时记下片段数；退出时若**一片段都没产生**
+    #   ⇒ 这是一个**显式的空引号参数**⇒ 补一个空片段。
+    # ⚠ `"$EMPTY"` 只产生**一个空文本**片段（变量为空）——那也是空参数，应保留。
+    my $q-start = -1;
+
     while $i < $n {
         my $c = @ch[$i];
 
         # ── 单引号段 ──────────────────────────────────────────────
         if $mode eq 'single' {
-            if $c eq $SQUOTE { $mode = 'bare' }
+            if $c eq $SQUOTE {
+                # ⚠ 0.17.0（§10.2-2）：引号段是空的时候补一个空片段（见文件头备注）
+                @frags.push: Frag.new(:text(q{}), :inert(True)) if @frags.elems == $q-start;
+                $mode = 'bare';
+            }
             else { @frags.push: Frag.new(:text($c), :inert(True)) }
             $i++;
             next;
@@ -749,6 +767,8 @@ our sub expand-frags(Str $s, Hash $over = Hash.new,
                     $i++;
                     next;
                 }
+                # ⚠ 0.17.0：空双引号也是**一个空参数**（见文件头备注）
+                @frags.push: Frag.new(:text(q{}), :inert(True)) if @frags.elems == $q-start;
                 $mode = 'bare';
                 $i++;
                 next;
@@ -856,8 +876,8 @@ our sub expand-frags(Str $s, Hash $over = Hash.new,
                 # 用户不存在 → **原样保留**（bash 会报错；我们不报错）
             }
         }
-        if $c eq $SQUOTE { $mode = 'single'; $i++; next }
-        if $c eq $DQUOTE { $mode = 'double'; $i++; next }
+        if $c eq $SQUOTE { $mode = 'single'; $q-start = @frags.elems; $i++; next }
+        if $c eq $DQUOTE { $mode = 'double'; $q-start = @frags.elems; $i++; next }
         if $c eq $BSL and $i + 1 < $n {
             # bash：裸位置反斜杠转义**任意**字符，反斜杠本身去掉。
             # 被转义的字符是「被保护」的 ⇒ glob 不生效（`\*` 不是通配）。
