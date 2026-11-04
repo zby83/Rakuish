@@ -1999,7 +1999,9 @@ our sub drive(&read-line, Bool :$color = True,
                     }
                 }
                 else {
-                    my $msg = render-error($r, :color($color));
+                    # ⚠ 脚本模式（`drive(..., :script(True))`）也走这里
+                    #   ⇒ 错误渲染要按脚本口径（无装饰），见 `render-error` 的 `:script`。
+                    my $msg = render-error($r, :color($color), :script($script));
                     $session.record($src, False, Nil, $msg);
                     # 脚本模式的错误必须走 stderr：既符合 unix 习惯，
                     # 也让 `cmd >out.txt` 不会把报错一起收进结果文件。
@@ -2923,7 +2925,9 @@ our sub run-script(Str $path --> Int) is export {
     if !$r.ok {
         # 报错走 stderr：既符合 unix 习惯，也让 `cmd >out.txt` 不会把报错
         # 一起收进结果文件。脚本不是 REPL：出错即停，退出码 1。
-        $*ERR.say(render-error($r, :color(False)));
+        # ⚠ 脚本模式：**无装饰**（PLAN-C 第 45 行「无装饰，只有程序输出」）
+        #   —— 只留「文件:行号」+ 消息，不带 REPL 的分级头 / 出错行 / 提示。
+        $*ERR.say(render-error($r, :color(False), :script(True)));
         return 1;
     }
     # 退出码优先级：程序里的 `exit N` > 非 Raku 格里的 exit/%quit > 0

@@ -82,7 +82,7 @@
 | 单元 / 集成回归 | `bash tools/run-all.sh` | **52 个 `.t` ⇒ 问题总数 0** |
 | 真实脚本压测 | `bash tools/stress.sh` | **10 / 10**（0.16.2 起判定标记已修对，见 §7.10） |
 | bash 兼容层对拍 | `bash tools/bash-parity.sh` | 单行构造 **20 / 20 一致，差异 0** |
-| `prove` 口径 | `prove -e raku -Ilib t/` | 52 文件 / **764 条断言 / 0 失败** |
+| `prove` 口径 | `prove -e raku -Ilib t/` | 52 文件 / **772 条断言 / 0 失败** |
 
 > ⚠⚠ **接手第一坑（不看这条会以为项目烂了）**：
 > `bin/rakuish-sh` 的 shebang 是 `#!/usr/bin/env raku`，而本机 `raku`
@@ -177,7 +177,7 @@ export PATH=/home/zby/.rakubrew/versions/moar-2026.09/install/bin:$PATH
 cd ~/Rakuish && bash tools/run-all.sh
 #   预期：末行「问题总数（not ok + 非零退出码）: 0」
 
-# 2）prove 口径（看断言总数，764 条）
+# 2）prove 口径（看断言总数，772 条）
 prove -e raku -Ilib t/
 
 # 3）真实脚本压测（10 个 .rakuish，0.16.2 起 10/10 全绿）
@@ -187,7 +187,7 @@ bash tools/stress.sh
 bash tools/bash-parity.sh
 ```
 
-**预期**：`run-all.sh` 问题总数 **0**；`prove` **52 文件 / 764 断言 / 0 失败**；
+**预期**：`run-all.sh` 问题总数 **0**；`prove` **52 文件 / 772 断言 / 0 失败**；
 `stress.sh` **10 / 10**；对拍 **差异 0**。
 
 V 版（已弃用，只要求"还能编译"）：
@@ -1949,6 +1949,66 @@ my $rest = ($0 // q{}).Str.trim;     # ⚠ $0 是块作用域的 ⇒ 永远是�
 `stress.sh` **10 / 10**；`bash-parity.sh` **20 / 20 一致**；
 `diff-check.sh` 四个用例文件全 OK。
 
+### 7.14 ✅ 2026-11-04 脚本模式的错误输出**去装饰**（0.16.6）
+
+§10.1 第 8 条的落地。契约在 `PLAN-C.md` 第 45 行写得很清楚：
+
+> | 脚本 | `rakuish run foo.rakuish`、`rakuish foo.rakuish`、shebang | **无装饰，只有程序输出**；出错即停 |
+
+**修前**（脚本里报个错，stderr 长这样）：
+
+```
+错误 · 运行时错误
+  /tmp/x.rakuish:3
+  Two terms in a row across lines (missing semicolon or comma?)
+
+  » $*RAKUISH-CELL-HOOK('read -p "提示语: " v', Hash.new);
+
+  提示: 错误只影响这一个 cell；会话还在，输入 _ 可以看上一个结果。
+```
+
+三处都是 REPL 的东西，脚本里**一个都不该有**：
+
+| 装饰 | 为什么是 REPL 专属 |
+|---|---|
+| 「错误 · 运行时错误」分级头 | REPL 的错误分级；脚本里 stderr 只需要「哪行、什么错」 |
+| 「» 出错的那一行源码」 | 在脚本里那是**拼出来的编译单元**（甚至显示 `$*RAKUISH-CELL-HOOK(…)` 这种**内部包装**）—— 是实现细节，还会把人引到错的行上 |
+| 「提示: …会话还在，输入 _ 可以看上一个结果。」 | 脚本里**没有 cell、没有 `_`**；连「如果是 shell 命令，在前面加 ! 试试」这类建议也是 REPL 语境 |
+
+**修后**：
+
+```
+/tmp/x.rakuish:3
+Two terms in a row across lines (missing semicolon or comma?)
+```
+
+**修法**：`render-error` 加一个 `:script` 开关 —— 脚本模式走「只留位置 + 消息」的
+分支，REPL 分支**一个字都不改**（`t/24` 报错美化照旧全绿）。
+两个调用点都传对标志：脚本入口（`run-script`）传 `:script(True)`，
+`drive` 传 `:script($script)`（格内错误那条路）。
+
+⚠ **脚本模式有三条错误路径**，别只盯着一条：
+
+| 路径 | 什么时候 | 走谁渲染 |
+|---|---|---|
+| 格内错误 | 脚本里有「不是 Raku 的行」（`cd` / `export` / `!shell` …） | `drive` → `render-error`（**本轮修的就是它**） |
+| 运行期错误 | 整文件一次编译后运行期抛异常 | `run-script` → `render-error`（**本轮也修了**） |
+| 编译期错误 | 整份文件编译不过（`foo bar baz`） | 异常**逃出** `eval-program` ⇒ MoarVM 的默认处理器（原始消息 + 红色） |
+
+第三条**本来就是**原始消息（没有 REPL 装饰），本轮**没动**它 ——
+它不在 #8 的描述范围里，且它已经满足「无装饰」。
+
+**回归**：`t/43-script.t` 从 16 条加到 **24 条**（新增 8 条）：
+运行期错误 4 条（消息在 stderr / 没有「提示:」/ 没有分级头 / 没有「»」）+
+格内错误 4 条（消息在 stderr / 没有「提示:」/ 没有分级头 /
+**不泄漏 `RAKUISH-CELL-HOOK` 内部包装**）。
+
+**验收**（0.16.6 改完后实测）：§1.3 五步 **全绿** ——
+`run-all.sh` 问题总数 **0**（52 个 `.t` 全带 plan）；
+`prove` **52 文件 / 772 断言 / 0 失败**；
+`stress.sh` **10 / 10**；`bash-parity.sh` **20 / 20 一致**；
+`diff-check.sh` 四个用例文件全 OK。
+
 ---
 
 ## 8. 接手方 checklist
@@ -2021,7 +2081,7 @@ my $rest = ($0 // q{}).Str.trim;     # ⚠ $0 是块作用域的 ⇒ 永远是�
 | 5 | ~~`raku` / `zef` / `rakupp` **都不在 PATH**，`run-all.sh` 依赖显式 export~~ **✅ 0.16.4 已修** | 新人第一脚就踩（表现为 104 个假失败） | 根治已做：`tools/env.sh` 统一探测 raku（`$RAKU` > 文档基线 `moar-2026.09` > rakubrew 最高版本 > PATH）**并把它前置进 PATH**（`#!/usr/bin/env raku` 的 shebang 需要它，缺了引擎全灭）；四个工具都 source 它，找不到时统一 `exit 2` + 一句人话（§7.12） |
 | 6 | V 版（`v/`）**已弃用**，只要求"能编译 + selftest 过" | 别在它上面花时间 | 不加新功能；`--ptytest` 对提示符输出敏感（改提示符会红） |
 | 7 | ~~脚本模式（`rakuish run x.sh`）**不查 shebang** ⇒ `.sh` 被当 Raku 求值（报 `Two terms in a row`）~~ **✅ 0.16.4 已修** | 以前 `rakuish run` 只能跑 `.rakuish`；`.sh` 要走 REPL 里的 `%run`（那条路一直认 shebang） | 脚本模式现在**先看 shebang 再选解释器**：Raku 系 ⇒ Raku，其余 ⇒ 外部解释器（不经 shell，stdout/stderr 直通）；`.sh` / `.bash` 无 shebang ⇒ bash。回归 `t/52-script-shebang.t`（14 条断言）；**G5（`GAPS-P4.md` §2）落地**（§7.12） |
-| 8 | 脚本模式的 **stderr 仍带 REPL 装饰**（`提示: 错误只影响这一个 cell；会话还在，输入 _ 可以看上一个结果。`） | 与 `PLAN-C.md` §4.2「无装饰，只有程序输出」矛盾 —— 脚本里没有 cell，也没有 `_` | `t/43` 只断言 `err.contains('boom')`，**没断言"不含 REPL 提示"**；修它属错误渲染层的改动（0.16.2 实测确认） |
+| 8 | ~~脚本模式的 **stderr 仍带 REPL 装饰**（`提示: 错误只影响这一个 cell；会话还在，输入 _ 可以看上一个结果。`）~~ **✅ 0.16.6 已修** | 与 `PLAN-C.md`「脚本 \| … \| **无装饰，只有程序输出**；出错即停」矛盾 —— 脚本里没有 cell，也没有 `_` | 脚本模式的错误现在**只留「文件:行号」+ 消息正文**；REPL 那套（分级头 / 「» 出错行」/「提示:」）在脚本里**一个字都不出现**（`render-error` 加 `:script` 开关，REPL 侧不动）。回归 `t/43` 新增 8 条断言（§7.14） |
 | 9 | `use v6.d;` 写在**文件中段**不会被 hoist ⇒ `Too late to switch language version` | 与 Raku 语义一致（语言版本只能置首），不是 bug | §2.5 那一行的表述本轮已更正（见 §7.10）；`Script.rakumod` 自己的注释一直是准的 |
 | 10 | `%cd -` **不认 `cd -`**（裸 `cd -` 走 `cd-into`，是认的）⇒ 同一个 shell 语义两种结果 | `%cd -` 报「没有这个目录：-」，还会打印一行 Rakudo deprecation 噪声（`"".IO`，因为 `-` 被当成 stdin/stdout 的文件名） | 两条路都支持 `cd -`（要顺带维护 `OLDPWD`）属**行为补齐**，建议单独一轮；0.16.4 只记录，未改（§7.12） |
 | 11 | 宿主 `read -p` 的**提示语走 stdout**，bash 走 **stderr**（且 bash 只在 tty 打印） | `rakuish x.rakuish > out.txt` 时提示语进了文件而不是终端 ⇒ 输出**去向**不同 | 对齐要改 `Builtins::read-into` 的提示语去向（stdout → stderr），属**输出契约**，建议单独一轮；0.16.4 只记录，未改（§7.12） |
@@ -2069,7 +2129,7 @@ my $rest = ($0 // q{}).Str.trim;     # ⚠ $0 是块作用域的 ⇒ 永远是�
 | 术语 | **cell / 格** = 一次完整输入；**引擎进程** = 跑 shell 语义的子进程；**宿主** = REPL 进程；**L1/L2/L3** = 分层（§5.9）；**委托** = 把整行交给别的引擎跑 |
 | 版本规则 | semver：patch = 修 bug、minor = 新能力、**major = 不兼容**（0.16.0 的脚本模式变更是后者级别的语义变化，见 §7.9.3） |
 | 不要碰 | `v/`（只要求能编译 + selftest）、L1 语义扩展、`Script.rakumod` 里另起一套行号 |
-| 验收口径 | `prove -e raku -Ilib t/` = **52 文件 / 764 断言 / 0 失败**；`run-all.sh` = 问题总数 0；压测 = 10 / 10；对拍 = 20 / 20 |
+| 验收口径 | `prove -e raku -Ilib t/` = **52 文件 / 772 断言 / 0 失败**；`run-all.sh` = 问题总数 0；压测 = 10 / 10；对拍 = 20 / 20 |
 
 ---
 

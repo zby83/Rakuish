@@ -8,7 +8,7 @@ use Test;
 # （In[n] / Out[n] / ↪ shell）有没有漏进管道，而那正是这个特性唯一
 # 值得测的地方。
 
-plan 16;
+plan 24;
 
 my $root = $?FILE.IO.dirname.IO.parent;
 my @base = ($*EXECUTABLE.Str, '-I', $root.add('lib').Str,
@@ -94,6 +94,32 @@ say f(21);
     my $out = $p.out.slurp(:close);
     is $p.exitcode, 2, '脚本不存在退出码 2';
     ok $err.contains('找不到脚本文件'), '给一句人话而不是栈';
+}
+
+# ── 10. 脚本模式的错误输出：**无装饰**（#8） ────────────────────────
+#
+# 契约（PLAN-C 第 45 行）：「脚本 | … | **无装饰，只有程序输出**；出错即停」。
+# 以前脚本里的错误**整个复用 REPL 的渲染** ⇒ stderr 里带
+#   · 「错误 · 运行时错误」头（REPL 的分级装饰）
+#   · 「» 出错的那一行源码」—— 在脚本里那其实是**拼出来的编译单元**，
+#     甚至会显示 `$*RAKUISH-CELL-HOOK(…)` 这种**内部包装**
+#   · 「提示: 错误只影响这一个 cell；会话还在，输入 _ 可以看上一个结果。」
+# —— 脚本里没有 cell，也没有 `_`。
+{
+    # ① 运行期错误（整文件一次编译 ⇒ 走 render-error 那条路）
+    my %r = run-file("say 1;\ndie \"boom\";\nsay 2;\n");
+    ok  %r<err>.contains('boom'),        '运行期错误：消息进 stderr';
+    ok !%r<err>.contains('提示:'),       '运行期错误：没有 REPL 的「提示:」';
+    ok !%r<err>.contains('错误 ·'),      '运行期错误：没有 REPL 的分级头';
+    ok !%r<err>.contains('»'),           '运行期错误：没有 REPL 的「» 出错行」';
+}
+{
+    # ② 格内错误（host cell 那条路）
+    my %r = run-file("cd /tmp\nfoo bar\n");
+    ok  %r<err>.contains('Undeclared routines'), '格内错误：消息进 stderr';
+    ok !%r<err>.contains('提示:'),                  '格内错误：没有 REPL 的「提示:」';
+    ok !%r<err>.contains('错误 ·'),                 '格内错误：没有 REPL 的分级头';
+    ok !%r<err>.contains('RAKUISH-CELL-HOOK'),      '格内错误：不泄漏内部包装';
 }
 
 # ── 9. `run` 子命令与裸路径等价 ──

@@ -667,10 +667,31 @@ sub e-paint(Str $k, Str $t, Bool $color --> Str) {
 # 刻意不做"带 caret 的源码摘录"：两个实现都没有可靠的列号
 #（MoarVM 的 EVAL 编译错误只在消息里，rakupp 连 <HERE> 都没有、`.column` 是 Any），
 # 与其渲染一个假的 caret，不如把"完整（过滤后）消息 + 出错行 + 分类 + 提示"做扎实。
-our sub render-error(CellResult $r, Bool :$color = False --> Str) is export {
+our sub render-error(CellResult $r, Bool :$color = False, Bool :$script = False --> Str) is export {
     my $e    = $r.error;
     my $kind = classify-error($e);
     my $msg  = remap-message-lines($r, clean-message($e));
+
+    # ── 脚本模式：**无装饰** ────────────────────────────────────────
+    #
+    # 契约（PLAN-C 第 45 行）：「脚本 | … | **无装饰，只有程序输出**；出错即停」。
+    # 脚本里**没有 cell、没有 `_`**，所以 REPL 那套装饰全都不该出现：
+    #   · 「错误 · 类别」头 —— REPL 的分级装饰
+    #   · 「» 出错的那一行源码」—— 在脚本里那是**拼出来的编译单元**
+    #     （甚至会显示 `$*RAKUISH-CELL-HOOK(…)` 这种内部包装），
+    #     是实现细节，还会把人引到错的行上
+    #   · 「提示: 下一步建议」—— 全是 REPL 的话（「输入 _ 可以看上一个结果」
+    #     在脚本里没有意义）
+    # 只留「文件:行号」+ 消息正文 —— 像编译器那样。
+    if $script {
+        my @s;
+        my $loc = error-location($e, $r);
+        @s.push: e-paint('gutter', "{$loc}", $color) if $loc ne q{};
+        for $msg.lines -> $ml {
+            @s.push: e-paint('msg', $ml, $color);
+        }
+        return @s.join("\n");
+    }
 
     my @out;
     # 头部：粗红「错误」+ 暗灰「· 类别」
