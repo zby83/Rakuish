@@ -387,9 +387,14 @@ stress 复测 9/10；剩下 05 是 G3（整份缓冲重复 EVAL → 副作用重
 | `t/50-p5-script.t` | 新增 12 条进程级断言：副作用不重放、rename 幂等、O(n) 耗时、文件级语义、编译期错误零输出 |
 | `t/43-script.t`、`t/49-p4-cells.t` | 断言按"整文件一次编译"改写（编译期错误整份不执行；运行期错误保留前输出） |
 
-全量 `prove -e raku -Ilib t/`：51 文件 / **736 条断言 / 0 失败**；stress 10/10 符合预期。
+全量 `prove -e raku -Ilib t/`：52 文件 / **751 条断言 / 0 失败**；stress 10/10 符合预期。
 > ⚠ 这行在 0.16.0 写下时是**不准**的：当时 `prove` 因 4 个 `.t` 缺顶层 plan 判 FAIL，
 > stress 也不是 10/10（05 的判定标记写错）。两者到 **0.16.2** 才真正成立，见 HANDOFF §7.10。
+
+> **0.16.4 补充**：脚本模式现在**按 shebang 选解释器**（**G5 落地**）——
+> `rakuish run x.sh` 走 bash / python3，不再当 Raku 求值（报 `Two terms in a row`）；
+> Raku 系 shebang 仍走 Raku，既有行为不变。回归 `t/52-script-shebang.t`，
+> 详见 HANDOFF §7.12。
 
 两处踩坑（写这类测试必撞）：
 

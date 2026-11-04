@@ -4,10 +4,11 @@
 #
 # 用法: bash tools/bash-parity.sh
 set -u
-cd "$(dirname "$0")/.." || exit 2
+_here="$(cd "$(dirname "$0")" && pwd)"
+source "$_here/env.sh"          # 统一探测 raku（找不到时这里就 exit 2）
+cd "$_here/.." || exit 2
 ROOT=$PWD
-R=${RAKU:-raku}
-[ -x "$R" ] || R=$(command -v raku) || { echo "找不到 raku"; exit 2; }
+R=$RAKU
 W=$(mktemp -d /tmp/rk-parity-XXXXXX)
 
 cases=(

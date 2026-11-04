@@ -78,6 +78,11 @@ use NativeCall;
 use Terminal::ANSIColor;  # ls 内建给目录列表上色（用户要求）      # cd 内建需要真正的 chdir 系统调用（两后端一致）
 sub chdir-native(Str $p --> int32) is native is symbol<chdir> { * }
 
+# ⚠ `use Rakuish::Result` 把内建的 `run` 遮蔽成了 DSL 的 `run`
+#   （返回 Result 对象，不是进程）⇒ 这里**留一份内建的**，
+#   跑外部进程时用它。手法与 Result.rakumod 里那一份一致。
+my &CORE-RUN = &CORE::run;
+
 # ── ANSI 颜色（终端原样透传，两实现已验证；非 tty 不影响逻辑）──
 our Str $C-RESET = "\e[0m";
 our Str $C-CYAN  = "\e[36m";
@@ -974,9 +979,18 @@ our sub change-dir(Str $target, Bool :$color = False --> Str) is export {
     #   （与内核 chdir 的落点一致）。解析不了就原样返回（目标不存在由 `.d` 兜底）。
     my $raw-abs = $expanded.IO.is-absolute ?? $expanded.IO !! $*CWD.add($expanded);
     my $abs = (try $raw-abs.resolve) // $raw-abs;
+    # ⚠ 0.16.4：**三段式**报错，与 `Builtins.cd-into`（REPL 裸 `cd` / 脚本那条路）
+    #   **逐字一致** —— 以前这里是「不是目录或不存在」一句带过，于是同一个错误
+    #   有两套说法（`cd /nope` 报「没有这个目录」，`%cd /nope` 报「不是目录或不存在」），
+    #   用户会以为碰到的不是同一个错。措辞以 `cd-into` 那份为准（它分得最细）。
+    unless $abs.e {
+        return ($color ?? $C-RED !! q{})
+            ~ "cd: 没有这个目录：{$expanded}"
+            ~ ($color ?? $C-RESET !! q{});
+    }
     unless $abs.d {
         return ($color ?? $C-RED !! q{})
-            ~ "cd: 不是目录或不存在: $expanded"
+            ~ "cd: 不是目录：{$expanded}"
             ~ ($color ?? $C-RESET !! q{});
     }
     # 真正的 chdir 系统调用：MoarVM 上 $*CWD= 会顺带 chdir，rakupp 上不会，
@@ -986,7 +1000,7 @@ our sub change-dir(Str $target, Bool :$color = False --> Str) is export {
     my $rc = chdir-native($abs.Str);
     if $rc != 0 {
         return ($color ?? $C-RED !! q{})
-            ~ "cd: 无法切换: {$abs.Str}"
+            ~ "cd: 进不去：{$expanded}"
             ~ ($color ?? $C-RESET !! q{});
     }
     $*CWD = $abs;   # 同步变量（rakupp 上 $*CWD= 不改进程目录，仅更新变量）
@@ -2735,12 +2749,52 @@ sub report-script-incomplete(Str $partial, Int $from-line) {
 #      REPL 那种「求值失败就猜成外部命令」的兜底在脚本里是有害的：
 #      打错一个变量名会被当成命令去执行，错误被静默吞掉。
 # ══════════════════════════════════════════════════════════════════════
+#
+# 用**外部解释器**跑一个脚本（脚本模式专用，G5）。
+#
+# ⚠ **不经 shell**：把路径原样交给解释器（`run($interp, $path)`）——
+#   走 `sh -c` 会让 dash 介入（本机 /bin/sh 是 dash，bash 语法会静默跑歪），
+#   也会把路径里的空格/引号吃掉。脚本要什么解释器，就用什么解释器。
+# ⚠ stdout/stderr **不接管** ⇒ 子进程直接继承 ⇒ 输出直通、顺序不变、
+#   保持流式（长脚本不会等到结束才出结果）。
+# ⚠ 脚本参数原样传过去（`@*ARGS` 在脚本模式下就是「脚本名之后的参数」）。
+our sub run-external-script(Str $path, Str $interp --> Int) is export {
+    # ⚠ 必须用 `CORE-RUN`（内建的 run）：本模块里的 `run` 是 Result 的 DSL 版
+    #   （返回 Result 对象，没有 .exitcode）。
+    my $p = try { CORE-RUN($interp, $path, @*ARGS) };
+    # ⚠⚠ **只能看 `$!`，不能看 `!$p`** —— 这是个很贵的 Raku 语义坑：
+    #   **代码对象（Proc / Block）在布尔上下文里是「假」** ⇒ `!$p` 恒为真
+    #   ⇒ 不管 try 成功没成功都会走进这个分支（实测：退出码 3 的脚本被
+    #   误判成「解释器找不到」，退出码变成 127）。
+    #   `try` 成功时 `$!` 是 Nil、失败时是异常 ⇒ 只认 `$!`。
+    if $! {
+        $*ERR.say: "rakuish: 跑不起来：{$interp}（找不到这个解释器？）";
+        return 127;                 # bash 的「命令找不到」约定
+    }
+    my Int $rc = $p.exitcode // 0;
+    return $rc < 0 ?? 127 !! $rc;
+}
+
+# ══════════════════════════════════════════════════════════════════════
 our sub run-script(Str $path --> Int) is export {
     my $io = $path.IO;
     unless $io.e {
         $*ERR.say: "rakuish: 找不到脚本文件：{$path}";
         return 2;                    # 2 = 用法/输入错误（对齐 bash 的 127 语义归属）
     }
+
+    # ⚠ G5（0.16.4 修）：脚本模式要**认 shebang**。
+    #   以前不管文件写的是什么，一律当 Raku 脚本求值 ⇒
+    #   `rakuish run x.sh`（`#!/bin/bash`）报
+    #   "Two terms in a row across lines" —— 看着像语法错，
+    #   其实是**用错了语言**。
+    #   现在：shebang 指向 Raku 系（或没有 shebang 且不是 .sh）⇒ 走 Rakuish
+    #   脚本模式；否则 ⇒ 交给那个解释器跑，退出码原样带回来。
+    my $interp = script-mode-interpreter($path);
+    if $interp ne 'raku' {
+        return run-external-script($path, $interp);
+    }
+
     my $text = try { $io.slurp };
     if $! or !defined $text {
         $*ERR.say: "rakuish: 读不了脚本文件：{$path}";

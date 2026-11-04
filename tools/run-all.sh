@@ -14,9 +14,11 @@
 #
 # 用法：bash tools/run-all.sh
 
-cd "$(dirname "$0")/.." || exit 1
+_here="$(cd "$(dirname "$0")" && pwd)"
+source "$_here/env.sh"          # 统一探测 raku（并把它塞进 PATH，供引擎的
+cd "$_here/.." || exit 1        # `#!/usr/bin/env raku` shebang 找到）
 
-R=~/.rakubrew/versions/moar-2026.09/install/bin/raku
+R=$RAKU
 mkdir -p tmp
 
 total=0

@@ -73,16 +73,16 @@
 | 分支 / 提交 | `main`，与 `origin/main` **完全同步**（前 0 / 后 0）；接管时 HEAD = `6481c0c`（0.16.1） |
 | 远端 | `git@gitee.com:skyter10086/rakuish.git` |
 | 阶段 | P0–P5-1 **全部完成**（速查表见 §5.9）；接管首轮两笔改动：0.16.2 验收口径自洽（§7.10）、0.16.3 `cd` 归一化（§7.11）；下一步候选见 §10 |
-| 规模 | `lib/` 16 个模块 **10 868 行**；`bin/` 2 个入口；`t/` **51 个 `.t`** |
+| 规模 | `lib/` 16 个模块 **10 979 行**；`bin/` 2 个入口；`t/` **52 个 `.t`** |
 
 **交付基线（本次实测，不是历史记录）**：
 
 | 验收项 | 命令 | 结果 |
 |---|---|---|
-| 单元 / 集成回归 | `bash tools/run-all.sh` | **51 个 `.t` ⇒ 问题总数 0** |
+| 单元 / 集成回归 | `bash tools/run-all.sh` | **52 个 `.t` ⇒ 问题总数 0** |
 | 真实脚本压测 | `bash tools/stress.sh` | **10 / 10**（0.16.2 起判定标记已修对，见 §7.10） |
 | bash 兼容层对拍 | `bash tools/bash-parity.sh` | 单行构造 **20 / 20 一致，差异 0** |
-| `prove` 口径 | `prove -e raku -Ilib t/` | 51 文件 / **736 条断言 / 0 失败** |
+| `prove` 口径 | `prove -e raku -Ilib t/` | 52 文件 / **751 条断言 / 0 失败** |
 
 > ⚠⚠ **接手第一坑（不看这条会以为项目烂了）**：
 > `bin/rakuish-sh` 的 shebang 是 `#!/usr/bin/env raku`，而本机 `raku`
@@ -105,7 +105,7 @@ export PATH=/home/zby/.rakubrew/versions/moar-2026.09/install/bin:$PATH
 
 | 实现 | 位置 | 状态 |
 |---|---|---|
-| **Raku 版（主线）** | `lib/` + `bin/rakuish` | ✅ 功能完整，可日常使用。**51 个 `.t`**，**MoarVM 单后端**（2026-11-05 起不再跑 rakupp） |
+| **Raku 版（主线）** | `lib/` + `bin/rakuish` | ✅ 功能完整，可日常使用。**52 个 `.t`**，**MoarVM 单后端**（2026-11-05 起不再跑 rakupp） |
 | V 版（已弃用） | `v/` | ⛔ **停止维护**，仅作 shell 层移植素材。编译干净、selftest 24/24、pty 5/5 |
 
 **上一版的阻塞问题（选 V 还是 Raku）已定案**：**用 Raku**。依据见 §5。
@@ -173,11 +173,11 @@ P1–P5-1 全部直接落在 `main` 上。0.16.2 / 0.16.3（§7.10 / §7.11）�
 # 0）前置：把 raku 放进 PATH（否则引擎起不来，见文首 ⚠⚠）
 export PATH=/home/zby/.rakubrew/versions/moar-2026.09/install/bin:$PATH
 
-# 1）单元 / 集成回归（51 个 .t，MoarVM 单后端）
+# 1）单元 / 集成回归（52 个 .t，MoarVM 单后端）
 cd ~/Rakuish && bash tools/run-all.sh
 #   预期：末行「问题总数（not ok + 非零退出码）: 0」
 
-# 2）prove 口径（看断言总数，736 条）
+# 2）prove 口径（看断言总数，751 条）
 prove -e raku -Ilib t/
 
 # 3）真实脚本压测（10 个 .rakuish，0.16.2 起 10/10 全绿）
@@ -187,7 +187,7 @@ bash tools/stress.sh
 bash tools/bash-parity.sh
 ```
 
-**预期**：`run-all.sh` 问题总数 **0**；`prove` **51 文件 / 736 断言 / 0 失败**；
+**预期**：`run-all.sh` 问题总数 **0**；`prove` **52 文件 / 751 断言 / 0 失败**；
 `stress.sh` **10 / 10**；对拍 **差异 0**。
 
 V 版（已弃用，只要求"还能编译"）：
@@ -239,7 +239,7 @@ docs/ARCHITECTURE.md        **旧 v0.2 架构草案**（历史，已被取代）
 GAPS-P4.md                  0.14.0 压测缺口清单（G1–G5）+ 6.5/6.5.1 的 P5-1 修法记录
 ```
 
-**总规模**：`lib/` 16 个模块 / **10 868 行**；`t/` 51 个 `.t`；`stress/` 10 个真实脚本；
+**总规模**：`lib/` 16 个模块 / **10 979 行**；`t/` 52 个 `.t`；`stress/` 10 个真实脚本；
 `tools/` 对拍与压测脚本。
 
 ⚠ **模块职责的一句话版本**（改代码前先定位，别在错的层里改）：
@@ -580,6 +580,29 @@ REPL 里新写的 `%*ENV` 变量**进不到子进程** —— 而走 `run` 的�
 而这个失效**不报错、不崩溃** —— 对拍（bash vs Rakuish）第一时间就抓到了，
 但如果没做对拍，它会一直「看起来能跑」。
 **新写解析器/匹配器 ⇒ 必须做 bash 对拍**（脚本见 §5.7 末尾）。
+
+---
+
+## 4.10 ⭐ 2026-11-04 写脚本模式时踩到的 Raku 语义坑：**代码对象在布尔上下文里是「假」**
+
+给脚本模式接外部解释器（`rakuish run x.sh` 走 bash / python3）时踩到的坑。
+症状**不报错、不崩溃**，只是**退出码被误判** —— 最难查的一类。
+
+| # | 坑 | 实测症状 | 正确写法 |
+|---|---|---|---|
+| 31 | **`Proc` / `Block`（代码对象）在布尔上下文里是「假」** | `my $p = CORE::run($cmd, @args); if !$p { ... }` ⇒ `!$p` **恒为真** ⇒ 明明跑完的脚本被判成「解释器不存在」，退出码 3 被报成 127；`if $p` 同样恒假 | **别拿代码对象的真假判「跑成功没有」**；要么取**退出码**，要么只看 `try` 之后捕获的 **`$!`**（异常对象） |
+
+**教训**：
+
+> **代码对象的「真假」不代表执行结果**。
+> `run` / `CORE::run` 返回的是「可调用对象」，不是「成功 / 失败」的标记 ——
+> 拿它当布尔值用写出来还挺自然，但语义上**完全是两回事**。
+> 判成败只有两条路：**退出码**（`$?`）或者**异常**（`try` + `$!`）。
+
+⚠ 这条坑**直接造出了假象**：第一版 `run-external-script` 用 `!$p` 判断
+「解释器是不是没找到」，结果一个**退出码 3** 的 bash 脚本被当成
+「解释器缺失」⇒ 报「找不到 bash」⇒ 排查方向整个跑偏。
+（修法见 §7.12：只看 `try` 之后的 `$!`。）
 
 ---
 
@@ -1767,6 +1790,81 @@ my $abs = (try $raw-abs.resolve) // $raw-abs;   # 解析不了就原样（目标
 （断言数比 0.16.2 的 732 多 4 —— `t/19` 新增 4 组 subtest）；
 `stress.sh` **10 / 10**；`bash-parity.sh` **20 / 20 一致**。
 
+### 7.12 ✅ 2026-11-04 消除剩余「踩坑陷阱」（0.16.4）
+
+这一轮把 §10.1 里**还剩的、能在本轮消掉的**坑清了一遍，外加两条
+「工具链自己给自己挖的坑」。**没有新语法、没有新语义层**。
+
+| # | 改动 | 类型 | 位置 |
+|---|---|---|---|
+| C1 | **两处 `cd` 实现的报错文案统一**（同一个错误两套说法） | 修 bug | `lib/Rakuish/Loop.rakumod`（`change-dir`） |
+| C2 | **工具链统一探测 raku**（四个工具四套逻辑 → `tools/env.sh`） | 修 bug | `tools/env.sh` + 四个工具 |
+| C3/C4 | **清残骸**（`tmp/` 338 个条目、空目录 `tests/` `short/`）+ 修 `diff-bash.sh` 的临时文件泄漏 | 修 bug | `tools/diff-bash.sh` |
+| #4 | §10.1 第 4 条**据实更正**（这组旗标在仓库与全部历史里都不存在） | 改文档 | HANDOFF §10.1 |
+| #7 | **脚本模式认 shebang**（G5 落地）：`rakuish run x.sh` 走 bash，不再当 Raku 求值 | 修 bug（接线） | `lib/Rakuish/Slow.rakumod` + `lib/Rakuish/Loop.rakumod` |
+
+**#7（脚本模式认 shebang）**：以前 `rakuish run x.sh` 会把 `.sh` **当 Raku 求值**
+⇒ 报 `Two terms in a row`；而 REPL 里的 `%run x.sh` 一直认 shebang（G5 的逻辑
+本来就在 `Slow::script-interpreter` 里，只是**没接到 `run-script` 那条路上**）。
+本轮把两者接上：脚本模式先看 shebang，再决定用哪个解释器。
+
+- `#!/usr/bin/env raku` / `rakuish` ⇒ 仍走 Raku（**既有行为不变**）
+- `#!/bin/sh` / `#!/usr/bin/env bash` / `python3` ⇒ 走**外部解释器**
+  （**不经 shell**：`CORE::RUN($interp, $path, @*ARGS)`；stdout/stderr **不接管**
+  ⇒ 保持直通与流式）
+- 没有 shebang 的 `.sh` / `.bash` ⇒ 走 `bash`
+- 没有 shebang 的 `.rakuish` ⇒ 仍走 Raku
+
+回归：`t/52-script-shebang.t`（新增，**14 条断言全绿**）；
+受影响的 `t/43` `t/08` `t/07` `t/05` `t/11` `t/48` `t/50` 全绿。
+
+⚠ **semver 判读**（为什么是 patch 而不是 minor）：#7 表面上像「新能力」
+（以前跑不了的 `.sh` 现在能跑），本轮仍按 **patch（0.16.4）** 记 —— 理由：
+shebang 这条路**早就写在计划里**（GAPS-P4 §2 的 G5、P0 里程碑），
+`%run` 那条路**早就能跑**，本轮做的是把**已承诺、已实现一半**的行为
+**接到漏掉的那条路上**，属接线，不是新语义。
+（若认为该按 minor 记，改成 0.17.0 只需动 `META6.json` +
+`bin/rakuish` 的 `FALLBACK_VERSION` 两处，`t/51` 守护两者一致。）
+
+**C1（`cd` 报错文案统一）**：Rakuish 有两个 `cd` 实现 ——
+`Builtins.cd-into`（REPL 裸 `cd` / `!cd` / 脚本模式）与
+`Loop.change-dir`（`%cd` 魔法命令）。以前同一个错误两套说法：
+
+| 输入 | 修复前 | 修复后 |
+|---|---|---|
+| `cd /nope` | `cd: 没有这个目录：/nope` | 不变 |
+| `%cd /nope` | `cd: 不是目录或不存在: /nope` | `cd: 没有这个目录：/nope` |
+
+统一成**三段式**（以 `cd-into` 那份为准，它分得最细）：
+不存在 ⇒ `没有这个目录：` / 存在但不是目录 ⇒ `不是目录：` / 进不去 ⇒ `进不去：`。
+回归：`t/19-cd.t` 加 1 组 subtest（两处实现**逐字相同**）——
+⚠ 注意两个实现**返回形状不同**：`change-dir` 回 `Str`、`cd-into` 回 `Hash`
+（错误文本在 `err` 键里），比的时候要比**文本**不是比对象。
+
+**C2（工具链统一探测 raku）**：以前四个工具各写各的找 raku 的办法
+（两个硬编码 `moar-2026.09`、两个 `command -v raku` 兜底）⇒ 升级 rakubrew 版本
+就会**悄悄失效**。现在统一 `source tools/env.sh`：优先级
+`$RAKU` > 文档基线 `moar-2026.09` > rakubrew 最高版本 > PATH；
+**并且把 raku 的目录前置到 PATH** —— 这一步不是锦上添花：
+`bin/rakuish` 与 `bin/rakuish-sh` 的 shebang 是 `#!/usr/bin/env raku`，
+**raku 不在 PATH ⇒ 引擎全灭**（成片 exit 127，看着像上百个功能缺陷）。
+这才是 §10.1 第 5 条的**真正根因**（不是「run-all.sh 依赖 PATH」）。
+找不到 raku 时统一 `exit 2` 并给一句人话。
+
+**C3/C4（清残骸 + 临时文件泄漏）**：`tmp/` 里堆了 **338 个**条目，其中
+**67 个**是 `tmp/.diff-err.<pid>` —— `tools/diff-bash.sh` 每次运行都新建一个
+PID 命名的临时文件且**从不删**。现在改成**固定名** + 退出时清理
+（`rm` 的输出一律丢掉：本机 `rm` 走「可恢复删除」包装，会往 stdout 打印
+「moved to trash」⇒ 会污染对拍输出），并补 `mkdir -p tmp`
+（目录被清掉后直接跑它会报 "No such file"）。
+仓库里两个空目录 `tests/`、`short/`（谁也没建、谁也不跟踪）一并清掉。
+
+**验收**（0.16.4 改完后实测）：§1.3 四步 **全绿** ——
+`run-all.sh` 问题总数 **0**（52 个 `.t` 全带 plan）；
+`prove` **52 文件 / 751 断言 / 0 失败**；
+`stress.sh` **10 / 10**；`bash-parity.sh` **20 / 20 一致**。
+另测「**PATH 里没有 raku**」时四个工具仍照常工作并干净 `exit 2`。
+
 ---
 
 ## 8. 接手方 checklist
@@ -1835,12 +1933,14 @@ my $abs = (try $raw-abs.resolve) // $raw-abs;   # 解析不了就原样（目标
 | 1 | ~~`tools/stress.sh` 对 `stress/05-batch-rename` 的判定标记过时~~ **✅ 0.16.2 已修** | 原为 9/10（看着像功能缺陷，其实是期望串从没对上）；现为 **10/10** | 已改 `stress.sh` 的 `REQUIRED[05]` 为 `改名成功`（§7.10）；**没有**为它改 `Loop`/`Script` |
 | 2 | ~~`README.md` 数字偏旧~~ **✅ 0.16.2 已修** | 已统一为 **51 个 `.t`**；prove 口径 **736 断言** | README 与本文的数字已对齐到 prove 口径（§7.10）；`2552` 那个旧 run-all 汇总口径已不再出现在文档里 |
 | 3 | `cd` 到 **Raku 变量**（`$dir` 是 Raku 变量）在脚本与 REPL **都不继承** | 使用者会当成 bug 报 | 已在文档注明；要修得让 shell 层看见 Raku 变量，属架构级改动，不建议临时硬塞 |
-| 4 | `-e` / `-ne` / `-pe` 混合时的**输出顺序**曾有 bug，回归里只有 `-pe` 有用例 | 可能残留 | 补 `-e` / `-ne` 的顺序用例 |
-| 5 | `raku` / `zef` / `rakupp` **都不在 PATH**，`run-all.sh` 依赖显式 export | 新人第一脚就踩（表现为 104 个假失败） | 命令见文首 ⚠⚠；根治建议：`tools/run-all.sh` 自动探测 rakubrew 路径，缺失时打一行明确提示 |
+| 4 | ~~`-e` / `-ne` / `-pe` 混合时的**输出顺序**曾有 bug，回归里只有 `-pe` 有用例~~ **✅ 0.16.4 已查清并更正** | **这组旗标在本仓库与全部 git 历史里都不存在** —— 全历史逐 commit 扫过，`-pe` 只在 HANDOFF 这一行**文本**里出现过（出自 51162b2 重排时的转述），代码 / 测试 / 工具里从来没有 | 仓库里最接近的是 `test` 的 `-e`（存在）与 `-ne`（**二元**数值不等），以及 `read` / `export` 的 `-p` / `-n`；`-pe` / `-ne` 这种**组合短旗标**从未被解析过 | **不必补用例**（补了也是测不存在的东西）；本轮据实更正（§7.12）。顺带实测：bash 自己的 `read -pe` / `read -ne` 也是**报错**（`not a valid identifier` / `invalid number`）⇒ 原表述在 bash 语义下同样不成立 |
+| 5 | ~~`raku` / `zef` / `rakupp` **都不在 PATH**，`run-all.sh` 依赖显式 export~~ **✅ 0.16.4 已修** | 新人第一脚就踩（表现为 104 个假失败） | 根治已做：`tools/env.sh` 统一探测 raku（`$RAKU` > 文档基线 `moar-2026.09` > rakubrew 最高版本 > PATH）**并把它前置进 PATH**（`#!/usr/bin/env raku` 的 shebang 需要它，缺了引擎全灭）；四个工具都 source 它，找不到时统一 `exit 2` + 一句人话（§7.12） |
 | 6 | V 版（`v/`）**已弃用**，只要求"能编译 + selftest 过" | 别在它上面花时间 | 不加新功能；`--ptytest` 对提示符输出敏感（改提示符会红） |
-| 7 | 脚本模式（`rakuish run x.sh`）**不查 shebang** ⇒ `.sh` 被当 Raku 求值（报 `Two terms in a row`） | `rakuish run` 只能跑 `.rakuish`；`.sh` 要走 REPL 里的 `%run`（那条路认 shebang） | G5（`GAPS-P4.md` §2）自 0.14.0 起**无落地记录**，也从未进本表。`Slow::script-interpreter` 已有现成逻辑，只是没接到 `run-script` 路径上（0.16.2 实测确认） |
+| 7 | ~~脚本模式（`rakuish run x.sh`）**不查 shebang** ⇒ `.sh` 被当 Raku 求值（报 `Two terms in a row`）~~ **✅ 0.16.4 已修** | 以前 `rakuish run` 只能跑 `.rakuish`；`.sh` 要走 REPL 里的 `%run`（那条路一直认 shebang） | 脚本模式现在**先看 shebang 再选解释器**：Raku 系 ⇒ Raku，其余 ⇒ 外部解释器（不经 shell，stdout/stderr 直通）；`.sh` / `.bash` 无 shebang ⇒ bash。回归 `t/52-script-shebang.t`（14 条断言）；**G5（`GAPS-P4.md` §2）落地**（§7.12） |
 | 8 | 脚本模式的 **stderr 仍带 REPL 装饰**（`提示: 错误只影响这一个 cell；会话还在，输入 _ 可以看上一个结果。`） | 与 `PLAN-C.md` §4.2「无装饰，只有程序输出」矛盾 —— 脚本里没有 cell，也没有 `_` | `t/43` 只断言 `err.contains('boom')`，**没断言"不含 REPL 提示"**；修它属错误渲染层的改动（0.16.2 实测确认） |
 | 9 | `use v6.d;` 写在**文件中段**不会被 hoist ⇒ `Too late to switch language version` | 与 Raku 语义一致（语言版本只能置首），不是 bug | §2.5 那一行的表述本轮已更正（见 §7.10）；`Script.rakumod` 自己的注释一直是准的 |
+| 10 | `%cd -` **不认 `cd -`**（裸 `cd -` 走 `cd-into`，是认的）⇒ 同一个 shell 语义两种结果 | `%cd -` 报「没有这个目录：-」，还会打印一行 Rakudo deprecation 噪声（`"".IO`，因为 `-` 被当成 stdin/stdout 的文件名） | 两条路都支持 `cd -`（要顺带维护 `OLDPWD`）属**行为补齐**，建议单独一轮；0.16.4 只记录，未改（§7.12） |
+| 11 | 宿主 `read -p` 的**提示语走 stdout**，bash 走 **stderr**（且 bash 只在 tty 打印） | `rakuish x.rakuish > out.txt` 时提示语进了文件而不是终端 ⇒ 输出**去向**不同 | 对齐要改 `Builtins::read-into` 的提示语去向（stdout → stderr），属**输出契约**，建议单独一轮；0.16.4 只记录，未改（§7.12） |
 
 ### 10.2 更大的候选（需产品决策，别自己开工）
 
@@ -1885,7 +1985,7 @@ my $abs = (try $raw-abs.resolve) // $raw-abs;   # 解析不了就原样（目标
 | 术语 | **cell / 格** = 一次完整输入；**引擎进程** = 跑 shell 语义的子进程；**宿主** = REPL 进程；**L1/L2/L3** = 分层（§5.9）；**委托** = 把整行交给别的引擎跑 |
 | 版本规则 | semver：patch = 修 bug、minor = 新能力、**major = 不兼容**（0.16.0 的脚本模式变更是后者级别的语义变化，见 §7.9.3） |
 | 不要碰 | `v/`（只要求能编译 + selftest）、L1 语义扩展、`Script.rakumod` 里另起一套行号 |
-| 验收口径 | `prove -e raku -Ilib t/` = **51 文件 / 736 断言 / 0 失败**；`run-all.sh` = 问题总数 0；压测 = 10 / 10；对拍 = 20 / 20 |
+| 验收口径 | `prove -e raku -Ilib t/` = **52 文件 / 751 断言 / 0 失败**；`run-all.sh` = 问题总数 0；压测 = 10 / 10；对拍 = 20 / 20 |
 
 ---
 

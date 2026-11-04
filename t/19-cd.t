@@ -1,6 +1,7 @@
 use lib "lib";
 use Test;
 use Rakuish::Loop;
+use Rakuish::Builtins;
 
 # 与 t/04-loop.t 同款输出收集器：把 $*OUT.say 截进 Sink
 class Sink {
@@ -22,7 +23,7 @@ subtest "change-dir 直接调用", {
     ok $m.contains('cd →'), '返回成功信息';
     is $*CWD.Str, '/tmp', 'cd /tmp 后 $*CWD 更新';
     my $bad = change-dir('/no/such/dir/xyz');
-    ok $bad.contains('不是目录或不存在'), '不存在目录报错';
+    ok $bad.contains('没有这个目录'), '不存在目录报错';
     my $h = change-dir('');
     ok $h.contains('cd →'), '无参 cd 回家目录';
     is $*CWD.Str, (%*ENV<HOME> // $*HOME.Str), '回到家目录';
@@ -85,6 +86,30 @@ subtest "相对路径 cd 归一化：change-dir 直接调用", {
     ok $m.contains('cd →'), '返回成功信息';
     is $*CWD.Str, '/', 'change-dir("..") 落在父目录本身';
     ok !$m.contains('/tmp/..'), "输出里不残留未归一化的路径：{$m}";
+};
+
+# ── 0.16.4（C1）：两处 cd 实现的报错文案必须**逐字一致** ──────────────
+#
+# Rakuish 有两个 cd 实现：
+#   · `Builtins.cd-into`   —— REPL 裸 `cd` / `!cd` / 脚本模式的 `cd`
+#   · `Loop.change-dir`    —— `%cd` 魔法命令
+# 以前两者说法不同（`cd /nope` 说「没有这个目录」，`%cd /nope` 说「不是目录或不存在」），
+# 同一个错误两套话 ⇒ 用户以为碰到的不是同一个错。本轮统一成三段式：
+#   不存在 ⇒ 没有这个目录 / 存在但不是目录 ⇒ 不是目录 / 进不去 ⇒ 进不去
+subtest "C1：两处 cd 实现的报错文案一致", {
+    # ⚠ 两个实现的**返回形状不同**：`change-dir` 回 Str，`cd-into` 回 Hash
+    #   （错误文本在 `err` 键里）。这里比的是**错误文案本身**。
+    my $a1 = change-dir('/no/such/dir/xyz');
+    my %a2 = cd-into('/no/such/dir/xyz');
+    ok $a1.contains('cd: 没有这个目录：'), 'change-dir：不存在';
+    ok %a2<err>.contains('cd: 没有这个目录：'), 'cd-into：不存在';
+    is $a1, %a2<err>, '两处文案逐字相同（不存在）';
+
+    my $b1 = change-dir('/etc/hostname');
+    my %b2 = cd-into('/etc/hostname');
+    ok $b1.contains('cd: 不是目录：'), 'change-dir：是文件不是目录';
+    ok %b2<err>.contains('cd: 不是目录：'), 'cd-into：是文件不是目录';
+    is $b1, %b2<err>, '两处文案逐字相同（不是目录）';
 };
 
 # 复位，避免本进程遗留非预期 cwd

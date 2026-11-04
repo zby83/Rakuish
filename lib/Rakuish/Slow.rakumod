@@ -264,9 +264,14 @@ our sub run-script-file(Str $path --> SlowResult) is export {
 # ⚠ 环境变量是**单向继承**的：REPL 的 `%*ENV` + 会话变量 → 脚本进程；
 #   脚本里的 `export` **不回传**（子进程改不了父进程的环境）。
 #   这跟 docker exec / make 的惯例一致。
-our sub script-interpreter(Str $path --> Str) is export {
+# ── shebang 读取（**唯一的读法**）────────────────────────────────────
+#
+# 只负责「读第一行、切词」；**怎么解释**由调用方决定 —— 两条路问的问题
+# 本来就不一样（见下面两个 sub）。但「第一行怎么读」只有一份，
+# 免得两边读法漂移。
+our sub shebang-words(Str $path --> List) is export {
     my $f = $path.IO;
-    return 'sh' unless $f.e;
+    return () unless $f.e;
 
     my $first = q{};
     try {
@@ -276,22 +281,61 @@ our sub script-interpreter(Str $path --> Str) is export {
         #   `.lines` 是惰性的，取 [0] 只会读第一行 ✓
         $first = $f.lines[0] // q{};
     }
-    if $first.starts-with('#!') {
-        my @w = $first.substr(2).trim.words;
-        if @w.elems {
-            # `#!/usr/bin/env bash` → 取 env 后面的那个
-            my $base = @w[0];
-            if ($base eq '/usr/bin/env' or $base eq '/bin/env')
-            and @w.elems > 1 {
-                return @w[1];
-            }
-            return $base;
+    return () unless $first.starts-with('#!');
+
+    # ⚠ `.words` 返回的是 **Seq** ⇒ 必须显式包成 List，
+    #   否则 `--> List` 的类型检查会失败（实测报 "expected List but got Seq"）。
+    List($first.substr(2).trim.words);
+}
+
+# `%run` 那条路：跑的是**shell 脚本** ⇒ 解释器由 shebang / 后缀决定。
+our sub script-interpreter(Str $path --> Str) is export {
+    my @w = shebang-words($path);
+    if @w.elems {
+        # `#!/usr/bin/env bash` → 取 env 后面的那个
+        my $base = @w[0];
+        if ($base eq '/usr/bin/env' or $base eq '/bin/env')
+        and @w.elems > 1 {
+            return @w[1];
         }
+        return $base;
     }
 
-    my $ext = $f.extension;
+    my $ext = $path.IO.extension;
     return 'bash' if $ext eq 'sh';
     'sh'
+}
+
+# ── 脚本模式用哪个解释器（G5，0.16.4）────────────────────────────────
+#
+# ⚠ 与 `script-interpreter` **判据不同**，因为问的问题不同：
+#   · `%run` 跑的是 **shell 脚本** ⇒ 一律交给 shell 解释器；
+#   · 脚本模式（`rakuish run x`）默认跑的是 **Raku 脚本** ⇒
+#     只有文件自己说「我不是 Raku」（shebang 指向别的解释器，
+#     或后缀是 .sh）才交给外部解释器。
+#
+# 返回值：
+#   'raku'      ⇒ 用 Rakuish 自己的脚本模式跑（当前行为）
+#   其它字符串  ⇒ 外部解释器（'bash' / '/bin/sh' / 'python3' …）
+our sub script-mode-interpreter(Str $path --> Str) is export {
+    my @w = shebang-words($path);
+    if @w.elems {
+        # `env` 的可选参数（`-S` / `-i` …）要跳过，只留真正的命令
+        my @cmd = @w.grep({ !.starts-with('-') });
+        # 去掉 `env` 本身 ⇒ 剩下的第一个才是解释器
+        @cmd.shift if @cmd.elems and (@cmd[0].ends-with('/env') or @cmd[0] eq 'env');
+        if @cmd.elems {
+            my $name = @cmd[0].IO.basename;
+            # Raku 系（raku / rakudo / rakuish）⇒ 还是走 Rakuish 脚本模式
+            return 'raku' if $name.starts-with('raku');
+            return @cmd[0];
+        }
+    }
+    # 没有 shebang：按后缀兜底（`.sh` 一律 bash —— 本机 /bin/sh 是 dash，
+    # 用 dash 跑 bash 脚本会**静默跑出另一种结果**）
+    my $ext = $path.IO.extension;
+    return 'bash' if $ext eq 'sh' or $ext eq 'bash';
+    'raku'
 }
 
 # ── 行数统计 ──────────────────────────────────────────────────────────

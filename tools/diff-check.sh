@@ -30,9 +30,11 @@
 #   · 除零：bash `1/0: division by 0 (error token is "0")`
 #            我们 `1/0: division by zero`
 #   · 未闭合的 `$((`：bash 报自己的语法错；我们明确报「不支持」
-cd "$(dirname "$0")/.." || exit 1
+_here="$(cd "$(dirname "$0")" && pwd)"
+source "$_here/env.sh"          # 统一探测 raku（并把它塞进 PATH，供引擎的
+cd "$_here/.." || exit 1        # `#!/usr/bin/env raku` shebang 找到）
 
-R=${RAKU:-~/.rakubrew/versions/moar-2026.09/install/bin/raku}
+R=$RAKU
 mkdir -p tmp
 
 files=("$@")

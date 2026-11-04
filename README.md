@@ -31,11 +31,12 @@ shell 语义（展开 / 管道 / heredoc / glob / 算术）在**独立的引擎�
 | `Rakuish::Platform`（实现差异隔离层） | ✅ 30 条断言，MoarVM 全绿 |
 | `Rakuish::Eval`（快档求值 + `Out[n]` + 错误渲染） | ✅ 57 条断言，MoarVM 全绿 |
 | `Rakuish::Loop`（交互主循环：分流 / 多行 / magic） | ✅ 94 条断言，MoarVM 全绿 |
-| 脚本模式（`rakuish run x.rakuish` / shebang） | ✅ t/43 16 条断言，MoarVM 全绿 |
+| 脚本模式（`rakuish run x.rakuish` / **按 shebang 选解释器**） | ✅ t/43 16 + t/52 14 条断言，MoarVM 全绿 |
 | **`Rakuish::Result`**（`run` → 结果对象 / 链式加工 / `run-pipe` 真管道） | ✅ t/44 26 条断言，MoarVM 全绿 |
 | **`Rakuish::Builtins`**（`cd`/`pwd`/`export`/`unset`/`alias`/`type`/`exit`/`read`/`source`/`test` 归 REPL 宿主） | ✅ t/45 76 条断言，MoarVM 全绿 |
 | **DSL 糖**（`run … :in('data')` / `Result.paths` / 裸 `run` 直接展示 `.out`） | ✅ t/46 13 + t/47 15 条断言，MoarVM 全绿 |
 | **PATH 补全**（命令 + 内建 + 别名合并去重 / `run` 首参补成带引号 / 按 PATH 串缓存） | ✅ t/48 17 条断言，MoarVM 全绿 |
+| **脚本模式认 shebang**（`rakuish run x.sh` 走 bash / python3，不再当 Raku 求值） | ✅ t/52 14 条断言，MoarVM 全绿 |
 | `Rakuish::Slow`（慢档：真 sh 跑 shell） | ✅ 77 条断言，MoarVM 全绿 |
 | `Rakuish::Shell::Lexer`（引号感知词法） | ✅ t/31，MoarVM 全绿 |
 | `Rakuish::Shell::Parser`（Pipeline / Command / Redirect） | ✅ t/32，MoarVM 全绿 |
@@ -63,10 +64,11 @@ shell 语义（展开 / 管道 / heredoc / glob / 算术）在**独立的引擎�
 | 反引号捕获（`` `cmd` `` → 当值用） | ✅ t/18 |
 | TAB 补全（magic / shell 命令 + 内建 + 别名 / store 键 / 路径 / Raku 变量 / 关键字 / 例程） | ✅ t/09、t/20、t/26、t/30、t/48 |
 | `cd` 原生 chdir（相对路径**归一化**：`cd ..` 落在父目录本身，不留 `/x/..`） / 彩色 `ls` / `ll` | ✅ t/19、t/22 |
+| `cd` 报错文案**两处实现统一**（`cd` 与 `%cd` 逐字相同：没有这个目录 / 不是目录 / 进不去） | ✅ t/19 |
 | 命令高亮 / 值渲染 / 颜色开关 / 词法作用域 | ✅ t/15、t/17、t/21、t/16 |
 | 启动器冒烟（shebang / 可执行位 / 语法检查） | ✅ t/14 |
 
-**测试规模**：51 个 `.t`、**736 条断言**（prove 口径），`bash tools/run-all.sh` 全绿
+**测试规模**：52 个 `.t`、**751 条断言**（prove 口径），`bash tools/run-all.sh` 全绿
 （问题总数 = 0）。
 
 自写的多行判定不是权宜之计：**Raku 实现在这件事上都靠不住** —— 它既没有
