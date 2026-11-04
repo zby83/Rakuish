@@ -1,7 +1,10 @@
 unit module Rakuish::Shell::Engine;
 
 use Rakuish::Shell::Session;
+use Rakuish::Shell::Heredoc;
+use Rakuish::Shell::Exec;
 use Rakuish::Slow;
+use JSON::Fast;
 
 # Rakuish::Shell::Engine —— REPL 侧的 **shell 引擎客户端**
 #
@@ -64,6 +67,13 @@ our @SHELL-BACKENDS is export = ('bash', 'native');     # 可选的 shell 后端
 
 # 协议分隔符（NUL）
 our Str $SEP is export = "\0";
+
+# ── daemon 常驻引擎路径（与 tools/rakuish-daemon.raku 对齐）────────
+constant $DAEMON-PID  = '/tmp/rakuish.pid';
+constant $DAEMON-REQ  = '/tmp/rakuish.req';
+constant $DAEMON-RESP = '/tmp/rakuish.resp';
+constant $POLL-INTERVAL = 0.005;   # 秒
+constant $POLL-TRIES    = 200;      # 5ms × 200 = 1s 超时
 
 # ── 环境「噪声」黑名单 ──────────────────────────────────────────────
 #
@@ -150,6 +160,266 @@ our sub engine-path(Str :$module-file = $?FILE.Str,
 #      而 `%shell native` 引擎的会话表是**进程内**状态，更是全靠显式下传；
 #   ② `unset` 之后引擎会从继承环境里**又读到旧值**（删不掉）。
 # 所以每一行 shell 命令都带上"会话变量全量 + 已删除名单"，引擎先应用再跑。
+
+# ── 引擎解释器选择（阶段 1 加速：rakupp 冷启动 ~40ms vs moar ~420ms）─
+#
+# 优先 rakupp（启动快 10 倍），没有就回退 moar raku。
+# 用户可用 RAKUISH_RUNTIME 强制指定：rakupp | moar | auto（默认）。
+#
+# 为什么不依赖 shebang：moarvm 的 shebang 启动要先加载 Rakudo 运行时
+# （~100-300ms），rakupp 是预编译二进制（~40ms）。每次 !cmd 都是新进程，
+# 所以这个开销**每条命令都付一遍** —— 改解释器能 10x 加速。
+sub engine-interpreter(--> Str) {
+    state $cached;
+    return $cached if $cached.defined;
+
+    my $forced = (%*ENV<RAKUISH_RUNTIME> // 'auto').lc;
+    my @candidates;
+
+    given $forced {
+        when 'rakupp' { @candidates = ('/home/zby/.rakupp/bin/rakupp') }
+        when 'moar'   { @candidates = ('/home/zby/.rakubrew/versions/moar-2026.09/install/bin/raku') }
+        default {
+            @candidates = (
+                '/home/zby/.rakupp/bin/rakupp',
+                '/home/zby/.rakubrew/versions/moar-2026.09/install/bin/raku',
+            );
+        }
+    }
+
+    for @candidates -> $path {
+        next unless $path.IO.e;
+        try {
+            my $p = run($path, '-e', 'say 1', :out);
+            if $p.exitcode == 0 {
+                $cached = $path;
+                return $path;
+            }
+        }
+    }
+
+    # 都找不到：返回空串，run-engine 退回 shebang 模式
+    $cached = q{};
+    return q{};
+}
+
+# ── daemon 脚本路径查找（与 engine-path() 同源）─────────────────────
+#
+# 搜索链：安装布局（<prefix>/bin/rakuish-daemon）→ 源码树（tools/）
+#       → launcher 旁边（bin/）→ 兜底返回源码树推断路径。
+# 调用方用 .e 判断是否存在。# ── daemon 存活检查（PID 文件 + kill -0 测进程）──────────────────────
+our sub daemon-running(--> Bool) is export {
+    return False unless $DAEMON-PID.IO.e;
+    my $pid = try { $DAEMON-PID.IO.slurp.Int } // 0;
+    return False unless $pid > 0;
+    # kill -0 不发信号，只测进程是否存在 + 我们能不能发信号
+    my $p = run('bash', '-c', "kill -0 $pid 2>/dev/null");
+    return defined($p) && $p.exitcode == 0;
+}
+
+# ── 启动 daemon（如果还没在跑）───────────────────────────────────────
+# 找不到脚本 / 找不到解释器 / 启动失败 → 返回 False（不抛异常）。
+# 调用方（REPL）可以忽略这个返回值 —— 引擎会自动回退单次进程。
+# ── 定位 rakuish 可执行文件（repo-chain + launcher 推断）─────────
+# 和 engine-path() 同搜索链，但返回 <prefix>/bin/rakuish。
+our sub rakuish-bin(--> Str) is export {
+    my $module = $?FILE.IO.absolute.Str;
+
+    # ① 源码树优先（开发态最常用 —— 源码比 zef install 新）
+    my $from-module = $module.IO.dirname.IO.parent.IO.parent.IO.parent
+        .add('bin').add('rakuish');
+    return $from-module.Str if $from-module.e;
+
+    # ② 当前 $*PROGRAM 自己（最可靠：我们就是从 rakuish 里调的）
+    my $from-program = $*PROGRAM.IO.absolute.Str;
+    return $from-program.Str if $from-program.IO.e;
+
+    # ③ 安装布局：<prefix>/bin/rakuish（zef install 后的版本）
+    for repo-prefixes() -> $prefix0 {
+        my $cand = $prefix0.IO.absolute.IO.add('bin').add('rakuish');
+        return $cand.Str if $cand.e;
+    }
+
+    # ④ PATH 里找 rakuish
+    for (%*ENV<PATH> // q{}).split(':') -> $dir {
+        my $cand = $dir.IO.add('rakuish');
+        return $cand.Str if $cand.e;
+    }
+
+    # 兜底：源码树推断
+    $from-module.Str
+}
+
+our sub start-daemon-if-needed(Bool :$silent = False --> Bool) is export {
+    return True if daemon-running();
+
+    # 清理僵尸（防止上一轮 daemon 被 kill 后文件残留）
+    try { $DAEMON-PID.IO.unlink };
+    try { $DAEMON-REQ.IO.unlink };
+    try { $DAEMON-RESP.IO.unlink };
+
+    my $interp = engine-interpreter();
+    unless $interp.chars > 0 {
+        say "rakuish: no interpreter available", :to($*ERR) unless $silent;
+        return False;
+    }
+
+    my $rakuish = rakuish-bin();
+    unless $rakuish.IO.e {
+        say "rakuish: binary not found at $rakuish", :to($*ERR) unless $silent;
+        return False;
+    }
+
+    # 通过 bash 后台化（moar 的 run() 不支持 :bg）
+    try {
+        run('bash', '-c',
+            "nohup $interp $rakuish --daemon >/dev/null 2>&1 &"
+        );
+    }
+    sleep 0.5;   # 给 daemon 写 PID 的时间
+
+    if daemon-running() {
+        say "rakuish: shell daemon started", :to($*ERR) unless $silent;
+        return True;
+    }
+    say "rakuish: daemon failed to start", :to($*ERR) unless $silent;
+    return False;
+}
+
+# ── 停 daemon（REPL 退出时清理）──────────────────────────────────────
+our sub stop-daemon(--> Nil) is export {
+    # 杀 daemon。PID 文件可能是僵尸（daemon 自己崩了），
+    # bash 命令里加 `|| true` 让 kill 失败不抛。
+    try {
+        if $DAEMON-PID.IO.e {
+            my $pid = $DAEMON-PID.IO.slurp.Int;
+            if $pid > 0 {
+                run('bash', '-c', "kill $pid 2>/dev/null || true");
+                sleep 0.15;
+                run('bash', '-c', "kill -9 $pid 2>/dev/null || true");
+            }
+        }
+    }
+    # 清文件（即使 daemon 已经死了也要清）
+    try { $DAEMON-PID.IO.unlink };
+    try { $DAEMON-REQ.IO.unlink };
+    try { $DAEMON-RESP.IO.unlink };
+}
+
+# ── daemon 连接：存活就走 IPC（~10ms），不在就返回 Nil 让调用方回退 ──
+#
+# 放在 engine-interpreter 之后、协议编解码之前，是因为它**完全绕开**
+# 后面的临时文件 + run() 逻辑 —— 直接写 req → 轮询 resp → 构造 SlowResult。
+# 失败（daemon 不在 / JSON 坏 / resp 超时）→ 返回 Nil，
+# run-engine 继续走单次进程（Phase 1 rakupp 引擎，~67ms）。
+our sub try-daemon-run-engine(Str $line, Hash $bodies = Hash.new,
+                              Bool :$capture = False,
+                              Str :$backend = q{},
+                              Str :$stdin --> SlowResult) is export {
+    # daemon 活着吗？
+    return Nil unless $DAEMON-PID.IO.e;
+    my $pid = try { $DAEMON-PID.IO.slurp.Int } // 0;
+    return Nil unless $pid > 0;
+
+    my $backend-name = $backend ne q{} ?? $backend !! $SHELL-BACKEND;
+
+    # 清理上轮残留的 resp（如果 daemon 上轮中途被 kill）
+    try { unlink $DAEMON-RESP };
+
+    # 写请求（JSON）
+    my %req-hash = (
+        cmd         => $line,
+        backend     => $backend-name,
+        capture     => $capture ?? 1 !! 0,
+        last-status => last-status(),
+        envin       => to-json(env-snapshot()),
+        bodies      => $bodies,
+    );
+    try { $DAEMON-REQ.IO.spurt(to-json(%req-hash)) };
+    return Nil if $!.defined;
+
+    # 轮询响应
+    my $resp-json;
+    for 1..$POLL-TRIES {
+        if $DAEMON-RESP.IO.e {
+            $resp-json = (try { $DAEMON-RESP.IO.slurp });
+            try { unlink $DAEMON-RESP };
+            last;
+        }
+        sleep $POLL-INTERVAL;
+    }
+
+    return Nil unless $resp-json.defined && $resp-json.chars > 0;
+
+    # 解析响应
+    my %resp;
+    try { %resp = from-json($resp-json) };
+    return Nil if $!.defined;
+
+    my $code   = (%resp<code> // 0).Int;
+    my $stdout = (%resp<stdout> // q{}).Str;
+    my $stderr = (%resp<stderr> // q{}).Str;
+
+    # 应用环境增量（与 apply-env-delta 对齐的三步同步）
+    # daemon 返回的 env 是它 %*ENV 的快照 —— 视为真相做全量收敛。
+    if %resp<env>.defined {
+        my %env = %resp<env>.hash;
+
+        # ① 设置 / 改值 —— 值没变就跳过（省掉不必要的 set-var 调用 + %*ENV 写）
+        for %env.keys -> $k {
+            next if $k ∈ @ENV-NOISE;
+            my $v = %env{$k};
+            if $v.defined {
+                my $old-val = %*ENV{$k};
+                next if $old-val.defined and $old-val.Str eq $v.Str;
+                set-var($k, $v.Str);
+            }
+        }
+
+        # ② 删除：REPL 会话表里有、daemon 的 env 里没了（daemon 端被 unset）
+        for var-names() -> $k {
+            next if $k ∈ @ENV-NOISE;
+            next if %env.EXISTS-KEY($k);
+            unset-var($k);
+        }
+
+        # ③ 宿主已经删掉的变量不许被 daemon 的继承环境"复活"
+        # （daemon 的 env 里有，但 REPL 的 %REMOVED 说它不该存在）
+        for %REMOVED.keys -> $k {
+            next if $k ∈ @ENV-NOISE;
+            next if %env.EXISTS-KEY($k);
+            try { %*ENV{$k}:delete };
+        }
+    }
+
+    set-last-status($code);
+
+    return SlowResult.new(
+        :code($code),
+        :found(True),
+        :passed(True),
+        :out($stdout ~ $stderr),
+        :stdout($stdout),
+        :stderr($stderr),
+    );
+}
+
+# daemon 用的会话环境快照（JSON 可序列化，不传 SESSION 对象）
+sub env-snapshot(--> Hash) {
+    my %snap;
+    for %*ENV.keys -> $k {
+        next if $k ∈ @ENV-NOISE;
+        my $v = %*ENV{$k};
+        next unless $v.defined;
+        %snap{$k} = $v.Str;
+    }
+    for %REMOVED.keys -> $k {
+        next if $k ∈ @ENV-NOISE;
+        %snap{$k} = Nil;
+    }
+    %snap
+}
+
 our sub env-in-text(--> Str) is export {
     my @rec;
     for %VARS.keys.sort -> $k {
@@ -227,12 +497,17 @@ our sub run-engine(Str $line, Hash $bodies = Hash.new,
 
     try { $envinpath.IO.spurt: env-in-text() };
 
-    my @argv = ($exe,
+    # 构造 argv：优先显式指定解释器（避免 shebang 延迟）
+    my $interp = engine-interpreter();
+    my @base = ($exe,
                 '--backend', $backend-name,
                 '--last-status', last-status().Str,
                 '--env-out', $envpath,
                 '--env-in', $envinpath,
                 '--in', $inpath);
+    my @argv = $interp.chars > 0
+        ?? ($interp, |@base)
+        !! @base;
     @argv.push: '--stream' unless $capture;
 
     try { $inpath.IO.spurt: encode-input($line, $bodies) };
@@ -335,3 +610,320 @@ our sub apply-env-delta(Str $path --> Nil) is export {
         try { %*ENV{$k}:delete };
     }
 }
+
+
+# ══════════════════════════════════════════════════════════════
+#  daemon 模式入口（由 bin/rakuish --daemon 启动）
+#
+#  独立进程，常驻等 REPL 的 JSON 请求。省掉每次 !cmd 新起 rakupp
+#  的冷启动费。bash 后端用 trap+envfile 做 env 双向同步。
+#  空闲 ~300s 自动退出。
+# ══════════════════════════════════════════════════════════════
+# ── bash 后端脚本构造（内联 —— rakupp 不能 require 文件级 subs）──────
+
+sub build-bash-script(Str $cmd, Hash $bodies, Int $last --> Str) {
+    my $pre = "(exit $last); ";
+    my $script = $cmd ~ "\n";
+    for heredoc-specs($cmd) -> $spec {
+        my $body = $bodies{$spec.delim};
+        $body = q{} unless $body.defined;
+        $script ~= $body ~ $spec.delim ~ "\n";
+    }
+    $pre ~ $script
+}
+
+sub run-bash-daemon(Str $cmd, Hash $bodies, Int $last, Bool $capture, Str $envfile --> Hash) {
+    my $path = '/tmp/rakuish-daemon-script-' ~ $*PID ~ '-' ~ time.gist;
+    my $script = build-bash-script($cmd, $bodies, $last);
+    # trap 在 bash 退出时把完整环境吐出来 —— daemon 从这里拿 export 效果
+    my $full = "trap 'env -0 > " ~ $envfile ~ "' EXIT; " ~ $script;
+    try { $path.IO.spurt($full) };
+
+    my ($stdout, $stderr, $code) = (q{}, q{}, 0);
+    if $capture {
+        my $p = run('bash', $path, :out, :err);
+        $stderr = $p.err.slurp(:close);
+        $stdout = $p.out.slurp(:close);
+        $code = $p.exitcode.Int;
+    }
+    else {
+        my $p = run('bash', $path);
+        $code = $p.exitcode.Int;
+    }
+    try { unlink $path };
+    return { code => $code, stdout => $stdout, stderr => $stderr, envfile => $envfile };
+}
+
+# 从 env -0 输出读 KEY=VALUE
+sub read-env-out(Str $path --> Hash) {
+    my %env;
+    return %env unless $path.IO.e;
+    my $raw = try { $path.IO.slurp } // q{};
+    for $raw.split(" ") -> $rec {
+        next if $rec eq q{};
+        my $i = $rec.index('=') // -1;
+        next if $i < 1;
+        %env{$rec.substr(0, $i)} = $rec.substr($i + 1);
+    }
+    try { unlink $path };
+    %env
+}
+
+# ── daemon 主循环 ─────────────────────────────────────────────────────
+
+our sub run-daemon-loop() is export {
+    # 清理旧的请求/响应（防止 daemon 读到上一轮残留）
+    try { unlink $DAEMON-REQ };
+    try { unlink $DAEMON-RESP };
+    
+    # 写 PID（Engine.rakumod 用这个判断 daemon 是否活着）
+    $DAEMON-PID.IO.spurt($*PID.Str);
+    say "rakuish daemon started pid=$*PID", :to($*ERR);
+    
+    my $idle-count = 0;
+    my $max-idle = 60_000;   # ~300 秒没请求就退出（每 5ms 轮询一次）
+    
+    loop {
+        if $DAEMON-REQ.IO.e {
+            $idle-count = 0;
+        }
+        else {
+            $idle-count++;
+            if $idle-count > $max-idle {
+                say "daemon idle timeout, exiting", :to($*ERR);
+                last;
+            }
+            sleep 0.005;
+            next;
+        }
+        
+        # 读请求
+        my $raw = try { $DAEMON-REQ.IO.slurp };
+        unless $raw.defined && $raw.chars > 0 {
+            sleep 0.01;
+            next;
+        }
+        try { unlink $DAEMON-REQ };
+        
+        my %req;
+        try { %req = from-json($raw) };
+        if $!.defined {
+            $DAEMON-RESP.IO.spurt(to-json({ code => 1, stderr => "daemon: bad JSON request" }));
+            next;
+        }
+        
+        # 应用下行会话变量 + last-status
+        if %req<envin>.defined {
+            my $env-hash = (try { from-json(%req<envin>) }) // {};
+            for $env-hash.keys -> $k {
+                my $v = $env-hash{$k};
+                if $v.defined { %*ENV{$k} = $v.Str } else { try { %*ENV{$k}:delete } }
+            }
+        }
+        set-last-status(%req<last-status>.defined ?? %req<last-status>.Int !! 0);
+        
+        # 执行命令
+        my $cmd     = %req<cmd> // q{};
+        my $backend = %req<backend> // 'bash';
+        my $capture = %req<capture>.defined ?? Bool(%req<capture>.Int) !! True;
+        my %bodies  = %req<bodies>.defined ?? %req<bodies>.hash !! Hash.new;
+        
+        my ($stdout, $stderr, $code) = (q{}, q{}, 0);
+        
+        if $cmd.trim eq q{} {
+            $code = 0;
+        }
+        elsif $backend eq 'native' {
+            set-last-status(%req<last-status>.defined ?? %req<last-status>.Int !! 0);
+            my $r = run-shell-line($cmd, %bodies, :capture($capture));
+            $code = $r.code.Int;
+            if $capture { $stdout = $r.stdout.Str; $stderr = $r.stderr.Str }
+        }
+        else {
+            my $envfile = '/tmp/rakuish-daemon-env-' ~ $*PID ~ '-' ~ time.gist;
+            my %r = run-bash-daemon($cmd, %bodies, last-status(), $capture, $envfile);
+            $code = %r<code>;
+            $stdout = %r<stdout>;
+            $stderr = %r<stderr>;
+            # 把 bash 进程的最终环境收敛回 daemon 的 %*ENV
+            # envfile 是 bash 退出时的完整 env（trap 'env -0 > file' EXIT）。
+            # bash 子进程继承了 daemon 的 %*ENV，所以 envfile = bash 视角的真相：
+            #   · daemon 有、envfile 没有的 → bash 执行期间被 unset 了 → 删掉
+            #   · envfile 里的值 → bash export/修改过的 → 覆盖
+            #   · envfile 空（bash 崩了 / trap 没执行）→ 不碰 %*ENV
+            my %bash-env = read-env-out($envfile);
+            if %bash-env.elems > 0 {
+                # 先删：daemon 有但 bash 子进程里没了
+                for %*ENV.keys -> $k {
+                    next if $k ∈ @ENV-NOISE;
+                    try { %*ENV{$k}:delete } unless %bash-env.EXISTS-KEY($k);
+                }
+                # 再改：同步 bash 里的值
+                for %bash-env.keys -> $k {
+                    next if $k ∈ @ENV-NOISE;
+                    %*ENV{$k} = %bash-env{$k};
+                }
+            }
+        }
+        
+        # 收集环境增量
+        my %env;
+        for %*ENV.keys -> $k {
+            next if $k ∈ @ENV-NOISE;
+            %env{$k} = %*ENV{$k} // q{};
+        }
+        
+        # 写响应（原子：先 .tmp 再 rename）
+        my %resp = (code => $code, stdout => $stdout, stderr => $stderr, env => %env);
+        my $tmp = $DAEMON-RESP ~ '.tmp';
+        try { $tmp.IO.spurt(to-json(%resp)) };
+        try { rename($tmp, $DAEMON-RESP) };
+    }
+    
+    # 退出清理
+    try { unlink $DAEMON-PID };
+    try { unlink $DAEMON-REQ };
+    try { unlink $DAEMON-RESP };
+    say "daemon pid=$*PID exited", :to($*ERR);
+}
+
+
+# ── Agent-friendly 批处理 JSON mode（bin/rakuish --json 入口）──────────
+#
+# stdin 每行一条命令，stdout 每行一条 JSON 结果。会话跨请求（daemon 自动拉起）。
+#
+# 分流规则（agent 应显式标明意图，避免歧义）：
+#   !cmd / export / unset / cd / pwd / alias / type  → shell 后端
+#   其余                                             → Raku EVAL
+#
+# 输出格式：每行一个 JSON 对象，字段：
+#   {ok, code, stdout, stderr, value, shell}
+#
+# agent 端示例：
+#   printf '%s\n' '!echo hello' 'export X=1' '!echo $X' | rakuish --json
+our sub json-batch-loop(--> Int) is export {
+    start-daemon-if-needed(:silent);
+
+    say to-json({ rakuish => "ready", daemon => daemon-running() });
+
+    my $last-code = 0;
+    my $accum-src = q{};   # 累积源码，跨 EVAL 重跑以保持 my 变量
+
+    # 从 Rakuish::Eval 借来的简易 stdout 捕获类（内联避免循环依赖）
+    my class CaptureOut {
+        has @.cap = ();
+        method print(*@a) { @!cap.push(@a.map(*.Str).join(q{})); True }
+        method say(*@a)   { @!cap.push(@a.map(*.Str).join(q{}) ~ "\n"); True }
+        method put(*@a)   { @!cap.push(@a.map(*.Str).join("\n") ~ "\n"); True }
+        method flush()    { Nil }
+        method nl-out()   { "\n" }
+    }
+
+    for $*IN.lines -> $line {
+        last unless defined $line;
+        my $raw = $line.Str.trim;
+        next if $raw eq q{};
+
+        # 支持 agent JSON 输入格式：{"cmd": "...", "shell": true/false}
+        my $cmd = $raw;
+        my $explicit-shell;  # Bool? - agent 显式指定 or Nil 让自动分流
+        if $raw.starts-with('{') and $raw.ends-with('}') {
+            my %j = try { from-json($raw) };
+            if %j<cmd>.defined or %j<raku>.defined or %j<shell_cmd>.defined {
+                $cmd = (%j<cmd> // %j<shell_cmd> // %j<raku> // $raw).Str;
+                if %j<shell>.defined { $explicit-shell = Bool(%j<shell>.Int) }
+                elsif %j<raku>.defined and %j<shell>.not { $explicit-shell = False }
+                elsif %j<shell_cmd>.defined and %j<raku>.not { $explicit-shell = True }
+            }
+        }
+        next if $cmd eq q{};
+
+        # 分流：agent 显式 or 自动判定
+        my ($shell-cmd, $is-shell);
+        if $explicit-shell.defined {
+            $is-shell = $explicit-shell;
+            $shell-cmd = $cmd;
+        }
+        else {
+            ($shell-cmd, $is-shell) = ($cmd, False);
+            if $cmd.starts-with('!') {
+                $shell-cmd = $cmd.substr(1).trim;
+                $is-shell = True;
+            }
+            elsif $cmd.starts-with( any('export ', 'unset ', 'cd ', 'alias ', 'type ', 'pwd', 'history') ) {
+                $is-shell = True;
+            }
+        }
+
+if $is-shell {
+            my $r = run-engine($shell-cmd, Hash.new, :capture(True));
+            $last-code = $r.code.Int;
+            say to-json({
+                ok     => ($r.code == 0).Bool,
+                code   => $r.code.Int,
+                stdout => $r.stdout.Str,
+                stderr => $r.stderr.Str,
+                shell  => True,
+            });
+        }
+        else {
+            # Raku EVAL —— 累积源码，用 CaptureOut 捕获 stdout
+            my ($ok, $val, $err, $captured) = (True, Nil, q{}, q{});
+            try {
+                # 累积：把之前所有源码拼上这次的
+                my $eval-src = ($accum-src.chars ?? $accum-src ~ ";\n" !! q{}) ~ $cmd;
+                # Capture stdout
+                my $sink = CaptureOut.new;
+                my $*OUT = $sink;
+                $val = EVAL($eval-src);
+                $captured = $sink.cap.join;
+                # 成功后才把这次源码加进累积
+                $accum-src = $eval-src;
+            }
+            if $! {
+                $err = $!.Str;
+                $ok = False;
+                # 快速建议：简单检查是否像 shell 命令
+                my $first = $cmd.words[0] // q{};
+                my @shell-bt = <export unset cd alias type pwd history source clear>;
+                my $hint = q{};
+                if $first eq any(@shell-bt) {
+                    $hint = qq/"$first" is a shell builtin -- prefix with !/;
+                }
+                elsif $cmd ~~ / \| | \> / {
+                    $hint = q[Looks like shell syntax -- prefix with !];
+                }
+                elsif $err ~~ /Undeclared\s+routine|Undefined\s+routine/ {
+                    $hint = q[Name not declared. If shell cmd, prefix with !];
+                }
+                if $hint.chars {
+                    say to-json({
+                        ok     => $ok,
+                        code   => 1,
+                        stdout => $captured,
+                        stderr => $err,
+                        hint   => $hint,
+                        value  => q{},
+                        shell  => False,
+                    });
+                    next;
+                }
+            }
+            $last-code = $ok ?? 0 !! 1;
+
+            say to-json({
+                ok     => $ok,
+                code   => $ok ?? 0 !! 1,
+                stdout => $captured,
+                stderr => $err,
+                value  => ($val.defined ?? $val.Str !! q{}),
+                shell  => False,
+            });
+        }
+    }
+
+    stop-daemon;
+    say to-json({ rakuish => "done", exit => $last-code });
+    return $last-code;
+}
+

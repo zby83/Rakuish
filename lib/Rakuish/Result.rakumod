@@ -161,6 +161,16 @@ class Result is export {
     has Int $.code = 0;       # 退出码
 
     method ok(--> Bool)  { $!code == 0 }
+    method to-json(--> Str) is export {
+        use JSON::Fast;
+        to-json({
+            cmd  => $!cmd,
+            out  => $!out,
+            err  => $!err,
+            code => $!code,
+            ok   => self.ok,
+        })
+    }
     method Bool(--> Bool) { $!code == 0 }
     method Int(--> Int)  { $!code }
 

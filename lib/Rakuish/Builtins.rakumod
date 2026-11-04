@@ -449,54 +449,125 @@ our sub do-source(*@args, :&runner --> Hash) is export {
 # ── test / [ ───────────────────────────────────────────────────────
 #
 # 支持 bash 的常用形态：
-#   一元：-e -f -d -r -w -x -s -z -n -L
+#   一元：-e -f -d -r -w -x -s -z -n -L -h
 #   二元：= != -eq -ne -lt -le -gt -ge
 #   `!` 取反
-our sub test-args(*@args --> Bool) is export {
+#
+# ⚠ 0.17.1（§10.2-3）：**用法错误必须报错（退出码 2），不能静默给个假**。
+#
+# bash 的 `test` 在三类情况下会**报错并以退出码 2 结束**（实测）：
+#   ⓪ 数字比较的操作数**不是整数**：`test x -eq 1` → "integer expression expected"
+#   ① **运算符缺操作数 / 运算符不存在**：`test -zz /tmp` → "unary operator expected"；
+#      `test a -zz b` → "binary operator expected"；`test 1 -eq 1 -eq 1` → 语法错
+#   ② 用了**我们不支持的运算符**（如 `-a` / `-o` / `-nt`）
+#
+# 以前这些情况一律返回 False ⇒ **两边都「成功」，结果却不一样**（静默分歧）。
+# 现在对齐 bash：**能判定的就判，判不了的就报错**。
+#
+# 返回：Hash { ok => Bool, err => Str }
+#   · err 非空 ⇒ 调用方应退出码 2 并把 err 打到 stderr
+#   · 不支持的运算符（如 `-p` / `-g` / `-u` / `-O` / `-G` / `-k` / `-nt`）
+#     ⇒ 也是**报错**（而不是静默假）——「半懂半猜比不支持更坏」
+our sub test-args-ex(*@args --> Hash) is export {
     my @a = @args>>.Str;
     @a.pop if @a.elems and @a[*-1] eq ']';   # `[ … ]` 的收尾
-    return False unless @a.elems;
+    # `test`（无参数）⇒ 假（bash 一致）
+    return { ok => False, err => q{} } unless @a.elems;
     if @a[0] eq '!' {
-        return !test-args(|@a[1 .. *]);
+        # bash：`test !`（没有操作数）⇒ **真**（实测）
+        return { ok => True, err => q{} } if @a.elems == 1;
+        my %r = test-args-ex(|@a[1 .. *]);
+        return %r if %r<err> ne q{};
+        return { ok => !%r<ok>, err => q{} };
     }
-    return @a[0].chars > 0 if @a.elems == 1;
+    # 单参数：bash 语义 = 「这个字符串非空吗」
+    return { ok => @a[0].chars > 0, err => q{} } if @a.elems == 1;
+
     if @a.elems == 2 {
         my $op = @a[0];
         my $x  = @a[1];
         # 纯字符串测试先行：不碰文件系统
-        return $x eq q{} if $op eq '-z';
-        return $x ne q{} if $op eq '-n';
+        return { ok => $x eq q{}, err => q{} } if $op eq '-z';
+        return { ok => $x ne q{}, err => q{} } if $op eq '-n';
+        # ⚠ 本项目**不支持**的一元运算符 ⇒ 报错（不静默假）
+        #   `-k`（sticky bit）也在其中：Raku 的 IO::Path 不暴露 mode 位 ⇒ 判不准 ⇒ 不能猜。
+        if $op eq '-p' or $op eq '-g' or $op eq '-u' or $op eq '-O' or $op eq '-G' or $op eq '-k' {
+            return { ok => False, err => "test: {$op}：暂不支持这个运算符" };
+        }
+        # 不认识的一元运算符 ⇒ bash 也是错误（"unary operator expected"）
+        unless $op eq '-e' or $op eq '-a' or $op eq '-f' or $op eq '-d' or $op eq '-r'
+            or $op eq '-w' or $op eq '-x' or $op eq '-s' or $op eq '-L' or $op eq '-h' {
+            return { ok => False, err => "test: {$op}：不认识的一元运算符" };
+        }
         # 空路径一律为假。⚠ 不能直接 `q{}.IO`：那会抛
         #   "Must specify a non-empty string as a path"，而 bash 的
         #   `test -e ""` 只是**返回假**（不报错）。
-        return False if $x eq q{};
+        return { ok => False, err => q{} } if $x eq q{};
         my $io = $x.IO;
-        return $io.e if $op eq '-e' or $op eq '-a';
-        return $io.f if $op eq '-f';
-        return $io.d if $op eq '-d';
-        return $io.r if $op eq '-r';
-        return $io.w if $op eq '-w';
-        return $io.x if $op eq '-x';
-        return ($io.e and $io.s > 0) if $op eq '-s';
-        return $io.l if $op eq '-L';
-        return False;
+        return { ok => $io.e, err => q{} } if $op eq '-e' or $op eq '-a';
+        return { ok => $io.f, err => q{} } if $op eq '-f';
+        return { ok => $io.d, err => q{} } if $op eq '-d';
+        return { ok => $io.r, err => q{} } if $op eq '-r';
+        return { ok => $io.w, err => q{} } if $op eq '-w';
+        return { ok => $io.x, err => q{} } if $op eq '-x';
+        return { ok => ($io.e and $io.s > 0), err => q{} } if $op eq '-s';
+        # `-h` 是 `-L` 的别名（bash）—— 0.17.1 补上
+        #   （之前静默假 ⇒ 对符号链接推出错误结论）
+        return { ok => $io.l, err => q{} } if $op eq '-L' or $op eq '-h';
+        return { ok => False, err => q{} };
     }
+
     if @a.elems == 3 {
         my ($x, $op, $y) = @a[0], @a[1], @a[2];
-        return $x eq $y if $op eq '=';
-        return $x ne $y if $op eq '!=';
-        my $nx = $x ~~ /^ '-'? \d+ $/ ?? $x.Int !! Nil;
-        my $ny = $y ~~ /^ '-'? \d+ $/ ?? $y.Int !! Nil;
-        return False unless $nx.defined and $ny.defined;
-        return $nx == $ny if $op eq '-eq';
-        return $nx != $ny if $op eq '-ne';
-        return $nx <  $ny if $op eq '-lt';
-        return $nx <= $ny if $op eq '-le';
-        return $nx >  $ny if $op eq '-gt';
-        return $nx >= $ny if $op eq '-ge';
-        return False;
+        return { ok => $x eq $y, err => q{} } if $op eq '=';
+        return { ok => $x ne $y, err => q{} } if $op eq '!=';
+        # ⚠ 本项目**不支持**的二元运算符 ⇒ 报错
+        #   `-a` / `-o` 是 bash 的**逻辑运算符**（与 2 参数的 `-a`（存在）不同）。
+        if $op eq '-a' or $op eq '-o' {
+            return { ok => False, err => "test: {$op}：暂不支持逻辑运算符" };
+        }
+        if $op eq '-nt' or $op eq '-ot' or $op eq '-ef' {
+            return { ok => False, err => "test: {$op}：暂不支持这个运算符" };
+        }
+        unless $op eq '-eq' or $op eq '-ne' or $op eq '-lt' or $op eq '-le'
+            or $op eq '-gt' or $op eq '-ge' {
+            return { ok => False, err => "test: {$op}：不认识的二元运算符" };
+        }
+        # ⚠ **整数校验**：bash 的整数表达式是「可选符号 + 十进制数字」。
+        #   `010` 在 bash 的 test 里是**十进制 10**（实测），而 `0x10` / `1.5` / `x` 都是错误。
+        my $nx = parse-int($x);
+        my $ny = parse-int($y);
+        return { ok => False, err => "test: {$x}：不是整数" } unless $nx.defined;
+        return { ok => False, err => "test: {$y}：不是整数" } unless $ny.defined;
+        return { ok => $nx == $ny, err => q{} } if $op eq '-eq';
+        return { ok => $nx != $ny, err => q{} } if $op eq '-ne';
+        return { ok => $nx <  $ny, err => q{} } if $op eq '-lt';
+        return { ok => $nx <= $ny, err => q{} } if $op eq '-le';
+        return { ok => $nx >  $ny, err => q{} } if $op eq '-gt';
+        return { ok => $nx >= $ny, err => q{} } if $op eq '-ge';
+        return { ok => False, err => q{} };
     }
-    False
+
+    # 4 个参数以上：bash 用 `-a` / `-o` 串联。我们不支持 ⇒ 报错
+    return { ok => False, err => "test：暂不支持多运算符组合（`-a` / `-o`）" };
+}
+
+# bash 的「整数表达式」解析：不是整数 ⇒ Nil（调用方报错）
+sub parse-int(Str $s) {
+    return Nil unless $s ~~ /^ <[+-]>? \d+ $/;
+    $s.Int
+}
+
+# 兼容入口：只要真假（不要错误详情）
+our sub test-args(*@args --> Bool) is export {
+    test-args-ex(|@args)<ok>
+}
+
+# `test` / `[` 的结果包装：用法错误 ⇒ 退出码 2 + stderr（bash 的行为）
+sub test-result(*@args --> Hash) is export {
+    my %r = test-args-ex(|@args);
+    return { code => 2, out => q{}, err => %r<err> } if %r<err> ne q{};
+    { code => %r<ok> ?? 0 !! 1, out => q{}, err => q{} }
 }
 
 # ── 总入口 ─────────────────────────────────────────────────────────
@@ -525,8 +596,8 @@ our sub dispatch(Str $line, :&source-runner, Int :$last-status = 0 --> Hash) is 
         when 'unalias' { %r = unalias-def(|@args) }
         when 'exit'    { %r = finish-exit(|@args) }
         when 'read'    { %r = read-into(|@args) }
-        when 'test'    { %r = { code => test-args(|@args) ?? 0 !! 1, out => q{}, err => q{} } }
-        when '['       { %r = { code => test-args(|@args) ?? 0 !! 1, out => q{}, err => q{} } }
+        when 'test'    { %r = test-result(@args) }
+        when '['       { %r = test-result(@args) }
         when 'source' | '.' { %r = do-source(|@args, :runner(&source-runner)) }
         default        { %r = %skip }
     }
