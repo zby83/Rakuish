@@ -28,13 +28,18 @@ for t in t/[0-9]*.t; do
     timeout 300 "$R" "$t" > "tmp/$name.out" 2>&1
     rc_m=$?
     n_m=$(grep -c 'not ok' "tmp/$name.out")
-    printf '%-24s MoarVM rc=%s notok=%s\n' "$name" "$rc_m" "$n_m" >> tmp/all.log
+    # 顶层 TAP plan 行（1..N）：缺了 `prove` 会判 "No plan found" ⇒ FAIL。
+    # 这类问题 `not ok` 为 0 且 rc 为 0 ⇒ 不单独查就会「绿灯漏过」。
+    p_m=$(grep -cE '^1\.\.[0-9]+$' "tmp/$name.out")
+    printf '%-24s MoarVM rc=%s notok=%s plan=%s\n' "$name" "$rc_m" "$n_m" "$p_m" >> tmp/all.log
 
     total=$(( total + n_m ))
     # 退出码非 0 也要计入（测试崩在中途的情形）
     [ "$rc_m" -ne 0 ] && total=$(( total + 1 ))
+    # 缺顶层 plan 也要计入（与 prove 口径对齐）
+    [ "$p_m" -eq 0 ] && total=$(( total + 1 ))
 done
 
 echo "-----------------------------------------" >> tmp/all.log
-echo "问题总数（not ok + 非零退出码）: $total" >> tmp/all.log
+echo "问题总数（not ok + 非零退出码 + 缺 TAP plan）: $total" >> tmp/all.log
 cat tmp/all.log

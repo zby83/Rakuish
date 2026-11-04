@@ -277,3 +277,5 @@ subtest "词法层区分 brace 展开与复合命令", {
 #   bash -c 'false | true; echo $?'          → 0
 #   bash -c 'echo 2 > f'                     → 文件里是 "2"
 #   bash -c 'echo 2> f'                      → 文件是空的
+
+done-testing;

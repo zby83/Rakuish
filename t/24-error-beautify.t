@@ -83,3 +83,5 @@ subtest "出错标识符高亮（offending-token + highlight-token）", {
     ok render-error($rt, :color).contains("\e[1m\e[33m"),
        '彩色: 例程错误源码行也高亮';
 };
+
+done-testing;

@@ -2,7 +2,13 @@
 
 > 面向接手的新开发者 / 新 AI Agent。**最省时间的入口是 §8.1「第一小时」**（照做即可跑起来）。
 >
-> **当前版本 0.16.0（2026-11-03）**：脚本模式改为**整文件一次编译**（P5-1）——
+> **当前版本 0.16.2（2026-11-04）**：**验收口径自洽** —— 4 个 `.t` 补回顶层
+> TAP plan（`prove` 口径从 FAIL 恢复 **0 失败**）、`tools/run-all.sh` 增查 plan
+> （这一类问题原来会「绿灯漏过」）、`tools/stress.sh` 的 05 判定标记修对
+> （压测 **10/10**）、文档数字统一到实测值。
+> 详见 **§7.10**。
+>
+> **上一版 0.16.0（2026-11-03）**：脚本模式改为**整文件一次编译**（P5-1）——
 > 副作用不再重放、耗时回到 O(n)、`END` / `class` / `sub MAIN` / heredoc 恢复；
 > 编译期错误**整份文件一行都不执行**。
 > 详见 §2.5、§7.9、`docs/PLAN-C.md` §7.7、`GAPS-P4.md` §6.5.1。
@@ -20,7 +26,7 @@
 | 要把项目交出去 / 接过来 | **§11 交接动作清单** | 10 分钟 |
 
 <details>
-<summary><b>历史更新日志（0.9.0 → 0.16.0 之前，按时间顺序，可跳过）</b></summary>
+<summary><b>历史更新日志（0.9.0 → 0.16.2 之前，按时间顺序，可跳过）</b></summary>
 
 > **2026-10-30 重写**：上一版的选型阻塞项已定案，三个缺陷已修，本文按当前实测状态重写。
 > **2026-10-31 更新**：V 版 shell 层已移植进 Raku 实现（原生管道 / 重定向），
@@ -54,24 +60,24 @@
 
 ---
 
-## ⏩ 交接起点（2026-11-03 实测基线 —— 只读这一节也能开跑）
+## ⏩ 交接起点（2026-11-04 实测基线 —— 只读这一节也能开跑）
 
 | 项 | 值 |
 |---|---|
-| 版本（`META6.json`） | **0.16.0**（`api: 1`，`auth: zef:zby`） |
-| 分支 / 提交 | `main` = `ded3820`，与 `origin/main` **完全同步**（前 0 / 后 0），工作树干净 |
+| 版本（`META6.json`） | **0.16.2**（`api: 1`，`auth: zef:zby`） |
+| 分支 / 提交 | `main`，与 `origin/main` **完全同步**（前 0 / 后 0）；接管时 HEAD = `6481c0c`（0.16.1） |
 | 远端 | `git@gitee.com:skyter10086/rakuish.git` |
-| 阶段 | P0–P5-1 **全部完成**（速查表见 §5.9）；下一步候选见 §10 |
-| 规模 | `lib/` 16 个模块 **10 868 行**；`bin/` 2 个入口；`t/` **50 个 `.t`** |
+| 阶段 | P0–P5-1 **全部完成**（速查表见 §5.9）；0.16.2 做了验收口径自洽（§7.10）；下一步候选见 §10 |
+| 规模 | `lib/` 16 个模块 **10 868 行**；`bin/` 2 个入口；`t/` **51 个 `.t`** |
 
 **交付基线（本次实测，不是历史记录）**：
 
 | 验收项 | 命令 | 结果 |
 |---|---|---|
-| 单元 / 集成回归 | `bash tools/run-all.sh` | **50 个 `.t` ⇒ 问题总数 0** |
-| 真实脚本压测 | `bash tools/stress.sh` | **9 / 10**，1 项是**压测脚本自身期望标记失配**（见 §10.1，非功能缺陷） |
+| 单元 / 集成回归 | `bash tools/run-all.sh` | **51 个 `.t` ⇒ 问题总数 0** |
+| 真实脚本压测 | `bash tools/stress.sh` | **10 / 10**（0.16.2 起判定标记已修对，见 §7.10） |
 | bash 兼容层对拍 | `bash tools/bash-parity.sh` | 单行构造 **20 / 20 一致，差异 0** |
-| `prove` 口径 | `prove -e raku -Ilib t/` | 50 文件 / **729 条断言 / 0 失败** |
+| `prove` 口径 | `prove -e raku -Ilib t/` | 51 文件 / **732 条断言 / 0 失败** |
 
 > ⚠⚠ **接手第一坑（不看这条会以为项目烂了）**：
 > `bin/rakuish-sh` 的 shebang 是 `#!/usr/bin/env raku`，而本机 `raku`
@@ -94,7 +100,7 @@ export PATH=/home/zby/.rakubrew/versions/moar-2026.09/install/bin:$PATH
 
 | 实现 | 位置 | 状态 |
 |---|---|---|
-| **Raku 版（主线）** | `lib/` + `bin/rakuish` | ✅ 功能完整，可日常使用。**50 个 `.t`**，**MoarVM 单后端**（2026-11-05 起不再跑 rakupp） |
+| **Raku 版（主线）** | `lib/` + `bin/rakuish` | ✅ 功能完整，可日常使用。**51 个 `.t`**，**MoarVM 单后端**（2026-11-05 起不再跑 rakupp） |
 | V 版（已弃用） | `v/` | ⛔ **停止维护**，仅作 shell 层移植素材。编译干净、selftest 24/24、pty 5/5 |
 
 **上一版的阻塞问题（选 V 还是 Raku）已定案**：**用 Raku**。依据见 §5。
@@ -114,7 +120,9 @@ export PATH=/home/zby/.rakubrew/versions/moar-2026.09/install/bin:$PATH
 | 0.13.0 | **P2** 高频内建归 REPL 宿主 + `%ENV` 双向同步 |
 | 0.14.0 | **P3** PATH 补全（命令 + 内建 + 别名）+ DSL 糖 |
 | 0.15.0 | **P4** cell 切分（块内花括号）+ 未闭合块不再静默终止 |
-| **0.16.0** | **P5-1** 脚本模式**整文件一次编译**（当前） |
+| 0.16.0 | **P5-1** 脚本模式**整文件一次编译** |
+| 0.16.1 | fix：`META6` 漏登记 `Rakuish::Builtins` 致 zef 安装后启动即崩；`bin` 版本回退到分发元数据（§7.8） |
+| **0.16.2** | **验收口径自洽**：4 个 `.t` 补顶层 plan、`run-all.sh` 增查 plan、`stress.sh` 05 标记修对、文档数字对齐（§7.10，当前） |
 
 > 0.9.1–0.9.5 的安装失败 / 颜色 / 可执行位修法见 §7.8；0.10.0 的新名已全文统一，
 > 历史提交信息仍保留旧名。
@@ -129,13 +137,13 @@ export PATH=/home/zby/.rakubrew/versions/moar-2026.09/install/bin:$PATH
 
 ```
 位置：WSL  ~/Rakuish          （= /home/zby/Rakuish）
-当前分支：main               （= origin/main = ded3820，工作树干净）
+当前分支：main               （= origin/main；接管时 HEAD = 6481c0c / 0.16.1）
 旧分支：feat/native-shell-batch6  （停在 b8a6ebd / 0.10.0，已合并，仅为历史）
 远端：git@gitee.com:skyter10086/rakuish.git
 ```
 
-⚠ **推送状态（2026-11-03 实测）**：`main` = `origin/main` = `ded3820`，
-**前 0 / 后 0**，工作树干净。P1–P5-1 全部直接落在 `main` 上。
+⚠ **推送状态（2026-11-04 实测）**：`main` 与 `origin/main` **前 0 / 后 0**。
+P1–P5-1 全部直接落在 `main` 上。0.16.2（§7.10）为接管首轮改动。
 
 ⚠ **分支约定**：单线小步提交为主，`main` 可直提；**跨多文件的大改建议开
 `feat/<主题>`**，合回前跑 §1.3 全套 + `tools/stress.sh`。
@@ -159,22 +167,22 @@ export PATH=/home/zby/.rakubrew/versions/moar-2026.09/install/bin:$PATH
 # 0）前置：把 raku 放进 PATH（否则引擎起不来，见文首 ⚠⚠）
 export PATH=/home/zby/.rakubrew/versions/moar-2026.09/install/bin:$PATH
 
-# 1）单元 / 集成回归（50 个 .t，MoarVM 单后端）
+# 1）单元 / 集成回归（51 个 .t，MoarVM 单后端）
 cd ~/Rakuish && bash tools/run-all.sh
 #   预期：末行「问题总数（not ok + 非零退出码）: 0」
 
-# 2）prove 口径（看断言总数，729 条）
+# 2）prove 口径（看断言总数，732 条）
 prove -e raku -Ilib t/
 
-# 3）真实脚本压测（10 个 .rakuish，1 个已知标记失配，见 §10.2）
+# 3）真实脚本压测（10 个 .rakuish，0.16.2 起 10/10 全绿）
 bash tools/stress.sh
 
 # 4）bash 兼容层对拍（20 / 20 一致）
 bash tools/bash-parity.sh
 ```
 
-**预期**：`run-all.sh` 问题总数 **0**；`prove` **50 文件 / 729 断言 / 0 失败**；
-`stress.sh` **9 / 10**（05 的判定标记过时，不是功能问题）；对拍 **差异 0**。
+**预期**：`run-all.sh` 问题总数 **0**；`prove` **51 文件 / 732 断言 / 0 失败**；
+`stress.sh` **10 / 10**；对拍 **差异 0**。
 
 V 版（已弃用，只要求"还能编译"）：
 
@@ -199,8 +207,8 @@ cd ~/Rakuish/v && /home/zby/v/v -o rakuish . && ./rakuish --selftest && ./rakuis
 ### 2.1 模块划分
 
 ```
-bin/rakuish                 REPL 入口（93 行）
-bin/rakuish-sh              **shell 引擎**可执行文件（179 行）—— 见 §5.8
+bin/rakuish                 REPL 入口（109 行）
+bin/rakuish-sh              **shell 引擎**可执行文件（217 行）—— 见 §5.8
 lib/Rakuish/
   Loop.rakumod              REPL 主循环 / 分流 / magic / run-script（2809 行）
   Eval.rakumod              Raku 求值 + eval-program + 报错美化（863 行）
@@ -225,7 +233,7 @@ docs/ARCHITECTURE.md        **旧 v0.2 架构草案**（历史，已被取代）
 GAPS-P4.md                  0.14.0 压测缺口清单（G1–G5）+ 6.5/6.5.1 的 P5-1 修法记录
 ```
 
-**总规模**：`lib/` 16 个模块 / **10 868 行**；`t/` 50 个 `.t`；`stress/` 10 个真实脚本；
+**总规模**：`lib/` 16 个模块 / **10 868 行**；`t/` 51 个 `.t`；`stress/` 10 个真实脚本；
 `tools/` 对拍与压测脚本。
 
 ⚠ **模块职责的一句话版本**（改代码前先定位，别在错的层里改）：
@@ -308,7 +316,7 @@ run-script($path)                                    lib/Rakuish/Loop.rakumod:27
 | 约束 | 违反后的现象 |
 |---|---|
 | **行号必须一像素不差**（每格落在自己的物理行号） | 报错行号整体偏移，`文件:行号` 的承诺作废 |
-| **`use v6.x;` 必须置首** | 写在文件中段 ⇒ 原生 raku 报 `Too late to switch language version`；`assemble` 会把它提到文件头，原位置留空 |
+| **`use v6.x;` 必须置首** | 写在文件中段 ⇒ 原生 raku 报 `Too late to switch language version`；`assemble` 只把**文件头**（第一个真正的代码行之前）的 `use v6.x;` 提到最前 —— **文件中段的不会被 hoist**（0.16.2 实测更正） |
 | **格回调走动态变量 `$*RAKUISH-CELL-HOOK`，不走包限定名** | `Rakuish::Loop::__script-cell__` 在模块内部发起的 `EVAL` 里报 `Could not find symbol '&__script-cell__'`（实测） |
 
 **分类判据只有一份**：`Rakuish::Loop::is-raku-cell`。`Script` 只**信任**它给出的
@@ -1261,7 +1269,7 @@ REPL 端到端（`printf '!@native echo from-raku\n!@bash echo from-bash\n' | ra
 | 2 | **修复②**：命令替换**内层**不支持 ⇒ 外层照跑（退出码 0） | ✅ 已修（见下） |
 | 3 | `t/35` / `t/39` / `t/40` 的断言改成**新行为** | ✅ |
 | 4 | `t/42` 补 `!@bash` / `!@native` 的回归测试 | ✅（新增 3 组 subtest） |
-| 5 | `bash tools/run-all.sh` ⇒ **问题总数 0** | ✅（50 个 `.t`） |
+| 5 | `bash tools/run-all.sh` ⇒ **问题总数 0** | ✅（51 个 `.t`） |
 | 6 | `bash tools/diff-check.sh` ⇒ stdout **0 差异** | ✅（126 条用例） |
 | 7 | 文档同步（本文 / `README.md` / `docs/DESIGN.md`） | ✅ |
 | 8 | `META6.json` 版本号 **0.8.0 → 0.9.0** | ✅ |
@@ -1362,7 +1370,7 @@ our Int $ABORT-CODE = 0;
 | `t/39` | `$$`「回退路径」 | `cd /tmp && echo $$` | 改成原生行（`echo a && echo $$`），另加「成对吃掉」的回归用例 |
 | `t/40` | `echo $( (echo a) )` | 退出码 **0** | 退出码 **2** + stderr 含「不支持」与「@bash」 ⇒ 修复②（见上） |
 
-⇒ 改完之后：**50 个 `.t` ⇒ 问题总数 0** ✅
+⇒ 改完之后：**51 个 `.t` ⇒ 问题总数 0** ✅
 
 ##### 版本号
 
@@ -1602,7 +1610,7 @@ MISSING: Env / Terminal::Print / IO::Prompt / Getopt::Long / JSON::Tiny / Pod::S
 **验收**：
 
 ```bash
-bash tools/run-all.sh          # 50 个 .t，问题总数 0
+bash tools/run-all.sh          # 51 个 .t，问题总数 0
 zef install --force-install .  # 测试阶段通过，安装成功
 
 # 安装后的引擎路径与一次真实执行（在仓库外跑，确保用的是安装产物）
@@ -1660,17 +1668,64 @@ GC 仍会警告。`my $x = do { … }` **不是** sink 上下文，Failure 会�
 
 ---
 
+### 7.10 ✅ 2026-11-04 接管首轮：验收口径自洽（0.16.2）
+
+**背景**：接管首轮按 §1.3 跑四步自检，发现**文档声称的验收口径与实测对不上**：
+
+| 验收项 | 文档声称 | 实测（2026-11-04） | 结论 |
+|---|---|---|---|
+| `run-all.sh` | 50 个 `.t` / 问题总数 0 | 51 个 `.t` / 问题总数 0 | ✅ 绿，但文档数字旧 |
+| `prove` 口径 | 50 文件 / 729 断言 / **0 失败** | 51 文件 / 732 断言 / **FAIL** | ⚠️ **真问题**：4 个文件缺顶层 plan |
+| `stress.sh` | 9 / 10（05 标记失配） | 9 / 10 | ✅ 与 §10.1 一致，但 §6.5.1 的「10/10」当时是**不准**的 |
+| `bash-parity.sh` | 20 / 20 | 20 / 20 | ✅ |
+
+**修掉的三件事**：
+
+1. **4 个 `.t` 缺顶层 TAP plan** ⇒ `prove` 判 `No plan found in TAP output` ⇒ 整体 FAIL。
+   涉及 `t/24-error-beautify.t`（7）/ `t/39-shell-special-params.t`（15）/
+   `t/40-shell-arith.t`（13）/ `t/41-shell-param.t`（14）。
+   **成因**：这 4 个文件末尾漏了 `done-testing;`（其它文件都有）。
+   **修法**：文件末尾补 `done-testing;` ⇒ 顶层出 `1..N`。
+   ⚠ **为什么长期没人发现**：`run-all.sh` 只看 `not ok` 计数与非零退出码，
+   而缺 plan 时这两样都是「正常」的 ⇒ 两套口径长期对不上而门禁一直显示绿。
+
+2. **`tools/run-all.sh` 现在也检查顶层 plan**：缺 plan 计入「问题总数」，
+   口径与 `prove` 对齐 ⇒ 这类问题不会再「绿灯漏过」。
+   摘要行改为「问题总数（not ok + 非零退出码 + 缺 TAP plan）」。
+
+3. **`tools/stress.sh` 的 05 判定标记修对**：`REQUIRED[05-batch-rename.rakuish]`
+   写的是 `改名校验`，但 `stress/05-batch-rename.rakuish` **从来就没打印过这个词**
+   （自 `837d155` 引入压测 v2 起，脚本打印的就是 `改名成功`）⇒ 压测恒为 9/10。
+   改为 `改名成功` ⇒ 压测 **10/10**。
+   ⚠ **没有为此改 `Loop` / `Script`**（§10.1 的原话就是「不要为它改 Loop」）。
+
+**顺带对齐的数字**（§8.3 的「文档同步」条）：
+
+| 位置 | 旧 | 新 |
+|---|---|---|
+| README「测试规模」 | 48 个 `.t` / 2552 条断言 | **51 个 `.t` / 732 条断言**（prove 口径） |
+| README 脚本模式行 | t/43 13 条 | **t/43 16 条** |
+| 本文多处 | 50 个 `.t` / 729 断言 / 0.16.0 | **51 个 `.t` / 732 断言 / 0.16.2** |
+| `docs/PLAN-C.md` §7.7 | 50 文件 / 729 断言 | **51 文件 / 732 断言**（并注明当时不准） |
+| `GAPS-P4.md` §6.5.1 | stress 10/10（当时其实 9/10） | 补注：判定标记到 0.16.2 才修对 |
+
+**验收**（0.16.2 改完后实测）：§1.3 四步 **全绿** ——
+`run-all.sh` 问题总数 **0**；`prove` **51 文件 / 732 断言 / 0 失败**；
+`stress.sh` **10 / 10**；`bash-parity.sh` **20 / 20 一致**。
+
+---
+
 ## 8. 接手方 checklist
 
 ### 8.1 第一小时（照做，不做会浪费半天）
 
-- [ ] `cd ~/Rakuish && git log --oneline -5 && git status` —— 确认在 `main` = `ded3820`、工作树干净
+- [ ] `cd ~/Rakuish && git log --oneline -5 && git status` —— 确认在 `main`、工作树干净
 - [ ] **`export PATH=/home/zby/.rakubrew/versions/moar-2026.09/install/bin:$PATH`**（文首 ⚠⚠ 那条）
 - [ ] 跑 §1.3 四步自检，确认 `run-all.sh` **问题总数 0**（数字对不上就别往下走，先查环境）
 - [ ] 手工玩两分钟：`rakuish`（REPL）→ `1+1`、`!ls`、`` `ls` ``、`%help`；
       `rakuish run stress/01-disk-report.rakuish`（脚本）
 - [ ] 读 [`docs/PLAN-C.md`](docs/PLAN-C.md) §2（分层）/ §3（三种形态）/ §9（里程碑）—— 20 分钟，决定"改哪儿"
-- [ ] 读本文 §2.5（脚本模式执行链）+ §5.9（阶段速查）—— 这是 0.16.0 的主体
+- [ ] 读本文 §2.5（脚本模式执行链）+ §5.9（阶段速查）—— 这是 0.16.x 的主体
 
 ### 8.2 改代码前必读（按你改的东西查表）
 
@@ -1723,12 +1778,15 @@ GC 仍会警告。`my $x = do { … }` **不是** sink 上下文，Failure 会�
 
 | # | 欠账 | 影响 | 建议 |
 |---|---|---|---|
-| 1 | `tools/stress.sh` 对 `stress/05-batch-rename` 的**判定标记过时**（期望串没被捕获） | 压测显示 **9/10**，看着像功能缺陷，其实是脚本期望失配 | 改 `stress.sh` 的 grep 条件或 05 的标记输出；**不要**为它改 `Loop` |
-| 2 | `README.md` 数字**偏旧**：第 69 行写 `48 个 .t / 2552 断言`，第 34 行 t/43 写 `13 条`（P5-1 后已 16 条） | 实际 **50 个 `.t`**；prove 口径 **729 断言** | 下次动 README 时对齐；`2552` 是旧的 run-all 汇总口径，与 prove 的 729 不是同一把尺（§1.3），别混用 |
+| 1 | ~~`tools/stress.sh` 对 `stress/05-batch-rename` 的判定标记过时~~ **✅ 0.16.2 已修** | 原为 9/10（看着像功能缺陷，其实是期望串从没对上）；现为 **10/10** | 已改 `stress.sh` 的 `REQUIRED[05]` 为 `改名成功`（§7.10）；**没有**为它改 `Loop`/`Script` |
+| 2 | ~~`README.md` 数字偏旧~~ **✅ 0.16.2 已修** | 已统一为 **51 个 `.t`**；prove 口径 **732 断言** | README 与本文的数字已对齐到 prove 口径（§7.10）；`2552` 那个旧 run-all 汇总口径已不再出现在文档里 |
 | 3 | `cd` 到 **Raku 变量**（`$dir` 是 Raku 变量）在脚本与 REPL **都不继承** | 使用者会当成 bug 报 | 已在文档注明；要修得让 shell 层看见 Raku 变量，属架构级改动，不建议临时硬塞 |
 | 4 | `-e` / `-ne` / `-pe` 混合时的**输出顺序**曾有 bug，回归里只有 `-pe` 有用例 | 可能残留 | 补 `-e` / `-ne` 的顺序用例 |
 | 5 | `raku` / `zef` / `rakupp` **都不在 PATH**，`run-all.sh` 依赖显式 export | 新人第一脚就踩（表现为 104 个假失败） | 命令见文首 ⚠⚠；根治建议：`tools/run-all.sh` 自动探测 rakubrew 路径，缺失时打一行明确提示 |
 | 6 | V 版（`v/`）**已弃用**，只要求"能编译 + selftest 过" | 别在它上面花时间 | 不加新功能；`--ptytest` 对提示符输出敏感（改提示符会红） |
+| 7 | 脚本模式（`rakuish run x.sh`）**不查 shebang** ⇒ `.sh` 被当 Raku 求值（报 `Two terms in a row`） | `rakuish run` 只能跑 `.rakuish`；`.sh` 要走 REPL 里的 `%run`（那条路认 shebang） | G5（`GAPS-P4.md` §2）自 0.14.0 起**无落地记录**，也从未进本表。`Slow::script-interpreter` 已有现成逻辑，只是没接到 `run-script` 路径上（0.16.2 实测确认） |
+| 8 | 脚本模式的 **stderr 仍带 REPL 装饰**（`提示: 错误只影响这一个 cell；会话还在，输入 _ 可以看上一个结果。`） | 与 `PLAN-C.md` §4.2「无装饰，只有程序输出」矛盾 —— 脚本里没有 cell，也没有 `_` | `t/43` 只断言 `err.contains('boom')`，**没断言"不含 REPL 提示"**；修它属错误渲染层的改动（0.16.2 实测确认） |
+| 9 | `use v6.d;` 写在**文件中段**不会被 hoist ⇒ `Too late to switch language version` | 与 Raku 语义一致（语言版本只能置首），不是 bug | §2.5 那一行的表述本轮已更正（见 §7.10）；`Script.rakumod` 自己的注释一直是准的 |
 
 ### 10.2 更大的候选（需产品决策，别自己开工）
 
@@ -1752,7 +1810,7 @@ GC 仍会警告。`my $x = do { … }` **不是** sink 上下文，Failure 会�
 
 ### A. 交出方（原负责人）
 
-- [ ] `git status` 干净、`main` 已推到 `origin`（当前 `ded3820`）
+- [ ] `git status` 干净、`main` 已推到 `origin`
 - [ ] 给接手者仓库权限，并让他自己 `git clone` 成功一次（别用打包传文件，历史很重要）
 - [ ] 交底环境差异：项目在 **WSL Ubuntu** 的 `~/Rakuish`；**`raku` 不在 PATH**，命令见文首 ⚠⚠
 - [ ] 交底三句话：① 主线**只有 Raku 实现**（`v/` 弃用）；② **L1 已冻结**，
@@ -1763,7 +1821,7 @@ GC 仍会警告。`my $x = do { … }` **不是** sink 上下文，Failure 会�
 
 - [ ] 走完 §8.1「第一小时」，`bash tools/run-all.sh` **问题总数 0**
 - [ ] 能自己讲清这条链路：`rakuish run x.rakuish` → `Script` 规划 → `assemble` → **一次** `eval-program`
-- [ ] 亲手跑过 `tools/bash-parity.sh`（20 / 20）与 `tools/stress.sh`（9 / 10，那 1 项是脚本期望失配，见 §10.1）
+- [ ] 亲手跑过 `tools/bash-parity.sh`（20 / 20）与 `tools/stress.sh`（**10 / 10**）
 - [ ] 读 §10.1 六条欠账，能说出哪条**不要**为它改代码
 
 ### C. 双方先对齐（省掉一半返工）
@@ -1773,7 +1831,7 @@ GC 仍会警告。`my $x = do { … }` **不是** sink 上下文，Failure 会�
 | 术语 | **cell / 格** = 一次完整输入；**引擎进程** = 跑 shell 语义的子进程；**宿主** = REPL 进程；**L1/L2/L3** = 分层（§5.9）；**委托** = 把整行交给别的引擎跑 |
 | 版本规则 | semver：patch = 修 bug、minor = 新能力、**major = 不兼容**（0.16.0 的脚本模式变更是后者级别的语义变化，见 §7.9.3） |
 | 不要碰 | `v/`（只要求能编译 + selftest）、L1 语义扩展、`Script.rakumod` 里另起一套行号 |
-| 验收口径 | `prove -e raku -Ilib t/` = **50 文件 / 729 断言 / 0 失败**；`run-all.sh` = 问题总数 0；对拍 = 20 / 20 |
+| 验收口径 | `prove -e raku -Ilib t/` = **51 文件 / 732 断言 / 0 失败**；`run-all.sh` = 问题总数 0；压测 = 10 / 10；对拍 = 20 / 20 |
 
 ---
 

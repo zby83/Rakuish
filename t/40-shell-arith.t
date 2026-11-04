@@ -203,3 +203,5 @@ subtest '除零：报错 + 中止这条命令（bash 语义）', {
 #   bash -c 'V=5; echo $((V=9)); echo $V' → 9 / 9
 #   bash -c 'echo $((1/0))'              → 空 + "division by 0" 错误
 #   bash -c 'echo $( (echo a) )'         → a
+
+done-testing;

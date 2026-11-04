@@ -272,3 +272,5 @@ subtest "词法层：认不出来的写法整行交 sh", {
 #   bash -c 'V=abcdef; echo ${V:2:3}'   → cde
 #   bash -c 'V=abc; echo "${V:-"a b"}"' → "a b"（引号是字面量）
 #   bash -c 'echo "${V:?msg}"'          → 空 + "V: msg" 错误 + 退出码 1
+
+done-testing;
