@@ -587,6 +587,8 @@ our sub serve-loop(Int :$port = 8765,
             %*ENV<RAKUISH_SESSION> = $task-session;
             try { client-loop($task-fd, $task-session,
                               :enable-daemon($enable-daemon)) }
+            # P2: 兜底：无论正常退出还是 crash，都清理 daemon PID 文件
+            $enable-daemon and stop-daemon;
             native-close($task-fd);
             $client-count⚛--;
         };
@@ -716,6 +718,11 @@ sub client-loop(int32 $fd, Str $session, Bool :$enable-daemon = True) {
     # ── 主读循环 ──────────────────────────────────────────────
     my Bool $quit = False;
     while !$quit {
+        # P3: Idle timeout — 30s 没新命令 → 自动断开（TCP 活着但 client 沉默）
+        unless native-can-read($fd, 30000) {
+            $*ERR.say("client idle timeout 30s, disconnecting session=$session");
+            last;
+        }
         my $line = $reader.read-line();   # BufferedReader (4KB)
         # my $line = native-read-line($fd);   # per-byte (replaced by BufferedReader)
         last if $line eq "";   # EOF / client disconnect

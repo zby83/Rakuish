@@ -36,6 +36,13 @@ sub c_write(int32, CArray[int8], size_t) returns ssize_t
 sub c_setsockopt(int32, int32, int32, Pointer, int32) returns int32
     is native is symbol<setsockopt> { * }
 
+# pollfd 结构体: { int32 fd; int16 events; int16 revents; }
+# 我们用 CArray[int8] 手动布局 (8 bytes on Linux)
+sub c_poll(CArray[int8], int32, int32) returns int32
+    is native is symbol<poll> { * }
+
+our constant POLLIN = 0x001;
+
 # ── 公开子例程 ──────────────────────────────────────────────────
 
 our sub native-listen(int16 $port, Str :$host = 'localhost' --> int32) is export {
@@ -65,6 +72,28 @@ our sub native-accept(int32 $srv-fd --> int32) is export {
 
 our sub native-close(int32 $fd) is export {
     c_close($fd);
+}
+
+# ── poll 辅助：检查 fd 是否可读（支持超时）────────────────────────
+# 超时毫秒数。返回 True=可读/有数据, False=超时或错误
+our sub native-can-read(int32 $fd, int32 $timeout-ms = 30000 --> Bool) is export {
+    # 手动构造 pollfd { fd: int32, events: int16, revents: int16 } = 8 bytes
+    my CArray[int8] $pfd = CArray[int8].new(8);
+    # fd (4 bytes, little-endian)
+    $pfd[0] = $fd +& 0xFF;
+    $pfd[1] = ($fd +> 8) +& 0xFF;
+    $pfd[2] = ($fd +> 16) +& 0xFF;
+    $pfd[3] = ($fd +> 24) +& 0xFF;
+    # events (2 bytes): POLLIN = 0x001
+    $pfd[4] = 0x01;
+    $pfd[5] = 0x00;
+    # revents (2 bytes): 清零
+    $pfd[6] = 0x00;
+    $pfd[7] = 0x00;
+
+    my $r = c_poll($pfd, 1, $timeout-ms);
+    return True if $r > 0;     # 有事件
+    return False;              # 超时 (-1 或 0)
 }
 
 # ── Buffered 读（新，用于 serve-loop）─────────────────────────────
