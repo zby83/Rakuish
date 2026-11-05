@@ -605,7 +605,6 @@ sub client-loop(int32 $fd, Str $session, Bool :$enable-daemon = True) {
     $enable-daemon and start-daemon-if-needed(:silent);
 
     # 优化：BufferedReader（4KB 缓冲，比逐字节 recv 快 ~50x）
-    my $reader = BufferedReader.new(:$fd);
 
     # ready 行 —— 与 process-client 保持一致
     native-write-line($fd, to-json(
@@ -716,7 +715,7 @@ sub client-loop(int32 $fd, Str $session, Bool :$enable-daemon = True) {
     # ── 主读循环 ──────────────────────────────────────────────
     my Bool $quit = False;
     while !$quit {
-        my $line = $reader.read-line();   # BufferedReader（4KB 缓冲）
+        my $line = native-read-line($fd);
         last if $line eq "";   # EOF / client disconnect
 
         my $raw = $line.trim;
