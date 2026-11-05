@@ -98,6 +98,14 @@ our Str $C-MAGENTA = "\e[35m";
 # ── %watch 状态变量 ──
 our $WATCH-ON = False;
 our %WATCH-PREV = Hash.new;
+
+# ── %perf: 累计计时 ──
+our $PERF-ON = True;                        # 默认开！每格自动计时
+our @PERF-HIST;                             # 每格 [index, elapsed-ms, src-preview]
+our $PERF-TOTAL-MS = 0;
+
+# ── %bt: 失败 backtrace ──
+our $BT-ON = False;                         # 默认关（精简错误更好读）
 # P5-1：脚本模式「一次 EVAL」期间驱动层要用到的会话句柄。
 # session / lex-state 让 __script-cell__ 里的 cd、%exit、alias 落到同一个会话；
 # run-script 是给 source 用的递归入口（脚本 source 脚本也走整份编译）。
@@ -463,7 +471,7 @@ our sub kind-of(Str $line --> Str) is export {
         return 'magic' if $name eq 'help' || $name eq 'time' || $name eq 'load'
                       || $name eq 'run' || $name eq 'quit' || $name eq 'repl'
                       || $name eq 'exit' || $name eq 'hist' || $name eq 'shell'
-                      || $name eq 'engine' || $name eq 'inspect' || $name eq 'trace' || $name eq 'watch';
+                      || $name eq 'engine' || $name eq 'inspect' || $name eq 'trace' || $name eq 'watch' || $name eq 'perf' || $name eq 'bt';
         return 'raku';
     }
     return 'shell' if $t.starts-with($SHELL-PREFIX);
@@ -686,6 +694,8 @@ sub magic-handler($name --> Nil) {
         when 'inspect' { inspect-magic($*INPUT) }
         when 'trace'   { trace-magic($*INPUT) }
         when 'watch'   { watch-magic($*INPUT) }
+        when 'perf'      { perf-magic($*INPUT) }
+        when 'bt'        { bt-magic($*INPUT) }
         default        { $*OUT.say(q{未知 magic: } ~ $*INPUT) }
     }
     Nil
@@ -709,7 +719,8 @@ our sub magic-dispatch(Str $line, :$session) is export {
                    load => &magic-handler, quit => &magic-handler, run => &magic-handler, repl => &magic-handler,
                    cd => &magic-handler, exit => &magic-handler, hist => &magic-handler,
                    inspect => &magic-handler, trace => &magic-handler,
-                   watch => &magic-handler ),
+                   watch => &magic-handler,
+                   perf => &magic-handler, bt => &magic-handler ),
         :default(&magic-handler),
         :out($*OUT), :err($*ERR),
     );
@@ -2136,6 +2147,11 @@ our sub drive(&read-line, Bool :$color = True,
                     $session.record($src, True, $r.value, q{});
                     # %watch 模式：变量变化跟踪
                     maybe-watch-diff($r.watch // Hash.new, $index);
+                    # %perf 累计：每格自动计时（默认开）
+                    if $PERF-ON && $r.elapsed-ms > 0 {
+                        @PERF-HIST.push: [$index, $r.elapsed-ms, $src.substr(0, 60)];
+                        $PERF-TOTAL-MS += $r.elapsed-ms;
+                    }
                     # 用户写了 `exit N`（P4-2）：本格该打的输出上面已经落地，
                     # 这里只负责收尾。REPL 与脚本一视同仁 —— 都结束会话，
                     # 退出码取 N（脚本靠它给 CI 传信号）。
@@ -2156,6 +2172,22 @@ our sub drive(&read-line, Bool :$color = True,
                 else {
                     # ⚠ 脚本模式（`drive(..., :script(True))`）也走这里
                     #   ⇒ 错误渲染要按脚本口径（无装饰），见 `render-error` 的 `:script`。
+                    # %perf 累计（失败也要计）
+                    if $PERF-ON && $r.elapsed-ms > 0 {
+                        @PERF-HIST.push: [$index, $r.elapsed-ms, '✗ ' ~ $src.substr(0, 55)];
+                        $PERF-TOTAL-MS += $r.elapsed-ms;
+                    }
+                    # %bt 开关：失败时打印完整 backtrace
+                    if $BT-ON && $r.error.defined {
+                        my $bt = try { $r.error.backtrace } // Nil;
+                        if $bt.defined {
+                            out-line("── backtrace ({$r.error.^name}) ──");
+                            for $bt.list[^20] -> $fr {
+                                out-line("  { $fr.Str }");
+                            }
+                            out-line("  … (truncated, total {$bt.elems} frames)") if $bt.elems > 20;
+                        }
+                    }
                     my $msg = render-error($r, :color($color), :script($script));
                     $session.record($src, False, Nil, $msg);
                     # 脚本模式的错误必须走 stderr：既符合 unix 习惯，
@@ -3279,6 +3311,74 @@ our sub watch-magic(Str $line --> Nil) is export {
         my $status = $WATCH-ON ?? 'ON' !! 'OFF';
         out-line("WATCH is $status");
         out-line('  用法: %watch [on|off|reset]');
+    }
+    Nil
+}
+
+# ── %perf magic ──────────────────────────────────────────────
+our sub perf-magic(Str $line --> Nil) is export {
+    my $arg = q{};
+    if $line ~~ /^ \s* 'perf' \s+ (.*?) \s* $/ { $arg = ~$0 }
+    $arg = $arg.trim;
+
+    if $arg eq 'on' or $arg eq '1' or $arg eq 'true' {
+        $PERF-ON = True;
+        out-line('PERF ON -- 每格自动计时，%perf 查看');
+    }
+    elsif $arg eq 'off' or $arg eq '0' or $arg eq 'false' {
+        $PERF-ON = False;
+        out-line('PERF OFF');
+    }
+    elsif $arg eq 'reset' {
+        @PERF-HIST = ();
+        $PERF-TOTAL-MS = 0;
+        out-line('PERF 历史已重置');
+    }
+    elsif $arg eq 'top' {
+        my @sorted = @PERF-HIST.sort({ -$_[1] });
+        my $n = min(@sorted.elems, 10);
+        out-line("── PERF Top $n (共 {@PERF-HIST.elems} 格，总计 {$PERF-TOTAL-MS}ms) ──");
+        for @sorted[0 .. $n-1] -> $r {
+            my ($idx, $ms, $preview) = @$r;
+            out-line("  [$idx] {$ms}ms — $preview");
+        }
+    }
+    elsif $arg eq 'all' {
+        out-line("── PERF 全部 {@PERF-HIST.elems} 格 (总计 {$PERF-TOTAL-MS}ms) ──");
+        for @PERF-HIST -> $r {
+            my ($idx, $ms, $preview) = @$r;
+            out-line("  [$idx] {$ms}ms — $preview");
+        }
+    }
+    else {
+        my $total = $PERF-TOTAL-MS;
+        my $count = @PERF-HIST.elems;
+        my $avg = $count > 0 ?? ($total / $count).Int !! 0;
+        out-line("PERF: {$PERF-ON ?? 'ON' !! 'OFF'}");
+        out-line("  已记录 $count 格，总计 {$total}ms，平均 {$avg}ms/格");
+        out-line('  用法: %perf [on|off|reset|top|all]');
+    }
+    Nil
+}
+
+# ── %bt magic ──────────────────────────────────────────────────
+our sub bt-magic(Str $line --> Nil) is export {
+    my $arg = q{};
+    if $line ~~ /^ \s* 'bt' \s+ (.*?) \s* $/ { $arg = ~$0 }
+    $arg = $arg.trim;
+
+    if $arg eq 'on' or $arg eq '1' or $arg eq 'true' {
+        $BT-ON = True;
+        out-line('BT ON -- 失败时打印完整 backtrace');
+    }
+    elsif $arg eq 'off' or $arg eq '0' or $arg eq 'false' {
+        $BT-ON = False;
+        out-line('BT OFF (默认)');
+    }
+    else {
+        my $status = $BT-ON ?? 'ON' !! 'OFF';
+        out-line("BT is $status");
+        out-line('  用法: %bt [on|off]');
     }
     Nil
 }

@@ -98,6 +98,7 @@ class CellResult is export {
     # 写成 `= 0` 就没法把"没写 exit"和"exit 0"分开。
     has Int  $.exit-code;
     has Hash $.watch = Hash.new;
+    has Int  $.elapsed-ms = 0;   # 本格 eval 耗时（毫秒）
 }
 
 # `exit` 在 cell 里不能真的退进程 —— $*OUT 被换成了内存缓冲，真 exit 会把
@@ -419,6 +420,7 @@ our sub eval-cell(Str $src, Int :$index = 0, LexState :$state,
                source-file => $SOURCE-FILE);
 
     my $v;
+    my $t0 = now;                # 计时起点
     my $watch-snap = Hash.new;   # watch 模式快照：默认空 hash，EvalWrap 解包后覆盖
     my $cap = q{};
     my $sink;                       # 声明在外：exit 路径要从中取已产出的输出
@@ -469,11 +471,11 @@ our sub eval-cell(Str $src, Int :$index = 0, LexState :$state,
                 $state.accum    = $raw;
                 $state.prev-out = $cap;
             }
-            return CellResult.new(:ok(True), :value(Nil), :error(Nil),
+            return CellResult.new(:elapsed-ms(Int((now - $t0).Num * 1000)),:ok(True), :value(Nil), :error(Nil),
                                   :exit-code($ex.code), :source($src),
                                   :index($index), :extra-output($d), |%loc);
         }
-        return CellResult.new(:ok(False), :value(Nil), :error($ex), :source($src),
+        return CellResult.new(:elapsed-ms(Int((now - $t0).Num * 1000)),:ok(False), :value(Nil), :error($ex), :source($src),
                               :index($index), :extra-output(q{}), :watch($watch-snap), |%loc);
     }
 
@@ -486,7 +488,7 @@ our sub eval-cell(Str $src, Int :$index = 0, LexState :$state,
         if $val ~~ Failure {
             my $ex = $val.exception;
             $val.Bool;      # 标记已处理（.Bool 只做处置，不抛）
-            return CellResult.new(:ok(False), :value(Nil), :error($ex), :source($src),
+            return CellResult.new(:elapsed-ms(Int((now - $t0).Num * 1000)),:ok(False), :value(Nil), :error($ex), :source($src),
                                   :index($index), :extra-output(q{}), :watch($watch-snap), |%loc);
         }
         $v = $val;
@@ -502,7 +504,7 @@ our sub eval-cell(Str $src, Int :$index = 0, LexState :$state,
     else {
         $delta = $cap;   # 未累积时捕获量本就只有本次（此分支 magic 不捕获，恒为空）
     }
-    CellResult.new(:ok(True), :value($v), :error(Nil), :source($src), :index($index),
+    CellResult.new(:elapsed-ms(Int((now - $t0).Num * 1000)),:ok(True), :value($v), :error(Nil), :source($src), :index($index),
                    :extra-output($delta), :watch($watch-snap), |%loc)
 }
 
