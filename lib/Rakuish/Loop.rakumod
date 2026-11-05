@@ -396,7 +396,8 @@ our sub should-log(Str $line --> Bool) is export {
     return False if $t.starts-with('%quit') || $t.starts-with('%exit')
                  || $t.starts-with('%help') || $t.starts-with('%run')
                  || $t.starts-with('%repl')
-                 || $t.starts-with('%hist');
+                 || $t.starts-with('%hist')
+                 || $t.starts-with('%config');
     True
 }
 
@@ -698,6 +699,7 @@ sub magic-handler($name --> Nil) {
         when 'perf'      { perf-magic($*INPUT) }
         when 'bt'        { bt-magic($*INPUT) }
         when 'eval-engine' { eval-engine-magic($*INPUT) }
+        when 'config'   { config-magic($*INPUT) }
         default        { $*OUT.say(q{未知 magic: } ~ $*INPUT) }
     }
     Nil
@@ -800,6 +802,13 @@ our sub eval-engine-magic(Str $line --> Nil) is export {
     $Rakuish::Eval::EVAL-ENGINE = $arg;
     Nil
 }
+
+
+# ── %config: 查看 / 修改配置 ──────────────────────────────────────
+#   %config              → 列出全部
+#   %config key          → 查看单个
+#   %config key = value  → 临时修改（仅当前会话）
+#   %config --persist     → 把当前会话的值写回 ~/.rakuishrc
 
 our sub magic-help(--> Nil) is export {
     my @lines = (
@@ -2309,10 +2318,118 @@ our sub __script-cell__(Str $src, %heredocs = %() --> Nil) {
 #           RAKUISH_REPLAY / RAKUISH_HISTORY
 
 our sub rc-defaults(--> Hash) is export {
-    { 'color' => True, 'replay' => False, 'history' => q{}, 'auto-shell' => True }
+    {
+        # 原 4 项
+        'color'        => True,
+        'replay'       => False,
+        'history'      => q{},
+        'auto-shell'   => True,
+        # 新增：服务端/引擎选择
+        'shell-backend' => q{bash},      # bash / native / exec
+        'eval-engine'  => q{rakudo},    # rakudo / rakupp
+        'server-port'  => 8765,          # JSON server 监听端口
+        'idle-timeout' => 30,            # client idle 秒数（0 = 禁用）
+        'watch-default'=> False,          # %watch 默认 on/off
+    }
 }
 
 our %RC is export = rc-defaults();
+
+our sub config-magic(Str $input --> Nil) is export {
+    my $body = $input.trim;
+    $body = $body.subst(/^ \%config \s*/, q{}, :g);
+    $body = $body.trim;
+
+    if $body eq q{} {
+        out-line('当前配置：');
+        for <color replay auto-shell shell-backend eval-engine server-port idle-timeout watch-default> {
+            out-line("  {$_} = {(%RC<$_> // q{(默认)}).raku}");
+        }
+        return;
+    }
+
+    if $body eq '--persist' {
+        my $path = rc-path();
+        if $path.e {
+            my @lines = $path.slurp.lines;
+            my @new;
+            my %seen;
+            for @lines -> $ln {
+                my $eq = $ln.index(q{=});
+                my $co = $ln.index(q{:});
+                my $pos = -1;
+                if $eq.defined and $co.defined { $pos = ($eq < $co ?? $eq !! $co) }
+                elsif $eq.defined { $pos = $eq }
+                elsif $co.defined { $pos = $co }
+                if $pos > 0 {
+                    my $k = $ln.substr(0, $pos).trim;
+                    if known-config-key($k) and $k ne q{history} {
+                        my $nv = %RC{$k};
+                        my $ns = $nv ~~ Bool ?? ($nv ?? q{true} !! q{false})
+                               !! $nv ~~ Int  ?? $nv.Str
+                               !! $nv.Str;
+                        @new.push: "{$k} = {$ns}";
+                        %seen{$k} = True;
+                        next;
+                    }
+                }
+                @new.push: $ln;
+            }
+            for <shell-backend eval-engine server-port idle-timeout watch-default> {
+                unless %seen{$_} {
+                    my $nv = %RC{$_};
+                    my $ns = $nv ~~ Bool ?? ($nv ?? q{true} !! q{false})
+                           !! $nv ~~ Int  ?? $nv.Str
+                           !! $nv.Str;
+                    @new.push: "{$_} = {$ns}";
+                }
+            }
+            $path.spurt(@new.join("
+") ~ "
+");
+            out-line("已写入 {$path}");
+        } else {
+            my @lines;
+            for <color replay auto-shell shell-backend eval-engine server-port idle-timeout watch-default> {
+                my $nv = %RC{$_};
+                my $ns = $nv ~~ Bool ?? ($nv ?? q{true} !! q{false})
+                       !! $nv ~~ Int  ?? $nv.Str
+                       !! $nv.Str;
+                @lines.push: "{$_} = {$ns}";
+            }
+            $path.spurt(@lines.join("
+") ~ "
+");
+            out-line("新建配置文件: {$path}");
+        }
+        return;
+    }
+
+    if $body.index(q{=}).defined {
+        my ($k, $v) = $body.split(/\s* '=' \s*/, 2);
+        if known-config-key($k) {
+            if $k eq q{color} | $k eq q{replay} | $k eq q{auto-shell} | $k eq q{watch-default} {
+                %RC{$k} = coerce-bool($v);
+            }
+            elsif $k eq q{server-port} | $k eq q{idle-timeout} {
+                %RC{$k} = $v.Int;
+            }
+            else { %RC{$k} = $v.trim.lc }
+            if $k eq q{shell-backend} and try { $*SHELL-BACKEND.defined } { $*SHELL-BACKEND = $v.trim.lc }
+            if $k eq q{eval-engine}  and try { $Rakuish::Eval::EVAL-ENGINE.defined } { $Rakuish::Eval::EVAL-ENGINE = $v.trim.lc }
+            out-line("{$k} = {%RC{$k}.raku}（仅当前会话；%config --persist 写回 ~/.rakuishrc）");
+        } else {
+            out-line("未知配置项: {$k}");
+        }
+        return;
+    }
+
+    if known-config-key($body) {
+        out-line("{$body} = {(%RC{$body} // q{(默认)}).raku}");
+    } else {
+        out-line("未知配置项: {$body}");
+    }
+}
 
 our sub rc-path(--> IO) is export {
     my $env = %*ENV<RAKUISH_RC>;
@@ -2321,7 +2438,8 @@ our sub rc-path(--> IO) is export {
 }
 
 our sub known-config-key(Str $k --> Bool) is export {
-    $k (elem) <color replay history auto-shell>
+    $k (elem) <color replay history auto-shell
+                shell-backend eval-engine server-port idle-timeout watch-default>
 }
 
 # 认不出来就当「开」——rc 是用户自己写的，宁可宽松也别静默关掉功能。
@@ -2440,9 +2558,15 @@ our sub load-rc(--> List) is export {
     my %set = $h<settings>;
     for %set.keys -> $k {
         my $v = %set{$k};
-        if    $k eq q{color}   { %RC<color>   = coerce-bool($v) }
-        elsif $k eq q{replay}  { %RC<replay>  = coerce-bool($v) }
-        else                   { %RC<history> = $v }
+        if    $k eq q{color}         { %RC<color>         = coerce-bool($v) }
+        elsif $k eq q{replay}        { %RC<replay>        = coerce-bool($v) }
+        elsif $k eq q{auto-shell}    { %RC<auto-shell>    = coerce-bool($v) }
+        elsif $k eq q{watch-default} { %RC<watch-default> = coerce-bool($v) }
+        elsif $k eq q{shell-backend} { %RC<shell-backend> = $v.trim.lc }
+        elsif $k eq q{eval-engine}   { %RC<eval-engine>   = $v.trim.lc }
+        elsif $k eq q{server-port}   { %RC<server-port>   = $v.Int }
+        elsif $k eq q{idle-timeout}  { %RC<idle-timeout>  = $v.Int }
+        else                         { %RC<history>       = $v }
     }
     $h<warns>.List
 }

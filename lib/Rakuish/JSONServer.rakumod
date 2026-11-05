@@ -41,6 +41,7 @@ unit module Rakuish::JSONServer;
 
 use Rakuish::Shell::Engine;
 use Rakuish::Eval;
+use Rakuish::Loop;  # %RC, known-config-key, coerce-bool
 use JSON::Fast;
 
 # ── 持久状态：跨 cell 的变量 / sub / 类型声明 ───────────────────────
@@ -414,6 +415,43 @@ our sub process-client($in, $out, Str $session-id,
                 return %(:ok(True), :magic('quit'), :message('bye'), :quit(True));
             }
             default {
+
+            # ── %config ──
+            when 'config' {
+                my $body = $arg.defined ?? $arg.trim !! q{};
+                if $body eq q{} {
+                    my %list;
+                    for <shell-backend eval-engine server-port idle-timeout watch-default color auto-shell> {
+                        %list{$_} = (%RC{$_} // q{(默认)}).Str;
+                    }
+                    return %(:ok(True), :magic('config'), :message('ok'), :values(%list));
+                }
+                if $body.index(q{=}).defined {
+                    my ($k, $v) = $body.split(/\s* '=' \s*/, 2);
+                    if known-config-key($k) {
+                        if $k eq q{color} | $k eq q{auto-shell} | $k eq q{watch-default} {
+                            %RC{$k} = coerce-bool($v);
+                        }
+                        elsif $k eq q{server-port} | $k eq q{idle-timeout} {
+                            %RC{$k} = $v.Int;
+                        }
+                        else { %RC{$k} = $v.trim.lc }
+                        if $k eq q{shell-backend} { $SHELL-BACKEND = $v.trim.lc }
+                        if $k eq q{eval-engine}  { $EVAL-ENGINE   = $v.trim.lc }
+                        return %(:ok(True), :magic('config'),
+                                :message("{$k} = {%RC{$k}.raku}"));
+                    }
+                    return %(:ok(False), :magic('config'),
+                            :message("未知配置项: {$k}"));
+                }
+                if known-config-key($body) {
+                    return %(:ok(True), :magic('config'),
+                            :message(%RC{$body}.Str));
+                }
+                return %(:ok(False), :magic('config'),
+                        :message("未知配置项: {$body}"));
+            }
+
                 return %(:ok(False), :magic($name), :message("unknown magic command: %$name"));
             }
         }
@@ -434,7 +472,7 @@ our sub process-client($in, $out, Str $session-id,
             if $cmd.starts-with('%') {
                 my $body = $cmd.substr(1).trim;
                 my $mname = ($body.split(/\s+/, 2)[0] // '').lc;
-                if $mname (elem) <eval-engine watch shell quit exit> {
+                if $mname (elem) <eval-engine watch shell quit exit config> {
                     my %m = handle-magic($cmd);
                     my $quit = %m<quit>:exists && %m<quit>;
                     $result-channel.send({ id => $id, ok => %m<ok>, magic => %m<magic>,
@@ -537,13 +575,20 @@ our sub json-server-loop(--> Int) is export {
 #   本实现通过 NativeCall 调 libc socket/accept/read/write 绕过。
 
 # ── 实现 serve-loop ─────────────────────────────────────────────
-our sub serve-loop(Int :$port = 8765,
+our sub serve-loop(Int :$port,
                    Int :$max-clients = 16,
                    Bool :$enable-daemon = True,
                    Str :$host = 'localhost' --> Int) is export {
     use Rakuish::NativeSocket;
 
-    my int32 $srv-fd = native-listen(+$port, :$host);
+    # 非交互模式：只有显式 RAKUISH_RC 才读 rc
+    my @rc-warn;
+    @rc-warn = load-rc() if (%*ENV<RAKUISH_RC> // q{}) ne q{};
+
+    # 端口优先级: 显式参数 > rc 默认值 8765
+    my $use-port = $port.defined ?? $port.Int !! (%RC<server-port> // 8765).Int;
+
+    my int32 $srv-fd = native-listen($use-port, :$host);
 
     say to-json({
         rakuish     => "serve",
@@ -702,6 +747,43 @@ sub client-loop(int32 $fd, Str $session, Bool :$enable-daemon = True) {
                         :message('bye'), :quit(True));
             }
             default {
+
+            # ── %config ──
+            when 'config' {
+                my $body = $arg.defined ?? $arg.trim !! q{};
+                if $body eq q{} {
+                    my %list;
+                    for <shell-backend eval-engine server-port idle-timeout watch-default color auto-shell> {
+                        %list{$_} = (%RC{$_} // q{(默认)}).Str;
+                    }
+                    return %(:ok(True), :magic('config'), :message('ok'), :values(%list));
+                }
+                if $body.index(q{=}).defined {
+                    my ($k, $v) = $body.split(/\s* '=' \s*/, 2);
+                    if known-config-key($k) {
+                        if $k eq q{color} | $k eq q{auto-shell} | $k eq q{watch-default} {
+                            %RC{$k} = coerce-bool($v);
+                        }
+                        elsif $k eq q{server-port} | $k eq q{idle-timeout} {
+                            %RC{$k} = $v.Int;
+                        }
+                        else { %RC{$k} = $v.trim.lc }
+                        if $k eq q{shell-backend} { $SHELL-BACKEND = $v.trim.lc }
+                        if $k eq q{eval-engine}  { $EVAL-ENGINE   = $v.trim.lc }
+                        return %(:ok(True), :magic('config'),
+                                :message("{$k} = {%RC{$k}.raku}"));
+                    }
+                    return %(:ok(False), :magic('config'),
+                            :message("未知配置项: {$k}"));
+                }
+                if known-config-key($body) {
+                    return %(:ok(True), :magic('config'),
+                            :message(%RC{$body}.Str));
+                }
+                return %(:ok(False), :magic('config'),
+                        :message("未知配置项: {$body}"));
+            }
+
                 return %(:ok(False), :magic($name),
                         :message("unknown magic: %$name"));
             }
@@ -738,7 +820,7 @@ sub client-loop(int32 $fd, Str $session, Bool :$enable-daemon = True) {
         if $cmd.starts-with('%') {
             my $body = $cmd.substr(1).trim;
             my $mname = ($body.split(/\s+/, 2)[0] // '').lc;
-            if $mname (elem) <eval-engine watch shell quit exit> {
+            if $mname (elem) <eval-engine watch shell quit exit config> {
                 my %m = handle-magic($cmd);
                 $result-channel.send({
                     id => $id, ok => %m<ok>,
