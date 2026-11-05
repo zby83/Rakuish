@@ -245,17 +245,21 @@ our sub transform-cell(Str $src, PersistState $ps --> List) is export {
                 if @names {
                     my $redecl = @names.first({ $ps.has-var($_) }).defined;
                     if $redecl {
-                        $i += $match-len; next;   # 去掉关键字
+                        # 部分变量已声明：去掉 my/our/state 关键字；
+                        # 新变量只登记到 ps（需 our 前置），不进 fresh-vars
+                        for @names -> $name {
+                            unless $ps.has-var($name) { $ps.add-var($name) }
+                        }
                     } else {
-                        @out.push('our ');         # my/state → our
+                        @out.push('our ');         # 首次声明：my/state → our
                         for @names -> $name {
                             unless $ps.has-var($name) {
                                 $ps.add-var($name);
                                 @fresh-vars.push: $name;
                             }
                         }
-                        $i += $match-len; next;
                     }
+                    $i += $match-len; next;
                 }
             }
 
