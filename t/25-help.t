@@ -66,7 +66,6 @@ is capture({ magic-dispatch(q{quit}) }).trim, 'bye', '%quit 分发 → bye';
 my $h-out = capture-both({ magic-dispatch(q{h}) });
 ok $h-out.contains('Ambigous'),
    '缩写不支持（h 同时是 help/hist 前缀 → Commands 报歧义，与总览文档一致）';
-   '缩写不支持（help/hist 双前缀 → 歧义，与总览文档一致）';
 
 # 同时捕获 stdout 与 stderr（Commands 的歧义提示走 stderr：构造时 :err($*ERR)）
 sub capture-both(&code --> Str) {
