@@ -829,24 +829,38 @@ our sub run-daemon-loop() is export {
 
 # ── Agent-friendly 批处理 JSON mode（bin/rakuish --json 入口）──────────
 #
-# stdin 每行一条命令，stdout 每行一条 JSON 结果。会话跨请求（daemon 自动拉起）。
+# stdin 每行一条命令，stdout 每行一条 JSON 结果。**并发执行**：所有命令
+# 同时派发，结果按**完成顺序**输出（带 id 字段，agent 自行匹配）。
 #
 # 分流规则（agent 应显式标明意图，避免歧义）：
 #   !cmd / export / unset / cd / pwd / alias / type  → shell 后端
 #   其余                                             → Raku EVAL
 #
+# 输入格式：每行一条命令，或 JSON 对象 {"id":"...","cmd":"...","shell":true/false}
+#   - id 可选，缺省自动生成 cmd-N
+#   - shell 可选，缺省自动分流
+#
 # 输出格式：每行一个 JSON 对象，字段：
-#   {ok, code, stdout, stderr, value, shell}
+#   {id, ok, code, stdout, stderr, value, shell}
+#   - id：对应请求的 id
+#   - 结果按完成顺序输出，不一定是输入顺序
+#
+# ⚠ 并发语义：
+#   · shell 命令各自独立（不共享 env/cwd/会话状态）
+#   · Raku EVAL 各自快照累积源码，成功后更新（并发 EVAL 可能互不可见变量）
+#   · 有依赖关系的命令请串行发送
 #
 # agent 端示例：
-#   printf '%s\n' '!echo hello' 'export X=1' '!echo $X' | rakuish --json
+#   printf '%s\n' '!echo hello' '{"id":"calc","cmd":"1+1"}' | rakuish --json
 our sub json-batch-loop(--> Int) is export {
     start-daemon-if-needed(:silent);
 
     say to-json({ rakuish => "ready", daemon => daemon-running() });
+    $*OUT.flush;
 
-    my $last-code = 0;
     my $accum-src = q{};   # 累积源码，跨 EVAL 重跑以保持 my 变量
+    my $accum-lock = Lock.new;
+    my atomicint $failed-count = 0;
 
     # 从 Rakuish::Eval 借来的简易 stdout 捕获类（内联避免循环依赖）
     my class CaptureOut {
@@ -858,18 +872,25 @@ our sub json-batch-loop(--> Int) is export {
         method nl-out()   { "\n" }
     }
 
+    # ── 1. 读取并解析所有输入行 ──
+    my @jobs;  # {id, cmd, is-shell, shell-cmd}
+    my $id-counter = 0;
     for $*IN.lines -> $line {
         last unless defined $line;
         my $raw = $line.Str.trim;
         next if $raw eq q{};
 
-        # 支持 agent JSON 输入格式：{"cmd": "...", "shell": true/false}
+        $id-counter++;
+        my $id = "cmd-$id-counter";
+
+        # 支持 agent JSON 输入格式：{"id":"...","cmd":"...","shell":true/false}
         my $cmd = $raw;
         my $explicit-shell;  # Bool? - agent 显式指定 or Nil 让自动分流
         if $raw.starts-with('{') and $raw.ends-with('}') {
             my %j = try { from-json($raw) };
             if %j<cmd>.defined or %j<raku>.defined or %j<shell_cmd>.defined {
                 $cmd = (%j<cmd> // %j<shell_cmd> // %j<raku> // $raw).Str;
+                $id = %j<id>.Str if %j<id>.defined;
                 if %j<shell>.defined { $explicit-shell = Bool(%j<shell>.Int) }
                 elsif %j<raku>.defined and %j<shell>.not { $explicit-shell = False }
                 elsif %j<shell_cmd>.defined and %j<raku>.not { $explicit-shell = True }
@@ -894,75 +915,96 @@ our sub json-batch-loop(--> Int) is export {
             }
         }
 
-if $is-shell {
-            my $r = run-engine($shell-cmd, Hash.new, :capture(True));
-            $last-code = $r.code.Int;
-            say to-json({
-                ok     => ($r.code == 0).Bool,
-                code   => $r.code.Int,
-                stdout => $r.stdout.Str,
-                stderr => $r.stderr.Str,
-                shell  => True,
-            });
+        @jobs.push({ :$id, :$cmd, :$is-shell, :$shell-cmd });
+    }
+
+# ── 2. 并发派发所有任务 ──
+    # shell 命令：完全并发（各自独立引擎进程）
+    # Raku EVAL：按输入顺序串行（保留 my 变量累积语义），但与 shell 命令并发
+    my $result-channel = Channel.new;
+    my @tasks;
+    my $eval-chain = Promise.kept;  # EVAL 串行链：每个 EVAL await 上一个
+
+    for @jobs -> $job {
+        if $job<is-shell> {
+            @tasks.push: start {
+                # shell 命令：独立引擎进程，不共享会话状态
+                my $r = run-engine($job<shell-cmd>, Hash.new, :capture(True));
+                $failed-count⚛++ if $r.code != 0;
+                $result-channel.send({
+                    id     => $job<id>,
+                    ok     => ($r.code == 0).Bool,
+                    code   => $r.code.Int,
+                    stdout => $r.stdout.Str,
+                    stderr => $r.stderr.Str,
+                    shell  => True,
+                });
+            }
         }
         else {
-            # Raku EVAL —— 累积源码，用 CaptureOut 捕获 stdout
-            my ($ok, $val, $err, $captured) = (True, Nil, q{}, q{});
-            try {
-                # 累积：把之前所有源码拼上这次的
-                my $eval-src = ($accum-src.chars ?? $accum-src ~ ";\n" !! q{}) ~ $cmd;
-                # Capture stdout
-                my $sink = CaptureOut.new;
-                my $*OUT = $sink;
-                $val = EVAL($eval-src);
-                $captured = $sink.cap.join;
-                # 成功后才把这次源码加进累积
-                $accum-src = $eval-src;
-            }
-            if $! {
-                $err = $!.Str;
-                $ok = False;
-                # 快速建议：简单检查是否像 shell 命令
-                my $first = $cmd.words[0] // q{};
-                my @shell-bt = <export unset cd alias type pwd history source clear>;
-                my $hint = q{};
-                if $first eq any(@shell-bt) {
-                    $hint = qq/"$first" is a shell builtin -- prefix with !/;
-                }
-                elsif $cmd ~~ / \| | \> / {
-                    $hint = q[Looks like shell syntax -- prefix with !];
-                }
-                elsif $err ~~ /Undeclared\s+routine|Undefined\s+routine/ {
-                    $hint = q[Name not declared. If shell cmd, prefix with !];
-                }
-                if $hint.chars {
-                    say to-json({
-                        ok     => $ok,
-                        code   => 1,
-                        stdout => $captured,
-                        stderr => $err,
-                        hint   => $hint,
-                        value  => q{},
-                        shell  => False,
-                    });
-                    next;
-                }
-            }
-            $last-code = $ok ?? 0 !! 1;
+            # Raku EVAL：挂到串行链上，保证按输入顺序执行
+            my $prev-eval = $eval-chain;
+            $eval-chain = start {
+                await $prev-eval;  # 等上一个 EVAL 完成（累积源码可见）
 
-            say to-json({
-                ok     => $ok,
-                code   => $ok ?? 0 !! 1,
-                stdout => $captured,
-                stderr => $err,
-                value  => ($val.defined ?? $val.Str !! q{}),
-                shell  => False,
-            });
+                my $snapshot;
+                $accum-lock.protect: { $snapshot = $accum-src };
+
+                my ($ok, $val, $err, $captured, $hint) = (True, Nil, q{}, q{}, q{});
+                try {
+                    my $eval-src = ($snapshot.chars ?? $snapshot ~ ";\n" !! q{}) ~ $job<cmd>;
+                    my $sink = CaptureOut.new;
+                    my $*OUT = $sink;
+                    $val = EVAL($eval-src);
+                    $captured = $sink.cap.join;
+                    $accum-lock.protect: { $accum-src = $eval-src };
+                }
+                if $! {
+                    $err = $!.Str;
+                    $ok = False;
+                    my $first = $job<cmd>.words[0] // q{};
+                    my @shell-bt = <export unset cd alias type pwd history source clear>;
+                    if $first eq any(@shell-bt) {
+                        $hint = qq/"$first" is a shell builtin -- prefix with !/;
+                    }
+                    elsif $job<cmd> ~~ / \| | \> / {
+                        $hint = q[Looks like shell syntax -- prefix with !];
+                    }
+                    elsif $err ~~ /Undeclared\s+routine|Undefined\s+routine/ {
+                        $hint = q[Name not declared. If shell cmd, prefix with !];
+                    }
+                }
+
+                $failed-count⚛++ unless $ok;
+                my %result = (
+                    id     => $job<id>,
+                    ok     => $ok,
+                    code   => $ok ?? 0 !! 1,
+                    stdout => $captured,
+                    stderr => $err,
+                    value  => ($val.defined ?? $val.Str !! q{}),
+                    shell  => False,
+                );
+                %result<hint> = $hint if $hint.chars;
+                $result-channel.send(%result);
+            }
+            @tasks.push: $eval-chain;
         }
     }
 
+    # ── 3. 等所有任务完成，同时流式输出结果（按完成顺序） ──
+    my $done-promise = Promise.allof(@tasks);
+    $done-promise.then({ $result-channel.close });
+
+    for $result-channel.list -> %result {
+        say to-json(%result);
+        $*OUT.flush;
+    }
+
+    await $done-promise;
+
+    my $last-code = $failed-count > 0 ?? 1 !! 0;
     stop-daemon;
     say to-json({ rakuish => "done", exit => $last-code });
     return $last-code;
 }
-
