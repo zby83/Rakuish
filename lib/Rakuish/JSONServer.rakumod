@@ -605,6 +605,7 @@ sub client-loop(int32 $fd, Str $session, Bool :$enable-daemon = True) {
     $enable-daemon and start-daemon-if-needed(:silent);
 
     # 优化：BufferedReader（4KB 缓冲，比逐字节 recv 快 ~50x）
+    my $reader = BufferedReader.new(:$fd);
 
     # ready 行 —— 与 process-client 保持一致
     native-write-line($fd, to-json(
@@ -615,7 +616,7 @@ sub client-loop(int32 $fd, Str $session, Bool :$enable-daemon = True) {
     my Bool $watch-on = False;
     my atomicint $failed-count = 0;
     my $eval-chain = Promise.kept;
-    my $result-channel = Channel.new;
+    my $result-channel = Channel.new;   # 留给 shell 命令用（并发）
     my @pending;
 
     # ── 局部子例程（与 process-client 共用同一逻辑）─────────────
@@ -715,7 +716,8 @@ sub client-loop(int32 $fd, Str $session, Bool :$enable-daemon = True) {
     # ── 主读循环 ──────────────────────────────────────────────
     my Bool $quit = False;
     while !$quit {
-        my $line = native-read-line($fd);
+        # my $line = $reader.read-line();   # BufferedReader（待调试：Pointer[int8] 索引开销）
+        my $line = native-read-line($fd);   # 先退回逐字节确认链路通
         last if $line eq "";   # EOF / client disconnect
 
         my $raw = $line.trim;
@@ -725,7 +727,7 @@ sub client-loop(int32 $fd, Str $session, Bool :$enable-daemon = True) {
         my $cmd = %req<cmd>;
         my $id  = %req<id> // "cmd-{+@pending + 1}";
 
-        # ① magic 命令
+        # ① magic 命令 → 直接内联写 socket（不走 Channel）
         if $cmd.starts-with('%') {
             my $body = $cmd.substr(1).trim;
             my $mname = ($body.split(/\s+/, 2)[0] // '').lc;
@@ -762,18 +764,16 @@ sub client-loop(int32 $fd, Str $session, Bool :$enable-daemon = True) {
             @pending.push: $task;
         }
         else {
+            # raku EVAL（串行 Promise 链）
             my $prev = $eval-chain;
             $eval-chain = start {
                 await $prev;
                 my $t0 = now;
-                my $err-hint-sub = &error-hint;
 
                 my %resp;
                 try {
                     my ($tr, $fv, $fs, $ft) = transform-cell($cmd, $ps);
                     my $src = build-eval-source($tr, $ps, @$fv, @$fs, @$ft);
-
-                    # （PersistState 已由 transform-cell 内部更新，不需要手动 add-var/sub/type）
 
                     my $lex = LexState.new;
                     my $r = eval-cell($src, :state($lex), :watch($watch-on));
@@ -789,12 +789,11 @@ sub client-loop(int32 $fd, Str $session, Bool :$enable-daemon = True) {
                     );
                     if $watch-on && $r.watch.elems { %resp<watch> = $r.watch }
                     unless $r.ok {
-                        my $hint = $err-hint-sub($cmd, $r.error.Str);
+                        my $hint = error-hint($cmd, $r.error.Str);
                         %resp<hint> = $hint if $hint.chars;
                     }
                     $failed-count⚛++ unless $r.ok;
                 }
-                # 如果 try 块里抛了异常，$! 会被设置
                 if $!.defined {
                     my $elapsed = ((now - $t0) * 1000).Int;
                     my $err-msg = $!.Str;
@@ -806,7 +805,7 @@ sub client-loop(int32 $fd, Str $session, Bool :$enable-daemon = True) {
                         value => q{},
                         elapsed_ms => $elapsed,
                     );
-                    my $hint = $err-hint-sub($cmd, $err-msg);
+                    my $hint = error-hint($cmd, $err-msg);
                     %resp<hint> = $hint if $hint.chars;
                     $failed-count⚛++;
                 }
@@ -827,14 +826,4 @@ sub client-loop(int32 $fd, Str $session, Bool :$enable-daemon = True) {
         { rakuish => "done", exit => $last-code }, :!pretty));
 }
 
-# ── 辅助：从 cmd 源码里提取指定 sub 的声明 ──────────────────────────
-# 因为 transform-cell 只返回 sub 名字列表，我们需要重新定位声明文本。
-# 简单实现：找到 "sub NAME" 开头，用 find-decl-end 取完整声明。
-our sub extract-sub-decl(Str $src, Str $name --> Str) is export {
-    my $pat = / ^ [ [multi|proto|only] \s+ ]? sub \s+ $name <|w> /;
-    my $m = $src.match($pat);
-    return q{} unless $m;
-    my $start = $m.from.Int;
-    my $end = find-decl-end($src, $start);
-    return $src.substr($start, $end - $start);
-}
+

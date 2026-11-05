@@ -189,17 +189,30 @@ our sub native-write(int32 $fd, Str $data) is export {
     c_write($fd, $buf, $data.chars);
 }
 
-# ── socket buffer 调优（可选）─────────────────────────────────
-
+# ── socket buffer 调优（可选，暂不默认调用）────────────────────
+# 注意：CArray[int32] 传给 Pointer 参数有 unbox 问题（MoarVM NativeCall）。
+# 这里用 malloc + Pointer + nativecast 绕过。
 our sub native-set-bufs(int32 $fd, Int :$snd = WRITE-BUF-SZ, Int :$rcv = WRITE-BUF-SZ) is export {
+    sub c_malloc(size_t) returns Pointer is native is symbol<malloc> { * }
+    sub c_free(Pointer) is native is symbol<free> { * }
+
     if $snd > 0 {
-        my CArray[int32] $v = CArray[int32].new(1);
-        $v[0] = $snd;
-        c_setsockopt($fd, SOL_SOCKET, SO_SNDBUF, $v, 4);
+        my Pointer $p = c_malloc(4);
+        # 直接按字节写 int32 (little-endian)
+        nativecast(CArray[int8], $p)[0] = $snd +& 0xFF;
+        nativecast(CArray[int8], $p)[1] = ($snd +> 8) +& 0xFF;
+        nativecast(CArray[int8], $p)[2] = ($snd +> 16) +& 0xFF;
+        nativecast(CArray[int8], $p)[3] = ($snd +> 24) +& 0xFF;
+        c_setsockopt($fd, SOL_SOCKET, SO_SNDBUF, $p, 4);
+        c_free($p);
     }
     if $rcv > 0 {
-        my CArray[int32] $v = CArray[int32].new(1);
-        $v[0] = $rcv;
-        c_setsockopt($fd, SOL_SOCKET, SO_RCVBUF, $v, 4);
+        my Pointer $p = c_malloc(4);
+        nativecast(CArray[int8], $p)[0] = $rcv +& 0xFF;
+        nativecast(CArray[int8], $p)[1] = ($rcv +> 8) +& 0xFF;
+        nativecast(CArray[int8], $p)[2] = ($rcv +> 16) +& 0xFF;
+        nativecast(CArray[int8], $p)[3] = ($rcv +> 24) +& 0xFF;
+        c_setsockopt($fd, SOL_SOCKET, SO_RCVBUF, $p, 4);
+        c_free($p);
     }
 }
