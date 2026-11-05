@@ -43,7 +43,10 @@ our sub native-listen(int16 $port, Str :$host = 'localhost' --> int32) is export
     my $r = c_bind($fd, $addr, 16);
     die "native-listen: bind(:$host:$port) failed: $!" if $r != 0;
 
-    $r = c_listen($fd, 8);
+    # backlog: SOMAXCONN 在 Linux 上通常 128-4096；
+    # 8 太小（30+ 并发瞬间就 RST 拒绝）。取 256 够用且安全。
+    my constant $BACKLOG = 256;
+    $r = c_listen($fd, $BACKLOG);
     die "native-listen: listen() failed" if $r != 0;
 
     return $fd;

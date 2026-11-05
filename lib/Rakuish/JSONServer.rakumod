@@ -325,7 +325,8 @@ our sub build-eval-source(Str $transformed, PersistState $ps,
 }
 
 # ── 处理单个会话（stdin/stdout / socket 通用）────────────────────────
-our sub process-client(IO $in, IO $out, Str $session-id,
+# 注意：不用 IO 类型约束，因为 $*IN/$*OUT 是 IO::Handle 而非 IO（MoarVM 类层次）
+our sub process-client($in, $out, Str $session-id,
                        Bool :$enable-daemon = True --> Int) is export {
     $enable-daemon and start-daemon-if-needed(:silent);
 
