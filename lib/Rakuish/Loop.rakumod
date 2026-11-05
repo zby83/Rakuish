@@ -3099,6 +3099,80 @@ our sub run-script(Str $path --> Int) is export {
         for %asm<body>.lines.kv -> $i, $l { $*ERR.say: "{($i + 1).fmt('%3d')}| {$l}" }
         $*ERR.say: "==== END ====";
     }
+    # ── 2.5 自动调用 MAIN ──────────────────────────────────────────
+    # 原生 raku 编译器在主程序结束后会自动调用 &MAIN 并按其签名解析 @*ARGS；
+    # 但 EVAL 不会（&MAIN 是 EVAL 词法作用域内的，外部看不到）。
+    # 所以在 body 末尾补一段：检测到 &MAIN 就按 Raku MAIN 语义解析
+    # @*ARGS 并调用。Bool 命名参数靠签名内省识别，避免吞掉下一个位置参数。
+    my $main-dispatch = q:to/MD/;
+    # ══ Rakuish: 自动调用 MAIN（EVAL 不会自动做） ══
+    # 原生 raku 编译器会按 MAIN 签名解析 @*ARGS 并强制转换类型；
+    # 这里手动实现同等语义（:key<value> 副词才有编译器自动强转，
+    # hash slip 没有，所以必须自己按参数类型转）。
+    {
+        # 用 ::('&MAIN') 运行时查找：MAIN 未声明时返回 Nil，
+        # 不会像直接写 &MAIN 那样触发编译期 "Undeclared routine" 错误。
+        my $main = ::('&MAIN');
+        if $main.defined {
+            sub coerce-main-val(Str $v, Mu $t) {
+                return $v if $v ~~ $t;
+                if $t ~~ Bool {
+                    return ?($v eq '1' | 'true' | 'True' | 'yes' | 'on');
+                }
+                return $v.Int if $t ~~ Int;
+                return +$v     if $t ~~ Real;
+                return $v;
+            }
+            my %type-for;
+            my %is-bool;
+            for $main.signature.params -> $p {
+                next unless $p.named;
+                my $n = $p.name.substr(1);
+                %type-for{$n} = $p.type;
+                %is-bool{$n} = True if $p.type ~~ Bool;
+            }
+            my @pos;
+            my %named;
+            my Bool $no-more = False;
+            my @a = @*ARGS;
+            while @a {
+                my $arg = @a.shift;
+                if $no-more {
+                    @pos.push: $arg;
+                }
+                elsif $arg eq '--' {
+                    $no-more = True;
+                }
+                elsif $arg.starts-with('--') {
+                    my $rest = $arg.substr(2);
+                    if $rest.contains('=') {
+                        my ($k, $v) = $rest.split('=', 2);
+                        %named{$k} = coerce-main-val($v, %type-for{$k});
+                    }
+                    elsif %is-bool{$rest} {
+                        %named{$rest} = True;
+                    }
+                    elsif @a and @a[0] !~~ /^ '-' / {
+                        my $k = $rest;
+                        %named{$k} = coerce-main-val(@a.shift, %type-for{$k});
+                    }
+                    else {
+                        %named{$rest} = True;
+                    }
+                }
+                elsif $arg.starts-with('-') and $arg !~~ /^ '-' \d / {
+                    %named{$arg.substr(1)} = True;
+                }
+                else {
+                    @pos.push: $arg;
+                }
+            }
+            $main(|@pos, |%named);
+        }
+    }
+    MD
+    %asm<body> ~= "\n" ~ $main-dispatch;
+
     my $prev-ctx = %SCRIPT-CTX;
     %SCRIPT-CTX = %( :$session, :lex-state($lex),
                      run-script => sub (Str $p --> Int) { run-script($p) } );
