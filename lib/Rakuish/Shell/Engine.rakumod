@@ -169,7 +169,21 @@ our sub engine-path(Str :$module-file = $?FILE.Str,
 # 为什么不依赖 shebang：moarvm 的 shebang 启动要先加载 Rakudo 运行时
 # （~100-300ms），rakupp 是预编译二进制（~40ms）。每次 !cmd 都是新进程，
 # 所以这个开销**每条命令都付一遍** —— 改解释器能 10x 加速。
-sub engine-interpreter(--> Str) {
+#
+# ⚠ **2026-11-05 修复安装后引擎启动失败**：zef 安装时把 `bin/rakuish` 和
+#   `bin/rakuish-sh`（Raku 脚本）转换成 sh wrapper（shebang `#!/usr/bin/env sh`，
+#   内部 `exec rakudo xxx.raku`）。如果还无脑用 `raku $exe` 执行，Raku 会把
+#   sh wrapper 当 Raku 代码解析 → 语法错误 → 所有 !cmd / daemon 全灭。
+#   修法：传 `:$script` 时检查首行 shebang，非 raku 系的脚本直接返回空串，
+#   让操作系统按 shebang 执行（sh wrapper 会自己 exec rakudo）。
+sub engine-interpreter(Str :$script = q{} --> Str) {
+    # 脚本是 sh wrapper（zef 安装布局）⇒ 走 shebang，不套 raku 解释器
+    if $script.chars > 0 && $script.IO.e {
+        my $first = try { $script.IO.lines[0] } // q{};
+        if $first ~~ /^ '#!/' / && $first !~~ /raku/ {
+            return q{};
+        }
+    }
     state $cached;
     return $cached if $cached.defined;
 
@@ -231,8 +245,19 @@ our sub rakuish-bin(--> Str) is export {
     return $from-module.Str if $from-module.e;
 
     # ② 当前 $*PROGRAM 自己（最可靠：我们就是从 rakuish 里调的）
+    # ⚠ zef 安装后 $*PROGRAM 是 `rakuish.raku`（Raku wrapper，内容是
+    #   `sub MAIN(*@, *%) { run-script("rakuish") }`），它的 MAIN 不转发
+    #   `--daemon` 等参数 ⇒ 用它起 daemon 会进 REPL 分支而非 daemon 分支。
+    #   必须用同目录下去掉 `.raku` 后缀的 sh wrapper（`rakuish`）——
+    #   它 `exec rakudo rakuish.raku "$@"`，参数原样透传。
     my $from-program = $*PROGRAM.IO.absolute.Str;
-    return $from-program.Str if $from-program.IO.e;
+    if $from-program.IO.e {
+        if $from-program.ends-with('.raku') {
+            my $wrapper = $from-program.substr(0, *-5);  # 去掉 .raku
+            return $wrapper if $wrapper.IO.e;
+        }
+        return $from-program.Str;
+    }
 
     # ③ 安装布局：<prefix>/bin/rakuish（zef install 后的版本）
     for repo-prefixes() -> $prefix0 {
@@ -270,13 +295,26 @@ our sub start-daemon-if-needed(Bool :$silent = False --> Bool) is export {
         return False;
     }
 
+    # 检查 rakuish 脚本的 shebang：sh wrapper（zef 安装后）走 shebang 直接执行，
+    # Raku 脚本（源码树）才套 raku 解释器。
+    $interp = engine-interpreter(:script($rakuish));
+
     # 通过 bash 后台化（moar 的 run() 不支持 :bg）
+    # sh wrapper 直接执行 $rakuish；Raku 脚本用 $interp $rakuish
+    my $cmd = $interp.chars > 0
+        ?? "nohup $interp $rakuish --daemon >/dev/null 2>&1 &"
+        !! "nohup $rakuish --daemon >/dev/null 2>&1 &";
     try {
-        run('bash', '-c',
-            "nohup $interp $rakuish --daemon >/dev/null 2>&1 &"
-        );
+        run('bash', '-c', $cmd);
     }
-    sleep 0.5;   # 给 daemon 写 PID 的时间
+    # 轮询等 daemon 写 PID 文件（最多 3 秒）：daemon 要先加载 Engine 模块，
+    # 固定 sleep 0.5 在慢机器上不够 ⇒ 误判「启动失败」。
+    my $waited = 0;
+    while $waited < 3.0 {
+        last if daemon-running();
+        sleep 0.1;
+        $waited += 0.1;
+    }
 
     if daemon-running() {
         say "rakuish: shell daemon started", :to($*ERR) unless $silent;
@@ -497,8 +535,9 @@ our sub run-engine(Str $line, Hash $bodies = Hash.new,
 
     try { $envinpath.IO.spurt: env-in-text() };
 
-    # 构造 argv：优先显式指定解释器（避免 shebang 延迟）
-    my $interp = engine-interpreter();
+    # 构造 argv：优先显式指定解释器（避免 shebang 延迟）。
+    # 但安装后 $exe 是 sh wrapper（#!/usr/bin/env sh）⇒ 直接走 shebang。
+    my $interp = engine-interpreter(:script($exe));
     my @base = ($exe,
                 '--backend', $backend-name,
                 '--last-status', last-status().Str,

@@ -532,7 +532,11 @@ our sub eval-cell(Str $src, Int :$index = 0, LexState :$state,
 our sub eval-program(Str $body, Str :$prepend = q{}, Bool :$noworries = True,
                      Int :$line-base = 1, :&cell-hook = Nil --> CellResult) is export {
     my $pre = $prepend ~ ($noworries ?? "no worries;\n" !! q{}) ~ program-pre();
-    my $src = $pre ~ $body ~ "\n" ~ DSL-PRELUDE;
+    # ⚠ body 末尾必须有分号：DSL-PRELUDE 紧跟其后（sub run / my $*PATH …），
+    #   若 body 最后一行无分号（`say 42`），Raku 会把它和下一行的 `sub run`
+    #   当成连续 term → "Two terms in a row across lines"。
+    #   多一个分号无害（空语句），所以无条件补。
+    my $src = $pre ~ $body ~ ";\n" ~ DSL-PRELUDE;
     # 脚本模式的格回调走**动态变量**，不走 `Rakuish::Loop::__script-cell__`
     # 这种包限定名：EVAL 单元里解析包限定名会退化成运行时 stash 查找，
     # 在模块内部发起的 EVAL 里会莫名 "Could not find symbol"（实测）。
