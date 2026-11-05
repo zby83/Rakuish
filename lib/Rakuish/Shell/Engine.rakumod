@@ -855,7 +855,7 @@ our sub run-daemon-loop() is export {
 our sub json-batch-loop(--> Int) is export {
     start-daemon-if-needed(:silent);
 
-    say to-json({ rakuish => "ready", daemon => daemon-running() });
+    say to-json({ rakuish => "ready", daemon => daemon-running() }, :!pretty);
     $*OUT.flush;
 
     my $accum-src = q{};   # 累积源码，跨 EVAL 重跑以保持 my 变量
@@ -997,7 +997,7 @@ our sub json-batch-loop(--> Int) is export {
     $done-promise.then({ $result-channel.close });
 
     for $result-channel.list -> %result {
-        say to-json(%result);
+        say to-json(%result, :!pretty);
         $*OUT.flush;
     }
 
@@ -1005,6 +1005,6 @@ our sub json-batch-loop(--> Int) is export {
 
     my $last-code = $failed-count > 0 ?? 1 !! 0;
     stop-daemon;
-    say to-json({ rakuish => "done", exit => $last-code });
+    say to-json({ rakuish => "done", exit => $last-code }, :!pretty);
     return $last-code;
 }
