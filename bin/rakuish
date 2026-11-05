@@ -20,7 +20,7 @@
 
 use lib $?FILE.IO.dirname.IO.parent.add('lib');
 
-my constant FALLBACK_VERSION = '0.17.6';   # 与 META6.json 同步（t/51 守护）
+my constant FALLBACK_VERSION = '0.17.7';   # 与 META6.json 同步（t/51 守护）
 
 
 sub meta-fallback(--> Str) {
@@ -70,10 +70,10 @@ my @rest = @*ARGS;
 if @rest.elems {
     my $first = @rest[0].Str;
     if $first eq '--json' {
-        # Agent batch mode — stdin 逐行命令 → stdout 逐行 JSON 结果
-        # Engine 模块里有 run-daemon-loop + json-batch-loop，不需要 Loop/Prompt
-        use Rakuish::Shell::Engine;
-        exit json-batch-loop();
+        # JSON Server mode — stdin 逐行命令 → stdout 逐行 JSON 结果
+        # 长驻进程，accum 状态跨请求保持
+        use Rakuish::JSONServer;
+        exit json-server-loop();
     }
     elsif $first eq '--daemon' or $first eq '-D' {
         # 后台 shell 引擎模式 —— 跑 Engine.rakumod 的 run-daemon-loop
