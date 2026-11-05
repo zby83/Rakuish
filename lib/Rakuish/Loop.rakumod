@@ -3523,19 +3523,19 @@ our sub maybe-watch-diff(Hash $snap, Int $index --> Nil) is export {
     my %prev = %WATCH-PREV;
 
     # 新增：在 current 里有但 prev 里没有
-    my @added = %cur.keys.grep({ !%prev.exists($_) }).sort;
+    my @added = %cur.keys.grep({ %prev{$_}:!exists }).sort;
     for @added -> $k {
         out-line("  + $k = %cur{$k}");
     }
 
     # 删除：在 prev 里有但 current 里没有
-    my @removed = %prev.keys.grep({ !%cur.exists($_) }).sort;
+    my @removed = %prev.keys.grep({ %cur{$_}:!exists }).sort;
     for @removed -> $k {
         out-line("  - $k (不再声明)");
     }
 
     # 修改：两边都有但值不同
-    my @changed = %cur.keys.grep({ %prev.exists($_) && %prev{$_} ne %cur{$_} }).sort;
+    my @changed = %cur.keys.grep({ %prev{$_}:exists && %prev{$_} ne %cur{$_} }).sort;
     for @changed -> $k {
         out-line("  ~ $k: %prev{$k} → %cur{$k}");
     }

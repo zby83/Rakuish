@@ -101,35 +101,226 @@ our sub rakupp-path(--> Str) is export {
     return q{};
 }
 
-# rakupp 子进程 EVAL。
-#   $full-src = 累积源码 + 本格源码（调用方拼好）
-# 返回 (stdout, stderr, value-gist, exit-code)
-#   value-gist 是最后一个表达式的值的 .gist（通过 stderr 标记回传）
+# rakupp 长驻进程 EVAL（复用进程，避免每格 ~15ms 启动开销）。
+#
+# 协议：
+#   rakudo → rakupp (stdin)：<源码多行> + __RKU_END__
+#   rakupp → rakudo (stderr)：
+#     成功  __RKU_VAL_START__<.raku>__RKU_VAL_END__
+#     失败  __RKU_ERR_START__<gist>__RKU_ERR_END__
+#     exit  __RKU_EXIT_START__<code>__RKU_EXIT_END__
+#     完成  __RKU_DONE__
+#   stdout：用户输出（原样透传）
+#
+# 返回 (stdout, stderr, value-raku, exit-code, exit-requested, watch-hash)
+#   exit-requested = Any 表示用户没写 exit；Int 表示 exit N 的 N
+#   watch-hash = watch 模式的变量快照（Hash of name => .raku）
+my $rakupp-proc;
+my $rakupp-stdout = '';
+my $rakupp-stdout-lock = Lock.new;
+
+sub rakupp-worker-script(--> Str) {
+    q:to/WORKER/;
+    my class X::RakuishExit is Exception {
+        has Int $.code = 0;
+        method message(--> Str) { "exit {$!code}" }
+    }
+    sub exit(Int $code = 0 --> Nil) {
+        X::RakuishExit.new(:$code).throw;
+    }
+    my $end  = '__RKU_END__';
+    my $vs   = '__RKU_VAL_START__';
+    my $ve   = '__RKU_VAL_END__';
+    my $es   = '__RKU_ERR_START__';
+    my $ee   = '__RKU_ERR_END__';
+    my $xs   = '__RKU_EXIT_START__';
+    my $xe   = '__RKU_EXIT_END__';
+    my $ws   = '__RKU_WATCH_START__';
+    my $we   = '__RKU_WATCH_END__';
+    my $done = '__RKU_DONE__';
+    # watch 模式：源码被包成 do { LEAVE { ...; $*RAKUISH-WATCH = %__rw } <源码> }
+    # LEAVE 在块退出前把变量快照写入这个动态变量，worker 读完值后再把它回传给 rakudo。
+    my $*RAKUISH-WATCH;
+    loop {
+        my @lines;
+        my $line = $*IN.get;
+        last unless $line.defined;
+        while $line ne $end {
+            @lines.push: $line;
+            $line = $*IN.get;
+            last unless $line.defined;
+        }
+        last unless $line.defined;
+        my $code = @lines.join("\n");
+        my $value = try { EVAL $code };
+        if $! {
+            my $ex = $!;
+            if $ex ~~ X::RakuishExit {
+                $*ERR.say: $xs ~ $ex.code ~ $xe;
+            } else {
+                $*ERR.say: $es ~ $ex.gist ~ $ee;
+            }
+        } else {
+            $*ERR.say: $vs ~ ($value.defined ?? $value.raku !! 'Nil') ~ $ve;
+            # watch 快照（没开 watch 时是 Any，发空 Hash）
+            $*ERR.say: $ws ~ ($*RAKUISH-WATCH // Hash.new).raku ~ $we;
+        }
+        $*ERR.say: $done;
+        $*OUT.flush;
+        $*ERR.flush;
+    }
+    WORKER
+}
+
+sub rakupp-proc-start(--> Proc) {
+    my $rakupp = rakupp-path();
+    die "rakupp 未找到" unless $rakupp.chars;
+    my $p = &CORE::run($rakupp, '-e', rakupp-worker-script(), :in, :out, :err);
+    $rakupp-stdout = '';
+    # 后台线程持续读 stdout（用户 say 输出），避免管道缓冲区满导致死锁
+    start {
+        for $p.out.lines -> $l {
+            $rakupp-stdout-lock.protect: { $rakupp-stdout ~= $l ~ "\n" };
+        }
+        CATCH { default { } }
+    }
+    $p;
+}
+
 sub eval-rakupp(Str $full-src --> List) {
     my $rakupp = rakupp-path();
     unless $rakupp.chars {
-        return ('', 'rakupp 未找到（设置 RAKUPP 环境变量或安装到 /home/zby/.rakupp/bin/rakupp）', Nil, 127);
+        return ('', 'rakupp 未找到（设置 RAKUPP 环境变量或安装到 /home/zby/.rakupp/bin/rakupp）', Nil, 127, Any);
     }
 
-    # 把源码包进 do { } 捕获最后表达式值，值通过 stderr 标记回传。
-    # 用 stderr 而非 stdout：用户的 say 打到 stdout，不混。
-    my $marker-start = '__RKU_VAL_START__';
-    my $marker-end   = '__RKU_VAL_END__';
-    my $wrapped = "my \$__rku_v = do \{\n" ~ $full-src ~ "\n\};\nnote('$marker-start' ~ (\$__rku_v.defined ?? \$__rku_v.gist !! 'Nil') ~ '$marker-end');";
+    # 不主动检查进程是否存活（$p.exitcode 在进程活着时会阻塞等待）。
+    # 直接复用；若写入失败或读不到 done 标记，再重启。
+    $rakupp-proc = rakupp-proc-start() unless $rakupp-proc.defined;
 
-    my $p = &CORE::run($rakupp, '-e', $wrapped, :out, :err);
-    my $stdout = $p.out.slurp(:close);
-    my $stderr = $p.err.slurp(:close);
-    my $code = $p.exitcode;
+    # 清空上次的 stdout 累积，取本次增量
+    my $prev-stdout = '';
+    $rakupp-stdout-lock.protect: { $prev-stdout = $rakupp-stdout; $rakupp-stdout = ''; };
 
-    # 从 stderr 提取返回值
+    # 发送源码 + 结束标记
+    $rakupp-proc.in.say: $full-src;
+    $rakupp-proc.in.say: '__RKU_END__';
+    $rakupp-proc.in.flush;
+
+    # 读 stderr 直到 __RKU_DONE__。
+    # marker 内容可能跨多行（如错误的堆栈跟踪、.raku 输出），
+    # 用状态机收集 START..END 之间的所有行。
+    my constant $VS = '__RKU_VAL_START__';
+    my constant $VE = '__RKU_VAL_END__';
+    my constant $ES = '__RKU_ERR_START__';
+    my constant $EE = '__RKU_ERR_END__';
+    my constant $XS = '__RKU_EXIT_START__';
+    my constant $XE = '__RKU_EXIT_END__';
+    my constant $WS = '__RKU_WATCH_START__';
+    my constant $WE = '__RKU_WATCH_END__';
+    my constant $DONE = '__RKU_DONE__';
+
+    my $stderr = '';
     my $value = Nil;
-    if $stderr ~~ / "$marker-start" (.*?) "$marker-end" / {
-        $value = ~$0;
-        $stderr = $stderr.subst(/ "$marker-start" .*? "$marker-end" \n? /, '');
+    my $error = Nil;
+    my $exit-code = Any;
+    my $watch-hash = Hash.new;
+    my $done = False;
+    my $in-val = False;
+    my $in-err = False;
+    my $in-watch = False;
+    my @val-lines;
+    my @err-lines;
+    my @watch-lines;
+
+    for $rakupp-proc.err.lines -> $line {
+        if $line eq $DONE {
+            $done = True;
+            last;
+        }
+        # 值标记（可能跨多行）
+        if $in-val {
+            if $line.ends-with($VE) {
+                @val-lines.push: $line.substr(0, $line.chars - $VE.chars);
+                $value = @val-lines.join("\n");
+                $in-val = False;
+            } else {
+                @val-lines.push: $line;
+            }
+            next;
+        }
+        if $line.starts-with($VS) {
+            if $line ~~ / "$VS" (.*) "$VE" / {
+                $value = ~$0;
+            } else {
+                @val-lines = ($line.substr($VS.chars),);
+                $in-val = True;
+            }
+            next;
+        }
+        # 错误标记（可能跨多行）
+        if $in-err {
+            if $line.ends-with($EE) {
+                @err-lines.push: $line.substr(0, $line.chars - $EE.chars);
+                $error = @err-lines.join("\n");
+                $in-err = False;
+            } else {
+                @err-lines.push: $line;
+            }
+            next;
+        }
+        if $line.starts-with($ES) {
+            if $line ~~ / "$ES" (.*) "$EE" / {
+                $error = ~$0;
+            } else {
+                @err-lines = ($line.substr($ES.chars),);
+                $in-err = True;
+            }
+            next;
+        }
+        # watch 快照标记（可能跨多行，如 Hash 的 .raku）
+        if $in-watch {
+            if $line.ends-with($WE) {
+                @watch-lines.push: $line.substr(0, $line.chars - $WE.chars);
+                my $wh = try { EVAL(@watch-lines.join("\n")) };
+                $watch-hash = $wh if $wh ~~ Hash;
+                $in-watch = False;
+            } else {
+                @watch-lines.push: $line;
+            }
+            next;
+        }
+        if $line.starts-with($WS) {
+            if $line ~~ / "$WS" (.*) "$WE" / {
+                my $wh = try { EVAL(~$0) };
+                $watch-hash = $wh if $wh ~~ Hash;
+            } else {
+                @watch-lines = ($line.substr($WS.chars),);
+                $in-watch = True;
+            }
+            next;
+        }
+        # exit 标记（单行）
+        if $line ~~ / "$XS" (\d+) "$XE" / {
+            $exit-code = $0.Int;
+            next;
+        }
+        $stderr ~= $line ~ "\n";
     }
 
-    return ($stdout, $stderr, $value, $code);
+    unless $done {
+        # 进程意外退出，标记重启
+        $rakupp-proc = Nil;
+        return ('', "rakupp 进程意外退出\n" ~ $stderr, Nil, 1, Any, Hash.new);
+    }
+
+    # 取本次的 stdout（后台线程可能还在写，稍微等一下 flush）
+    my $stdout = '';
+    $rakupp-stdout-lock.protect: { $stdout = $rakupp-stdout; $rakupp-stdout = ''; };
+
+    if $error.defined {
+        return ($stdout, $error, Nil, 1, Any, Hash.new);
+    }
+    return ($stdout, $stderr, $value, 0, $exit-code, $watch-hash);
 }
 
 # ── 求值结果 ──────────────────────────────────────────────────────────
@@ -406,7 +597,9 @@ sub program-pre(--> Str) {
 sub eval-prefix(Bool :$noworries = False --> Str) {
     ($noworries ?? "no worries;\n" !! q{})
         ~ program-pre()
-        ~ 'my $__rakuish-eval = do { ' ~ DSL-PRELUDE
+        # $*RAKUISH-WATCH 声明在 do 块外：LEAVE 块（do 内）通过动态查找写入，
+        # __eval-wrap 调用（do 外）通过动态查找读出。watch 关闭时是未使用的 Any，无害。
+        ~ 'my $*RAKUISH-WATCH; my $__rakuish-eval = do { ' ~ DSL-PRELUDE
 }
 
 # 壳子占了几行（= 用户第一行之前的换行数）
@@ -491,9 +684,10 @@ our sub eval-cell(Str $src, Int :$index = 0, LexState :$state,
         # "Useless use of X in sink context" 软警告（对齐官方 REPL 不重跑故不告警）。
         # P2：改由 wrap-eval-source 的 :noworries 注入（壳子行数才算得准）。
         # ── watch 模式：从累积源码提取变量名 ──
+        # 用 $raw（accum 与 src 之间用 ";\n" 分隔）而非 accum~";"~src，
+        # 否则当前 cell 的首行声明会被拼到上一行末尾，行级扫描漏掉。
         if $watch {
-            my $src-for-watch = $accumulate ?? ($state.accum ~ ";" ~ $src) !! $src;
-            for $src-for-watch.lines -> $lnw {
+            for $raw.lines -> $lnw {
                 my $t = $lnw.trim;
                 next if $t.chars == 0;
                 if $t.starts-with('my ') || $t.starts-with('our ') || $t.starts-with('state ') {
@@ -510,7 +704,20 @@ our sub eval-cell(Str $src, Int :$index = 0, LexState :$state,
 
         # ── rakupp 后端：子进程 EVAL ──
         if $EVAL-ENGINE eq 'rakupp' {
-            my ($out, $err, $val, $code) = eval-rakupp($raw);
+            # watch 模式：把源码包进 do { LEAVE { ... } <源码> }，
+            # LEAVE 在块退出前用 EVAL('$var') 抓取变量值，写入动态变量 $*RAKUISH-WATCH，
+            # worker 读完值后把它回传给 rakudo。
+            my $eval-src = $raw;
+            if $watch && @watch-names {
+                my $leave = 'LEAVE { my %__rw; ';
+                for @watch-names -> $vn {
+                    $leave ~= 'try { %__rw{' ~ $vn.raku ~ '} = EVAL(' ~ $vn.raku ~ ').raku }; ';
+                }
+                $leave ~= '$*RAKUISH-WATCH = %__rw; }';
+                $eval-src = "do \{\n" ~ $leave ~ "\n" ~ $raw ~ "\n\}";
+            }
+            my ($out, $err, $val, $code, $exit-req, $wh) = eval-rakupp($eval-src);
+            $watch-snap = $wh if $wh ~~ Hash;
             my $delta = q{};
             if $accumulate {
                 my $start = min($state.prev-out.chars, $out.chars);
@@ -523,11 +730,24 @@ our sub eval-cell(Str $src, Int :$index = 0, LexState :$state,
             if $code != 0 {
                 return CellResult.new(:elapsed-ms(Int((now - $t0).Num * 1000)),
                     :ok(False), :value(Nil), :error($err), :source($src),
-                    :index($index), :extra-output($delta), |%loc);
+                    :index($index), :extra-output($delta), :watch($watch-snap), |%loc);
+            }
+            # 用户写了 exit N：与 rakudo 后端的 ExitRequest 语义对齐
+            if $exit-req.defined {
+                return CellResult.new(:elapsed-ms(Int((now - $t0).Num * 1000)),
+                    :ok(True), :value(Nil), :error(Nil), :exit-code($exit-req),
+                    :source($src), :index($index), :extra-output($delta), :watch($watch-snap), |%loc);
+            }
+            # rakupp 端用 .raku 输出值，这里 EVAL 还原成真实值（Int/Array/Hash 等）。
+            # EVAL 失败（某些对象的 .raku 不可还原）则退回原始字符串显示。
+            my $real-val = Nil;
+            if $val.defined {
+                $real-val = try { EVAL($val) };
+                $real-val = $val if $!;
             }
             return CellResult.new(:elapsed-ms(Int((now - $t0).Num * 1000)),
-                :ok(True), :value($val), :error(Nil), :source($src),
-                :index($index), :extra-output($delta), |%loc);
+                :ok(True), :value($real-val), :error(Nil), :source($src),
+                :index($index), :extra-output($delta), :watch($watch-snap), |%loc);
         }
 
         my $trial = $eval-src;
