@@ -68,10 +68,14 @@ our @SHELL-BACKENDS is export = ('bash', 'native');     # 可选的 shell 后端
 # 协议分隔符（NUL）
 our Str $SEP is export = "\0";
 
-# ── daemon 常驻引擎路径（与 tools/rakuish-daemon.raku 对齐）────────
-constant $DAEMON-PID  = '/tmp/rakuish.pid';
-constant $DAEMON-REQ  = '/tmp/rakuish.req';
-constant $DAEMON-RESP = '/tmp/rakuish.resp';
+# ── daemon 路径（支持多会话：从环境变量 RAKUISH_SESSION 取后缀）──
+sub session-suffix(--> Str) {
+    state $s = (%*ENV<RAKUISH_SESSION> // q{}).subst(/\W/, '-', :g);
+    $s;
+}
+sub DAEMON-PID(--> IO::Path) { IO::Path.new("/tmp/rakuish{session-suffix()}.pid") }
+sub DAEMON-REQ(--> IO::Path) { IO::Path.new("/tmp/rakuish{session-suffix()}.req") }
+sub DAEMON-RESP(--> IO::Path) { IO::Path.new("/tmp/rakuish{session-suffix()}.resp") }
 constant $POLL-INTERVAL = 0.005;   # 秒
 constant $POLL-TRIES    = 200;      # 5ms × 200 = 1s 超时
 
@@ -223,8 +227,8 @@ sub engine-interpreter(Str :$script = q{} --> Str) {
 #       → launcher 旁边（bin/）→ 兜底返回源码树推断路径。
 # 调用方用 .e 判断是否存在。# ── daemon 存活检查（PID 文件 + kill -0 测进程）──────────────────────
 our sub daemon-running(--> Bool) is export {
-    return False unless $DAEMON-PID.IO.e;
-    my $pid = try { $DAEMON-PID.IO.slurp.Int } // 0;
+    return False unless DAEMON-PID.e;
+    my $pid = try { DAEMON-PID.slurp.Int } // 0;
     return False unless $pid > 0;
     # kill -0 不发信号，只测进程是否存在 + 我们能不能发信号
     my $p = run('bash', '-c', "kill -0 $pid 2>/dev/null");
@@ -279,9 +283,9 @@ our sub start-daemon-if-needed(Bool :$silent = False --> Bool) is export {
     return True if daemon-running();
 
     # 清理僵尸（防止上一轮 daemon 被 kill 后文件残留）
-    try { $DAEMON-PID.IO.unlink };
-    try { $DAEMON-REQ.IO.unlink };
-    try { $DAEMON-RESP.IO.unlink };
+    try { DAEMON-PID.unlink };
+    try { DAEMON-REQ.unlink };
+    try { DAEMON-RESP.unlink };
 
     my $interp = engine-interpreter();
     unless $interp.chars > 0 {
@@ -329,8 +333,8 @@ our sub stop-daemon(--> Nil) is export {
     # 杀 daemon。PID 文件可能是僵尸（daemon 自己崩了），
     # bash 命令里加 `|| true` 让 kill 失败不抛。
     try {
-        if $DAEMON-PID.IO.e {
-            my $pid = $DAEMON-PID.IO.slurp.Int;
+        if DAEMON-PID.e {
+            my $pid = DAEMON-PID.slurp.Int;
             if $pid > 0 {
                 run('bash', '-c', "kill $pid 2>/dev/null || true");
                 sleep 0.15;
@@ -339,9 +343,9 @@ our sub stop-daemon(--> Nil) is export {
         }
     }
     # 清文件（即使 daemon 已经死了也要清）
-    try { $DAEMON-PID.IO.unlink };
-    try { $DAEMON-REQ.IO.unlink };
-    try { $DAEMON-RESP.IO.unlink };
+    try { DAEMON-PID.unlink };
+    try { DAEMON-REQ.unlink };
+    try { DAEMON-RESP.unlink };
 }
 
 # ── daemon 连接：存活就走 IPC（~10ms），不在就返回 Nil 让调用方回退 ──
@@ -355,14 +359,14 @@ our sub try-daemon-run-engine(Str $line, Hash $bodies = Hash.new,
                               Str :$backend = q{},
                               Str :$stdin --> SlowResult) is export {
     # daemon 活着吗？
-    return Nil unless $DAEMON-PID.IO.e;
-    my $pid = try { $DAEMON-PID.IO.slurp.Int } // 0;
+    return Nil unless DAEMON-PID.e;
+    my $pid = try { DAEMON-PID.slurp.Int } // 0;
     return Nil unless $pid > 0;
 
     my $backend-name = $backend ne q{} ?? $backend !! $SHELL-BACKEND;
 
     # 清理上轮残留的 resp（如果 daemon 上轮中途被 kill）
-    try { unlink $DAEMON-RESP };
+    try { unlink DAEMON-RESP };
 
     # 写请求（JSON）
     my %req-hash = (
@@ -373,15 +377,15 @@ our sub try-daemon-run-engine(Str $line, Hash $bodies = Hash.new,
         envin       => to-json(env-snapshot()),
         bodies      => $bodies,
     );
-    try { $DAEMON-REQ.IO.spurt(to-json(%req-hash)) };
+    try { DAEMON-REQ.spurt(to-json(%req-hash)) };
     return Nil if $!.defined;
 
     # 轮询响应
     my $resp-json;
     for 1..$POLL-TRIES {
-        if $DAEMON-RESP.IO.e {
-            $resp-json = (try { $DAEMON-RESP.IO.slurp });
-            try { unlink $DAEMON-RESP };
+        if DAEMON-RESP.e {
+            $resp-json = (try { DAEMON-RESP.slurp });
+            try { unlink DAEMON-RESP };
             last;
         }
         sleep $POLL-INTERVAL;
@@ -712,18 +716,18 @@ sub read-env-out(Str $path --> Hash) {
 
 our sub run-daemon-loop() is export {
     # 清理旧的请求/响应（防止 daemon 读到上一轮残留）
-    try { unlink $DAEMON-REQ };
-    try { unlink $DAEMON-RESP };
+    try { unlink DAEMON-REQ };
+    try { unlink DAEMON-RESP };
     
     # 写 PID（Engine.rakumod 用这个判断 daemon 是否活着）
-    $DAEMON-PID.IO.spurt($*PID.Str);
+    DAEMON-PID.spurt($*PID.Str);
     say "rakuish daemon started pid=$*PID", :to($*ERR);
     
     my $idle-count = 0;
     my $max-idle = 60_000;   # ~300 秒没请求就退出（每 5ms 轮询一次）
     
     loop {
-        if $DAEMON-REQ.IO.e {
+        if DAEMON-REQ.e {
             $idle-count = 0;
         }
         else {
@@ -737,17 +741,17 @@ our sub run-daemon-loop() is export {
         }
         
         # 读请求
-        my $raw = try { $DAEMON-REQ.IO.slurp };
+        my $raw = try { DAEMON-REQ.slurp };
         unless $raw.defined && $raw.chars > 0 {
             sleep 0.01;
             next;
         }
-        try { unlink $DAEMON-REQ };
+        try { unlink DAEMON-REQ };
         
         my %req;
         try { %req = from-json($raw) };
         if $!.defined {
-            $DAEMON-RESP.IO.spurt(to-json({ code => 1, stderr => "daemon: bad JSON request" }));
+            DAEMON-RESP.spurt(to-json({ code => 1, stderr => "daemon: bad JSON request" }));
             next;
         }
         
@@ -814,15 +818,15 @@ our sub run-daemon-loop() is export {
         
         # 写响应（原子：先 .tmp 再 rename）
         my %resp = (code => $code, stdout => $stdout, stderr => $stderr, env => %env);
-        my $tmp = $DAEMON-RESP ~ '.tmp';
+        my $tmp = DAEMON-RESP ~ '.tmp';
         try { $tmp.IO.spurt(to-json(%resp)) };
-        try { rename($tmp, $DAEMON-RESP) };
+        try { rename($tmp, DAEMON-RESP) };
     }
     
     # 退出清理
-    try { unlink $DAEMON-PID };
-    try { unlink $DAEMON-REQ };
-    try { unlink $DAEMON-RESP };
+    try { unlink DAEMON-PID };
+    try { unlink DAEMON-REQ };
+    try { unlink DAEMON-RESP };
     say "daemon pid=$*PID exited", :to($*ERR);
 }
 
