@@ -716,8 +716,8 @@ sub client-loop(int32 $fd, Str $session, Bool :$enable-daemon = True) {
     # ── 主读循环 ──────────────────────────────────────────────
     my Bool $quit = False;
     while !$quit {
-        # my $line = $reader.read-line();   # BufferedReader（待调试：Pointer[int8] 索引开销）
-        my $line = native-read-line($fd);   # 先退回逐字节确认链路通
+        my $line = $reader.read-line();   # BufferedReader (4KB)
+        # my $line = native-read-line($fd);   # per-byte (replaced by BufferedReader)
         last if $line eq "";   # EOF / client disconnect
 
         my $raw = $line.trim;
