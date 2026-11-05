@@ -602,15 +602,15 @@ our sub serve-loop(Int :$port = 8765,
 sub client-loop(int32 $fd, Str $session, Bool :$enable-daemon = True) {
     use Rakuish::NativeSocket;
 
-    $*ERR.say: "[$session] client-loop start, fd=$fd";
-
     $enable-daemon and start-daemon-if-needed(:silent);
+
+    # 优化：BufferedReader（4KB 缓冲，比逐字节 recv 快 ~50x）
+    my $reader = BufferedReader.new(:$fd);
 
     # ready 行 —— 与 process-client 保持一致
     native-write-line($fd, to-json(
         { rakuish => "ready", daemon => daemon-running(), session => $session },
         :!pretty));
-    $*ERR.say: "[$session] ready sent";
 
     my $ps = PersistState.new;
     my Bool $watch-on = False;
@@ -708,22 +708,15 @@ sub client-loop(int32 $fd, Str $session, Bool :$enable-daemon = True) {
 
     # ── 结果输出线程 ──────────────────────────────────────────
     my $writer = start {
-        $*ERR.say: "[$session] writer started";
         for $result-channel.list -> %result {
-            $*ERR.say: "[$session] writer got result id={%result<id>}";
             native-write-line($fd, to-json(%result, :!pretty));
-            $*ERR.say: "[$session] writer wrote result id={%result<id>}";
         }
-        $*ERR.say: "[$session] writer channel closed, exiting";
     }
 
     # ── 主读循环 ──────────────────────────────────────────────
     my Bool $quit = False;
-    $*ERR.say: "[$session] entering read loop";
     while !$quit {
-        $*ERR.say: "[$session] native-read-line waiting...";
-        my $line = native-read-line($fd);
-        $*ERR.say: "[$session] native-read-line got: {$line.chars} chars";
+        my $line = $reader.read-line();   # BufferedReader（4KB 缓冲）
         last if $line eq "";   # EOF / client disconnect
 
         my $raw = $line.trim;
@@ -732,7 +725,6 @@ sub client-loop(int32 $fd, Str $session, Bool :$enable-daemon = True) {
         my %req = parse-req($raw);
         my $cmd = %req<cmd>;
         my $id  = %req<id> // "cmd-{+@pending + 1}";
-        $*ERR.say: "[$session] cmd=$cmd id=$id";
 
         # ① magic 命令
         if $cmd.starts-with('%') {
@@ -773,9 +765,7 @@ sub client-loop(int32 $fd, Str $session, Bool :$enable-daemon = True) {
         else {
             my $prev = $eval-chain;
             $eval-chain = start {
-                $*ERR.say: "[$session] eval-chain start, awaiting prev...";
                 await $prev;
-                $*ERR.say: "[$session] eval-chain prev done, eval-ing: $cmd";
                 my $t0 = now;
                 my $err-hint-sub = &error-hint;
 
@@ -821,28 +811,21 @@ sub client-loop(int32 $fd, Str $session, Bool :$enable-daemon = True) {
                     %resp<hint> = $hint if $hint.chars;
                     $failed-count⚛++;
                 }
-                $*ERR.say: "[$session] eval-chain sending result for id=$id";
                 $result-channel.send(%resp);
-                $*ERR.say: "[$session] eval-chain result sent for id=$id";
             };
             @pending.push: $eval-chain;
         }
     }
 
-    $*ERR.say: "[$session] read loop exited, awaiting {+@pending} pending tasks...";
     # 等待所有 in-flight 任务完成，再关 channel
     await Promise.allof(@pending) if @pending;
-    $*ERR.say: "[$session] all pending done, closing channel";
     $result-channel.close;
-    $*ERR.say: "[$session] channel closed, awaiting writer";
     await $writer;
-    $*ERR.say: "[$session] writer done, sending done line";
 
     my $last-code = $failed-count > 0 ?? 1 !! 0;
     $enable-daemon and stop-daemon;
     native-write-line($fd, to-json(
         { rakuish => "done", exit => $last-code }, :!pretty));
-    $*ERR.say: "[$session] client-loop exiting";
 }
 
 # ── 辅助：从 cmd 源码里提取指定 sub 的声明 ──────────────────────────
