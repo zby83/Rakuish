@@ -2736,6 +2736,7 @@ our sub run-magic(Str $line) is export {
     }
 
     my $arg = @paths[0];
+    my @script-args = @paths[1..*].grep(*.defined);
     my $f = $arg.IO;
     unless $f.e {
         out-line(qq{rakuish: 找不到脚本：{$arg}});
@@ -2746,12 +2747,22 @@ our sub run-magic(Str $line) is export {
     my $t0 = now;
     # ⚠ 解释器由 **shebang / 后缀**决定（见 Slow::script-interpreter）：
     #   `.sh` 走 **bash**（不是 dash！dash 没有 brace 展开、没有 [[ ]]）。
-    my $res = run-shell(script-interpreter($f.Str) ~ ' ' ~ sh-quote($f.Str),
-                        :capture(True));
+    my $arg-str = @script-args.map({ sh-quote($_) }).join(' ');
+    my $cmd = script-interpreter($f.Str) ~ ' ' ~ sh-quote($f.Str)
+              ~ ($arg-str ?? ' ' ~ $arg-str !! '');
+    my $res = run-shell($cmd, :capture(True));
     my $dt = (now - $t0).Real;
 
-    if $want-numbers && $res.stdout.trim ne q{} {
-        out-line(number-lines($res.stdout, :numbers(True)));
+    if $res.stdout.trim ne q{} {
+        if $want-numbers {
+            out-line(number-lines($res.stdout, :numbers(True)));
+        }
+        else {
+            out-line($res.stdout);
+        }
+    }
+    if $res.stderr.trim ne q{} {
+        out-line($res.stderr);
     }
 
     my $so = count-lines($res.stdout);
