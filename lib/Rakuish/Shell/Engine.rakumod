@@ -566,8 +566,8 @@ our sub run-engine(Str $line, Hash $bodies = Hash.new,
 
     my $r;
     if $capture {
-        my $p = $stdin-fh.defined ?? run(@argv, :out, :err, :in($stdin-fh))
-                                  !! run(@argv, :out, :err);
+        my $p = $stdin-fh.defined ?? &CORE::run(@argv, :out, :err, :in($stdin-fh))
+                                  !! &CORE::run(@argv, :out, :err);
         # ⚠ slurp 顺序：**先 err 后 out** —— 反过来时 out 管道写满，
         #   子进程会阻塞等着。
         my $err = $p.err.slurp(:close);
@@ -583,7 +583,7 @@ our sub run-engine(Str $line, Hash $bodies = Hash.new,
     }
     else {
         # 直通路径：**不接返回值** —— 继承 fd1，保留流式与 ANSI。
-        my $p = $stdin-fh.defined ?? run(@argv, :in($stdin-fh)) !! run(@argv);
+        my $p = $stdin-fh.defined ?? &CORE::run(@argv, :in($stdin-fh)) !! &CORE::run(@argv);
         $r = SlowResult.new(:code($p.exitcode), :found($p.exitcode != 127));
     }
 

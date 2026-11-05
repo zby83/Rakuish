@@ -427,12 +427,12 @@ our sub repl-magic(Str $line) is export {
     if $cmd eq 'off' {
         $REPL-ON = False;
         out-line("记录已关闭（本会话不再写入 .repl；%repl on 恢复）");
-        return Nil;
+        return;
     }
     if $cmd eq 'on' {
         $REPL-ON = True;
         out-line("记录已开启");
-        return Nil;
+        return;
     }
     if $cmd eq 'clear' {
         try {
@@ -443,7 +443,7 @@ our sub repl-magic(Str $line) is export {
             }
         }
         out-line("已清空 .repl 记录");
-        return Nil;
+        return;
     }
     my $st = replay-status();
     out-line("会话记录: " ~ ($st<enabled> ?? "开启" !! "关闭"));
@@ -471,7 +471,8 @@ our sub kind-of(Str $line --> Str) is export {
         return 'magic' if $name eq 'help' || $name eq 'time' || $name eq 'load'
                       || $name eq 'run' || $name eq 'quit' || $name eq 'repl'
                       || $name eq 'exit' || $name eq 'hist' || $name eq 'shell'
-                      || $name eq 'engine' || $name eq 'inspect' || $name eq 'trace' || $name eq 'watch' || $name eq 'perf' || $name eq 'bt';
+                      || $name eq 'engine' || $name eq 'inspect' || $name eq 'trace' || $name eq 'watch' || $name eq 'perf' || $name eq 'bt'
+                      || $name eq 'eval-engine';
         return 'raku';
     }
     return 'shell' if $t.starts-with($SHELL-PREFIX);
@@ -696,6 +697,7 @@ sub magic-handler($name --> Nil) {
         when 'watch'   { watch-magic($*INPUT) }
         when 'perf'      { perf-magic($*INPUT) }
         when 'bt'        { bt-magic($*INPUT) }
+        when 'eval-engine' { eval-engine-magic($*INPUT) }
         default        { $*OUT.say(q{未知 magic: } ~ $*INPUT) }
     }
     Nil
@@ -720,7 +722,8 @@ our sub magic-dispatch(Str $line, :$session) is export {
                    cd => &magic-handler, exit => &magic-handler, hist => &magic-handler,
                    inspect => &magic-handler, trace => &magic-handler,
                    watch => &magic-handler,
-                   perf => &magic-handler, bt => &magic-handler ),
+                   perf => &magic-handler, bt => &magic-handler,
+                   eval-engine => &magic-handler ),
         :default(&magic-handler),
         :out($*OUT), :err($*ERR),
     );
@@ -746,15 +749,55 @@ our sub shell-magic(Str $line --> Nil) is export {
     if $arg eq q{} {
         out-line('当前 shell 后端: ' ~ $SHELL-BACKEND
                  ~ '（可选: ' ~ @SHELL-BACKENDS.join(' / ') ~ '；不影响裸输入的 Raku 求值）');
-        return Nil;
+        return;
     }
     unless $arg (elem) @SHELL-BACKENDS {
         out-line('未知 shell 后端: ' ~ $arg
                  ~ '（可选: ' ~ @SHELL-BACKENDS.join(' / ') ~ '）');
-        return Nil;
+        return;
     }
     $SHELL-BACKEND = $arg;
     out-line('shell 后端已切换: ' ~ $arg ~ '（Raku 求值不受影响）');
+    Nil
+}
+
+# ── %eval-engine：切换 Raku EVAL 后端 ───────────────────────────────────
+#
+#   %eval-engine          → 显示当前 EVAL 后端
+#   %eval-engine rakudo   → 切回进程内 EVAL（默认；支持完整 DSL run/%STORE）
+#   %eval-engine rakupp   → 切到 rakupp 子进程 EVAL（纯 Raku，长会话/重计算快）
+#
+# 两个后端的语义差异：
+#   · rakudo：进程内 EVAL，支持 run()/反引号/%STORE/DSL sugar，简单语句快
+#   · rakupp：子进程 EVAL，纯 Raku 代码（无 Rakuish 模块），长会话/重计算快
+#             （支持 start/Promise/Channel 等并发原语）
+our sub eval-engine-magic(Str $line --> Nil) is export {
+    my $arg = q{};
+    if $line ~~ /^ \s* 'eval-engine' \s+ (.*?) \s* $/ {
+        $arg = ~$0;
+    }
+    $arg = $arg.trim;
+    if $arg eq q{} {
+        out-line('当前 EVAL 后端: ' ~ $Rakuish::Eval::EVAL-ENGINE
+                 ~ '（可选: rakudo / rakupp）');
+        return;
+    }
+    unless $arg eq 'rakudo' || $arg eq 'rakupp' {
+        out-line('未知 EVAL 后端: ' ~ $arg ~ '（可选: rakudo / rakupp）');
+        return;
+    }
+    if $arg eq 'rakupp' {
+        my $p = Rakuish::Eval::rakupp-path();
+        unless $p.chars {
+            out-line('rakupp 未找到（设置 RAKUPP 环境变量或安装到 ~/.rakupp/bin/rakupp）');
+            return;
+        }
+        out-line('EVAL 后端已切换: rakupp（' ~ $p ~ '；纯 Raku，无 DSL/run/%STORE）');
+    }
+    else {
+        out-line('EVAL 后端已切换: rakudo（进程内 EVAL，支持完整 DSL）');
+    }
+    $Rakuish::Eval::EVAL-ENGINE = $arg;
     Nil
 }
 
@@ -781,6 +824,7 @@ our sub magic-help(--> Nil) is export {
         '  %hist    历史反查：%hist [子串] [--put] [--pick N] [--all]',
         '  %cd      切换目录：%cd [目录]（默认回家）',
         '  %shell  切换 shell 后端：%shell [bash|native]（默认 bash；不影响 Raku 求值）',
+        '  %eval-engine  切换 Raku EVAL 后端：%eval-engine [rakudo|rakupp]（默认 rakudo；rakupp 为子进程 EVAL）',
         '  %quit    退出（别名 %exit）',
         '',
         '内建命令（直接写，不经 %）',
@@ -2647,7 +2691,7 @@ our sub hist-magic(Str $line) is export {
     unless $hl.elems {
         out-line(q{（历史为空）});
         out-line(q{提示: 历史在每次回车后落盘到 ~/.rakuish-history});
-        return Nil;
+        return;
     }
 
     my $needle = $rest.join(q{ });
@@ -2667,7 +2711,7 @@ our sub hist-magic(Str $line) is export {
             out-line(q{  最接近的: } ~ hist-truncate($near, 80));
             out-line(q{  试试 %hist --put } ~ hist-truncate($near, 40));
         }
-        return Nil;
+        return;
     }
 
     # --pick N / --put：取出到 %STORE，并提示用 ↑ 调回输入行
@@ -2675,7 +2719,7 @@ our sub hist-magic(Str $line) is export {
     if $pick > 0 {
         unless $pick <= $hits.elems {
             out-line(q{%hist --pick } ~ $pick ~ q{: 越界（只有 } ~ $hits.elems ~ q{ 条匹配）});
-            return Nil;
+            return;
         }
         $which = $pick;
     }
@@ -2688,7 +2732,7 @@ our sub hist-magic(Str $line) is export {
         store-set(q{<last-hist>}, $got);
         out-line(q{→ } ~ hist-truncate($got, 88));
         out-line(q{  已存入 %STORE<last-hist> · 按 ↑ 调回输入行});
-        return Nil;
+        return;
     }
 
     # 列表模式。
@@ -2732,7 +2776,7 @@ our sub run-magic(Str $line) is export {
     if !@paths {
         out-line(q{用法: %run [--numbers|-n] 脚本.sh});
         out-line(summary-box(q{run}, 2, :stdout-lines(0), :stderr-lines(0)));
-        return Nil;
+        return;
     }
 
     my $arg = @paths[0];
@@ -2741,7 +2785,7 @@ our sub run-magic(Str $line) is export {
     unless $f.e {
         out-line(qq{rakuish: 找不到脚本：{$arg}});
         out-line(summary-box($arg, 127, :stdout-lines(0), :stderr-lines(0)));
-        return Nil;
+        return;
     }
 
     my $t0 = now;
@@ -2784,7 +2828,7 @@ our sub time-magic(Str $line) is export {
     if $expr.trim eq q{} {
         out-line(q{用法: %time 表达式});
         out-line(time-box(:duration(0), :status(2)));
-        return Nil;
+        return;
     }
 
     my $index = $CURRENT-SESSION.defined ?? $CURRENT-SESSION.next-index !! 1;
@@ -2840,7 +2884,7 @@ our sub load-magic(Str $line) is export {
     if !@paths {
         out-line(q{用法: %load 文件 [-r A-B | --range A-B] [-s 名称 | --symbol 名称]});
         out-line(load-box(:status(2)));
-        return Nil;
+        return;
     }
 
     my $arg = @paths[0];
@@ -2848,7 +2892,7 @@ our sub load-magic(Str $line) is export {
     unless $f.e {
         out-line(qq{rakuish: 找不到文件：{$arg}});
         out-line(load-box($arg, :lines(0), :total(0), :status(1)));
-        return Nil;
+        return;
     }
 
     my $ext = $f.extension // q{};
@@ -2859,14 +2903,14 @@ our sub load-magic(Str $line) is export {
     if $is-shell {
         out-line(qq{rakuish: {$arg} 看起来是 shell 脚本，请用 %run 运行});
         out-line(load-box($arg, :lines(0), :total(0), :status(1)));
-        return Nil;
+        return;
     }
 
     my $content = try { slurp($f) };
     if $! {
         out-line(qq{rakuish: 读取失败：{$arg}});
         out-line(load-box($arg, :lines(0), :total(0), :status(1)));
-        return Nil;
+        return;
     }
 
     my ($src, $sel, $total) = select-source($content, $range, $symbol);
@@ -2874,7 +2918,7 @@ our sub load-magic(Str $line) is export {
         my $reason = ($range.defined || $symbol.defined) ?? '范围/符号无效' !! '文件为空';
         out-line(qq{rakuish: 选取为空（{$reason}）：{$arg}});
         out-line(load-box($arg, :lines(0), :total($total), :status(1)));
-        return Nil;
+        return;
     }
 
     my $index = $CURRENT-SESSION.defined ?? $CURRENT-SESSION.next-index !! 1;

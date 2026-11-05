@@ -71,6 +71,67 @@ our sub store-del(Str $key --> Nil) is export {
 
 our sub store-keys() is export { %STORE.keys.sort }
 
+# ── EVAL 引擎切换（rakudo 进程内 / rakupp 子进程）──────────────────────
+#
+# rakudo：进程内 EVAL，支持完整 DSL（run/%STORE/...），简单语句快
+# rakupp：rakupp 子进程 EVAL，纯 Raku 代码，长会话/重计算快，支持并发
+#
+# rakupp 后端的限制：
+#   · 子进程没有 Rakuish 模块 ⇒ run()/%STORE/DSL sugar 不可用
+#   · 返回值通过 stderr 特殊标记回传（stdout 留给用户 say）
+#   · 变量累积靠每次传完整累积源码
+our Str $EVAL-ENGINE is export = 'rakudo';   # 'rakudo' | 'rakupp'
+
+# 找 rakupp 可执行文件路径。优先 RAKUPP 环境变量，其次常见位置。
+our sub rakupp-path(--> Str) is export {
+    return %*ENV<RAKUPP> if %*ENV<RAKUPP>;
+    for <
+        /home/zby/.rakupp/bin/rakupp
+        /usr/local/bin/rakupp
+        /usr/bin/rakupp
+    > -> $p {
+        return $p if $p.IO.e && $p.IO.x;
+    }
+    # 最后兜底：which rakupp
+    my $w = run('which', 'rakupp', :out, :err);
+    if $w.exitcode == 0 {
+        my $found = $w.out.slurp(:close).trim;
+        return $found if $found.chars;
+    }
+    return q{};
+}
+
+# rakupp 子进程 EVAL。
+#   $full-src = 累积源码 + 本格源码（调用方拼好）
+# 返回 (stdout, stderr, value-gist, exit-code)
+#   value-gist 是最后一个表达式的值的 .gist（通过 stderr 标记回传）
+sub eval-rakupp(Str $full-src --> List) {
+    my $rakupp = rakupp-path();
+    unless $rakupp.chars {
+        return ('', 'rakupp 未找到（设置 RAKUPP 环境变量或安装到 /home/zby/.rakupp/bin/rakupp）', Nil, 127);
+    }
+
+    # 把源码包进 do { } 捕获最后表达式值，值通过 stderr 标记回传。
+    # 用 stderr 而非 stdout：用户的 say 打到 stdout，不混。
+    my $marker-start = '__RKU_VAL_START__';
+    my $marker-end   = '__RKU_VAL_END__';
+    my $wrapped = "my \$__rku_v = do \{\n" ~ $full-src ~ "\n\};\nnote('$marker-start' ~ (\$__rku_v.defined ?? \$__rku_v.gist !! 'Nil') ~ '$marker-end');";
+
+    my $p = &CORE::run($rakupp, '-e', $wrapped, :out, :err);
+    my $stdout = $p.out.slurp(:close);
+    my $stderr = $p.err.slurp(:close);
+    my $code = $p.exitcode;
+
+    # 从 stderr 提取返回值
+    my $value = Nil;
+    if $stderr ~~ / "$marker-start" (.*?) "$marker-end" / {
+        $value = ~$0;
+        $stderr = $stderr.subst(/ "$marker-start" .*? "$marker-end" \n? /, '');
+    }
+
+    return ($stdout, $stderr, $value, $code);
+}
+
 # ── 求值结果 ──────────────────────────────────────────────────────────
 
 class CellResult is export {
@@ -446,6 +507,29 @@ our sub eval-cell(Str $src, Int :$index = 0, LexState :$state,
                 }
             }
         }
+
+        # ── rakupp 后端：子进程 EVAL ──
+        if $EVAL-ENGINE eq 'rakupp' {
+            my ($out, $err, $val, $code) = eval-rakupp($raw);
+            my $delta = q{};
+            if $accumulate {
+                my $start = min($state.prev-out.chars, $out.chars);
+                $delta = $out.substr($start);
+                if $code == 0 {
+                    $state.accum    = $raw;
+                    $state.prev-out = $out;
+                }
+            }
+            if $code != 0 {
+                return CellResult.new(:elapsed-ms(Int((now - $t0).Num * 1000)),
+                    :ok(False), :value(Nil), :error($err), :source($src),
+                    :index($index), :extra-output($delta), |%loc);
+            }
+            return CellResult.new(:elapsed-ms(Int((now - $t0).Num * 1000)),
+                :ok(True), :value($val), :error(Nil), :source($src),
+                :index($index), :extra-output($delta), |%loc);
+        }
+
         my $trial = $eval-src;
         $sink = CapturingOut.new;
         my $*OUT = $sink;
