@@ -97,6 +97,7 @@ class CellResult is export {
     # 用 undefined 而不是 0 做哨兵：`exit 0` 也是**明确要求退出**，
     # 写成 `= 0` 就没法把"没写 exit"和"exit 0"分开。
     has Int  $.exit-code;
+    has Hash $.watch = Hash.new;
 }
 
 # `exit` 在 cell 里不能真的退进程 —— $*OUT 被换成了内存缓冲，真 exit 会把
@@ -251,9 +252,9 @@ our sub __shellq__(Str $cmd --> Str) is export {
 }
 
 # EVAL 的返回值包装。见 wrap-eval-source 的注释。
-my class EvalWrap { has $.value }
+my class EvalWrap { has $.value; has Hash $.watch = Hash.new }
 
-our sub __eval-wrap($v) { EvalWrap.new(:value($v)) }
+our sub __eval-wrap($v, Hash :$watch = Hash.new) { EvalWrap.new(:value($v), :$watch) }
 
 # 把要 EVAL 的源码包成：
 #
@@ -370,13 +371,37 @@ our sub expand-shell-env-brackets(Str $src --> Str) is export {
                -> $/ { '%*ENV<' ~ $<name>.Str ~ '>' })
 }
 
-sub wrap-eval-source(Str $src, Bool :$noworries = False --> Str) {
-    eval-prefix(:$noworries) ~ expand-shell-env-brackets($src) ~ "\n"
-        ~ '}; Rakuish::Eval::__eval-wrap($__rakuish-eval)'
-}
+sub wrap-eval-source(Str $src, Bool :$noworries = False, :@watch-vars --> Str) {
+    my $body = expand-shell-env-brackets($src);
 
+    unless @watch-vars {
+        # 普通模式（没有 watch），保持原有行为
+        return eval-prefix(:$noworries) ~ $body ~ "\n"
+            ~ '}; Rakuish::Eval::__eval-wrap($__rakuish-eval)';
+    }
+
+    # ── watch 模式：在 do { } 块开头注入 LEAVE phaser ──
+    # LEAVE 在块退出前运行，通过 EVAL('$var-name') 在运行时访问变量
+    # （绕开编译时作用域检查，同时不影响 do 块的返回值）
+    # 只用单引号字符串 + 拼接，彻底避开双引号插值 & qq{} 花括号平衡陷阱
+    my $nl = "\n";
+    my $indent = '            ';
+    my $leave = '
+        LEAVE {
+            my %__rw = Hash.new;' ~ $nl;
+    for @watch-vars -> $vn {
+        # 生成形如: try { %__rw{'$x'} = EVAL('$x').raku }
+        # $vn.raku 会把 '$x' 变成 Raku 字面量形式 '$x'（带单引号）
+        $leave ~= $indent ~ 'try { %__rw{' ~ $vn.raku ~ '} = EVAL(' ~ $vn.raku ~ ').raku }' ~ $nl;
+    }
+    $leave ~= $indent ~ '$*RAKUISH-WATCH = %__rw;' ~ $nl ~ '        }' ~ $nl;
+
+    my $prefix = eval-prefix(:$noworries);
+    return $prefix ~ $leave ~ $body ~ "\n"
+        ~ '}; Rakuish::Eval::__eval-wrap($__rakuish-eval, :watch($*RAKUISH-WATCH // Hash.new))';
+}
 our sub eval-cell(Str $src, Int :$index = 0, LexState :$state,
-                  Int :$line-base = 0 --> CellResult) is export {
+                  Int :$line-base = 0 , Bool :$watch = False --> CellResult) is export {
     my $accumulate = $state.defined;
     my $raw = $src;
     $raw = ($state.accum ?? $state.accum ~ ";\n" !! q{}) ~ $src if $accumulate;
@@ -394,21 +419,40 @@ our sub eval-cell(Str $src, Int :$index = 0, LexState :$state,
                source-file => $SOURCE-FILE);
 
     my $v;
+    my $watch-snap = Hash.new;   # watch 模式快照：默认空 hash，EvalWrap 解包后覆盖
     my $cap = q{};
     my $sink;                       # 声明在外：exit 路径要从中取已产出的输出
+    my @watch-names;                         # watch 模式：待提取的变量名列表
     if $accumulate {
         # no worries 仅在此处加一次，抑制重跑历史表达式时产生的
         # "Useless use of X in sink context" 软警告（对齐官方 REPL 不重跑故不告警）。
         # P2：改由 wrap-eval-source 的 :noworries 注入（壳子行数才算得准）。
+        # ── watch 模式：从累积源码提取变量名 ──
+        if $watch {
+            my $src-for-watch = $accumulate ?? ($state.accum ~ ";" ~ $src) !! $src;
+            for $src-for-watch.lines -> $lnw {
+                my $t = $lnw.trim;
+                next if $t.chars == 0;
+                if $t.starts-with('my ') || $t.starts-with('our ') || $t.starts-with('state ') {
+                    my $rest = $t;
+                    $rest = $rest.subst(/^ my \s+/, '');
+                    $rest = $rest.subst(/^ our \s+/, '');
+                    $rest = $rest.subst(/^ state \s+/, '');
+                    if $rest ~~ /^ (<[$@%&]> \w+) / {
+                        push @watch-names, ~$/[0];
+                    }
+                }
+            }
+        }
         my $trial = $eval-src;
         $sink = CapturingOut.new;
         my $*OUT = $sink;
-        $v = try { EVAL(wrap-eval-source($trial, :noworries($nw))) };
+        $v = try { EVAL(wrap-eval-source($trial, :noworries($nw), :watch-vars(@watch-names))) };
         $cap = $sink.cap.join;
     }
     else {
         # 旧行为：直接打到真实 stdout，不捕获（magic 走这，其跨 cell 状态靠 %STORE）
-        $v = try { EVAL(wrap-eval-source($eval-src, :noworries($nw))) };
+        $v = try { EVAL(wrap-eval-source($eval-src, :noworries($nw), :watch-vars(@watch-names))) };
     }
 
     # 注意：`try` 失败时返回**未定义值**，所以只能看 `$!`判断成败（Platform 规则 1）。
@@ -430,19 +474,20 @@ our sub eval-cell(Str $src, Int :$index = 0, LexState :$state,
                                   :index($index), :extra-output($d), |%loc);
         }
         return CellResult.new(:ok(False), :value(Nil), :error($ex), :source($src),
-                              :index($index), :extra-output(q{}), |%loc);
+                              :index($index), :extra-output(q{}), :watch($watch-snap), |%loc);
     }
 
     # 拆包（见 wrap-eval-source）。最后一个表达式是 Failure 时，赋值上下文
     # 不会 sink 它 ⇒ 这里把它当**错误**处理，并先标记 handled，避免 GC 时
     # 打 "unhandled Failure detected in DESTROY"。
     if $v ~~ EvalWrap {
+        $watch-snap = try { $v.watch } // Hash.new;
         my $val = $v.value;
         if $val ~~ Failure {
             my $ex = $val.exception;
             $val.Bool;      # 标记已处理（.Bool 只做处置，不抛）
             return CellResult.new(:ok(False), :value(Nil), :error($ex), :source($src),
-                                  :index($index), :extra-output(q{}), |%loc);
+                                  :index($index), :extra-output(q{}), :watch($watch-snap), |%loc);
         }
         $v = $val;
     }
@@ -458,7 +503,7 @@ our sub eval-cell(Str $src, Int :$index = 0, LexState :$state,
         $delta = $cap;   # 未累积时捕获量本就只有本次（此分支 magic 不捕获，恒为空）
     }
     CellResult.new(:ok(True), :value($v), :error(Nil), :source($src), :index($index),
-                   :extra-output($delta), |%loc)
+                   :extra-output($delta), :watch($watch-snap), |%loc)
 }
 
 # ── P5-1：脚本模式整份文件当一个编译单元 ──────────────────────────────

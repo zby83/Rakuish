@@ -94,6 +94,10 @@ our Str $C-GREEN = "\e[32m";
 our Str $C-BOLD  = "\e[1m";
 our Str $C-MAGENTA = "\e[35m";
 
+
+# ── %watch 状态变量 ──
+our $WATCH-ON = False;
+our %WATCH-PREV = Hash.new;
 # P5-1：脚本模式「一次 EVAL」期间驱动层要用到的会话句柄。
 # session / lex-state 让 __script-cell__ 里的 cd、%exit、alias 落到同一个会话；
 # run-script 是给 source 用的递归入口（脚本 source 脚本也走整份编译）。
@@ -459,7 +463,7 @@ our sub kind-of(Str $line --> Str) is export {
         return 'magic' if $name eq 'help' || $name eq 'time' || $name eq 'load'
                       || $name eq 'run' || $name eq 'quit' || $name eq 'repl'
                       || $name eq 'exit' || $name eq 'hist' || $name eq 'shell'
-                      || $name eq 'engine' || $name eq 'inspect' || $name eq 'trace';
+                      || $name eq 'engine' || $name eq 'inspect' || $name eq 'trace' || $name eq 'watch';
         return 'raku';
     }
     return 'shell' if $t.starts-with($SHELL-PREFIX);
@@ -681,6 +685,7 @@ sub magic-handler($name --> Nil) {
         when 'engine'  { out-line('`%engine` 已改名为 `%shell`（后端 bash / native）；`raku` 后端已改名 `native`。') }
         when 'inspect' { inspect-magic($*INPUT) }
         when 'trace'   { trace-magic($*INPUT) }
+        when 'watch'   { watch-magic($*INPUT) }
         default        { $*OUT.say(q{未知 magic: } ~ $*INPUT) }
     }
     Nil
@@ -703,7 +708,8 @@ our sub magic-dispatch(Str $line, :$session) is export {
         :commands( help => &magic-handler, time => &magic-handler,
                    load => &magic-handler, quit => &magic-handler, run => &magic-handler, repl => &magic-handler,
                    cd => &magic-handler, exit => &magic-handler, hist => &magic-handler,
-                   inspect => &magic-handler, trace => &magic-handler ),
+                   inspect => &magic-handler, trace => &magic-handler,
+                   watch => &magic-handler ),
         :default(&magic-handler),
         :out($*OUT), :err($*ERR),
     );
@@ -2103,7 +2109,7 @@ our sub drive(&read-line, Bool :$color = True,
             # C阶段 Debug: %trace 模式下打印即将 EVAL 的完整源码
             maybe-trace-eval($src, $lex-state, $index);
             my $r = eval-cell($src, :index($index), :state($lex-state),
-                              :line-base($cell-line));
+                              :line-base($cell-line), :watch($WATCH-ON));
             # 同步作用域源码，Raku 侧补全（关键字/变量）靠它取已声明的名字
             $SCOPE-SOURCE = $lex-state.accum;
 
@@ -2128,6 +2134,8 @@ our sub drive(&read-line, Bool :$color = True,
                         else       { out-line($r.extra-output) }
                     }
                     $session.record($src, True, $r.value, q{});
+                    # %watch 模式：变量变化跟踪
+                    maybe-watch-diff($r.watch // Hash.new, $index);
                     # 用户写了 `exit N`（P4-2）：本格该打的输出上面已经落地，
                     # 这里只负责收尾。REPL 与脚本一视同仁 —— 都结束会话，
                     # 退出码取 N（脚本靠它给 CI 传信号）。
@@ -3232,5 +3240,82 @@ our sub maybe-trace-eval(Str $cell-src, LexState $lex-state, Int $index --> Nil)
     for $full.split("\n").kv -> $i, $ln {
         out-line("  " ~ ($i + 1).fmt('%3d') ~ ": $ln");
     }
+    Nil
+}
+
+# ── %watch：跨 cell 变量变化跟踪 ─────────────────────────────
+#
+#   %watch            → 查看当前状态（开/关）
+#   %watch on         → 开启：每格 eval 后对比变量变化（新增/修改/删除）
+#   %watch off        → 关闭（默认），清空历史
+#
+# 实现：Eval.rakumod 侧：eval-cell(:watch(True)) 时自动从累积源码提取
+#       my/our/state 变量名，wrap-eval-source 在 EVAL 的 do { } 块开头
+#       注入 LEAVE phaser —— 块退出前通过 EVAL('$var') 运行时访问变量值，
+#       存进 $*RAKUISH-WATCH 动态变量 → __eval-wrap 带出来 → CellResult.watch。
+#       Loop 侧：drive() 里 eval-cell 成功后，对比 $r.watch 与 %WATCH-PREV，
+#       打印差异，更新快照。
+
+our sub watch-magic(Str $line --> Nil) is export {
+    my $arg = q{};
+    if $line ~~ /^ \s* 'watch' \s+ (.*?) \s* $/ { $arg = ~$0 }
+    $arg = $arg.trim;
+
+    if $arg eq 'on' or $arg eq '1' or $arg eq 'true' {
+        $WATCH-ON = True;
+        %WATCH-PREV = Hash.new;  # 重置历史，下一格开始跟踪
+        out-line('WATCH ON -- 每格 eval 后对比变量变化');
+    }
+    elsif $arg eq 'off' or $arg eq '0' or $arg eq 'false' {
+        $WATCH-ON = False;
+        %WATCH-PREV = Hash.new;
+        out-line('WATCH OFF (历史已清空)');
+    }
+    elsif $arg eq 'reset' {
+        %WATCH-PREV = Hash.new;
+        out-line('WATCH 历史已重置');
+    }
+    else {
+        my $status = $WATCH-ON ?? 'ON' !! 'OFF';
+        out-line("WATCH is $status");
+        out-line('  用法: %watch [on|off|reset]');
+    }
+    Nil
+}
+
+# 被 drive 调用：如果 %watch 开着，对比本格 watch 快照和上一格，打印差异
+our sub maybe-watch-diff(Hash $snap, Int $index --> Nil) is export {
+    return unless $WATCH-ON;
+    return unless $snap.elems;
+
+    out-line("── WATCH[$index] ──");
+
+    my %cur = $snap;
+    my %prev = %WATCH-PREV;
+
+    # 新增：在 current 里有但 prev 里没有
+    my @added = %cur.keys.grep({ !%prev.exists($_) }).sort;
+    for @added -> $k {
+        out-line("  + $k = %cur{$k}");
+    }
+
+    # 删除：在 prev 里有但 current 里没有
+    my @removed = %prev.keys.grep({ !%cur.exists($_) }).sort;
+    for @removed -> $k {
+        out-line("  - $k (不再声明)");
+    }
+
+    # 修改：两边都有但值不同
+    my @changed = %cur.keys.grep({ %prev.exists($_) && %prev{$_} ne %cur{$_} }).sort;
+    for @changed -> $k {
+        out-line("  ~ $k: %prev{$k} → %cur{$k}");
+    }
+
+    unless @added || @removed || @changed {
+        out-line('  (无变化)');
+    }
+
+    # 更新快照
+    %WATCH-PREV = %cur;
     Nil
 }
