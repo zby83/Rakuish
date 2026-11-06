@@ -24,3 +24,11 @@ v/rk-*
 # 外部工具产物
 .aider*
 raku-pm.lock
+# 测试/调试临时文件
+_test_*
+_fix_*
+_dbg_*
+_run_*
+_commit*
+/tmp/
+*.bak
