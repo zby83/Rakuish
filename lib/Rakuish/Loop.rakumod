@@ -974,7 +974,39 @@ our sub edit-magic(Str $input --> Nil) is export {
         return;
     }
 
-    # ── 内置编辑器模式 ──
+    # ── 外部编辑器默认行为 ──
+    # 用户设了 rc.editor / $EDITOR / $VISUAL 时，%edit <file> 自动 spawn
+    # 外部编辑器；用 %edit --buffer <file> 强制走 REPL 多行追加路线。
+    if $body.starts-with('--buffer') {
+        my @p = $body.split(/\s+/, 2);
+        $body = @p.elems > 1 ?? @p[1].trim !! q{};
+    }
+    else {
+        my $rc-ed = (%RC<editor> // q{}).Str.trim;
+        my $env-ed = ((%*ENV<EDITOR> // q{}).Str.trim.chars > 0) ||
+                     ((%*ENV<VISUAL> // q{}).Str.trim.chars > 0);
+        if $body.chars && ($rc-ed.chars > 0 || $env-ed) {
+            my $ed = resolve-editor();
+            my $f = $body;
+            if !($f.IO.e and $f.IO.f) {
+                out-line('文件不存在: ' ~ $f ~ '（将以空文件创建）');
+                try { $f.IO.spurt(q{}) }
+            }
+            out-line('启动外部编辑器: ' ~ $ed ~ ' ' ~ $f);
+            my $p = try { Proc.new(:cmd[$ed, $f], :in(Nil), :out(Nil), :err(Nil)).catch }
+            if $! { out-line('外部编辑器启动失败: ' ~ $!); return }
+            $p.run; $p.wait;
+            if $f.IO.e and $f.IO.f {
+                my $src = $f.IO.slurp;
+                out-line('外部编辑器已保存 ' ~ $f ~ ' (' ~ $src.lines.elems ~ ' 行)');
+            } else {
+                out-line('文件不存在（可能没保存）: ' ~ $f);
+            }
+            return;
+        }
+    }
+
+        # ── 内置编辑器模式 ──
     # 如果已经在编辑会话内，提示追加还是放弃
     if $IN-EDIT-SESSION {
         out-line('已在编辑会话内（buffer ' ~ @EDIT-BUFFER.elems ~ ' 行）。输入 %commit 提交，%cancel 放弃。');
