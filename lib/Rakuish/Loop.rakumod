@@ -1001,8 +1001,8 @@ our sub edit-magic(Str $input --> Nil) is export {
             out-line('外部编辑器启动失败: ' ~ $_);
             return;
         }
-            if $! { out-line('外部编辑器启动失败: ' ~ $!); return }
-            $p.run; $p.wait;
+        $p.run;
+        $p.wait;
             if $f.IO.e and $f.IO.f {
                 my $src = $f.IO.slurp;
                 out-line('外部编辑器已保存 ' ~ $f ~ ' (' ~ $src.lines.elems ~ ' 行)');
