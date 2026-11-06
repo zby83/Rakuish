@@ -78,7 +78,15 @@ use NativeCall;
 use Terminal::ANSIColor;
 use Rakuish::Shell::Platform;  # ls 内建给目录列表上色（用户要求）
 use Terminal::Capabilities::Autodetect;      # cd 内建需要真正的 chdir 系统调用（两后端一致）
-sub chdir-native(Str $p --> int32) is native is symbol<chdir> { * }
+# chdir NativeCall — POSIX chdir 在 Windows 上不存在，需用 SetCurrentDirectoryW
+sub chdir-posix(Str $p --> int32) is native is symbol<chdir> { * }
+sub chdir-win(Str $p --> int32) is native("kernel32") is symbol<SetCurrentDirectoryW> { * }
+
+# 运行时分发：Windows 用 SetCurrentDirectoryW，其他用 POSIX chdir
+our sub change-dir-native(Str $p --> int32) {
+    if $*DISTRO.is-win { return chdir-win($p) }
+    return chdir-posix($p)
+}
 
 # ⚠ `use Rakuish::Result` 把内建的 `run` 遮蔽成了 DSL 的 `run`
 #   （返回 Result 对象，不是进程）⇒ 这里**留一份内建的**，
@@ -1616,7 +1624,7 @@ our sub change-dir(Str $target, Bool :$color = False --> Str) is export {
     # 故两后端统一用 native chdir 切换进程目录，再同步 $*CWD 变量供提示符显示
     # ⚠ 同步的是**归一化后**的 `$abs`（0.16.3 起）—— 以前同步的是拼出来的字面路径，
     #   于是提示符会一直显示 `/home/zby/..` 这种脏路径。
-    my $rc = chdir-native($abs.Str);
+    my $rc = change-dir-native($abs.Str);
     if $rc != 0 {
         return ($color ?? $C-RED !! q{})
             ~ "cd: 进不去：{$expanded}"
