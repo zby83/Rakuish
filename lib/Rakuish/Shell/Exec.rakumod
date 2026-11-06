@@ -7,6 +7,7 @@ use Rakuish::Shell::Parser;
 use Rakuish::Shell::Expand;
 use Rakuish::Shell::Session;
 use Rakuish::Shell::Platform;
+use Rakuish::Shell::Builtins;
 use Rakuish::Shell::Heredoc;   # heredoc 的识别（纯逻辑，见该模块的文件头）
 use Rakuish::Slow;
 
@@ -755,6 +756,7 @@ our sub is-session-command(List $args, &subst = &default-subst --> Bool) is expo
 our sub run-shell-line(Str $line, Hash $bodies = Hash.new,
                        Bool :$capture = False,
                        Bool :$inner = False --> SlowResult) is export {
+
     my $trimmed = $line.trim;
     return SlowResult.new(:code(0), :found(True)) if $trimmed eq q{};
     # 内层命令的 stderr 暂存（这一行开始重新收集）

@@ -23,6 +23,7 @@
         "Rakuish::Result": "lib/Rakuish/Result.rakumod",
         "Rakuish::Script": "lib/Rakuish/Script.rakumod",
         "Rakuish::Shell::Arith": "lib/Rakuish/Shell/Arith.rakumod",
+        "Rakuish::Shell::Builtins": "lib/Rakuish/Shell/Builtins.rakumod",
         "Rakuish::Shell::Engine": "lib/Rakuish/Shell/Engine.rakumod",
         "Rakuish::Shell::Exec": "lib/Rakuish/Shell/Exec.rakumod",
         "Rakuish::Shell::Expand": "lib/Rakuish/Shell/Expand.rakumod",
