@@ -107,7 +107,7 @@ our sub resolve-color(--> Bool) is export {
     return False if $nc.chars;                          # NO_COLOR 强制关
     my $fc = (%*ENV<FORCE_COLOR> // q{}).Str;
     return True  if $fc.chars && $fc ne '0';           # FORCE_COLOR 强制开
-    return False unless defined $*OUT && $*OUT.t;      # 管道/重定向 → 关
+    return False unless (try $*OUT.t);      # 管道/重定向 → 关
     # Terminal::Capabilities::Autodetect（纯 env 检测，不 spawn 子进程）
     try {
         my ($caps, $terminal, $ver) = terminal-env-detect();
@@ -678,6 +678,69 @@ our sub needs-more(Str $line --> Bool) is export {
 #   成功  → 完全隐藏（成功零噪音）
 #   时长  → >2s 才显示（例：2.3s），dim 灰色
 #
+
+# ── 右提示符（Starship 风格：终端最右列显示时间 + git 分支）──────────
+our %GIT-BRANCH-CACHE;                # 路径 → 分支名缓存
+our Int $RIGHT-PROMPT-WIDTH = 0;      # 终端宽度缓存（0 = 未初始化）
+
+our sub get-terminal-width(--> Int) is export {
+    # spawn `tput cols`（≈0.002s，非阻塞），fallback 到 $ENV<COLUMNS> 或 80
+    my $env-col = (%*ENV<COLUMNS> // '').Int;
+    return $env-col if $env-col > 0;
+    my $proc = &CORE-RUN(['tput', 'cols'], :out);
+    my $out = $proc.out.slurp(:close).chomp if $proc.exitcode == 0;
+    if $out.chars && $out.Int > 0 {
+        return $out.Int;
+    }
+    return 80;
+}
+
+our sub invalidate-terminal-width() is export {
+    $RIGHT-PROMPT-WIDTH = 0;
+}
+
+our sub git-branch(--> Str) is export {
+    my $cwd = $*CWD.Str;
+    return %GIT-BRANCH-CACHE{$cwd} if %GIT-BRANCH-CACHE{$cwd}:exists;
+    # &CORE-RUN 数组形式：['sh', '-c', 完整命令字符串]
+    my $esc = $cwd.subst("'", "'\''");
+    my $cmd = "cd '$esc' && git rev-parse --abbrev-ref HEAD";
+    my $proc = &CORE-RUN(['sh', '-c', $cmd], :out);
+    my $out = $proc.out.slurp(:close).chomp if $proc.exitcode == 0;
+    if $out.chars {
+        my $b = $out;
+        $b = '(detached)' if $b eq 'HEAD';
+        %GIT-BRANCH-CACHE{$cwd} = $b;
+        return $b;
+    }
+    %GIT-BRANCH-CACHE{$cwd} = q{};
+    return q{};
+}
+
+
+our sub right-prompt(--> Str) is export {
+    # 取终端宽度（带缓存）
+    my Int $term-w = $RIGHT-PROMPT-WIDTH;
+    if $term-w == 0 {
+        $term-w = get-terminal-width();
+        $RIGHT-PROMPT-WIDTH = $term-w;
+    }
+    # 拼右侧文本：HH:MM  git:main
+    my $time = now.Strftime('%H:%M');
+    my $branch = git-branch();
+    my $right-text = $time;
+    $right-text ~= '  git:' ~ $branch if $branch;
+    # ANSI CUP 序列：保存光标 → 移到最右列 → 画灰色 → 恢复光标
+    my Int $col = $term-w - $right-text.chars + 1;  # 1-indexed
+    $col = 1 if $col < 1;
+    return "\e[s\e[{$col}G\e[90m$right-text\e[0m\e[u";
+}
+
+our sub invalidate-git-cache() is export {
+    %GIT-BRANCH-CACHE = Hash.new;
+    invalidate-terminal-width();
+}
+
 # 状态片段在左侧路径之前拼接，这样 LineEditor 会把它当作 prompt 一部分。
 our sub prompt-for(Bool $continuing, Str $cwd, Bool :$color = False --> Str) is export {
     # ── 续行提示符 ──（左侧缩进 + ....1>，右侧不显示状态）
@@ -706,6 +769,12 @@ our sub prompt-for(Bool $continuing, Str $cwd, Bool :$color = False --> Str) is 
         }
     }
 
+    # ── 右提示符（终端最右列）── 续行/无 TTY 时跳过
+    my $right = q{};
+    unless $continuing {
+        $right = right-prompt() if try $*OUT.t;
+    }
+
     # ── 主 prompt ──
     my $main = $color
         ?? ($C-BCYAN ~ 'rakuish' ~ $C-RESET ~ ':'
@@ -713,7 +782,7 @@ our sub prompt-for(Bool $continuing, Str $cwd, Bool :$color = False --> Str) is 
             ~ '> ')
         !! ('rakuish:' ~ ($cwd eq q{} ?? q{} !! $cwd) ~ '> ');
 
-    return $status ~ $main;
+    return $status ~ $right ~ $main;
 }
 
 # ── 把续行片段拼成完整源码 ───────────────────────────────────────────
@@ -1535,6 +1604,7 @@ our sub change-dir(Str $target, Bool :$color = False --> Str) is export {
             ~ ($color ?? $C-RESET !! q{});
     }
     $*CWD = $abs;   # 同步变量（rakupp 上 $*CWD= 不改进程目录，仅更新变量）
+    invalidate-git-cache();  # cd 后 git 分支/宽度可能变，清缓存
 
     # ⚠ 0.16.7（§10.1 #10）：**同步 PWD / OLDPWD**（与 `cd-into` 一致）。
     #   以前 `change-dir` 从不碰这两个 ⇒ 引擎（**每条命令重新 spawn**，
