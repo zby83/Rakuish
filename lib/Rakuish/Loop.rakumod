@@ -56,12 +56,6 @@
 
 unit module Rakuish::Loop;
 
-sub say-debug(Str $s) { try { $*ERR.say("DEBUG: " ~ $s) } }
-
-# ── %edit 编辑器会话状态（模块顶部，供 needs-more / drive 等前向引用）───────
-our Bool $IN-EDIT-SESSION is export = False;
-our      @EDIT-BUFFER is export = [];
-
 use Rakuish::Incomplete;
 use Rakuish::Eval;
 use Rakuish::Script;   # P5-1：把规划出的格拼成整份编译单元
@@ -96,14 +90,48 @@ our Str $C-BCYAN = "\e[1m\e[36m";   # 加粗青：提示符与 Out[n] 标签
 our Str $C-DIM   = "\e[90m";
 our Str $C-YELLOW= "\e[33m";
 our Str $C-RED   = "\e[31m";
+our Str $C-BRED  = "\e[1m\e[31m";   # 加粗红：错误类型 + 退出码提示
 our Str $C-GREEN = "\e[32m";
+our Str $C-BGREEN= "\e[1m\e[32m";   # 加粗绿：成功标记
 our Str $C-BOLD  = "\e[1m";
 our Str $C-MAGENTA = "\e[35m";
+
+# ── NO_COLOR / FORCE_COLOR 解析 ───────────────────────────────────
+# 跨工具约定：设了 NO_COLOR（任何值）→ 强制无 ANSI；FORCE_COLOR（非 0）→ 强制开；
+# 否则按 TTY + $TERM 判断。终端不可用时所有 $C-* 常量自动退化为空串。
+our sub resolve-color(--> Bool) is export {
+    my $nc = (%*ENV<NO_COLOR> // q{}).Str;
+    return False if $nc.chars;                          # NO_COLOR 强制关
+    my $fc = (%*ENV<FORCE_COLOR> // q{}).Str;
+    return True  if $fc.chars && $fc ne '0';           # FORCE_COLOR 强制开
+    return False unless defined $*OUT && $*OUT.t;      # 管道/重定向 → 关
+    my $term = (%*ENV<TERM> // q{}).Str;
+    return True  if $term ~~ / ('color'|'256'|'24bit'|'truecolor') /;
+    return False if $term ~~ / ('dumb'|'vt100') /;
+    # 其他：按是否 TTY 决定（一般交互式终端默认可）
+    return ?(%*ENV<RAKUISH_COLOR> // '1');
+}
+
+# ── 前一格执行结果（用于 prompt 状态染色 + exit code 显示）──────────
+# 定义在顶部（drive 会引用），每格执行完在 drive() 主循环末尾更新。
+our Int $LAST-EXIT = 0;                  # 上一格 shell/builtin 的退出码（Raku eval 成功 → 0，失败 → 1）
+our Bool $LAST-OK = True;                # 上一格执行是否成功（eval ok / exit-code 0）
+our $LAST-ELAPSED-MS = 0;                # 上一格执行耗时（ms）
+our Int $DURATION-THRESHOLD-MS = 2000;   # 命令时长阈值：超过才显示（默认 2s）
+our Int $LAST-SH-RC = 0;                 # shell-dispatch 返回的退出码（供 LAST-* 更新用）
 
 
 # ── %watch 状态变量 ──
 our $WATCH-ON = False;
 our %WATCH-PREV = Hash.new;
+
+# ── %edit 内置编辑器会话（路线 1：REPL 多行追加）─────────────────────
+our Bool $IN-EDIT-SESSION = False;          # True = needs-more 强制续行
+our @EDIT-BUFFER = [];                      # 编辑会话内的行缓存（无类型，避免 List vs Seq 塞坑）
+our $EDIT-FILE = Nil;                       # 可选：正在编辑的文件（%edit foo.rakuish 加载）
+
+# ── 配置 %RC（前置声明，rc-defaults() 是 sub 允许前向引用）──────────
+our %RC is export = rc-defaults();
 
 # ── %perf: 累计计时 ──
 our $PERF-ON = True;                        # 默认开！每格自动计时
@@ -402,10 +430,7 @@ our sub should-log(Str $line --> Bool) is export {
     return False if $t.starts-with('%quit') || $t.starts-with('%exit')
                  || $t.starts-with('%help') || $t.starts-with('%run')
                  || $t.starts-with('%repl')
-                 || $t.starts-with('%hist')
-                 || $t.starts-with('%config') || $t.starts-with('%edit')
-                 || $t.starts-with('%commit') || $t.starts-with('%cancel')
-                 || $t.starts-with('%config');
+                 || $t.starts-with('%hist');
     True
 }
 
@@ -480,8 +505,7 @@ our sub kind-of(Str $line --> Str) is export {
         return 'magic' if $name eq 'help' || $name eq 'time' || $name eq 'load'
                       || $name eq 'run' || $name eq 'quit' || $name eq 'repl'
                       || $name eq 'exit' || $name eq 'hist' || $name eq 'shell'
-                      || $name eq 'engine' || $name eq 'inspect' || $name eq 'trace'
-                      || $name eq 'watch' || $name eq 'perf' || $name eq 'bt'
+                      || $name eq 'engine' || $name eq 'inspect' || $name eq 'trace' || $name eq 'watch' || $name eq 'perf' || $name eq 'bt'
                       || $name eq 'eval-engine' || $name eq 'config'
                       || $name eq 'edit' || $name eq 'commit' || $name eq 'cancel';
         return 'raku';
@@ -588,14 +612,24 @@ our sub is-else-continuation(Str $line --> Bool) is export {
 # ── 是否需要续行 ─────────────────────────────────────────────────────
 # magic 与 shell 都是单行动作，不参与续行判定。
 our sub needs-more(Str $line --> Bool) is export {
-    # ── 编辑器会话覆盖 ───────────────────────────────
-    # 永远续接，直到最后一行是 %commit / %cancel
+    # ── %edit 内置编辑器会话覆盖（路线 1）────────────────────────────
+    # 编辑会话内 needs-more 永远返回 True —— 直到末行是 %commit 或 %cancel。
+    # 注意：$line 是 join-lines(@parts) 的**多行拼接串**，
+    # 所以要从最后一个 \n 之后提取末行的第一个词。
     if $IN-EDIT-SESSION {
-        my @ls = $line.lines;
-        if @ls.elems > 0 {
-            my $last = @ls[*-1].trim;
-            return False if $last eq '%commit' || $last eq '%cancel';
+        # join-lines 末尾带 \n，先 chomp 掉所有末尾 \n 再取末行
+        my Str $trimmed = $line.chomp;
+        my $last-line;
+        if $trimmed.rindex("\n").defined {
+            $last-line = $trimmed.substr($trimmed.rindex("\n") + 1);
         }
+        else {
+            $last-line = $trimmed;   # 只有一行
+        }
+        $last-line = $last-line.trim;
+        my $last-word = $last-line.words[0] // q{};
+        return False if $last-word eq '%commit' || $last-word eq 'commit'
+                     || $last-word eq '%cancel' || $last-word eq 'cancel';
         return True;
     }
     return False if kind-of($line) ne 'raku';
@@ -614,12 +648,42 @@ our sub needs-more(Str $line --> Bool) is export {
 
 # ── 提示符 ───────────────────────────────────────────────────────────
 # LineEditor 后端会 `.chop` 掉尾部换行，所以这里**不加 `\n`**。
+#
+# 右侧状态片段（成功隐藏、失败红色、时长阈值显示）：
+#   失败  → [✗]   exit-code 用红色 + 粗体（exit 1 → [1]）
+#   成功  → 完全隐藏（成功零噪音）
+#   时长  → >2s 才显示（例：2.3s），dim 灰色
+#
+# 状态片段在左侧路径之前拼接，这样 LineEditor 会把它当作 prompt 一部分。
 our sub prompt-for(Bool $continuing, Str $cwd, Bool :$color = False --> Str) is export {
-    # 续行提示符 ``....1> `` 后必须只有一个空格（LineEditor 会 chop 尾部换行，
-    # 但空格要留着；测试按此精确判等）。有颜色时把空格裹进 dim 区间。
-    return ($color ?? $C-DIM ~ '      ....1> ' ~ $C-RESET !! '      ....1> ') if $continuing;
-    return 'rakuish:' ~ ($cwd eq q{} ?? q{} !! $cwd) ~ '> ' unless $color;
-    $C-BCYAN ~ 'rakuish' ~ $C-RESET ~ ':' ~ ($cwd eq q{} ?? q{} !! $C-DIM ~ $cwd ~ $C-RESET) ~ '> '
+    # ── 续行提示符 ──（左侧缩进 + ....1>，右侧不显示状态）
+    if $continuing {
+        return ($color ?? $C-DIM ~ '      ....1> ' ~ $C-RESET !! '      ....1> ');
+    }
+
+    # ── 状态片段拼接 ──
+    my $status = q{};
+    if $color {
+        # 失败 exit code 显示（红色粗体）
+        if !$LAST-OK || $LAST-EXIT != 0 {
+            my $code = $LAST-EXIT // 1;
+            $status = $C-BRED ~ '[' ~ $code ~ '] ✗ ' ~ $C-RESET;
+        }
+        # 命令时长阈值显示（dim 灰色）
+        if $LAST-ELAPSED-MS.defined && $LAST-ELAPSED-MS > $DURATION-THRESHOLD-MS {
+            my $sec = $LAST-ELAPSED-MS / 1000.0;
+            $status ~= $C-DIM ~ sprintf('%.1fs ', $sec) ~ $C-RESET;
+        }
+    }
+
+    # ── 主 prompt ──
+    my $main = $color
+        ?? ($C-BCYAN ~ 'rakuish' ~ $C-RESET ~ ':'
+            ~ ($cwd eq q{} ?? q{} !! $C-DIM ~ $cwd ~ $C-RESET)
+            ~ '> ')
+        !! ('rakuish:' ~ ($cwd eq q{} ?? q{} !! $cwd) ~ '> ');
+
+    return $status ~ $main;
 }
 
 # ── 把续行片段拼成完整源码 ───────────────────────────────────────────
@@ -719,17 +783,10 @@ sub magic-handler($name --> Nil) {
         when 'perf'      { perf-magic($*INPUT) }
         when 'bt'        { bt-magic($*INPUT) }
         when 'eval-engine' { eval-engine-magic($*INPUT) }
-        when 'config'   { config-magic($*INPUT) }
-        when 'edit'       { edit-magic($*INPUT) }
-        when 'commit'     {
-            unless $IN-EDIT-SESSION { out-line('不在编辑器会话里（%edit 进入）'); return }
-            # needs-more 会把 %commit 那一行追加到 @parts，在 drive() 里会剥掉
-            return
-        }
-        when 'cancel'     {
-            unless $IN-EDIT-SESSION { out-line('不在编辑器会话里（%edit 进入）'); return }
-            return
-        }
+        when 'config'      { config-magic($*INPUT) }
+        when 'edit'        { edit-magic($*INPUT) }
+        when 'commit'      { commit-magic() }
+        when 'cancel'      { cancel-magic() }
         default        { $*OUT.say(q{未知 magic: } ~ $*INPUT) }
     }
     Nil
@@ -755,7 +812,9 @@ our sub magic-dispatch(Str $line, :$session) is export {
                    inspect => &magic-handler, trace => &magic-handler,
                    watch => &magic-handler,
                    perf => &magic-handler, bt => &magic-handler,
-                   eval-engine => &magic-handler ),
+                   eval-engine => &magic-handler,
+                   config => &magic-handler,
+                   edit => &magic-handler, commit => &magic-handler, cancel => &magic-handler ),
         :default(&magic-handler),
         :out($*OUT), :err($*ERR),
     );
@@ -833,12 +892,228 @@ our sub eval-engine-magic(Str $line --> Nil) is export {
     Nil
 }
 
+# ── resolve-editor：外部编辑器选择 ──────────────────────────────────
+# 优先级：rc.editor → $EDITOR → $VISUAL → 平台默认
+# Windows 用 notepad（随系统自带），其他用 vim（多数 Unix 默认有）。
+our sub resolve-editor(--> Str) is export {
+    # 1. rc 配置（用户显式设了就用）
+    if known-config-key('editor') && %RC<editor>.defined && %RC<editor>.Str.chars {
+        my $rc-ed = %RC<editor>.Str.trim;
+        return $rc-ed if $rc-ed.chars;
+    }
+    # 2. 环境变量 $EDITOR
+    my $ed = (%*ENV<EDITOR> // q{}).Str.trim;
+    return $ed if $ed.chars;
+    # 3. 环境变量 $VISUAL（有些系统用这个）
+    my $v = (%*ENV<VISUAL> // q{}).Str.trim;
+    return $v if $v.chars;
+    # 4. 平台默认
+    $*DISTRO.is-win ?? 'notepad' !! 'vim'
+}
 
-# ── %config: 查看 / 修改配置 ──────────────────────────────────────
-#   %config              → 列出全部
-#   %config key          → 查看单个
-#   %config key = value  → 临时修改（仅当前会话）
-#   %config --persist     → 把当前会话的值写回 ~/.rakuishrc
+# ── %edit：内置编辑器入口（路线 1 + 外部编辑器 fallback）─────────────
+#
+#   %edit                → 开启编辑会话（空 buffer）
+#   %edit foo.rakuish    → 加载文件到 buffer 并进入编辑会话
+#   %edit --external     → 调用 resolve-editor() 启动外部编辑器
+#   %edit -x [file]      → 同上（--external 缩写）
+#   %edit --external foo.rakuish → 用外部编辑器打开指定文件
+#
+# 编辑会话内 needs-more 永远 True，直到末行是 %commit 或 %cancel。
+# 多行内容追加到 @EDIT-BUFFER，commit 时合并执行。
+our sub edit-magic(Str $input --> Nil) is export {
+    my $body = $input.trim;
+    # 剥掉命令名前缀：$input 来自 magic-dispatch 的 strip-prefix 之后
+    # （实际会是完整的 "%edit xxx"，因为 Commands 传的是整个 $line）
+    if $body eq '%edit' { $body = q{} }
+    elsif $body.starts-with('%edit') { $body = $body.substr(5).trim }
+    elsif $body eq 'edit' { $body = q{} }
+    elsif $body.starts-with('edit') { $body = $body.substr(4).trim }
+
+    # ── 外部编辑器模式 ──
+    my $external = False;
+    my @ext-args;
+    if $body.starts-with('--external') {
+        $external = True;
+        $body = $body.substr(10).trim;
+        @ext-args = $body.words if $body.chars;
+    }
+    elsif $body.starts-with('-x') {
+        $external = True;
+        $body = $body.substr(2).trim;
+        @ext-args = $body.words if $body.chars;
+    }
+
+    if $external {
+        my $ed = resolve-editor();
+        my @cmd = $ed, |@ext-args;
+        out-line('启动外部编辑器: ' ~ @cmd.join(' '));
+        # spawn，等编辑器退出再回来
+        try {
+            my $p = Proc.new(:cmd[@cmd], :in(Nil), :out(Nil), :err(Nil));
+            $p.run;
+            $p.wait;
+            if @ext-args.elems {
+                my $f = @ext-args[0];
+                if $f.IO.e and $f.IO.f {
+                    my $src = $f.IO.slurp;
+                    out-line('外部编辑器已保存文件: ' ~ $f ~ ' (' ~ $src.lines.elems ~ ' 行)');
+                    out-line('提示: 在 REPL 里输入 %load ' ~ $f ~ ' 载入，或直接 eval');
+                }
+                else {
+                    out-line('文件不存在（可能是第一次创建没保存？）: ' ~ $f);
+                }
+            }
+            else {
+                out-line('外部编辑器已退出（未指定文件，无法回读）');
+            }
+        }
+        catch {
+            out-line('外部编辑器启动失败: ' ~ $_);
+        }
+        return;
+    }
+
+    # ── 内置编辑器模式 ──
+    # 如果已经在编辑会话内，提示追加还是放弃
+    if $IN-EDIT-SESSION {
+        out-line('已在编辑会话内（buffer ' ~ @EDIT-BUFFER.elems ~ ' 行）。输入 %commit 提交，%cancel 放弃。');
+        return;
+    }
+
+    # 有参数当文件名 → 加载
+    if $body.chars {
+        my $f = $body;
+        if $f.IO.e and $f.IO.f {
+            @EDIT-BUFFER = $f.IO.lines;
+            $EDIT-FILE = $f;
+            out-line('载入 ' ~ @EDIT-BUFFER.elems ~ ' 行，进入编辑模式（%commit 提交，%cancel 放弃）');
+        }
+        else {
+            out-line('文件不存在: ' ~ $f ~ '（将以空 buffer 开始）');
+            @EDIT-BUFFER = [];
+            $EDIT-FILE = Nil;
+        }
+    }
+    else {
+        @EDIT-BUFFER = [];
+        $EDIT-FILE = Nil;
+        out-line('进入编辑模式（%commit 提交，%cancel 放弃）');
+    }
+    $IN-EDIT-SESSION = True;
+    Nil
+}
+
+# ── %commit：提交编辑 buffer ────────────────────────────────────────
+# 有两种触发路径：
+#   1. 编辑会话内 @parts 末行带 %commit → drive() hook 处理（主路径，含 eval）
+#   2. 用户直接输入 %commit（无 @parts 追加内容）→ 这里处理：只重置状态
+#
+# 注意：真正的 buffer 合并 + eval 逻辑在 drive() 的编辑会话 hook 里，
+# 因为那里持有 $lex-state 和 $session（eval-cell 需要 :index / :state）。
+our sub commit-magic(--> Nil) is export {
+    unless $IN-EDIT-SESSION {
+        out-line('不在编辑会话内。输入 %edit 开始编辑。');
+        return;
+    }
+    # 直接调用 %commit：空 buffer 或用户单独调
+    if @EDIT-BUFFER.elems == 0 {
+        out-line('buffer 是空的，没有可提交内容。');
+    }
+    else {
+        out-line('已提交 ' ~ @EDIT-BUFFER.elems ~ ' 行（注意：需在编辑会话内随多行一起 %commit 才会执行）');
+    }
+    $IN-EDIT-SESSION = False;
+    @EDIT-BUFFER = [];
+    $EDIT-FILE = Nil;
+    Nil
+}
+
+# ── %cancel：放弃编辑 buffer ────────────────────────────────────────
+our sub cancel-magic(--> Nil) is export {
+    unless $IN-EDIT-SESSION {
+        out-line('不在编辑会话内。');
+        return;
+    }
+    out-line('放弃编辑 buffer (' ~ @EDIT-BUFFER.elems ~ ' 行)');
+    $IN-EDIT-SESSION = False;
+    @EDIT-BUFFER = [];
+    $EDIT-FILE = Nil;
+    Nil
+}
+
+# ── %config：查看/修改配置 ──────────────────────────────────────────
+#
+#   %config              → list 全部配置项
+#   %config list         → 同上
+#   %config get color    → 查单值
+#   %config set color off [--persist] → 改值，可选写回 rc 文件
+our sub config-magic(Str $input --> Nil) is export {
+    my $body = $input.trim;
+    if $body.starts-with('%config') { $body = $body.substr(7).trim }
+    elsif $body.starts-with('config') { $body = $body.substr(6).trim }
+
+    # %config / %config list → 打印全部
+    if $body eq q{} || $body eq 'list' {
+        out-line('Rakuish 配置 (~/.rakuishrc)');
+        out-line('═════════════════════════════════════');
+        for known-config-key() -> Str $k {
+            my $v = %RC{$k} // q{};
+            out-line('  ' ~ $k ~ ' = ' ~ $v);
+        }
+        return;
+    }
+
+    # %config get <key>
+    if $body.starts-with('get ') {
+        my $key = $body.substr(4).trim;
+        unless known-config-key($key) {
+            out-line('未知配置项: ' ~ $key ~ '（可用: ' ~ known-config-key().join(', ') ~ '）');
+            return;
+        }
+        out-line($key ~ ' = ' ~ (%RC{$key} // q{}));
+        return;
+    }
+
+    # %config set <key> <value> [--persist]
+    if $body.starts-with('set ') {
+        my $rest = $body.substr(4).trim;
+        # 可选 --persist
+        my Bool $persist = False;
+        if $rest.ends-with(' --persist') {
+            $persist = True;
+            $rest = $rest.substr(0, $rest.chars - 10).trim;
+        }
+        elsif $rest.ends-with('-p') {
+            $persist = True;
+            $rest = $rest.substr(0, $rest.chars - 2).trim;
+        }
+        # split key value
+        my $key = $rest.words[0] // q{};
+        my $val = $rest.elems ?? $rest.words[1..*].join(' ') !! q{};
+        unless known-config-key($key) {
+            out-line('未知配置项: ' ~ $key ~ '（可用: ' ~ known-config-key().join(', ') ~ '）');
+            return;
+        }
+        # 类型化处理
+        if $key eq 'color' || $key eq 'replay' || $key eq 'auto-shell' {
+            %RC{$key} = coerce-bool($val);
+        }
+        else {
+            %RC{$key} = $val;
+        }
+        out-line($key ~ ' = ' ~ %RC{$key} ~ ($persist ?? ' （已写入 ~/.rakuishrc）' !! ' （仅本次会话）'));
+        if $persist {
+            rc-write(%RC);
+        }
+        return;
+    }
+
+    # 兜底：提示用法
+    out-line('用法: %config [list | get <key> | set <key> <value> [--persist]]');
+    out-line('可用配置项: ' ~ known-config-key().join(', '));
+    Nil
+}
 
 our sub magic-help(--> Nil) is export {
     my @lines = (
@@ -1170,12 +1445,14 @@ $cmd = interpolate-raku-in-shell($cmd, :$state) if $cmd.contains('{{');
         # 加工路径：捕获回来，加行号。
         # 直通路径**不要读 .out** —— 那会把已经流到终端的输出变成空串。
         my $cap = run-engine($body, $bodies, :capture(True), :backend($backend));
+        $LAST-SH-RC = $cap.code.Int;
         my $text = $cap.out;
         out-line(number-lines($text, :numbers(True))) if $text.trim ne q{};
         out-line(summary-line(q{!} ~ $shown, $cap.code)) if $cap.code != 0;
     }
     else {
         my $direct = run-engine($body, $bodies, :capture(False), :backend($backend));
+        $LAST-SH-RC = $direct.code.Int;
         out-line(summary-line(q{!} ~ $shown, $direct.code)) if $direct.code != 0;
     }
     Nil
@@ -2016,14 +2293,8 @@ our sub drive(&read-line, Bool :$color = True,
           }
           # ── 块尾 `else` 续行（P4-1 的尾巴）──
           #
-          # `if $x { ... }` 收在 `}` 上是**配平**的，光看本格源码无法判断
-          # 后面还有没有 `else` / `elsif`。对拍官方 raku REPL：这类输入要
-          # 等到下一行才知道结没结束（所以它的快照是"打完 `}` 还没动作"）。
-          # 这里同样**只往前探一行**：
-          #   是续行关键字  -> 合并进本格，回到上面的 needs-more 继续读
-          #   不是          -> 退回去（$pending-line），本格照常执行
-          # 只对 if/unless/with/without 这四种**可能有 else 分支**的块生效，
-          # for/while 之类没有 else，仍按老行为立即执行（不拖一拍）。
+          # ⚠ 编辑会话内跳过 else 探测 —— needs-more 已经强制续行直到 %commit/%cancel
+          last if $IN-EDIT-SESSION;
           last if $aborted or $probed;
           $probed = True;
           last unless else-capable-block(join-lines(@parts));
@@ -2051,52 +2322,69 @@ our sub drive(&read-line, Bool :$color = True,
             say-ui(q{已取消这一块（Ctrl-D）});   # 与其他提示一样用中文
             next;
         }
-        # ── 编辑器会话：提取 buffer 状态 ──────────────
-        if $IN-EDIT-SESSION {
-            my $last = @parts[*-1].trim;
-            if $last eq '%commit' {
-                @parts.pop;
-                @EDIT-BUFFER.push: |@parts;
-                my $buf-src = join-lines(@EDIT-BUFFER.list);
-                @EDIT-BUFFER = ();
-                $IN-EDIT-SESSION = False;
-                say-ui(q{─ 编辑器会话提交（} ~ $buf-src.lines.elems ~ q{ 行）─});
-                # 把完整 buffer 当作本 cell 的 $src
-                @parts = $buf-src.lines.List;
-            }
-            elsif $last eq '%cancel' {
-                @parts.pop;
-                @EDIT-BUFFER = ();
-                $IN-EDIT-SESSION = False;
-                say-ui(q{─ 编辑器会话已取消 ─});
-                next;  # 跳过本次循环（不执行）
-            }
-            else {
-                # 还在续接 — needs-more 永远 True 所以这不该到
-                # 安全网：继续等
-                @parts.push: $last;
-                next;
-            }
-        }
 
-        # ── 编辑器会话处理（needs-more 退出后）───────
+        # ════════════════════════════════════════════════════════════════
+        # ── %edit 内置编辑器会话 hook（路线 1）────────────────────────────
+        #
+        # 编辑会话内 needs-more 强制续行直到末行是 %commit / %cancel。
+        # 退出内层 needs-more 循环后，@parts 的末行就是标记。
+        # 这里把前面的行合并进 @EDIT-BUFFER，然后 commit 时 eval，
+        # cancel 时直接重置。两种情况都 next —— 跳过后面的分流逻辑。
+        # ════════════════════════════════════════════════════════════════
         if $IN-EDIT-SESSION {
-            my $last = @parts[*-1].trim if @parts.elems > 0;
-            if $last eq '%commit' {
-                @parts.pop;
-                @EDIT-BUFFER.push: |@parts;
-                my $buf-src = join-lines(@EDIT-BUFFER.list);
-                @EDIT-BUFFER = [];
-                $IN-EDIT-SESSION = False;
-                say-ui(q{─ 编辑器会话提交（} ~ $buf-src.lines.elems ~ q{ 行）─});
-                @parts = $buf-src.lines.List;   # 替换 @parts 为完整 buffer
+            my $last-line = @parts[*-1].trim;
+            my $last-word = $last-line.words[0] // q{};
+            my Bool $is-commit = $last-word eq '%commit' || $last-word eq 'commit';
+            my Bool $is-cancel = $last-word eq '%cancel' || $last-word eq 'cancel';
+
+            # 把 @parts 里除末行标记外的内容追加到 buffer
+            if @parts.elems > 1 {
+                @EDIT-BUFFER.push: @parts[0 ..^ (@parts.elems - 1)];
             }
-            elsif $last eq '%cancel' {
-                @EDIT-BUFFER = [];
+
+            if $is-commit {
+                my $code = @EDIT-BUFFER.join("\n");
+                my $n = @EDIT-BUFFER.elems;
+                out-line('─ %edit commit: ' ~ $n ~ ' 行');
+                if $n == 0 {
+                    out-line('  （buffer 是空的，没有可执行内容）');
+                }
+                else {
+                    my $r = eval-cell($code,
+                        :index($session.next-index),
+                        :state($lex-state),
+                        :watch($WATCH-ON));
+                    # 渲染输出：extra-output 原样（自带换行），失败时渲染 error
+                    if $r.ok {
+                        if $r.extra-output.chars { out-line($r.extra-output) }
+                        $session.record($code, True, $r.value.Str, q{});
+                    }
+                    else {
+                        # 失败渲染：error 对象 + line 定位（和正常 Raku 分支一致）
+                        my $err-msg = $r.error // 'unknown error';
+                        out-line($err-msg.Str);
+                        $session.record($code, False, q{}, $err-msg.Str);
+                    }
+                }
                 $IN-EDIT-SESSION = False;
-                say-ui(q{─ 编辑器会话已取消 ─});
+                @EDIT-BUFFER = [];
+                $EDIT-FILE = Nil;
+                log-parts(@parts);
+                $session.advance;
                 next;
             }
+            elsif $is-cancel {
+                out-line('─ %edit cancel: 放弃 ' ~ @EDIT-BUFFER.elems ~ ' 行 buffer');
+                $IN-EDIT-SESSION = False;
+                @EDIT-BUFFER = [];
+                $EDIT-FILE = Nil;
+                log-parts(@parts);
+                next;
+            }
+            # 理论上到不了这里（needs-more 保证末行是 commit/cancel），
+            # 但万一有边缘情况就追加 buffer 继续
+            @EDIT-BUFFER.push: $last-line;
+            next;
         }
 
         my $src   = join-lines(@parts);
@@ -2166,11 +2454,15 @@ our sub drive(&read-line, Bool :$color = True,
                     }
                     $session.record($src, %b<code> == 0, $bout, $berr);
                     Rakuish::Shell::Session::set-last-status(%b<code>);
+                    $LAST-SH-RC = %b<code>.Int;
                     log-parts(@parts);
                     if %b<quit> {
                         $session.request-exit(%b<code>);
                         last;
                     }
+                    $LAST-OK = (%b<code> == 0);
+                    $LAST-EXIT = %b<code>.Int;
+                    $LAST-ELAPSED-MS = 0;   # builtin 不计时（eval-cell 没跑）
                     $session.advance;
                     next;
                 }
@@ -2333,6 +2625,37 @@ our sub drive(&read-line, Bool :$color = True,
                     else { say-ui($msg) }
                 }
                 log-parts(@parts) if $r.ok;
+
+        # ── 更新 LAST-* 状态（这里 $r / $shelled 仍在作用域内）───
+# ── 更新 LAST-* 状态（prompt 会读这些来渲染状态片段）───────────
+        # 放在 $session.advance 之前 —— ensure 每格结束都会走到。
+        # builtin/magic 已经提前 next 了，这里只剩 Raku eval 主分支。
+        {
+            my Bool $ok = True;
+            my Int  $ec = 0;
+            my $ms = 0;
+
+            # $r 是 eval-cell 结果。若它 ok 为 False 但 LAST-SH-RC ≠ 0
+            # 说明 auto-shell 回退成功跑了（r 还是 eval 失败的结果），
+            # 用 shell 的退出码覆盖：
+            if $r.defined && !$r.ok && $LAST-SH-RC != 0 {
+                # auto-shell 回退：LAST-SH-RC 由 shell-dispatch 设置，
+                # 这一格"用户感觉上是成功执行了 shell"，不算炸
+                $ok = True;
+                $ec = $LAST-SH-RC;
+            }
+            elsif $r.defined {
+                $ok = so $r.ok;
+                $ec = !$ok ?? 1 !! (($r.exit-code.defined) ?? $r.exit-code.Int !! 0);
+                $ms = ($r.elapsed-ms.defined) ?? $r.elapsed-ms.Int !! 0;
+            }
+            # else：没跑到 eval-cell（理论上到不了这里）
+
+            $LAST-OK = $ok;
+            $LAST-EXIT = $ec;
+            $LAST-ELAPSED-MS = $ms;
+        }
+
             }
         }
         $session.advance;
@@ -2396,118 +2719,8 @@ our sub __script-cell__(Str $src, %heredocs = %() --> Nil) {
 #           RAKUISH_REPLAY / RAKUISH_HISTORY
 
 our sub rc-defaults(--> Hash) is export {
-    {
-        # 原 4 项
-        'color'        => True,
-        'replay'       => False,
-        'history'      => q{},
-        'auto-shell'   => True,
-        # 新增：服务端/引擎选择
-        'shell-backend' => q{bash},      # bash / native / exec
-        'eval-engine'  => q{rakudo},    # rakudo / rakupp
-        'server-port'  => 8765,          # JSON server 监听端口
-        'idle-timeout' => 30,            # client idle 秒数（0 = 禁用）
-        'watch-default'=> False,          # %watch 默认 on/off
-        'editor'       => q{},                  # 外部编辑器路径（空 = 用 $EDITOR / vim）
-    }
-}
-
-our %RC is export = rc-defaults();
-
-our sub config-magic(Str $input --> Nil) is export {
-    my $body = $input.trim;
-    $body = $body.substr(7).trim if $body.starts-with('%config');
-    $body = $body.trim;
-
-    if $body eq q{} {
-        out-line('当前配置：');
-        for <color replay auto-shell shell-backend eval-engine server-port idle-timeout watch-default editor> {
-            out-line("  {$_} = {(%RC<$_> // q{(默认)}).raku}");
-        }
-        return;
-    }
-
-    if $body eq '--persist' {
-        my $path = rc-path();
-        if $path.e {
-            my @lines = $path.slurp.lines;
-            my @new;
-            my %seen;
-            for @lines -> $ln {
-                my $eq = $ln.index(q{=});
-                my $co = $ln.index(q{:});
-                my $pos = -1;
-                if $eq.defined and $co.defined { $pos = ($eq < $co ?? $eq !! $co) }
-                elsif $eq.defined { $pos = $eq }
-                elsif $co.defined { $pos = $co }
-                if $pos > 0 {
-                    my $k = $ln.substr(0, $pos).trim;
-                    if known-config-key($k) and $k ne q{history} {
-                        my $nv = %RC{$k};
-                        my $ns = $nv ~~ Bool ?? ($nv ?? q{true} !! q{false})
-                               !! $nv ~~ Int  ?? $nv.Str
-                               !! $nv.Str;
-                        @new.push: "{$k} = {$ns}";
-                        %seen{$k} = True;
-                        next;
-                    }
-                }
-                @new.push: $ln;
-            }
-            for <shell-backend eval-engine server-port idle-timeout watch-default> {
-                unless %seen{$_} {
-                    my $nv = %RC{$_};
-                    my $ns = $nv ~~ Bool ?? ($nv ?? q{true} !! q{false})
-                           !! $nv ~~ Int  ?? $nv.Str
-                           !! $nv.Str;
-                    @new.push: "{$_} = {$ns}";
-                }
-            }
-            $path.spurt(@new.join("
-") ~ "
-");
-            out-line("已写入 {$path}");
-        } else {
-            my @lines;
-            for <color replay auto-shell shell-backend eval-engine server-port idle-timeout watch-default> {
-                my $nv = %RC{$_};
-                my $ns = $nv ~~ Bool ?? ($nv ?? q{true} !! q{false})
-                       !! $nv ~~ Int  ?? $nv.Str
-                       !! $nv.Str;
-                @lines.push: "{$_} = {$ns}";
-            }
-            $path.spurt(@lines.join("
-") ~ "
-");
-            out-line("新建配置文件: {$path}");
-        }
-        return;
-    }
-
-    if $body.index(q{=}).defined {
-        my ($k, $v) = $body.split(/\s* '=' \s*/, 2);
-        if known-config-key($k) {
-            if $k eq q{color} | $k eq q{replay} | $k eq q{auto-shell} | $k eq q{watch-default} {
-                %RC{$k} = coerce-bool($v);
-            }
-            elsif $k eq q{server-port} | $k eq q{idle-timeout} {
-                %RC{$k} = $v.Int;
-            }
-            else { %RC{$k} = $v.trim.lc }
-            if $k eq q{shell-backend} and try { $*SHELL-BACKEND.defined } { $*SHELL-BACKEND = $v.trim.lc }
-            if $k eq q{eval-engine}  and try { $Rakuish::Eval::EVAL-ENGINE.defined } { $Rakuish::Eval::EVAL-ENGINE = $v.trim.lc }
-            out-line("{$k} = {%RC{$k}.raku}（仅当前会话；%config --persist 写回 ~/.rakuishrc）");
-        } else {
-            out-line("未知配置项: {$k}");
-        }
-        return;
-    }
-
-    if known-config-key($body) {
-        out-line("{$body} = {(%RC{$body} // q{(默认)}).raku}");
-    } else {
-        out-line("未知配置项: {$body}");
-    }
+    { 'color' => True, 'replay' => False, 'history' => q{}, 'auto-shell' => True,
+      'editor' => q{}, 'shell-backend' => 'bash' }
 }
 
 our sub rc-path(--> IO) is export {
@@ -2516,9 +2729,35 @@ our sub rc-path(--> IO) is export {
     $*HOME.Str.IO.add(chr(46) ~ q{rakuishrc})
 }
 
-our sub known-config-key(Str $k --> Bool) is export {
-    $k (elem) <color replay history auto-shell
-                shell-backend eval-engine server-port idle-timeout watch-default editor>
+# known-config-key 无参返回所有已知 key 列表，传 Str 返回 Bool 判定。
+# 去掉返回类型声明避免 multi + our 的语法麻烦。
+our sub known-config-key(Str $k?) is export {
+    my @known = <color replay history auto-shell editor shell-backend>;
+    if $k.defined {
+        return so $k (elem) @known;
+    }
+    return @known;
+}
+
+# 写回 ~/.rakuishrc（简单的 KEY=VALUE 格式，# 行首注释跳过）
+our sub rc-write(%rc --> Nil) is export {
+    my $p = rc-path();
+    my @lines;
+    @lines.push('# Rakuish 配置文件 — 由 %config set --persist 自动写入');
+    @lines.push('# 手工编辑也可，注意：只认下面列出的 KEY=VALUE 格式');
+    for known-config-key() -> Str $k {
+        my $v = %rc{$k} // q{};
+        # 布尔值转小写字符串
+        $v = (Bool ~ $v).lc if $v ~~ Bool;
+        @lines.push($k ~ '=' ~ $v);
+    }
+    try {
+        $p.spurt(@lines.join("\n") ~ "\n");
+    }
+    catch {
+        out-line('rc 写回失败: ' ~ $_);
+    }
+    Nil
 }
 
 # 认不出来就当「开」——rc 是用户自己写的，宁可宽松也别静默关掉功能。
@@ -2637,16 +2876,9 @@ our sub load-rc(--> List) is export {
     my %set = $h<settings>;
     for %set.keys -> $k {
         my $v = %set{$k};
-        if    $k eq q{color}         { %RC<color>         = coerce-bool($v) }
-        elsif $k eq q{replay}        { %RC<replay>        = coerce-bool($v) }
-        elsif $k eq q{auto-shell}    { %RC<auto-shell>    = coerce-bool($v) }
-        elsif $k eq q{watch-default} { %RC<watch-default> = coerce-bool($v) }
-        elsif $k eq q{shell-backend} { %RC<shell-backend> = $v.trim.lc }
-        elsif $k eq q{eval-engine}   { %RC<eval-engine>   = $v.trim.lc }
-        elsif $k eq q{server-port}   { %RC<server-port>   = $v.Int }
-        elsif $k eq q{idle-timeout}  { %RC<idle-timeout>  = $v.Int }
-        elsif $k eq q{editor}            { %RC<editor>        = $v.trim }
-        else                             { %RC<history>       = $v }
+        if    $k eq q{color}   { %RC<color>   = coerce-bool($v) }
+        elsif $k eq q{replay}  { %RC<replay>  = coerce-bool($v) }
+        else                   { %RC<history> = $v }
     }
     $h<warns>.List
 }
@@ -3751,167 +3983,4 @@ our sub maybe-watch-diff(Hash $snap, Int $index --> Nil) is export {
     # 更新快照
     %WATCH-PREV = %cur;
     Nil
-}
-
-# ── 外部编辑器路径解析 ─────────────────────────────────────────
-# 优先级: rc editor > 环境变量 EDITOR > VISUAL > 默认 vim
-our sub resolve-editor(--> Str) is export {
-    my $rc = (%RC<editor> // q{}).trim;
-    return $rc if $rc.chars;
-    my $ev = %*ENV<EDITOR>.defined ?? %*ENV<EDITOR>.Str.trim !! q{};
-    return $ev if $ev.chars;
-    my $vi = %*ENV<VISUAL>.defined ?? %*ENV<VISUAL>.Str.trim !! q{};
-    return $vi if $vi.chars;
-    q{vim}
-}
-
-# ── %edit：进入多行编辑会话 + 外部编辑器 ────────────────────────
-#
-# 用法:
-#   %edit                      → 进入编辑器会话，所有输入追加到 buffer
-#   %edit some-file.raku       → 加载文件到 buffer（可选，文件需存在）
-#   %edit --external [file]    → spawn 外部编辑器（$EDITOR），保存后读回
-#   %edit --commit             → 等价 %commit（提交执行）
-#   %edit --cancel             → 等价 %cancel（放弃）
-#
-# 会话内操作:
-#   %commit                    → 执行 buffer 里的所有代码，清空
-#   %cancel                    → 放弃 buffer，退出会话
-#   Ctrl-D                     → 取消整个会话（同 %cancel）
-#
-our sub edit-magic(Str $input --> Nil) is export {
-    say-debug "edit-magic input=[$input] chars={$input.chars}";
-    my $body = $input.trim;
-    say-debug "  body after trim=[$body] chars={$body.chars}";
-    say-debug "  starts-with %edit = {$body.starts-with('%edit')}";
-    if $body.starts-with('%edit') { $body = $body.substr(5).trim }
-    say-debug "  body after substr=[$body] chars={$body.chars}";
-
-    # 已经在编辑会话里 — 不重复进入
-    if $IN-EDIT-SESSION {
-        out-line('已在编辑器会话里 — 继续输代码，用 %commit 提交 / %cancel 放弃');
-        return;
-    }
-
-    # 子命令模式
-    if $body eq '--commit' {
-        out-line('不在编辑器会话里（%edit 进入）');
-        return;
-    }
-    if $body eq '--cancel' {
-        out-line('不在编辑器会话里（%edit 进入）');
-        return;
-    }
-
-    # ── 外部编辑器模式 ──
-    if $body.starts-with('--external') || $body.starts-with('-x') {
-        my @parts = $body.split(/\s+/, 2);
-        my $target = @parts.elems > 1 ?? @parts[1].trim !! q{};
-
-        # 创建临时文件
-        my $file = $target.chars
-            ?? ($target.IO.e ?? $target.IO !! $target.IO)
-            !! IO::Path.new(q{/tmp/rakuish-edit-} ~ $*PID ~ q{.rakuish});
-
-        # 如果是新文件，给个 shebang
-        unless $file.e {
-            $file.spurt(q{#!/usr/bin/env rakuish\n});
-        }
-
-        my $ed = resolve-editor;
-        out-line("启动外部编辑器: $ed {$file.Str}");
-        out-line("保存退出后自动读回（退出码非零则放弃）");
-
-        # spawn 编辑器，等待退出
-        my $p = try {
-            Proc.new(:cmd[$ed, $file.Str], :in(Nil), :out(Nil), :err(Nil)).catch
-        };
-        if $! {
-            out-line("启动编辑器失败: $!");
-            out-line("可以设 ~/.rakuishrc 的 editor = <path> 或环境变量 EDITOR");
-            return;
-        }
-        my $rc = $p.wait;
-
-        if $rc != 0 {
-            out-line("编辑器返回 $rc — 放弃更改");
-            return;
-        }
-        unless $file.e {
-            out-line('编辑后文件不存在 — 放弃');
-            return;
-        }
-
-        my $code = $file.slurp;
-        out-line("读回 {$code.chars} 字符，直接执行（不走 REPL 历史）");
-        my $res = eval-cell($code, :state($CURRENT-SESSION.defined ?? $CURRENT-SESSION.lex-state !! LexState.new));
-        # 不记录到 REPL — 通过 drive 执行会自动处理
-        # 直接交给 eval-cell + 输出
-        if $res.ok {
-            out-line("  执行成功 ({$res.elapsed-ms}ms)");
-            if $res.extra-output.chars {
-                out-line($res.extra-output);
-            }
-        } else {
-            out-line("  执行失败: {$res.error}");
-        }
-        return;
-    }
-
-    # ── REPL 路线 1: 多行追加会话 ──
-    # 可选加载文件作为初始 buffer
-    if $body.chars {
-        # 有参数 — 当文件名
-        my $path = $body.IO;
-        if $path.e {
-            @EDIT-BUFFER = $path.slurp.lines.List;
-            out-line("已加载 {$path.Str}（{@EDIT-BUFFER.elems} 行）→ 追加 / %commit 提交 / %cancel 放弃");
-        } else {
-            out-line("文件不存在: {$path.Str}");
-            return;
-        }
-    } else {
-        @EDIT-BUFFER = ();
-        out-line('进入编辑器会话 → 每行追加到 buffer（当前 0 行）');
-        out-line('  %commit  提交执行（buffer 变成一个 cell）');
-        out-line('  %cancel  放弃并退出');
-        out-line('  Ctrl-D   放弃当前块（同 %cancel）');
-    }
-
-    $IN-EDIT-SESSION = True;
-}
-
-# ── drive() 里调用的编辑器会话 hook ────────────────────────────
-# needs-more 退出后，如果末行是 %commit / %cancel，剥掉这行再处理
-our sub edit-session-extract(*@parts --> List) is export {
-    return @parts.List unless $IN-EDIT-SESSION;
-
-    # 末行是 %commit / %cancel
-    my @out = @parts.List;
-    my $last = @out[*-1].trim if @out.elems > 0;
-
-    if $last eq '%commit' {
-        @out.pop;
-        my $code = join-lines(@out);
-        @EDIT-BUFFER.push: @out if @out.elems > 0;
-
-        # 清空会话状态
-        my $buf = join-lines(@EDIT-BUFFER.list);
-        @EDIT-BUFFER = ();
-        $IN-EDIT-SESSION = False;
-
-        out-line("─ 编辑器会话提交（{$buf.lines.elems} 行）─");
-        return ($buf, 'raku').List;
-    }
-
-    if $last eq '%cancel' {
-        @EDIT-BUFFER = ();
-        $IN-EDIT-SESSION = False;
-        out-line('─ 编辑器会话已取消 ─');
-        return (q{}, 'cancel').List;
-    }
-
-    # 还在续接 — 追加到 buffer，继续
-    @EDIT-BUFFER.push: @out[*-1] if @out.elems > 0;
-    return @out.List;
 }
