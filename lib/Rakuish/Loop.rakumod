@@ -75,7 +75,8 @@ use Rakuish::Result;         # P3：裸 `run 'ls'` 直接展示 .out（按结果
 use Rakuish::Builtins;         # P2：内建归宿主（cd/pwd/export/alias/type/…）   # heredoc 识别（纯逻辑）——⚠ 刻意**不** use Shell::Exec：
                                # 那个模块做裸 libc 调用，会把 REPL 进程拖进崩溃风险里
 use NativeCall;
-use Terminal::ANSIColor;  # ls 内建给目录列表上色（用户要求）
+use Terminal::ANSIColor;
+use Rakuish::Shell::Platform;  # ls 内建给目录列表上色（用户要求）
 use Terminal::Capabilities::Autodetect;      # cd 内建需要真正的 chdir 系统调用（两后端一致）
 sub chdir-native(Str $p --> int32) is native is symbol<chdir> { * }
 
@@ -3893,7 +3894,7 @@ our sub inspect-magic(Str $line --> Nil) is export {
         out-line("── Daemon / Shell ──");
         out-line("  backend  : $SHELL-BACKEND");
         out-line("  daemon?  : " ~ (try { daemon-running } // 'unknown'));
-        my $pid-file = '/tmp/rakuish.pid';
+        my $pid-file = (default-tmpdir() ~ "/rakuish.pid");
         if $pid-file.IO.e {
             out-line("  PID file : $pid-file");
             out-line("  PID      : {$pid-file.IO.slurp.chomp}");

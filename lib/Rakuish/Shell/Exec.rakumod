@@ -6,6 +6,7 @@ use Rakuish::Shell::Lexer;
 use Rakuish::Shell::Parser;
 use Rakuish::Shell::Expand;
 use Rakuish::Shell::Session;
+use Rakuish::Shell::Platform;
 use Rakuish::Shell::Heredoc;   # heredoc 的识别（纯逻辑，见该模块的文件头）
 use Rakuish::Slow;
 
@@ -314,7 +315,7 @@ sub exec-native(List $plans, Bool $negated, Bool $capture,
     my $out-fd = -1;
     my $err-fd = -1;
     if $capture {
-        my $base = '/tmp/rakuish-cap-' ~ c-getpid() ~ '-' ~ ($CAP-SEQ++);
+        my $base = (default-tmpdir() ~ "/rakuish-cap-") ~ c-getpid() ~ '-' ~ ($CAP-SEQ++);
         $out-path = $base ~ '.out';
         $err-path = $base ~ '.err';
         $out-fd = c-open($out-path, $O-WRONLY +| $O-CREAT +| $O-TRUNC, $FILE-MODE);
@@ -460,7 +461,7 @@ our $HD-SEQ = 0;
 
 # 写一个临时文件（正文 / 脚本文本都用它）
 sub write-temp-text(Str $text --> Str) {
-    my $path = '/tmp/rakuish-hd-' ~ c-getpid() ~ '-' ~ ($HD-SEQ++);
+    my $path = (default-tmpdir() ~ "/rakuish-hd-") ~ c-getpid() ~ '-' ~ ($HD-SEQ++);
     try { spurt($path, $text) };
     $path
 }

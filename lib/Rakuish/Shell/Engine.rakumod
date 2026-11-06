@@ -1,6 +1,7 @@
 unit module Rakuish::Shell::Engine;
 
 use Rakuish::Shell::Session;
+use Rakuish::Shell::Platform;
 use Rakuish::Shell::Heredoc;
 use Rakuish::Shell::Exec;
 use Rakuish::Slow;
@@ -62,8 +63,15 @@ use JSON::Fast;
 
 # ⚠ `our` 变量默认**不导出** —— 要给别的模块用必须写 `is export`
 #   （否则调用方报 "Variable '$SHELL-BACKEND' is not declared"）。
-our Str $SHELL-BACKEND is export = 'bash';              # 当前 shell 后端（%shell 改它）
-our @SHELL-BACKENDS is export = ('bash', 'native');     # 可选的 shell 后端
+our Str $SHELL-BACKEND is export = default-shell-backend();  # Phase 0: auto-detect platform
+our @SHELL-BACKENDS is export = ('bash', 'cmd', 'native');  # Phase 0: +cmd for Windows
+
+# ── Phase 0: cross-platform shell runner ──
+sub run-cmd(Str $cmd, Str :$backend --> Proc) {
+    my @b = shell-binary($backend // $SHELL-BACKEND);
+    return run(@b[0], @b[1], $cmd);
+}
+
 
 # 协议分隔符（NUL）
 our Str $SEP is export = "\0";
@@ -73,9 +81,9 @@ sub session-suffix(--> Str) {
     state $s = (%*ENV<RAKUISH_SESSION> // q{}).subst(/\W/, '-', :g);
     $s;
 }
-sub DAEMON-PID(--> IO::Path) { IO::Path.new("/tmp/rakuish{session-suffix()}.pid") }
-sub DAEMON-REQ(--> IO::Path) { IO::Path.new("/tmp/rakuish{session-suffix()}.req") }
-sub DAEMON-RESP(--> IO::Path) { IO::Path.new("/tmp/rakuish{session-suffix()}.resp") }
+sub DAEMON-PID(--> IO::Path) { IO::Path.new((default-tmpdir() ~ "/rakuish{session-suffix()}.pid")) }
+sub DAEMON-REQ(--> IO::Path) { IO::Path.new((default-tmpdir() ~ "/rakuish{session-suffix()}.req")) }
+sub DAEMON-RESP(--> IO::Path) { IO::Path.new((default-tmpdir() ~ "/rakuish{session-suffix()}.resp")) }
 constant $POLL-INTERVAL = 0.005;   # 秒
 constant $POLL-TRIES    = 200;      # 5ms × 200 = 1s 超时
 
@@ -231,7 +239,7 @@ our sub daemon-running(--> Bool) is export {
     my $pid = try { DAEMON-PID.slurp.Int } // 0;
     return False unless $pid > 0;
     # kill -0 不发信号，只测进程是否存在 + 我们能不能发信号
-    my $p = run('bash', '-c', "kill -0 $pid 2>/dev/null");
+    my $p = run-cmd("kill -0 $pid 2>/dev/null");
     return defined($p) && $p.exitcode == 0;
 }
 
@@ -309,7 +317,7 @@ our sub start-daemon-if-needed(Bool :$silent = False --> Bool) is export {
         ?? "nohup $interp $rakuish --daemon >/dev/null 2>&1 &"
         !! "nohup $rakuish --daemon >/dev/null 2>&1 &";
     try {
-        run('bash', '-c', $cmd);
+        run-cmd($cmd);
     }
     # 轮询等 daemon 写 PID 文件（最多 3 秒）：daemon 要先加载 Engine 模块，
     # 固定 sleep 0.5 在慢机器上不够 ⇒ 误判「启动失败」。
@@ -336,9 +344,9 @@ our sub stop-daemon(--> Nil) is export {
         if DAEMON-PID.e {
             my $pid = DAEMON-PID.slurp.Int;
             if $pid > 0 {
-                run('bash', '-c', "kill $pid 2>/dev/null || true");
+                run-cmd("kill $pid 2>/dev/null || true");
                 sleep 0.15;
-                run('bash', '-c', "kill -9 $pid 2>/dev/null || true");
+                run-cmd("kill -9 $pid 2>/dev/null || true");
             }
         }
     }
@@ -510,7 +518,7 @@ our sub decode-input(Str $text --> Hash) is export {
 our $SEQ = 0;
 
 our sub temp-path(Str $tag --> Str) is export {
-    '/tmp/rakuish-' ~ $tag ~ '-' ~ $*PID ~ '-' ~ ($SEQ++)
+    (default-tmpdir() ~ "/rakuish-") ~ $tag ~ '-' ~ $*PID ~ '-' ~ ($SEQ++)
 }
 
 # ── 跑一条 shell 命令（走引擎）─────────────────────────────────────
@@ -676,7 +684,7 @@ sub build-bash-script(Str $cmd, Hash $bodies, Int $last --> Str) {
 }
 
 sub run-bash-daemon(Str $cmd, Hash $bodies, Int $last, Bool $capture, Str $envfile --> Hash) {
-    my $path = '/tmp/rakuish-daemon-script-' ~ $*PID ~ '-' ~ time.gist;
+    my $path = (default-tmpdir() ~ "/rakuish-daemon-script-") ~ $*PID ~ '-' ~ time.gist;
     my $script = build-bash-script($cmd, $bodies, $last);
     # trap 在 bash 退出时把完整环境吐出来 —— daemon 从这里拿 export 效果
     my $full = "trap 'env -0 > " ~ $envfile ~ "' EXIT; " ~ $script;
@@ -684,13 +692,13 @@ sub run-bash-daemon(Str $cmd, Hash $bodies, Int $last, Bool $capture, Str $envfi
 
     my ($stdout, $stderr, $code) = (q{}, q{}, 0);
     if $capture {
-        my $p = run('bash', $path, :out, :err);
+        my @b = shell-binary('bash'); my $p = run(@b[0], $path, :out, :err);
         $stderr = $p.err.slurp(:close);
         $stdout = $p.out.slurp(:close);
         $code = $p.exitcode.Int;
     }
     else {
-        my $p = run('bash', $path);
+        my @b = shell-binary('bash'); my $p = run(@b[0], $path);
         $code = $p.exitcode.Int;
     }
     try { unlink $path };
@@ -783,7 +791,7 @@ our sub run-daemon-loop() is export {
             if $capture { $stdout = $r.stdout.Str; $stderr = $r.stderr.Str }
         }
         else {
-            my $envfile = '/tmp/rakuish-daemon-env-' ~ $*PID ~ '-' ~ time.gist;
+            my $envfile = (default-tmpdir() ~ "/rakuish-daemon-env-") ~ $*PID ~ '-' ~ time.gist;
             my %r = run-bash-daemon($cmd, %bodies, last-status(), $capture, $envfile);
             $code = %r<code>;
             $stdout = %r<stdout>;
