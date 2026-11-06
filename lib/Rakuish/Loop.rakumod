@@ -742,6 +742,21 @@ our sub invalidate-git-cache() is export {
     invalidate-terminal-width();
 }
 
+# ── 路径缩短：/home/zby/Rakuish → ~/Rakuish；太深时只显示末级 ──
+sub shorten-path(Str $p --> Str) {
+    return $p if $p eq q{};
+    my Str $home = ($*HOME // $*CWD).Str;
+    my $s = $p;
+    if $s.starts-with($home ~ '/') || $s eq $home {
+        $s = '~' ~ $s.substr($home.chars);
+    }
+    my @segs = $s.split('/').grep({ $_ ne q{} });
+    if @segs.elems ≤ 3 { return $s }
+    my @tail = @segs.tail(3);
+    if $s.starts-with('~/') { return '~/.../' ~ @tail.join('/') }
+    return '/.../' ~ @tail.join('/');
+}
+
 # 状态片段在左侧路径之前拼接，这样 LineEditor 会把它当作 prompt 一部分。
 our sub prompt-for(Bool $continuing, Str $cwd, Bool :$color = False --> Str) is export {
     # ── 续行提示符 ──（左侧缩进 + ....1>，右侧不显示状态）
@@ -777,11 +792,12 @@ our sub prompt-for(Bool $continuing, Str $cwd, Bool :$color = False --> Str) is 
     }
 
     # ── 主 prompt ──
+    my $short = $cwd eq q{} ?? q{} !! shorten-path($cwd);
     my $main = $color
         ?? ($C-BCYAN ~ 'rakuish' ~ $C-RESET ~ ':'
-            ~ ($cwd eq q{} ?? q{} !! $C-DIM ~ $cwd ~ $C-RESET)
+            ~ ($short eq q{} ?? q{} !! $C-DIM ~ $short ~ $C-RESET)
             ~ '> ')
-        !! ('rakuish:' ~ ($cwd eq q{} ?? q{} !! $cwd) ~ '> ');
+        !! ('rakuish:' ~ ($short eq q{} ?? q{} !! $short) ~ '> ');
 
     return $status ~ $right ~ $main;
 }
@@ -825,25 +841,22 @@ our sub loop-new(--> Loop) is export { Loop.new }
 # 报出实际拿到的编辑器名—— 用户第一眼就该知道行编辑有没有生效
 # （拿不到 LineEditor 会静默回落到 Readline/Fallback，体验差别很大）。
 our sub welcome-text(Str $editor, Bool :$color = False --> Str) is export {
-    # ASCII art 标题
-    my @banner = (
-        '  Rakuish',
-        '  ─────────────────────────────────────',
-    );
-    my @banner-colored = @banner.map: -> $ln {
-        $color
-            ?? ($ln.starts-with('  Rakuish')
-                    ?? $C-BCYAN ~ $ln ~ $C-RESET
-                    !! $C-DIM ~ $ln ~ $C-RESET)
-            !! $ln;
-    };
-    my $banner = @banner-colored.join("\n");
-    my $sub   = $color ?? $C-DIM ~ 'Rakuish · 双语言交互式 REPL —— shell 脚本 + Raku 语句' ~ $C-RESET
-                      !! 'Rakuish · 双语言交互式 REPL —— shell 脚本 + Raku 语句';
-    $banner ~ "\n" ~ $sub ~ "\n"
-    ~ '编辑器: ' ~ $editor ~ '。' ~ ($color ?? $C-GREEN ~ 'TAB 补全' ~ $C-RESET !! 'TAB 补全')
-      ~ '，Ctrl-C 中断当前 cell，Ctrl-D 或 %quit 退出。' ~ "\n"
-    ~ '%-magic 看命令；裸输入默认按 Raku 求值，! 或 `cmd` 跑 shell（shell 后端默认 bash）；cd / !cd / %cd 切换目录。'
+    # 精简欢迎语：两行标题 + 一行提示（保留编辑器名 + quit）
+    my $t1 = $color
+        ?? $C-BCYAN ~ '  Rakuish' ~ $C-RESET
+        !! '  Rakuish';
+    my $t2 = $color
+        ?? $C-DIM ~ '  ─────────────────────────────────────' ~ $C-RESET
+        !! '  ─────────────────────────────────────';
+    my $line1 = $color
+        ?? $C-DIM ~ '双语言 REPL · Raku + shell 同屏' ~ $C-RESET
+        !! '双语言 REPL · Raku + shell 同屏';
+    my $line2 = '编辑器: ' ~ $editor ~ ' · %quit 退出 · %-magic 看命令 · !/` 跑 shell';
+    return "$t1
+$t2
+$line1
+" ~ ($color ?? $C-DIM ~ $line2 ~ $C-RESET !! $line2) ~ "
+";
 }
 
 # 设置终端窗口/标签页标题（OSC 0 转义）。非 tty 时不输出，避免污染管道与测试捕获。
@@ -2471,6 +2484,15 @@ our sub drive(&read-line, Bool :$color = True,
 
         # 命令记录高亮：回车后把这一格输入按词法着色回显（仅在开颜色时）
         say-ui(command-record($index, $src, :$color)) if $color;
+    # ── 输出分隔线：In[n] 后画一条细线区分 cell（只在 color=True 时画）──
+    {
+        if $color {
+            my $term-w = try get-terminal-width() // 60;
+            my $n = max(20, $term-w - 4);
+            my $line = ' ' ~ '─' x $n;
+            say-ui($C-DIM ~ $line ~ $C-RESET);
+        }
+    }
 
         # 历史只记**首行**（记全部片段会把 `say 1;` 也存进去，
         # 上下键翻出来是碎的）。只去掉**连续重复**（对齐 bash 的
@@ -2664,15 +2686,22 @@ our sub drive(&read-line, Bool :$color = True,
                         @PERF-HIST.push: [$index, $r.elapsed-ms, '✗ ' ~ $src.substr(0, 55)];
                         $PERF-TOTAL-MS += $r.elapsed-ms;
                     }
-                    # %bt 开关：失败时打印完整 backtrace
+                    # %bt 开关：失败时打印完整 backtrace（着色 + 精简）
                     if $BT-ON && $r.error.defined {
                         my $bt = try { $r.error.backtrace } // Nil;
                         if $bt.defined {
-                            out-line("── backtrace ({$r.error.^name}) ──");
-                            for $bt.list[^20] -> $fr {
-                                out-line("  { $fr.Str }");
+                            my $bt-title = "── backtrace ({$r.error.^name}) ──";
+                            out-line(($color ?? $C-BRED ~ $bt-title ~ $C-RESET !! $bt-title));
+                            my @top = $bt.list[^10];
+                            my $total = $bt.elems;
+                            for @top -> $fr {
+                                my $ln = $fr.Str;
+                                if $color && $ln ~~ / (\S+\.rakumod) / {
+                                    $ln = $ln.subst($0, $C-GREEN ~ $0 ~ $C-RESET);
+                                }
+                                out-line("  " ~ $ln);
                             }
-                            out-line("  … (truncated, total {$bt.elems} frames)") if $bt.elems > 20;
+                            out-line("  … (共 {$total} 帧，显示前 10)") if $total > 10;
                         }
                     }
                     my $msg = render-error($r, :color($color), :script($script));
