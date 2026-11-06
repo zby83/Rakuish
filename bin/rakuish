@@ -20,7 +20,7 @@
 
 use lib $?FILE.IO.dirname.IO.parent.add('lib');
 
-my constant FALLBACK_VERSION = '0.25.0';   # 与 META6.json 同步（t/51 守护）
+my constant FALLBACK_VERSION = '0.25.1';   # 与 META6.json 同步（t/51 守护）
 
 
 sub meta-fallback(--> Str) {

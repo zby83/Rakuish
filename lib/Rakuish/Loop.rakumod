@@ -707,7 +707,11 @@ our sub git-branch(--> Str) is export {
     my $esc = $cwd.subst("'", "'\''");
     my $cmd = "cd '$esc' && git rev-parse --abbrev-ref HEAD";
     my $proc = &CORE-RUN(['sh', '-c', $cmd], :out);
-    my $out = $proc.out.slurp(:close).chomp if $proc.exitcode == 0;
+    my $out = q{};
+    if $proc.exitcode == 0 {
+        my $raw = try { $proc.out.slurp(:close).chomp };
+        $out = $raw.Str // q{};
+    }
     if $out.chars {
         my $b = $out;
         $b = '(detached)' if $b eq 'HEAD';
