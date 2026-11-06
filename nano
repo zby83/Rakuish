@@ -1,0 +1,9 @@
+%config get editor
+%config set editor 'nano'
+cd
+%edit http.raku
+%config set editor
+%edit http.raku
+say 'hello';
+%commit
+exit

@@ -923,133 +923,31 @@ our sub resolve-editor(--> Str) is export {
 # 多行内容追加到 @EDIT-BUFFER，commit 时合并执行。
 our sub edit-magic(Str $input --> Nil) is export {
     my $body = $input.trim;
-    # 剥掉命令名前缀：$input 来自 magic-dispatch 的 strip-prefix 之后
-    # （实际会是完整的 "%edit xxx"，因为 Commands 传的是整个 $line）
+    # 剥前缀
     if $body eq '%edit' { $body = q{} }
-    elsif $body.starts-with('%edit') { $body = $body.substr(5).trim }
+    elsif $body.starts-with('%edit ') { $body = $body.substr(6).trim }
     elsif $body eq 'edit' { $body = q{} }
-    elsif $body.starts-with('edit') { $body = $body.substr(4).trim }
+    elsif $body.starts-with('edit ')  { $body = $body.substr(5).trim }
 
-    # ── 外部编辑器模式 ──
-    my $external = False;
-    my @ext-args;
-    if $body.starts-with('--external') {
-        $external = True;
-        $body = $body.substr(10).trim;
-        @ext-args = $body.words if $body.chars;
-    }
-    elsif $body.starts-with('-x') {
-        $external = True;
-        $body = $body.substr(2).trim;
-        @ext-args = $body.words if $body.chars;
-    }
-
-    if $external {
+    # 没参数 → 提示用法
+    unless $body.chars {
         my $ed = resolve-editor();
-        my @cmd = $ed, |@ext-args;
-        out-line('启动外部编辑器: ' ~ @cmd.join(' '));
-        # spawn，等编辑器退出再回来
-        try {
-            my $p = Proc.new(:cmd[@cmd], :in(Nil), :out(Nil), :err(Nil));
-            $p.run;
-            $p.wait;
-            if @ext-args.elems {
-                my $f = @ext-args[0];
-                if $f.IO.e and $f.IO.f {
-                    my $src = $f.IO.slurp;
-                    out-line('外部编辑器已保存文件: ' ~ $f ~ ' (' ~ $src.lines.elems ~ ' 行)');
-                    out-line('提示: 在 REPL 里输入 %load ' ~ $f ~ ' 载入，或直接 eval');
-                }
-                else {
-                    out-line('文件不存在（可能是第一次创建没保存？）: ' ~ $f);
-                }
-            }
-            else {
-                out-line('外部编辑器已退出（未指定文件，无法回读）');
-            }
-        }
-        catch {
-            out-line('外部编辑器启动失败: ' ~ $_);
-        }
+        out-line('用法: %edit <file>  → 用 ' ~ $ed ~ ' 打开文件');
+        out-line('提示: 改默认编辑器 → %config set editor <name> --persist');
         return;
     }
 
-    # ── 外部编辑器默认行为 ──
-    # 用户设了 rc.editor / $EDITOR / $VISUAL 时，%edit <file> 自动 spawn
-    # 外部编辑器；用 %edit --buffer <file> 强制走 REPL 多行追加路线。
-    if $body.starts-with('--buffer') {
-        my @p = $body.split(/\s+/, 2);
-        $body = @p.elems > 1 ?? @p[1].trim !! q{};
-    }
-    else {
-        my $rc-ed = (%RC<editor> // q{}).Str.trim;
-        my $env-ed = ((%*ENV<EDITOR> // q{}).Str.trim.chars > 0) ||
-                     ((%*ENV<VISUAL> // q{}).Str.trim.chars > 0);
-        if $body.chars && ($rc-ed.chars > 0 || $env-ed) {
-            my $ed = resolve-editor();
-            my $f = $body;
-            if !($f.IO.e and $f.IO.f) {
-                out-line('文件不存在: ' ~ $f ~ '（将以空文件创建）');
-                try { $f.IO.spurt(q{}) }
-            }
-            out-line('启动外部编辑器: ' ~ $ed ~ ' ' ~ $f);
-            my $p;
-        try {
-            $p = Proc.new(:cmd[$ed, $f], :in(Nil), :out(Nil), :err(Nil));
-        }
-        catch {
-            out-line('外部编辑器启动失败: ' ~ $_);
-            return;
-        }
-        $p.run;
-        $p.wait;
-            if $f.IO.e and $f.IO.f {
-                my $src = $f.IO.slurp;
-                out-line('外部编辑器已保存 ' ~ $f ~ ' (' ~ $src.lines.elems ~ ' 行)');
-            } else {
-                out-line('文件不存在（可能没保存）: ' ~ $f);
-            }
-            return;
-        }
-    }
-
-        # ── 内置编辑器模式 ──
-    # 如果已经在编辑会话内，提示追加还是放弃
-    if $IN-EDIT-SESSION {
-        out-line('已在编辑会话内（buffer ' ~ @EDIT-BUFFER.elems ~ ' 行）。输入 %commit 提交，%cancel 放弃。');
-        return;
-    }
-
-    # 有参数当文件名 → 加载
-    if $body.chars {
-        my $f = $body;
-        if $f.IO.e and $f.IO.f {
-            @EDIT-BUFFER = $f.IO.lines;
-            $EDIT-FILE = $f;
-            out-line('载入 ' ~ @EDIT-BUFFER.elems ~ ' 行，进入编辑模式（%commit 提交，%cancel 放弃）');
-        }
-        else {
-            out-line('文件不存在: ' ~ $f ~ '（将以空 buffer 开始）');
-            @EDIT-BUFFER = [];
-            $EDIT-FILE = Nil;
-        }
-    }
-    else {
-        @EDIT-BUFFER = [];
-        $EDIT-FILE = Nil;
-        out-line('进入编辑模式（%commit 提交，%cancel 放弃）');
-    }
-    $IN-EDIT-SESSION = True;
+    # 参数当文件名 → resolve-editor() + shell-dispatch
+    # shell-dispatch 走 REPL 原生 shell 通道，完整 TTY —— 跟用户直接敲 nano 完全一样
+    my $ed = resolve-editor();
+    my $file = expand-path($body);   # ~/http.raku → /home/zby/http.raku
+    out-line('启动外部编辑器: ' ~ $ed ~ ' ' ~ $file);
+    my $cmd = $ed ~ ' ' ~ shell-quote($file);
+    shell-dispatch($cmd);
+    out-line('编辑器已退出');
     Nil
 }
 
-# ── %commit：提交编辑 buffer ────────────────────────────────────────
-# 有两种触发路径：
-#   1. 编辑会话内 @parts 末行带 %commit → drive() hook 处理（主路径，含 eval）
-#   2. 用户直接输入 %commit（无 @parts 追加内容）→ 这里处理：只重置状态
-#
-# 注意：真正的 buffer 合并 + eval 逻辑在 drive() 的编辑会话 hook 里，
-# 因为那里持有 $lex-state 和 $session（eval-cell 需要 :index / :state）。
 our sub commit-magic(--> Nil) is export {
     unless $IN-EDIT-SESSION {
         out-line('不在编辑会话内。输入 %edit 开始编辑。');
@@ -1533,6 +1431,15 @@ sub expand-path(Str $s --> Str) {
     $o
 }
 
+
+# 给路径加 shell 引号（处理空格/特殊字符）
+sub shell-quote(Str $p --> Str) {
+    if $p.chars == 0 { return q{''} }
+    if $p ~~ /^ <[A..Za..z0..9_./,-]> + $/ { return $p }  # 安全字符直接返回
+    # 单引号包裹 + 内部 ' → '\''
+    my $esc = $p.subst(q['], q['\'']);
+    return qq['$esc'];
+}
 our sub change-dir(Str $target, Bool :$color = False --> Str) is export {
     my $raw = strip-quotes($target.trim);
     # ⚠ 0.16.7（§10.1 #10）：`cd -` —— 回上一个目录（bash 行为）。
