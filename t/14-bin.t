@@ -11,7 +11,10 @@ my $bin  = $proj.add('bin/rakuish');
 plan 4;
 
 ok  $bin.e,                    'bin/rakuish 存在';
-ok  $bin.x,                    'bin/rakuish 有可执行位';
+# Windows 没有 x 位，且 Rakudo 的 IO::Path.x 在 Windows 上会抛
+# `rindex search target requires a concrete string, but got null`
+# （PATHEXT 里空扩展名项），所以这条断言只在 POSIX 上有意义。
+ok  $*DISTRO.is-win || $bin.x, 'bin/rakuish 有可执行位';
 
 my $first = ($bin.lines.first // '');
 ok  $first.starts-with('#!'),  '首行是 shebang';

@@ -1293,13 +1293,21 @@ our sub ls-colorize(Str $cmd --> Str) is export {
 # 带 `/` 的名字（如 ./x.sh）直接当路径处理，不查 PATH。
 our sub executable-in-path(Str $name --> Str) is export {
     return q{} unless $name.chars;
-    if $name.contains(q{/}) {
+    my $win = $*DISTRO.is-win;
+    # Windows 的路径分隔符是 `\`，`./x.sh` 那种写法在 cmd 系里也存在
+    if $name.contains(q{/}) or ($win and $name.contains('\\')) {
         my $p = $name.IO;
-        return ($p.e and $p.f and $p.x) ?? $p.Str !! q{};
+        return is-exec($p) ?? $p.Str !! q{};
     }
-    for (%*ENV<PATH> // q{}).split(q{:}).grep(*.chars) -> $dir {
-        my $p = $dir.IO.add($name);
-        return $p.Str if $p.e and $p.f and $p.x;
+    # Windows 上 PATH 用 `;` 分隔，且命令通常省掉 `.exe` ⇒ 要按扩展名展开候选
+    my @cands = $win
+        ?? ($name.IO.extension ?? ($name,) !! ($name, |exec-extensions().map({ $name ~ '.' ~ $_ })))
+        !! ($name,);
+    for (%*ENV<PATH> // q{}).split(path-sep()).grep(*.chars) -> $dir {
+        for @cands -> $cand {
+            my $p = $dir.IO.add($cand);
+            return $p.Str if is-exec($p);
+        }
     }
     q{}
 }
@@ -1693,7 +1701,7 @@ our sub list-dir-colored(Str $arg, Bool :$long = False, Bool :$color = False -->
         my ($c, $glyph);
         if $e.l { $c = 'cyan';           $glyph = '@' }
         elsif $e.d { $c = 'bold blue'; $glyph = '/' }
-        elsif $e.x { $c = 'bold green'; $glyph = '*' }
+        elsif is-exec($e) { $c = 'bold green'; $glyph = '*' }
         else        { $c = 'reset';         $glyph = q{} }
         my $disp = $name ~ $glyph;
         if $long {
@@ -2163,7 +2171,7 @@ sub shell-command-names(--> List) {
                 %seen{$f.basename} = 1;
                 next;
             }
-            my $ok = try { $f.f && $f.x };
+            my $ok = is-exec($f);
             next unless $ok ~~ Bool && $ok;
             %seen{$f.basename} = 1;
         }

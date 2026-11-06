@@ -53,6 +53,29 @@ our sub norm-exitcode(Int $code --> Int) is export {
     $code;
 }
 
+# 「这个文件可执行吗？」
+#
+# ⚠ 不要在 Windows 上调 `IO::Path.x`：Rakudo 的实现会拿 PATHEXT 去
+#   `rindex`，碰上空的扩展名项就抛
+#   `rindex search target requires a concrete string, but got null`，
+#   而且这异常在 `try` 里也能把整个 `ls -l` 拖死（实测 t/14-bin.t、
+#   t/22-ls-color.t 都因此 255 退出）。
+#   Windows 本来就没有 x 位 ⇒ 用扩展名集合近似（与 PATHEXT 一致的常见项）。
+my constant WIN-EXEC-EXTS = <exe bat cmd com ps1>;
+
+# Windows 的可执行扩展名（补全 / PATH 扫描要按它展开候选）
+our sub exec-extensions(--> List) is export { WIN-EXEC-EXTS.List }
+
+our sub is-exec(IO::Path $p --> Bool) is export {
+    if $*DISTRO.is-win {
+        return False unless $p.e and !$p.d;
+        my $ext = $p.extension.lc;
+        return so $ext eq any(WIN-EXEC-EXTS);
+    }
+    # POSIX：`try` 兜底 —— 某些文件系统不支持 x 位探测
+    return so try { $p.x } // False;
+}
+
 # 引擎解释器：POSIX 上让 Engine 走 rakupp/moar 候选链（见 engine-interpreter），
 # Windows 上没有 rakupp / rakubrew 那套布局，直接用**当前正在跑的** raku。
 our sub default-interpreter(--> Str) is export {
