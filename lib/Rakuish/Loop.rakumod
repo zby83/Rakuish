@@ -2748,14 +2748,14 @@ our sub rc-write(%rc --> Nil) is export {
     for known-config-key() -> Str $k {
         my $v = %rc{$k} // q{};
         # 布尔值转小写字符串
-        $v = (Bool ~ $v).lc if $v ~~ Bool;
+        $v = $v.Str.lc if $v ~~ Bool;
         @lines.push($k ~ '=' ~ $v);
     }
     try {
         $p.spurt(@lines.join("\n") ~ "\n");
     }
     catch {
-        out-line('rc 写回失败: ' ~ $_);
+        my $err = ($_.defined ?? $_.Str !! q{}); out-line('rc 写回失败: ' ~ $err) if $err.chars;
     }
     Nil
 }

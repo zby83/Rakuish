@@ -1,0 +1,4 @@
+%config set editor "nano" --persist
+%config list
+%config get editor
+exit
