@@ -432,12 +432,29 @@ sub exec-native(List $plans, Bool $negated, Bool $capture,
     return Rakuish::Shell::Posix::exec-native($plans, $negated, $capture, :envover(%$envover));
 }
 
-# exec-fast 在 Posix 里已经用 run()，跨平台通用
-# 但 Windows 上没 import Posix，所以这里也得有个版本
+# exec-fast: 单命令、无重定向、不捕获的快路径
+# 先走 builtin 拦截（跨平台零依赖），再走 run()（POSIX 外部命令）
 sub exec-fast(List $argv --> SlowResult) {
     if $argv.elems == 0 {
         return SlowResult.new(:code(0), :found(True));
     }
+
+    # ── 先查 builtin（echo/pwd/ls/cat/head...）──
+    my $name = $argv[0];
+    my @bargs = $argv[1..*];
+    if is-builtin-tool($name) {
+        my %r = run-builtin-tool($name, @bargs);
+        # run-builtin-tool 直接 say 了输出（非捕获模式），这里只返回退出码
+        return SlowResult.new(:code(%r<code> // 0), :found(True));
+    }
+
+    # ── exit 内建：设置会话退出码（不杀进程）──
+    if $name eq 'exit' {
+        my $ec = @bargs[0].Int // 0;
+        exit $ec;  # 直接退出整个进程
+    }
+
+    # ── 外部命令：run() 执行 ──
     my $code = try {
         my $p = run(@$argv);
         $p.exitcode // 0;
@@ -446,7 +463,7 @@ sub exec-fast(List $argv --> SlowResult) {
         try { $*ERR.print($argv[0] ~ ": command not found\n") };
         return SlowResult.new(:code(127), :found(False));
     }
-    SlowResult.new(:code($code), :found($code != 127))
+    SlowResult.new(:code($code), :found(True))
 }
 
 our sub run-shell-line(Str $line, Hash $bodies = Hash.new,

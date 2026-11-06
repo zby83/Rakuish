@@ -11,16 +11,13 @@ our sub default-tmpdir(--> Str) is export {
 }
 
 our sub default-shell-backend(--> Str) is export {
+    # Windows: 直接走 native（跨平台纯 Raku 后端，不依赖 bash/cmd 外部依赖）
+    if $*DISTRO.is-win { return 'native' }
+    # Linux/macOS: 有 bash 用 bash，没有就 native
     try {
-        if $*DISTRO.is-win {
-            return 'bash' if run('where', 'bash', :out, :err(Nil)).exitcode == 0;
-            return 'cmd'  if run('where', 'cmd',  :out, :err(Nil)).exitcode == 0;
-            return 'native';
-        }
         return 'bash' if run('which', 'bash', :out, :err(Nil)).exitcode == 0;
-        return 'native';
     }
-    return $*DISTRO.is-win ?? 'cmd' !! 'bash';
+    return 'native';
 }
 
 our sub shell-binary(Str $backend --> List) is export {

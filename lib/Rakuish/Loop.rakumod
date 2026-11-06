@@ -693,14 +693,9 @@ our %GIT-BRANCH-CACHE;                # 路径 → 分支名缓存
 our Int $RIGHT-PROMPT-WIDTH = 0;      # 终端宽度缓存（0 = 未初始化）
 
 our sub get-terminal-width(--> Int) is export {
-    # spawn `tput cols`（≈0.002s，非阻塞），fallback 到 $ENV<COLUMNS> 或 80
     my $env-col = (%*ENV<COLUMNS> // '').Int;
     return $env-col if $env-col > 0;
-    my $proc = &CORE-RUN(['tput', 'cols'], :out);
-    my $out = $proc.out.slurp(:close).chomp if $proc.exitcode == 0;
-    if $out.chars && $out.Int > 0 {
-        return $out.Int;
-    }
+    return 120 if $*DISTRO.is-win;
     return 80;
 }
 
