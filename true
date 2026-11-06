@@ -1,5 +1,0 @@
-%config set editor 'nano'
-%edit ~/http.raku
-cd
-%edit http.raku
-exit
