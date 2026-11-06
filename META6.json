@@ -1,6 +1,6 @@
 {
     "name": "Rakuish",
-    "version": "0.24.2",
+    "version": "0.25.0",
     "api": "1",
     "auth": "zef:skyter10086",
     "description": "双语言交互式 REPL：Raku 语义在 REPL 进程里，shell 语义在**独立的引擎进程**里（默认真 bash，`%shell native` 可切到本项目自己实现的 Raku shell 层）；带 %magic 命令、TAB 补全、会话持久化、跨格存活的 shell 会话变量与退出码。",
@@ -31,6 +31,7 @@
         "Rakuish::Shell::Lexer": "lib/Rakuish/Shell/Lexer.rakumod",
         "Rakuish::Shell::Parser": "lib/Rakuish/Shell/Parser.rakumod",
         "Rakuish::Shell::Platform": "lib/Rakuish/Shell/Platform.rakumod",
+        "Rakuish::Shell::Posix": "lib/Rakuish/Shell/Posix.rakumod",
         "Rakuish::Shell::Session": "lib/Rakuish/Shell/Session.rakumod",
         "Rakuish::Slow": "lib/Rakuish/Slow.rakumod"
     },
