@@ -472,7 +472,7 @@ our sub process-client($in, $out, Str $session-id,
             if $cmd.starts-with('%') {
                 my $body = $cmd.substr(1).trim;
                 my $mname = ($body.split(/\s+/, 2)[0] // '').lc;
-                if $mname (elem) <eval-engine watch shell quit exit config edit commit cancel> {
+                if $mname (elem) <eval-engine watch shell quit exit config edit> {
                     my %m = handle-magic($cmd);
                     my $quit = %m<quit>:exists && %m<quit>;
                     $result-channel.send({ id => $id, ok => %m<ok>, magic => %m<magic>,
@@ -820,7 +820,7 @@ sub client-loop(int32 $fd, Str $session, Bool :$enable-daemon = True) {
         if $cmd.starts-with('%') {
             my $body = $cmd.substr(1).trim;
             my $mname = ($body.split(/\s+/, 2)[0] // '').lc;
-            if $mname (elem) <eval-engine watch shell quit exit config edit commit cancel> {
+            if $mname (elem) <eval-engine watch shell quit exit config edit> {
                 my %m = handle-magic($cmd);
                 $result-channel.send({
                     id => $id, ok => %m<ok>,

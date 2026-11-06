@@ -993,7 +993,14 @@ our sub edit-magic(Str $input --> Nil) is export {
                 try { $f.IO.spurt(q{}) }
             }
             out-line('启动外部编辑器: ' ~ $ed ~ ' ' ~ $f);
-            my $p = try { Proc.new(:cmd[$ed, $f], :in(Nil), :out(Nil), :err(Nil)).catch }
+            my $p;
+        try {
+            $p = Proc.new(:cmd[$ed, $f], :in(Nil), :out(Nil), :err(Nil));
+        }
+        catch {
+            out-line('外部编辑器启动失败: ' ~ $_);
+            return;
+        }
             if $! { out-line('外部编辑器启动失败: ' ~ $!); return }
             $p.run; $p.wait;
             if $f.IO.e and $f.IO.f {
@@ -1127,6 +1134,8 @@ our sub config-magic(Str $input --> Nil) is export {
             out-line('未知配置项: ' ~ $key ~ '（可用: ' ~ known-config-key().join(', ') ~ '）');
             return;
         }
+        # 剥引号：用户输入 %config set editor "nano" 时引号会被当值存
+        $val = strip-string-quotes($val);
         # 类型化处理
         if $key eq 'color' || $key eq 'replay' || $key eq 'auto-shell' {
             %RC{$key} = coerce-bool($val);
@@ -2749,6 +2758,20 @@ our sub __script-cell__(Str $src, %heredocs = %() --> Nil) {
 # 优先级：内置默认值 < ~/.rakuishrc < 环境变量 < 显式参数
 # 环境变量：RAKUISH_RC（rc 路径）/ NO_COLOR / RAKUISH_COLOR /
 #           RAKUISH_REPLAY / RAKUISH_HISTORY
+
+
+# 剥字符串字面量引号："nano" → nano, 'nano' → nano
+sub strip-string-quotes(Str $s --> Str) {
+    my $t = $s.trim;
+    if $t.chars >= 2 {
+        my $first = $t.substr(0, 1);
+        my $last  = $t.substr(*-1, 1);
+        if ($first eq chr(34) || $first eq chr(39)) && $first eq $last {
+            return $t.substr(1, $t.chars - 2);
+        }
+    }
+    return $t;
+}
 
 our sub rc-defaults(--> Hash) is export {
     { 'color' => True, 'replay' => False, 'history' => q{}, 'auto-shell' => True,
