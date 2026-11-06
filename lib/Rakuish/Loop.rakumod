@@ -75,7 +75,8 @@ use Rakuish::Result;         # P3：裸 `run 'ls'` 直接展示 .out（按结果
 use Rakuish::Builtins;         # P2：内建归宿主（cd/pwd/export/alias/type/…）   # heredoc 识别（纯逻辑）——⚠ 刻意**不** use Shell::Exec：
                                # 那个模块做裸 libc 调用，会把 REPL 进程拖进崩溃风险里
 use NativeCall;
-use Terminal::ANSIColor;  # ls 内建给目录列表上色（用户要求）      # cd 内建需要真正的 chdir 系统调用（两后端一致）
+use Terminal::ANSIColor;  # ls 内建给目录列表上色（用户要求）
+use Terminal::Capabilities::Autodetect;      # cd 内建需要真正的 chdir 系统调用（两后端一致）
 sub chdir-native(Str $p --> int32) is native is symbol<chdir> { * }
 
 # ⚠ `use Rakuish::Result` 把内建的 `run` 遮蔽成了 DSL 的 `run`
@@ -96,24 +97,50 @@ our Str $C-BGREEN= "\e[1m\e[32m";   # 加粗绿：成功标记
 our Str $C-BOLD  = "\e[1m";
 our Str $C-MAGENTA = "\e[35m";
 
-# ── NO_COLOR / FORCE_COLOR 解析 ───────────────────────────────────
+# ── NO_COLOR / FORCE_COLOR / 终端颜色能力解析 ────────────────────
 # 跨工具约定：设了 NO_COLOR（任何值）→ 强制无 ANSI；FORCE_COLOR（非 0）→ 强制开；
-# 否则按 TTY + $TERM 判断。终端不可用时所有 $C-* 常量自动退化为空串。
+# 否则用 Terminal::Capabilities::Autodetect 检测真实能力（支持 kitty/
+# VTE/WT/Alacritty/iTerm/Konsole/Ghostty/WezTerm/tmux/screen/zellij 等 15+ 模拟器）。
+# 管道/重定向自动关。
 our sub resolve-color(--> Bool) is export {
     my $nc = (%*ENV<NO_COLOR> // q{}).Str;
     return False if $nc.chars;                          # NO_COLOR 强制关
     my $fc = (%*ENV<FORCE_COLOR> // q{}).Str;
     return True  if $fc.chars && $fc ne '0';           # FORCE_COLOR 强制开
     return False unless defined $*OUT && $*OUT.t;      # 管道/重定向 → 关
+    # Terminal::Capabilities::Autodetect（纯 env 检测，不 spawn 子进程）
+    try {
+        my ($caps, $terminal, $ver) = terminal-env-detect();
+        return True  if $caps.color24bit || $caps.color8bit || $caps.color3bit;
+        return False;
+    }
+    # fallback（Terminal::Capabilities 不可用时）
     my $term = (%*ENV<TERM> // q{}).Str;
     return True  if $term ~~ / ('color'|'256'|'24bit'|'truecolor') /;
     return False if $term ~~ / ('dumb'|'vt100') /;
-    # 其他：按是否 TTY 决定（一般交互式终端默认可）
     return ?(%*ENV<RAKUISH_COLOR> // '1');
 }
 
 # ── 前一格执行结果（用于 prompt 状态染色 + exit code 显示）──────────
 # 定义在顶部（drive 会引用），每格执行完在 drive() 主循环末尾更新。
+
+# ── Levenshtein 距离（用于 Did you mean 拼写建议）─────────────────
+# 纯 Raku 实现，递归 + memo。≤2 距离才算"可能打错"。
+sub levenshtein(Str $s, Str $t --> Int) {
+    return $t.chars if $s.chars == 0;
+    return $s.chars if $t.chars == 0;
+    if $s.substr(0,1) eq $t.substr(0,1) {
+        return levenshtein($s.substr(1), $t.substr(1));
+    }
+    # insert / delete / substitute，取最小
+    my ($a, $b, $c) = (
+        levenshtein($s,       $t.substr(1)) + 1,
+        levenshtein($s.substr(1), $t)       + 1,
+        levenshtein($s.substr(1), $t.substr(1)) + 1,
+    );
+    ($a, $b, $c).min;
+}
+
 our Int $LAST-EXIT = 0;                  # 上一格 shell/builtin 的退出码（Raku eval 成功 → 0，失败 → 1）
 our Bool $LAST-OK = True;                # 上一格执行是否成功（eval ok / exit-code 0）
 our $LAST-ELAPSED-MS = 0;                # 上一格执行耗时（ms）
@@ -498,17 +525,14 @@ our $BACKTICK      = q{`};   # 反引号包裹：把 shell 命令的输出捕获
 our sub kind-of(Str $line --> Str) is export {
     my $t = $line.trim;
     if $t.starts-with($MAGIC-PREFIX) {
-        # 只把"已知的 6 个 magic"当 magic；其余以 % 开头的（如 %STORE{...} = ...，
-        # 跨 cell 状态的主 API）一律当 Raku 求值。否则 %STORE 会被误判成
-        # "未知 magic" 而求不了值——这是早期版本的真实 bug。
-        my $name = ($t.substr(1).words[0] // q{});
-        return 'magic' if $name eq 'help' || $name eq 'time' || $name eq 'load'
-                      || $name eq 'run' || $name eq 'quit' || $name eq 'repl'
-                      || $name eq 'exit' || $name eq 'hist' || $name eq 'shell'
-                      || $name eq 'engine' || $name eq 'inspect' || $name eq 'trace' || $name eq 'watch' || $name eq 'perf' || $name eq 'bt'
-                      || $name eq 'eval-engine' || $name eq 'config'
-                      || $name eq 'edit' || $name eq 'commit' || $name eq 'cancel';
-        return 'raku';
+        # ⚠ `%STORE{...}` / `%RC<...>` 等哈希访问 —— 必须当 Raku 求值。
+        #   判断：第一个 token 后第二个字符是 `{` 或 `<` 就是哈希/散片。
+        my $rest = $t.substr(1);
+        my $tok  = ($rest.words[0] // q{});
+        my $char-after = $rest.substr($tok.chars, 1) // q{};
+        return 'raku' if $char-after eq '{' || $char-after eq '<';
+        # 其余 `%xxx` 一律当 magic（已知或未知 —— magic-handler default 分支给 Did you mean）
+        return 'magic';
     }
     return 'shell' if $t.starts-with($SHELL-PREFIX);
     return 'shellq' if $t.starts-with($BACKTICK) && $t.chars > 1
@@ -661,18 +685,24 @@ our sub prompt-for(Bool $continuing, Str $cwd, Bool :$color = False --> Str) is 
         return ($color ?? $C-DIM ~ '      ....1> ' ~ $C-RESET !! '      ....1> ');
     }
 
-    # ── 状态片段拼接 ──
+    # ── 状态片段拼接（成功零噪音、失败即时反馈）──
     my $status = q{};
-    if $color {
-        # 失败 exit code 显示（红色粗体）
-        if !$LAST-OK || $LAST-EXIT != 0 {
-            my $code = $LAST-EXIT // 1;
+    # 失败 exit code —— 即使 NO_COLOR 也显示（只用 ASCII，零 ANSI）
+    if !$LAST-OK || $LAST-EXIT != 0 {
+        my $code = $LAST-EXIT // 1;
+        if $color {
             $status = $C-BRED ~ '[' ~ $code ~ '] ✗ ' ~ $C-RESET;
+        } else {
+            $status = '[exit=' ~ $code ~ '] ';   # ASCII 降级：管道/NO_COLOR 也能看见
         }
-        # 命令时长阈值显示（dim 灰色）
-        if $LAST-ELAPSED-MS.defined && $LAST-ELAPSED-MS > $DURATION-THRESHOLD-MS {
-            my $sec = $LAST-ELAPSED-MS / 1000.0;
+    }
+    # 命令时长阈值（>2s 才显示）
+    if $LAST-ELAPSED-MS.defined && $LAST-ELAPSED-MS > $DURATION-THRESHOLD-MS {
+        my $sec = $LAST-ELAPSED-MS / 1000.0;
+        if $color {
             $status ~= $C-DIM ~ sprintf('%.1fs ', $sec) ~ $C-RESET;
+        } else {
+            $status ~= sprintf('%.1fs ', $sec);
         }
     }
 
@@ -787,8 +817,23 @@ sub magic-handler($name --> Nil) {
         when 'edit'        { edit-magic($*INPUT) }
         when 'commit'      { commit-magic() }
         when 'cancel'      { cancel-magic() }
-        default        { $*OUT.say(q{未知 magic: } ~ $*INPUT) }
+        default        {
+            my $unknown = @($name) ?? @($name)[0] !! q{};
+            $*OUT.say(q{未知 magic: } ~ $*INPUT);
+            # Did you mean —— Levenshtein 距离 ≤ 2 的魔法命令
+            if $unknown.chars {
+                my @known = <help time load run quit repl exit hist shell engine inspect trace watch perf bt eval-engine config edit commit cancel cd>;
+                my @suggest = @known.grep({ levenshtein($unknown, $_) ≤ 2 && $_ ne $unknown });
+                if @suggest {
+                    $*OUT.say(q{Did you mean: } ~ @suggest.join(q{, }) ~ q{?});
+                }
+            }
+            # 未知 magic → 设 LAST-* 为失败
+            $LAST-OK = False; $LAST-EXIT = 1; $LAST-ELAPSED-MS = 0;
+        }
     }
+    # 已知 magic 执行成功 → 重置 LAST-*（它没走 eval-cell 主分支）
+    $LAST-OK = True; $LAST-EXIT = 0;
     Nil
 }
 
@@ -2723,8 +2768,10 @@ our sub rc-write(%rc --> Nil) is export {
 }
 
 # 认不出来就当「开」——rc 是用户自己写的，宁可宽松也别静默关掉功能。
-our sub coerce-bool(Str $v --> Bool) is export {
-    my $t = $v.trim.lc;
+our sub coerce-bool(Any $v --> Bool) is export {
+    return Bool($v) if $v ~~ Bool;          # 已经是 Bool 直接用
+    return Bool($v) if $v ~~ Int;            # 0/1 也能转
+    my $t = ($v // q{}).Str.trim.lc;
     return True  if $t eq q{true}  or $t eq q{yes} or $t eq q{on}  or $t eq q{1};
     return False if $t eq q{false} or $t eq q{no}  or $t eq q{off} or $t eq q{0};
     True
@@ -2871,10 +2918,15 @@ our sub run-loop(:$color, :$replay, :$read-line --> Int) is export {
     $*ERR.say($_) for @rc-warn;
 
     # 优先级：默认值 < rc < 环境变量 < 显式参数
-    my $use-color = %RC<color>;
-    $use-color = coerce-bool(%*ENV<RAKUISH_COLOR>) if %*ENV<RAKUISH_COLOR>.defined;
-    $use-color = False if (%*ENV<NO_COLOR> // q{}) ne q{};
-    $use-color = $color.Bool if $color.defined;
+    # resolve-color() 内部已处理 NO_COLOR/FORCE_COLOR/TTY + Terminal::Capabilities 检测
+    my $use-color = resolve-color();
+    # rc 配置可强制开关（color = True 强制开 / color = False 强制关）
+    if %RC<color>.defined { $use-color = coerce-bool(%RC<color>) }
+    # RAKUISH_COLOR 环境变量覆盖（但不覆盖 NO_COLOR / FORCE_COLOR / 命令行参数）
+    if %*ENV<RAKUISH_COLOR>.defined && !(%*ENV<NO_COLOR>//q{}).chars {
+        $use-color = coerce-bool(%*ENV<RAKUISH_COLOR>);
+    }
+    $use-color = $color.Bool if $color.defined;   # 命令行 -c/--color 强制覆盖
     my $use-replay = %RC<replay>;
     $use-replay = coerce-bool(%*ENV<RAKUISH_REPLAY>) if %*ENV<RAKUISH_REPLAY>.defined;
     $use-replay = $replay.Bool if $replay.defined;
