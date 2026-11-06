@@ -726,7 +726,8 @@ our sub right-prompt(--> Str) is export {
         $RIGHT-PROMPT-WIDTH = $term-w;
     }
     # 拼右侧文本：HH:MM  git:main
-    my $time = now.Strftime('%H:%M');
+    my $dt = now.DateTime;
+    my $time = sprintf('%02d:%02d', $dt.hour, $dt.minute);
     my $branch = git-branch();
     my $right-text = $time;
     $right-text ~= '  git:' ~ $branch if $branch;
