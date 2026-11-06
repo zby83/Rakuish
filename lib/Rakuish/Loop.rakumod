@@ -2990,8 +2990,9 @@ our sub run-loop(:$color, :$replay, :$read-line --> Int) is export {
     # 优先级：默认值 < rc < 环境变量 < 显式参数
     # resolve-color() 内部已处理 NO_COLOR/FORCE_COLOR/TTY + Terminal::Capabilities 检测
     my $use-color = resolve-color();
-    # rc 配置可强制开关（color = True 强制开 / color = False 强制关）
-    if %RC<color>.defined { $use-color = coerce-bool(%RC<color>) }
+    # rc 配置可强制开关 —— 但不能覆盖 NO_COLOR/FORCE_COLOR（环境变量优先级最高）
+    my $has-env-color = (%*ENV<NO_COLOR>//q{}).chars || ((%*ENV<FORCE_COLOR>//q{}).chars && (%*ENV<FORCE_COLOR>//q{}) ne '0');
+    if %RC<color>.defined && !$has-env-color { $use-color = coerce-bool(%RC<color>) }
     # RAKUISH_COLOR 环境变量覆盖（但不覆盖 NO_COLOR / FORCE_COLOR / 命令行参数）
     if %*ENV<RAKUISH_COLOR>.defined && !(%*ENV<NO_COLOR>//q{}).chars {
         $use-color = coerce-bool(%*ENV<RAKUISH_COLOR>);
