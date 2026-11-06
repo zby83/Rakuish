@@ -526,11 +526,11 @@ our sub kind-of(Str $line --> Str) is export {
     my $t = $line.trim;
     if $t.starts-with($MAGIC-PREFIX) {
         # ⚠ `%STORE{...}` / `%RC<...>` 等哈希访问 —— 必须当 Raku 求值。
-        #   判断：第一个 token 后第二个字符是 `{` 或 `<` 就是哈希/散片。
+        #   判断：第一个 token **内部**含 `{` 或 `<`（`words[0]` 会把 `STORE{x}` 当整体，
+        #   所以不能看 token 之后的字符，要看 token 本身）。
         my $rest = $t.substr(1);
         my $tok  = ($rest.words[0] // q{});
-        my $char-after = $rest.substr($tok.chars, 1) // q{};
-        return 'raku' if $char-after eq '{' || $char-after eq '<';
+        return 'raku' if $tok.contains('{') || $tok.contains('<');
         # 其余 `%xxx` 一律当 magic（已知或未知 —— magic-handler default 分支给 Did you mean）
         return 'magic';
     }
