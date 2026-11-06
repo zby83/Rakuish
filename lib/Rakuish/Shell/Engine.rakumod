@@ -128,7 +128,7 @@ our sub engine-path(Str :$module-file = $?FILE.Str,
                     :@repos = repo-prefixes() --> Str) is export {
     return $override if $override ne q{};
 
-    my $module = $module-file.IO.absolute.Str;
+    my $module = abs-io($module-file);
 
     # ① 安装布局：模块在 <prefix>/sources/<HASH> 或 <prefix>/lib/...
     for @repos -> $prefix0 {
@@ -140,7 +140,9 @@ our sub engine-path(Str :$module-file = $?FILE.Str,
     }
 
     # ② 源码树：<repo>/lib/Rakuish/Shell/Engine.rakumod → <repo>/bin/rakuish-sh
-    my $from-module = $module.IO.dirname.IO.parent.IO.parent.IO.parent
+    # ⚠ 必须用 `.parent` 链（IO::Path 全程不转 Str）：`dirname.IO.parent` 那套
+    #   在 Windows 上会丢盘符（`C:\…` → `\…`），引擎进程直接起不来。
+    my $from-module = $module.parent.parent.parent.parent
         .add('bin').add('rakuish-sh');
     return $from-module.Str if $from-module.e;
 
@@ -149,7 +151,7 @@ our sub engine-path(Str :$module-file = $?FILE.Str,
     return $from-program.Str if $from-program.e;
 
     # ④ PATH（zef / rakubrew 的 site/bin）
-    for $path.split(':') -> $dir {
+    for $path.split(path-sep()) -> $dir {
         next if $dir eq q{};
         my $cand = $dir.IO.add('rakuish-sh');
         return $cand.Str if $cand.e;
@@ -199,6 +201,15 @@ sub engine-interpreter(Str :$script = q{} --> Str) {
     state $cached;
     return $cached if $cached.defined;
 
+    # Windows：没有 rakupp / rakubrew 布局 ⇒ 直接用当前解释器（$*EXECUTABLE）。
+    # 不做这一步的话，下面的候选链全是 Linux 路径，必然全空 ⇒
+    # start-daemon-if-needed 报 "no interpreter available"、run-engine 起不来引擎进程。
+    my $win-interp = default-interpreter();
+    if $win-interp.chars {
+        $cached = $win-interp;
+        return $cached;
+    }
+
     my $forced = (%*ENV<RAKUISH_RUNTIME> // 'auto').lc;
     my @candidates;
 
@@ -235,6 +246,7 @@ sub engine-interpreter(Str :$script = q{} --> Str) {
 #       → launcher 旁边（bin/）→ 兜底返回源码树推断路径。
 # 调用方用 .e 判断是否存在。# ── daemon 存活检查（PID 文件 + kill -0 测进程）──────────────────────
 our sub daemon-running(--> Bool) is export {
+    return False unless daemon-supported();
     return False unless DAEMON-PID.e;
     my $pid = try { DAEMON-PID.slurp.Int } // 0;
     return False unless $pid > 0;
@@ -249,10 +261,10 @@ our sub daemon-running(--> Bool) is export {
 # ── 定位 rakuish 可执行文件（repo-chain + launcher 推断）─────────
 # 和 engine-path() 同搜索链，但返回 <prefix>/bin/rakuish。
 our sub rakuish-bin(--> Str) is export {
-    my $module = $?FILE.IO.absolute.Str;
+    my $module = abs-io($?FILE.Str);
 
     # ① 源码树优先（开发态最常用 —— 源码比 zef install 新）
-    my $from-module = $module.IO.dirname.IO.parent.IO.parent.IO.parent
+    my $from-module = $module.parent.parent.parent.parent
         .add('bin').add('rakuish');
     return $from-module.Str if $from-module.e;
 
@@ -278,7 +290,7 @@ our sub rakuish-bin(--> Str) is export {
     }
 
     # ④ PATH 里找 rakuish
-    for (%*ENV<PATH> // q{}).split(':') -> $dir {
+    for (%*ENV<PATH> // q{}).split(path-sep()) -> $dir {
         my $cand = $dir.IO.add('rakuish');
         return $cand.Str if $cand.e;
     }
@@ -288,6 +300,9 @@ our sub rakuish-bin(--> Str) is export {
 }
 
 our sub start-daemon-if-needed(Bool :$silent = False --> Bool) is export {
+    # Windows：daemon 不可用 ⇒ **静默**返回 False（不打印 "daemon failed to
+    # start"，那是噪音）。调用方会自动回退单次引擎进程，功能等价。
+    return False unless daemon-supported();
     return True if daemon-running();
 
     # 清理僵尸（防止上一轮 daemon 被 kill 后文件残留）
@@ -338,6 +353,13 @@ our sub start-daemon-if-needed(Bool :$silent = False --> Bool) is export {
 
 # ── 停 daemon（REPL 退出时清理）──────────────────────────────────────
 our sub stop-daemon(--> Nil) is export {
+    # Windows：从没起过 daemon（见 daemon-supported），只需保证不留僵尸文件。
+    unless daemon-supported() {
+        try { DAEMON-PID.unlink };
+        try { DAEMON-REQ.unlink };
+        try { DAEMON-RESP.unlink };
+        return Nil;
+    }
     # 杀 daemon。PID 文件可能是僵尸（daemon 自己崩了），
     # bash 命令里加 `|| true` 让 kill 失败不抛。
     try {
@@ -584,9 +606,10 @@ our sub run-engine(Str $line, Hash $bodies = Hash.new,
         #   子进程会阻塞等着。
         my $err = $p.err.slurp(:close);
         my $out = $p.out.slurp(:close);
+        my $exit = norm-exitcode($p.exitcode);
         $r = SlowResult.new(
-            :code($p.exitcode),
-            :found($p.exitcode != 127),
+            :code($exit),
+            :found($exit != 127),
             :passed(True),
             :out($out ~ $err),
             :stdout($out),
@@ -596,7 +619,8 @@ our sub run-engine(Str $line, Hash $bodies = Hash.new,
     else {
         # 直通路径：**不接返回值** —— 继承 fd1，保留流式与 ANSI。
         my $p = $stdin-fh.defined ?? &CORE::run(@argv, :in($stdin-fh)) !! &CORE::run(@argv);
-        $r = SlowResult.new(:code($p.exitcode), :found($p.exitcode != 127));
+        my $exit = norm-exitcode($p.exitcode);
+        $r = SlowResult.new(:code($exit), :found($exit != 127));
     }
 
     # 会话变量同步：引擎跑完后的环境 → 我们的会话表

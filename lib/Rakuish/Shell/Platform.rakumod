@@ -20,6 +20,48 @@ our sub default-shell-backend(--> Str) is export {
     return 'native';
 }
 
+# 绝对路径统一入口（返回 IO::Path，供后续 .parent 链使用）。
+#
+# ⚠ Windows 坑（实测 Rakudo 2026.09）：`"C:\a\b".IO.absolute.Str` 得到的是
+#   **反斜杠 Str**，再喂回 `.IO` 时 `C:` 会被当成 URI scheme 吃掉 ⇒ 路径变成
+#   `\a\b`（盘符丢失）。所以这里先把反斜杠规范成正斜杠再解析。
+#   `.parent` 链全程保持 IO::Path，不经过 Str 往返，盘符就不会掉。
+our sub abs-io(Str $p --> IO::Path) is export {
+    my $q = $p;
+    $q = $q.subst('\\', '/', :g) if $*DISTRO.is-win;
+    $q.IO.absolute.IO
+}
+
+# PATH 的分隔符：POSIX `:` / Windows `;`
+our sub path-sep(--> Str) is export { $*DISTRO.is-win ?? ';' !! ':' }
+
+# 常驻 shell daemon 是否可用。
+# daemon 的启动 / 探活 / 关闭全是 POSIX 原语：
+#   启动 `nohup … >/dev/null 2>&1 &`、探活 `kill -0 <pid>`、关闭 `kill <pid>`。
+# Windows 没有 nohup / `&` / /dev/null / kill ⇒ 一律不可用，
+# 调用方（start-daemon-if-needed / daemon-running / stop-daemon）应**静默**
+# 退化成「每条命令起一次引擎进程」——功能完全等价，只多约 200ms 进程启动。
+our sub daemon-supported(--> Bool) is export { !$*DISTRO.is-win }
+
+# 进程退出码归一化。
+# Windows 把进程退出码当 **32 位无符号**返回：命令不存在时 MoarVM 拿到
+# `0xFFFFFFF0`（4294967280），POSIX 上同一情形是 -16 或 127。
+# 不归一的话 REPL 会显示 `〔!nosuchcmd〕exit 4294967280`，用户完全看不懂。
+our sub norm-exitcode(Int $code --> Int) is export {
+    return $code if $code >= 0 and $code <= 0x7FFFFFFF;
+    return $code - 0x100000000 if $code > 0x7FFFFFFF;
+    $code;
+}
+
+# 引擎解释器：POSIX 上让 Engine 走 rakupp/moar 候选链（见 engine-interpreter），
+# Windows 上没有 rakupp / rakubrew 那套布局，直接用**当前正在跑的** raku。
+our sub default-interpreter(--> Str) is export {
+    return q{} unless $*DISTRO.is-win;
+    my $exe = ($*EXECUTABLE // q{}).Str;
+    return $exe if $exe.chars && $exe.IO.e;
+    return q{};
+}
+
 our sub shell-binary(Str $backend --> List) is export {
     given $backend {
         when 'bash'  { return ['bash', '-c'] }

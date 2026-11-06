@@ -107,7 +107,7 @@ sub exec-native-windows(List $plans, Bool $negated, Bool $capture,
         :env(%env),
     );
 
-    my $exit = $p.exitcode // 0;
+    my $exit = norm-exitcode($p.exitcode // 0);
     my $out  = ($p.out.slurp(:close) // q{}).Str;
     my $err  = ($p.err.slurp(:close) // q{}).Str;
 
@@ -432,9 +432,15 @@ sub exec-native(List $plans, Bool $negated, Bool $capture,
     return Rakuish::Shell::Posix::exec-native($plans, $negated, $capture, :envover(%$envover));
 }
 
-# exec-fast: 单命令、无重定向、不捕获的快路径
-# 先走 builtin 拦截（跨平台零依赖），再走 run()（POSIX 外部命令）
-sub exec-fast(List $argv --> SlowResult) {
+# exec-fast: 单命令、无重定向的快路径
+# 先走 builtin 拦截（跨平台零依赖），再走 run()（外部命令）
+#
+# ⚠ `:$capture` 必须支持（2026-11-06 Windows 接管时补）：脚本模式 /
+#   REPL 捕获分支以前**不进快路径**（见 run-shell-line 的条件），一路落到
+#   exec-native → Windows 上 native 后端没有 shell 外包 ⇒ 连 `echo hi`
+#   都返回 127「native 后端在 Windows 上需要 shell 外包」。
+#   builtin 本来就是进程内纯 Raku 计算，捕获与否只影响输出去处，不影响语义。
+sub exec-fast(List $argv, Bool :$capture = False --> SlowResult) {
     if $argv.elems == 0 {
         return SlowResult.new(:code(0), :found(True));
     }
@@ -443,9 +449,15 @@ sub exec-fast(List $argv --> SlowResult) {
     my $name = $argv[0];
     my @bargs = $argv[1..*];
     if is-builtin-tool($name) {
-        my %r = run-builtin-tool($name, @bargs);
-        # run-builtin-tool 直接 say 了输出（非捕获模式），这里只返回退出码
-        return SlowResult.new(:code(%r<code> // 0), :found(True));
+        my %r = run-builtin-tool($name, @bargs, :$capture);
+        my $code = %r<code> // 0;
+        # run-builtin-tool 在非捕获模式自己 say/stderr 输出；
+        # 捕获模式把正文带回去，交给调用方拼进 acc-out
+        return $capture
+            ?? SlowResult.new(:code($code), :found(True),
+                              :stdout(%r<stdout> // q{}),
+                              :stderr(%r<stderr> // q{}))
+            !! SlowResult.new(:code($code), :found(True));
     }
 
     # ── exit 内建：设置会话退出码（不杀进程）──
@@ -455,15 +467,22 @@ sub exec-fast(List $argv --> SlowResult) {
     }
 
     # ── 外部命令：run() 执行 ──
+    my $p;
     my $code = try {
-        my $p = run(@$argv);
-        $p.exitcode // 0;
+        $p = $capture ?? run(@$argv, :out, :err) !! run(@$argv);
+        # Windows 的退出码是 32 位无符号（不存在命令 → 4294967280），
+        # 必须归一化，否则 REPL 里显示的退出码完全看不懂。
+        norm-exitcode($p.exitcode // 0);
     };
     if $! {
         try { $*ERR.print($argv[0] ~ ": command not found\n") };
         return SlowResult.new(:code(127), :found(False));
     }
-    SlowResult.new(:code($code), :found(True))
+    return SlowResult.new(:code($code), :found(True)) unless $capture;
+    # ⚠ slurp 顺序：先 err 后 out（同 run-engine，防写满管道阻塞）
+    my $err = $p.err.slurp(:close);
+    my $out = $p.out.slurp(:close);
+    SlowResult.new(:code($code), :found(True), :stdout($out), :stderr($err));
 }
 
 our sub run-shell-line(Str $line, Hash $bodies = Hash.new,
@@ -777,13 +796,19 @@ our sub run-shell-line(Str $line, Hash $bodies = Hash.new,
             last;          # 中止整行（后面的 pipeline 都不跑）
         }
 
-        # 快路径：单命令、无重定向、且不捕获
-        if @plans.elems == 1 and @plans[0].redirs.elems == 0 and !$capture {
-            my $r = exec-fast(@plans[0].argv);
+        # 快路径：单命令、无重定向（捕获 / 不捕获都走）
+        # ⚠ 捕获也必须进快路径：脚本模式与 `:capture(True)` 的调用方
+        #   以前全落到 exec-native，Windows 上 native 后端直接 127。
+        if @plans.elems == 1 and @plans[0].redirs.elems == 0 {
+            my $r = exec-fast(@plans[0].argv, :$capture);
             $code = $r.code;
             $found = $r.found;
             # 会话退出码：每条 pipeline 执行完就更新（bash 语义）
             set-last-status($code);
+            if $capture {
+                $acc-out ~= ($r.stdout // q{});
+                $acc-err ~= ($r.stderr // q{});
+            }
             next;
         }
         my $r = exec-native(@plans, $pl.negated, $capture);

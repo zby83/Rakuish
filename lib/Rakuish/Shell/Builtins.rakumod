@@ -82,8 +82,13 @@ sub builtin-pwd() {
 }
 
 # ── ls / ll ───────────────────────────────────────────────────────
+# ⚠ 必须吃掉 `--color=…` 这类选项：REPL 在支持彩色的终端上会给 ls 注入
+#   `--color=always`（见 bin/rakuish 的着色包装），以前 builtin-ls 把
+#   第一个参数无条件当目录 ⇒ `ls: --color=always: No such directory`、
+#   退出码 1。Windows 上尤其明显，因为 ls 没有外部实现可回退。
 sub builtin-ls(@args) {
-    my Str $dir = @args.elems > 0 ?? @args[0].Str !! $*CWD.Str;
+    my @rest = @args.grep({ !$_.Str.starts-with('-') || $_.Str eq '-' });
+    my Str $dir = @rest.elems > 0 ?? @rest[0].Str !! $*CWD.Str;
     if !$dir.IO.e { return (1, "ls: $dir: No such directory\n") }
     if !$dir.IO.d { return (1, "ls: $dir: Not a directory\n") }
     my @entries = $dir.IO.dir.sort(*.basename);
