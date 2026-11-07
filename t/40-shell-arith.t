@@ -1,4 +1,10 @@
 use lib 'lib';
+# ── API v2 说明 ──────────────────────────────────────────────
+# ⚠ API v2：本文件守护的是 **v1 旧栈（legacy）** 的语义细节（$(( )) 算术展开）。
+#   v2 起默认走新栈，这些细节尚未在 v2 对齐，因此本文件显式锁在 legacy 上，
+#   保证回退通道（RAKUISH_PARSER=legacy）始终被测到。v1 语义迁到 v2 时删掉这两行。
+%*ENV<RAKUISH_PARSER> = 'legacy';
+
 use Test;
 use Rakuish::Shell::Lexer;
 use Rakuish::Shell::Parser;

@@ -17,6 +17,23 @@ shell 语义（展开 / 管道 / heredoc / glob / 算术）在**独立的引擎�
 | 输入求值语言 | **Raku** | 裸输入走 Raku；`!` / `` `cmd` `` / auto-shell 才走 shell | 决定一行输入交给谁 |
 | shell 后端 | **bash** | `%shell bash\|native`、`!@bash …` / `!@native …` | 只影响 `!`、反引号、auto-shell；**不影响裸输入的 Raku 求值** |
 
+## API 版本（v2）
+
+| 项 | 值 |
+|---|---|
+| META6 `api` | **2**（v0.27.0 起） |
+| 默认执行栈 | **新栈（v2）**：`Parser → AST → Executor → Builtin` |
+| 回退通道 | `RAKUISH_PARSER=legacy`（别名 `v1`）⇒ 旧栈原样接管 |
+| 开关优先级 | 环境变量 > `%config<parser>` > 默认 `new` |
+
+v2 起 `run-shell-line` 默认走新栈；旧栈代码整条保留，`t/22、35、36、39、40、42、47`
+显式锁在 legacy 上，保证回退通道始终被测到。新栈契约由 `t/54`（栈开关）与
+`t/55`（API v2 契约）守护。
+
+v1 → v2 **尚未对齐**的语义（目前仍只在 legacy 路径上）：`ls` 着色与 `!ls` 直通、
+shell 会话变量跨格、`$(( ))` 算术展开、`$?` / `$$` / `$0` 与 brace 展开、
+引擎进程协议、`run` 结果渲染里的 stderr 分离。
+
 ## 当前状态
 
 **主线是 Raku 实现**（`lib/` + `bin/rakuish`）—— 2026-10-30 定案（依据见

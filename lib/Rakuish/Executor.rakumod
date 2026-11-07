@@ -422,6 +422,13 @@ class Executor is export {
             last unless $status.success;
         }
         $!last-value = $value;
+
+        # ⚠ 对象管道的末值必须落地：不 emit 就等于管道「算完了但看不见」。
+        #   末段显式重定向时写文件（同 dispatch 的语义），否则落 stdout/捕获缓冲。
+        my SimpleCommand $last-cmd = @cmds[*-1];
+        if self.has-stdout-redirect($last-cmd) { self.write-redirect($last-cmd, $value) }
+        elsif $status.success { self.emit($value) }
+
         $status;
     }
 }
