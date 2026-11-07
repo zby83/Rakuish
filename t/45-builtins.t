@@ -21,6 +21,17 @@ use Rakuish::Shell::Session;
 
 my $start = $*CWD.Str;
 
+# ⚠ 跨平台：本文件原本写死 POSIX 路径（`/tmp`、`/etc/hostname`、`ls`）。
+#   v0.26.0 的既定承诺是 native 后端也要能在 Windows 跑，所以这些断言改成
+#   取**宿主等价物**，而不是整段 skip（否则等于在 Windows 上丢掉覆盖）：
+#   · 临时目录 → `$*TMPDIR`（两边都有，且一定存在）
+#   · 普通文件 → 本测试文件自身（一定存在、一定不是目录）
+#   · 探测命令 → Windows 用 `whoami`（system32 里必有），POSIX 用 `ls`
+my $WIN        = $*DISTRO.is-win;
+my $tmp-dir    = $*TMPDIR.absolute.Str;
+my $plain-file = $?FILE.IO.absolute.Str;
+my $probe-cmd  = $WIN ?? 'whoami' !! 'ls';
+
 class Sink {
     has @.lines;
     method say($s --> Nil) { @.lines.push: $s.Str; Nil }
@@ -52,7 +63,14 @@ class ErrSink {
 }
 
 {
-    my $fh = open('/dev/null');
+    # ⚠ 两个坑：
+    #   1. Windows 没有 `/dev/null`（Raku 会拼成 `C:\dev\null` 然后 open 失败）；
+    #   2. 也不能用等价设备名 `NUL` —— Raku 把它当**控制台设备**，`$fh.t` 返回 True，
+    #      于是"非 tty 不打印提示语"这条断言直接测不出真语义。
+    #   ⇒ 用一个**真的空普通文件**：`.t` 必为 False，且读一次就 EOF（等价 /dev/null）。
+    my $empty = $*TMPDIR.add("rk-t45-empty-{$*PID}.txt");
+    $empty.spurt(q{});
+    my $fh = open($empty);
     temp $*IN  = $fh;
     temp $*ERR = ErrSink.new;
     my %h = read-into('-p', 'P: ', 'v');
@@ -74,18 +92,18 @@ is builtin-name('export A="x y"'), 'export','双引号里的空格不算元字�
 # ── 2. pwd / cd ────────────────────────────────────────────────────
 is pwd(), $*CWD.absolute.Str, 'pwd 就是宿主的 cwd';
 
-my %cd = cd-into('/tmp');
+my %cd = cd-into($tmp-dir);
 is %cd<code>, 0, 'cd /tmp 成功';
-is $*CWD.Str, '/tmp', 'cwd 真的切了（宿主进程级）';
-ok %cd<out>.contains('cd → /tmp'), '给人看的提示';
+is $*CWD.resolve.Str, $*TMPDIR.resolve.Str, 'cwd 真的切了（宿主进程级）';
+ok %cd<out>.contains('cd → '), '给人看的提示';
 ok %cd<ui>, '这条输出标记为 ui（脚本模式静音）';
-is %*ENV<PWD>, '/tmp', 'PWD 同步进 %*ENV（引擎继承得到）';
+is (%*ENV<PWD> // q{}), $*CWD.absolute.Str, 'PWD 同步进 %*ENV（引擎继承得到）';
 
 my %bad = cd-into('/no/such/dir/xyz');
 is %bad<code>, 1, '不存在的目录 ⇒ 退出码 1';
 ok %bad<err>.contains('没有这个目录'), '不存在的目录：给一句人话';
 
-my %file = cd-into('/etc/hostname');
+my %file = cd-into($plain-file);
 is %file<code>, 1, '文件不是目录 ⇒ 退出码 1';
 ok %file<err>.contains('不是目录'), '说清楚是"不是目录"';
 
@@ -137,8 +155,8 @@ is expand-alias('hi'), 'hi', '别名没了就不再展开';
 is unalias-def('nope')<code>, 1, '删不存在的别名 ⇒ 退出码 1';
 
 # ── 6. type ────────────────────────────────────────────────────────
-ok type-of('ls').chars > 0, 'ls 找得到';
-ok type-of('ls').ends-with('ls'), '返回的是路径';
+ok type-of($probe-cmd).chars > 0, '命令找得到';
+ok type-of($probe-cmd).ends-with($probe-cmd ~ ($WIN ?? '.exe' !! '')), '返回的是路径';
 ok type-of('cd').contains('内建'), 'cd 认成内建';
 is type-of('绝对不存在的命令-xyzzy'), q{}, '找不到 ⇒ 空串';
 
@@ -151,17 +169,17 @@ is finish-exit()<code>, 0, '无参 ⇒ 0';
 is finish-exit('abc')<code>, 2, '非数字 ⇒ 2（bash 用法错误的约定）';
 
 # ── 8. test / [ ────────────────────────────────────────────────────
-ok test-args('-d', '/tmp'),           '-d 目录';
-nok test-args('-d', '/etc/hostname'), '-d 对文件为假';
-ok test-args('-f', '/etc/hostname'),  '-f 普通文件';
-ok test-args('-e', '/tmp'),           '-e 存在';
+ok test-args('-d', $tmp-dir),           '-d 目录';
+nok test-args('-d', $plain-file), '-d 对文件为假';
+ok test-args('-f', $plain-file),  '-f 普通文件';
+ok test-args('-e', $tmp-dir),           '-e 存在';
 nok test-args('-e', '/no/such'),      '-e 不存在';
 ok test-args('-z', q{}),              '-z 空串';
 ok test-args('-n', 'x'),              '-n 非空';
 ok test-args('a', '=', 'a'),          '字符串相等';
 nok test-args('a', '!=', 'a'),        '字符串不等（假）';
 ok test-args('2', '-lt', '10'),       '整数比较（不是字符串比较）';
-ok test-args('!', '-d', '/etc/hostname'), '! 取反';
+ok test-args('!', '-d', $plain-file), '! 取反';
 ok test-args('-d', '/tmp', ']'),      '`[` 的收尾 ] 被吃掉';
 
 # ── 9. source ──────────────────────────────────────────────────────

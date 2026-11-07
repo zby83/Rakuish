@@ -254,7 +254,12 @@ our $SHELL-PID = 0;
 
 our sub shell-pid(--> Int) is export {
     if $SHELL-PID == 0 {
-        $SHELL-PID = c-getpid();
+        # ⚠ Windows 没有 libc 的 getpid 符号：NativeCall 是**调用时**才解析符号，
+        #   一调就在 Dispatcher 里抛（不是返回 0，`try` 之外整行崩）。
+        #   Rakudo 自己维护了 `$*PID`（当前进程 PID），语义与 `$$` 完全一致：
+        #   Rakuish 的 shell 就是它自己。
+        my $pid = $*DISTRO.is-win ?? ($*PID // 0).Int !! c-getpid();
+        $SHELL-PID = $pid if $pid > 0;
     }
     $SHELL-PID
 }

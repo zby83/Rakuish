@@ -13,6 +13,23 @@ use Test;
 
 plan 12;
 
+# ── 跨平台递归删目录 ────────────────────────────────────────────────
+# 原来这里直接 `shell("rm -rf ...")` —— Windows 上没有 rm，`shell` 拿到的是一条
+# 跑不起来的命令（还连带刷 "uninitialized value @!args / $!path" 告警），临时
+# 目录永远删不掉。按平台挑命令。
+# 用纯 Raku 递归删（不 shell 出去）：`shell` 在 Windows 上照样按 `/bin/sh` 去找
+# 解释器，实测直接 "Failed to spawn process" —— 干脆不依赖任何外部命令。
+sub clean-dir(IO::Path $d) {
+    return unless $d.e;
+    if $d.d {
+        for $d.dir -> $e { clean-dir($e) }
+        try { $d.rmdir }
+    }
+    else {
+        try { $d.unlink }
+    }
+}
+
 my $root = $?FILE.IO.dirname.IO.parent;
 my @base = ($*EXECUTABLE.Str, '-I', $root.add('lib').Str,
             $root.add('bin/rakuish').Str);
@@ -43,7 +60,7 @@ sub fresh-dir(--> IO::Path) {
     my %r = run-file(@lines.join ~ 'say "done";' ~ "\n");
     is %r<code>, 0, '追加写脚本正常结束';
     is $log.IO.lines.elems, 5, '5 格副作用只落 5 行（不再 1+2+…+n 重放）';
-    shell("rm -rf {$d.Str}");
+    clean-dir($d);
 }
 
 # ── 2. 幂等：mkdir 出来的目录不会被后续格重放覆盖/重建 ──
@@ -52,13 +69,16 @@ sub fresh-dir(--> IO::Path) {
     my $t = $d.add('target');
     my %r = run-file(
         "mkdir '{$t.Str}';\n" ~
-        "!touch {$t.Str}/x\n" ~
+        # 探针命令要跨平台：原来写 `!touch`，Windows 上没有 touch
+        # （exit -16），文件建不出来，断言就永远是 no。用 `echo` + 重定向 ——
+        # 落盘这一步不依赖任何外部程序，两边语义一致。
+        "!echo x > {$t.Str}/x\n" ~
         "my \$ok = ('{$t.Str}/x'.IO.e) ?? 'yes' !! 'no';\n" ~
         "say \$ok;\n"
     );
     is %r<out>, "yes\n", 'mkdir 之后 touch 的文件仍在（无重放）';
     is %r<code>, 0, 'rc 0';
-    shell("rm -rf {$d.Str}");
+    clean-dir($d);
 }
 
 # ── 3. 显式 rename 场景（G3 当初卡住的那类）：先建后改名，终态只要一个文件 ──
@@ -74,7 +94,7 @@ sub fresh-dir(--> IO::Path) {
     );
     is %r<out>, "a-gone\nb-here\n", 'rename 之后 a 不再被重建';
     is $d.add('a.txt').e, False, '磁盘上确实没有 a.txt';
-    shell("rm -rf {$d.Str}");
+    clean-dir($d);
 }
 
 # ── 4. O(n) 而不是 O(n²)：40 格追加，正好 40 行 ──
@@ -85,7 +105,7 @@ sub fresh-dir(--> IO::Path) {
     my %r = run-file(@cells.join);
     is $log.IO.lines.elems, 40, '40 格追加正好 40 行';
     is %r<code>, 0, 'rc 0';
-    shell("rm -rf {$d.Str}");
+    clean-dir($d);
 }
 
 # ── 5. 文件级语义：use v6.d / heredoc / END ──

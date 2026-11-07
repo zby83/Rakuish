@@ -93,6 +93,31 @@ our sub is-exec(IO::Path $p --> Bool) is export {
 
 # 引擎解释器：POSIX 上让 Engine 走 rakupp/moar 候选链（见 engine-interpreter），
 # Windows 上没有 rakupp / rakubrew 那套布局，直接用**当前正在跑的** raku。
+# ── 反斜杠：转义符 vs Windows 路径分隔符 ────────────────────────────
+#
+# bash 语义里裸位置的 `\` 是**转义符**（`a\ b` 是一个词）。但 Windows 的
+# 原生路径分隔符也是 `\` —— 于是 `echo hi > C:\Users\a.txt` 按 bash 规则
+# 会被吃成 `C:Usersa.txt`，重定向/参数因此指向一个不存在的路径，而且**静默**
+# 失败（不报错、不建文件），在 Windows 上极难排查。
+#
+# 折中判据（两边语义都保住）：
+#   · 反斜杠后面是**元字符**（空格/引号/`$`/`|`/`&`/`;`/`<`/`>`/`(`/`)`/
+#     `*`/`?`/`[`/`]`/`~`/`#`/`\`/反引号/`{`/`}`）⇒ 仍按 bash **转义**处理，
+#     `echo a\ b`、`echo \*` 这类写法在两个平台上行为一致；
+#   · 后面是**普通字符**（`C:\Users` 的 `U`、`C:\Windows` 的 `W` …）⇒ 当
+#     路径分隔符**原样保留**。
+#
+# `\` 本身是元字符 ⇒ `C:\\x`（真的想写反斜杠）依旧是转义，不会被误判。
+my constant BSL-META = (' ', "\t", '"', "'", '$', '|', '&', ';', '<', '>',
+                        '(', ')', '*', '?', '[', ']', '~', '#', '\\', '`', '{', '}');
+
+# 这个反斜杠该当「Windows 路径分隔符」吗？（是则原样保留，不当转义）
+our sub bsl-path-sep(Str $next --> Bool) is export {
+    return False unless $*DISTRO.is-win;
+    return False unless $next.chars;
+    !($next.substr(0, 1) (elem) BSL-META);
+}
+
 our sub default-interpreter(--> Str) is export {
     return q{} unless $*DISTRO.is-win;
     my $exe = ($*EXECUTABLE // q{}).Str;

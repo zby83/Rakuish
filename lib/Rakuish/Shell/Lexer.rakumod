@@ -1,5 +1,7 @@
 unit module Rakuish::Shell::Lexer;
 
+use Rakuish::Shell::Platform;
+
 # Rakuish::Shell::Lexer —— 外壳层词法（shell-design §4.1）
 #
 # 移植自 v/shell_lexer.v（V 版的 167 行）。**不是逐行翻译**，有两处刻意改动，
@@ -875,6 +877,15 @@ our sub lex(Str $src, Bool :$cmdsub = False --> Lexed) is export {
         # 反斜杠转义：反斜杠 + 任意字符算**同一个词的一部分**
         # （`a\ b` 是一个词，不是两个词）。成对保留，Expand 再剥。
         if $c eq $BSL and $i + 1 < $n {
+            # ⚠ Windows：`C:\Users\a.txt` 的反斜杠是**路径分隔符**，不是转义符
+            #   （判据见 Platform.bsl-path-sep）。否则路径被吃成 `C:Usersa.txt`。
+            if bsl-path-sep(@ch[$i + 1]) {
+                $word-start = $i if not $has-cur;
+                $cur ~= $c;
+                $has-cur = True;
+                $i++;
+                next;
+            }
             $word-start = $i if not $has-cur;
             $cur ~= $c ~ @ch[$i + 1];
             $has-cur = True;

@@ -3,6 +3,7 @@ unit module Rakuish::Shell::Expand;
 use Rakuish::Shell::Lexer;
 use Rakuish::Shell::Session;
 use Rakuish::Shell::Arith;
+use Rakuish::Shell::Platform;
 
 # Rakuish::Shell::Expand —— 外壳层展开（shell-design §4.3）
 #
@@ -879,6 +880,13 @@ our sub expand-frags(Str $s, Hash $over = Hash.new,
         if $c eq $SQUOTE { $mode = 'single'; $q-start = @frags.elems; $i++; next }
         if $c eq $DQUOTE { $mode = 'double'; $q-start = @frags.elems; $i++; next }
         if $c eq $BSL and $i + 1 < $n {
+            # ⚠ Windows 路径分隔符（同 Lexer 处，判据见 Platform.bsl-path-sep）：
+            #   原样保留反斜杠，否则 `C:\Users\a.txt` 会变成 `C:Usersa.txt`。
+            if bsl-path-sep(@ch[$i + 1]) {
+                @frags.push: Frag.new(:text($BSL), :inert(True));
+                $i++;
+                next;
+            }
             # bash：裸位置反斜杠转义**任意**字符，反斜杠本身去掉。
             # 被转义的字符是「被保护」的 ⇒ glob 不生效（`\*` 不是通配）。
             @frags.push: Frag.new(:text(@ch[$i + 1]), :inert(True));

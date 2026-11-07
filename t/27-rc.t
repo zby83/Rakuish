@@ -80,7 +80,9 @@ ok %RC<color>, '文件不存在时回落到默认值';
 # ── 6. rc-history-path ───────────────────────────────────────────────
 %*ENV<RAKUISH_RC>:delete;
 %RC = rc-defaults();
-is rc-history-path().Str, ($*HOME.Str ~ q{/.rakuish-history}), '默认 ~/.rakuish-history';
+# 别把分隔符写死成 `/`：Windows 上家目录拼出来是 `C:\Users\X\.rakuish-history`，
+# 用 IO.add 表达「家目录下的这个文件」，两边都对。
+is rc-history-path().Str, $*HOME.add('.rakuish-history').Str, '默认 ~/.rakuish-history';
 %RC<history> = q{/tmp/some-hist};
 is rc-history-path().Str, q{/tmp/some-hist},          'rc 指定的绝对路径';
 %RC<history> = q{~/.my_hist};

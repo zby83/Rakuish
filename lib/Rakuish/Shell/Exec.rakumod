@@ -231,7 +231,13 @@ sub exec-native-windows(List $plans, Bool $negated, Bool $capture,
             my Str $payload = $fd == 2 ?? $err !! $out;
             if $fd == 2 { $err = q{} } else { $out = q{} }
             try {
-                if $ap { $tg.IO.append($payload) } else { $tg.IO.spurt($payload) }
+                # ⚠ 0.26.x 修真 bug：`IO::Path` **没有** `append` 方法
+                #   （`append` 是 `IO::Handle` 的）。以前写 `$tg.IO.append($payload)`
+                #   会抛 "Cannot resolve caller append(IO::Path:D: Str:D)"，被这一层
+                #   的 try 吞掉 ⇒ `>>` 重定向**从来没生效过**：目标文件不建、内容不写，
+                #   而且一个字都不报（stdout 在那之前就被清空了）。
+                #   改用 `spurt(:append)`：文件不存在时自动创建，存在时追加。
+                if $ap { $tg.IO.spurt($payload, :append) } else { $tg.IO.spurt($payload) }
             }
             CATCH { default { $err = $err ~ "rakuish: 重定向失败：{$tg}\n" } }
         }

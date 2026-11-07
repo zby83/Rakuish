@@ -25,10 +25,13 @@ nok bare-run-src(q{say run 'ls'}),       '当实参传出去 ⇒ 不要糖';
 nok bare-run-src(q{run-this 'ls'}),      '只是前缀像 run 的标识符不算';
 
 # ── ② 渲染 ──────────────────────────────────────────────────────────
-is render-result-out(3, run(q{printf 'a\nb\n'})), "Out[3]:\n  a\n  b",
+# 这里原用 `printf` 造多行/单行/空输出 —— printf 是 POSIX 工具，Windows 上没有，
+# run() 直接拿到 -1/空串，三条断言全红。改用 echo（Rakuish 内建，两边都跑）：
+#   `echo a; echo b` ⇒ 两行；`echo x` ⇒ 一行；`echo` ⇒ 只有一个换行 ⇒ 视作无输出。
+is render-result-out(3, run(q{echo a; echo b})), "Out[3]:\n  a\n  b",
     '多行输出：逐行缩进两格';
-is render-result-out(4, run(q{printf 'x'})), 'Out[4]: x', '单行输出：跟在 Out[n] 后面';
-is render-result-out(5, run(q{printf ''})), 'Out[5]: (无输出)', '无输出给一句人话';
+is render-result-out(4, run(q{echo x})), 'Out[4]: x', '单行输出：跟在 Out[n] 后面';
+is render-result-out(5, run(q{echo})), 'Out[5]: (无输出)', '无输出给一句人话';
 ok render-result-out(6, run(q{echo bad >&2; exit 2})).contains('[退出码 2]'),
     '非零退出码要标出来（不然静默失败）';
 ok render-result-out(7, run(q{echo bad >&2})).contains('stderr: bad'),
