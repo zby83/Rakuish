@@ -181,7 +181,11 @@ subtest '$? 是上一条命令的退出码', {
 # ══════════════════════════════════════════════════════════════════════
 
 subtest 'bash 语义（默认后端）', {
-    is $SHELL-BACKEND, 'bash', '默认后端是 bash';
+    # ⚠ Windows 上默认后端是 **native**（见 Platform.default-shell-backend：
+    #   Windows 没有 bash 的可靠来源，system32\bash.exe 是 WSL 启动器，
+    #   脚本临时文件的路径在 WSL 里不可见 ⇒ 走 bash 后端只会 127）。
+    #   这不是 bug，是既定承诺：Windows 只承诺 native。
+    is $SHELL-BACKEND, ($*DISTRO.is-win ?? 'native' !! 'bash'), '默认后端';
 
     is eng-out('echo {a,b}'), 'a b', 'brace 展开';
     is eng-out('echo $((1+2))'), '3', '算术展开';
@@ -244,6 +248,11 @@ subtest 'native 后端：原生层的能力还在（不是被砍掉）', {
 # ══════════════════════════════════════════════════════════════════════
 
 subtest 'heredoc 穿过引擎', {
+    # ⚠ 显式用 native 后端：上面 ⑦ 把后端切回 bash，而 Windows 上没有可用
+    #   bash（见 ⑰ 的说明）⇒ 不锁后端的话这里测的其实是「bash 在 Windows
+    #   上跑不了」，而不是 heredoc 本身。
+    my $prev-backend = $SHELL-BACKEND;
+    run1('%shell native');
     # 引擎层：正文由调用方给（REPL 侧是「接着读正文行」收集来的）
     my $r = run-engine('cat <<EOF', {'EOF' => "body-line\n"}, :capture(True));
     ok $r.stdout.contains('body-line'), 'heredoc 正文送到了命令';
@@ -253,6 +262,8 @@ subtest 'heredoc 穿过引擎', {
     #   走捕获模式。
     my $o = runN('! --numbers cat <<EOF', 'body-line2', 'EOF');
     ok $o.contains('body-line2'), 'REPL 收集的正文送到了命令';
+    # 恢复现场（不写死 bash：Windows 的默认后端是 native）
+    run1('%shell ' ~ $prev-backend);
 }
 
 # ══════════════════════════════════════════════════════════════════════
@@ -278,10 +289,17 @@ subtest 'split-backend-prefix：前缀怎么切', {
 }
 
 subtest 'REPL 端到端：逐行委托', {
+    my $before = $SHELL-BACKEND;
     # ⚠ `!cmd` 是**直通**模式（输出直接写终端）⇒ 要断言输出内容
     #   就用 `--numbers`（走捕获模式）。
-    ok run1('! --numbers @bash echo from-bash').contains('from-bash'),
-        '`!@bash` 走 bash 后端';
+    #   `@bash` 这一项在 Windows 上跳过：没有可用 bash（见 ⑰）。
+    if $*DISTRO.is-win {
+        skip 'Windows 无可用 bash（既定承诺：只承诺 native）', 1;
+    }
+    else {
+        ok run1('! --numbers @bash echo from-bash').contains('from-bash'),
+            '`!@bash` 走 bash 后端';
+    }
     ok run1('! --numbers @native echo from-raku').contains('from-raku'),
         '`!@native` 走 native 后端';
 
@@ -290,7 +308,7 @@ subtest 'REPL 端到端：逐行委托', {
         '反引号里也认后端前缀';
 
     # ⚠ **逐行委托不改全局后端** —— 这是「逐行」的意义
-    is $SHELL-BACKEND, 'bash', '逐行委托之后默认后端没变';
+    is $SHELL-BACKEND, $before, '逐行委托之后默认后端没变';
 }
 
 subtest 'native 后端不支持 ⇒ 退出码 2 + 委托提示', {
@@ -301,9 +319,16 @@ subtest 'native 后端不支持 ⇒ 退出码 2 + 委托提示', {
     ok $r.stderr.contains('@bash'), '并给出委托办法';
 
     # ⚠ 同一个命令给 bash 后端 ⇒ **正常跑**（语义 100% 准）
-    my $b = run-engine('cd /tmp && echo x', :capture(True), :backend('bash'));
-    is $b.code, 0, 'bash 后端跑同一个命令 ⇒ 退出码 0';
-    is $b.stdout.trim, 'x', '输出也对';
+    #   Windows 上没有可用的 bash（system32\bash.exe 只是 WSL 启动器，
+    #   脚本临时文件在 WSL 侧不可见）⇒ 这段在 Windows 上跳过。
+    if $*DISTRO.is-win {
+        skip 'Windows 无可用 bash（既定承诺：只承诺 native）', 2;
+    }
+    else {
+        my $b = run-engine('cd /tmp && echo x', :capture(True), :backend('bash'));
+        is $b.code, 0, 'bash 后端跑同一个命令 ⇒ 退出码 0';
+        is $b.stdout.trim, 'x', '输出也对';
+    }
 
     # REPL 层：退出码非 0 ⇒ 摘要行里能看到 `exit 2`
     ok run1('! @native cd /tmp && echo x').contains('exit 2'),

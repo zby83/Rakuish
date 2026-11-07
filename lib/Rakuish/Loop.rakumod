@@ -1303,7 +1303,7 @@ our sub executable-in-path(Str $name --> Str) is export {
     my @cands = $win
         ?? ($name.IO.extension ?? ($name,) !! ($name, |exec-extensions().map({ $name ~ '.' ~ $_ })))
         !! ($name,);
-    for (%*ENV<PATH> // q{}).split(path-sep()).grep(*.chars) -> $dir {
+    for env-path().split(path-sep()).grep(*.chars) -> $dir {
         for @cands -> $cand {
             my $p = $dir.IO.add($cand);
             return $p.Str if is-exec($p);
@@ -2152,9 +2152,9 @@ our sub reset-command-cache(--> Nil) is export {
 }
 
 sub shell-command-names(--> List) {
-    my $path = (%*ENV<PATH> // q{}).Str;
+    my $path = env-path();
     return %CMD-CACHE{$path}.List if %CMD-CACHE.EXISTS-KEY($path);
-    my @dirs = $path.split(q{:}).grep(*.chars);
+    my @dirs = $path.split(path-sep()).grep(*.chars);
     my %seen;
     for @dirs -> $d {
         my $p = $d.IO;

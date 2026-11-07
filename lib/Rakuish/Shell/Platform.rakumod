@@ -35,6 +35,21 @@ our sub abs-io(Str $p --> IO::Path) is export {
 # PATH 的分隔符：POSIX `:` / Windows `;`
 our sub path-sep(--> Str) is export { $*DISTRO.is-win ?? ';' !! ':' }
 
+# PATH 的值（大小写不敏感）。
+#
+# ⚠ Windows 坑（实测 Rakudo 2026.09）：`%*ENV` 的键是 Windows 环境块里的**原样**
+#   拼写，`Path` 而不是 `PATH`。写 `%*ENV<PATH>` 得到的是空串（不是 Nil），
+#   `// q{}` 兜不住 ⇒ 所有 PATH 扫描（命令回退 / 补全 / 内建 which）**静默**失效，
+#   表现成「命令明明装了却找不到」，排查时极难定位。
+our sub env-path(--> Str) is export {
+    my $v = %*ENV<PATH>;
+    return $v.Str if $v.defined && $v.Str.chars;
+    for %*ENV.kv -> $k, $val {
+        return $val.Str if $k.uc eq 'PATH' && $val.defined;
+    }
+    q{}
+}
+
 # 常驻 shell daemon 是否可用。
 # daemon 的启动 / 探活 / 关闭全是 POSIX 原语：
 #   启动 `nohup … >/dev/null 2>&1 &`、探活 `kill -0 <pid>`、关闭 `kill <pid>`。

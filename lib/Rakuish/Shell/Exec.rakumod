@@ -59,6 +59,23 @@ sub flush-stdio() {
     Nil
 }
 
+# 子进程该拿到的环境：引擎自己的 %*ENV + **会话变量**。
+#
+# ⚠ 为什么必须有（2026-11-06 Windows 验证发现）：
+#   `export X=v` / `X=v` 落到的是**会话表**（Rakuish::Shell::Session），
+#   不在 %*ENV 里。以前 exec-fast / exec-native-windows 直接
+#   `run(@$argv)`（不传 :env）⇒ 子进程只看到引擎启动时的环境，
+#   `printenv X`、`git` 读 GIT_* 之类全部看不到用户设的值
+#   （t/42「会话变量能传到子进程」就是这条红的）。
+sub session-env(--> Hash) {
+    my %env = %*ENV;
+    for var-names() -> $n {
+        my $v = get-var($n);
+        %env{$n} = $v if $v.defined;
+    }
+    %env
+}
+
 # 捕获用的临时文件序号（同进程内递增，避免同名）
 our $CAP-SEQ = 0;
 our $HD-SEQ = 0;
@@ -77,46 +94,174 @@ if !$*DISTRO.is-win {
 # 只有 POSIX 平台 import Posix 模块提供真 exec-native
 # Windows 上这两个函数定义跨平台版本
 
-# exec-native 必须有 Windows 版本 —— POSIX posix_spawnp 不能用
-# 策略：把 parsed pipeline 重新拼成命令字符串，外包给 shell（cmd.exe 或 bash）
+# exec-native 必须有 Windows 版本 —— POSIX posix_spawnp 不能用。
+#
+# ⚠ 以前这里是「把整条流水线拼成一行字符串，外包给 cmd/bash」——
+#   那条路在 Windows 上是**死的**：`default-shell-backend()` 在 Windows 返回
+#   `native`，`shell-binary('native')` 返回空列表 ⇒ 直接 127
+#   （"native 后端在 Windows 上需要 shell 外包"）。于是带着重定向的
+#   `echo oops >&2`、任何管道 `ls | head`、heredoc `cat <<EOF` 在 Windows 上
+#   全都不工作（t/42 的第 4/13/14 项）。
+#
+# ⚠ 而且「外包给 cmd.exe」这条思路本身就不对：cmd 里没有 cat/head/grep，
+#   也没有 bash 的语义 ⇒ 拼出来的命令在 cmd 下只会 127。
+#
+# ⇒ 现在改成**纯 Raku 实现**：逐段跑（内建用 run-builtin-tool，外部命令用 run），
+#   段间用字符串做管道（REPL 场景下数据量小，够用且不会死锁 —— POSIX 版用
+#   临时文件收 stdout 也是同样的取舍），重定向按 bash 语义落地。
 sub exec-native-windows(List $plans, Bool $negated, Bool $capture,
                         Hash :$envover = Hash.new --> SlowResult) {
-    # 把 Plan 列表转回命令行字符串
-    my @cmd-strings = $plans.map({
-        my @a = .argv;    # $_ 是当前 Plan
-        @a.map({ shell-quote($_) }).join(' ')
-    });
-    my $cmd-line = @cmd-strings.join(' | ');
+    my $n = $plans.elems;
+    return SlowResult.new(:code(0), :found(True)) if $n == 0;
 
-    # 构造完整 shell 命令
-    my @b = shell-binary($*DISTRO.is-win ?? default-shell-backend() !! 'bash');
-    if @b.elems < 2 {
-        # native backend on Windows without shell —— 直接报错
-        return SlowResult.new(:code(127), :found(False),
-                              :stderr("native 后端在 Windows 上需要 shell 外包（cmd.exe 或 bash）\n"));
+    # 环境：引擎自己的 + 调用方给的覆盖（会话变量由调用方拼进 $envover）
+    # ⚠ `%hash.kv` 返回的是**平铺的 (k, v, k, v …)**，不是 Pair 列表 ——
+    #   以前写成 `for $envover.kv { %env{$_.key} = ... }` 会直接炸
+    #   （No such method 'key' for string 'HOMEPATH'）⇒ 必须走 `.pairs`。
+    my %env = %*ENV;
+    for $envover.pairs -> $p { %env{$p.key} = $p.value }
+
+    my $stdin-str = Any;      # Any = 没有上游数据（继承 / 来自重定向文件）
+    my $acc-out   = q{};
+    my $acc-err   = q{};
+    my $code      = 0;
+    my $found     = False;
+
+    for (0 ..^ $n) -> $i {
+        my $plan = $plans[$i];
+        my @argv = @($plan.argv);
+        my $is-last = ($i == $n - 1);
+
+        # ── 重定向分类 ─────────────────────────────────────────
+        my $in-target = Any;
+        my @out-redirs;    # 每项：(fd, target, append)
+        my $merge-err = False;   # `2>&1`：stderr 并进 stdout
+        my $out-to-err = False;  # `>&2`：stdout 并进 stderr
+        for @($plan.redirs) -> $r {
+            my Str $k = $r.kind;
+            if $k eq 'in' {
+                $in-target = $r.target;
+            }
+            elsif $k eq 'out' or $k eq 'append' {
+                @out-redirs.push: ($r.fd, $r.target, ($k eq 'append'));
+            }
+            elsif $k eq 'dup' {
+                # ⚠ 两个方向都得认：`2>&1`（stderr→stdout）与 `>&2`（stdout→stderr）。
+                #   以前只判了 `2>&1` ⇒ `echo oops >&2` 的 oops 跑到 stdout 去了
+                #   （t/42 第 4 项「stderr 拿到了」就是这么红的）。
+                $merge-err  = True if $r.fd == 2 and $r.dup-fd == 1;
+                $out-to-err = True if $r.fd == 1 and $r.dup-fd == 2;
+            }
+        }
+
+        # stdin：重定向文件优先，其次上游管道
+        my $input = $in-target.defined
+            ?? (try { $in-target.IO.slurp } // q{})
+            !! $stdin-str;
+
+        # ── 执行这一段 ─────────────────────────────────────────
+        my ($c, $out, $err);
+        my Str $name = @argv.elems ?? @argv[0].Str !! q{};
+        if @argv.elems == 0 {
+            ($c, $out, $err) = (0, q{}, q{});
+        }
+        elsif $name eq 'exit' {
+            # 与 exec-fast 的 exit 分支一致：只回传退出码，不杀进程
+            my Str $arg = @argv.elems > 1 ?? @argv[1].Str.trim !! '0';
+            if $arg ~~ /^ '-'? \d+ $/ {
+                ($c, $out, $err) = ($arg.Int % 256, q{}, q{});
+            }
+            else {
+                ($c, $out, $err) = (2, q{}, "exit: {$arg}：需要数字参数\n");
+            }
+        }
+        elsif is-builtin-tool($name) {
+            # 内建：stdin 用**局部 `$*IN` 影子**喂进去 —— builtin-cat 无参数时
+            # 读的就是 `$*IN`，这样不用改 Builtins 的签名。
+            my %r;
+            my $tmp = q{};
+            if $input.defined and $input.chars {
+                $tmp = write-temp-text($input);
+            }
+            if $tmp ne q{} and $tmp.IO.e {
+                my $*IN = $tmp.IO.open(:r);
+                %r = run-builtin-tool($name, @argv[1 .. *], :env(%env), :capture(True));
+                try { $*IN.close };
+                try { $tmp.IO.unlink };
+            }
+            else {
+                %r = run-builtin-tool($name, @argv[1 .. *], :env(%env), :capture(True));
+            }
+            ($c, $out, $err) = (%r<code> // 0, %r<stdout> // q{}, %r<stderr> // q{});
+        }
+        else {
+            my $proc;
+            my $ok = True;
+            try {
+                CATCH { default { $ok = False } }
+                $proc = $input.defined
+                    ?? run(@argv, :in($input.Str), :out, :err, :env(%env), :cwd($*CWD.Str))
+                    !! run(@argv, :out, :err, :env(%env), :cwd($*CWD.Str));
+            }
+            if !$ok or !$proc.defined {
+                $c = 127; $out = q{}; $err = $name ~ ": command not found\n";
+            }
+            else {
+                # ⚠ 先 slurp err 再 out（同 exec-fast：防管道缓冲区写满阻塞）
+                $err = (try { $proc.err.slurp(:close) } // q{}).Str;
+                $out = (try { $proc.out.slurp(:close) } // q{}).Str;
+                $c = norm-exitcode($proc.exitcode // 0);
+            }
+        }
+
+        # `2>&1` ⇒ stderr 并进 stdout；`>&2` ⇒ stdout 并进 stderr。
+        # 顺序：先 2>&1 再 >&2（与 bash 左到右生效一致）。
+        if $merge-err {
+            $out = $out ~ $err;
+            $err = q{};
+        }
+        if $out-to-err {
+            $err = $err ~ $out;
+            $out = q{};
+        }
+
+        # ── 重定向落地（后者覆盖前者，与 bash 一致）─────────────
+        for @out-redirs -> $red {
+            my ($fd, $tg, $ap) = @($red);
+            my Str $payload = $fd == 2 ?? $err !! $out;
+            if $fd == 2 { $err = q{} } else { $out = q{} }
+            try {
+                if $ap { $tg.IO.append($payload) } else { $tg.IO.spurt($payload) }
+            }
+            CATCH { default { $err = $err ~ "rakuish: 重定向失败：{$tg}\n" } }
+        }
+
+        # ── 收尾：末段进结果，中间段进下一段的 stdin ─────────────
+        $found = True if $c != 127;
+        if $is-last {
+            $acc-out = $acc-out ~ $out;
+            $acc-err = $acc-err ~ $err;
+            $code = $c;
+        }
+        else {
+            # ⚠ 中间段的 stderr **不进管道**（bash 语义：管道只传 stdout），
+            #   直接并进收集到的 stderr。
+            $acc-err = $acc-err ~ $err;
+            $stdin-str = $out;
+        }
     }
 
-    # 构造完整环境（Exec 里的 make-envp 移走了，简化版）
-    my %env = %*ENV;
-    %env{$_.key} = $_.value for $envover.kv;
+    # `!cmd` ⇒ 退出码取反（bash 语义）
+    if $negated { $code = $code == 0 ?? 1 !! 0 }
 
-    # 外包给 shell
-    my $p = run(@b[0], @b[1], $cmd-line,
-        :out, :err,
-        :cwd($*CWD.Str),
-        :env(%env),
-    );
-
-    my $exit = norm-exitcode($p.exitcode // 0);
-    my $out  = ($p.out.slurp(:close) // q{}).Str;
-    my $err  = ($p.err.slurp(:close) // q{}).Str;
-
-    return SlowResult.new(
-        :code($exit),
-        :found(True),
-        :stdout($out),
-        :stderr($err),
-    );
+    # 直通模式：由本函数自己把输出写到终端（调用方只拿退出码）
+    if !$capture {
+        try { $*OUT.print($acc-out) } if $acc-out.chars;
+        try { $*ERR.print($acc-err) } if $acc-err.chars;
+        return SlowResult.new(:code($code), :found($found));
+    }
+    return SlowResult.new(:code($code), :found($found),
+                          :stdout($acc-out), :stderr($acc-err));
 }
 
 # 简化版 shell-quote（Exec 里没有 —— 简单处理）
@@ -242,6 +387,13 @@ our sub native-supported(Str $line --> Bool) is export {
             }
             # 内建：命令名要看**展开后**的（`$CMD` 也可能是内建）
             my $name = first-word(@raws, %shadow, &default-subst);
+            # ⚠ `exit` 是**已经实现**的内建（exec-fast 里的 exit 分支：
+            #   只回传退出码，不杀进程）⇒ 单条命令时必须放行。以前它躺在
+            #   $SH-BUILTINS 里被一律判"没实现内建"⇒ native 后端连
+            #   `exit 3` 都报不支持退 2，而这是最基础的 shell 语义，
+            #   不该逼用户切 bash（t/42 run-engine 的退出码那条就是这么红的）。
+            #   管道里的 `exit` 仍算不支持 —— bash 里它只结束管道子进程。
+            return True if $name eq 'exit' and @cmds.elems == 1;
             return False if $name (elem) $SH-BUILTINS;
         }
     }
@@ -449,7 +601,9 @@ sub exec-fast(List $argv, Bool :$capture = False --> SlowResult) {
     my $name = $argv[0];
     my @bargs = $argv[1..*];
     if is-builtin-tool($name) {
-        my %r = run-builtin-tool($name, @bargs, :$capture);
+        # ⚠ 必须带 :env(session-env())：内建 printenv/env 读 %*ENV，
+        #   会话变量不在里面 ⇒ `export X=v` 之后 `printenv X` 看不到。
+        my %r = run-builtin-tool($name, @bargs, :$capture, :env(session-env()));
         my $code = %r<code> // 0;
         # run-builtin-tool 在非捕获模式自己 say/stderr 输出；
         # 捕获模式把正文带回去，交给调用方拼进 acc-out
@@ -460,16 +614,32 @@ sub exec-fast(List $argv, Bool :$capture = False --> SlowResult) {
             !! SlowResult.new(:code($code), :found(True));
     }
 
-    # ── exit 内建：设置会话退出码（不杀进程）──
+    # ── exit 内建 ────────────────────────────────────────────────────
+    # ⚠ 这里**绝不能**调 `exit` 函数。以前就是这么写的（注释还写着"不杀进程"，
+    #   实现却直接 `exit $ec`，注释与代码自相矛盾）：
+    #   引擎是**常驻进程**，会话变量、cwd、$? 全活在它里面；为了一条
+    #   `!exit 3` 把引擎杀掉，等于会话整个丢光。而且在 JSON 协议下更糟 ——
+    #   引擎连 `{"rakuish":"done","exit":N}` 都来不及回，客户端只能判失败，
+    #   实测 `run-engine('exit 7')` 拿到的是 **2**（t/42 就是这么红的）。
+    #   正确做法：**只回传退出码**，收不收摊由 REPL / 脚本层自己决定。
+    #   参数校验与报错措辞跟 REPL 侧的 `finish-exit`（Rakuish::Builtins）逐字一致。
     if $name eq 'exit' {
-        my $ec = @bargs[0].Int // 0;
-        exit $ec;  # 直接退出整个进程
+        my Str $arg = @bargs.elems ?? @bargs[0].Str.trim !! '0';
+        unless $arg ~~ /^ '-'? \d+ $/ {
+            return SlowResult.new(:code(2), :found(True),
+                                  :stderr("exit: {$arg}：需要数字参数\n"));
+        }
+        return SlowResult.new(:code($arg.Int % 256), :found(True));
     }
 
     # ── 外部命令：run() 执行 ──
+    # ⚠ 必须显式 :env(session-env())：不传就只继承引擎自己的环境，
+    #   会话变量（export / NAME=VALUE）子进程一个都看不到。
+    my %env = session-env();
     my $p;
     my $code = try {
-        $p = $capture ?? run(@$argv, :out, :err) !! run(@$argv);
+        $p = $capture ?? run(@$argv, :out, :err, :env(%env))
+                       !! run(@$argv, :env(%env));
         # Windows 的退出码是 32 位无符号（不存在命令 → 4294967280），
         # 必须归一化，否则 REPL 里显示的退出码完全看不懂。
         norm-exitcode($p.exitcode // 0);
@@ -627,6 +797,12 @@ our sub run-shell-line(Str $line, Hash $bodies = Hash.new,
             # 内建：命令名要看**展开后**的（`$CMD` 也可能是内建）
             my $name = first-word(@raws, %ovr, &subst);
             if $name (elem) $SH-BUILTINS {
+                # ⚠ `exit` 已实现（exec-fast 的 exit 分支）⇒ 单条命令放行，
+                #   别把最基础的 shell 语义判成"不支持"（同 native-supported
+                #   里的那段注释）。管道里的 exit 仍交 bash 语义。
+                if $name eq 'exit' and @cmds.elems == 1 {
+                    next;
+                }
                 $need-sh = True;
                 $need-sh-why = 'shell 内建命令 `' ~ $name ~ '`（我们还没实现内建）';
                 last;
@@ -811,7 +987,7 @@ our sub run-shell-line(Str $line, Hash $bodies = Hash.new,
             }
             next;
         }
-        my $r = exec-native(@plans, $pl.negated, $capture);
+        my $r = exec-native(@plans, $pl.negated, $capture, :envover(session-env()));
         $code = $r.code;
         $found = $r.found;
         # 会话退出码：每条 pipeline 执行完就更新（bash 语义）

@@ -31,8 +31,14 @@ subtest 'catch 区分成功与失败', {
 }
 
 # ── 2. run-capture：三个字段都要对 ───────────────────────────────────
+# ⚠ 这里**不能用 `sh -c` / `echo`**：Windows 上没有 sh，也没有独立的 echo 可执行
+#   文件（那是 cmd/PowerShell 的内建/别名，`run` 不认别名）⇒ 会退化成
+#   「命令不存在」，测的就不是 run-capture 而是 PATH 布局了。
+#   改用 `$*EXECUTABLE` 跑一段 Raku：两平台同一份命令行、同一份期望，
+#   正是这一层要保证的「行为一致」。
 subtest 'run-capture 收 stdout / stderr / 退出码', {
-    my $r = run-capture('sh', '-c', 'echo OUT; echo ERR >&2; exit 3');
+    my $r = run-capture($*EXECUTABLE.Str, '-e',
+        'print "OUT\n"; note "ERR"; exit 3');
     is $r.out, "OUT\n", 'stdout';
     is $r.err, "ERR\n", 'stderr';
     is $r.exitcode, 3, '退出码';
@@ -42,8 +48,9 @@ subtest 'run-capture 收 stdout / stderr / 退出码', {
     ok !$miss.found, '命令不存在时 found 为假';
     ok $miss.exitcode < 0, '命令不存在时退出码是负的';
 
-    my $ok = run-capture('echo', '');
-    is $ok.out, "\n", '空输出也返回串而不是 Nil';
+    my $ok = run-capture($*EXECUTABLE.Str, '-e', '');
+    is $ok.out, '', '空输出也返回串而不是 Nil';
+    ok $ok.out.defined, '空输出仍是已定义的 Str';
 };
 
 # ── 3. 文本文件 ──────────────────────────────────────────────────────

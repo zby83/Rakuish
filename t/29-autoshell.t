@@ -31,10 +31,13 @@ is shell-candidate(q{foo(1)}), q{}, q{带括号的不是命令};
 is shell-candidate(q{sayy 1}), q{}, q{拼错且不在 PATH：仍按 Raku 报错};
 
 # ── 2. shell-candidate：确实在 PATH 里时认出来 ───────────────────────
-my $ls-exe = executable-in-path(q{ls});
-ok $ls-exe.chars > 0, q{环境前提：ls 在 PATH 里（找到 } ~ $ls-exe ~ q{）};
-is shell-candidate(q{ls}),     $ls-exe, q{ls 被认成外部命令};
-is shell-candidate(q{ls -la}), $ls-exe, q{带参数的 ls 同样按首个词判定};
+# ⚠ 探测命令要按平台挑：Windows 没有 ls.exe（除非装了 Git/MSYS 并入了 PATH），
+#   固定用 `ls` 会让「环境前提」这一条在 Windows 上必红。whoami 两边都有。
+my $probe = $*DISTRO.is-win ?? q{whoami} !! q{ls};
+my $ls-exe = executable-in-path($probe);
+ok $ls-exe.chars > 0, qq{环境前提：$probe 在 PATH 里（找到 $ls-exe）};
+is shell-candidate($probe),        $ls-exe, qq{$probe 被认成外部命令};
+is shell-candidate(qq{$probe -x}), $ls-exe, q{带参数的同样按首个词判定};
 is executable-in-path(q{绝对不存在的命令-xyzzy}), q{}, q{不在 PATH 的命令返回空};
 
 # ── 3. drive 集成：裸敲命令会转交 shell ──────────────────────────────

@@ -4,11 +4,18 @@ my $cwd   = $*CWD;
 my @lines = 'META6.json'.IO.lines;
 
 # lib 下所有模块文件（递归，相对路径）
+#
+# ⚠ 路径分隔符必须归一成 `/`：META6 provides 里登记的是**正斜杠**（规范写法，
+#   zef 就是按它找文件），而 Windows 的 `.relative.Str` 给的是反斜杠
+#   ⇒ 不归一会把 21 个模块全部误报成「未登记」。归一后两平台断言同一件事。
+sub meta-path($p --> Str) {
+    $p.Str.subst('\\', '/', :g)
+}
 my @files;
 sub walk(IO::Path:D $d) {
     for $d.dir {
         when .d     { walk($_) }
-        when .f     { @files.push(.relative($cwd).Str) if .extension eq 'rakumod' }
+        when .f     { @files.push(meta-path(.relative($cwd))) if .extension eq 'rakumod' }
     }
 }
 walk($cwd.add('lib'));

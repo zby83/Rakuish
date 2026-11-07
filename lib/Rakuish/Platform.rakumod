@@ -106,7 +106,19 @@ sub slurp-of($pipe --> Str) {
     my $s = try { $pipe.slurp(:bin) };
     return '' if $!;
     return '' unless defined $s;
-    $s.decode('utf-8')
+    norm-newlines($s.decode('utf-8'))
+}
+
+# 行尾归一：CRLF → LF。
+#
+# 外部命令在 Windows 上吐的是 CRLF，POSIX 上是 LF。本模块的契约是
+# **两个实现行为一致**，所以差异必须关在这一层：不归一的话，同一条命令
+# 在两平台产出不同字节，上层（行号标注、结果回显、`is` 断言）全部得各自兜一遍，
+# 而且 REPL 里 `!cmd --numbers` 会出现「行尾多一个空行」的假象。
+#
+# 只碰**成对的 CRLF**：孤零零的 CR 是旧 Mac 行尾或二进制内容，不归我们管。
+our sub norm-newlines(Str $s --> Str) is export {
+    $s.subst("\r\n", "\n", :g)
 }
 
 # ── 输出动作（不给句柄，只给动作；规则 4）───────────────────────────
@@ -176,8 +188,27 @@ our sub capabilities(--> Hash) is export {
     my %c;
     %c<out-raw>    = probe-works(sub { $*OUT.print(''); True });
     %c<out-line>   = probe-works(sub { $*OUT.say(''); True });
-    %c<err-line>   = probe-works(sub { $*ERR.say(''); True });
-    %c<run-out>    = probe-works(sub { run('echo', '', :out, :err); True });
+    # ⚠ Windows/MoarVM 实测坑（t/02 第 5 项整项消失就是这么来的）：
+    #   **在 sub 内**直接往真的 `$*ERR` 写（say/print 都算），当 stderr 被
+    #   重定向时进程会**静默退出** —— 没有异常、没有输出，`try` 也抓不住
+    #   （C 层直接把进程弄死）。所以 err-line 的探测不碰真的 `$*ERR`：
+    #   临时把 `$*ERR` 指到一个文件句柄上写一行，再检查文件里有没有。
+    #   仍然是「靠做」探测，但不会把进程写死。
+    %c<err-line>   = probe-works(sub {
+        my $p = $SPURT-PROBE-PATH ~ '.err';
+        my $h = open($p, :w);
+        { temp $*ERR = $h; $*ERR.say('probe'); $*ERR.flush(); }
+        $h.close;
+        my $ok = $p.IO.e && $p.IO.slurp.contains('probe');
+        unlink $p if $p.IO.e;
+        $ok ?? True !! False
+    });
+    # 探测的是「能不能 spawn 一个进程并接管它的 stdout/stderr」这件事本身，
+    # 所以不能拿 `echo` 当探针 —— Windows 上 echo 只是 cmd/PowerShell 的
+    # 内建/别名，PATH 里没有这个可执行文件，`run` 会直接抛 ⇒ 探针谎报
+    # run 不可用（实测 t/02 第 5 项就是这么红的）。
+    # 用 `$*EXECUTABLE`：它按定义一定存在，两平台语义一致。
+    %c<run-out>    = probe-works(sub { run($*EXECUTABLE.Str, '-e', '', :out, :err); True });
     %c<spurt>      = probe-works(sub { spurt($SPURT-PROBE-PATH, ''); True });
     %c<stdin-tty>  = stdin-is-tty();
     %c<stdout-tty> = stdout-is-tty();

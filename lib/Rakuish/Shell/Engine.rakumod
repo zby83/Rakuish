@@ -129,12 +129,21 @@ our sub engine-path(Str :$module-file = $?FILE.Str,
     return $override if $override ne q{};
 
     my $module = abs-io($module-file);
+    # ⚠ 比对前必须把两侧统一成**正斜杠**再比。
+    #   `abs-io(...)` 返回的是 IO::Path，在 Windows 上 `.Str` 给的是**反斜杠**
+    #   （`C:\…\sources\…`），而这里拼 prefix 用的是 `'/'` ⇒
+    #   `starts-with($prefix ~ '/sources/')` 在 Windows 上**永远为假**，
+    #   安装布局（zef 装的 <prefix>/sources/<hash>）整条分支被静默跳过，
+    #   最后退到 PATH 兜底，返回一个不存在的 <prefix>/bin/rakuish-sh。
+    #   实测 t/42「安装布局」那条就是这么红的。
+    my Str $mod-norm = $module.Str.subst('\\', '/', :g);
 
     # ① 安装布局：模块在 <prefix>/sources/<HASH> 或 <prefix>/lib/...
     for @repos -> $prefix0 {
         my $prefix = $prefix0.IO.absolute.Str;
-        next unless $module.starts-with($prefix ~ '/sources/')
-                 or $module.starts-with($prefix ~ '/lib/');
+        my Str $pre-norm = $prefix.subst('\\', '/', :g).subst(/\/+$/, q{});
+        next unless $mod-norm.starts-with($pre-norm ~ '/sources/')
+                 or $mod-norm.starts-with($pre-norm ~ '/lib/');
         my $cand = $prefix.IO.add('bin').add('rakuish-sh');
         return $cand.Str if $cand.e;
     }
