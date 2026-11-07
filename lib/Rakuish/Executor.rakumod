@@ -30,8 +30,30 @@ class Executor is export {
     has Any $.last-value;
     has &.note-handler;
 
+    # ── 输出落地（§6.5）────────────────────────────────────────────
+    # 新栈默认直接写真实 stdout/stderr；<capture> 模式下改存内存缓冲，
+    # 供 REPL/旧栈适配层（run-shell-line-new）取回。旧代码用 run-shell-line
+    # 拿 SlowResult(:stdout, :stderr)，两者靠这里对接。
+    has Bool $!capture = False;
+    has @!out-buf;
+    has @!err-buf;
+
+    method capture-mode(Bool $on) { $!capture = $on; @!out-buf = (); @!err-buf = (); self }
+    method out-buffer(--> Str) { @!out-buf.map(*.Str).join }
+    method err-buffer(--> Str) { @!err-buf.map(*.Str).join }
+
+    # 内建返回值落 stdout（未重定向时）
+    method emit($value) {
+        return unless $value.defined;
+        my Str $text = self.value-text($value);
+        if $!capture { @!out-buf.push: $text }
+        else { print $text }
+        Nil;
+    }
+
     # 统一出口：默认写 stderr；REPL 可注入自定义 handler（例如带行号的内联提示）
     method note(Str $msg) {
+        if $!capture { @!err-buf.push: $msg ~ "\n"; return Nil }
         if &!note-handler.defined { &!note-handler($msg) }
         else { $*ERR.say($msg) }
         Nil;
@@ -116,7 +138,9 @@ class Executor is export {
                 $input = $rd.value;
             }
             my $st = self.run-builtin(%!builtins{$argv0}, @word-args, $input);
-            self.write-redirect($sc, $!last-value);
+            my $value = $!last-value;
+            if self.has-stdout-redirect($sc) { self.write-redirect($sc, $value) }
+            else { self.emit($value) }
             return $st;
         }
 
@@ -179,6 +203,11 @@ class Executor is export {
     }
 
     # ── 重定向翻译（§6.3）──────────────────────────────────────────
+    method has-stdout-redirect(SimpleCommand $sc --> Bool) {
+        my %r = $sc.redirects;
+        so ((%r<out>:exists) || (%r<append>:exists) || (%r<both>:exists) || (%r<both-append>:exists));
+    }
+
     method build-io(SimpleCommand $sc --> Hash) {
         my %r = $sc.redirects;
         my %io;

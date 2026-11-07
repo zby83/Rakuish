@@ -1,0 +1,70 @@
+unit module Rakuish::Shell::NewStack;
+
+# ══════════════════════════════════════════════════════════════
+# v0.2 新栈的「延迟加载壳」
+# ══════════════════════════════════════════════════════════════
+# 为什么需要这一层：
+#   1. 新栈（Parser → AST → Executor → Builtin）里的 Builtin 模块是
+#      `is export` 一大堆符号的，若在 Rakuish::Shell::Exec 里静态 use，
+#      导出的 run()/parse() 会压到旧栈包上，把 legacy 路径搞坏（实测 7 个测试转红）。
+#   2. 在 `unit module` 里裸写 `require Rakuish::Executor` 会按当前包前缀解析，
+#      变成 Rakuish::Shell::Exec::Rakuish::Executor，永远加载不到。
+#   3. 静态写类名 `Rakuish::Executor.new` 需要编译期符号，运行时 require 拿不到。
+#
+# 所以：把「静态 use」集中放在本模块，Exec 侧只在显式开关下 require 本模块，
+#       再通过包对象取 &run-line 调用（$pkg::run-line(...)），旧栈零污染。
+# ══════════════════════════════════════════════════════════════
+
+use Rakuish::Executor;
+use Rakuish::Builtin::Core;
+use Rakuish::Builtin::Objects;
+use Rakuish::Parser;
+use Rakuish::Slow;
+
+my $EXECUTOR;
+
+# 常驻 Executor：内建注册一次，之后复用（避免每条命令重建）
+our sub executor(--> Rakuish::Executor::Executor) is export {
+    unless $EXECUTOR.defined {
+        my $ex = Rakuish::Executor::Executor.new;
+        for Rakuish::Builtin::Core::core-builtins().values -> $b { $ex.register($b) }
+        for Rakuish::Builtin::Objects::object-builtins().values -> $b { $ex.register($b) }
+        $EXECUTOR = $ex;
+    }
+    $EXECUTOR;
+}
+
+# 一行 shell 文本 → 解析 → 执行 → SlowResult（与旧栈 run-shell-line 同形）
+our sub run-line(Str $line, Bool :$capture = False --> SlowResult) is export {
+    my $trimmed = $line.trim;
+    return SlowResult.new(:code(0), :found(True), :passed($capture)) if $trimmed eq q{};
+
+    my $ex = executor();
+    my $r = try {
+        my $cl = Rakuish::Parser::parse-ast($trimmed);
+        $ex.capture-mode($capture);
+        $ex.run($cl);
+    };
+
+    unless $r.defined {
+        # 解析/执行抛异常：按 shell 语义报错，不吞细节
+        my Str $msg = $!.defined ?? $!.message !! 'unknown error';
+        $ex.capture-mode(False);
+        return SlowResult.new(:code(2), :passed(False),
+            :stderr("rakuish(new): {$msg}\n"),
+            :out($capture ?? "rakuish(new): {$msg}\n" !! q{}));
+    }
+
+    my Int $code = $r.exit-code.Int;
+    my Str $out = $ex.out-buffer;
+    my Str $err = $ex.err-buffer;
+    $ex.capture-mode(False);
+    SlowResult.new(
+        :code($code),
+        :found(True),
+        :passed($capture),
+        :out($capture ?? $out !! q{}),
+        :stdout($out),
+        :stderr($err),
+    );
+}

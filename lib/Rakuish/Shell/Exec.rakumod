@@ -9,6 +9,10 @@ use Rakuish::Shell::Platform;
 use Rakuish::Shell::Heredoc;
 use Rakuish::Shell::Builtins;
 use Rakuish::Slow;
+use Rakuish::Config;
+# v0.2 新栈：`need` 只加载模块不导入符号 —— Builtin::Core 的 run()/parse() 等
+# 就不会压到本包把 legacy 路径搞坏；新栈符号在本包内以全名调用。
+need Rakuish::Shell::NewStack;
 
 # ══════════════════════════════════════════════════════════════
 # 跨平台通用状态 + 类（不在 Posix 里）
@@ -661,9 +665,47 @@ sub exec-fast(List $argv, Bool :$capture = False --> SlowResult) {
     SlowResult.new(:code($code), :found(True), :stdout($out), :stderr($err));
 }
 
+# ══════════════════════════════════════════════════════════════
+# v0.2 新栈适配层（设计文档 §6）：Parser → AST → Executor
+# ══════════════════════════════════════════════════════════════
+#
+# 开关：%config<parser> = 'new'（环境变量 RAKUISH_PARSER=new）。
+# 默认 'legacy' 时完全不碰这里，旧栈一行都不变 —— 保证可回退。
+#
+# 适配层职责只有三件：
+#   1. 把一行源码交给新 Parser（不再走旧 Lexer/Parser）
+#   2. 让新 Executor 常驻（跨行保留 cwd / 变量 / alias —— 会话语义）
+#   3. 把结果翻译成旧栈要的 SlowResult（code / stdout / stderr / found）
+# 新栈的静态依赖全放在 Rakuish::Shell::NewStack 里（见该文件顶部注释），
+# 这里只留一层薄转发，保证旧栈符号不被污染。
+sub new-stack-run(Str $line, Bool :$capture = False) {
+    Rakuish::Shell::NewStack::run-line($line, :$capture);
+}
+
+our sub run-shell-line-new(Str $line, Hash $bodies = Hash.new,
+                           Bool :$capture = False --> SlowResult) is export {
+    my $trimmed = $line.trim;
+    return SlowResult.new(:code(0), :found(True), :passed($capture)) if $trimmed eq q{};
+
+    my $r = try { new-stack-run($trimmed, :$capture) };
+    return $r if $r.defined;
+
+    # 新栈模块本身加载/执行失败：不静默、不伪装成功
+    my Str $msg = $!.defined ?? $!.message !! 'unknown error';
+    SlowResult.new(:code(2), :passed(False),
+        :stderr("rakuish(new): {$msg}\n"),
+        :out($capture ?? "rakuish(new): {$msg}\n" !! q{}));
+}
+
 our sub run-shell-line(Str $line, Hash $bodies = Hash.new,
                        Bool :$capture = False,
                        Bool :$inner = False --> SlowResult) is export {
+
+    # ── 新栈网关（§11.1 开关）──────────────────────────────────
+    # 只有显式 RAKUISH_PARSER=new 才走新栈；默认 legacy 行为完全不变。
+    if Rakuish::Config::new-engine() && !$inner {
+        return run-shell-line-new($line, $bodies, :$capture);
+    }
 
     my $trimmed = $line.trim;
     return SlowResult.new(:code(0), :found(True)) if $trimmed eq q{};

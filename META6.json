@@ -41,6 +41,7 @@
     "Rakuish::Shell::Expand": "lib/Rakuish/Shell/Expand.rakumod",
     "Rakuish::Shell::Heredoc": "lib/Rakuish/Shell/Heredoc.rakumod",
     "Rakuish::Shell::Lexer": "lib/Rakuish/Shell/Lexer.rakumod",
+    "Rakuish::Shell::NewStack": "lib/Rakuish/Shell/NewStack.rakumod",
     "Rakuish::Shell::Parser": "lib/Rakuish/Shell/Parser.rakumod",
     "Rakuish::Shell::Platform": "lib/Rakuish/Shell/Platform.rakumod",
     "Rakuish::Shell::Posix": "lib/Rakuish/Shell/Posix.rakumod",
