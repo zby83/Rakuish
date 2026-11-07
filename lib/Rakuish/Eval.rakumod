@@ -82,21 +82,38 @@ our sub store-keys() is export { %STORE.keys.sort }
 #   · 变量累积靠每次传完整累积源码
 our Str $EVAL-ENGINE is export = 'rakudo';   # 'rakudo' | 'rakupp'
 
-# 找 rakupp 可执行文件路径。优先 RAKUPP 环境变量，其次常见位置。
+# 找 rakupp 可执行文件路径。优先 RAKUPP 环境变量，其次 PATH 扫描。
+#
+# ⚠ 不能用 `run('which', 'rakupp')`：本文件里 `run` 是 Rakuish DSL 的包装，
+#   返回 Rakuish::Result::Result，没有 .exitcode，Windows 上直接抛
+#   "No such method 'exitcode' for invocant of type 'Rakuish::Result::Result'"。
+#   改为纯 IO 探测，平台无关。
 our sub rakupp-path(--> Str) is export {
     return %*ENV<RAKUPP> if %*ENV<RAKUPP>;
-    for <
-        /home/zby/.rakupp/bin/rakupp
-        /usr/local/bin/rakupp
-        /usr/bin/rakupp
-    > -> $p {
-        return $p if $p.IO.e && $p.IO.x;
+
+    my Bool $win = $*DISTRO.is-win;
+    my @cands = $win
+        ?? ('C:\\rakupp\\bin\\rakupp.exe', 'C:\\rakupp\\rakupp.exe')
+        !! ('/home/zby/.rakupp/bin/rakupp', '/usr/local/bin/rakupp', '/usr/bin/rakupp');
+
+    for @cands -> $c {
+        my $p = $c.IO;
+        return $p.Str if $p.e && !$p.d;
     }
-    # 最后兜底：which rakupp
-    my $w = run('which', 'rakupp', :out, :err);
-    if $w.exitcode == 0 {
-        my $found = $w.out.slurp(:close).trim;
-        return $found if $found.chars;
+
+    # PATH 扫描（键名大小写不敏感：Windows 上是 Path 而非 PATH）
+    my Str $raw = '';
+    for %*ENV.kv -> $k, $v {
+        if $k.Str.uc eq 'PATH' { $raw = $v.Str; last }
+    }
+    my Str $sep = $win ?? ';' !! ':';
+    my Str $slash = $win ?? '\\' !! '/';
+    my @exts = $win ?? ('', '.exe', '.cmd', '.bat') !! ('');
+    for $raw.split($sep).grep({ $_.chars }) -> $dir {
+        for @exts -> $e {
+            my $p = ($dir ~ $slash ~ 'rakupp' ~ $e).IO;
+            return $p.Str if $p.e && !$p.d;
+        }
     }
     return q{};
 }
