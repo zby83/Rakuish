@@ -400,6 +400,42 @@ run 'ls /nope'
 
 `:in` 只收字符串；要传句柄或拿原生 `Proc`，显式 `my &cr = &CORE::run;` 再用 `cr(...)`。
 
+## 从 bash 过来：常用写法对照
+
+Rakuish 不是 bash 的兼容层（见「非目标」），但日常高频场景都有直接对应：
+
+| 想干的事 | bash | Rakuish |
+|---|---|---|
+| 列目录 | `ls -la` | `ls` / `ls lib`（`!ls -la` 走系统 ls） |
+| 找文件 | `find . -name '*.raku'` | `!find . -name '*.raku'`（外部程序，原样可用） |
+| 过滤 | `ls \| grep raku` | `ls \| where name =~ 'raku'`（对象管道，不过字符串） |
+| 取一列 | `awk '{print $1}'` | `ls \| select name` |
+| 排序 | `ls \| sort -k5 -n` | `ls \| sort size` |
+| 看前 5 行 | `head -5` | `read -n 5`（内建）/ `!head -5` |
+| 写文件 | `cmd > f` | `cmd > f`（同形） |
+| 追加 | `cmd >> f` | `cmd >> f` |
+| 接管道 | `a \| b` | `a \| b`（内建间传对象，不 Str 化） |
+| 环境变量 | `export A=1` | `export A=1`；读用 `$A` |
+| 判断 | `[ -f x ]` | `test -f x` |
+| 跑 sh 脚本 | `./x.sh` | `! bash x.sh` |
+| 子 shell / 算术 / 数组 | `(cd x && ls)`、`$((1+2))` | ❌ 不支持，词法阶段直接报 `unsupported` |
+
+**一句话**：想用 POSIX 那套时，前面加 `!` 交给外部程序，Rakuish 只负责"把外部程序当普通进程调起来"。
+
+---
+
+## 已知限制（写下来，避免反复踩）
+
+| # | 限制 | 成因 | 现状 |
+|---|---|---|---|
+| L1 | 空字符串参数（`cmd ""`）到不了子进程 | Rakudo 在 Win32 上 `run` 会把空参数丢弃（原生 `run` 同样表现） | 已用 `t/64-spec-argv.t` 锁住该行为；将来 Rakudo 修好会变红提醒更新 |
+| L2 | 不做信号级兼容 | 只承诺"能中断整组作业"，`ExitStatus.interrupted = True` | 中断语义见设计文档 §6.5，`t/62-spec-interrupt.t` 覆盖 |
+| L3 | Win32 无原生进程间管道 | Rakudo 把 IO::Handle 传给 `run(:in)` 会以 STATUS -16 退出 | `supports-native-pipe=False` 时自动降级临时文件中转，`t/65-spec-pipe-hang.t` 带 60s 超时守门 |
+| L4 | `~/.rakuish/config.raku` 里的顶层 `return {...}` 靠靶向包装接住 | `EVALFILE` 在调用者词法环境里编译，裸 `return` 会穿透到宿主函数 | `load-user-config` 内部用子例程 `eval-file` 隔一层；`t/63-spec-userconfig.t` 覆盖 |
+| L5 | 目录结构与设计文档 §14 "目标形态" 有偏差 | `Executor` 仍在 `lib/Rakuish/Executor.rakumod`，未拆成 `Engine/{Executor,Pipeline,Redirect}` | 对外 API（`Executor.run` / `run-pipeline`）稳定；拆分属纯结构重构，留待后续版本，不为形状改而改 |
+
+---
+
 ## 安装（作为 Raku 模块）
 
 Rakuish 是一个标准 Raku 发行版（见 `META6.json`）。用 zef 安装后即可获得 `rakuish`
