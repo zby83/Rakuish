@@ -69,6 +69,7 @@ use Rakuish::Platform;
 use Commands;
 use Rakuish::Slow;   # 慢档：让真 sh 跑 shell（原生层不支持的语法回退到它）
 use Rakuish::Shell::Engine;   # shell 引擎客户端（默认 bash；%shell 可切）
+use Rakuish::Config;         # new-engine()：v0.2 新栈是否生效（单进程模型）
 use Rakuish::Shell::Heredoc;
 use Rakuish::Shell::Session;   # 内建改会话变量（export/unset 落在这里）
 use Rakuish::Result;         # P3：裸 `run 'ls'` 直接展示 .out（按结果类型分派）
@@ -79,6 +80,21 @@ use Terminal::ANSIColor;
 use Rakuish::Shell::Platform;  # ls 内建给目录列表上色（用户要求）
 use Terminal::Capabilities::Autodetect;      # cd 内建需要真正的 chdir 系统调用（两后端一致）
 # chdir NativeCall — POSIX chdir 在 Windows 上不存在，需用 SetCurrentDirectoryW
+# ── shell 行执行入口（v0.2 单进程模型）─────────────────────────────
+# 新栈（%config<parser>='new'）下 shell 行在本进程跑 Parser→Executor：
+#   · cd / export / alias 改的是**本进程**状态，下一格立刻看得见；
+#   · 省掉每格一次 daemon fork 往返（实测 800ms → 1~50ms）；
+#   · 流式模式（:!capture）仍直接写真实 fd，颜色/管道照旧。
+# 显式指定后端（`!@bash …`）或 legacy 模式下，原样走 daemon，保证可回退。
+our sub shell-run(Str $body, Hash $bodies = Hash.new,
+              Bool :$capture = False, Str :$backend = q{} --> Any) {
+    if Rakuish::Config::new-engine() && $backend eq q{} {
+        require ::('Rakuish::Shell::NewStack');
+        return &::('Rakuish::Shell::NewStack::run-line')($body, :$capture);
+    }
+    run-engine($body, $bodies, :$capture, :$backend);
+}
+
 sub chdir-posix(Str $p --> int32) is native is symbol<chdir> { * }
 sub chdir-win(Str $p --> int32) is native("kernel32") is symbol<SetCurrentDirectoryW> { * }
 
@@ -1271,6 +1287,9 @@ our sub magic-help(--> Nil) is export {
 our sub ls-colorize(Str $cmd --> Str) is export {
     my $real = $cmd.trim;
     return $real if $real eq q{} || $real.contains('--color');
+    # v0.2 新栈的 ls 是内建（输出对象、由 Printer 负责显示），不认 `--color=always`
+    # —— 硬塞进去会让它当成待列路径，报 "no such path: --color=always"。
+    return $real if Rakuish::Config::new-engine();
     return $real unless $real eq 'ls' || $real.starts-with('ls ');
     my $sp = $real.index(' ');
     $sp.defined ?? $real.substr(0, $sp) ~ ' --color=always ' ~ $real.substr($sp + 1)
@@ -1527,14 +1546,14 @@ $cmd = interpolate-raku-in-shell($cmd, :$state) if $cmd.contains('{{');
     if $want-numbers {
         # 加工路径：捕获回来，加行号。
         # 直通路径**不要读 .out** —— 那会把已经流到终端的输出变成空串。
-        my $cap = run-engine($body, $bodies, :capture(True), :backend($backend));
+        my $cap = shell-run($body, $bodies, :capture(True), :backend($backend));
         $LAST-SH-RC = $cap.code.Int;
         my $text = $cap.out;
         out-line(number-lines($text, :numbers(True))) if $text.trim ne q{};
         out-line(summary-line(q{!} ~ $shown, $cap.code)) if $cap.code != 0;
     }
     else {
-        my $direct = run-engine($body, $bodies, :capture(False), :backend($backend));
+        my $direct = shell-run($body, $bodies, :capture(False), :backend($backend));
         $LAST-SH-RC = $direct.code.Int;
         out-line(summary-line(q{!} ~ $shown, $direct.code)) if $direct.code != 0;
     }
@@ -2632,7 +2651,7 @@ our sub drive(&read-line, Bool :$color = True,
             my $cmd = strip-backticks($src);
             # 反引号里也认后端前缀（`` `@native cmd` ``）
             my ($backend, $body) = split-backend-prefix($cmd);
-            my $res = run-engine($body, :capture(True), :backend($backend));
+            my $res = shell-run($body, Hash.new, :capture(True), :backend($backend));
             my $val = ($res.stdout // q{}).Str;
             $val = $val.subst(/\n+ $/, q{}, :g) if $val.chars;   # 去尾部换行
             say-ui(render-shell-capture($index, $val, :$color));

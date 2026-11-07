@@ -34,14 +34,73 @@ our sub executor(--> Rakuish::Executor::Executor) is export {
     $EXECUTOR;
 }
 
+# ── alias 展开（设计文档 §4.5）───────────────────────────────────
+#
+# 为什么要自己做：`alias ll=ls` 只是往 executor.alias 里塞了个键，**没有任何
+# 地方消费它** —— 敲 `ll` 会一路走到 external 分支变成 command not found 127。
+# 这里在执行前做一次词法级展开，规则贴近 bash：
+#   · 只展开**命令首词**（行首，或 `|` / `;` / `&&` / `||` 之后）；
+#   · 引号内的内容不参与切分，所以 `echo "a | b"` 不会被误拆；
+#   · 只展开一层（不做递归），避免 `alias a=b` + `alias b=a` 转圈。
+my sub command-starts(Str $line --> List) {
+    my @starts = 0;
+    my Str $q = q{};
+    my Int $i = 0;
+    my Int $n = $line.chars;
+    while $i < $n {
+        my Str $c = $line.substr($i, 1);
+        if $q ne q{} {
+            $q = q{} if $c eq $q;
+        }
+        elsif $c eq '"' || $c eq "'" {
+            $q = $c;
+        }
+        elsif $c eq '|' || $c eq ';' {
+            # `||` 与 `|` 都算分隔；下一个非空白字符就是新命令首词
+            my Int $j = $i + 1;
+            $j++ if $c eq '|' && $j < $n && $line.substr($j, 1) eq '|';
+            $j++ while $j < $n && $line.substr($j, 1) ~~ /\s/;
+            @starts.push: $j if $j < $n;
+            $i = $j;
+            next;
+        }
+        elsif $c eq '&' && $i + 1 < $n && $line.substr($i + 1, 1) eq '&' {
+            my Int $j = $i + 2;
+            $j++ while $j < $n && $line.substr($j, 1) ~~ /\s/;
+            @starts.push: $j if $j < $n;
+            $i = $j;
+            next;
+        }
+        $i++;
+    }
+    @starts.List;
+}
+
+my sub expand-aliases(Str $line, %alias --> Str) {
+    return $line unless %alias.elems;
+    my Str $out = $line;
+    # 从右往左替换，保证前面算好的下标不被后续改动带偏
+    for command-starts($line).reverse -> $pos {
+        my $rest = $out.substr($pos);
+        my $m = $rest ~~ /^ (<[\w\-\d]>+)/;
+        next unless $m;
+        my Str $word = $m[0].Str;
+        next unless %alias{$word}:exists;
+        my Str $repl = %alias{$word}.Str;
+        $out = $out.substr(0, $pos) ~ $repl ~ $out.substr($pos + $word.chars);
+    }
+    $out;
+}
+
 # 一行 shell 文本 → 解析 → 执行 → SlowResult（与旧栈 run-shell-line 同形）
 our sub run-line(Str $line, Bool :$capture = False --> SlowResult) is export {
     my $trimmed = $line.trim;
     return SlowResult.new(:code(0), :found(True), :passed($capture)) if $trimmed eq q{};
 
     my $ex = executor();
+    my Str $src = expand-aliases($trimmed, $ex.alias);
     my $r = try {
-        my $cl = Rakuish::Parser::parse-ast($trimmed);
+        my $cl = Rakuish::Parser::parse-ast($src);
         $ex.capture-mode($capture);
         $ex.run($cl);
     };

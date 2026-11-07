@@ -40,9 +40,42 @@ unit module Rakuish::JSONServer;
 # 退出：收到 %quit 或 stdin EOF
 
 use Rakuish::Shell::Engine;
+use Rakuish::Config;      # new-engine()：v0.2 新栈是否生效（单进程模型）
 use Rakuish::Eval;
 use Rakuish::Loop;  # %RC, known-config-key, coerce-bool
 use JSON::Fast;
+
+# ── shell 行执行入口：新栈就地执行 / 旧栈走 daemon ──────────────────
+#
+# v0.2（设计文档 §11 Phase 3）要求"单进程模型"：
+#   · cd / export / alias 必须改到**本进程**的状态，下一格才看得见；
+#   · 每格都 fork 一次 daemon 往返，实测 800ms+，日常用不下去。
+# 所以 new 栈下 shell 行直接在本进程跑 Parser→Executor；legacy 原样走 daemon，
+# 一行都不改（可回退）。
+#
+# ⚠ 单进程下 cwd / %*ENV 是**全局**状态，shell 行必须与 Raku EVAL 串行，
+#   不能像 daemon 那样并发（并发会出现 cd 与 pwd 抢先后）。
+sub new-stack-call(Str $cmd --> Any) {
+    require ::('Rakuish::Shell::NewStack');
+    &::('Rakuish::Shell::NewStack::run-line')($cmd, :capture(True));
+}
+
+# 跑一条 shell 行，返回统一形状（供结果通道直接 send）
+sub shell-response(Str $cmd, Str $id --> Hash) {
+    my $t0 = now;
+    my $r = new-engine() ?? new-stack-call($cmd)
+                          !! run-engine($cmd, Hash.new, :capture(True));
+    my $elapsed = ((now - $t0) * 1000).Int;
+    %(
+        id         => $id,
+        ok         => $r.ok,
+        code       => $r.code,
+        stdout     => $r.stdout,
+        stderr     => $r.stderr,
+        shell      => True,
+        elapsed_ms => $elapsed,
+    );
+}
 
 # ── 持久状态：跨 cell 的变量 / sub / 类型声明 ───────────────────────
 class PersistState is export {
@@ -486,18 +519,25 @@ our sub process-client($in, $out, Str $session-id,
             my $shell-cmd = $is-shell && $cmd.starts-with('!') ?? $cmd.substr(1).trim !! $cmd;
 
             if $is-shell {
-                my $task = start {
-                    my $t0 = now;
-                    my $r = run-engine($shell-cmd, Hash.new, :capture(True));
-                    my $elapsed = ((now - $t0) * 1000).Int;
-                    $failed-count⚛++ if $r.code != 0;
-                    $result-channel.send({
-                        id     => $id, ok => $r.ok, code => $r.code,
-                        stdout => $r.stdout, stderr => $r.stderr,
-                        shell  => True, elapsed_ms => $elapsed,
-                    });
-                };
-                @pending.push: $task;
+                if new-engine() {
+                    # 单进程模型：与 Raku EVAL 同链串行（cwd / %*ENV 是全局状态）
+                    my $prev = $eval-chain;
+                    $eval-chain = start {
+                        await $prev;
+                        my %r = shell-response($shell-cmd, $id);
+                        $failed-count⚛++ if %r<code> != 0;
+                        $result-channel.send(%r);
+                    };
+                    @pending.push: $eval-chain;
+                }
+                else {
+                    my $task = start {
+                        my %r = shell-response($shell-cmd, $id);
+                        $failed-count⚛++ if %r<code> != 0;
+                        $result-channel.send(%r);
+                    };
+                    @pending.push: $task;
+                }
             }
             else {
                 my $prev = $eval-chain;
@@ -839,18 +879,24 @@ sub client-loop(int32 $fd, Str $session, Bool :$enable-daemon = True) {
             ?? $cmd.substr(1).trim !! $cmd;
 
         if $is-shell {
-            my $task = start {
-                my $t0 = now;
-                my $r = run-engine($shell-cmd, Hash.new, :capture(True));
-                my $elapsed = ((now - $t0) * 1000).Int;
-                $failed-count⚛++ if $r.code != 0;
-                $result-channel.send({
-                    id => $id, ok => $r.ok, code => $r.code,
-                    stdout => $r.stdout, stderr => $r.stderr,
-                    shell => True, elapsed_ms => $elapsed,
-                });
-            };
-            @pending.push: $task;
+            if new-engine() {
+                my $prev = $eval-chain;
+                $eval-chain = start {
+                    await $prev;
+                    my %r = shell-response($shell-cmd, $id);
+                    $failed-count⚛++ if %r<code> != 0;
+                    $result-channel.send(%r);
+                };
+                @pending.push: $eval-chain;
+            }
+            else {
+                my $task = start {
+                    my %r = shell-response($shell-cmd, $id);
+                    $failed-count⚛++ if %r<code> != 0;
+                    $result-channel.send(%r);
+                };
+                @pending.push: $task;
+            }
         }
         else {
             # raku EVAL（串行 Promise 链）
