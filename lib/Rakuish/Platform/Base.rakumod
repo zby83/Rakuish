@@ -270,12 +270,36 @@ our class Base is export does Platform {
         my $io = $p.IO;
         return Stat.new() unless $io.e;
         my Int $size = (try { $io.s }) // 0;
+        my $mtime = try { $io.modified.Int };
+        my $atime = try { $io.accessed.Int };
         Stat.new(
             :size($size),
             :is-dir($io.d ?? True !! False),
             :is-file($io.f ?? True !! False),
             :type($io.d ?? 'dir' !! 'file'),
+            :mtime($mtime.defined ?? $mtime !! Nil),
+            :atime($atime.defined ?? $atime !! Nil),
+            # uid/gid/mode 在通用实现里一律留未定义：POSIX 后端后续可覆盖，
+            # Windows 永远没有 —— 上层只准用 .defined 判断（§7.3）
+            :is-symlink(False),
         );
+    }
+
+    # ── 目录列举（内建 ls / rm 唯一入口，§7.4）───────────────────────
+    # 返回 List[Path]，按名字排序；失败抛异常由调用方 catch。
+    method list-dir(Str $p --> List) {
+        my $entries = catch(sub { $p.IO.dir.List.sort({ .Str }) });
+        die "list-dir failed: {$entries.message}" unless $entries.ok;
+        $entries.value.map({ Path.new(str => $_.Str) }).List;
+    }
+
+    # ── 可执行判定 ────────────────────────────────────────────────
+    # POSIX：exists && 有执行位。Win32 后端覆盖为 PATHEXT 判断。
+    method is-executable(Str $p --> Bool) {
+        return False unless $p.chars && $p.IO.e && !$p.IO.d;
+        my $x = try { $p.IO.x };
+        return False if $!;
+        $x ?? True !! False;
     }
 
     # ⚠ Rakudo 的 sub mkdir 只有 (IO $path, Int $mode)，没有 :parents；
@@ -295,6 +319,9 @@ our class Base is export does Platform {
 
     # ── 环境 ──────────────────────────────────────────────────────
     method env(--> Hash) { %*ENV.Hash }
+
+    # 单键读取。Windows 上键名大小写不敏感，直接交给 env-get 处理。
+    method get-env(Str $key --> Str) { self.env-get(%*ENV, $key) }
 
     method set-env(Str $key, Str $value) {
         # Windows 的环境块键名大小写不敏感：先删同名异案例的旧键，避免 Path / PATH 并存
@@ -329,6 +356,20 @@ our class Base is export does Platform {
     }
 
     method isatty-out(--> Bool) { my $t = try { $*OUT.t }; return False if $!; $t ?? True !! False }
+
+    # 读一行 stdin（EOF 返回空串）。内建 read 只准走这里，不直接碰 $*IN。
+    method read-line(--> Str) {
+        my $l = $*IN.get;
+        $l.defined ?? $l.Str !! q{};
+    }
+
+    # (宽, 高)。Raku 核心没有 ioctl(TIOCGWINSZ)，宽沿用 term-width，
+    # 高按 LINES 环境变量兜底 24 —— 取不到就给保守值，别让调用方判空。
+    method term-size(--> List) {
+        my $h = %*ENV<LINES>;
+        my Int $height = ($h.defined && $h ~~ /^\d+$/ && $h.Int > 5) ?? $h.Int !! 24;
+        (self.term-width(), $height);
+    }
 
     method term-width(--> Int) {
         my $c = %*ENV<COLUMNS>;

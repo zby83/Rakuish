@@ -17,6 +17,21 @@ shell 语义（展开 / 管道 / heredoc / glob / 算术）在**独立的引擎�
 | 输入求值语言 | **Raku** | 裸输入走 Raku；`!` / `` `cmd` `` / auto-shell 才走 shell | 决定一行输入交给谁 |
 | shell 后端 | **bash** | `%shell bash\|native`、`!@bash …` / `!@native …` | 只影响 `!`、反引号、auto-shell；**不影响裸输入的 Raku 求值** |
 
+## 非目标（v0.2 明确不做，防止需求漂移）
+
+- 不实现 POSIX sh 兼容层，不承诺执行 `.sh`
+- 不复刻 bash 的参数分割 / 引号 / glob / `IFS` 历史行为
+- 不实现子 shell `( )`、复合命令 `{ ... }`、算术展开 `$(( ))`、进程替换 `<(...)`
+- 不实现 bash 数组、`[[ ]]`、bash 函数
+- 不提供 POSIX 信号编号语义，只抽象"中断作业"这一层（`ExitStatus.interrupted`）
+
+需要跑 sh 脚本时：`! bash script.sh` —— 把 bash 当普通外部程序调用。
+
+**报错口径**：以上不支持的构造一律在**词法阶段**报 `unsupported construct`
+并以退出码 2 结束，绝不静默降级到别的语义。
+
+---
+
 ## API 版本（v2）
 
 | 项 | 值 |

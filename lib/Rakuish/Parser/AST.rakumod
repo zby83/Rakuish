@@ -86,7 +86,7 @@ our sub resolve-word(Word $w, %vars, %env, Bool :$strict = True --> Str) is expo
             my Str $key = $p.env-key;
             for %env.kv -> $k, $val {
                 if $k.Str.uc eq $key.uc {
-                    $v = defined $val ?? $val.Str !! '';
+                    $v = (defined $val) ?? $val.Str !! '';
                     $found = True;
                     last;
                 }
@@ -94,14 +94,16 @@ our sub resolve-word(Word $w, %vars, %env, Bool :$strict = True --> Str) is expo
         }
         elsif %vars{$p.name}:exists {
             my $val = %vars{$p.name};
-            $v = defined $val ?? $val.Str !! '';
+            $v = (defined $val) ?? $val.Str !! '';
             $found = True;
         }
 
         if !$found {
             if $p.tolerant { next }
             if $strict {
-                my Str $disp = defined $p.env-key
+                # 注意：必须给 (defined …) 加括号，否则 ?? !! 的优先级会把
+                # defined 当成条件的一部分，$disp 变成 Bool 直接赋值报错。
+                my Str $disp = (defined $p.env-key)
                     ?? ('$ENV{' ~ $p.env-key ~ '}')
                     !! ('$' ~ $p.name);
                 X::Rakuish::VarUndefined.new(:name($disp), :line($w.line), :col($w.col)).throw;

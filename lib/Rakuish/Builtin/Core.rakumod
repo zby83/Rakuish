@@ -104,6 +104,15 @@ class Echo does Builtin is export {
 }
 
 # ── test / [ ──────────────────────────────────────────────────────
+# Nil 安全的所有者比较（设计文档 §7.3 的 test-uid 原型）。
+# 关键：先用 .defined 判空，缺失即 False —— 业务代码里没有 $*DISTRO.is-win。
+sub test-id($stat, Str $want, Str $field --> Bool) {
+    my $have = $field eq 'uid' ?? $stat.uid !! $stat.gid;
+    return False unless $have.defined;
+    return False unless $want ~~ /^ \d+ $/;
+    $have == $want.Int;
+}
+
 class Test does Builtin is export {
     method name(--> Str) { 'test' }
 
@@ -126,7 +135,12 @@ class Test does Builtin is export {
             when '-n' { $r = $plat.exists($path) && $plat.read-file($path).chars > 0 }
             when '-r' { $r = $plat.exists($path) }
             when '-w' { $r = $plat.exists($path) }
-            when '-x' { $r = $plat.exists($path) && !$plat.is-dir($path) }
+            when '-x' { $r = $plat.is-executable($path) }
+            # §7.3 字段缺失策略：`-u <id> <path>` / `-g <id> <path>`。
+            # uid/gid 在 Windows 恒未定义 ⇒ 直接 False，**不崩**、也不写平台分支。
+            when '-u' { $r = test-id($plat.stat(@a[2] // ''), @a[1], 'uid') }
+            when '-g' { $r = test-id($plat.stat(@a[2] // ''), @a[1], 'gid') }
+            when '-L' | '-h' { $r = $plat.stat($path).is-symlink }
             default {
                 # 双参数形态：test A = B
                 if @a.elems >= 3 && @a[1] eq '=' { $r = @a[0] eq @a[2] }
@@ -138,15 +152,23 @@ class Test does Builtin is export {
     }
 }
 
+# `[` 是 test 的别名：语义完全一致，只是名字不同（`[ -f x ]` 的收尾 `]`
+# 由 Test.call 里那句 @a.pop 负责吃掉）。
+class TestBracket is Test is export {
+    method name(--> Str) { '[' }
+}
+
 # ── read ──────────────────────────────────────────────────────────
 class Read does Builtin is export {
     method name(--> Str) { 'read' }
     method call(Hash $ctx, @args --> List) {
+        my $plat = plat-of($ctx);
         my $in = $ctx<input>;
         if $in.defined && $in ~~ Str && $in.chars {
             return ($in.lines.head // '', ok());
         }
-        my $line = try { $*IN.get };
+        # 内建边界（§7.4）：不直接碰 $*IN，读行交给 Platform
+        my $line = try { $plat.read-line };
         return ('', bad()) if $!;
         (($line // ''), ($line.defined ?? ok() !! bad()));
     }
@@ -201,13 +223,11 @@ class Ls does Builtin is export {
             return (Nil, bad());
         }
 
-        my $entries = catch(sub { $base.IO.dir.List.sort({ .Str }) });
+        # §7.4：目录列举只能经 Platform，不在内建里 $base.IO.dir
+        my $entries = catch(sub { $plat.list-dir($base) });
         return (Nil, bad()) unless $entries.ok;
 
-        my @items;
-        for @($entries.value) -> $io {
-            @items.push(Path.new(str => $io.Str));
-        }
+        my @items = @($entries.value).map({ Path.new(str => $_.Str) }).List;
 
         if $text {
             return (@items.map({ .basename }).join("\n"), ok());
@@ -279,7 +299,7 @@ class Rm does Builtin is export {
     }
 
     method remove-tree($plat, Str $dir) {
-        my $entries = catch(sub { $dir.IO.dir.List });
+        my $entries = catch(sub { $plat.list-dir($dir) });
         return unless $entries.ok;
         for @($entries.value) -> $io {
             if $io.d { self.remove-tree($plat, $io.Str) }
@@ -377,7 +397,7 @@ class Source does Builtin is export {
 # ── 注册入口 ──────────────────────────────────────────────────────
 our sub core-builtins(--> Hash) is export {
     my %b;
-    for (Cd, Pwd, EnvCmd, Export, Echo, Test, Read, ExitCmd, Which, Ls,
+    for (Cd, Pwd, EnvCmd, Export, Echo, Test, TestBracket, Read, ExitCmd, Which, Ls,
          Mkdir, Rm, Mv, Cp, Alias, Source) -> $klass {
         my $inst = $klass.new;
         %b{$inst.name} = $inst;

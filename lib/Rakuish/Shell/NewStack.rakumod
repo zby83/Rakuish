@@ -47,12 +47,25 @@ our sub run-line(Str $line, Bool :$capture = False --> SlowResult) is export {
     };
 
     unless $r.defined {
-        # 解析/执行抛异常：按 shell 语义报错，不吞细节
-        my Str $msg = $!.defined ?? $!.message !! 'unknown error';
+        my $e = $!;
+        $! = Nil;
+        # exit：不是错误，是宿主该照办的控制流
+        if $e ~~ X::Rakuish::Control::Exit {
+            my Str $out = $ex.out-buffer;
+            my Str $err = $ex.err-buffer;
+            $ex.capture-mode(False);
+            return SlowResult.new(:code($e.code.Int), :found(True), :passed($capture),
+                :out($capture ?? $out !! q{}), :stdout($out), :stderr($err));
+        }
+        # 其余解析/执行异常：按 shell 语义报错，不吞细节
+        my Str $msg = $e.defined ?? $e.message !! 'unknown error';
+        my Str $out-buf = $ex.out-buffer;
+        my Str $err-buf = $ex.err-buffer;
         $ex.capture-mode(False);
         return SlowResult.new(:code(2), :passed(False),
-            :stderr("rakuish(new): {$msg}\n"),
-            :out($capture ?? "rakuish(new): {$msg}\n" !! q{}));
+            :stderr($err-buf ~ "rakuish(new): {$msg}\n"),
+            :stdout($out-buf),
+            :out($capture ?? ($out-buf ~ "rakuish(new): {$msg}\n") !! q{}));
     }
 
     my Int $code = $r.exit-code.Int;

@@ -225,6 +225,12 @@ our sub lex(Str $src --> List) is export {
             add-lit('$', $cl, $cc); $i++; $col++; next;
         }
 
+        # here-doc / here-string：必须在 `<` 的重定向匹配之前拦下来，
+        # 否则 `<<EOF` 会被读成一个普通的 redir-in，报成"缺重定向目标"（误导性错误）。
+        if $c eq '<' && ($i + 1 < $n) && @ch[$i + 1] eq '<' {
+            unsupported($src, $cl, $cc, 'here-doc / here-string');
+        }
+
         # 元字符：最长匹配
         my Str $hit = '';
         for META -> $m {

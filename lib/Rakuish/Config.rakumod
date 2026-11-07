@@ -1,4 +1,5 @@
 unit module Rakuish::Config;
+use Rakuish::Platform;
 
 # ── 全局配置（API v2 · v0.2 新栈为默认）──────────────────────────
 # 所有开关集中在这里，业务代码禁止自己读 %*ENV 判断模式。
@@ -38,3 +39,42 @@ our sub parser-mode(--> Str) is export {
 }
 
 our sub new-engine(--> Bool) is export { parser-mode() eq 'new' }
+
+# ── 用户配置脚本（设计文档 §8.4）────────────────────────────────
+# `~/.rakuish/config.raku` 是一份 Raku 脚本：跑一遍就算生效，
+# 脚本里可以直接改 `%config<...>`（EVALFILE 在模块词法作用域里求值，
+# 能看到这里的 `our %config`），也可以 `return {...}` 交一份 Hash 回来。
+#
+# 刻意做成**运行时调用**而不是模块体执行：模块体在预编译期就跑完了，
+# 用户改配置脚本后不重启就永远读不到新值。
+
+our sub user-config-path(--> IO::Path) is export {
+    my $home = try { platform().home-dir };
+    return ''.IO.add('.rakuish').add('config.raku') unless $home.defined;
+    # home-dir 返回平台 Path 值对象，转成真 IO::Path 再拼路径
+    $home.io.add('.rakuish').add('config.raku');
+}
+
+# 返回 True 表示真的加载了用户配置；文件不存在或脚本报错都返回 False（不阻塞启动）
+our sub load-user-config(--> Bool) is export {
+    my $path = user-config-path();
+    return False unless $path.e && $path.f;
+
+    # ⚠ 配置脚本里的顶层 `return {...}` 会"穿透"到调用者作用域（EVALFILE 在调用者
+    #   词法环境里编译），所以必须套一层子例程接住这个 return，否则它会变成
+    #   本函数的返回值，把 `--> Bool` 直接撞崩。
+    my sub eval-file(Str $file) { EVALFILE($file) }
+
+    my $ret = try { eval-file($path.Str) };
+    if $! {
+        note "rakuish: 用户配置 {$path} 加载失败：{$!.message}";
+        $! = Nil;
+        return False;
+    }
+    # 支持 `return {...}` 形态：脚本返回 Hash 就并进去
+    if $ret.defined && $ret ~~ Associative {
+        for $ret.keys { %config{$_} = $ret{$_} }
+    }
+    True;
+}
+

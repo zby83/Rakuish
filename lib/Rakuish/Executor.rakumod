@@ -2,6 +2,7 @@ unit module Rakuish::Executor;
 
 use Rakuish::Platform;
 use Rakuish::Parser::AST;
+use Rakuish::Config;
 use Rakuish::Control;
 
 # ══════════════════════════════════════════════════════════════════
@@ -59,6 +60,44 @@ class Executor is export {
         Nil;
     }
 
+    # ── 作业组与中断（设计文档 §6.5）──────────────────────────────
+    # REPL 侧只管调 interrupt()；具体怎么杀进程是 Platform 的事
+    # （POSIX 杀 TERM，Windows 走 GenerateConsoleCtrlEvent）。
+    has $!job;
+    has Bool $!interrupted = False;
+
+    method interrupted(--> Bool) { $!interrupted }
+
+    method begin-job(--> Nil) {
+        $!interrupted = False;
+        $!job = $!plat.create-job;
+        Nil;
+    }
+
+    method track-process($ph --> Nil) {
+        $!plat.add-to-job($!job, $ph) if $!job.defined;
+        Nil;
+    }
+
+    method end-job(--> Nil) {
+        $!plat.release-job($!job) if $!job.defined;
+        $!job = Nil;
+        Nil;
+    }
+
+    # REPL 的 Ctrl-C 回调：没有前台作业时只清当前输入行（由 REPL 决定），
+    # 有作业时把这一组全杀掉，并把 interrupted 标记置真。
+    method interrupt(--> Nil) {
+        $!interrupted = True;
+        $!plat.interrupt-job($!job) if $!job.defined;
+        Nil;
+    }
+
+    # 中断的统一出口：128 + SIGINT(2) = 130，且 interrupted = True
+    method interrupt-status(--> ExitStatus) {
+        ExitStatus.new(:exit-code(130), :interrupted(True), :found(True));
+    }
+
     method register(Builtin $b) {
         %!builtins{$b.name} = $b;
         self;
@@ -78,19 +117,72 @@ class Executor is export {
         @words.map({ self.resolve($_) }).List;
     }
 
+    # ── 可选自动 glob（设计文档 §4.3）─────────────────────────────
+    # 默认关闭（%config<auto-glob> = False）。开启后**只对裸词**生效：
+    #   - 裸词 = 整段字面量（无插值）、且不处于引号上下文；
+    #   - 通配符只认 `*` 与 `?`（`[` 属于内建 test 的别名，不参与 glob）；
+    #   - 无匹配时保留字面量（等价 bash 的 nullglob 关闭），绝不静默丢参数。
+    # 关闭时本方法等价于 resolve-all，行为与 v0.1 完全一致。
+    method glob-enabled(--> Bool) {
+        my $env = %*ENV<RAKUISH_AUTO_GLOB>;
+        if $env.defined && $env.Str.chars {
+            my Str $v = $env.Str.lc;
+            return so $v (elem) ('1', 'true', 'yes', 'on');
+        }
+        so %config<auto-glob>;
+    }
+
+    method expand-args(@words --> List) {
+        my @out;
+        my Bool $glob = self.glob-enabled();
+        for @words -> $w {
+            my Str $value = self.resolve($w);
+            if $glob && !$w.quoted && $w.is-bare
+               && ($value.contains('*') || $value.contains('?')) {
+                my @hits = self.glob-expand($value);
+                if @hits.elems { @out.append(@hits); next }
+            }
+            @out.push($value);
+        }
+        @out.List;
+    }
+
+    # 只列举**当前目录层**的文件（不做递归、不返回目录），
+    # 递归写法 `**` 交给 Platform.walk 处理。
+    method glob-expand(Str $pattern --> List) {
+        my Bool $abs = $pattern.IO.is-absolute;
+        my $parent = $pattern.IO.parent;
+        my Str $base = $abs ?? ($parent.defined ?? $parent.Str !! '.') !! '.';
+        my Str $name = $pattern.IO.basename;
+        return () unless $name.contains('*') || $name.contains('?');
+        my @hits = $!plat.walk($name, $base);
+        my Str $prefix = $base eq '.' ?? '' !! ($base ~ $!plat.path-sep);
+        # 绝对路径模式：walk 已返回带 $base 的完整路径，直接沿用
+        my @paths = @hits.map({
+            $abs ?? .Str !! ($prefix ~ .Str.IO.basename)
+        });
+        @paths.sort.List;
+    }
+
     # ── 主流程 ────────────────────────────────────────────────────
     method run(CommandLine $cl --> ExitStatus) {
         my ExitStatus $last = ExitStatus.new(:exit-code(EXIT-OK));
         my @pls = $cl.pipelines.List;
 
+        self.begin-job;
         for @pls.kv -> $i, $pl {
             if $i > 0 {
                 my Str $conn = $cl.connectors.elems >= $i ?? $cl.connectors[$i - 1].Str !! 'semi';
+                # 中断后整条命令行都停：`a && b`、`a || b` 都不许再往下走
+                last if $last.interrupted;
                 if $conn eq 'and' && !$last.success { last }
                 if $conn eq 'or'  &&  $last.success { last }
             }
             $last = self.run-pipeline($pl);
+            last if $!interrupted;
         }
+        self.end-job;
+        return self.interrupt-status if $!interrupted;
         $last;
     }
 
@@ -99,21 +191,9 @@ class Executor is export {
         return ExitStatus.new(:exit-code(EXIT-OK)) unless @cmds.elems;
         return self.dispatch(@cmds[0]) if @cmds.elems == 1;
 
-        given self.decide-mode(@cmds) {
-            when 'objects' { self.run-object-pipeline(@cmds) }
-            default        { self.run-stream-pipeline(@cmds) }
-        }
-    }
-
-    # 全内建 → 对象流；只要掺入一个外部程序 → 文本流
-    method decide-mode(@cmds --> Str) {
-        for @cmds -> $cmd {
-            my @words = $cmd.words.List;
-            next unless @words.elems;
-            my Str $name = self.resolve(@words[0]);
-            return 'stream' unless %!builtins{$name}:exists;
-        }
-        'objects';
+        # v0.2 起不再区分"对象管道 / 文本管道"：统一走 run-mixed-pipeline，
+        # 内建与外部程序可以任意混排（SPEC §4）。单段仍走 dispatch 快路径。
+        self.run-mixed-pipeline(@cmds);
     }
 
     # ── 单命令分派 ────────────────────────────────────────────────
@@ -145,7 +225,7 @@ class Executor is export {
         }
 
         # 2) 外部程序：查找 + 重定向 + spawn 全走 Platform
-        my @args = self.resolve-all(@word-args);
+        my @args = self.expand-args(@word-args);
         my $exe = $!plat.lookup-executable($argv0, $!plat.split-path(self.env-path), self.env);
         unless $exe.Str.chars {
             self.note("rakuish: command not found: {$argv0}");
@@ -155,23 +235,31 @@ class Executor is export {
         my %io = self.build-io($sc);
         my $ph = $!plat.spawn($exe, @args, $!plat.get-cwd, self.env,
                               %io<in>, %io<out>, %io<err>);
-        $!plat.wait($ph);
+        self.track-process($ph);
+        my $st = $!plat.wait($ph);
+        return self.interrupt-status if $!interrupted;
+        $st;
     }
 
-    method run-builtin(Builtin $b, @word-args, $input --> ExitStatus) {
+    method run-builtin(Builtin $b, @word-args, $input, Bool :$is-first = True --> ExitStatus) {
         my %ctx = (
             input     => $input,
-            :is-first(True),
+            :is-first($is-first),
             plat      => $!plat,
             vars      => %!vars,
             executor  => self,
         );
-        my $r = catch(sub { $b.call(%ctx, @word-args) });
-        unless $r.ok {
-            self.note("rakuish: {$b.name}: {$r.message}");
+        # 控制流异常（exit / return）必须穿透到宿主，不能在执行器里被当成普通失败吞掉，
+        # 否则 `! exit 3` 只会打印一条错误、退出码还停在 1。
+        my $value-r = try { $b.call(%ctx, @word-args) };
+        if $! {
+            my $e = $!;
+            $! = Nil;
+            die $e if $e ~~ X::Rakuish::Control::Exit | X::Rakuish::Control::Return;
+            self.note("rakuish: {$b.name}: {$e.message}");
             return ExitStatus.new(:exit-code(EXIT-FAIL));
         }
-        my @pair = @($r.value);
+        my @pair = @($value-r);
         my $value = @pair.elems > 0 ?? @pair[0] !! Nil;
         my $status = @pair.elems > 1 ?? @pair[1] !! ExitStatus.new(:exit-code(EXIT-OK));
         $!last-value = $value;
@@ -249,63 +337,104 @@ class Executor is export {
         %io;
     }
 
-    # ── stream 管道降级：临时文件中转（§6.4 平台降级）──────────────
+    # ══════════════════════════════════════════════════════════════
+    # 统一管道（SPEC §4 全矩阵）
+    # ══════════════════════════════════════════════════════════════
     #
-    # 与真管道语义对齐的要点：
-    #   1. 非末段未显式重定向时，stdout 落到临时文件；显式重定向优先（下游读到空文件，同 bash）
-    #   2. 每段读完上游文件即删，避免堆积
-    #   3. 返回码取末段（POSIX pipe 语义）
-    method run-stream-pipeline-via-tempfile(@cmds --> ExitStatus) {
+    # v0.2 的铁律：管道里**每一段**可以是内建，也可以是外部程序，位置不设限。
+    # 两种载体在段间自动换乘：
+    #
+    #   S-401  字节 → 外部 ：临时文件 + IoSpec.read（Win32 无真管道时等价实现）
+    #   S-402  对象 → 内建 ：内存直传，全程不落盘、不 Str 化
+    #   S-403  对象 → 外部 ：逐条 Str 序列化成一行一条，落临时文件后进 stdin
+    #   S-404  字节 → 内建 ：读成文本交给 $ctx<input>
+    #
+    # 设计取舍：不判断"该用对象还是文本"，只按上游实际产出走 —— 内建给对象，
+    # 外部给字节。这样 `! ls | where …` 与 `! ls | cat` 都是同一条路径的组合。
+    # ══════════════════════════════════════════════════════════════
+    method run-mixed-pipeline(@cmds --> ExitStatus) {
         my ExitStatus $last = ExitStatus.new(:exit-code(EXIT-OK));
         my @tmp;
-        my Str $pending = '';
+        my $up-obj;               # 上游对象（内存）；Nil 表示"上游不是对象"
+        my Str $up-file = '';     # 上游字节（临时文件）；'' 表示"上游不是字节"
+
         my Int $n = @cmds.elems;
 
         for @cmds.kv -> $i, $cmd {
             my SimpleCommand $sc = $cmd;
             my @words = $sc.words.List;
             next unless @words.elems;
+
             my Str $argv0 = self.resolve(@words[0]);
-            my @args = self.resolve-all(@words.tail(*-1).List);
+            my @word-args = @words.tail(*-1).List;
             my Bool $is-last = $i == $n - 1;
-            my %io = self.build-io($sc);
 
-            my Str $upstream = $pending;
-            %io<in> = $upstream.chars ?? IoSpec.read(Path.new(str => $upstream)) !! IoSpec.inherit;
-
-            # 非末段：显式重定向优先，否则 stdio 落临时文件
-            my Str $sink = '';
-            if !$is-last {
-                $sink = self.stream-temp-path($i);
-                @tmp.push($sink);
-                %io<out> = IoSpec.write(Path.new(str => $sink))
-                    if %io<out>.kind eq 'inherit';
-            }
-
+            # ── 内建段：进程内执行（S-402 / S-404）──────────────────
             if %!builtins{$argv0}:exists {
-                if !$is-last {
-                    self.note("rakuish: 内建命令暂不支持作为管道中间段（{$i + 1} 段）");
-                    self.cleanup-temp(@tmp);
-                    return ExitStatus.new(:exit-code(EXIT-SYNTAX));
+                my $input;
+                if $up-obj.defined {
+                    $input = $up-obj;                     # S-402：对象直传
                 }
-                my Str $input = $upstream.chars && $!plat.exists($upstream)
-                    ?? $!plat.read-file($upstream) !! '';
-                $last = self.run-builtin(%!builtins{$argv0}, @words.tail(*-1).List, $input);
-                self.cleanup-temp(@tmp);
-                last;
+                elsif $up-file.chars && $!plat.exists($up-file) {
+                    $input = $!plat.read-file($up-file);  # S-404：字节读成文本
+                }
+
+                $last = self.run-builtin(%!builtins{$argv0}, @word-args, $input,
+                                         :is-first($i == 0));
+                last unless $last.success;
+
+                my $value = $!last-value;
+
+                if $is-last {
+                    # 末段落地：显式重定向写文件，否则进 stdout/捕获缓冲
+                    if self.has-stdout-redirect($sc) { self.write-redirect($sc, $value) }
+                    else { self.emit($value) }
+                    last;
+                }
+
+                # 非末段：值留在内存等下游；上游字节文件用完即弃
+                if $up-file.chars { @tmp.push($up-file); $up-file = '' }
+                # 保留原始形状：Str 就是 Str（`read` 要吃文本），Positional 就是 Positional。
+                # 需要"当列表看"的内建自己决定（见 Builtin::Objects 的 input-items）。
+                $up-obj = $value.defined ?? $value !! Nil;
+                next;
             }
 
+            # ── 外部程序段（S-401 / S-403）──────────────────────────
+            my @args = self.expand-args(@word-args);
             my $exe = $!plat.lookup-executable($argv0, $!plat.split-path(self.env-path), self.env);
             unless $exe.Str.chars {
                 self.note("rakuish: command not found: {$argv0}");
                 self.cleanup-temp(@tmp);
-                return ExitStatus.new(:exit-code(EXIT-FAIL));
+                return ExitStatus.new(:exit-code(EXIT-NOTFOUND), :found(False));
+            }
+
+            my %io = self.build-io($sc);
+
+            # stdin：字节文件直连；对象先序列化（S-403）
+            my Str $in-path = $up-file;
+            if !$in-path.chars && $up-obj.defined {
+                $in-path = self.stream-temp-path($i);
+                $!plat.write-file($in-path, self.value-text($up-obj));
+                @tmp.push($in-path);
+                $up-obj = Nil;
+            }
+            %io<in> = IoSpec.read(Path.new(str => $in-path)) if $in-path.chars;
+
+            # stdout：非末段且未显式重定向 → 落临时文件给下游
+            my Str $sink = '';
+            if !$is-last && %io<out>.kind eq 'inherit' {
+                $sink = self.stream-temp-path($i);
+                @tmp.push($sink);
+                %io<out> = IoSpec.write(Path.new(str => $sink));
             }
 
             my $ph = $!plat.spawn($exe, @args, $!plat.get-cwd, self.env,
                                   %io<in>, %io<out>, %io<err>);
             $last = $!plat.wait($ph);
-            $pending = $sink;
+
+            if $up-file.chars { @tmp.push($up-file) }   # 上游文件已消费
+            $up-file = $sink;                           # 显式重定向时 $sink 为 ''，即下游读到空
         }
 
         self.cleanup-temp(@tmp);
@@ -319,116 +448,5 @@ class Executor is export {
 
     method cleanup-temp(@paths) {
         for @paths -> $p { try { $!plat.remove-file($p) } }
-    }
-
-    # ── stream 管道（外部程序链）──────────────────────────────────
-    method run-stream-pipeline(@cmds --> ExitStatus) {
-        # 平台若不支持把上游句柄直连下游（Win32 + Rakudo 的 run(:in(handle)) 会 STATUS -16），
-        # 自动降级为临时文件中转，语义等价、顺序一致。
-        return self.run-stream-pipeline-via-tempfile(@cmds) unless $!plat.supports-native-pipe;
-
-        my $job = $!plat.create-job();
-        my @handles;
-        my $prev-ph;
-        my ExitStatus $last = ExitStatus.new(:exit-code(EXIT-OK));
-
-        my Int $builtin-at = -1;
-        for @cmds.kv -> $i, $cmd {
-            my @words = $cmd.words.List;
-            next unless @words.elems;
-            $builtin-at = $i if %!builtins{self.resolve(@words[0])}:exists;
-        }
-        if $builtin-at >= 0 && $builtin-at < @cmds.end {
-            self.note("rakuish: 内建命令暂不支持作为管道中间段（{$builtin-at + 1} 段）");
-            return ExitStatus.new(:exit-code(EXIT-SYNTAX));
-        }
-
-        for @cmds.kv -> $i, $cmd {
-            my SimpleCommand $sc = $cmd;
-            my @words = $sc.words.List;
-            my Str $argv0 = self.resolve(@words[0]);
-            my @args = self.resolve-all(@words.tail(*-1).List);
-            my Bool $is-first = $i == 0;
-            my Bool $is-last  = $i == @cmds.end;
-            my %io = self.build-io($sc);
-
-            # 最后一段是内建：先把上游输出抽成文本，再喂给内建
-            if %!builtins{$argv0}:exists {
-                my Str $input = '';
-                if $prev-ph.defined {
-                    my $o = catch(sub { $prev-ph.raw.out.slurp(:close) });
-                    $input = $o.ok && $o.value.defined ?? norm-newlines($o.value.Str) !! '';
-                    $!plat.wait($prev-ph);
-                }
-                $last = self.run-builtin(%!builtins{$argv0}, @words.tail(*-1).List, $input);
-                last;
-            }
-
-            my $exe = $!plat.lookup-executable($argv0, $!plat.split-path(self.env-path), self.env);
-            unless $exe.Str.chars {
-                self.note("rakuish: command not found: {$argv0}");
-                last;
-            }
-
-            my IoSpec $in-spec = $is-first ?? %io<in> !! IoSpec.from-pipe($prev-ph.raw.out);
-            my IoSpec $out-spec = $is-last ?? %io<out> !! IoSpec.pipe();
-
-            my $ph = $!plat.spawn($exe, @args, $!plat.get-cwd, self.env,
-                                  $in-spec, $out-spec, %io<err>);
-            $!plat.add-to-job($job, $ph);
-            @handles.push($ph);
-            $prev-ph = $ph;
-
-            # 父进程必须立刻放开不属于自己的管道写端，否则下游永远等不到 EOF
-            if !$is-first && @handles.elems >= 2 {
-                my $upstream = @handles[*-2];
-                try { $upstream.raw.out.close if $upstream.raw.defined };
-            }
-        }
-
-        for @handles -> $ph {
-            $last = $!plat.wait($ph);
-        }
-        $!plat.release-job($job);
-        $last;
-    }
-
-    # ── objects 管道（全内建，值在内存里流水）─────────────────────
-    method run-object-pipeline(@cmds --> ExitStatus) {
-        my $value = Nil;
-        my ExitStatus $status = ExitStatus.new(:exit-code(EXIT-OK));
-
-        for @cmds.kv -> $i, $cmd {
-            my SimpleCommand $sc = $cmd;
-            my @words = $sc.words.List;
-            my Str $name = self.resolve(@words[0]);
-            my Builtin $b = %!builtins{$name};
-
-            my %ctx = (
-                input     => $value,
-                :is-first($i == 0),
-                plat      => $!plat,
-                vars      => %!vars,
-                executor  => self,
-            );
-            my $r = catch(sub { $b.call(%ctx, @words.tail(*-1).List) });
-            unless $r.ok {
-                self.note("rakuish: {$name}: {$r.message}");
-                return ExitStatus.new(:exit-code(EXIT-FAIL));
-            }
-            my @pair = @($r.value);
-            $value  = @pair.elems > 0 ?? @pair[0] !! Nil;
-            $status = @pair.elems > 1 ?? @pair[1] !! ExitStatus.new(:exit-code(EXIT-OK));
-            last unless $status.success;
-        }
-        $!last-value = $value;
-
-        # ⚠ 对象管道的末值必须落地：不 emit 就等于管道「算完了但看不见」。
-        #   末段显式重定向时写文件（同 dispatch 的语义），否则落 stdout/捕获缓冲。
-        my SimpleCommand $last-cmd = @cmds[*-1];
-        if self.has-stdout-redirect($last-cmd) { self.write-redirect($last-cmd, $value) }
-        elsif $status.success { self.emit($value) }
-
-        $status;
     }
 }

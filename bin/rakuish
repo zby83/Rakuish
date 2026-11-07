@@ -119,6 +119,12 @@ use Rakuish::Shell::Engine;
 try { start-daemon-if-needed };
 END { try { stop-daemon } };
 
+# ── 用户配置脚本（设计文档 §8.4）────────────────────────────────────
+# `~/.rakuish/config.raku` 是 Raku 脚本，跑一遍即生效；文件不存在就跳过。
+# 想在排障时跳过它：设 RAKUISH_NO_USERCONFIG=1。
+use Rakuish::Config;
+try { Rakuish::Config::load-user-config() unless %*ENV<RAKUISH_NO_USERCONFIG> };
+
 # ── 交互式 REPL ─────────────────────────────────────────────────────
 use Rakuish::Loop;
 try require Prompt;

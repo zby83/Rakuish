@@ -72,6 +72,14 @@ our class Stat is export {
     has Bool $.is-dir = False;
     has Bool $.is-file = False;
     has Str  $.type = 'file';
+    # ── 设计文档 §3.2 / §7.3：可能为 Nil 的字段 ──────────────────
+    # Windows 后端没有 uid/gid 概念，一律留空（.defined 为 False）。
+    # 内建命令必须判空后按 False 处理，**禁止**在业务代码里写平台分支。
+    has Int  $.mtime;             # 修改时间（epoch 秒），取不到即未定义
+    has Int  $.atime;             # 访问时间
+    has Int  $.uid;               # Windows ⇒ 未定义
+    has Int  $.gid;               # Windows ⇒ 未定义
+    has Bool $.is-symlink = False;
 }
 
 our class JobGroupHandle is export {
@@ -118,6 +126,10 @@ our role Platform is export {
     method exists(Str $p --> Bool) { ... }
     method is-dir(Str $p --> Bool) { ... }
     method stat(Str $p --> Stat) { ... }
+    # 目录列举（§7.4：内建不得直接 $dir.IO.dir，必须走这里）
+    method list-dir(Str $p --> List) { ... }
+    # 可执行判定（POSIX: 权限位；Win32: 扩展名 ∈ PATHEXT）
+    method is-executable(Str $p --> Bool) { ... }
     method mkdir(Str $p) { ... }
     method remove-file(Str $p) { ... }
     method remove-dir(Str $p) { ... }
@@ -127,12 +139,17 @@ our role Platform is export {
 
     # 环境
     method env(--> Hash) { ... }
+    method get-env(Str $key --> Str) { ... }
     method set-env(Str $key, Str $value) { ... }
     method unset-env(Str $key) { ... }
     method get-cwd(--> Path) { ... }
     method set-cwd(Str $p --> Bool) { ... }
     method isatty-out(--> Bool) { ... }
     method term-width(--> Int) { ... }
+    # (宽, 高)；取不到时按 (80, 24) 兜底，供 §8 的 Printer / Completer 用
+    method term-size(--> List) { ... }
+    # 读一行 stdin（内建 read 用；保证「内建不直接碰 $*IN」）
+    method read-line(--> Str) { ... }
     method enable-vt(--> Bool) { ... }
     method hostname(--> Str) { ... }
     method user(--> Str) { ... }

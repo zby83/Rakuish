@@ -29,6 +29,39 @@ our class Win32 is export is Base {
     # Win32 无 chmod 语义：显式空操作，而不是让调用方 try/catch
     method chmod(Str $p, Int $mode) { Nil }
 
+    # ── S1（设计文档 §3.5）：盘符当前目录的简化模型 ───────────────────
+    # Windows 每个盘符各有独立 CWD，若照搬就会得到「cd D: 后 pwd 还是 C 盘某处」
+    # 这种上层无法解释的行为。这里选**简化模型**：`cd C:` ⇒ `C:\`。
+    # 该策略只存在于本方法内，上层 `cd` 内建完全不知情（P2 原则）。
+    method set-cwd(Str $p --> Bool) {
+        my Str $target = $p;
+        if $target ~~ /^ \s* (<[A..Z a..z]>) ':' \s* $/ {
+            $target = $0.uc ~ ':\\';
+        }
+        my $ok = try { chdir($target); True };
+        return False if $!;
+        $ok ?? True !! False;
+    }
+
+    # 归一化：`C:` 补成 `C:\`，其余交给通用实现
+    method normalize(Str $p --> Path) {
+        my Str $fixed = $p;
+        if $fixed ~~ /^ \s* (<[A..Z a..z]>) ':' \s* $/ { $fixed = $0.uc ~ ':\\' }
+        callwith($fixed)
+    }
+
+    # ── 可执行判定：扩展名 ∈ PATHEXT（无执行位概念）───────────────────
+    method is-executable(Str $p --> Bool) {
+        return False unless $p.chars && $p.IO.e && !$p.IO.d;
+        my Str $ext = $p.IO.extension;
+        return False unless $ext.chars;
+        my Str $want = '.' ~ $ext.lc;
+        for self.exec-extensions -> $e {
+            return True if $e.lc eq $want;
+        }
+        False;
+    }
+
     # ANSI 转义需要 SetConsoleMode(ENABLE_VIRTUAL_TERMINAL_PROCESSING)。
     # v0.2 暂不注入原生调用，返回 False，由 Builtin 决定是否降级为纯文本输出。
     method enable-vt(--> Bool) { False }

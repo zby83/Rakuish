@@ -32,6 +32,8 @@
     "Rakuish::Platform::Base": "lib/Rakuish/Platform/Base.rakumod",
     "Rakuish::Platform::POSIX": "lib/Rakuish/Platform/POSIX.rakumod",
     "Rakuish::Platform::Win32": "lib/Rakuish/Platform/Win32.rakumod",
+    "Rakuish::REPL::Dispatcher": "lib/Rakuish/REPL/Dispatcher.rakumod",
+    "Rakuish::REPL::Printer": "lib/Rakuish/REPL/Printer.rakumod",
     "Rakuish::Result": "lib/Rakuish/Result.rakumod",
     "Rakuish::Script": "lib/Rakuish/Script.rakumod",
     "Rakuish::Shell::Arith": "lib/Rakuish/Shell/Arith.rakumod",
