@@ -72,4 +72,23 @@ our class Win32 is export is Base {
         return $c.Int if $c.defined && $c ~~ /^\d+$/ && $c.Int > 20;
         80;
     }
+
+    # ── 平台默认值出口（SPEC S-1104）─────────────────────────────
+    # Windows 控制台的"标准宽度"是 120 列（cmd/PowerShell 默认窗口），
+    # POSIX 传统是 80，因此两者兜底值不同；差异只在这里出现。
+    method default-term-width(--> Int) { 120 }
+
+    # notepad 是每台 Windows 都有的兜底编辑器；vim 不保证存在
+    method default-editor(--> Str) { 'notepad' }
+
+    # 没有 nohup / `&` / /dev/null / kill（SIGINT）这套原语
+    method daemon-supported(--> Bool) { False }
+
+    # 本机 rakupp 的常规安装位置（C:\rakupp，由安装脚本决定，不是 PATH 上的东西）
+    method rakupp-candidates(--> List) {
+        (
+            'C:\\rakupp\\bin\\rakupp.exe',
+            'C:\\rakupp\\rakupp.exe',
+        ).List;
+    }
 }

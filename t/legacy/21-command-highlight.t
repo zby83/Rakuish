@@ -1,6 +1,7 @@
 use lib "lib";
 use Test;
 use Rakuish::Loop;
+use Rakuish::REPL::Transcript;   # 记录/上色实现已迁出 Loop（0.27.2）
 
 # ── 输出收集器（与 t/04-loop.t 同套路：out-line 走 $*OUT.say）──
 class Sink {

@@ -2,6 +2,7 @@ use v6;
 use lib "lib";
 use Test;
 use Rakuish::Loop;
+use Rakuish::REPL::LineEditor;   # prompt-for / welcome-text（0.27.2 迁出）
 
 # 守住「颜色可关」契约：04-loop.t 对 prompt-for 做精确字符串判等，
 # 一旦默认带颜色就会误伤；同时确认开颜色时确实注入 ANSI、且提示符本体仍在。

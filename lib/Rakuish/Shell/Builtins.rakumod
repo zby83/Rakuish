@@ -1,5 +1,9 @@
 unit module Rakuish::Shell::Builtins;
 
+# 平台差异（执行位 / PATHEXT / PATH 键名与分隔符）全部问 Platform，
+# 本文件内不再出现 $*DISTRO.is-win。
+use Rakuish::Platform;
+
 # ── Rakuish::Shell::Builtins —— 纯 Raku 内建工具集 ────────────────────
 # Phase 2 核心：AI agent 友好 —— 不依赖任何外部二进制
 # 跨平台（Linux / macOS / Windows），Raku IO 原生实现
@@ -131,16 +135,10 @@ sub parse-color-opt(@args --> Mu) {
 sub entry-color(IO::Path:D $p --> Str) {
     return C-LINK if (try { $p.l } // False);
     return C-DIR  if $p.d;
-    if $*DISTRO.is-win {
-        # Windows 没有执行位，看扩展名（PATHEXT 的常见集合）
-        my Str $e = $p.extension.lc;
-        return C-EXEC if $e eq 'exe' || $e eq 'bat' || $e eq 'cmd'
-                     || $e eq 'com' || $e eq 'ps1';
-        return q{};
-    }
-    my $mode = try { $p.mode };
-    return q{} unless $mode.defined;
-    ($mode.Int +& 0o111) ?? C-EXEC !! q{}
+    # 平台差异（Windows 无执行位、按 PATHEXT 扩展名）统一问 Platform.is-executable，
+    # 本函数不再自己判平台。
+    return C-EXEC if platform().is-executable($p.Str);
+    q{}
 }
 
 sub builtin-ls(@args) {
@@ -405,31 +403,19 @@ sub builtin-find(@args) {
 }
 
 # ── which ─────────────────────────────────────────────────────────
+# ⚠ 两处修复（0.27.2）：
+#   1. 以前 `$found-any` 在参数循环外**只置不重置** ⇒ `which ls nosuchcmd`
+#      会给第二个命令也返回 0（假成功）。现在每个命令独立判定。
+#   2. 以前自己遍历 `%*ENV<PATH>` 并按 `.exe/.cmd/.bat` 试扩展名 —— Windows 上
+#      键名常是 `Path`（大写取不到）、分隔符是 `;`。现在统一走 Platform。
 sub builtin-which(@args) {
     return (1, "which: need command name\n") unless @args.elems > 0;
-    my @path-dirs = (%*ENV<PATH> // q{}).split($*SPEC.path-sep).grep(*.IO.e);
+    my $P = platform();
+    my @dirs = $P.split-path($P.env-path($P.env));
     my $out = q{};
-    my $found-any = False;
     for @args -> $cmd {
-        my $name = $cmd.Str;
-        for @path-dirs -> $dir {
-            my $p = $dir.IO.add($name);
-            if $p.IO.x | $p.IO.e {   # executable or exists (Windows .exe)
-                $out ~= $p.Str ~ "\n";
-                $found-any = True;
-                last;
-            }
-        }
-        # Windows: also try .exe / .cmd
-        if !$found-any && $*DISTRO.is-win {
-            for @path-dirs -> $dir {
-                for $name ~ '.exe', $name ~ '.cmd', $name ~ '.bat' -> $n {
-                    my $p = $dir.IO.add($n);
-                    if $p.IO.e { $out ~= $p.Str ~ "\n"; $found-any = True; last }
-                }
-                last if $found-any;
-            }
-        }
+        my $found = $P.lookup-executable($cmd.Str, @dirs, $P.env);
+        $out ~= $found.Str ~ "\n" if $found.defined && $found.Str.chars;
     }
     return ($out.chars ?? 0 !! 1, $out);
 }

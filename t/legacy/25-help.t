@@ -1,6 +1,7 @@
 use lib "lib";
 use Test;
 use Rakuish::Loop;
+use Rakuish::REPL::Dispatcher;   # kind-of / needs-more / join-lines 等已迁出 Loop（0.27.2）
 
 plan 29;
 

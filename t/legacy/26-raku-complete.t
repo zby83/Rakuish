@@ -1,6 +1,7 @@
 use lib "lib";
 use Test;
 use Rakuish::Loop;
+use Rakuish::REPL::Completer;   # 补全实现已迁出 Loop（0.27.2）
 
 # drive 的 log-parts 会写 replay 文件，重定向到临时路径，别碰用户真实文件
 my $tmp = $*TMPDIR.add('rakuish-scope-' ~ $*PID ~ '.txt');

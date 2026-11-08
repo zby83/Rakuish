@@ -13,6 +13,8 @@ if $*DISTRO.is-win && !%*ENV<RAKUISH_TEST_POSIX> {
     exit 0;
 }
 use Rakuish::Loop;
+use Rakuish::REPL::LineEditor;   # prompt-for / welcome-text（0.27.2 迁出）
+use Rakuish::REPL::Dispatcher;   # kind-of / needs-more / join-lines 等已迁出 Loop（0.27.2）
 use Rakuish::Eval;   # store-get / store-has
 
 # ── 字符常量：测试数据里含 { } $ 时一律用 chr 拼 ──────────────────────

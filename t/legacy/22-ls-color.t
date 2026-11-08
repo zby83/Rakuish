@@ -8,6 +8,7 @@ use lib "lib";
 
 use Test;
 use Rakuish::Loop;
+use Rakuish::REPL::Dispatcher;   # kind-of / needs-more / join-lines 等已迁出 Loop（0.27.2）
 
 # 输出收集器：把 $*OUT 换成只实现 say 的对象，截住 drive 的全部输出
 class Sink {

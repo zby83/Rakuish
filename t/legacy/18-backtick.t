@@ -13,6 +13,7 @@ if $*DISTRO.is-win && !%*ENV<RAKUISH_TEST_POSIX> {
 }
 use lib 'lib';
 use Rakuish::Loop;
+use Rakuish::REPL::Dispatcher;   # kind-of / needs-more / join-lines 等已迁出 Loop（0.27.2）
 use Rakuish::Eval;
 use Rakuish::Slow;
 

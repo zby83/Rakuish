@@ -15,6 +15,7 @@ sub repo-root(--> IO::Path) {
 use Test;
 use lib $*CWD.add("lib").Str;   # noqa: 顶层测试保持
 use Rakuish::Loop;
+use Rakuish::REPL::Dispatcher;   # kind-of / needs-more / join-lines 等已迁出 Loop（0.27.2）
 
 # P4-1 / P4-2 回归：cell 切分不再被块内花括号破坏，且绝不允许静默终止。
 #

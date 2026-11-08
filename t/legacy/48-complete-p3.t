@@ -14,6 +14,7 @@ if $*DISTRO.is-win && !%*ENV<RAKUISH_TEST_POSIX> {
 }
 use lib 'lib';
 use Rakuish::Loop;
+use Rakuish::REPL::Completer;   # 补全实现已迁出 Loop（0.27.2）
 use Rakuish::Builtins;
 
 # C 方案 P3：PATH 自动补全

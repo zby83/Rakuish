@@ -185,11 +185,11 @@ our class Base is export does Platform {
             next unless $d.defined && $d.Str.chars;
             if $has-ext {
                 my $cand = $d.IO.child($name);
-                return Path.new(str => $cand.absolute.Str) if $cand.e && $cand.f;
+                return Path.new(str => $cand.absolute.Str) if $cand.e && self.is-executable($cand.Str);
             } else {
                 for @exts -> $e {
                     my $cand = $d.IO.child($name ~ $e);
-                    return Path.new(str => $cand.absolute.Str) if $cand.e && $cand.f;
+                    return Path.new(str => $cand.absolute.Str) if $cand.e && self.is-executable($cand.Str);
                 }
             }
         }
@@ -384,4 +384,25 @@ our class Base is export does Platform {
     method user(--> Str) { (%*ENV<USERNAME> // %*ENV<USER> // 'user') }
 
     method os-name(--> Str) { $*DISTRO.name.Str }
+
+    # ── 平台默认值出口（SPEC S-1104）─────────────────────────────
+    # 基类给 POSIX 传统值；Win32 后端整体覆写。上层只调用，不做判断。
+
+    # rc / $EDITOR / $VISUAL 都空时的兜底编辑器
+    method default-editor(--> Str) { 'vim' }
+
+    # 探测不到终端宽度时的保守列数（POSIX 传统 80 列）
+    method default-term-width(--> Int) { 80 }
+
+    # daemon 的启动 / 探活 / 关闭依赖 nohup、`&`、/dev/null、kill 全套 POSIX 原语
+    method daemon-supported(--> Bool) { True }
+
+    # 备用解释器 rakupp 的候选路径（找不到可返回空列表）
+    method rakupp-candidates(--> List) {
+        (
+            self.home-dir.child('.rakupp/bin/rakupp').Str,
+            '/usr/local/bin/rakupp',
+            '/usr/bin/rakupp',
+        ).List;
+    }
 }

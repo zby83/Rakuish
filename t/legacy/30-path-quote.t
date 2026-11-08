@@ -13,6 +13,7 @@ if $*DISTRO.is-win && !%*ENV<RAKUISH_TEST_POSIX> {
     exit 0;
 }
 use Rakuish::Loop;
+use Rakuish::REPL::Completer;   # 补全实现已迁出 Loop（0.27.2）
 
 # ══ 1. quote-path / path-needs-quote ══════════════════════════════════
 ok !path-needs-quote(q{plain.txt}),      q{普通路径不需要引号};

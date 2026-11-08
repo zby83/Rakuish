@@ -57,6 +57,10 @@
 unit module Rakuish::Loop;
 
 use Rakuish::Incomplete;
+use Rakuish::REPL::Dispatcher;   # v1 行词法分类 / 续行判定（0.27.2 迁出）
+use Rakuish::REPL::Completer;    # TAB 补全（0.27.2 迁出）
+use Rakuish::REPL::Transcript;   # 会话记录 / 历史 / 上色（0.27.2 迁出）
+use Rakuish::REPL::LineEditor;   # 提示符 / 行编辑 / 上一格状态（0.27.2 迁出）
 use Rakuish::Eval;
 use Rakuish::Script;   # P5-1：把规划出的格拼成整份编译单元
 use Rakuish::Platform;
@@ -95,13 +99,15 @@ our sub shell-run(Str $body, Hash $bodies = Hash.new,
     run-engine($body, $bodies, :$capture, :$backend);
 }
 
-sub chdir-posix(Str $p --> int32) is native is symbol<chdir> { * }
-sub chdir-win(Str $p --> int32) is native("kernel32") is symbol<SetCurrentDirectoryW> { * }
-
-# 运行时分发：Windows 用 SetCurrentDirectoryW，其他用 POSIX chdir
+# ── 进程目录切换（SPEC S-1101 / Platform 契约）────────────────────
+# 以前这里是 NativeCall：POSIX 声明 `chdir`、Windows 声明 `SetCurrentDirectoryW`，
+# 再在调用点按 $*DISTRO 分发 —— 三处平台知识外泄到 REPL 层。
+# 现在整个「怎么切目录」都归 Platform.set-cwd：
+#   · Base（POSIX）用 Raku 核心 chdir；
+#   · Win32 后端先处理 `cd C:` ⇒ `C:\` 的盘符简化模型，再 chdir。
+# 返回值保持 int32（0 = 成功），调用点不用改判断逻辑。
 our sub change-dir-native(Str $p --> int32) {
-    if $*DISTRO.is-win { return chdir-win($p) }
-    return chdir-posix($p)
+    platform().set-cwd($p) ?? 0 !! -1;
 }
 
 # ⚠ `use Rakuish::Result` 把内建的 `run` 遮蔽成了 DSL 的 `run`
@@ -110,44 +116,8 @@ our sub change-dir-native(Str $p --> int32) {
 my &CORE-RUN = &CORE::run;
 
 # ── ANSI 颜色（终端原样透传，两实现已验证；非 tty 不影响逻辑）──
-our Str $C-RESET = "\e[0m";
-our Str $C-CYAN  = "\e[36m";
-our Str $C-BCYAN = "\e[1m\e[36m";   # 加粗青：提示符与 Out[n] 标签
-our Str $C-DIM   = "\e[90m";
-our Str $C-YELLOW= "\e[33m";
-our Str $C-RED   = "\e[31m";
-our Str $C-BRED  = "\e[1m\e[31m";   # 加粗红：错误类型 + 退出码提示
-our Str $C-GREEN = "\e[32m";
-our Str $C-BGREEN= "\e[1m\e[32m";   # 加粗绿：成功标记
-our Str $C-BOLD  = "\e[1m";
-our Str $C-MAGENTA = "\e[35m";
 
 # ── NO_COLOR / FORCE_COLOR / 终端颜色能力解析 ────────────────────
-# 跨工具约定：设了 NO_COLOR（任何值）→ 强制无 ANSI；FORCE_COLOR（非 0）→ 强制开；
-# 否则用 Terminal::Capabilities::Autodetect 检测真实能力（支持 kitty/
-# VTE/WT/Alacritty/iTerm/Konsole/Ghostty/WezTerm/tmux/screen/zellij 等 15+ 模拟器）。
-# 管道/重定向自动关。
-our sub resolve-color(--> Bool) is export {
-    my $nc = (%*ENV<NO_COLOR> // q{}).Str;
-    return False if $nc.chars;                          # NO_COLOR 强制关
-    my $fc = (%*ENV<FORCE_COLOR> // q{}).Str;
-    return True  if $fc.chars && $fc ne '0';           # FORCE_COLOR 强制开
-    return False unless (try $*OUT.t);      # 管道/重定向 → 关
-    # Terminal::Capabilities::Autodetect（纯 env 检测，不 spawn 子进程）
-    try {
-        my ($caps, $terminal, $ver) = terminal-env-detect();
-        return True  if $caps.color24bit || $caps.color8bit || $caps.color3bit;
-        return False;
-    }
-    # fallback（Terminal::Capabilities 不可用时）
-    my $term = (%*ENV<TERM> // q{}).Str;
-    return True  if $term ~~ / ('color'|'256'|'24bit'|'truecolor') /;
-    return False if $term ~~ / ('dumb'|'vt100') /;
-    return ?(%*ENV<RAKUISH_COLOR> // '1');
-}
-
-# ── 前一格执行结果（用于 prompt 状态染色 + exit code 显示）──────────
-# 定义在顶部（drive 会引用），每格执行完在 drive() 主循环末尾更新。
 
 # ── Levenshtein 距离（用于 Did you mean 拼写建议）─────────────────
 # 纯 Raku 实现，递归 + memo。≤2 距离才算"可能打错"。
@@ -166,11 +136,6 @@ sub levenshtein(Str $s, Str $t --> Int) {
     ($a, $b, $c).min;
 }
 
-our Int $LAST-EXIT = 0;                  # 上一格 shell/builtin 的退出码（Raku eval 成功 → 0，失败 → 1）
-our Bool $LAST-OK = True;                # 上一格执行是否成功（eval ok / exit-code 0）
-our $LAST-ELAPSED-MS = 0;                # 上一格执行耗时（ms）
-our Int $DURATION-THRESHOLD-MS = 2000;   # 命令时长阈值：超过才显示（默认 2s）
-our Int $LAST-SH-RC = 0;                 # shell-dispatch 返回的退出码（供 LAST-* 更新用）
 
 
 # ── %watch 状态变量 ──
@@ -178,7 +143,6 @@ our $WATCH-ON = False;
 our %WATCH-PREV = Hash.new;
 
 # ── %edit 内置编辑器会话（路线 1：REPL 多行追加）─────────────────────
-our Bool $IN-EDIT-SESSION = False;          # True = needs-more 强制续行
 our @EDIT-BUFFER = [];                      # 编辑会话内的行缓存（无类型，避免 List vs Seq 塞坑）
 our $EDIT-FILE = Nil;                       # 可选：正在编辑的文件（%edit foo.rakuish 加载）
 
@@ -207,191 +171,12 @@ our %SCRIPT-CTX;
 #   · magic：% 后的命令名
 # 颜色全部取自本模块已有的 ANSI 常量；非 tty 时由调用方（drive）决定是否打印。
 
-# 局部扫描辅助：跳过一个引号串（处理 \ 转义），返回 (含首尾引号的串, 新下标)
-my sub scan-string(@c, Int $i, Str $q) {
-    my Int $n = @c.elems;
-    my Str $out = $q;
-    my Int $j = $i + 1;
-    while $j < $n {
-        my Str $ch = @c[$j];
-        if $ch eq "\\" && $j + 1 < $n {
-            $out ~= "\\" ~ @c[$j + 1];
-            $j += 2;
-            next;
-        }
-        if $ch eq $q {
-            $out ~= $q;
-            return ($out, $j + 1);
-        }
-        $out ~= $ch;
-        $j++;
-    }
-    ($out, $n)
-}
 
-# 局部扫描辅助：按配平括号吃掉一个 q[...] / q(...) / q{...}
-my sub scan-bracket(@c, Int $i, Str $close) {
-    my Int $n = @c.elems;
-    my Str $open = @c[$i];
-    my Int $j = $i + 1;
-    my Int $depth = 1;
-    while $j < $n && $depth > 0 {
-        if @c[$j] eq $open { $depth++ }
-        elsif @c[$j] eq $close { $depth-- }
-        $j++;
-    }
-    (@c[$i..$j - 1].join(''), $j)
-}
 
-# Raku 源码按词法上色（逐字符状态机：注释/字符串优先整块吃掉，避免内部被误染）
-our sub highlight-raku(Str $src, Bool :$color = False --> Str) is export {
-    return $src unless $color;
-    my $kw = set <my our let constant state temp has sub method multi proto
-        macro rule token regex grammar if unless for while until loop repeat
-        given when default with return next last redo exit die warn try catch
-        CONTROL BEGIN END unit enum role class module package use require
-        gather take react supply sink but does as also augment supersede
-        trust hides unsafe submethod>;
-    my @c = $src.comb;
-    my Int $n = @c.elems;
-    my Str $out = '';
-    my Int $i = 0;
-    while $i < $n {
-        my Str $ch = @c[$i];
-        if $ch eq '#' {                                   # 注释
-            my Int $j = $i;
-            while $j < $n && @c[$j] ne "\n" { $j++ }
-            $out ~= $C-DIM ~ @c[$i..$j - 1].join('') ~ $C-RESET;
-            $i = $j; next;
-        }
-        if $ch eq q['] {                                   # 单引号串
-            my ($str, $ni) = scan-string(@c, $i, q[']);
-            $out ~= $C-GREEN ~ $str ~ $C-RESET; $i = $ni; next;
-        }
-        if $ch eq q["] {                                   # 双引号串
-            my ($str, $ni) = scan-string(@c, $i, q["]);
-            $out ~= $C-GREEN ~ $str ~ $C-RESET; $i = $ni; next;
-        }
-        if $ch eq 'q' || $ch eq 'Q' {                      # q[...] / qq[...] / qx[...]
-            my %pair = '[' => ']', '(' => ')', '{' => '}';
-            my Int $j = $i + 1;
-            my Str $open = $j < $n ?? @c[$j] !! '';
-            if %pair{$open}:exists {
-                my ($str, $ni) = scan-bracket(@c, $j, %pair{$open});
-                $out ~= $C-GREEN ~ 'q' ~ $str ~ $C-RESET; $i = $ni; next;
-            }
-            if $open ~~ /<[a..z]>/ {                       # 带 adverb：qx[ ... ]
-                my Int $k = $j;
-                while $k < $n && @c[$k] ~~ /<[a..z]>/ { $k++ }
-                my Str $op2 = $k < $n ?? @c[$k] !! '';
-                if %pair{$op2}:exists {
-                    my ($str, $ni) = scan-bracket(@c, $k, %pair{$op2});
-                    $out ~= $C-GREEN ~ @c[$i..$k - 1].join('') ~ $str ~ $C-RESET;
-                    $i = $ni; next;
-                }
-            }
-            # 不是引号构造：落到下面的标识符分支
-        }
-        if $ch eq '$' || $ch eq '@' || $ch eq '%' || $ch eq '&' {   # 变量 / 具名形参
-            my Int $j = $i + 1;
-            if $j < $n && (@c[$j] eq '!' || @c[$j] eq '^' || @c[$j] eq ':'
-                       || @c[$j] eq '*' || @c[$j] eq '?' || @c[$j] eq '.'
-                       || @c[$j] eq '=' || @c[$j] eq '~') { $j++; }
-            while $j < $n && @c[$j] ~~ /<[A..Za..z0..9_]>/ { $j++ }
-            if $j < $n && (@c[$j] eq '[' || @c[$j] eq '{' || @c[$j] eq '<') {
-                my Str $close = @c[$j] eq '[' ?? ']' !! @c[$j] eq '{' ?? '}' !! '>';
-                my Int $depth = 1; my Int $k = $j + 1;
-                while $k < $n && $depth > 0 {
-                    if @c[$k] eq @c[$j] { $depth++ }
-                    elsif @c[$k] eq $close { $depth-- }
-                    $k++;
-                }
-                $j = $k;
-            }
-            $out ~= $C-YELLOW ~ @c[$i..$j - 1].join('') ~ $C-RESET; $i = $j; next;
-        }
-        if $ch ~~ /<[0..9]>/ {                              # 数字
-            my Int $j = $i;
-            while $j < $n && @c[$j] ~~ /<[0..9._a..zA..Z]>/ { $j++ }
-            $out ~= $C-CYAN ~ @c[$i..$j - 1].join('') ~ $C-RESET; $i = $j; next;
-        }
-        if $ch ~~ /<[A..Za..z_]>/ {                         # 标识符 / 关键字
-            my Int $j = $i;
-            while $j < $n && @c[$j] ~~ /<[A..Za..z0..9_]>/ { $j++ }
-            my Str $word = @c[$i..$j - 1].join('');
-            if $word (elem) $kw {
-                $out ~= $C-BOLD ~ $C-MAGENTA ~ $word ~ $C-RESET;
-            }
-            else {
-                $out ~= $word;
-            }
-            $i = $j; next;
-        }
-        $out ~= $ch; $i++;                                  # 标点 / 空白 / 换行
-    }
-    $out
-}
 
-# shell 行（!cmd 或 `cmd`）按"命令名 / flag / 字符串"上色
-our sub highlight-shell(Str $body, Bool :$color = False --> Str) is export {
-    return $body unless $color;
-    my @c = $body.comb;
-    my Int $n = @c.elems;
-    my Str $out = '';
-    my Int $i = 0;
-    while $i < $n && @c[$i] eq ' ' { $i++ }
-    my Int $start = $i;
-    while $i < $n && @c[$i] ne ' ' { $i++ }
-    my Str $cmd = @c[$start..$i - 1].join('');
-    $out ~= ' ' x $start if $start > 0;
-    $out ~= $C-BOLD ~ $C-GREEN ~ $cmd ~ $C-RESET;
-    while $i < $n {
-        my Str $ch = @c[$i];
-        if $ch eq q['] || $ch eq q["] {
-            my ($str, $ni) = scan-string(@c, $i, $ch);
-            $out ~= $C-GREEN ~ $str ~ $C-RESET; $i = $ni; next;
-        }
-        if $ch eq ' ' { $out ~= ' '; $i++; next; }
-        if $ch eq '-' {                                     # flag：-x / --long
-            my Int $j = $i;
-            while $j < $n && @c[$j] ne ' ' { $j++ }
-            $out ~= $C-CYAN ~ @c[$i..$j - 1].join('') ~ $C-RESET; $i = $j; next;
-        }
-        $out ~= $ch; $i++;
-    }
-    $out
-}
 
-# magic 行：% 后的命令名加粗青
-our sub highlight-magic(Str $body, Bool :$color = False --> Str) is export {
-    return $body unless $color;
-    my @c = $body.comb;
-    my Int $n = @c.elems;
-    my Int $i = 0;
-    while $i < $n && @c[$i] eq ' ' { $i++ }
-    my Int $start = $i;
-    while $i < $n && @c[$i] ne ' ' { $i++ }
-    my Str $name = @c[$start..$i - 1].join('');
-    my Str $rest = $i < $n ?? @c[$i..$n - 1].join('') !! '';
-    $C-BCYAN ~ $name ~ $C-RESET ~ $rest
-}
 
-# 按前缀把一行派发给对应上色器（与 kind-of 同源但独立，显示更准）
-our sub highlight-command(Str $src, Bool :$color = False --> Str) is export {
-    return $src unless $color;
-    my Str $t = $src.trim;
-    if $t.starts-with(chr(96))     { return highlight-shell(strip-backticks($src), :$color); }
-    if $t.starts-with('!')         { return highlight-shell(strip-prefix($src),   :$color); }
-    if $t.starts-with('%')         { return highlight-magic(strip-prefix($src),    :$color); }
-    highlight-raku($src, :$color)
-}
 
-# 命令记录：In[n] 前缀 + 上色后的命令体（仅在开启颜色时由 drive 打印）
-our sub command-record(Int $index, Str $src, Bool :$color = False --> Str) is export {
-    my Str $prefix = $color ?? ($C-DIM ~ 'In[' ~ $index ~ '] ' ~ $C-RESET)
-                        !! ('In[' ~ $index ~ '] ');
-    $prefix ~ highlight-command($src, :$color)
-}
 
 
 # ── Ctrl-C 处理 ─────────────────────────────────────────────────────
@@ -436,403 +221,26 @@ our sub install-signal-handler(--> Nil) is export {
 
 
 # ── 会话持久化（.repl 重放）──────────────────────────────────────────
-# 把"会改变 workspace 状态的输入"追加进一个 transcript 文件；下次启动
-# 重放它来恢复 %STORE 等跨 cell 状态。`%run`/`%quit`/`%exit`/`%help`/
-# `%repl` 不记录（脚本重跑有副作用、退出/帮助无意义、%repl 是自指的元命令）。
-# 文件路径可用环境变量 RAKUISH_REPL 覆盖（测试与多 workspace 用）。
-our $REPLAY-FILE;        # IO::Path（open-replay 后有效）
-our $REPLAY-HANDLE;      # 追加写的打开句柄
-our $REPLAYING   = False;# 重放阶段置位：暂停记录，避免回环
-our $REPL-ON     = True; # 记录总开关（%repl off/on 改它）
 
-our sub replay-file-path(--> IO::Path) is export {
-    if %*ENV<RAKUISH_REPL> {
-        return %*ENV<RAKUISH_REPL>.IO;
-    }
-    my $dir = $*HOME.Str.IO.add('.rakuish');
-    try { $dir.mkdir unless $dir.e; }
-    $dir.add('repl.raku')
-}
 
-our sub open-replay(--> Nil) is export {
-    my $p = replay-file-path();
-    $REPLAY-FILE = $p;
-    try { $REPLAY-HANDLE = open($p, :a, :create); }
-    Nil
-}
 
-our sub close-replay(--> Nil) is export {
-    try { $REPLAY-HANDLE.close } if $REPLAY-HANDLE;
-    $REPLAY-HANDLE = Nil;
-    Nil
-}
 
-our sub replay-lines(--> List) is export {
-    my $p = $REPLAY-FILE // replay-file-path();
-    return () unless $p.e;
-    my $t = try { slurp($p) };
-    return () if $! or !defined $t;
-    my @ls = $t.lines.grep(*.trim ne q{});
-    @ls.List
-}
 
-our sub should-log(Str $line --> Bool) is export {
-    return False unless $REPL-ON;
-    my $t = $line.trim;
-    return False if $t.starts-with('%quit') || $t.starts-with('%exit')
-                 || $t.starts-with('%help') || $t.starts-with('%run')
-                 || $t.starts-with('%repl')
-                 || $t.starts-with('%hist');
-    True
-}
 
-our sub log-parts(*@parts --> Nil) is export {
-    return if $REPLAYING;                  # 重放阶段不回写
-    return unless $REPLAY-HANDLE;
-    for @parts -> $p {
-        next unless should-log($p);
-        try { $REPLAY-HANDLE.print($p ~ "\n"); }
-    }
-    Nil
-}
 
-our sub replay-status(--> Hash) is export {
-    my $n = 0;
-    my $p = $REPLAY-FILE // replay-file-path();
-    if $p.e {
-        my $t = try { slurp($p) };
-        $n = $t ?? $t.lines.grep(*.trim ne q{}).elems !! 0 if !$!;
-    }
-    %( path => ($REPLAY-FILE ?? $REPLAY-FILE.Str !! q{}), lines => $n, enabled => $REPL-ON )
-}
 
-our sub repl-magic(Str $line) is export {
-    my @w = $line.words;
-    @w.shift if @w && @w[0] eq 'repl';
-    my $cmd = @w.elems ?? @w[0] !! q{};
-    if $cmd eq 'off' {
-        $REPL-ON = False;
-        out-line("记录已关闭（本会话不再写入 .repl；%repl on 恢复）");
-        return;
-    }
-    if $cmd eq 'on' {
-        $REPL-ON = True;
-        out-line("记录已开启");
-        return;
-    }
-    if $cmd eq 'clear' {
-        try {
-            if $REPLAY-FILE && $REPLAY-FILE.e {
-                $REPLAY-FILE.spurt(q{});
-                try { $REPLAY-HANDLE.close } if $REPLAY-HANDLE;
-                $REPLAY-HANDLE = open($REPLAY-FILE, :a, :create);
-            }
-        }
-        out-line("已清空 .repl 记录");
-        return;
-    }
-    my $st = replay-status();
-    out-line("会话记录: " ~ ($st<enabled> ?? "开启" !! "关闭"));
-    out-line("  路径: " ~ $st<path>);
-    out-line("  已记录: " ~ $st<lines> ~ " 条输入");
-    out-line("  %repl off 关闭 · %repl on 开启 · %repl clear 清空");
-    Nil
-}
 
-our $MAGIC-PREFIX  = q{%};
-our $SHELL-PREFIX = q{!};
-our $BACKTICK      = q{`};   # 反引号包裹：把 shell 命令的输出捕获为值（bash 式 `cmd`）
-
-# ── 输入分类 ─────────────────────────────────────────────────────────
-# 返回 'magic' / 'shell' / 'raku'。**只看第一个非空白字符**——
-# 判别必须廉价且无歧义，自动判别本身就是歧义源（`print` 是 Raku 内建
-# 还是 `lpr`？）。所以照抄 IPython：显式前缀，不猜。
-our sub kind-of(Str $line --> Str) is export {
-    my $t = $line.trim;
-    if $t.starts-with($MAGIC-PREFIX) {
-        # ⚠ `%STORE{...}` / `%RC<...>` 等哈希访问 —— 必须当 Raku 求值。
-        #   判断：第一个 token **内部**含 `{` 或 `<`（`words[0]` 会把 `STORE{x}` 当整体，
-        #   所以不能看 token 之后的字符，要看 token 本身）。
-        my $rest = $t.substr(1);
-        my $tok  = ($rest.words[0] // q{});
-        return 'raku' if $tok.contains('{') || $tok.contains('<');
-        # 其余 `%xxx` 一律当 magic（已知或未知 —— magic-handler default 分支给 Did you mean）
-        return 'magic';
-    }
-    return 'shell' if $t.starts-with($SHELL-PREFIX);
-    return 'shellq' if $t.starts-with($BACKTICK) && $t.chars > 1
-                   && $t.ends-with($BACKTICK);
-    'raku'
-}
-
-# 去掉前缀得到命令体。magic 后面可能还带参数（`%load f.txt`），
-# 所以只去前缀、不动其余部分。
-# `ls` / `ll` 内建（不带 flag 时列目录、上色）。带 flag 的交给真 ls。
-# `ls` / `ll` 内建：这一格是不是 ls？**参数是什么？**
-#
-# ⚠⚠ 参数必须**返回出来**，不能指望 `$0` 往外传：
-#   match 对象变量（`$0`）是**词法作用域**的 —— 在本 sub 里做匹配，
-#   调用方的 `$0` **纹丝不动**（实测：调用前后都是 Nil）。
-#   0.16.0（P5-1 重构）把正则从 `drive` 里抽进本 sub 之后，
-#   `drive` 里的 `my $rest = ($0 // q{}).Str.trim;` 就永远拿到空串
-#   ⇒ **`ls <某个文件>` 的参数被静默吃掉**，一律退化成「列当前目录」
-#   （连 `ls -la` 的 flag 检查也跟着形同虚设）。0.16.5 修。
-#
-# 返回：不是 ls 这一格 ⇒ Nil；是 ls ⇒ 参数文本（`ls` 无参数时是空串）。
-our sub ls-arg(Str $src --> Str) is export {     # Nil = 不是 ls 这一格
-    # ⚠⚠ **不要用 `$0`**（match 对象变量）拿捕获组，两个坑：
-    #   ① 它是**块作用域**的 —— 匹配在别的 sub 里做，调用方**拿不到**
-    #      （0.16.0 起 `ls` 的参数被静默吃掉，就是这个原因）；
-    #   ② 它还会被**语句修饰符**（`unless`）的块**还原** ⇒ 偶尔是 Nil
-    #      （实测抛 "Use of Nil in string context"）。
-    #   ⇒ 用 `match` 的**返回值**拿：`.list`（= 全部捕获组的值）。
-    #   ⚠ 索引口径（实测）：`.list` / `.caps` 是**捕获组**（**不含整段匹配**），
-    #     `$m[0]` = 第一个捕获组；`$m[1]` 在只有一个捕获组时是 **Nil**。
-    my $m = $src.match(/^ \s* [ 'ls' | 'll' ] [ \s+ (.*?) ]? \s* $/);
-    return Nil unless $m;
-    my @caps = $m.list;
-    return q{} if @caps.elems == 0;          # `ls`（无参数）⇒ 空串
-    @caps[0].Str;
-}
-
-our sub ls-cell(Str $src --> Bool) is export {
-    so ls-arg($src).defined;
-}
-
-# P5-1：这一格是不是**真的**交给 Raku 求值？
-#
-# 脚本模式要一次性编译整份文件，所以规划阶段必须先回答这个问题：
-# 判成 Raku 的行会被原样放进编译单元；判成"宿主"的行只能换成一次
-# Rakuish::Loop::__script-cell__ 调用（它们要改 cwd / %ENV / 会话状态）。
-#
-# ⚠ 判据必须与 drive 的分流顺序**一致**（别名 → 内建 → ls → magic/shell）：
-#   判宽了，`cd /tmp` 会被当成 Raku 代码编译（语法错误）；
-#   判窄了，一段合法 Raku 会被塞给 shell 引擎。
-our sub is-raku-cell(Str $src --> Bool) is export {
-    return False unless kind-of($src) eq 'raku';
-    my Str $bare = strip-prefix($src);
-    return False if expand-alias($bare) ne $bare;   # 别名展开（\`hi\` → \`echo hi\`）
-    return False if builtin-name($bare) ne '';      # cd/pwd/export/alias/type/exit/source…
-    return False if ls-cell($src);                  # ls/ll 内建
-    True
-}
-
-our sub strip-prefix(Str $line --> Str) is export {
-    my $t = $line.trim;
-    for $MAGIC-PREFIX, $SHELL-PREFIX {
-        return $t.substr(1) if $t.starts-with($_);
-    }
-    $t
-}
-
-# 反引号包裹的整行：`cmd` -> cmd。只去首尾反引号（命令体内部的反引号保留，
-# 交给 sh 处理 —— 与 bash 一致）。
-our sub strip-backticks(Str $line --> Str) is export {
-    my $t = $line.trim;
-    return $t.substr(1, $t.chars - 2)
-        if $t.starts-with($BACKTICK) && $t.ends-with($BACKTICK) && $t.chars > 1;
-    $t
-}
-
-# ── 块尾 else 续行（P4-1）─────────────────────────────────────────────
-# 本格是否"可能在等 else"：全配平、以 `}` 收尾、且首个词是可能有 else
-# 分支的构造。已经合并过 else（有以 else/elsif 开头的行）就不再探了。
-our sub else-capable-block(Str $src --> Bool) is export {
-    my $t = $src.trim;
-    return False if $t.chars < 2;
-    return False unless $t.substr($t.chars - 1, 1) eq '}';
-    return False if is-incomplete($src);        # 没配平 —— 交给 needs-more
-    # 已经有**裸 `else`** 分支了：else 之后不可能再接 else，不用再探。
-    # `elsif` 不算终点 —— `if/elsif/else` 三段式里 elsif 后面还可能有 else。
-    return False if $t ~~ / ^^ \s* 'else' /;
-    my $first = $t.words[0] // q{};
-    $first eq 'if' || $first eq 'unless' || $first eq 'with' || $first eq 'without';
-}
-
-# 下一行是不是"接着上一块"的续行关键字（缩进随意，后面可跟 `{`）。
-our sub is-else-continuation(Str $line --> Bool) is export {
-    my $t = $line.trim;
-    return False if $t eq q{};
-    my $w = $t.words[0] // q{};
-    $w eq 'else' || $w eq 'elsif' || $w eq 'catch'
-        || $w eq 'andthen' || $w eq 'orwith' || $w eq 'notandthen' || $w eq 'notwith';
-}
-
-# ── 是否需要续行 ─────────────────────────────────────────────────────
-# magic 与 shell 都是单行动作，不参与续行判定。
-our sub needs-more(Str $line --> Bool) is export {
-    # ── %edit 内置编辑器会话覆盖（路线 1）────────────────────────────
-    # 编辑会话内 needs-more 永远返回 True —— 直到末行是 %commit 或 %cancel。
-    # 注意：$line 是 join-lines(@parts) 的**多行拼接串**，
-    # 所以要从最后一个 \n 之后提取末行的第一个词。
-    if $IN-EDIT-SESSION {
-        # join-lines 末尾带 \n，先 chomp 掉所有末尾 \n 再取末行
-        my Str $trimmed = $line.chomp;
-        my $last-line;
-        if $trimmed.rindex("\n").defined {
-            $last-line = $trimmed.substr($trimmed.rindex("\n") + 1);
-        }
-        else {
-            $last-line = $trimmed;   # 只有一行
-        }
-        $last-line = $last-line.trim;
-        my $last-word = $last-line.words[0] // q{};
-        return False if $last-word eq '%commit' || $last-word eq 'commit'
-                     || $last-word eq '%cancel' || $last-word eq 'cancel';
-        return True;
-    }
-    return False if kind-of($line) ne 'raku';
-    # ⚠ 0.16.7（§10.1 #10）：**内建命令不参与续行判定**。
-    #   `cd -` 的行尾 `-` 会被 `is-incomplete` 当成**悬空操作符**
-    #   ⇒ REPL 等续行 ⇒ Ctrl-D 后打印「已取消这一块（Ctrl-D）」，
-    #   `cd` 根本没执行（实测 0.16.6 及以前）。
-    #   内建（cd/pwd/export/read/…）都是**单行动作**，不存在需要续行的情况。
-    #   ⚠ 去掉 `%` 前缀再判（`strip-prefix`）才能拿到 `%cd -`：
-    #   `kind-of` 的 magic 白名单**没有** `cd`（只有 help/time/load/run/quit/repl/exit/hist/shell/engine），
-    #   所以 `%cd -` 的 kind 是 'raku'，它靠**内建通道**执行（`cd-into`，本来就认 `cd -`）。
-    my Str $bare = strip-prefix($line);
-    return False if builtin-name($bare) ne '';
-    is-incomplete($line)
-}
-
-# ── 提示符 ───────────────────────────────────────────────────────────
-# LineEditor 后端会 `.chop` 掉尾部换行，所以这里**不加 `\n`**。
-#
-# 右侧状态片段（成功隐藏、失败红色、时长阈值显示）：
-#   失败  → [✗]   exit-code 用红色 + 粗体（exit 1 → [1]）
-#   成功  → 完全隐藏（成功零噪音）
-#   时长  → >2s 才显示（例：2.3s），dim 灰色
-#
 
 # ── 右提示符（Starship 风格：终端最右列显示时间 + git 分支）──────────
-our %GIT-BRANCH-CACHE;                # 路径 → 分支名缓存
-our Int $RIGHT-PROMPT-WIDTH = 0;      # 终端宽度缓存（0 = 未初始化）
-
-our sub get-terminal-width(--> Int) is export {
-    my $env-col = (%*ENV<COLUMNS> // '').Int;
-    return $env-col if $env-col > 0;
-    return 120 if $*DISTRO.is-win;
-    return 80;
-}
-
-our sub invalidate-terminal-width() is export {
-    $RIGHT-PROMPT-WIDTH = 0;
-}
-
-our sub git-branch(--> Str) is export {
-    my $cwd = $*CWD.Str;
-    return %GIT-BRANCH-CACHE{$cwd} if %GIT-BRANCH-CACHE{$cwd}:exists;
-    # &CORE-RUN 数组形式：['sh', '-c', 完整命令字符串]
-    my $esc = $cwd.subst("'", "'\''");
-    my $cmd = "cd '$esc' && git rev-parse --abbrev-ref HEAD";
-    my $proc = &CORE-RUN(['sh', '-c', $cmd], :out);
-    my $out = q{};
-    if $proc.exitcode == 0 {
-        my $raw = try { $proc.out.slurp(:close).chomp };
-        $out = $raw.Str // q{};
-    }
-    if $out.chars {
-        my $b = $out;
-        $b = '(detached)' if $b eq 'HEAD';
-        %GIT-BRANCH-CACHE{$cwd} = $b;
-        return $b;
-    }
-    %GIT-BRANCH-CACHE{$cwd} = q{};
-    return q{};
-}
 
 
-our sub right-prompt(--> Str) is export {
-    # 取终端宽度（带缓存）
-    my Int $term-w = $RIGHT-PROMPT-WIDTH;
-    if $term-w == 0 {
-        $term-w = get-terminal-width();
-        $RIGHT-PROMPT-WIDTH = $term-w;
-    }
-    # 拼右侧文本：HH:MM  git:main
-    my $dt = now.DateTime;
-    my $time = sprintf('%02d:%02d', $dt.hour, $dt.minute);
-    my $branch = git-branch();
-    my $right-text = $time;
-    $right-text ~= '  git:' ~ $branch if $branch;
-    # ANSI CUP 序列：保存光标 → 移到最右列 → 画灰色 → 恢复光标
-    my Int $col = $term-w - $right-text.chars + 1;  # 1-indexed
-    $col = 1 if $col < 1;
-    return "\e[s\e[{$col}G\e[90m$right-text\e[0m\e[u";
-}
 
-our sub invalidate-git-cache() is export {
-    %GIT-BRANCH-CACHE = Hash.new;
-    invalidate-terminal-width();
-}
+
+
+
 
 # ── 路径缩短：/home/zby/Rakuish → ~/Rakuish；太深时只显示末级 ──
-sub shorten-path(Str $p --> Str) {
-    return $p if $p eq q{};
-    my Str $home = ($*HOME // $*CWD).Str;
-    my $s = $p;
-    if $s.starts-with($home ~ '/') || $s eq $home {
-        $s = '~' ~ $s.substr($home.chars);
-    }
-    my @segs = $s.split('/').grep({ $_ ne q{} });
-    if @segs.elems ≤ 3 { return $s }
-    my @tail = @segs.tail(3);
-    if $s.starts-with('~/') { return '~/.../' ~ @tail.join('/') }
-    return '/.../' ~ @tail.join('/');
-}
 
-# 状态片段在左侧路径之前拼接，这样 LineEditor 会把它当作 prompt 一部分。
-our sub prompt-for(Bool $continuing, Str $cwd, Bool :$color = False --> Str) is export {
-    # ── 续行提示符 ──（左侧缩进 + ....1>，右侧不显示状态）
-    if $continuing {
-        return ($color ?? $C-DIM ~ '      ....1> ' ~ $C-RESET !! '      ....1> ');
-    }
-
-    # ── 状态片段拼接（成功零噪音、失败即时反馈）──
-    my $status = q{};
-    # 失败 exit code —— 即使 NO_COLOR 也显示（只用 ASCII，零 ANSI）
-    if !$LAST-OK || $LAST-EXIT != 0 {
-        my $code = $LAST-EXIT // 1;
-        if $color {
-            $status = $C-BRED ~ '[' ~ $code ~ '] ✗ ' ~ $C-RESET;
-        } else {
-            $status = '[exit=' ~ $code ~ '] ';   # ASCII 降级：管道/NO_COLOR 也能看见
-        }
-    }
-    # 命令时长阈值（>2s 才显示）
-    if $LAST-ELAPSED-MS.defined && $LAST-ELAPSED-MS > $DURATION-THRESHOLD-MS {
-        my $sec = $LAST-ELAPSED-MS / 1000.0;
-        if $color {
-            $status ~= $C-DIM ~ sprintf('%.1fs ', $sec) ~ $C-RESET;
-        } else {
-            $status ~= sprintf('%.1fs ', $sec);
-        }
-    }
-
-    # ── 右提示符（终端最右列）── 续行/无 TTY 时跳过
-    my $right = q{};
-    unless $continuing {
-        $right = right-prompt() if try $*OUT.t;
-    }
-
-    # ── 主 prompt ──
-    my $short = $cwd eq q{} ?? q{} !! shorten-path($cwd);
-    my $main = $color
-        ?? ($C-BCYAN ~ 'rakuish' ~ $C-RESET ~ ':'
-            ~ ($short eq q{} ?? q{} !! $C-DIM ~ $short ~ $C-RESET)
-            ~ '> ')
-        !! ('rakuish:' ~ ($short eq q{} ?? q{} !! $short) ~ '> ');
-
-    return $status ~ $right ~ $main;
-}
-
-# ── 把续行片段拼成完整源码 ───────────────────────────────────────────
-# **每段之间必须补换行**：`sub f {` 与 `say 1;` 若粘成`sub f {say 1;}`
-# 语义不同（`my 变量x = 1` 与 `1` 粘一起会变成 `my 变量x = 11`）。
-our sub join-lines(*@parts --> Str) is export {
-    return q{} unless @parts;
-    @parts.join("\n") ~ "\n"
-}
 
 # ── 会话状态 ─────────────────────────────────────────────────────────
 class Loop is export {
@@ -862,35 +270,7 @@ class Loop is export {
 our sub loop-new(--> Loop) is export { Loop.new }
 
 # ── 欢迎信息 ─────────────────────────────────────────────────────────
-# 报出实际拿到的编辑器名—— 用户第一眼就该知道行编辑有没有生效
-# （拿不到 LineEditor 会静默回落到 Readline/Fallback，体验差别很大）。
-our sub welcome-text(Str $editor, Bool :$color = False --> Str) is export {
-    # 精简欢迎语：两行标题 + 一行提示（保留编辑器名 + quit）
-    my $t1 = $color
-        ?? $C-BCYAN ~ '  Rakuish' ~ $C-RESET
-        !! '  Rakuish';
-    my $t2 = $color
-        ?? $C-DIM ~ '  ─────────────────────────────────────' ~ $C-RESET
-        !! '  ─────────────────────────────────────';
-    my $line1 = $color
-        ?? $C-DIM ~ '双语言 REPL · Raku + shell 同屏' ~ $C-RESET
-        !! '双语言 REPL · Raku + shell 同屏';
-    my $line2 = '编辑器: ' ~ $editor ~ ' · %quit 退出 · %-magic 看命令 · !/` 跑 shell';
-    return "$t1
-$t2
-$line1
-" ~ ($color ?? $C-DIM ~ $line2 ~ $C-RESET !! $line2) ~ "
-";
-}
 
-# 设置终端窗口/标签页标题（OSC 0 转义）。非 tty 时不输出，避免污染管道与测试捕获。
-our sub set-terminal-title(Str $title --> Nil) is export {
-    my Bool $tty = False;
-    try { $tty = $*OUT.t; }
-    return unless $tty;
-    $*OUT.print(chr(27) ~ ']0;' ~ $title ~ chr(7));
-    Nil
-}
 
 # ── magic 命令表 ─────────────────────────────────────────────────────
 # 用 Commands 承载分发：自带唯一前缀缩写（`%t` → `%time`）与歧义提示。
@@ -1059,8 +439,8 @@ our sub resolve-editor(--> Str) is export {
     # 3. 环境变量 $VISUAL（有些系统用这个）
     my $v = (%*ENV<VISUAL> // q{}).Str.trim;
     return $v if $v.chars;
-    # 4. 平台默认
-    $*DISTRO.is-win ?? 'notepad' !! 'vim'
+    # 4. 平台默认（Windows: notepad / POSIX: vim —— 差异只在 Platform 后端里）
+    platform().default-editor
 }
 
 # ── %edit：内置编辑器入口（路线 1 + 外部编辑器 fallback）─────────────
@@ -1309,26 +689,17 @@ our sub ls-colorize(Str $cmd --> Str) is export {
 # 代价：行为依赖 PATH。同一个输入在不同机器上语义可能不同，这是显式取舍。
 
 # 在 PATH 里找一个可执行文件；找到返回其路径，否则空串。
-# 带 `/` 的名字（如 ./x.sh）直接当路径处理，不查 PATH。
+# 带 `/`（Windows 上还有 `\`）的名字（如 ./x.sh）直接当路径处理，不查 PATH。
+#
+# ⚠ 判定逻辑**全部**在 Platform.lookup-executable 里：
+#   PATH 键名大小写（Windows 是 `Path`）、分隔符（`;` vs `:`）、
+#   省略 `.exe` 时的扩展名展开、可执行判定（POSIX x 位 / Windows PATHEXT）——
+#   这里一个都不自己写，避免与 Builtins.type-of 出现两套口径。
 our sub executable-in-path(Str $name --> Str) is export {
     return q{} unless $name.chars;
-    my $win = $*DISTRO.is-win;
-    # Windows 的路径分隔符是 `\`，`./x.sh` 那种写法在 cmd 系里也存在
-    if $name.contains(q{/}) or ($win and $name.contains('\\')) {
-        my $p = $name.IO;
-        return is-exec($p) ?? $p.Str !! q{};
-    }
-    # Windows 上 PATH 用 `;` 分隔，且命令通常省掉 `.exe` ⇒ 要按扩展名展开候选
-    my @cands = $win
-        ?? ($name.IO.extension ?? ($name,) !! ($name, |exec-extensions().map({ $name ~ '.' ~ $_ })))
-        !! ($name,);
-    for env-path().split(path-sep()).grep(*.chars) -> $dir {
-        for @cands -> $cand {
-            my $p = $dir.IO.add($cand);
-            return $p.Str if is-exec($p);
-        }
-    }
-    q{}
+    my $P = platform();
+    my $found = $P.lookup-executable($name, $P.split-path($P.env-path($P.env)), $P.env);
+    ($found.defined && $found.Str.chars) ?? $found.Str !! q{};
 }
 
 # Raku 关键字 / 常见内建子：这些词即使碰巧在 PATH 里同名，也一律按 Raku 处理。
@@ -1733,509 +1104,6 @@ our sub list-dir-colored(Str $arg, Bool :$long = False, Bool :$color = False -->
     @lines.join("\n")
 }
 
-# ── Raku 侧补全：关键字 + 作用域变量 ────────────────────────────────
-# complete-at 是被 Prompt 以**固定签名** (line, pos) 回调的，拿不到 drive 里
-# 那个 LexState 实例。所以用模块级 $SCOPE-SOURCE 做通道：drive 每次求值后把
-# LexState.accum 同步过来；补全时按需解析并缓存（源码没变就不重扫）。
-#
-# 为什么**不做前缀缩写**给 magic 的教训同样适用于这里：kind-of 靠全名门控
-# 来保护 `%STORE` / `%h<k>` 这类用户哈希不被误判，所以补全只在明确语境
-# （行首无前缀 = Raku）里加关键字，不会去猜 `%` 后面是什么。
-
-our Str $SCOPE-SOURCE is export = q{};
-our Str $SCOPE-PARSED = "\x00";     # 哨兵：与 $SCOPE-SOURCE 不等 → 首次必解析
-our $SCOPE-VARS is export = ();      # List，带 sigil 的变量名
-our $SCOPE-SUBS  is export = ();     # List，用户定义的例程名
-
-# 常用关键字 / 类型 / 内建子（裸名补全用）。刻意保持精选：全量关键字表
-# 会让补全列表变成噪声，而 REPL 里高频的就是这些。
-our @RAKU-KEYWORDS = <
-    if else elsif unless with without orelse
-    given when default
-    for loop while until repeat do
-    my our state has does class role enum grammar token rule regex proto
-    sub method multi submethod constant
-    return last next redo try CATCH
-    use need
-    say put print get prompt
-    die warn note fail
-    is also but temp leave
-    Int Num Str Bool Complex Rat List Array Hash Seq Map Pair Range Junction
-    Callable Any Nil True False Whatever Star
->;
-
-sub is-sigil(Str $c --> Bool) { $c eq q{$} || $c eq q{@} || $c eq q{%} }
-
-# 从 $src 的 $k 处读一个标识符 → (名字, 结束下标)；不是标识符返回 ()。
-# 用一次正则定位而不是逐字符 while：累积缓冲可能很长，逐字符测试在两个
-# 实现上都明显慢。
-#
-# 刻意只用 \w，**不**把 '-' / '\'' 放进字符类，两个原因（都实测踩过）：
-#   1. 字符类里的**裸撇号会被 Raku 当成引号构造的起点**，于是正则扫到后面
-#      某个 ' 才闭合 → 报 "couldn't find final \""，而错误位置指向几百行
-#      之后一个无辜的注释，极难定位（踩过一次，报在 `# ... ('$name')` 上）。
-#   2. 写成 `\w\x27\-` 或 `\w\-` 能过编译，但两后端都**匹配全失败**
-#      （MoarVM 报 "Unrecognized regex metacharacter -"，rakupp 静默不匹配）。
-# 只用 \w 也更贴合 Raku 语义：`$foo-bar` 本来就是 `$foo - bar`（减法），
-# 不是一个叫 foo-bar 的变量。
-sub ident-at(Str $src, Int $k --> List) {
-    return () if $k < 0 or $k >= $src.chars;
-    my $m = $src.substr($k).match(/^ [\w]+ /);
-    return () unless $m;
-    my $name = $m.Str;
-    ($name, $k + $name.chars)
-}
-
-# 声明名提取：从声明关键字**之后**的位置找出它声明的名字。
-# 覆盖 my $x / my Int $x / my $!p / my $.attr / my ($a, @b)。
-sub decl-at(Str $src, Int $from --> List) {
-    my $n = $src.chars;
-    my $k = $from;
-    $k++ while $k < $n and $src.substr($k, 1) ~~ /\s/;
-    return () if $k >= $n;
-
-    # 解构：括号内逐个抓 sigil+名字
-    if $src.substr($k, 1) eq q{(} {
-        my @names;
-        my $depth = 0;
-        while $k < $n {
-            my $d = $src.substr($k, 1);
-            $depth++ if $d eq q{(};
-            if $d eq q{)} {
-                $depth--;
-                last if $depth == 0;
-            }
-            if $depth >= 1 and is-sigil($d) {
-                my $m = $k + 1;
-                $m++ while $m < $n
-                       and ($src.substr($m, 1) eq q{!} or $src.substr($m, 1) eq q{:});
-                my @id = ident-at($src, $m);
-                if @id.elems >= 2 {
-                    @names.push: $d ~ @id[0];
-                    $k = @id[1];
-                    next;
-                }
-            }
-            $k++;
-        }
-        return @names.List;
-    }
-
-    # 带类型：my Int $x —— 跳过类型标识符后若跟 sigil 才算声明
-    my @t = ident-at($src, $k);
-    if @t.elems >= 2 {
-        my $after = @t[1];
-        $after++ while $after < $n and $src.substr($after, 1) ~~ /\s/;
-        $k = $after if $after < $n and is-sigil($src.substr($after, 1));
-    }
-
-    return () if $k >= $n or not is-sigil($src.substr($k, 1));
-    my $m = $k + 1;
-    $m++ while $m < $n
-           and ($src.substr($m, 1) eq q{!} or $src.substr($m, 1) eq q{:});
-    my @id = ident-at($src, $m);
-    return () unless @id.elems >= 2;
-    ($src.substr($k, 1) ~ @id[0]).List
-}
-
-# 词法感知扫描已求值源码，抽出「声明过的名字」。
-# 跳过 '...' / "..." / # 注释：累积缓冲里注释很常见，不跳过会把注释里
-# 的 my/$ 当成声明，产生幽灵补全。
-our sub scan-scope(Str $src --> Hash) is export {
-    my %vars; my %subs;
-    my $n = $src.chars;
-    my $i = 0;
-    my $st = 0;                     # 0 normal | 1 '...' | 2 "..." | 3 # 注释
-    my $SQ = chr(39); my $DQ = chr(34);
-    my $DECL = <my our state has>;
-    my $METH = <sub method>;
-
-    while $i < $n {
-        my $c = $src.substr($i, 1);
-        if $st == 3 { $st = 0 if $c eq "\n"; $i++; next }
-        if $st != 0 {
-            $i++;
-            if $st == 1 and $c eq $SQ {
-                # 单引号串里 '' 是转义
-                if $i < $n and $src.substr($i, 1) eq $SQ { $i++ }
-                else { $st = 0 }
-            }
-            elsif $st == 2 and $c eq $DQ { $st = 0 }
-            next;
-        }
-        if $c eq $SQ { $st = 1; $i++; next }
-        if $c eq $DQ { $st = 2; $i++; next }
-        if $c eq q{#}  { $st = 3; $i++; next }
-
-        if $c ~~ /\w/ {
-            my @id = ident-at($src, $i);
-            if @id.elems >= 2 {
-                my $w = @id[0];
-                if $w (elem) $DECL {
-                    %vars{$_} = 1 for decl-at($src, @id[1]);
-                }
-                elsif $w (elem) $METH {
-                    my $j = @id[1];
-                    $j++ while $j < $n and $src.substr($j, 1) ~~ /\s/;
-                    my @nm = ident-at($src, $j);
-                    %subs{@nm[0]} = 1 if @nm.elems >= 2;
-                }
-                $i = @id[1];
-                next;
-            }
-        }
-        $i++;
-    }
-    { vars => %vars.keys.sort.List, subs => %subs.keys.sort.List }
-}
-
-our sub scope-refresh() is export {
-    return if $SCOPE-SOURCE eq $SCOPE-PARSED;
-    my $h = scan-scope($SCOPE-SOURCE);
-    $SCOPE-VARS = $h<vars>;
-    $SCOPE-SUBS  = $h<subs>;
-    $SCOPE-PARSED = $SCOPE-SOURCE;
-}
-
-# 作用域变量补全：sigil='$' prefix='na' → ('$name')
-our sub raku-var-names(Str $sigil, Str $prefix --> List) is export {
-    scope-refresh();
-    my @hit = $SCOPE-VARS.grep(*.starts-with($sigil));
-    @hit = @hit.grep(*.substr(1).starts-with($prefix)) if $prefix.chars;
-    # %STORE 是跨格状态的主入口，值得能补出来
-    if $sigil eq q{%} and q{STORE}.starts-with($prefix)
-       and not @hit.grep(* eq q{%STORE}).elems {
-        @hit.push: q{%STORE};
-    }
-    @hit.sort.List
-}
-
-# 用户定义的例程名（裸名）
-our sub user-names(Str $prefix --> List) is export {
-    scope-refresh();
-    my @hit = $SCOPE-SUBS.grep(*.starts-with($prefix)) if $prefix.chars;
-    @hit = $SCOPE-SUBS unless $prefix.chars;
-    @hit.sort.List
-}
-
-our sub raku-keywords(Str $prefix --> List) is export {
-    my @hit = @RAKU-KEYWORDS;
-    @hit = @hit.grep(*.starts-with($prefix)) if $prefix.chars;
-    @hit.sort.List
-}
-
-# 路径补全的引号处理。含空格或元字符的路径直接插进命令行会破：实测目录
-# 里有 `a file with space.txt` 时，补全 `/tmp/rk comp dir/a fi` **返回空候选**
-# （用户已经敲了带空格的前缀，匹配不上任何文件名），而 bash/zsh/fish 都会补成
-# 引号包起来的形式。
-#
-# 用单引号：Raku 里只有 '' 需要转义，sh 里也是最安全的通用选择（双引号会让
-# $ ` \ 继续被解释）。不需要引号的路径原样返回 —— 把普通路径也裹上引号会让
-# 输出变丑，且 `change-dir` 之外的调用方未必剥引号。
-our sub path-needs-quote(Str $p --> Bool) is export {
-    # **不包含 `~`**：它几乎只出现在开头的屋目展开前缀，而包上引号会**阻止展开**
-    # （即 `sh -c "'~/x'"` 不会展开），等于把好路径弄坏。它出现在其位时构成的异常
-    # 可以用 `\` 转义，不应该由补全来代替。
-    for $p.comb -> Str $c {
-        return True if index(q{ '"\`$&|;<>(){}[]*?!$#}, $c).defined;
-    }
-    False
-}
-
-our sub quote-path(Str $p --> Str) is export {
-    return $p unless path-needs-quote($p);
-    q{'} ~ $p.subst(q{'}, q{''}, :g) ~ q{'}
-}
-
-# ── 补全的「词」边界 ───────────────────────────────────────
-# 原来只用「最后一个空格」切词。这对**含空格的路径**是错的：实测
-# `cat /tmp/rk dbg dir/pl` 被切成 `dir/pl` —— 变成相对路径、找错目录，
-# 补全**一个候选都没有**（而 `/tmp/rk` 那一级是能补出来的）。
-#
-# 修法不是「换成另一种切法」（那会让 `say hello world` 把整行当成一个词），
-# 而是**两个都试**：先按原来的空格切；只有在它**一个候选都没有**、且这一段
-# 里含 `/`（说明确实在补路径）时，才再试把空格也算进词里的扩展版本。
-# 用「有没有候选」来选，所以原本能补全的输入一个都不会退化。
-our sub word-tries(Str $rest --> List) is export {
-    # 返回每个元素为 Hash（prefix / word），**不是二元组**：实测这两个后端上
-    # `my @a = ($x, $y).List` 会把完整 List **摊平**成两个字符串，取第一个就拿错了。
-    # 另外**不能把 `{ ... }` 放在 `??` 后面**（Raku 会当成 Block/thunk 而不是 Hash）。
-    my $sp = $rest.rindex(q{ });
-    my @tries;
-    my $word-start = $sp.defined ?? $sp + 1 !! 0;
-    @tries.push: { prefix => $rest.substr(0, $word-start), word => $rest.substr($word-start) };
-
-    # 后面再给出若干个「把空格也吃进词里」的扩展版本，交给调用方按「有没有候选」挑。
-    # 只在整行出现路径分隔线时才尝试，否则纯多做无用事。
-    return @tries unless $rest.contains(q{/});
-    my $hard = q{;|&(){}[]`'=",$<>'};
-    my $i = $word-start;
-    my $n = 0;
-    while $i > 0 and $n < 6 {
-        # 跳过与当前词之间的空格
-        my $seg-end = $i - 1;
-        $seg-end-- while $seg-end > 0 and $rest.substr($seg-end, 1) eq q{ };
-        last if $seg-end <= 0;
-        # 从上一段的末尾左移到**它的起点**：每次恰好吞掉整个词。
-        # （一开始逐字符左扫会停位错一格，吃掉了词尾那个字符。）
-        my $k = $seg-end;
-        $k-- while $k > 0
-                 and $rest.substr($k, 1) ne q{ }
-                 and not index($hard, $rest.substr($k, 1)).defined;
-        last if $k <= 0;
-        my $w = $rest.substr($k + 1);
-        last if $w eq @tries[0]<word>;
-        @tries.push: { prefix => $rest.substr(0, $k + 1), word => $w };
-        $i = $k + 1;
-        $n++;
-    }
-    @tries
-}
-
-# 按词收候选。返回 Hash: words=候选列表, is-path=哪些是文件路径。
-# 「哪些是路径」必须精确标记：只有它们插入前才加引号，变量候选（$name/@rows）
-# 加了引号就变成 '$name' 而归属错误。
-our sub gather-candidates(Str $pc, Str $rest, Str $word, Bool $sp-def --> Hash) is export {
-    my @words;
-    my %is-path;
-
-    if $pc eq $MAGIC-PREFIX {
-        if $sp-def {
-            my $cmd = $rest.words[0] // q{};
-            my @f = ($cmd eq 'run' || $cmd eq 'load') ?? file-entries($word) !! ();
-            @words = @f;
-            %is-path{$_} = 1 for @f;
-        }
-        else {
-            @words = <help time load quit run repl cd exit>;
-        }
-    }
-    elsif $pc eq $SHELL-PREFIX {
-        if $sp-def {
-            @words = file-entries($word);
-            %is-path{$_} = 1 for @words;
-        }
-        else {
-            @words = command-candidates();
-        }
-    }
-    else {
-        # Raku 侧：作用域变量（$a/@rows/%h）+ 用户例程名 + 关键字。
-        # 变量只在**带 sigil** 时补，裸词只补例程名/关键字 —— 这样
-        # `%STORE{...}` 这类以 % 开头的 Raku 代码不会被关键字污染。
-        my $c0 = $word.chars ?? $word.substr(0, 1) !! q{};
-        my $rk = run-arg-kind($rest);
-        if $rk eq 'cmd' {
-            # `run 'xxx'` / `run-pipe 'xxx'` 的**首个参数**是命令名：
-            # 候选 = PATH 命令 + 内建 + 别名，外加文件（脚本本身也能当命令跑）。
-            # Raku 里裸词不是命令名（`run ls` 会被当成例程调用），所以这批
-            # 候选**一律要加引号** —— 借 is-path 这个「插入前要引号」的通道。
-            my @cmds = command-candidates();
-            %is-path{$_} = 1 for @cmds;
-            @words = @cmds;
-            my @rf = file-entries($word);
-            @words.append: @rf;
-            %is-path{$_} = 1 for @rf;
-            return { words => @words, is-path => %is-path };
-        }
-        if is-sigil($c0) {
-            @words = raku-var-names($c0, $word.substr(1));
-        }
-        else {
-            @words = user-names($word);
-            @words.append: raku-keywords($word) if $word.chars;
-        }
-        @words.append: store-keys();
-        my @f = file-entries($word);
-        @words.append: @f;
-        %is-path{$_} = 1 for @f;
-    }
-
-    { words => @words, is-path => %is-path }
-}
-
-our sub complete-at(Str $line, Int $where --> List) is export {
-    # 锁制越界的光标位置：越界时 `substr` 会直接抛异常，整个补全崱崩了。
-    my $pos = $where.defined ?? $where !! $line.chars;
-    $pos = $line.chars if $pos > $line.chars;
-    $pos = 0 if $pos < 0;
-    my $head = $line.substr(0, $pos);
-    my $post = $line.substr($pos);
-
-    my $pc = q{};
-    if $head.starts-with($MAGIC-PREFIX) { $pc = $MAGIC-PREFIX }
-    elsif $head.starts-with($SHELL-PREFIX) { $pc = $SHELL-PREFIX }
-    elsif $head.starts-with($BACKTICK) { $pc = $SHELL-PREFIX }   # 反引号走 shell 补全
-
-    my $rest = $pc ?? $head.substr(1) !! $head;
-
-    my $sp = $rest.rindex(q{ });
-
-    my @out;
-    for word-tries($rest) -> $t {
-        my $pfx = $t<prefix>;
-        my $w   = $t<word>;
-
-        # 上文里可能已经敲了半个引号（`cat 'my fi`）。剥掉再匹配、输出时补回去
-        # —— 以引号开头的词永远匹配不上任何文件名。
-        my $pre-quote = q{};
-        my $mw = $w;
-        if $mw.starts-with(q{'}) or $mw.starts-with(q{"}) {
-            $pre-quote = $mw.substr(0, 1);
-            $mw = $mw.substr(1);
-        }
-
-        my $g = gather-candidates($pc, $rest, $mw, $sp.defined);
-
-        # 候选遍历改成**按下标**：实测 `for $g<words> -> $c` 只迭代一次且拿到的是
-        # 整个 Array（而 `.elems` 又是对的）。下标访问在两个后端上语义确定，不受这类容器奇异影响。
-        # 参考不能搬迁到数组变量：`my @cand = <Array>` 在这两个后端上会把整个
-        # Array 当成**一个元素**塞进去（已排锞三次）。用标量持有视图、下标访问。
-        # 上文里是否已经有个未闭合的引号（`cat 'my fi`）。有的话当前面那个引号
-        # 就是它自己，我们只补上**闭合**的那一个，不能再包一层引号出来
-        # （否则会得到 `cat ''/path/with space.txt'` 的双引号。
-        my $before = $pc ~ $pfx ~ $pre-quote;
-        my $q = q{};
-        if $before.chars {
-            my $last = $before.substr($before.chars - 1, 1);
-            $q = $last if $last eq q{'} or $last eq q{"};
-        }
-
-        my $cands = $g<words>;
-        for ^$cands.elems -> $ci {
-            my $c = $cands[$ci];
-            next unless $c.starts-with($mw);
-            # 只给**路径**加引号，且 `%magic` 分支不加：那里后面跟的是
-            # `%load` / `%run` 自己要读的文件名，引号会被当成文件名的一部分。
-            my $shown = $c;
-            if $g<is-path>{$c} and $pc ne $MAGIC-PREFIX {
-                $shown = $q.chars ?? ($c ~ $q) !! quote-path($c);
-            }
-            @out.push($before ~ $shown ~ $post);
-        }
-
-        # 第一种切法有候选就用它 —— 扩展切法只是**兜底**，所以原本能补全的
-        # 输入不会因为这次改动退化。
-        last if @out.elems;
-    }
-    @out.List
-}
-
-sub file-entries(Str $word --> List) {
-    my ($dir-str, $base);
-    my IO() $dir;
-    if $word.starts-with('~') {
-        # 家目录展开：~ 或 ~/... 都按绝对路径解析
-        my $home = (%*ENV<HOME> // $*HOME).Str;
-        my $rest = $word.substr(1);
-        my $slash = $rest.rindex(q{/});
-        if $slash.defined {
-            $dir-str = '~' ~ $rest.substr(0, $slash + 1);
-            $base = $rest.substr($slash + 1);
-            $dir = ($home ~ $rest.substr(0, $slash + 1)).IO;
-        }
-        else {
-            $dir-str = '~';
-            $base = $rest;
-            $dir = $home.IO;
-        }
-    }
-    else {
-        my $slash = $word.rindex(q{/});
-        if $slash.defined {
-            $dir-str = $word.substr(0, $slash + 1);
-            $base = $word.substr($slash + 1);
-        }
-        else {
-            $dir-str = q{};
-            $base = $word;
-        }
-        # 绝对路径（/ 开头）直接当目录，不要被 $*CWD.add 吞掉
-        $dir = $dir-str.starts-with('/') ?? $dir-str.IO
-             !! ($dir-str eq q{} ?? $*CWD !! $*CWD.add($dir-str));
-    }
-    return () unless $dir.e && $dir.d;
-    my @names = $dir.dir.map(*.basename).grep(*.starts-with($base));
-    @names.map({ $dir-str ~ $_ }).List
-}
-
-# PATH 扫描结果缓存。补全每敲一个字符就会调一次，PATH 里常有几千个
-# 可执行文件，每个都 stat 一遍会让补全明显发卡。
-# 键用 **PATH 串**：`export PATH=…` 之后键变了，缓存自动失效，不用额外失效逻辑。
-my %CMD-CACHE;
-
-# 测试用：清掉缓存（`temp $*ENV<PATH>` 换目录后仍要重扫的场景）。
-our sub reset-command-cache(--> Nil) is export {
-    %CMD-CACHE = ();
-    Nil
-}
-
-sub shell-command-names(--> List) {
-    my $path = env-path();
-    return %CMD-CACHE{$path}.List if %CMD-CACHE.EXISTS-KEY($path);
-    my @dirs = $path.split(path-sep()).grep(*.chars);
-    my %seen;
-    for @dirs -> $d {
-        my $p = $d.IO;
-        next unless $p.e && $p.d;
-        # WSL 默认会把 Windows 的 PATH 追加进来（/mnt/c/...），而 drvfs 上
-        # **每个**文件都报 +x，光看可执行位会把几千个 .dll/.json 全算成命令。
-        # 所以 /mnt/ 下的目录改用扩展名判定；原生 Linux 目录照旧看 +x。
-        my $drvfs = $d.starts-with('/mnt/');
-        for $p.dir -> $f {
-            if $drvfs {
-                next unless $f.f;
-                my $ext = $f.extension // q{};
-                next unless $ext eq q{} || $ext.lc (elem) <exe bat cmd com>;
-                %seen{$f.basename} = 1;
-                next;
-            }
-            my $ok = is-exec($f);
-            next unless $ok ~~ Bool && $ok;
-            %seen{$f.basename} = 1;
-        }
-    }
-    my @names = %seen.keys.sort.List;
-    %CMD-CACHE{$path} = @names;
-    @names
-}
-
-# 命令名候选：PATH + 内建 + 别名（去重保序）。`!` 行首与 `run '…'` 首参共用。
-our sub command-candidates(--> List) is export {
-    my @c = shell-command-names();
-    @c.append: builtin-names();
-    @c.append: %ALIASES.keys.sort.List;
-    @c.unique.List
-}
-
-# 当前词落在 `run` 的什么位置？
-#   'cmd' = run / run-pipe 的**首个参数**（补命令名）
-#   'arg' = 首参之后（只补路径）
-#   ''    = 不在 run 参数里，走常规 Raku 补全
-# 只看光标**之前**那段文本（$rest），不看光标之后。
-our sub run-arg-kind(Str $rest --> Str) is export {
-    return q{} if $rest.trim eq q{};
-    my @t = $rest.words;
-    return q{} unless @t.elems;
-
-    # `run(` / `run-pipe(`：括号还没收尾，整个括号里都是参数。
-    # 判「填到第几个」只看有没有逗号 —— 有逗号就已经填过至少一个了。
-    # （引号里的逗号会误判成 'arg'，代价是那一格少补命令名，可接受。）
-    if $rest ~~ /^ \s* ['run'|'run-pipe'] '(' $<a> = (.*) $/ {
-        return $<a>.Str.contains(q{,}) ?? 'arg' !! 'cmd';
-    }
-
-    my $prev = @t.elems >= 2 ?? @t[*-2] !! q{};
-    return q{} unless $prev eq 'run' or $prev eq 'run-pipe';
-
-    # 当前词带引号且引号内已有空格 ⇒ `run 'ls -l'` 已经进到第二个 shell 词，
-    # 那里补命令名没意义，交给路径补全。
-    my $cur = @t[*-1];
-    my $q0 = $cur.substr(0, 1);
-    return 'arg' if ($q0 eq q{'} or $q0 eq q{"}) and $cur.substr(1).contains(q{ });
-
-    'cmd'
-}
 
 # ── 从一个字符串数组造出「读一行」函数（测试与脚本模式用）─────────────
 # 返回的 Callable 接受提示符、忽略它，按顺序给出元素；取完返回 Nil
@@ -3143,86 +2011,11 @@ our sub run-loop(:$color, :$replay, :$read-line --> Int) is export {
 #   %hist --pick N        同上，但取第 N 条
 #   %hist --all           列全部
 
-our $HISTORY-LINES;      # run-loop 每次读行前同步进来
 
-our sub history-sync(*@lines) is export {
-    $HISTORY-LINES = @lines;
-    Nil
-}
 
-# 纯函数：过滤历史。最新在前（倒序），子串大小写不敏感。
-# 返回 List 而非容器拷贝 —— 这两个后端里 `my @a = $some-list` 不摊平。
-our sub hist-search(*@lines, Str :$needle!, Int :$limit = 20 --> List) is export {
-    # 无论有没有 needle，一律「最新在前」—— 无参数时也要倒序。
-    if $needle eq q{} {
-        return @lines.reverse.List;
-    }
-    my $lc-needle = $needle.lc;
-    my @hits = @lines.reverse.grep({ $_.lc.contains($lc-needle) });
-    # 注意：不要写成 `@hits.elems > $limit ?? @hits[0..$limit-1] !! @hits` ——
-    # 三元表达式里放数组会把它当**单个元素**，返回的List 里就套了一层
-    # Array（下游 `@h[$i]` 于是拿到整个数组，报 expected Str but got Array）。
-    # 显式分支最稳。
-    if @hits.elems > $limit {
-        return @hits[0 .. $limit - 1].List;
-    }
-    @hits.List
-}
 
-# 编辑距离（Levenshtein），用于"你是不是想找…"的近似提示。
-our sub edit-distance(Str $a, Str $b --> Int) is export {
-    my @prev = (0 .. $a.chars).List;
-    my @cur;
-    for 1 .. $b.chars -> $j {
-        @cur = ($j);
-        for 1 .. $a.chars -> $i {
-            my $cost = $a.substr($i - 1, 1) eq $b.substr($j - 1, 1) ?? 0 !! 1;
-            @cur.push: min(@prev[$i] + 1, @cur[$i - 1] + 1, @prev[$i - 1] + $cost);
-        }
-        @prev = @cur;
-    }
-    @prev[$a.chars]
-}
 
-# 近似匹配：子串没命中时找编辑距离最小的一条。
-# 刻意用标量循环而不是 map/sort 出嵌套结构 —— 这两个后端遍历嵌套容器
-# 的语义不一致（`for $list-of-list` 只迭代一次），本项目已踩过多次。
-our sub hist-nearest(*@lines, Str :$needle! --> Str) is export {
-    return q{} if $needle eq q{} || !@lines;
-    my $target = $needle.lc;
-    # 距离上限：与搜索词长度同阶即可。
-    # 实测过几个方案：
-    #   ceil(len/2)     → `stauts` → `git status`（距离 6）找不到提示，太紧
-    #   夹在 [2,4]      → 同上，还是太紧
-    #   固定 3          → 长词完全不给提示
-    #   len             → 搜 10 字符词时距离 8 的无关行也被提示
-    # 取「与词长同阶、但不超词长」这个折中：短词自然严、长词自然松，
-    # 且不会给完全无关的行（距离上限=词长本身）。
-    # 上限 6：再长的搜索词，编辑距离超过 6 基本就是无关内容，
-    # 提示出来反而是噪声（实测搜10 字符词时距离 8 的行也会被捞出来）。
-    my $thresh = $target.chars < 2 ?? 1 !! ($target.chars > 6 ?? 6 !! $target.chars);
-    my Int $best = 9999;
-    my Str $winner = q{};
-    # 注意：写成 `$l.lc.edit-distance(...)` 会把 `.lc` 解析到 slurpy 的
-    # **整个 @lines** 上（实测报 "No such method 'edit-distance' for string
-    # '<全部历史拼起来>'"）。必须先用中间变量把 Str 落到标量。
-    for @lines -> $l {
-        my Str $lc-line = $l.lc;
-        my $d = edit-distance($lc-line, $target);
-        next if $d > $thresh;
-        if $d < $best {
-            $best = $d;
-            $winner = $l;
-        }
-    }
-    $winner
-}
 
-# 渲染一条历史（过长截断）
-our sub hist-truncate(Str $line, Int $width = 96 --> Str) is export {
-    return $line if $line.chars <= $width;
-    $line.substr(0, $width) ~ q{ ...}
-}
 
 our sub hist-magic(Str $line) is export {
     # 剥掉命令词：`%hist` / `hist` 都可能（magic 分发传的是原始整行，

@@ -13,6 +13,7 @@ if $*DISTRO.is-win && !%*ENV<RAKUISH_TEST_POSIX> {
     exit 0;
 }
 use Rakuish::Loop;
+use Rakuish::REPL::Completer;   # 补全实现已迁出 Loop（0.27.2）
 use Rakuish::Eval;
 
 subtest "magic 名补全（% 前缀）", {

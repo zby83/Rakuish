@@ -91,31 +91,17 @@ our Str $EVAL-ENGINE is export = 'rakudo';   # 'rakudo' | 'rakupp'
 our sub rakupp-path(--> Str) is export {
     return %*ENV<RAKUPP> if %*ENV<RAKUPP>;
 
-    my Bool $win = $*DISTRO.is-win;
-    my @cands = $win
-        ?? ('C:\\rakupp\\bin\\rakupp.exe', 'C:\\rakupp\\rakupp.exe')
-        !! ('/home/zby/.rakupp/bin/rakupp', '/usr/local/bin/rakupp', '/usr/bin/rakupp');
+    my $P = platform();
 
-    for @cands -> $c {
+    # 1. 平台约定的安装位置（Windows: C:\rakupp\…；POSIX: ~/.rakupp/…、/usr/local/bin）
+    for $P.rakupp-candidates -> $c {
         my $p = $c.IO;
         return $p.Str if $p.e && !$p.d;
     }
 
-    # PATH 扫描（键名大小写不敏感：Windows 上是 Path 而非 PATH）
-    my Str $raw = '';
-    for %*ENV.kv -> $k, $v {
-        if $k.Str.uc eq 'PATH' { $raw = $v.Str; last }
-    }
-    my Str $sep = $win ?? ';' !! ':';
-    my Str $slash = $win ?? '\\' !! '/';
-    my @exts = $win ?? ('', '.exe', '.cmd', '.bat') !! ('');
-    for $raw.split($sep).grep({ $_.chars }) -> $dir {
-        for @exts -> $e {
-            my $p = ($dir ~ $slash ~ 'rakupp' ~ $e).IO;
-            return $p.Str if $p.e && !$p.d;
-        }
-    }
-    return q{};
+    # 2. PATH 扫描 —— 键名大小写（Windows 是 Path）、分隔符、扩展名全由 Platform 决定
+    my $found = $P.lookup-executable('rakupp', $P.split-path($P.env-path($P.env)), $P.env);
+    ($found.defined && $found.Str.chars) ?? $found.Str !! q{};
 }
 
 # rakupp 长驻进程 EVAL（复用进程，避免每格 ~15ms 启动开销）。

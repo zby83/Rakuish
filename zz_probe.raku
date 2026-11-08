@@ -1,0 +1,12 @@
+use lib 'lib';
+use Rakuish::Loop;
+use Rakuish::REPL::Transcript;
+say "loop ok";
+say "hl-shell chars: ", highlight-shell('ls -la', :color(True)).chars;
+say "cmd-record chars: ", command-record(1, 'ls', :color(True)).chars;
+say "replay-status keys: ", replay-status().keys.sort.join(',');
+say "hist-truncate chars: ", hist-truncate('x' x 200, 20).chars;
+say "edit-distance: ", edit-distance('abc', 'abd');
+say "hist-search: ", hist-search(<ls -la>, <pwd>, 'ls -la', 'git status', :needle<git>).join('|');
+say "hist-nearest: ", hist-nearest(<ls -la>, <pwd>, 'ls -la', 'git status', :needle<gti>);
+say "C-RESET: ", $C-RESET.chars;

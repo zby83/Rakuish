@@ -3,6 +3,7 @@ unit module Rakuish::Builtins;
 use Rakuish::Shell::Session;
 use Rakuish::Shell::Engine;
 use Rakuish::Shell::Platform;
+use Rakuish::Platform;   # $word 查 PATH 走 Platform.lookup-executable（零平台分支）
 
 # Rakuish::Builtins —— **宿主侧内建**（P2）
 #
@@ -342,27 +343,15 @@ our sub type-of(Str $word --> Str) is export {
         return "{$word} 是别名 → `{%ALIASES{$word}}`";
     }
     return "{$word} 是 shell 内建" if $word (elem) BUILTIN-NAMES;
-    # ⚠ 是 `%*ENV`（哈希）不是 `$*ENV`：后者是"标量动态变量"，根本不存在，
-    #   取下标会抛 "Dynamic variable $*ENV not found"。
-    # ⚠ 平台差异（0.26.x 修；与 Loop.executable-in-path 同口径）：
-    #   · PATH 的键名在 Windows 上常是 `Path`（不是 `PATH`）⇒ 统一走 env-path()
-    #   · 分隔符 Windows 是 `;`；写死 `:` 会把 `C:\Windows\System32` 切碎
-    #   · Windows 上命令名通常省掉 `.exe` ⇒ 按可执行扩展名展开候选
-    my $win = $*DISTRO.is-win;
-    if $word.contains(q{/}) or ($win and $word.contains('\\')) {
-        my $p = $word.IO;
-        return is-exec($p) ?? $p.absolute.Str !! q{};
-    }
-    my @cands = $win
-        ?? ($word.IO.extension ?? ($word,) !! ($word, |exec-extensions().map({ $word ~ '.' ~ $_ })))
-        !! ($word,);
-    for env-path().split(path-sep()).grep(*.chars) -> $dir {
-        for @cands -> $cand {
-            my $p = $dir.IO.add($cand);
-            return $p.absolute.Str if is-exec($p);
-        }
-    }
-    q{}
+    # ⚠ 平台差异一律问 Platform，本函数不自己判平台：
+    #   · PATH 键名大小写（Windows 是 `Path` 不是 `PATH`）
+    #   · 分隔符（`;` vs `:`）
+    #   · 命令名省掉 `.exe` 时的扩展名展开
+    #   以前这里有一份与 Loop.executable-in-path 重复的实现（两套口径），
+    #   0.27.2 起统一收口到 Platform.lookup-executable。
+    my $P = platform();
+    my $found = $P.lookup-executable($word, $P.split-path($P.env-path($P.env)), $P.env);
+    ($found.defined && $found.Str.chars) ?? $found.Str !! q{};
 }
 
 # ── exit ───────────────────────────────────────────────────────────

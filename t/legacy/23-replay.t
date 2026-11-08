@@ -1,6 +1,7 @@
 use lib "lib";
 use Test;
 use Rakuish::Loop;
+use Rakuish::REPL::Transcript;   # 记录/上色实现已迁出 Loop（0.27.2）
 
 # ── 会话持久化（.repl 重放）子系统测试 ──
 # 全部写操作重定向到临时文件（RAKUISH_REPL），绝不触碰用户真实的

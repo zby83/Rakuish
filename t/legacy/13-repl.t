@@ -1,6 +1,8 @@
 use Test;
 use lib 'lib';
 use Rakuish::Loop;
+use Rakuish::REPL::Transcript;   # 记录/上色实现已迁出 Loop（0.27.2）
+use Rakuish::REPL::Dispatcher;   # kind-of / needs-more / join-lines 等已迁出 Loop（0.27.2）
 use Rakuish::Eval;
 
 # 用一个临时文件当 .repl，避免污染真实 HOME / 重复运行互相干扰
@@ -27,7 +29,7 @@ subtest 'kind-of 只认已知 magic', {
 # ── 2) should-log 过滤规则 ──────────────────────────────────────────
 subtest 'should-log 过滤规则', {
     plan 7;
-    $Rakuish::Loop::REPL-ON = True;
+    $Rakuish::REPL::Transcript::REPL-ON = True;
     ok  should-log('1 + 1'),             '普通 Raku 行记录';
     ok  should-log("store-set('x', 5)"), 'store-set 记录';
     ok  should-log('%time 2 ** 10'),     '%time 记录';
@@ -60,7 +62,7 @@ subtest 'replay-lines 过滤空行', {
 subtest '重放恢复状态 + 交互追加（run-loop）', {
     plan 3;
     clean-store();
-    $Rakuish::Loop::REPL-ON = True;
+    $Rakuish::REPL::Transcript::REPL-ON = True;
     $tmp.spurt("store-set('persisted', 42)\nstore-set('other', 7)\n");
     my &rd = reader-from("store-set('new', 99)", '%quit');
     my $rc = run-loop(:color(False), :replay, :read-line(&rd));
@@ -74,7 +76,7 @@ subtest '重放恢复状态 + 交互追加（run-loop）', {
 subtest '失败 cell 不持久化', {
     plan 2;
     clean-store();
-    $Rakuish::Loop::REPL-ON = True;
+    $Rakuish::REPL::Transcript::REPL-ON = True;
     $tmp.spurt(q{});
     open-replay();
     my &rd = reader-from('this is not valid raku @@@', "store-set('okk', 1)", '%quit');
@@ -88,7 +90,7 @@ subtest '失败 cell 不持久化', {
 # ── 7) %repl off 关闭记录 ───────────────────────────────────────────
 subtest '%repl off 关闭记录', {
     plan 2;
-    $Rakuish::Loop::REPL-ON = True;
+    $Rakuish::REPL::Transcript::REPL-ON = True;
     $tmp.spurt(q{});
     open-replay();
     my &rd = reader-from('%repl off', "store-set('afteroff', 1)", '%quit');
@@ -97,13 +99,13 @@ subtest '%repl off 关闭记录', {
     my $content = $tmp.e ?? $tmp.slurp !! q{};
     ok $content !~~ /'afteroff'/, '%repl off 后新行不写入';
     ok $content !~~ /'repl off'/,  '%repl off 自身也不写入（元命令排除）';
-    $Rakuish::Loop::REPL-ON = True;   # 复位，避免影响后续 subtest
+    $Rakuish::REPL::Transcript::REPL-ON = True;   # 复位，避免影响后续 subtest
 };
 
 # ── 8) %repl clear 清空 ─────────────────────────────────────────────
 subtest '%repl clear 清空文件', {
     plan 1;
-    $Rakuish::Loop::REPL-ON = True;
+    $Rakuish::REPL::Transcript::REPL-ON = True;
     $tmp.spurt(q{});
     open-replay();
     my &rd = reader-from('%repl clear', '%quit');
@@ -117,7 +119,7 @@ subtest '%repl clear 清空文件', {
 subtest 'run-loop 跨会话恢复', {
     plan 3;
     clean-store();
-    $Rakuish::Loop::REPL-ON = True;
+    $Rakuish::REPL::Transcript::REPL-ON = True;
     $tmp.spurt(q{});
     # 会话 1：写入一个状态并退出
     my &s1 = reader-from("store-set('keep', 123)", '%quit');
@@ -145,7 +147,7 @@ subtest 'run-loop 跨会话恢复', {
 subtest '默认关闭自动重放', {
     plan 2;
     clean-store();
-    $Rakuish::Loop::REPL-ON = True;
+    $Rakuish::REPL::Transcript::REPL-ON = True;
     $tmp.spurt("store-set('ghost', 555)\n");
     my &rd = reader-from("store-set('fresh', 1)", '%quit');
     run-loop(:color(False), :read-line(&rd));   # 不传 :replay

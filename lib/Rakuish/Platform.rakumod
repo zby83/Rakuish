@@ -139,6 +139,10 @@ our role Platform is export {
 
     # 环境
     method env(--> Hash) { ... }
+    # 键名大小写：POSIX 严格，Win32 不区分（`Path` / `PATH` / `path` 同一个）
+    method env-get(%env, Str $key --> Str) { ... }
+    # PATH 的取值出口：上层一律走这里，不允许自己遍历 %*ENV 找 'PATH'
+    method env-path(%env --> Str) { ... }
     method get-env(Str $key --> Str) { ... }
     method set-env(Str $key, Str $value) { ... }
     method unset-env(Str $key) { ... }
@@ -156,6 +160,14 @@ our role Platform is export {
     method os-name(--> Str) { ... }
     method is-windows(--> Bool) { ... }
     method is-case-insensitive(--> Bool) { ... }
+
+    # ── 平台默认值出口（SPEC S-1104）─────────────────────────────
+    # 上层（REPL / 编辑器解析 / 引擎探测）只准问这里要默认值，
+    # 不许自己写 `is-win ?? 'notepad' !! 'vim'` 这类分支。
+    method default-editor(--> Str) { ... }
+    method default-term-width(--> Int) { ... }
+    method daemon-supported(--> Bool) { ... }
+    method rakupp-candidates(--> List) { ... }
 }
 
 # ── 后端工厂（延迟 require，避免编译期循环 use）──────────────────
