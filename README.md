@@ -41,13 +41,53 @@ shell 语义（展开 / 管道 / heredoc / glob / 算术）在**独立的引擎�
 | 回退通道 | `RAKUISH_PARSER=legacy`（别名 `v1`）⇒ 旧栈原样接管 |
 | 开关优先级 | 环境变量 > `%config<parser>` > 默认 `new` |
 
-v2 起 `run-shell-line` 默认走新栈；旧栈代码整条保留，`t/22、35、36、39、40、42、47`
-显式锁在 legacy 上，保证回退通道始终被测到。新栈契约由 `t/54`（栈开关）与
-`t/55`（API v2 契约）守护。
+v2 起 `run-shell-line` 默认走新栈；旧栈代码整条保留，v1 老测试整体移入
+`t/legacy/`（不参与默认验收），回退通道仍可一键跑。**语法真值只看 [`SPEC.md`](SPEC.md)**——
+v2 不与 bash 对齐：`$(( ))` / `${a:-b}` / 子 shell 等构造明确不支持，需要计算请用
+Raku 表达式或对象管道。
 
-v1 → v2 **尚未对齐**的语义（目前仍只在 legacy 路径上）：`ls` 着色与 `!ls` 直通、
-shell 会话变量跨格、`$(( ))` 算术展开、`$?` / `$$` / `$0` 与 brace 展开、
-引擎进程协议、`run` 结果渲染里的 stderr 分离。
+## 架构分层与目录（设计文档 §14 落地）
+
+| 层 | 目录 | 职责 | 铁律 |
+|---|---|---|---|
+| Platform | `lib/Rakuish/Platform*` | 唯一系统出口 | 平台差异只在这层，业务代码不写 `is-win` 分支 |
+| Parser | `lib/Rakuish/Parser{,/AST,Lexer,Parser}` | 源串 → AST | 纯函数：不读环境、不展开、不做部分执行 |
+| Engine | `lib/Rakuish/Engine{,/Builtin}` | 进程执行 / 重定向 / 管道 / 内建 | 唯一 `spawn` 点；内建只产值不打印 |
+| REPL | `lib/Rakuish/REPL` | 分流 / 提示符 / 补全 / 记录 / 打印 | 不碰进程与文件句柄 |
+
+Engine 细分：
+
+- `Engine/Executor.rakumod` —— 主流程 + 单命令分派 + 会话状态（cwd / vars / job / 中断）
+- `Engine/Redirect.rakumod` —— 重定向 → `IoSpec` 翻译、值落地
+- `Engine/Pipeline.rakumod` —— 统一管道（内建与外部程序任意混排，SPEC 第 4 章全矩阵）
+- `Engine/Builtin/*.rakumod` —— 一命令一文件（`cd pwd echo env ls where sort select test export which exit` + `extra`）
+- `Engine/Builtin.rakumod` —— 运行时注册表（`require` 按需加载，避免 precomp 互相等锁）
+
+两点如实说明：
+
+1. **角色名 `Builtin` → `Command`**：`Engine/Builtin/` 已是命名空间，同名 role 会 `Redeclaration`，
+   故角色落名 `Rakuish::Engine::Command`；旧名 `Rakuish::Executor::Builtin` 由兼容壳保留。
+2. **REPL 层目前是门面**：`REPL/{Loop,LineEditor,Completer,Transcript}.rakumod` 用 `|c` 转发到
+   `Rakuish::Loop`。4000 行的 Loop 真正拆分需要单独一轮并配套回归，门面先固定依赖方向
+   `REPL → Loop`，调用点不再随实现搬家而改。
+
+## 测试（设计文档 §10 三层金字塔）
+
+| 层 | 目录 | 内容 |
+|---|---|---|
+| L1 解析器 | `t/parser/` | 纯函数：词法、自动 glob、`$?`/`$$`/`$0` |
+| L2 引擎+内建 | `t/engine/` | 内建命令、分发与打印、中断、管道挂死回归 |
+| L3 平台后端 | `t/platform/` | Platform 契约、用户配置、argv 策略 |
+| L4 端到端 | `t/e2e/` | 真实进程、单进程模型、栈开关、API 契约 |
+| — | `t/legacy/` | v1 对拍与旧栈语义细节，**不参与默认验收** |
+
+跑法：
+
+```bash
+bash tools/run-all.sh             # v2：L1-L4（默认验收）
+bash tools/run-all.sh --legacy    # 连 t/legacy 一起跑（改回退通道时用）
+```
+
 
 ## 当前状态
 

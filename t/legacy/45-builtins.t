@@ -1,5 +1,18 @@
 use v6;
 use lib 'lib';
+sub repo-root(--> IO::Path) {
+    # 从当前工作目录往上找 META6.json（测试与工具都从仓库根启动）。
+    # 不用 $?FILE：Win32 上它常丢盘符（形如 \Users\...），拼出来的路径
+    # 会被当成"当前盘根相对"，导致 lib / bin 都找错地方（实测）。
+    my IO::Path $d = $*CWD.IO.absolute.IO;
+    loop {
+        return $d if $d.add('META6.json').e;
+        my IO::Path $up = $d.parent;
+        return $d if $up.absolute.Str eq $d.absolute.Str;
+        $d = $up;
+    }
+}
+
 use Test;
 use Rakuish::Loop;
 use Rakuish::Builtins;
@@ -204,7 +217,7 @@ my $s2 = run-capture('test -d /tmp');
 nok $s2.text.contains('错误'), 'test 不报错';
 
 # ── 11. 脚本模式：$*PROGRAM 与报错定位 ─────────────────────────────
-my $root = $?FILE.IO.dirname.IO.parent;
+my $root = repo-root();
 my @base = ($*EXECUTABLE.Str, '-I', $root.add('lib').Str,
             $root.add('bin/rakuish').Str);
 my $prog = $*TMPDIR.add("rk-p2prog-{$*PID}.rakuish");

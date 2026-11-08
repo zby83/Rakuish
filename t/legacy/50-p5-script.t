@@ -1,4 +1,17 @@
 use v6;
+sub repo-root(--> IO::Path) {
+    # 从当前工作目录往上找 META6.json（测试与工具都从仓库根启动）。
+    # 不用 $?FILE：Win32 上它常丢盘符（形如 \Users\...），拼出来的路径
+    # 会被当成"当前盘根相对"，导致 lib / bin 都找错地方（实测）。
+    my IO::Path $d = $*CWD.IO.absolute.IO;
+    loop {
+        return $d if $d.add('META6.json').e;
+        my IO::Path $up = $d.parent;
+        return $d if $up.absolute.Str eq $d.absolute.Str;
+        $d = $up;
+    }
+}
+
 use Test;
 
 # 脚本模式（C 方案 P5-1）：**整文件一次编译、一次执行**
@@ -30,7 +43,7 @@ sub clean-dir(IO::Path $d) {
     }
 }
 
-my $root = $?FILE.IO.dirname.IO.parent;
+my $root = repo-root();
 my @base = ($*EXECUTABLE.Str, '-I', $root.add('lib').Str,
             $root.add('bin/rakuish').Str);
 

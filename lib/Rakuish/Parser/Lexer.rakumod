@@ -55,6 +55,20 @@ our sub lex(Str $src --> List) is export {
 
     # ── 读一个变量（$name / $ENV{KEY}）──
     # 返回消耗的字符数；0 表示不是变量（调用方当字面 $ 处理）。
+    # ── 特殊参数：$? / $$ / $0（设计文档 §4.4）──
+    # 只认这三个；`$1`..`$9` 没有位置参数概念（shell 模式不接参数），
+    # 当普通字面量处理，免得用户误以为拿到了什么。
+    my constant SPECIALS = %( '?' => 'status', '$' => 'pid', '0' => 'name' );
+
+    sub read-special(Int $at --> Int) {
+        return 0 if $at + 1 >= $n;
+        my Str $c1 = @ch[$at + 1];
+        return 0 unless SPECIALS{$c1}:exists;
+        start-word($line, $col);
+        @parts.push: SpecialPart.new(:tag(SPECIALS{$c1}));
+        2;
+    }
+
     sub read-var(Int $at, Bool $tolerant --> Int) {
         my Int $j = $at + 1;
         return 0 if $j >= $n;
@@ -151,6 +165,8 @@ our sub lex(Str $src --> List) is export {
                 next;
             }
             if $c eq '$' {
+                my Int $sp = read-special($i);
+                if $sp > 0 { $col += $sp; $i += $sp; next }
                 my Int $used = read-var($i, True);
                 if $used > 0 { $col += $used; $i += $used; next }
             }
@@ -220,6 +236,8 @@ our sub lex(Str $src --> List) is export {
             my Str $nx = ($i + 1 < $n) ?? @ch[$i + 1] !! '';
             if $nx eq '(' { unsupported($src, $cl, $cc, 'command substitution $( )') }
             if $nx eq '{' { unsupported($src, $cl, $cc, 'parameter expansion ${ }') }
+            my Int $sp = read-special($i);
+            if $sp > 0 { $col += $sp; $i += $sp; next }
             my Int $used = read-var($i, $state eq 'DQUOTE');
             if $used > 0 { $col += $used; $i += $used; next }
             add-lit('$', $cl, $cc); $i++; $col++; next;

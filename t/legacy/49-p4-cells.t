@@ -1,6 +1,19 @@
 use v6;
+sub repo-root(--> IO::Path) {
+    # 从当前工作目录往上找 META6.json（测试与工具都从仓库根启动）。
+    # 不用 $?FILE：Win32 上它常丢盘符（形如 \Users\...），拼出来的路径
+    # 会被当成"当前盘根相对"，导致 lib / bin 都找错地方（实测）。
+    my IO::Path $d = $*CWD.IO.absolute.IO;
+    loop {
+        return $d if $d.add('META6.json').e;
+        my IO::Path $up = $d.parent;
+        return $d if $up.absolute.Str eq $d.absolute.Str;
+        $d = $up;
+    }
+}
+
 use Test;
-use lib $?FILE.IO.dirname.IO.parent.add('lib').Str;
+use lib $*CWD.add("lib").Str;   # noqa: 顶层测试保持
 use Rakuish::Loop;
 
 # P4-1 / P4-2 回归：cell 切分不再被块内花括号破坏，且绝不允许静默终止。
@@ -11,7 +24,7 @@ use Rakuish::Loop;
 
 plan 23;
 
-my $root = $?FILE.IO.dirname.IO.parent;
+my $root = repo-root();
 my @base = ($*EXECUTABLE.Str, '-I', $root.add('lib').Str,
             $root.add('bin/rakuish').Str);
 

@@ -1,11 +1,24 @@
 use Test;
 
+sub repo-root(--> IO::Path) {
+    # 从当前工作目录往上找 META6.json（测试与工具都从仓库根启动）。
+    # 不用 $?FILE：Win32 上它常丢盘符（形如 \Users\...），拼出来的路径
+    # 会被当成"当前盘根相对"，导致 lib / bin 都找错地方（实测）。
+    my IO::Path $d = $*CWD.IO.absolute.IO;
+    loop {
+        return $d if $d.add('META6.json').e;
+        my IO::Path $up = $d.parent;
+        return $d if $up.absolute.Str eq $d.absolute.Str;
+        $d = $up;
+    }
+}
+
 # 启动器冒烟：bin/rakuish 这个给用户跑的入口得一直存在、可执行、
 # 首行是 shebang、且语法检查通过（两实现分别跑各自的那份 raku）。
 # 注意：真正的"读终端"那段靠 Prompt，只能在 pty 里人工/集成冒烟，
 # 这里只锁住"启动器本身没坏"这条 cheapest 的回归线。
 
-my $proj = $*PROGRAM.parent.parent;          # t/14-bin.t -> t -> 项目根
+my $proj = repo-root();                       # 向上找 META6.json，与目录层级解耦
 my $bin  = $proj.add('bin/rakuish');
 
 plan 4;

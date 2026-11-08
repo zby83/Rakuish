@@ -15,20 +15,19 @@ unit module Rakuish::Shell::NewStack;
 #       再通过包对象取 &run-line 调用（$pkg::run-line(...)），旧栈零污染。
 # ══════════════════════════════════════════════════════════════
 
-use Rakuish::Executor;
-use Rakuish::Builtin::Core;
-use Rakuish::Builtin::Objects;
+use Rakuish::Engine::Executor;
+use Rakuish::Engine::Builtin;
+
 use Rakuish::Parser;
 use Rakuish::Slow;
 
 my $EXECUTOR;
 
 # 常驻 Executor：内建注册一次，之后复用（避免每条命令重建）
-our sub executor(--> Rakuish::Executor::Executor) is export {
+our sub executor(--> Rakuish::Engine::Executor::Executor) is export {
     unless $EXECUTOR.defined {
-        my $ex = Rakuish::Executor::Executor.new;
-        for Rakuish::Builtin::Core::core-builtins().values -> $b { $ex.register($b) }
-        for Rakuish::Builtin::Objects::object-builtins().values -> $b { $ex.register($b) }
+        my $ex = Rakuish::Engine::Executor::Executor.new;
+        for Rakuish::Engine::Builtin::all-builtins().values -> $b { $ex.register($b) }
         $EXECUTOR = $ex;
     }
     $EXECUTOR;
