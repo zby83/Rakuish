@@ -13,6 +13,7 @@ if $*DISTRO.is-win && !%*ENV<RAKUISH_TEST_POSIX> {
     exit 0;
 }
 use Rakuish::Loop;
+use Rakuish::REPL::Magic;   # run-magic 已迁出 Loop
 use Rakuish::Eval;
 
 class Sink {

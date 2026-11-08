@@ -15,6 +15,7 @@ sub repo-root(--> IO::Path) {
 
 use Test;
 use Rakuish::Loop;
+use Rakuish::REPL::ShellDispatch;
 use Rakuish::Builtins;
 use Rakuish::Shell::Session;
 

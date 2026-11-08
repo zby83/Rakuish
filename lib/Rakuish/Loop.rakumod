@@ -61,8 +61,11 @@ use Rakuish::REPL::Dispatcher;   # v1 行词法分类 / 续行判定（0.27.2 �
 use Rakuish::REPL::Completer;    # TAB 补全（0.27.2 迁出）
 use Rakuish::REPL::Transcript;   # 会话记录 / 历史 / 上色（0.27.2 迁出）
 use Rakuish::REPL::LineEditor;   # 提示符 / 行编辑 / 上一格状态（0.27.2 迁出）
+use Rakuish::REPL::ShellDispatch;   # shell 行派发 / 转义（0.27.2 迁出）
+use Rakuish::REPL::Magic;           # 反斜杠魔法命令（0.27.2 迁出）
 use Rakuish::Eval;
-use Rakuish::Script;   # P5-1：把规划出的格拼成整份编译单元
+use Rakuish::Script;   # P5-1：把规划出的格拼成整份编译单元 + §range/§symbol 片段选择
+use Rakuish::Text;     # 纯文本工具：编辑距离 / 括号扫描
 use Rakuish::Platform;
 
 # Commands 只在 magic 分发时用，但**必须在模块头部 use**：
@@ -90,14 +93,6 @@ use Terminal::Capabilities::Autodetect;      # cd 内建需要真正的 chdir �
 #   · 省掉每格一次 daemon fork 往返（实测 800ms → 1~50ms）；
 #   · 流式模式（:!capture）仍直接写真实 fd，颜色/管道照旧。
 # 显式指定后端（`!@bash …`）或 legacy 模式下，原样走 daemon，保证可回退。
-our sub shell-run(Str $body, Hash $bodies = Hash.new,
-              Bool :$capture = False, Str :$backend = q{} --> Any) {
-    if Rakuish::Config::new-engine() && $backend eq q{} {
-        require ::('Rakuish::Shell::NewStack');
-        return &::('Rakuish::Shell::NewStack::run-line')($body, :$capture);
-    }
-    run-engine($body, $bodies, :$capture, :$backend);
-}
 
 # ── 进程目录切换（SPEC S-1101 / Platform 契约）────────────────────
 # 以前这里是 NativeCall：POSIX 声明 `chdir`、Windows 声明 `SetCurrentDirectoryW`，
@@ -106,9 +101,6 @@ our sub shell-run(Str $body, Hash $bodies = Hash.new,
 #   · Base（POSIX）用 Raku 核心 chdir；
 #   · Win32 后端先处理 `cd C:` ⇒ `C:\` 的盘符简化模型，再 chdir。
 # 返回值保持 int32（0 = 成功），调用点不用改判断逻辑。
-our sub change-dir-native(Str $p --> int32) {
-    platform().set-cwd($p) ?? 0 !! -1;
-}
 
 # ⚠ `use Rakuish::Result` 把内建的 `run` 遮蔽成了 DSL 的 `run`
 #   （返回 Result 对象，不是进程）⇒ 这里**留一份内建的**，
@@ -121,41 +113,18 @@ my &CORE-RUN = &CORE::run;
 
 # ── Levenshtein 距离（用于 Did you mean 拼写建议）─────────────────
 # 纯 Raku 实现，递归 + memo。≤2 距离才算"可能打错"。
-sub levenshtein(Str $s, Str $t --> Int) {
-    return $t.chars if $s.chars == 0;
-    return $s.chars if $t.chars == 0;
-    if $s.substr(0,1) eq $t.substr(0,1) {
-        return levenshtein($s.substr(1), $t.substr(1));
-    }
-    # insert / delete / substitute，取最小
-    my ($a, $b, $c) = (
-        levenshtein($s,       $t.substr(1)) + 1,
-        levenshtein($s.substr(1), $t)       + 1,
-        levenshtein($s.substr(1), $t.substr(1)) + 1,
-    );
-    ($a, $b, $c).min;
-}
 
 
 
 # ── %watch 状态变量 ──
-our $WATCH-ON = False;
-our %WATCH-PREV = Hash.new;
 
 # ── %edit 内置编辑器会话（路线 1：REPL 多行追加）─────────────────────
-our @EDIT-BUFFER = [];                      # 编辑会话内的行缓存（无类型，避免 List vs Seq 塞坑）
-our $EDIT-FILE = Nil;                       # 可选：正在编辑的文件（%edit foo.rakuish 加载）
 
 # ── 配置 %RC（前置声明，rc-defaults() 是 sub 允许前向引用）──────────
-our %RC is export = rc-defaults();
 
 # ── %perf: 累计计时 ──
-our $PERF-ON = True;                        # 默认开！每格自动计时
-our @PERF-HIST;                             # 每格 [index, elapsed-ms, src-preview]
-our $PERF-TOTAL-MS = 0;
 
 # ── %bt: 失败 backtrace ──
-our $BT-ON = False;                         # 默认关（精简错误更好读）
 # P5-1：脚本模式「一次 EVAL」期间驱动层要用到的会话句柄。
 # session / lex-state 让 __script-cell__ 里的 cd、%exit、alias 落到同一个会话；
 # run-script 是给 source 用的递归入口（脚本 source 脚本也走整份编译）。
@@ -191,33 +160,9 @@ our %SCRIPT-CTX;
 # 局限（MoarVM 限制，IPython 之外多数 REPL 的通病）：Raku 快档 cell 在
 # 进程内求值，信号回调无法跨线程展开它，**死循环无法被强制中断**；
 # 但 Ctrl-C 已不会丢掉会话，循环返回后会看到"已中断"提示。
-our $INTERRUPTED      = False;
-our $SIGNAL-INSTALLED = False;
 
-our sub note-interrupt(--> Nil) is export {
-    $INTERRUPTED = True;
-    try {
-        if $*ERR.defined && $*ERR.t {
-            $*ERR.print("^C\n");
-        }
-    }
-    Nil
-}
 
-our sub take-interrupt(--> Bool) is export {
-    my $v = $INTERRUPTED;
-    $INTERRUPTED = False;
-    $v
-}
 
-our sub install-signal-handler(--> Nil) is export {
-    return if $SIGNAL-INSTALLED;        # 重复装会重复 tap，必须只装一次
-    $SIGNAL-INSTALLED = True;
-    try {
-        signal(SIGINT).tap: { note-interrupt() };
-    }
-    Nil
-}
 
 
 # ── 会话持久化（.repl 重放）──────────────────────────────────────────
@@ -275,84 +220,10 @@ our sub loop-new(--> Loop) is export { Loop.new }
 # ── magic 命令表 ─────────────────────────────────────────────────────
 # 用 Commands 承载分发：自带唯一前缀缩写（`%t` → `%time`）与歧义提示。
 # 实测：`%time` 的 handler 收到词列表展开的位置参数，**`sub` 后要有空格**。
-sub magic-handler($name --> Nil) {
-    # `&sub` 作为 Callable 被 `变量target(@words)` 调用时，**收到的是一个 List**
-    # （不是平铺的位置参数）—— 实测：签名写 `Str 变量name` 会报
-    # `expected Str but got List (("help",))`。
-    # 要判断命令名就取第一个元素；要整行用 `$*INPUT`。
-    my $n = @($name) ?? @($name)[0] !! q{};
-    # 这里是 Commands 的 handler（命名 sub：规避匿名 sub + slurpy 的 caller 解析问题）
-    given $n {
-        when 'help'  { magic-help() }
-        when 'time'  { time-magic($*INPUT) }
-        when 'load' { load-magic($*INPUT) }
-        when 'quit'  { $*OUT.say(q{bye}) }
-        when 'exit'  { $*OUT.say(q{bye}) }
-        when 'run'   { run-magic($*INPUT) }
-        when 'repl'  { repl-magic($*INPUT) }
-        when 'cd'    { my $a = ($*INPUT ~~ /^ \s* 'cd' \s+ (.*?) \s* $/ ?? ~$0 !! q{}); out-line(change-dir($a)); }
-        when 'hist'  { hist-magic($*INPUT) }
-        when 'shell'  { shell-magic($*INPUT) }
-        when 'engine'  { out-line('`%engine` 已改名为 `%shell`（后端 bash / native）；`raku` 后端已改名 `native`。') }
-        when 'inspect' { inspect-magic($*INPUT) }
-        when 'trace'   { trace-magic($*INPUT) }
-        when 'watch'   { watch-magic($*INPUT) }
-        when 'perf'      { perf-magic($*INPUT) }
-        when 'bt'        { bt-magic($*INPUT) }
-        when 'eval-engine' { eval-engine-magic($*INPUT) }
-        when 'config'      { config-magic($*INPUT) }
-        when 'edit'        { edit-magic($*INPUT) }
-        when 'commit'      { commit-magic() }
-        when 'cancel'      { cancel-magic() }
-        default        {
-            my $unknown = @($name) ?? @($name)[0] !! q{};
-            $*OUT.say(q{未知 magic: } ~ $*INPUT);
-            # Did you mean —— Levenshtein 距离 ≤ 2 的魔法命令
-            if $unknown.chars {
-                my @known = <help time load run quit repl exit hist shell engine inspect trace watch perf bt eval-engine config edit commit cancel cd>;
-                my @suggest = @known.grep({ levenshtein($unknown, $_) ≤ 2 && $_ ne $unknown });
-                if @suggest {
-                    $*OUT.say(q{Did you mean: } ~ @suggest.join(q{, }) ~ q{?});
-                }
-            }
-            # 未知 magic → 设 LAST-* 为失败
-            $LAST-OK = False; $LAST-EXIT = 1; $LAST-ELAPSED-MS = 0;
-        }
-    }
-    # 已知 magic 执行成功 → 重置 LAST-*（它没走 eval-cell 主分支）
-    $LAST-OK = True; $LAST-EXIT = 0;
-    Nil
-}
 
 # 当前会话（Loop 实例），供需要会话状态的 magic（%time）使用。
 # 由 magic-dispatch 在每行分发前注入；REPL 单线程顺序执行，模块级变量安全。
-our $CURRENT-SESSION;
 
-our sub magic-dispatch(Str $line, :$session) is export {
-    $CURRENT-SESSION = $session;
-
-    # Commands 需要 `%*COMMANDS` 动态变量（源码里 `temp $*COMMANDS := self`），
-    # 所以每次现建一个对象 —— REPL 的一行输入本来就不是热路径。
-    #
-    # 注意**不能写成 `Commands.new(...).process(变量line)` 的链式**：
-    # 那样 `.process` 拿到的是 Any（`new` 在同类链里返回值传播有坑）。
-    # 拆成两步。
-    my $c = Commands.new(
-        :commands( help => &magic-handler, time => &magic-handler,
-                   load => &magic-handler, quit => &magic-handler, run => &magic-handler, repl => &magic-handler,
-                   cd => &magic-handler, exit => &magic-handler, hist => &magic-handler,
-                   inspect => &magic-handler, trace => &magic-handler,
-                   watch => &magic-handler,
-                   perf => &magic-handler, bt => &magic-handler,
-                   eval-engine => &magic-handler,
-                   config => &magic-handler,
-                   edit => &magic-handler, commit => &magic-handler, cancel => &magic-handler ),
-        :default(&magic-handler),
-        :out($*OUT), :err($*ERR),
-    );
-    $c.process($line);
-    Nil
-}
 
 # ── %shell：切换 shell 后端 ────────────────────────────────────────
 #
@@ -363,26 +234,6 @@ our sub magic-dispatch(Str $line, :$session) is export {
 # ⚠ 两个 shell 后端的**语义不完全一样**：bash 是完整的 bash；
 #   native 后端只覆盖了一部分（数组 / case / [[ ]] / 函数还没有）。
 #   切后端只是换「谁来解析这一行」，会话变量两边都互通。
-our sub shell-magic(Str $line --> Nil) is export {
-    my $arg = q{};
-    if $line ~~ /^ \s* 'shell' \s+ (.*?) \s* $/ {
-        $arg = ~$0;
-    }
-    $arg = $arg.trim;
-    if $arg eq q{} {
-        out-line('当前 shell 后端: ' ~ $SHELL-BACKEND
-                 ~ '（可选: ' ~ @SHELL-BACKENDS.join(' / ') ~ '；不影响裸输入的 Raku 求值）');
-        return;
-    }
-    unless $arg (elem) @SHELL-BACKENDS {
-        out-line('未知 shell 后端: ' ~ $arg
-                 ~ '（可选: ' ~ @SHELL-BACKENDS.join(' / ') ~ '）');
-        return;
-    }
-    $SHELL-BACKEND = $arg;
-    out-line('shell 后端已切换: ' ~ $arg ~ '（Raku 求值不受影响）');
-    Nil
-}
 
 # ── %eval-engine：切换 Raku EVAL 后端 ───────────────────────────────────
 #
@@ -394,54 +245,10 @@ our sub shell-magic(Str $line --> Nil) is export {
 #   · rakudo：进程内 EVAL，支持 run()/反引号/%STORE/DSL sugar，简单语句快
 #   · rakupp：子进程 EVAL，纯 Raku 代码（无 Rakuish 模块），长会话/重计算快
 #             （支持 start/Promise/Channel 等并发原语）
-our sub eval-engine-magic(Str $line --> Nil) is export {
-    my $arg = q{};
-    if $line ~~ /^ \s* 'eval-engine' \s+ (.*?) \s* $/ {
-        $arg = ~$0;
-    }
-    $arg = $arg.trim;
-    if $arg eq q{} {
-        out-line('当前 EVAL 后端: ' ~ $Rakuish::Eval::EVAL-ENGINE
-                 ~ '（可选: rakudo / rakupp）');
-        return;
-    }
-    unless $arg eq 'rakudo' || $arg eq 'rakupp' {
-        out-line('未知 EVAL 后端: ' ~ $arg ~ '（可选: rakudo / rakupp）');
-        return;
-    }
-    if $arg eq 'rakupp' {
-        my $p = Rakuish::Eval::rakupp-path();
-        unless $p.chars {
-            out-line('rakupp 未找到（设置 RAKUPP 环境变量或安装到 ~/.rakupp/bin/rakupp）');
-            return;
-        }
-        out-line('EVAL 后端已切换: rakupp（' ~ $p ~ '；纯 Raku，无 DSL/run/%STORE）');
-    }
-    else {
-        out-line('EVAL 后端已切换: rakudo（进程内 EVAL，支持完整 DSL）');
-    }
-    $Rakuish::Eval::EVAL-ENGINE = $arg;
-    Nil
-}
 
 # ── resolve-editor：外部编辑器选择 ──────────────────────────────────
 # 优先级：rc.editor → $EDITOR → $VISUAL → 平台默认
 # Windows 用 notepad（随系统自带），其他用 vim（多数 Unix 默认有）。
-our sub resolve-editor(--> Str) is export {
-    # 1. rc 配置（用户显式设了就用）
-    if known-config-key('editor') && %RC<editor>.defined && %RC<editor>.Str.chars {
-        my $rc-ed = %RC<editor>.Str.trim;
-        return $rc-ed if $rc-ed.chars;
-    }
-    # 2. 环境变量 $EDITOR
-    my $ed = (%*ENV<EDITOR> // q{}).Str.trim;
-    return $ed if $ed.chars;
-    # 3. 环境变量 $VISUAL（有些系统用这个）
-    my $v = (%*ENV<VISUAL> // q{}).Str.trim;
-    return $v if $v.chars;
-    # 4. 平台默认（Windows: notepad / POSIX: vim —— 差异只在 Platform 后端里）
-    platform().default-editor
-}
 
 # ── %edit：内置编辑器入口（路线 1 + 外部编辑器 fallback）─────────────
 #
@@ -453,63 +260,9 @@ our sub resolve-editor(--> Str) is export {
 #
 # 编辑会话内 needs-more 永远 True，直到末行是 %commit 或 %cancel。
 # 多行内容追加到 @EDIT-BUFFER，commit 时合并执行。
-our sub edit-magic(Str $input --> Nil) is export {
-    my $body = $input.trim;
-    # 剥前缀
-    if $body eq '%edit' { $body = q{} }
-    elsif $body.starts-with('%edit ') { $body = $body.substr(6).trim }
-    elsif $body eq 'edit' { $body = q{} }
-    elsif $body.starts-with('edit ')  { $body = $body.substr(5).trim }
 
-    # 没参数 → 提示用法
-    unless $body.chars {
-        my $ed = resolve-editor();
-        out-line('用法: %edit <file>  → 用 ' ~ $ed ~ ' 打开文件');
-        out-line('提示: 改默认编辑器 → %config set editor <name> --persist');
-        return;
-    }
-
-    # 参数当文件名 → resolve-editor() + shell-dispatch
-    # shell-dispatch 走 REPL 原生 shell 通道，完整 TTY —— 跟用户直接敲 nano 完全一样
-    my $ed = resolve-editor();
-    my $file = expand-path($body);   # ~/http.raku → /home/zby/http.raku
-    out-line('启动外部编辑器: ' ~ $ed ~ ' ' ~ $file);
-    my $cmd = $ed ~ ' ' ~ shell-quote($file);
-    shell-dispatch($cmd);
-    out-line('编辑器已退出');
-    Nil
-}
-
-our sub commit-magic(--> Nil) is export {
-    unless $IN-EDIT-SESSION {
-        out-line('不在编辑会话内。输入 %edit 开始编辑。');
-        return;
-    }
-    # 直接调用 %commit：空 buffer 或用户单独调
-    if @EDIT-BUFFER.elems == 0 {
-        out-line('buffer 是空的，没有可提交内容。');
-    }
-    else {
-        out-line('已提交 ' ~ @EDIT-BUFFER.elems ~ ' 行（注意：需在编辑会话内随多行一起 %commit 才会执行）');
-    }
-    $IN-EDIT-SESSION = False;
-    @EDIT-BUFFER = [];
-    $EDIT-FILE = Nil;
-    Nil
-}
 
 # ── %cancel：放弃编辑 buffer ────────────────────────────────────────
-our sub cancel-magic(--> Nil) is export {
-    unless $IN-EDIT-SESSION {
-        out-line('不在编辑会话内。');
-        return;
-    }
-    out-line('放弃编辑 buffer (' ~ @EDIT-BUFFER.elems ~ ' 行)');
-    $IN-EDIT-SESSION = False;
-    @EDIT-BUFFER = [];
-    $EDIT-FILE = Nil;
-    Nil
-}
 
 # ── %config：查看/修改配置 ──────────────────────────────────────────
 #
@@ -517,164 +270,13 @@ our sub cancel-magic(--> Nil) is export {
 #   %config list         → 同上
 #   %config get color    → 查单值
 #   %config set color off [--persist] → 改值，可选写回 rc 文件
-our sub config-magic(Str $input --> Nil) is export {
-    my $body = $input.trim;
-    if $body.starts-with('%config') { $body = $body.substr(7).trim }
-    elsif $body.starts-with('config') { $body = $body.substr(6).trim }
 
-    # %config / %config list → 打印全部
-    if $body eq q{} || $body eq 'list' {
-        out-line('Rakuish 配置 (~/.rakuishrc)');
-        out-line('═════════════════════════════════════');
-        for known-config-key() -> Str $k {
-            my $v = %RC{$k} // q{};
-            out-line('  ' ~ $k ~ ' = ' ~ $v);
-        }
-        return;
-    }
-
-    # %config get <key>
-    if $body.starts-with('get ') {
-        my $key = $body.substr(4).trim;
-        unless known-config-key($key) {
-            out-line('未知配置项: ' ~ $key ~ '（可用: ' ~ known-config-key().join(', ') ~ '）');
-            return;
-        }
-        out-line($key ~ ' = ' ~ (%RC{$key} // q{}));
-        return;
-    }
-
-    # %config set <key> <value> [--persist]
-    if $body.starts-with('set ') {
-        my $rest = $body.substr(4).trim;
-        # 可选 --persist
-        my Bool $persist = False;
-        if $rest.ends-with(' --persist') {
-            $persist = True;
-            $rest = $rest.substr(0, $rest.chars - 10).trim;
-        }
-        elsif $rest.ends-with('-p') {
-            $persist = True;
-            $rest = $rest.substr(0, $rest.chars - 2).trim;
-        }
-        # split key value
-        my $key = $rest.words[0] // q{};
-        my $val = $rest.elems ?? $rest.words[1..*].join(' ') !! q{};
-        unless known-config-key($key) {
-            out-line('未知配置项: ' ~ $key ~ '（可用: ' ~ known-config-key().join(', ') ~ '）');
-            return;
-        }
-        # 剥引号：用户输入 %config set editor "nano" 时引号会被当值存
-        $val = strip-string-quotes($val);
-        # 类型化处理
-        if $key eq 'color' || $key eq 'replay' || $key eq 'auto-shell' {
-            %RC{$key} = coerce-bool($val);
-        }
-        else {
-            %RC{$key} = $val;
-        }
-        out-line($key ~ ' = ' ~ %RC{$key} ~ ($persist ?? ' （已写入 ~/.rakuishrc）' !! ' （仅本次会话）'));
-        if $persist {
-            rc-write(%RC);
-        }
-        return;
-    }
-
-    # 兜底：提示用法
-    out-line('用法: %config [list | get <key> | set <key> <value> [--persist]]');
-    out-line('可用配置项: ' ~ known-config-key().join(', '));
-    Nil
-}
-
-our sub magic-help(--> Nil) is export {
-    my @lines = (
-        'Rakuish · 命令总览',
-        '═════════════════════════════════════════════════════════════',
-        '',
-        '输入模式（按行首第一个非空白字符判定）',
-        '  %命令    魔法命令（见下）',
-        '  !命令    shell：直通报文，流式输出、保留 ANSI 颜色',
-        '  `命令`   反引号 shell：捕获 stdout 作为本格的值',
-        '            （显示在 Out[n]，并存入 %STORE<_>）',
-        '  其它     当 Raku 求值（my 变量跨行、跨格持久）',
-        '            求值失败且首个词是 PATH 里的命令时，自动转交 shell',
-        '            （所以 `git status` 直接打就行；关掉见 ~/.rakuishrc 的 auto-shell）',
-        '',
-        '魔法命令（% 后跟完整命令名；不支持缩写，以免 %h<k> 这类哈希被误判）',
-        '  %help    显示本总览',
-        '  %time    计时求值：%time 表达式 → Out[n] + 耗时',
-        '  %load    载入文件进当前工作区：%load 文件 [-r A-B] [-s 名称]',
-        '  %run     运行脚本：%run [--numbers|-n] 脚本.sh',
-        '  %repl    会话记录开关：%repl [off|on|clear]',
-        '  %hist    历史反查：%hist [子串] [--put] [--pick N] [--all]',
-        '  %cd      切换目录：%cd [目录]（默认回家）',
-        '  %shell  切换 shell 后端：%shell [bash|native]（默认 bash；不影响 Raku 求值）',
-        '  %eval-engine  切换 Raku EVAL 后端：%eval-engine [rakudo|rakupp]（默认 rakudo；rakupp 为子进程 EVAL）',
-        '  %quit    退出（别名 %exit）',
-        '',
-        '内建命令（直接写，不经 %）',
-        '  cd       切换目录（裸 cd / !cd / %cd 三种写法等价）',
-        '  ls       彩色列出当前目录（!ls 则走真实 shell 并补 --color）',
-        '  ll       彩色长列表（含类型字符与大小）',
-        '  export   设会话变量（跨格存活）：!export NAME=值',
-        '  unset    删会话变量：!unset NAME',
-        '',
-        '会话状态',
-        '  shell 变量跨格存活：!export FOO=bar 之后 !echo $FOO → bar',
-        '  同一格内也有效：!export FOO=1 && !echo $FOO',
-        '  Raku 侧同名可见：%*ENV<FOO>（shell 变量会镜像过去）',
-        '  export 不带参数 → 列出全部会话变量',
-        '',
-        '管道 / 重定向 / 顺序执行 / 命令替换（原生实现，不经 sh）',
-        '  !ls | wc -l          管道',
-        '  !cmd > f 2>&1       重定向（< > >> 2> 2>&1 &> 都支持）',
-        '  !a && !b            a 成功才跑 b；!a || !b 是 a 失败才跑 b',
-        '  !echo $(pwd)        命令替换（反引号也行）；裸位置的结果会分词',
-        '  !echo *.txt         通配（含 [abc] / [a-z]）；引号内不展开',
-        '  !cat <<EOF          heredoc：接着输入正文，以 EOF 行结束',
-        '                      （<<\'EOF\' 不展开正文；<<-EOF 去掉行首制表符）',
-        '  !echo ~user         家目录展开（查 /etc/passwd）',
-        '  !echo {a,b}         brace 展开（{1..5} 区间也行；引号内不展开）',
-        '  !echo $?            上一条命令的退出码（每条 pipeline 都更新）',
-        '  !echo $$            本 shell 的 PID（会话内恒定）',
-        '',
-        '跨格状态 / 特殊变量',
-        '  %STORE       跨格共享哈希（our %STORE）；%STORE<_> 是最近一次反引号捕获',
-        '  store-set/get/keys   访问 %STORE 的例程',
-        '  Out[n] / In[n]   第 n 格的求值结果 / 输入（仅成功才编号）',
-        '  my $x        在会话内持久，后续格可直接引用',
-        '',
-        '配置文件',
-        '  ~/.rakuishrc   key = value（# 注释）。可用：color / replay / history',
-        '                / auto-shell（关掉「Raku 失败自动转交 shell」）',
-        '                优先级：默认值 < 配置文件 < 环境变量（NO_COLOR 强制关颜色）',
-        '',
-        '快捷键',
-        '  Tab       补全：路径 / 已声明的 $@%变量 / Raku 关键字 / 自定义 sub',
-        '  块续行    括号 ()/[]/{} 未闭合，或行尾停在运算符上时自动续行（提示符 ....1> ）',
-        '  ↑ / ↓     历史翻查（跨会话持久，~/.rakuish-history）',
-        '  Ctrl-C    中断当前 cell',
-        '  Ctrl-D    续行途中按 = 取消这一块回到主提示符；空闲时按 = 退出（也可 %quit）',
-    );
-    $*OUT.say(@lines.join("\n"));
-}
 
 # ── 慢档 ─────────────────────────────────────────────────────────────
 # `!cmd` / `!cmd --numbers` 两种：
 #   · 默认**直通** —— 不捕获，于是流式与原生 ANSI 都保住（这是免费��）
 #   · `--numbers` 才捕获并给行号标注（加工必然失去流式，不可兼得）
 # ls 走真实 shell 时补 --color=always，让 GNU ls 自己上色（仅当未显式指定 --color）。
-our sub ls-colorize(Str $cmd --> Str) is export {
-    my $real = $cmd.trim;
-    return $real if $real eq q{} || $real.contains('--color');
-    # v0.2 新栈的 ls 是内建（输出对象、由 Printer 负责显示），不认 `--color=always`
-    # —— 硬塞进去会让它当成待列路径，报 "no such path: --color=always"。
-    return $real if Rakuish::Config::new-engine();
-    return $real unless $real eq 'ls' || $real.starts-with('ls ');
-    my $sp = $real.index(' ');
-    $sp.defined ?? $real.substr(0, $sp) ~ ' --color=always ' ~ $real.substr($sp + 1)
-                !! $real ~ ' --color=always';
-}
 
 # ── 自动回退 shell ───────────────────────────────────────────────────
 # 裸敲 `git status` / `echo hi` / `pwd` 时，用户（合理地）期望像在 fish/zsh/
@@ -695,46 +297,10 @@ our sub ls-colorize(Str $cmd --> Str) is export {
 #   PATH 键名大小写（Windows 是 `Path`）、分隔符（`;` vs `:`）、
 #   省略 `.exe` 时的扩展名展开、可执行判定（POSIX x 位 / Windows PATHEXT）——
 #   这里一个都不自己写，避免与 Builtins.type-of 出现两套口径。
-our sub executable-in-path(Str $name --> Str) is export {
-    return q{} unless $name.chars;
-    my $P = platform();
-    my $found = $P.lookup-executable($name, $P.split-path($P.env-path($P.env)), $P.env);
-    ($found.defined && $found.Str.chars) ?? $found.Str !! q{};
-}
 
 # Raku 关键字 / 常见内建子：这些词即使碰巧在 PATH 里同名，也一律按 Raku 处理。
-our @RAKU-WORDS = <my our state has does class role enum grammar token rule regex
-                    sub method multi submethod constant
-                    if else elsif unless with without orelse given when default
-                    for loop while until repeat do
-                    return last next redo try CATCH
-                    use need
-                    say put print get prompt
-                    die warn note fail>;
 
 # 这一行「看起来是想跑外部命令」吗？是则返回可执行文件路径，否则空串。
-our sub shell-candidate(Str $src --> Str) is export {
-    my $line = $src.trim;
-    return q{} unless $line.chars;
-    my $w = $line.words[0] // q{};
-    return q{} unless $w.chars;
-
-    # sigil 开头 —— 肯定是 Raku（变量 / 容器 / &code）
-    my $c0 = $w.substr(0, 1);
-    return q{} if $c0 eq q{$} or $c0 eq q{@} or $c0 eq q{%} or $c0 eq q{&};
-
-    # 关键字 / 内建子
-    return q{} if $w (elem) @RAKU-WORDS;
-
-    # 词形：只允许命令名里会出现的字符。出现 ( ) { } [ ] ; , = ' " 等一律拒绝。
-    for $w.comb -> Str $c {
-        next if $c ~~ /\w/;
-        return q{} unless $c eq q{-} or $c eq q{-} or $c eq q{_}
-                         or $c eq q{.} or $c eq q{/} or $c eq q{+};
-    }
-
-    executable-in-path($w)
-}
 
 # 首词是 shell 前置赋值 / 裸赋值模式吗？
 #   my_var=hello → 是（bash 里裸设环境变量）
@@ -746,29 +312,6 @@ our sub shell-candidate(Str $src --> Str) is export {
 #   · 必须含 '='，且 '=' 之前是合法 shell 变量名 [A-Za-z_][A-Za-z0-9_]*
 #   · 不含 shell 元字符（| ; ( ) > <）—— 那些由 has-shell-ops / shell-candidate 另外处理
 #   · 不是 Raku 声明（my/our/state + $var 才是，这里 VAR=value 没有 sigil）
-our sub has-shell-assignment(Str $src --> Bool) is export {
-    my $line = $src.trim;
-    return False unless $line.chars;
-    my $w = $line.words[0] // q{};
-    return False unless $w.chars;
-
-    # 首词必须含 '='
-    return False unless $w.contains(q{=});
-
-    # '=' 之后的部分不能有 shell 元字符（有则是组合语法，让 has-shell-ops 拦）
-    my $eq-pos = $w.index(q{=});
-    return False if $eq-pos == 0;       # =var 不可能是 shell 赋值
-    my $before = $w.substr(0, $eq-pos);
-
-    # '=' 之前必须是合法 shell 变量名
-    return False unless $before ~~ /^ <[A..Z a..z _]> \w* $/;
-
-    # sigil 开头的首词 shell-candidate 已经拒了，这里再挡一层双保险
-    my $c0 = $before.substr(0, 1);
-    return False if $c0 eq q{$} or $c0 eq q{@} or $c0 eq q{%} or $c0 eq q{&};
-
-    True
-}
 
 # 整行看起来应该走 shell 吗？（组合判据：比 shell-candidate 更宽，但仍保守）
 #
@@ -779,27 +322,10 @@ our sub has-shell-assignment(Str $src --> Bool) is export {
 #   1. shell-candidate：首词在 PATH → 返回其路径（最准，维持旧行为）
 #   2. has-shell-assignment：首词是 VAR=value → 返回 "shell assignment"
 #   3. 后续可加更多整行特征（未转义的 $VAR、管道等）
-our sub should-auto-shell(Str $src --> Str) is export {
-    my $cand = shell-candidate($src);
-    return $cand if $cand.chars;
-
-    if has-shell-assignment($src) {
-        my $line = $src.trim;
-        my $w = $line.words[0];
-        return "shell assignment: $w";
-    }
-
-    q{}
-}
 
 # ── shell 安全转义 ─────────────────────────────────────────────
 # 把字符串安全嵌进 shell 单引号：值整体用 '' 包，内部 ' 用 '\'' 转义。
 # 空串返回 ''（shell 里也是空串）。
-our sub shell-escape(Str $s --> Str) is export {
-    return q{''} if $s eq q{};
-    my $escaped = $s.subst(q{'}, q{'\''}, :g);
-    q{'} ~ $escaped ~ q{'}
-}
 
 # ── shell 命令里的 {{...}} Raku 插值 ────────────────────────────────
 #
@@ -818,26 +344,6 @@ our sub shell-escape(Str $s --> Str) is export {
 #   · 求值失败 → 替换为空串（给 bash 继续跑）
 #
 # 替换前必须 shell-escape！空格、引号、重定向字符都会被 bash 解释。
-our sub interpolate-raku-in-shell(Str $cmd, LexState :$state --> Str) is export {
-    return $cmd unless $cmd.contains('{{');
-
-    my $lex = $state.defined
-        ?? Rakuish::Eval::LexState.new(accum => $state.accum, prev-out => $state.prev-out)
-        !! Rakuish::Eval::LexState.new;
-
-    my $result = $cmd;
-    # 非贪婪匹配 {{...}}：内部分隔符必须是最靠里的 }}
-    while $result ~~ / \{\{ (.*?) \}\} / {
-        my $expr = $0.Str;
-        my $val = q{};
-        my $r = Rakuish::Eval::eval-cell($expr, :state($lex));
-        if $r.ok and $r.value.defined {
-            $val = shell-escape($r.value.Str);
-        }
-        $result = $result.subst(q{'{{' ~ $expr ~ '}}'}, $val);
-    }
-    $result
-}
 
 # ── shell 行的**后端前缀** ────────────────────────────────────────────
 #
@@ -853,19 +359,6 @@ our sub interpolate-raku-in-shell(Str $cmd, LexState :$state --> Str) is export 
 #   而不用把默认后端切来切去。
 #
 # 返回：(后端名 q{} = 用当前后端, 命令正文)
-our sub split-backend-prefix(Str $cmd --> List) is export {
-    my $t = $cmd.trim;
-    if $t.starts-with('@') {
-        my $sp = $t.index(' ') // -1;
-        if $sp > 1 {
-            my $name = $t.substr(1, $sp - 1);
-            if $name (elem) @SHELL-BACKENDS {
-                return ($name, $t.substr($sp + 1).trim);
-            }
-        }
-    }
-    (q{}, $t)
-}
 
 # 转交 shell 时打一行标记：让用户看见「这一行被 Rakuish 判给了 shell」，
 # 而不是以为自己在跑 Raku。顺带把解析到的绝对路径显示出来，方便核对。
@@ -873,63 +366,7 @@ our sub split-backend-prefix(Str $cmd --> List) is export {
 # ⚠ 用**黄色**而不是暗色：这一行是「语义换了」的提示，必须一眼看见
 #   （用户反馈：暗色的 `[shell]` 几乎看不见 ⇒ 以为还在跑 Raku）。
 #   文本本身保持 `[shell]`（t/29 断言的就是它）。
-our sub shell-note(Str $exe, Bool :$color = False --> Str) is export {
-    my $tag = q{[shell] };
-    $tag = $C-YELLOW ~ $tag ~ $C-RESET if $color;
-    $tag ~ $exe
-}
 
-our sub shell-dispatch(Str $cmd, Hash $bodies = Hash.new,
-                                             LexState :$state --> Nil) is export {
-# ── C1: {{...}} Raku 插值 ── 在 bash 解释之前先过一遍插值。传克隆的 LexState
-#       （能访问 my/our，但求值结果不写回外层 accum —— 避免污染跨 cell 状态）。
-$cmd = interpolate-raku-in-shell($cmd, :$state) if $cmd.contains('{{');
-    # 选项写**前置**：先写选项、再写命令。理由与 IPython 的 magic 一致——
-    # 前缀在一行开头一眼看得见；写成末尾时分不清是选项还是
-    # 要传给被调用的程序的同名参数。
-    #
-    # **必须用 if/else 而不是「if 里 return」** —— 两条实测差异：
-    #   · MoarVM：在 if 块里 return 之后，同一 sub 里后续块的变量
-    #     声明会报未声明（编译器 bug，错误却指向后续那行）
-    #   · rakupp：返回类型标 Nil 时不接受 return Nil
-    #     （No return arguments allowed ...）
-    # → 结构化写法两边都过。
-    my $want-numbers = False;
-    my $real = $cmd.trim;
-    # 长度按常量算，不手数 —— 我手数成 13（实际 11），把命令切成了
-    # ntf ...，症状是 sh 报 "ntf: not found"，完全看不出是切多了。
-    my $opt = '--numbers ';
-    if $real.starts-with($opt) {
-        $want-numbers = True;
-        $real = $real.substr($opt.chars);
-    }
-
-    # ⚠ **逐行指定后端**：`!@bash …` / `!@native …`
-    #   （`@` 起头不可能是真实命令名 ⇒ 不会与命令冲突 ✓）
-    my ($backend, $body) = split-backend-prefix($real);
-
-    # ⚠ `ls-colorize` 必须在**去掉 `--numbers` / `@bash` / `@native` 之后**做 ——
-    #   否则 `! --numbers ls`、`!@bash ls` 的命令首词不是 `ls`，不会补
-    #   `--color=always`（实测这两条都曾静默不上色）。
-    my $shown = $body;                 # 摘要行显示原命令（不含 --color）
-    $body = ls-colorize($body);
-
-    if $want-numbers {
-        # 加工路径：捕获回来，加行号。
-        # 直通路径**不要读 .out** —— 那会把已经流到终端的输出变成空串。
-        my $cap = shell-run($body, $bodies, :capture(True), :backend($backend));
-        $LAST-SH-RC = $cap.code.Int;
-        my $text = $cap.out;
-        out-line(number-lines($text, :numbers(True))) if $text.trim ne q{};
-        out-line(summary-line(q{!} ~ $shown, $cap.code)) if $cap.code != 0;
-    }
-    else {
-        my $direct = shell-run($body, $bodies, :capture(False), :backend($backend));
-        $LAST-SH-RC = $direct.code.Int;
-        out-line(summary-line(q{!} ~ $shown, $direct.code)) if $direct.code != 0;
-    }
-    Nil
-}
 
 # TAB 补全。
 #
@@ -942,167 +379,15 @@ $cmd = interpolate-raku-in-shell($cmd, :$state) if $cmd.contains('{{');
 # 改 REPL 自己的工作目录。$*CWD 是进程级 cwd：改它后，提示符（prompt-for
 # 用 $*CWD.Str）与后续 `!` shell 命令（run-shell 起的 sh -c 继承进程 cwd）
 # 都会跟着变。shell 子进程里的 `cd` 改不了父进程，所以必须在这里拦截。
-sub strip-quotes(Str $s --> Str) {
-    my $t = $s;
-    if $t.chars >= 2 {
-        if ($t.starts-with(q["]) && $t.ends-with(q["]))
-        || ($t.starts-with(q[']) && $t.ends-with(q['])) {
-            $t = $t.substr(1, $t.chars - 2);
-        }
-    }
-    $t
-}
 
-sub expand-path(Str $s --> Str) {
-    my $o = $s;
-    return %*ENV<HOME> // $*HOME.Str if $o eq '~';
-    if $o.starts-with('~/') {
-        return (%*ENV<HOME> // $*HOME.Str) ~ $o.substr(1);
-    }
-    # $VAR 展开（%*ENV），只做一次、不递归
-    $o = $o.subst(:g, /\$ (<[_A..Za..z]><[_A..Za..z0..9]>*) /,
-                   -> $/ { %*ENV{$0} // q{} });
-    $o
-}
 
 
 # 给路径加 shell 引号（处理空格/特殊字符）
-sub shell-quote(Str $p --> Str) {
-    if $p.chars == 0 { return q{''} }
-    if $p ~~ /^ <[A..Za..z0..9_./,-]> + $/ { return $p }  # 安全字符直接返回
-    # 单引号包裹 + 内部 ' → '\''
-    my $esc = $p.subst(q['], q['\'']);
-    return qq['$esc'];
-}
-our sub change-dir(Str $target, Bool :$color = False --> Str) is export {
-    my $raw = strip-quotes($target.trim);
-    # ⚠ 0.16.7（§10.1 #10）：`cd -` —— 回上一个目录（bash 行为）。
-    #   以前只有 `Builtins.cd-into`（裸 `cd` / `!cd` / 脚本那条路）认 `-`，
-    #   `%cd` 不认 ⇒ **同一个 shell 语义两套结果**。
-    #   报错措辞与 `cd-into` 逐字一致（0.16.4 的 C1 定的口径）。
-    my $here = $*CWD.absolute.Str;
-    if $raw eq '-' {
-        my $old = (%*ENV<OLDPWD> // q{});
-        if $old eq q{} {
-            return ($color ?? $C-RED !! q{})
-                ~ "cd: OLDPWD 没设置"
-                ~ ($color ?? $C-RESET !! q{});
-        }
-        $raw = $old;
-    }
-    $raw = '~' if $raw eq q{};                 # 无参数 → 回家目录
-    my $expanded = expand-path($raw);
-    # ⚠ **归一化**（0.16.3 修）：上面拼出来的是**字面路径**，会带 `..` 与重复斜杠
-    #   （`cd ..` ⇒ `/home/zby/..`；`cd ../..` ⇒ `/home/zby/../..//..`）——
-    #   拿它当 cwd，提示符、`pwd`、`PWD` 就一直挂着脏路径（用户实测截图）。
-    #   `.resolve` 消掉 `.` / `..` / 重复斜杠，并把符号链接解析成实际位置
-    #   （与内核 chdir 的落点一致）。解析不了就原样返回（目标不存在由 `.d` 兜底）。
-    my $raw-abs = $expanded.IO.is-absolute ?? $expanded.IO !! $*CWD.add($expanded);
-    my $abs = (try $raw-abs.resolve) // $raw-abs;
-    # ⚠ 0.16.4：**三段式**报错，与 `Builtins.cd-into`（REPL 裸 `cd` / 脚本那条路）
-    #   **逐字一致** —— 以前这里是「不是目录或不存在」一句带过，于是同一个错误
-    #   有两套说法（`cd /nope` 报「没有这个目录」，`%cd /nope` 报「不是目录或不存在」），
-    #   用户会以为碰到的不是同一个错。措辞以 `cd-into` 那份为准（它分得最细）。
-    unless $abs.e {
-        return ($color ?? $C-RED !! q{})
-            ~ "cd: 没有这个目录：{$expanded}"
-            ~ ($color ?? $C-RESET !! q{});
-    }
-    unless $abs.d {
-        return ($color ?? $C-RED !! q{})
-            ~ "cd: 不是目录：{$expanded}"
-            ~ ($color ?? $C-RESET !! q{});
-    }
-    # 真正的 chdir 系统调用：MoarVM 上 $*CWD= 会顺带 chdir，rakupp 上不会，
-    # 故两后端统一用 native chdir 切换进程目录，再同步 $*CWD 变量供提示符显示
-    # ⚠ 同步的是**归一化后**的 `$abs`（0.16.3 起）—— 以前同步的是拼出来的字面路径，
-    #   于是提示符会一直显示 `/home/zby/..` 这种脏路径。
-    my $rc = change-dir-native($abs.Str);
-    if $rc != 0 {
-        return ($color ?? $C-RED !! q{})
-            ~ "cd: 进不去：{$expanded}"
-            ~ ($color ?? $C-RESET !! q{});
-    }
-    $*CWD = $abs;   # 同步变量（rakupp 上 $*CWD= 不改进程目录，仅更新变量）
-    invalidate-git-cache();  # cd 后 git 分支/宽度可能变，清缓存
-
-    # ⚠ 0.16.7（§10.1 #10）：**同步 PWD / OLDPWD**（与 `cd-into` 一致）。
-    #   以前 `change-dir` 从不碰这两个 ⇒ 引擎（**每条命令重新 spawn**，
-    #   靠 `--env-in` / `--env-out` 传状态）看到的 `$PWD` 一直是**旧的**，
-    #   `cd -` 更是压根不认。
-    #   ⚠ 用**动态 key** 赋值（字面 key 在 rakupp 上会静默失效 —— 与 cd-into 同理）。
-    my $k-old = 'OLDPWD';
-    my $k-pwd = 'PWD';
-    %*ENV{$k-old} = $here;
-    %*ENV{$k-pwd} = $abs;
-
-    return ($color ?? $C-GREEN !! q{})
-        ~ "cd → " ~ $*CWD.Str
-        ~ ($color ?? $C-RESET !! q{});
-}
 
 # ── ls / ll 彩色内建 ───────────────────────────────────────────────
 # 用户觉得 ls 纯白太丑：用 Terminal::ANSIColor 给目录项按类型上色。
 # 仅拦截裸写 ls/ll（无 !/% 前缀）；带选项的 !ls 仍走真实 shell（会补 --color=always）。
-sub human-size(Int $bytes --> Str) {
-    my @u = <B K M G T P>;
-    my $i = 0;
-    my $n = $bytes.Num;
-    while $n >= 1024 && $i < @u.elems - 1 { $n /= 1024; $i++ }
-    $i == 0 ?? "{$bytes}{@u[0]}" !! sprintf('%.1f%s', $n, @u[$i])
-}
 
-our sub list-dir-colored(Str $arg, Bool :$long = False, Bool :$color = False --> Str) is export {
-    my $raw = strip-quotes($arg.trim);
-    # ⚠ 0.16.5：目标**可以是文件** —— `ls <文件>` 打印它自己（bash 行为）。
-    #   以前一律当目录处理，文件 ⇒ 报「不是目录或不存在」；
-    #   而在 `drive` 那一层参数还没传进来之前，更是直接列当前目录。
-    my $exp = $raw eq q{} ?? q{} !! expand-path($raw);
-    my $target = $exp eq q{}
-        ?? $*CWD
-        !! do {
-            my $e = $exp.IO;
-            $e.is-absolute ?? $e !! $*CWD.add($e)
-        };
-    unless $target.e {
-        return ($color ?? $C-RED !! q{}) ~ "ls: 没有这个文件或目录：{$exp}"
-             ~ ($color ?? $C-RESET !! q{});
-    }
-    # 每行 = [IO::Path, 显示名]
-    my @rows;
-    if $target.d {
-        for $target.dir
-            .grep(-> $e { !$e.basename.starts-with(q{.}) })
-            .sort(*.basename) -> $e {
-            @rows.push([$e, $e.basename]);
-        }
-        if @rows.elems == 0 {
-            return ($color ?? $C-DIM !! q{}) ~ "(空目录)" ~ ($color ?? $C-RESET !! q{});
-        }
-    }
-    else {
-        # 文件 / 符号链接：打印**它自己**。显示用户写的那个路径（与 bash 一致：
-        # `ls /tmp/x.txt` 打印 `/tmp/x.txt`，不是 `x.txt`）。
-        @rows.push([$target, $exp]);
-    }
-    my @lines;
-    for @rows -> $row {
-        my ($e, $name) = $row;
-        my ($c, $glyph);
-        if $e.l { $c = 'cyan';           $glyph = '@' }
-        elsif $e.d { $c = 'bold blue'; $glyph = '/' }
-        elsif is-exec($e) { $c = 'bold green'; $glyph = '*' }
-        else        { $c = 'reset';         $glyph = q{} }
-        my $disp = $name ~ $glyph;
-        if $long {
-            my $t = $e.l ?? 'l' !! $e.d ?? 'd' !! '-';
-            my $size = $e.f ?? human-size($e.s) !! q{};
-            $disp = "$t " ~ $disp ~ ($size ?? "  $size" !! q{});
-        }
-        @lines.push($color ?? colored($disp, $c) !! $disp);
-    }
-    @lines.join("\n")
-}
 
 
 # ── 从一个字符串数组造出「读一行」函数（测试与脚本模式用）─────────────
@@ -1716,197 +1001,36 @@ our sub __script-cell__(Str $src, %heredocs = %() --> Nil) {
 
 
 # 剥字符串字面量引号："nano" → nano, 'nano' → nano
-sub strip-string-quotes(Str $s --> Str) {
-    my $t = $s.trim;
-    if $t.chars >= 2 {
-        my $first = $t.substr(0, 1);
-        my $last  = $t.substr(*-1, 1);
-        if ($first eq chr(34) || $first eq chr(39)) && $first eq $last {
-            return $t.substr(1, $t.chars - 2);
-        }
-    }
-    return $t;
-}
 
-our sub rc-defaults(--> Hash) is export {
-    { 'color' => True, 'replay' => False, 'history' => q{}, 'auto-shell' => True,
-      'editor' => q{}, 'shell-backend' => 'bash' }
-}
 
-our sub rc-path(--> IO) is export {
-    my $env = %*ENV<RAKUISH_RC>;
-    return $env.Str.IO if $env.defined and $env.Str.chars;
-    $*HOME.Str.IO.add(chr(46) ~ q{rakuishrc})
-}
 
 # known-config-key 无参返回所有已知 key 列表，传 Str 返回 Bool 判定。
 # 去掉返回类型声明避免 multi + our 的语法麻烦。
-our sub known-config-key(Str $k?) is export {
-    my @known = <color replay history auto-shell editor shell-backend>;
-    if $k.defined {
-        return so $k (elem) @known;
-    }
-    return @known;
-}
 
 # 写回 ~/.rakuishrc（简单的 KEY=VALUE 格式，# 行首注释跳过）
-our sub rc-write(%rc --> Nil) is export {
-    my $p = rc-path();
-    my @lines;
-    @lines.push('# Rakuish 配置文件 — 由 %config set --persist 自动写入');
-    @lines.push('# 手工编辑也可，注意：只认下面列出的 KEY=VALUE 格式');
-    for known-config-key() -> Str $k {
-        my $v = %rc{$k} // q{};
-        # 布尔值转小写字符串
-        $v = $v.Str.lc if $v ~~ Bool;
-        @lines.push($k ~ '=' ~ $v);
-    }
-    try {
-        $p.spurt(@lines.join("\n") ~ "\n");
-    }
-    catch {
-        my $err = ($_.defined ?? $_.Str !! q{}); out-line('rc 写回失败: ' ~ $err) if $err.chars;
-    }
-    Nil
-}
 
 # 认不出来就当「开」——rc 是用户自己写的，宁可宽松也别静默关掉功能。
-our sub coerce-bool(Any $v --> Bool) is export {
-    return Bool($v) if $v ~~ Bool;          # 已经是 Bool 直接用
-    return Bool($v) if $v ~~ Int;            # 0/1 也能转
-    my $t = ($v // q{}).Str.trim.lc;
-    return True  if $t eq q{true}  or $t eq q{yes} or $t eq q{on}  or $t eq q{1};
-    return False if $t eq q{false} or $t eq q{no}  or $t eq q{off} or $t eq q{0};
-    True
-}
 
 # 去掉行尾注释，但认引号：'a#b' / "a#b" 里的 # 不是注释。
-sub rc-strip-comment(Str $s --> Str) {
-    my $q = q{};
-    my @out;
-    for $s.comb -> Str $c {
-        if $q ne q{} {
-            @out.push: $c;
-            $q = q{} if $c eq $q;
-            next;
-        }
-        if $c eq q{'} or $c eq q{"} { $q = $c; @out.push: $c; next }
-        last if $c eq q{#};
-        @out.push: $c;
-    }
-    @out.join
-}
 
-sub rc-unquote(Str $s --> Str) {
-    my $t = $s.trim;
-    return $t if $t.chars < 2;
-    my $f = $t.substr(0, 1);
-    return $t unless $f eq q{'} or $f eq q{"};
-    return $t.substr(1, $t.chars - 2) if $t.substr($t.chars - 1, 1) eq $f;
-    $t
-}
 
 # 配置名：首字符必须是字母或下划线，后面可以再带短横。
 # 刻意逐字符判断而不用 /[\w-]/ 或 [A-Za-z]：字符类里的 '-' 与区间在两个
 # 后端都不可靠（MoarVM 报未引用元字符，rakupp 静默失配）。
 # 首字符单独拒绝数字，这样 `1bad = x` 才会被报成「配置名不合法」
 # 而不是蛋的「未知配置项」。
-sub is-config-key(Str $k --> Bool) {
-    return False unless $k.chars;
-    my $first = $k.substr(0, 1);
-    return False unless $first ~~ /\w/ and $first !~~ /\d/;
-    for $k.substr(1).comb -> Str $c {
-        return False unless $c ~~ /\w/ or $c eq q{-};
-    }
-    True
-}
 
 # 一行拆成 key / value。**用 index 算，不用正则** —— rakupp 的正则引擎对
 # 需要回溯的写法（如 /(\S+)\s*[=:]/）不保险，纯字符串运算两边行为一致。
-sub rc-split(Str $line --> List) {
-    my $eq = $line.index(q{=});
-    my $co = $line.index(q{:});
-    my $pos = -1;
-    if $eq.defined and $co.defined { $pos = ($eq < $co ?? $eq !! $co) }
-    elsif $eq.defined               { $pos = $eq }
-    elsif $co.defined               { $pos = $co }
-    return () if $pos < 1;
-    my $key = $line.substr(0, $pos).trim;
-    return () if $key eq q{};
-    ($key, $line.substr($pos + 1).trim).List
-}
 
 # 解析 rc 文本 → Hash: settings / warns。纯函数：不读文件、不碰全局。
 # 返回 Hash 而不是二元组：逗号表达式花帧时会把 `.List` 包裹的元素留成**嵌套
 # List**（实测），解构出来的是 Pair 而不是字符串，很难查。Hash + 具名键无歧义。
-our sub parse-rc(Str $text --> Hash) is export {
-    # settings 用 **Hash**（key -> value 字符串）而不是「List of 二元组」
-    #     —— 实测这两个后端 `for LIST-of-List -> $x` **只迭代一次**
-    #     （$x 拿到整个 List；`.elems` 一样，`.list` 才对），于是下游拿到
-    #     嵌套 List 并被字符串化成 "history ~/hist" 这种垃圾。
-    #     扁平 Hash 完全绕开这个坑。同名 key 后写覆盖先写（符合直觉）。
-    my %settings;
-    my @warn;
-    my $n = 0;
-    for $text.lines -> $raw {
-        $n++;
-        my $line = rc-strip-comment($raw).trim;
-        next if $line eq q{};
-        my @kv = rc-split($line);
-        unless @kv.elems >= 2 {
-            @warn.push: "rc 第 {$n} 行看不懂：{$raw.trim}";
-            next;
-        }
-        my ($key, $val) = @kv;
-        unless is-config-key($key) {
-            @warn.push: "rc 第 {$n} 行配置名不合法：{$key}";
-            next;
-        }
-        unless known-config-key($key) {
-            @warn.push: "rc 第 {$n} 行未知配置项：{$key}";
-            next;
-        }
-        %settings{$key} = rc-unquote($val);
-    }
-    my %out;
-    %out<settings> = %settings;
-    %out<warns>   = @warn.List;
-    %out
-}
 
 # 读 rc 并应用。返回警告列表而**不直接打印**：由调用方决定输出到哪个流，
 # 这样单测不必去抓 stderr。
-our sub load-rc(--> List) is export {
-    %RC = rc-defaults();
-    my $path = rc-path();
-    return () unless $path.e;
-    my $text = try { $path.slurp };
-    if $! or not defined $text {
-        return ("读不了配置文件：{$path}",);
-    }
-    my $h = parse-rc($text);
-    my %set = $h<settings>;
-    for %set.keys -> $k {
-        my $v = %set{$k};
-        if    $k eq q{color}   { %RC<color>   = coerce-bool($v) }
-        elsif $k eq q{replay}  { %RC<replay>  = coerce-bool($v) }
-        else                   { %RC<history> = $v }
-    }
-    $h<warns>.List
-}
 
 # 历史文件路径：rc 的 history 为空时回落 ~/.rakuish-history；支持 ~ 展开。
-our sub rc-history-path(--> IO) is export {
-    my $env = %*ENV<RAKUISH_HISTORY>;
-    return $env.Str.IO if $env.defined and $env.Str.chars;
-    my $h = (%RC<history> // q{}).Str;
-    if $h.chars {
-        return $*HOME.Str.IO                   if $h eq q{~};
-        return ($*HOME.Str ~ $h.substr(1)).IO if $h.starts-with(q{~/});
-        return $h.IO;
-    }
-    $*HOME.Str.IO.add(chr(46) ~ q{rakuish-history})
-}
 
 # `:color` / `:replay` 不给默认值，靠 `.defined` 区分「没传」——否则原来那句
 # `Bool :$color = True` 等于把颜色永久锁死，rc 与环境变量都没有发挥余地。
@@ -2017,397 +1141,31 @@ our sub run-loop(:$color, :$replay, :$read-line --> Int) is export {
 
 
 
-our sub hist-magic(Str $line) is export {
-    # 剥掉命令词：`%hist` / `hist` 都可能（magic 分发传的是原始整行，
-    # 而直接调hist-magic 时可能不带 %），顺带容忍中间的空白。
-    # `my @w = $line.words` 之后 `@w[0]` 会拿到整个 List（不摊平），
-    # 所以一律用 List 型变量 + 下标。
-    # 这两个后端里，对「由 List 构造出来的容器」做 `$w[$i]` 下标访问不可靠
-    # （实测 `$a` 拿到的是整个数组，于是 `$a eq '--put'` 永远 False）。
-    # 唯一在所有情形都验证正确的顺序消费方式是**逐个 shift**，
-    # 所以整个 flag 解析写成 shift 循环。
-    my $w = Array.new;
-    for $line.words -> $one { $w.push: $one }
-
-    my Bool $put  = False;   # 取出到 %STORE
-    my Bool $all  = False;   # 列全部
-    my Int  $pick = 0;       # 指定第几条（1 起）
-    my $rest = Array.new;
-    my Bool $first = True;
-    while $w.elems {
-        my $a = $w.shift;
-        if $first {
-            $first = False;
-            next if $a eq 'hist' || $a eq '%hist';
-        }
-        if $a eq '--put' {
-            $put = True;
-        }
-        elsif $a eq '--all' {
-            $all = True;
-        }
-        elsif $a eq '--pick' {
-            # 下一个词是序号：直接取出来消费掉
-            if $w.elems {
-                my $nx = $w.shift;
-                $pick = $nx.Int;
-            }
-        }
-        elsif $pick < 1 && $a.chars && $a ~~ /^ <[0..9]> + $ / {
-            # 也允许裸序号（`%hist 3`）
-            $pick = $a.Int;
-        }
-        else {
-            $rest.push: $a;
-        }
-    }
-
-    # 不要写 `my @h = $HISTORY-LINES // ();` —— 这两个后端里
-    # 「List 赋给数组变量」不摊平，整个 List 会变成**单个元素**，
-    # 于是后面每个 $l 都是整段历史字符串（静默出错，不报类型错）。
-    # 直接把 List 展开成位置参数传给 slurpy 形参。
-    my $hl = $HISTORY-LINES // ();
-    unless $hl.elems {
-        out-line(q{（历史为空）});
-        out-line(q{提示: 历史在每次回车后落盘到 ~/.rakuish-history});
-        return;
-    }
-
-    my $needle = $rest.join(q{ });
-    my Int $limit = $all ?? 1000 !! 20;
-    # 直接用 List 型变量 + 下标，**不要**写 `my @hits = hist-search(...)` ——
-    # List 赋给数组变量在这两个后端不摊平，整个 List 会变成单个元素。
-    # **必须**用 `$hl.List`：把一个 List 对象直接传给 `*@lines` slurpy
-    # 在这两个后端上**不摊平**（@lines.elems == 1，拿到的是整个 List），
-    # 于是下游每个"元素"都是嵌套 List。这是本项目最隐蔽的一个变体，
-    # 测法：sub f(*@x){ @x.elems };  f(List(1,2,3)) # => 1（不是 3）
-    my $hits = hist-search($hl.List, :$needle, :$limit);
-
-    unless $hits.elems {
-        out-line(q{没有匹配的历史: } ~ $needle);
-        my $near = hist-nearest($hl.List, :$needle);
-        if $near ne q{} {
-            out-line(q{  最接近的: } ~ hist-truncate($near, 80));
-            out-line(q{  试试 %hist --put } ~ hist-truncate($near, 40));
-        }
-        return;
-    }
-
-    # --pick N / --put：取出到 %STORE，并提示用 ↑ 调回输入行
-    my Int $which = 0;
-    if $pick > 0 {
-        unless $pick <= $hits.elems {
-            out-line(q{%hist --pick } ~ $pick ~ q{: 越界（只有 } ~ $hits.elems ~ q{ 条匹配）});
-            return;
-        }
-        $which = $pick;
-    }
-    elsif $put {
-        $which = 1;
-    }
-
-    if $which {
-        my $got = $hits[$which - 1];
-        store-set(q{<last-hist>}, $got);
-        out-line(q{→ } ~ hist-truncate($got, 88));
-        out-line(q{  已存入 %STORE<last-hist> · 按 ↑ 调回输入行});
-        return;
-    }
-
-    # 列表模式。
-    # 注意：不能写 `for @hits -> $h, $i` —— 这两个后端会只迭代一次并把
-    # 整个数组塞给第一个占位符（报 "Too few positionals"，实测踩过）。
-    # 用 C: 前缀显式 enumerate。
-    my $n = $hits.elems;
-    # enumerate 的几种写法在这两个后端都踩过：
-    #   `for @h -> $x, $i`  -> 只迭代一次，$x 拿到整个数组（Too few positionals）
-    #   `for @h -> C: $i, $x` -> Invalid typename 'C'
-    #   `@h.C -> $i, $x { }` -> Unexpected block in infix position
-    # 所以用最保守的：显式下标 for 循环（语法是老Raku 就有的，必然可用）。
-    # `rjust` 在 MoarVM/rakupp 上都没有，用 sprintf 的宽度格式。
-    my Int $li = 0;
-    while $li < $hits.elems {
-        my $entry = $hits[$li];
-        out-line(sprintf(q{  %3d%s%s}, $li + 1, q{  }, hist-truncate($entry)));
-        $li = $li + 1;
-    }
-    out-line(q{共 } ~ $n ~ q{ 条} ~ ($needle ~~ q{} ?? q{} !! q{（匹配 } ~ $needle ~ q{）}));
-    out-line(q{%hist --put <子串> 取出最近一条 · --pick <序号> 取指定条});
-    Nil
-}
 
 # ── %run：整脚本执行 + 汇总块 ───────────────────────────────────────
-our sub run-magic(Str $line) is export {
-    my @parts = $line.words;
-    @parts.shift if @parts && @parts[0] eq 'run';
-
-    my $want-numbers = False;
-    my @paths;
-    for @parts -> $p {
-        if $p eq '--numbers' || $p eq '-n' {
-            $want-numbers = True;
-        }
-        else {
-            @paths.push: $p;
-        }
-    }
-
-    if !@paths {
-        out-line(q{用法: %run [--numbers|-n] 脚本.sh});
-        out-line(summary-box(q{run}, 2, :stdout-lines(0), :stderr-lines(0)));
-        return;
-    }
-
-    my $arg = @paths[0];
-    my @script-args = @paths[1..*].grep(*.defined);
-    my $f = $arg.IO;
-    unless $f.e {
-        out-line(qq{rakuish: 找不到脚本：{$arg}});
-        out-line(summary-box($arg, 127, :stdout-lines(0), :stderr-lines(0)));
-        return;
-    }
-
-    my $t0 = now;
-    # ⚠ 解释器由 **shebang / 后缀**决定（见 Slow::script-interpreter）：
-    #   `.sh` 走 **bash**（不是 dash！dash 没有 brace 展开、没有 [[ ]]）。
-    my $arg-str = @script-args.map({ sh-quote($_) }).join(' ');
-    my $cmd = script-interpreter($f.Str) ~ ' ' ~ sh-quote($f.Str)
-              ~ ($arg-str ?? ' ' ~ $arg-str !! '');
-    my $res = run-shell($cmd, :capture(True));
-    my $dt = (now - $t0).Real;
-
-    if $res.stdout.trim ne q{} {
-        if $want-numbers {
-            out-line(number-lines($res.stdout, :numbers(True)));
-        }
-        else {
-            out-line($res.stdout);
-        }
-    }
-    if $res.stderr.trim ne q{} {
-        out-line($res.stderr);
-    }
-
-    my $so = count-lines($res.stdout);
-    my $se = count-lines($res.stderr);
-    out-line(summary-box($arg, $res.code, :duration($dt),
-                         :stdout-lines($so), :stderr-lines($se)));
-    Nil
-}
 
 # ── %time：计时求值 ──────────────────────────────────────────────────
 # 把 `%time` 后面的表达式按快档求值（同一 Eval 路径，%STORE / 副作用都生效），
 # 显示成 Out[n]（复用 drive 给这一行预留的序号，不另占编号），末尾附一个耗时框。
 # 语义对齐 IPython 的 %time：表达式的值仍进 Out[n]。
-our sub time-magic(Str $line) is export {
-    my @parts = $line.words;
-    @parts.shift if @parts && @parts[0] eq 'time';
-
-    my $expr = @parts.join(' ');
-    if $expr.trim eq q{} {
-        out-line(q{用法: %time 表达式});
-        out-line(time-box(:duration(0), :status(2)));
-        return;
-    }
-
-    my $index = $CURRENT-SESSION.defined ?? $CURRENT-SESSION.next-index !! 1;
-    my $t0 = now;
-    my $r = eval-cell($expr, :index($index));
-    my $dt = (now - $t0).Real;
-
-    if $r.ok {
-        $CURRENT-SESSION.record($expr, True, $r.value, q{}) if $CURRENT-SESSION.defined;
-        out-line(render-out($index, $r.value));
-    }
-    else {
-        my $msg = render-error($r);
-        $CURRENT-SESSION.record($expr, False, Nil, $msg) if $CURRENT-SESSION.defined;
-        out-line($msg);
-    }
-
-    out-line(time-box(:duration($dt), :status($r.ok ?? 0 !! 1)));
-    Nil
-}
 
 # ── %load：载入文件进 workspace 并保留状态 ────────────────────────────
 # 与 `%run`（真 sh 子进程、跑完即销毁）相反，`%load` 把**文件内容当作 Raku
 # 代码送进当前 EVAL 通道**求值，所以跨 cell 的状态（`%STORE`）会留下。
 # 注意：cell 里定义的 `sub` 仍不跨 cell（Eval 模块语义 3）—— 这正是
 # 为什么状态要挂 %STORE 而非靠临时变量。详见 DESIGN.md。
-our sub load-magic(Str $line) is export {
-    my @parts = $line.words;
-    @parts.shift if @parts && @parts[0] eq 'load';
-
-    my $range; my $symbol; my @paths;
-    my $i = 0;
-    while $i < @parts.elems {
-        my $t = @parts[$i];
-        if $t eq '-r' || $t eq '--range' {
-            $i++; $range = @parts[$i] if $i < @parts.elems;
-        }
-        elsif $t.starts-with('--range=') || $t.starts-with('-r=') {
-            $range = $t.substr($t.index('=') + 1);
-        }
-        elsif $t eq '-s' || $t eq '--symbol' {
-            $i++; $symbol = @parts[$i] if $i < @parts.elems;
-        }
-        elsif $t.starts-with('--symbol=') || $t.starts-with('-s=') {
-            $symbol = $t.substr($t.index('=') + 1);
-        }
-        else {
-            @paths.push: $t;
-        }
-        $i++;
-    }
-
-    if !@paths {
-        out-line(q{用法: %load 文件 [-r A-B | --range A-B] [-s 名称 | --symbol 名称]});
-        out-line(load-box(:status(2)));
-        return;
-    }
-
-    my $arg = @paths[0];
-    my $f = $arg.IO;
-    unless $f.e {
-        out-line(qq{rakuish: 找不到文件：{$arg}});
-        out-line(load-box($arg, :lines(0), :total(0), :status(1)));
-        return;
-    }
-
-    my $ext = $f.extension // q{};
-    my $first = try { $f.slurp.lines[0] // q{} };
-    my $is-shell = $ext eq 'sh'
-        || ($first.defined && $first.starts-with('#!')
-            && ($first.contains('/sh') || $first.contains('bash')));
-    if $is-shell {
-        out-line(qq{rakuish: {$arg} 看起来是 shell 脚本，请用 %run 运行});
-        out-line(load-box($arg, :lines(0), :total(0), :status(1)));
-        return;
-    }
-
-    my $content = try { slurp($f) };
-    if $! {
-        out-line(qq{rakuish: 读取失败：{$arg}});
-        out-line(load-box($arg, :lines(0), :total(0), :status(1)));
-        return;
-    }
-
-    my ($src, $sel, $total) = select-source($content, $range, $symbol);
-    if $sel == 0 {
-        my $reason = ($range.defined || $symbol.defined) ?? '范围/符号无效' !! '文件为空';
-        out-line(qq{rakuish: 选取为空（{$reason}）：{$arg}});
-        out-line(load-box($arg, :lines(0), :total($total), :status(1)));
-        return;
-    }
-
-    my $index = $CURRENT-SESSION.defined ?? $CURRENT-SESSION.next-index !! 1;
-    my $r = eval-cell($src, :index($index));
-
-    if $r.ok {
-        $CURRENT-SESSION.record($src, True, $r.value, q{}) if $CURRENT-SESSION.defined;
-        out-line(render-out($index, $r.value));
-    }
-    else {
-        my $msg = render-error($r);
-        $CURRENT-SESSION.record($src, False, Nil, $msg) if $CURRENT-SESSION.defined;
-        out-line($msg);
-    }
-
-    out-line(load-box($arg, :lines($sel), :total($total), :status($r.ok ?? 0 !! 1)));
-    Nil
-}
 
 # 从文件内容里挑出要载的源码：优先 -s（符号），其次 -r（行范围），否则整文件。
 # 返回 (源码, 选中行数, 总行数)。选中 0 行表示选取无效。
-our sub select-source(Str $content, $range, $symbol) is export {
-    my @all = $content.lines;
-    my $total = @all.elems;
-    my @sel;
-    if $symbol.defined && $symbol.chars {
-        @sel = extract-symbol(@all, $symbol);
-    }
-    elsif $range.defined && $range.chars {
-        @sel = slice-range(@all, $range);
-    }
-    else {
-        @sel = @all;
-    }
-    (@sel.join(chr(10)) ~ chr(10), @sel.elems, $total)
-}
 
 # 行范围：`3-7` 取第 3..7 行（1 起，含端点）；`5` 取第 5 行。
 # 越界/格式错 → 空列表（由调用方报"选取为空"）。
-our sub slice-range(@lines, Str $spec --> List) is export {
-    return () unless $spec.defined && $spec.chars;
-    if $spec ~~ /^(\d+)$/ {
-        my $a = $0.Int;
-        return $a >= 1 && $a <= @lines.elems ?? (@lines[$a - 1],) !! ();
-    }
-    if $spec ~~ /^(\d+)'-'(\d+)$/ {
-        my ($a, $b) = ($0.Int, $1.Int);
-        return () unless $a >= 1 && $b >= $a && $b <= @lines.elems;
-        return @lines[$a - 1 .. $b - 1].list;
-    }
-    ()
-}
 
 # 提取一个顶层声明（按名字）：从声明起始行开始，按花括号配平往下收，
 # 直到净括号数归零（含起始行的 `{`）。忽略 `#` 注释与字符串里的 `{}`。
 # 单行声明（如 `my $x = 1;`，无花括号）只收起始行。
-our sub extract-symbol(@lines, Str $name --> List) is export {
-    # 这条正则有三条**跨后端**硬约束（2026-10-30 实测踩出来的）：
-    #
-    # 1. **必须写成一行**。多行正则字面量里 rakupp 把换行当**显著**字符，
-    #    MoarVM 则当无意义空白忽略 —— 同一个模式在 MoarVM 上能匹配、
-    #    在 rakupp 上永远匹配不上（%load -s 静默失效）。
-    # 2. **结尾的分隔符不要用 `<[ ... ]>` 字符类**。rakupp 在「正则存进变量」
-    #    这一路径上会把带**空格分隔** item 的 `<[...]>` 拆坏（MoarVM 不会）。
-    #    改用**带引号的括号式交替** `(\s | ' ' | '(' | ... )`：两个后端上
-    #    匹配集合**逐字符一致**，且 item 集合与原意一致（空白 ∪ `(: { [ . , ;`）。
-    # 3. **`$name` 与后面的分隔符组之间要留空格**。`$name<[...]>` 会被 rakupp
-    #    解析成「下标」而不是「正则」（MoarVM 只警告一句
-    #    "Apparent subscript will be treated as regex" 后仍按正则处理）。
-    #
-    # 判据：两个后端上 t/11-load.t 必须全绿 —— 只测一个等于没测。
-    my $re = /^\s*[sub|my|our|class|grammar|role|module|constant|enum|subset|proto|multi|only]\s+$name (\s | ' ' | '(' | ':' | '{' | '[' | '.' | ',' | ';' )/;
-    my $start = -1;
-    for @lines.kv -> $k, $line {
-        if $line ~~ $re {
-            $start = $k; last;
-        }
-    }
-    return () if $start < 0;
-
-    my $net = 0; my $seen-open = False;
-    my @picked;
-    for @lines[$start .. *] -> $line {
-        my ($n, $opened) = scan-braces($line);
-        $net = $net + $n;
-        $seen-open = $seen-open || $opened;
-        @picked.push: $line;
-        last if (!$seen-open && @picked.elems >= 1) || ($seen-open && $net == 0);
-    }
-    @picked.list
-}
 
 # 扫一行：返回 (净括号变化, 是否出现过 `{`)。忽略字符串与 `#` 注释里的括号。
-our sub scan-braces(Str $line --> List) is export {
-    my $net = 0; my $opened = False;
-    my $in-s = False; my $in-d = False; my $in-t = False; my $esc = False;
-    my $SQ = chr(39); my $DQ = chr(34); my $BT = chr(96); my $BS = chr(92);
-    for $line.comb -> Str $c {
-        if $esc { $esc = False; next; }
-        if $c eq $BS && !$in-s { $esc = True; next; }
-        if $c eq $SQ && !$in-d && !$in-t { $in-s = !$in-s; next; }
-        if $c eq $DQ && !$in-s && !$in-t { $in-d = !$in-d; next; }
-        if $c eq $BT && !$in-s && !$in-d { $in-t = !$in-t; next; }
-        next if $in-s || $in-d || $in-t;
-        if $c eq '#' { last; }
-        if $c eq '{' { $net++; $opened = True; }
-        elsif $c eq '}' { $net--; }
-    }
-    ($net, $opened).List
-}
 
 # P4-2：脚本模式下「文件读完而这一格还没写完」的报错。
 # 三个要件：**带文件:行号**、**说清还差什么没闭合**、**非零退出码**
@@ -2548,15 +1306,6 @@ our sub run-script(Str $path --> Int) is export {
         # 不会像直接写 &MAIN 那样触发编译期 "Undeclared routine" 错误。
         my $main = ::('&MAIN');
         if $main.defined {
-            sub coerce-main-val(Str $v, Mu $t) {
-                return $v if $v ~~ $t;
-                if $t ~~ Bool {
-                    return ?($v eq '1' | 'true' | 'True' | 'yes' | 'on');
-                }
-                return $v.Int if $t ~~ Int;
-                return +$v     if $t ~~ Real;
-                return $v;
-            }
             my %type-for;
             my %is-bool;
             for $main.signature.params -> $p {
@@ -2642,102 +1391,6 @@ our sub run-script(Str $path --> Int) is export {
 #   %inspect all          → 以上全部
 #   %inspect daemon       → daemon PID / 文件 / 状态
 #
-our sub inspect-magic(Str $line --> Nil) is export {
-
-
-    my $arg = q{};
-    if $line ~~ /^ \s* 'inspect' \s+ (.*?) \s* $/ { $arg = ~$0 }
-    $arg = $arg.trim;
-    my $what = $arg eq q{} ?? 'all' !! $arg;
-
-    my $session = $CURRENT-SESSION;
-    my $lex-state = $session.lex-state if $session.defined;
-
-    if $what eq 'all' or $what eq 'store' {
-        out-line("── %STORE (" ~ store-keys().elems ~ " keys) ──");
-        my @keys = store-keys();
-        if @keys {
-            for @keys -> $k {
-                my $v = store{$k};
-                my $vs = $v.defined ?? $v.Str !! 'Nil';
-                out-line("  store{$k} = $vs");
-            }
-        }
-        else {
-            out-line("  (empty)");
-        }
-    }
-
-    if $what eq 'all' or $what eq 'env' {
-        out-line("── %*ENV (non-noise) ──");
-        my @noise = <PATH HOME PWD SHELL USER LOGNAME TERM RAKUSH RAKU RAKUPATH PERL6LIB RAKULIB>;
-        my @env-keys = %*ENV.keys.sort.grep({ $_ ne any(@noise) });
-        if @env-keys {
-            for @env-keys -> $k {
-                out-line("  $k = {%*ENV{$k} // ''}");
-            }
-        }
-        else {
-            out-line("  (only noise vars)");
-        }
-    }
-
-    if $what eq 'all' or $what eq 'session' {
-        out-line("── Session ──");
-        if $session.defined {
-            out-line("  In count : " ~ $session.in-count);
-            out-line("  Out count: " ~ $session.out-count);
-            out-line("  _ (last) : " ~ ($session.last-value // 'Nil'));
-            if $session.out-count > 0 {
-                my $n = $session.out-count;
-                out-line("  Out[$n]  : " ~ ($session.out-at($n) // 'Nil'));
-            }
-        }
-        else {
-            out-line("  (no session)");
-        }
-    }
-
-    if $what eq 'all' or $what eq 'lex' or $what eq 'src' {
-        out-line("── LexState 累积源码 ──");
-        if $lex-state.defined and $lex-state.accum.chars > 0 {
-            my @ls = $lex-state.accum.split("\n");
-            my $n = @ls.elems;
-            out-line("  ($n lines total)");
-            # 显示最后 20 行
-            my @show = @ls[*-20 .. *];
-            if @show.elems > 20 { @show = @ls }
-            for @show.kv -> $idx, $ln {
-                my $real-line = $n - @show.elems + $idx + 1;
-                out-line("  [$real-line] $ln");
-            }
-        }
-        else {
-            out-line("  (empty -- first cell yet)");
-        }
-    }
-
-    if $what eq 'all' or $what eq 'daemon' {
-        out-line("── Daemon / Shell ──");
-        out-line("  backend  : $SHELL-BACKEND");
-        out-line("  daemon?  : " ~ (try { daemon-running } // 'unknown'));
-        my $pid-file = (default-tmpdir() ~ "/rakuish.pid");
-        if $pid-file.IO.e {
-            out-line("  PID file : $pid-file");
-            out-line("  PID      : {$pid-file.IO.slurp.chomp}");
-        }
-        else {
-            out-line("  PID file : (none)");
-        }
-    }
-
-    if $what eq 'all' or $what eq 'help' {
-        out-line("── %inspect 用法 ──");
-        out-line("  %inspect [store|env|session|lex|daemon|all]");
-    }
-
-    Nil
-}
 
 
 # ── %trace：显示每次 EVAL 前的完整源码（调试用）───────────────────
@@ -2750,38 +1403,9 @@ our sub inspect-magic(Str $line --> Nil) is export {
 #       把 lex-state.accum ~ ";\n" ~ src 打印出来（就是 eval-cell
 #       内部实际会执行的那一份）。
 #
-our $TRACE-ON = False;
 
-our sub trace-magic(Str $line --> Nil) is export {
-    my $arg = q{};
-    if $line ~~ /^ \s* 'trace' \s+ (.*?) \s* $/ { $arg = ~$0 }
-    $arg = $arg.trim;
-
-    if $arg eq 'on' or $arg eq '1' or $arg eq 'true' {
-        $TRACE-ON = True;
-        out-line('TRACE ON -- 每格 EVAL 前会打印完整源码');
-    }
-    elsif $arg eq 'off' or $arg eq '0' or $arg eq 'false' {
-        $TRACE-ON = False;
-        out-line('TRACE OFF');
-    }
-    else {
-        out-line('TRACE is ' ~ ($TRACE-ON ?? 'ON' !! 'OFF') ~ '（用法: %trace on/off）');
-    }
-    Nil
-}
 
 # 被 drive 调用：如果 $TRACE-ON，打印这一格实际会 EVAL 的完整源码
-our sub maybe-trace-eval(Str $cell-src, LexState $lex-state, Int $index --> Nil) is export {
-    return unless $TRACE-ON;
-    my $accum = $lex-state.defined ?? $lex-state.accum !! q{};
-    my $full = $accum.chars ?? $accum ~ ";\n" ~ $cell-src !! $cell-src;
-    out-line("── TRACE In[$index] ──");
-    for $full.split("\n").kv -> $i, $ln {
-        out-line("  " ~ ($i + 1).fmt('%3d') ~ ": $ln");
-    }
-    Nil
-}
 
 # ── %watch：跨 cell 变量变化跟踪 ─────────────────────────────
 #
@@ -2796,134 +1420,9 @@ our sub maybe-trace-eval(Str $cell-src, LexState $lex-state, Int $index --> Nil)
 #       Loop 侧：drive() 里 eval-cell 成功后，对比 $r.watch 与 %WATCH-PREV，
 #       打印差异，更新快照。
 
-our sub watch-magic(Str $line --> Nil) is export {
-    my $arg = q{};
-    if $line ~~ /^ \s* 'watch' \s+ (.*?) \s* $/ { $arg = ~$0 }
-    $arg = $arg.trim;
-
-    if $arg eq 'on' or $arg eq '1' or $arg eq 'true' {
-        $WATCH-ON = True;
-        %WATCH-PREV = Hash.new;  # 重置历史，下一格开始跟踪
-        out-line('WATCH ON -- 每格 eval 后对比变量变化');
-    }
-    elsif $arg eq 'off' or $arg eq '0' or $arg eq 'false' {
-        $WATCH-ON = False;
-        %WATCH-PREV = Hash.new;
-        out-line('WATCH OFF (历史已清空)');
-    }
-    elsif $arg eq 'reset' {
-        %WATCH-PREV = Hash.new;
-        out-line('WATCH 历史已重置');
-    }
-    else {
-        my $status = $WATCH-ON ?? 'ON' !! 'OFF';
-        out-line("WATCH is $status");
-        out-line('  用法: %watch [on|off|reset]');
-    }
-    Nil
-}
 
 # ── %perf magic ──────────────────────────────────────────────
-our sub perf-magic(Str $line --> Nil) is export {
-    my $arg = q{};
-    if $line ~~ /^ \s* 'perf' \s+ (.*?) \s* $/ { $arg = ~$0 }
-    $arg = $arg.trim;
-
-    if $arg eq 'on' or $arg eq '1' or $arg eq 'true' {
-        $PERF-ON = True;
-        out-line('PERF ON -- 每格自动计时，%perf 查看');
-    }
-    elsif $arg eq 'off' or $arg eq '0' or $arg eq 'false' {
-        $PERF-ON = False;
-        out-line('PERF OFF');
-    }
-    elsif $arg eq 'reset' {
-        @PERF-HIST = ();
-        $PERF-TOTAL-MS = 0;
-        out-line('PERF 历史已重置');
-    }
-    elsif $arg eq 'top' {
-        my @sorted = @PERF-HIST.sort({ -$_[1] });
-        my $n = min(@sorted.elems, 10);
-        out-line("── PERF Top $n (共 {@PERF-HIST.elems} 格，总计 {$PERF-TOTAL-MS}ms) ──");
-        for @sorted[0 .. $n-1] -> $r {
-            my ($idx, $ms, $preview) = @$r;
-            out-line("  [$idx] {$ms}ms — $preview");
-        }
-    }
-    elsif $arg eq 'all' {
-        out-line("── PERF 全部 {@PERF-HIST.elems} 格 (总计 {$PERF-TOTAL-MS}ms) ──");
-        for @PERF-HIST -> $r {
-            my ($idx, $ms, $preview) = @$r;
-            out-line("  [$idx] {$ms}ms — $preview");
-        }
-    }
-    else {
-        my $total = $PERF-TOTAL-MS;
-        my $count = @PERF-HIST.elems;
-        my $avg = $count > 0 ?? ($total / $count).Int !! 0;
-        out-line("PERF: {$PERF-ON ?? 'ON' !! 'OFF'}");
-        out-line("  已记录 $count 格，总计 {$total}ms，平均 {$avg}ms/格");
-        out-line('  用法: %perf [on|off|reset|top|all]');
-    }
-    Nil
-}
 
 # ── %bt magic ──────────────────────────────────────────────────
-our sub bt-magic(Str $line --> Nil) is export {
-    my $arg = q{};
-    if $line ~~ /^ \s* 'bt' \s+ (.*?) \s* $/ { $arg = ~$0 }
-    $arg = $arg.trim;
-
-    if $arg eq 'on' or $arg eq '1' or $arg eq 'true' {
-        $BT-ON = True;
-        out-line('BT ON -- 失败时打印完整 backtrace');
-    }
-    elsif $arg eq 'off' or $arg eq '0' or $arg eq 'false' {
-        $BT-ON = False;
-        out-line('BT OFF (默认)');
-    }
-    else {
-        my $status = $BT-ON ?? 'ON' !! 'OFF';
-        out-line("BT is $status");
-        out-line('  用法: %bt [on|off]');
-    }
-    Nil
-}
 
 # 被 drive 调用：如果 %watch 开着，对比本格 watch 快照和上一格，打印差异
-our sub maybe-watch-diff(Hash $snap, Int $index --> Nil) is export {
-    return unless $WATCH-ON;
-    return unless $snap.elems;
-
-    out-line("── WATCH[$index] ──");
-
-    my %cur = $snap;
-    my %prev = %WATCH-PREV;
-
-    # 新增：在 current 里有但 prev 里没有
-    my @added = %cur.keys.grep({ %prev{$_}:!exists }).sort;
-    for @added -> $k {
-        out-line("  + $k = %cur{$k}");
-    }
-
-    # 删除：在 prev 里有但 current 里没有
-    my @removed = %prev.keys.grep({ %cur{$_}:!exists }).sort;
-    for @removed -> $k {
-        out-line("  - $k (不再声明)");
-    }
-
-    # 修改：两边都有但值不同
-    my @changed = %cur.keys.grep({ %prev{$_}:exists && %prev{$_} ne %cur{$_} }).sort;
-    for @changed -> $k {
-        out-line("  ~ $k: %prev{$k} → %cur{$k}");
-    }
-
-    unless @added || @removed || @changed {
-        out-line('  (无变化)');
-    }
-
-    # 更新快照
-    %WATCH-PREV = %cur;
-    Nil
-}

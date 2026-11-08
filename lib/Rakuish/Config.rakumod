@@ -78,3 +78,198 @@ our sub load-user-config(--> Bool) is export {
     True;
 }
 
+
+# ══════════════════════════════════════════════════════════════════
+# rc 配置（~/.rakuishrc）—— 0.27.2 从 Rakuish::Loop 迁入
+# ══════════════════════════════════════════════════════════════════
+#
+# %RC 是**用户配置文件**的内容（color / replay / history / editor /
+# shell-backend / auto-shell），与上面 %config（引擎开关）分工不同：
+#   · %config —— 程序行为开关，代码里读；
+#   · %RC     —— 用户偏好，`%config set` 写、启动时 load-rc() 读。
+#
+# 为什么放这里：它被 REPL 提示符、行编辑、JSONServer、shell 分发多处读，
+# 谁都不该是它的"主人"。归到 Config 后依赖方向统一成 X -> Config，
+# 不再出现"想读配置得先 use 整个 REPL"。
+
+our %RC is export = rc-defaults();
+
+our sub rc-defaults(--> Hash) is export {
+    { 'color' => True, 'replay' => False, 'history' => q{}, 'auto-shell' => True,
+      'editor' => q{}, 'shell-backend' => 'bash' }
+}
+
+our sub rc-path(--> IO) is export {
+    my $env = %*ENV<RAKUISH_RC>;
+    return $env.Str.IO if $env.defined and $env.Str.chars;
+    $*HOME.Str.IO.add(chr(46) ~ q{rakuishrc})
+}
+
+# known-config-key 无参返回所有已知 key 列表，传 Str 返回 Bool 判定。
+# 去掉返回类型声明避免 multi + our 的语法麻烦。
+our sub known-config-key(Str $k?) is export {
+    my @known = <color replay history auto-shell editor shell-backend>;
+    if $k.defined {
+        return so $k (elem) @known;
+    }
+    return @known;
+}
+
+# 写回 ~/.rakuishrc（简单的 KEY=VALUE 格式，# 行首注释跳过）
+our sub rc-write(%rc --> Nil) is export {
+    my $p = rc-path();
+    my @lines;
+    @lines.push('# Rakuish 配置文件 — 由 %config set --persist 自动写入');
+    @lines.push('# 手工编辑也可，注意：只认下面列出的 KEY=VALUE 格式');
+    for known-config-key() -> Str $k {
+        my $v = %rc{$k} // q{};
+        # 布尔值转小写字符串
+        $v = $v.Str.lc if $v ~~ Bool;
+        @lines.push($k ~ '=' ~ $v);
+    }
+    try {
+        $p.spurt(@lines.join("\n") ~ "\n");
+    }
+    catch {
+        my $err = ($_.defined ?? $_.Str !! q{}); out-line('rc 写回失败: ' ~ $err) if $err.chars;
+    }
+    Nil
+}
+
+# 认不出来就当「开」——rc 是用户自己写的，宁可宽松也别静默关掉功能。
+our sub coerce-bool(Any $v --> Bool) is export {
+    return Bool($v) if $v ~~ Bool;          # 已经是 Bool 直接用
+    return Bool($v) if $v ~~ Int;            # 0/1 也能转
+    my $t = ($v // q{}).Str.trim.lc;
+    return True  if $t eq q{true}  or $t eq q{yes} or $t eq q{on}  or $t eq q{1};
+    return False if $t eq q{false} or $t eq q{no}  or $t eq q{off} or $t eq q{0};
+    True
+}
+
+# 去掉行尾注释，但认引号：'a#b' / "a#b" 里的 # 不是注释。
+sub rc-strip-comment(Str $s --> Str) {
+    my $q = q{};
+    my @out;
+    for $s.comb -> Str $c {
+        if $q ne q{} {
+            @out.push: $c;
+            $q = q{} if $c eq $q;
+            next;
+        }
+        if $c eq q{'} or $c eq q{"} { $q = $c; @out.push: $c; next }
+        last if $c eq q{#};
+        @out.push: $c;
+    }
+    @out.join
+}
+
+sub rc-unquote(Str $s --> Str) {
+    my $t = $s.trim;
+    return $t if $t.chars < 2;
+    my $f = $t.substr(0, 1);
+    return $t unless $f eq q{'} or $f eq q{"};
+    return $t.substr(1, $t.chars - 2) if $t.substr($t.chars - 1, 1) eq $f;
+    $t
+}
+
+# 配置名：首字符必须是字母或下划线，后面可以再带短横。
+# 刻意逐字符判断而不用 /[\w-]/ 或 [A-Za-z]：字符类里的 '-' 与区间在两个
+# 后端都不可靠（MoarVM 报未引用元字符，rakupp 静默失配）。
+# 首字符单独拒绝数字，这样 `1bad = x` 才会被报成「配置名不合法」
+# 而不是蛋的「未知配置项」。
+sub is-config-key(Str $k --> Bool) {
+    return False unless $k.chars;
+    my $first = $k.substr(0, 1);
+    return False unless $first ~~ /\w/ and $first !~~ /\d/;
+    for $k.substr(1).comb -> Str $c {
+        return False unless $c ~~ /\w/ or $c eq q{-};
+    }
+    True
+}
+
+# 一行拆成 key / value。**用 index 算，不用正则** —— rakupp 的正则引擎对
+# 需要回溯的写法（如 /(\S+)\s*[=:]/）不保险，纯字符串运算两边行为一致。
+sub rc-split(Str $line --> List) {
+    my $eq = $line.index(q{=});
+    my $co = $line.index(q{:});
+    my $pos = -1;
+    if $eq.defined and $co.defined { $pos = ($eq < $co ?? $eq !! $co) }
+    elsif $eq.defined               { $pos = $eq }
+    elsif $co.defined               { $pos = $co }
+    return () if $pos < 1;
+    my $key = $line.substr(0, $pos).trim;
+    return () if $key eq q{};
+    ($key, $line.substr($pos + 1).trim).List
+}
+
+# 解析 rc 文本 → Hash: settings / warns。纯函数：不读文件、不碰全局。
+# 返回 Hash 而不是二元组：逗号表达式花帧时会把 `.List` 包裹的元素留成**嵌套
+# List**（实测），解构出来的是 Pair 而不是字符串，很难查。Hash + 具名键无歧义。
+our sub parse-rc(Str $text --> Hash) is export {
+    # settings 用 **Hash**（key -> value 字符串）而不是「List of 二元组」
+    #     —— 实测这两个后端 `for LIST-of-List -> $x` **只迭代一次**
+    #     （$x 拿到整个 List；`.elems` 一样，`.list` 才对），于是下游拿到
+    #     嵌套 List 并被字符串化成 "history ~/hist" 这种垃圾。
+    #     扁平 Hash 完全绕开这个坑。同名 key 后写覆盖先写（符合直觉）。
+    my %settings;
+    my @warn;
+    my $n = 0;
+    for $text.lines -> $raw {
+        $n++;
+        my $line = rc-strip-comment($raw).trim;
+        next if $line eq q{};
+        my @kv = rc-split($line);
+        unless @kv.elems >= 2 {
+            @warn.push: "rc 第 {$n} 行看不懂：{$raw.trim}";
+            next;
+        }
+        my ($key, $val) = @kv;
+        unless is-config-key($key) {
+            @warn.push: "rc 第 {$n} 行配置名不合法：{$key}";
+            next;
+        }
+        unless known-config-key($key) {
+            @warn.push: "rc 第 {$n} 行未知配置项：{$key}";
+            next;
+        }
+        %settings{$key} = rc-unquote($val);
+    }
+    my %out;
+    %out<settings> = %settings;
+    %out<warns>   = @warn.List;
+    %out
+}
+
+# 读 rc 并应用。返回警告列表而**不直接打印**：由调用方决定输出到哪个流，
+# 这样单测不必去抓 stderr。
+our sub load-rc(--> List) is export {
+    %RC = rc-defaults();
+    my $path = rc-path();
+    return () unless $path.e;
+    my $text = try { $path.slurp };
+    if $! or not defined $text {
+        return ("读不了配置文件：{$path}",);
+    }
+    my $h = parse-rc($text);
+    my %set = $h<settings>;
+    for %set.keys -> $k {
+        my $v = %set{$k};
+        if    $k eq q{color}   { %RC<color>   = coerce-bool($v) }
+        elsif $k eq q{replay}  { %RC<replay>  = coerce-bool($v) }
+        else                   { %RC<history> = $v }
+    }
+    $h<warns>.List
+}
+
+# 历史文件路径：rc 的 history 为空时回落 ~/.rakuish-history；支持 ~ 展开。
+our sub rc-history-path(--> IO) is export {
+    my $env = %*ENV<RAKUISH_HISTORY>;
+    return $env.Str.IO if $env.defined and $env.Str.chars;
+    my $h = (%RC<history> // q{}).Str;
+    if $h.chars {
+        return $*HOME.Str.IO                   if $h eq q{~};
+        return ($*HOME.Str ~ $h.substr(1)).IO if $h.starts-with(q{~/});
+        return $h.IO;
+    }
+    $*HOME.Str.IO.add(chr(46) ~ q{rakuish-history})
+}

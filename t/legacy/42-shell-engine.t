@@ -7,6 +7,7 @@ use lib 'lib';
 
 use Test;
 use Rakuish::Loop;
+use Rakuish::REPL::ShellDispatch;   # split-backend-prefix 已迁出
 use Rakuish::Shell::Engine;
 use Rakuish::Shell::Session;
 

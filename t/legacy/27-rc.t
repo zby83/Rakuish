@@ -1,6 +1,7 @@
 use lib "lib";
 use Test;
 use Rakuish::Loop;
+use Rakuish::Config;   # %RC / rc-defaults（0.27.2 从 Loop 迁出）
 
 my $tmp     = $*TMPDIR.add('rakuish-rc-' ~ $*PID ~ '.txt');
 my $missing = $*TMPDIR.add('rakuish-rc-nope-' ~ $*PID ~ '.txt');

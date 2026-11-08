@@ -1,6 +1,7 @@
 use lib "lib";
 use Test;
 use Rakuish::Loop;
+use Rakuish::Shell::Platform;   # note-interrupt / take-interrupt / install-signal-handler 已迁出
 use Rakuish::Eval;
 
 class Sink {

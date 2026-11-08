@@ -34,7 +34,8 @@
 
 unit module Rakuish::Script;
 
-use Rakuish::Eval;      # quote-str-for-raku：拼 Raku 单引号字面量
+use Rakuish::Eval;          # quote-str-for-raku：拼 Raku 单引号字面量
+use Rakuish::Text;          # scan-braces：花括号配对扫描      # quote-str-for-raku：拼 Raku 单引号字面量
 
 # 生成一个 Raku 哈希字面量：`%( 'k' => 'v', ... )`。
 #
@@ -115,4 +116,74 @@ our sub assemble(@cells --> Hash) is export {
         }
     }
     %( body => @emit.join("\n"), hoist => $hoist )
+}
+
+# ==================================================================
+# §range / §symbol 片段选择（0.27.2 从 Rakuish::Loop 迁出）
+# ==================================================================
+
+our sub select-source(Str $content, $range, $symbol) is export {
+    my @all = $content.lines;
+    my $total = @all.elems;
+    my @sel;
+    if $symbol.defined && $symbol.chars {
+        @sel = extract-symbol(@all, $symbol);
+    }
+    elsif $range.defined && $range.chars {
+        @sel = slice-range(@all, $range);
+    }
+    else {
+        @sel = @all;
+    }
+    (@sel.join(chr(10)) ~ chr(10), @sel.elems, $total)
+}
+
+our sub slice-range(@lines, Str $spec --> List) is export {
+    return () unless $spec.defined && $spec.chars;
+    if $spec ~~ /^(\d+)$/ {
+        my $a = $0.Int;
+        return $a >= 1 && $a <= @lines.elems ?? (@lines[$a - 1],) !! ();
+    }
+    if $spec ~~ /^(\d+)'-'(\d+)$/ {
+        my ($a, $b) = ($0.Int, $1.Int);
+        return () unless $a >= 1 && $b >= $a && $b <= @lines.elems;
+        return @lines[$a - 1 .. $b - 1].list;
+    }
+    ()
+}
+
+our sub extract-symbol(@lines, Str $name --> List) is export {
+    # 这条正则有三条**跨后端**硬约束（2026-10-30 实测踩出来的）：
+    #
+    # 1. **必须写成一行**。多行正则字面量里 rakupp 把换行当**显著**字符，
+    #    MoarVM 则当无意义空白忽略 —— 同一个模式在 MoarVM 上能匹配、
+    #    在 rakupp 上永远匹配不上（%load -s 静默失效）。
+    # 2. **结尾的分隔符不要用 `<[ ... ]>` 字符类**。rakupp 在「正则存进变量」
+    #    这一路径上会把带**空格分隔** item 的 `<[...]>` 拆坏（MoarVM 不会）。
+    #    改用**带引号的括号式交替** `(\s | ' ' | '(' | ... )`：两个后端上
+    #    匹配集合**逐字符一致**，且 item 集合与原意一致（空白 ∪ `(: { [ . , ;`）。
+    # 3. **`$name` 与后面的分隔符组之间要留空格**。`$name<[...]>` 会被 rakupp
+    #    解析成「下标」而不是「正则」（MoarVM 只警告一句
+    #    "Apparent subscript will be treated as regex" 后仍按正则处理）。
+    #
+    # 判据：两个后端上 t/11-load.t 必须全绿 —— 只测一个等于没测。
+    my $re = /^\s*[sub|my|our|class|grammar|role|module|constant|enum|subset|proto|multi|only]\s+$name (\s | ' ' | '(' | ':' | '{' | '[' | '.' | ',' | ';' )/;
+    my $start = -1;
+    for @lines.kv -> $k, $line {
+        if $line ~~ $re {
+            $start = $k; last;
+        }
+    }
+    return () if $start < 0;
+
+    my $net = 0; my $seen-open = False;
+    my @picked;
+    for @lines[$start .. *] -> $line {
+        my ($n, $opened) = scan-braces($line);
+        $net = $net + $n;
+        $seen-open = $seen-open || $opened;
+        @picked.push: $line;
+        last if (!$seen-open && @picked.elems >= 1) || ($seen-open && $net == 0);
+    }
+    @picked.list
 }

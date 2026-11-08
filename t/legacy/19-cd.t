@@ -13,6 +13,7 @@ if $*DISTRO.is-win && !%*ENV<RAKUISH_TEST_POSIX> {
     exit 0;
 }
 use Rakuish::Loop;
+use Rakuish::REPL::ShellDispatch;   # change-dir 已迁出 Loop
 use Rakuish::Builtins;
 
 # 与 t/04-loop.t 同款输出收集器：把 $*OUT.say 截进 Sink

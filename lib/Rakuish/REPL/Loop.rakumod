@@ -16,6 +16,8 @@ unit module Rakuish::REPL::Loop;
 # 新增函数请**先加在这里**，再去 Rakuish::Loop 落地实现。
 
 need Rakuish::Loop;
+need Rakuish::REPL::ShellDispatch;   # shell-run / shell-dispatch 已迁出 Loop
+need Rakuish::REPL::Magic;           # magic-dispatch 已迁出 Loop
 
 # 主循环：读一行 → 分发 → 打印，直到 EOF/exit
 our sub drive(|c) is export { Rakuish::Loop::drive(|c) }
@@ -30,13 +32,13 @@ our sub reader-from(|c) is export { Rakuish::Loop::reader-from(|c) }
 our sub loop-new(|c) is export { Rakuish::Loop::loop-new(|c) }
 
 # shell 格的唯一出口（REPL 与 --json 服务端共用）
-our sub shell-run(|c) is export { Rakuish::Loop::shell-run(|c) }
+our sub shell-run(|c) is export { Rakuish::REPL::ShellDispatch::shell-run(|c) }
 
 # shell 行分流：内建/外部/后端前缀
-our sub shell-dispatch(|c) is export { Rakuish::Loop::shell-dispatch(|c) }
+our sub shell-dispatch(|c) is export { Rakuish::REPL::ShellDispatch::shell-dispatch(|c) }
 
 # %magic 命令总入口
-our sub magic-dispatch(|c) is export { Rakuish::Loop::magic-dispatch(|c) }
+our sub magic-dispatch(|c) is export { Rakuish::REPL::Magic::magic-dispatch(|c) }
 
 # 一行输入归类：raku / shell / magic / empty
 our sub kind-of(|c) is export { Rakuish::Loop::kind-of(|c) }

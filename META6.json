@@ -1,9 +1,9 @@
-{
+﻿{
   "name": "Rakuish",
-  "version": "0.27.1",
+  "version": "0.27.2",
   "api": "2",
   "auth": "zef:skyter10086",
-  "description": "双语言交互式 REPL：Raku 语义在 REPL 进程里，shell 语义在**独立的引擎进程**里（默认真 bash，`%shell native` 可切到本项目自己实现的 Raku shell 层）；带 %magic 命令、TAB 补全、会话持久化、跨格存活的 shell 会话变量与退出码。",
+  "description": "鍙岃瑷€浜や簰寮?REPL锛歊aku 璇箟鍦?REPL 杩涚▼閲岋紝shell 璇箟鍦?*鐙珛鐨勫紩鎿庤繘绋?*閲岋紙榛樿鐪?bash锛宍%shell native` 鍙垏鍒版湰椤圭洰鑷繁瀹炵幇鐨?Raku shell 灞傦級锛涘甫 %magic 鍛戒护銆乀AB 琛ュ叏銆佷細璇濇寔涔呭寲銆佽法鏍煎瓨娲荤殑 shell 浼氳瘽鍙橀噺涓庨€€鍑虹爜銆?,
   "authors": [
     "zef:skyter10086"
   ],
@@ -55,7 +55,9 @@
     "Rakuish::REPL::Dispatcher": "lib/Rakuish/REPL/Dispatcher.rakumod",
     "Rakuish::REPL::LineEditor": "lib/Rakuish/REPL/LineEditor.rakumod",
     "Rakuish::REPL::Loop": "lib/Rakuish/REPL/Loop.rakumod",
+    "Rakuish::REPL::Magic": "lib/Rakuish/REPL/Magic.rakumod",
     "Rakuish::REPL::Printer": "lib/Rakuish/REPL/Printer.rakumod",
+    "Rakuish::REPL::ShellDispatch": "lib/Rakuish/REPL/ShellDispatch.rakumod",
     "Rakuish::REPL::Transcript": "lib/Rakuish/REPL/Transcript.rakumod",
     "Rakuish::Result": "lib/Rakuish/Result.rakumod",
     "Rakuish::Script": "lib/Rakuish/Script.rakumod",
@@ -71,7 +73,8 @@
     "Rakuish::Shell::Platform": "lib/Rakuish/Shell/Platform.rakumod",
     "Rakuish::Shell::Posix": "lib/Rakuish/Shell/Posix.rakumod",
     "Rakuish::Shell::Session": "lib/Rakuish/Shell/Session.rakumod",
-    "Rakuish::Slow": "lib/Rakuish/Slow.rakumod"
+    "Rakuish::Slow": "lib/Rakuish/Slow.rakumod",
+    "Rakuish::Text": "lib/Rakuish/Text.rakumod"
   },
   "bin": [
     "bin/rakuish",

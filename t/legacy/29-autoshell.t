@@ -1,6 +1,8 @@
 use lib "lib";
 use Test;
 use Rakuish::Loop;
+use Rakuish::REPL::ShellDispatch;   # executable-in-path / shell-candidate 已迁出
+use Rakuish::Config;                 # known-config-key / rc-defaults 已迁出
 
 class Sink {
     has @.lines;

@@ -1302,3 +1302,14 @@ our sub hint-for(CellResult $r --> Str) {
     }
     q[错误只影响这一个 cell；会话还在，输入 _ 可以看上一个结果。];
 }
+
+# coerce-main-val：MAIN 返回值整形（0.27.2 从 Rakuish::Loop 迁出）
+            our sub coerce-main-val(Str $v, Mu $t) is export {
+                return $v if $v ~~ $t;
+                if $t ~~ Bool {
+                    return ?($v eq '1' | 'true' | 'True' | 'yes' | 'on');
+                }
+                return $v.Int if $t ~~ Int;
+                return +$v     if $t ~~ Real;
+                return $v;
+            }

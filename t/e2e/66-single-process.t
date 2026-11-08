@@ -29,7 +29,7 @@ LEAVE {
 }
 
 my sub sh(Str $cmd --> Any) {
-    Rakuish::Loop::shell-run($cmd, Hash.new, :capture(True));
+    Rakuish::REPL::ShellDispatch::shell-run($cmd, Hash.new, :capture(True));
 }
 
 plan 7;

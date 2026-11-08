@@ -133,3 +133,36 @@ our sub shell-binary(Str $backend --> List) is export {
         default      { return [] }
     }
 }
+
+# ══════════════════════════════════════════════════════════════════
+# 中断信号状态（0.27.2 从 Rakuish::Loop 迁出 —— Ctrl-C 处理是平台行为）
+# ══════════════════════════════════════════════════════════════════
+
+our $INTERRUPTED is export      = False;
+
+our $SIGNAL-INSTALLED is export = False;
+
+our sub note-interrupt(--> Nil) is export {
+    $INTERRUPTED = True;
+    try {
+        if $*ERR.defined && $*ERR.t {
+            $*ERR.print("^C\n");
+        }
+    }
+    Nil
+}
+
+our sub take-interrupt(--> Bool) is export {
+    my $v = $INTERRUPTED;
+    $INTERRUPTED = False;
+    $v
+}
+
+our sub install-signal-handler(--> Nil) is export {
+    return if $SIGNAL-INSTALLED;        # 重复装会重复 tap，必须只装一次
+    $SIGNAL-INSTALLED = True;
+    try {
+        signal(SIGINT).tap: { note-interrupt() };
+    }
+    Nil
+}

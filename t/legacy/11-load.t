@@ -1,6 +1,7 @@
 use lib "lib";
 use Test;
 use Rakuish::Loop;
+use Rakuish::REPL::Magic;   # load-magic 已迁出
 use Rakuish::Eval;
 
 class Sink {

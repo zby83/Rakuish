@@ -42,7 +42,8 @@ unit module Rakuish::JSONServer;
 use Rakuish::Shell::Engine;
 use Rakuish::Config;      # new-engine()：v0.2 新栈是否生效（单进程模型）
 use Rakuish::Eval;
-use Rakuish::Loop;  # %RC, known-config-key, coerce-bool
+use Rakuish::Loop;
+use Rakuish::Config;   # %RC / known-config-key / coerce-bool（0.27.2 从 Loop 迁出）
 use JSON::Fast;
 
 # ── shell 行执行入口：新栈就地执行 / 旧栈走 daemon ──────────────────
