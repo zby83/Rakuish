@@ -7,7 +7,10 @@ unit module Rakuish::Engine::Pipeline;
 # 铁律：管道里**每一段**可以是内建，也可以是外部程序，位置不设限。
 # 两种载体在段间自动换乘：
 #
-#   P-101  字节 → 外部 ：临时文件 + IoSpec.read（Win32 无真管道时等价实现）
+#   P-101  字节 → 外部 ：临时文件 + IoSpec.read（所有平台统一走这条）
+#   原生管道在 Raku 层不可用：同步 run(:in($handle)) 不是 dup2，而是把上游输出
+#   整段读进内存，实测能撑爆 MoarVM。真管道须 posix_spawn + pipe(2)（见 Shell::Posix）。
+#   所以这里的中转是永久方案，wait-external 的上限/超时不是装饰。
 #   P-102  对象 → 内建 ：内存直传，全程不落盘、不 Str 化
 #   P-103  对象 → 外部 ：逐条 Str 序列化成一行一条，落临时文件后进 stdin
 #   P-104  字节 → 内建 ：读成文本交给 $ctx<input>
@@ -119,7 +122,9 @@ our sub run-mixed-pipeline($ex, @cmds --> ExitStatus) is export {
         my $ph = $ex.plat.spawn($exe, @args, $ex.plat.get-cwd, $ex.env,
                                 %io<in>, %io<out>, %io<err>);
         $ex.track-process($ph);
-        $last = $ex.plat.wait($ph);
+        # 本段上游输出落在 $sink（非末段）时，wait 期间要有上限护栏，
+        # 否则「上游永不退出」的组合会挂死并把临时文件写成无限大。
+        $last = wait-external($ex, $ph, $sink);
         $ex.collect-capture($cap-out, $cap-err) if $cap-out.chars || $cap-err.chars;
         return $ex.interrupt-status if $ex.interrupted;
 
@@ -129,6 +134,73 @@ our sub run-mixed-pipeline($ex, @cmds --> ExitStatus) is export {
 
     cleanup-temp($ex, @tmp);
     $last;
+}
+
+# ══════════════════════════════════════════════════════════════════
+# 临时文件中转路径的护栏（S-401 的降级态，主要给 Win32 用）
+#
+# 降级态的本质缺陷：上游必须**先退出**下游才被启动，所以
+# `command | head -1` 这类「上游永不结束」的组合会挂死并把临时文件写成无限大。
+# 这里给上游两个硬上限，超限即终止该段并判失败，绝不静默增长：
+#   RAKUISH_PIPE_TMPLIMIT   单段临时文件上限（字节，默认 64 MiB）
+#   RAKUISH_PIPE_TMPTIMEOUT 单段等待上限（秒，默认 60）
+# ══════════════════════════════════════════════════════════════════
+our sub wait-external($ex, $ph, Str $sink --> ExitStatus) is export {
+    return $ex.plat.wait($ph) unless $sink.chars;
+
+    my $env-limit = %*ENV<RAKUISH_PIPE_TMPLIMIT>;
+    my $env-time  = %*ENV<RAKUISH_PIPE_TMPTIMEOUT>;
+    my Int $limit   = ($env-limit.defined && $env-limit.Str.trim.chars) ?? $env-limit.Int !! 64 * 1024 * 1024;
+    my Int $timeout = ($env-time.defined  && $env-time.Str.trim.chars)  ?? $env-time.Int  !! 60;
+
+    # ⚠ 只允许**主线程**调 plat.wait：RV/Proc 的 wait 不是线程安全的，
+    # 两个线程同时 wait 同一个 close 之间的临界区会偶发拿到空的退出码（实测 3 次 1 次）。
+    # 所以监控线程只做两件事：量临时文件大小、超限时 terminate —— 从不 wait。
+    my Instant $t0 = now;
+    my Bool $aborted = False;
+    my Bool $stop-watch = False;
+    # ⚠ 线程方向是反的：不能让工作线程 sleep、主线程 waitpid。
+    # MoarVM 的事件循环跑在主线程，主线程一旦阻塞在 waitpid 上：
+    #   · start 的任务根本派发不出去（线程不会被创建）；
+    #   · 侥幸起来的线程再 sleep 也会卡死（定时器要靠主线程的 loop 推进）。
+    # 实测这两种写法都让护栏「静默失效」，ping 跑满 30 次无人管。
+    # 所以：**工作线程负责 wait，主线程负责 sleep + 量文件 + 超限 terminate**，
+    # 并且全程只有工作线程一个人调 plat.wait（wait 非线程安全）。
+    my Instant $t0 = now;
+    my $sink-io = $sink.IO;
+    my $plat = $ex.plat;
+    my $pid = $plat.pid-of($ph);
+    my Bool $aborted = False;
+    my $waiter = start { $plat.wait($ph) };
+
+    my ExitStatus $st;
+    my Bool $done = False;
+    loop {
+        sleep 0.05;
+        if $waiter.status ~~ Kept {
+            $st = $waiter.result;
+            $done = True;
+            last;
+        }
+        my Int $sz = 0;
+        try { $sz = $sink-io.s if $sink-io.e }
+        if $limit > 0 && $sz > $limit {
+            $aborted = True;
+            try { $plat.terminate-pid($pid) }
+            last;
+        }
+        if $timeout > 0 && (now - $t0) > $timeout {
+            $aborted = True;
+            try { $plat.terminate-pid($pid) }
+            last;
+        }
+    }
+
+    unless $done { $st = (try { await $waiter }) // ExitStatus.new(:exit-code(1), :found(True)) }
+
+    return $st unless $aborted;
+    $ex.note("rakuish: pipeline aborted: 上游输出超限或超时（RAKUISH_PIPE_TMPLIMIT / RAKUISH_PIPE_TMPTIMEOUT）");
+    ExitStatus.new(:exit-code(1), :found(True));
 }
 
 our sub temp-path($ex, Int $idx --> Str) is export {

@@ -619,8 +619,21 @@ our sub json-server-loop(--> Int) is export {
 our sub serve-loop(Int :$port,
                    Int :$max-clients = 16,
                    Bool :$enable-daemon = True,
+                   Bool :$allow-remote = False,
+                   Str :$token = '',
                    Str :$host = 'localhost' --> Int) is export {
     use Rakuish::NativeSocket;
+
+    # 平台门控：NativeSocket 是 POSIX ABI（poll / int32 fd），Windows 上不可用。
+    # 明确报错，别留一个"能起来但不通"的假象。
+    unless native-supported() {
+        say to-json({
+            rakuish => "error",
+            error   => 'tcp server needs a POSIX host (Linux / WSL / macOS): '
+                     ~ 'NativeSocket uses poll() and int32 fds; Windows SOCKET ABI is not implemented',
+        }, :!pretty);
+        return 2;
+    }
 
     # 非交互模式：只有显式 RAKUISH_RC 才读 rc
     my @rc-warn;
@@ -629,11 +642,38 @@ our sub serve-loop(Int :$port,
     # 端口优先级: 显式参数 > rc 默认值 8765
     my $use-port = $port.defined ?? $port.Int !! (%RC<server-port> // 8765).Int;
 
-    my int32 $srv-fd = native-listen($use-port, :$host);
+    # 2.1：$host 必须真的决定 bind 地址；非回环绑定必须显式放行 + 带 token。
+    # 这里的默认值是 127.0.0.1 —— 旧实现无论传什么都绑 INADDR_ANY，
+    # 等于把 EVAL / shell 执行口开给整个局域网。
+    my Str $bind-addr = bind-host($host);
+    my Bool $loopback = $bind-addr eq '127.0.0.1';
+
+    unless $loopback {
+        unless $allow-remote {
+            say to-json({
+                rakuish => "error",
+                error   => "refusing to bind {$bind-addr}: a rakuish server executes whatever the "
+                         ~ "client sends. pass --allow-remote to confirm you want it reachable off-host",
+            }, :!pretty);
+            return 2;
+        }
+        if $token.chars == 0 {
+            say to-json({
+                rakuish => "error",
+                error   => "binding {$bind-addr} requires --token: unauthenticated remote code execution",
+            }, :!pretty);
+            return 2;
+        }
+    }
+
+    my int32 $srv-fd = native-listen($use-port, :host($bind-addr));
 
     say to-json({
         rakuish     => "serve",
-        url         => "tcp://{$host}:{$port}",
+        url         => "tcp://{$bind-addr}:{$use-port}",
+        bind        => $bind-addr,
+        loopback    => $loopback,
+        auth        => ($token.chars ?? "token" !! "none"),
         max-clients => $max-clients,
         daemon      => $enable-daemon,
         protocol    => "json-lines",
@@ -672,13 +712,17 @@ our sub serve-loop(Int :$port,
             my %*ENV = %*ENV.clone;
             %*ENV<RAKUISH_SESSION> = $task-session;
             try { client-loop($task-fd, $task-session,
-                              :enable-daemon($enable-daemon)) }
+                              :enable-daemon($enable-daemon), :$token) }
             # P2: 兜底：无论正常退出还是 crash，都清理 daemon PID 文件
             $enable-daemon and stop-daemon;
             native-close($task-fd);
             $client-count⚛--;
         };
         @pending.push: $task;
+
+        # 长跑 server：@pending 只增不减会一直堆已完成的 Promise（内存缓慢上涨）。
+        # 每接受一个连接就把已结束的剔掉，数组长度≈并发数而不是累计连接数。
+        @pending = @pending.grep({ .status ~~ Planned });
     }
 
     await Promise.allof(@pending) if @pending;
@@ -687,13 +731,33 @@ our sub serve-loop(Int :$port,
 }
 
 # ── 单个 client 处理循环（NativeCall fd 版）────────────────────────
-sub client-loop(int32 $fd, Str $session, Bool :$enable-daemon = True) {
+sub client-loop(int32 $fd, Str $session, Bool :$enable-daemon = True,
+                Str :$token = '') {
     use Rakuish::NativeSocket;
-
-    $enable-daemon and start-daemon-if-needed(:silent);
 
     # 优化：BufferedReader（4KB 缓冲，比逐字节 recv 快 ~50x）
     my $reader = BufferedReader.new(:$fd);
+
+    # 2.1：认证必须发生在任何执行路径之前（连 ready 行都不给），
+    # 否则 conn 一建立就等于把 EVAL 端开出去。
+    if $token.chars {
+        my Str $hello = $reader.read-line(:max(8192));
+        my Bool $ok = False;
+        if $hello.chars {
+            my $msg = try { from-json($hello) };
+            $ok = True if $msg ~~ Hash && (($msg<token> // '').Str eq $token);
+        }
+        unless $ok {
+            native-write-line($fd, to-json({
+                rakuish => "error",
+                error   => "unauthorized",
+                hint    => 'first line must be {"token":"<token>"}',
+            }, :!pretty));
+            return;
+        }
+    }
+
+    $enable-daemon and start-daemon-if-needed(:silent);
 
     # ready 行 —— 与 process-client 保持一致
     native-write-line($fd, to-json(

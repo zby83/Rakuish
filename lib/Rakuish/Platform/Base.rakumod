@@ -66,8 +66,12 @@ our class Base is export does Platform {
         $c < 0 ?? 1 !! $c;
     }
 
-    # POSIX：Raku 的 run(:in($handle)) 可直接接管上游读端
-    method supports-native-pipe(--> Bool) { True }
+    # 恒 False，与 Win32 一致。曾经以为 POSIX 可以 run(:in(上游.out)) 直连管道，
+    # 实测不成立：Rakudo 同步 run 会先把上游输出整段读进内存再当 stdin（不是 dup2），
+    # `yes | head -1` 足以把 MoarVM 打成 Memory allocation failed。
+    # 真管道只能用 posix_spawn + pipe(2)（Rakuish::Shell::Posix）；Engine 层统一走
+    # 「临时文件中转 + wait-external 护栏」。
+    method supports-native-pipe(--> Bool) { False }
 
     method create-job(--> JobGroupHandle) { JobGroupHandle.new(:members([])) }
 
