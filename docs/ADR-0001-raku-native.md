@@ -1,7 +1,7 @@
 # ADR-0001：Rakuish 不再实现 bash / POSIX 子集（API v3）
 
 - **日期**：2026-11-09
-- **状态**：Accepted（Phase 0–2 已落地，Phase 3–5 待续）
+- **状态**：Accepted（Phase 0–3 已落地，Phase 4–5 待续）
 - **依据**：`docs/DESIGN-RAKU-NATIVE.md`、`docs/REVIEW-2026-11-09.md`
 - **影响范围**：命令语言底座、文件 / 进程 API、REPL、脚本、Agent 接口
 
@@ -36,9 +36,11 @@ v2（`api = 2`，0.28.x）的 `SPEC.md` / `Parser` / `Engine::Pipeline` / `Shell
 3. 外部命令只接 **argv 数组**，永不经过 shell；
 4. 脚本就是 Raku 脚本（`.rakuish` = Raku + 预加载 DSL）；
 5. Agent 接口用结构化 op，不用 shell 字符串；
-6. 默认安全：本地绑定、token、root 沙箱、大小 / 超时上限、审计。
+6. 默认安全：本地绑定、token、root 沙箱、大小 / 超时上限、审计；
+7. REPL **不保留 `%magic` 分流**：`%` 开头一律按 Raku 求值，元能力迁到
+   会话级 `repl` 对象与按键绑定（2026-11-09 产品确认，见 §2.3）。
 
-### 2.1 采纳的 6 条拍板结论（设计 §10 推荐值）
+### 2.1 采纳的 7 条拍板结论（设计 §10 推荐值 + 1 条补充）
 
 | # | 问题 | 本 ADR 采纳 | 落地阶段 |
 |---|---|---|---|
@@ -48,13 +50,16 @@ v2（`api = 2`，0.28.x）的 `SPEC.md` / `Parser` / `Engine::Pipeline` / `Shell
 | 4 | `Sys` 作用域 | **会话级**；`cwd` / `env` 是对象属性，不调 `chdir`、不改 `%*ENV` | Phase 1 |
 | 5 | Agent 默认允许 `exec` | **默认不允许**；显式开启 + 白名单 | Phase 4 |
 | 6 | Windows 支持范围 | **argv 外部命令 + 文件 API**；不承诺 bash / POSIX 语法 | Phase 2 |
+| 7 | `%magic` 是否保留 | **不保留分流**；`repl` 对象承载会话状态，纯交互动作走快捷键，禁止 magic 直接读写文件 / 启动进程 | Phase 3 |
 
-> 这 6 条按设计文档推荐值采纳；如需改动，改本表并同步 `SPEC-v3.md`。
+> 第 1–6 条按设计文档 §10 推荐值采纳，第 7 条为 Phase 3 开工前的产品补充决策；
+> 如需改动，改本表并同步 `SPEC-v3.md`。
 
 ### 2.2 命名空间策略（本轮关键取舍）
 
 v2 代码和测试仍在仓库里且全绿，P0 修复已在 `2952261` 单独合入。
-**因此 Phase 1–2 都不删任何旧模块、不覆盖任何旧类**：
+**因此 Phase 1–3 都不删任何旧模块、不覆盖任何旧类**（下面只列 Phase 1 的三类，
+Phase 2 / 3 新增模块见 §4 路线表）：
 
 ```
 Rakuish::V3::Result        Result / Stat / WriteResult / X::Rakuish::V3::*
@@ -69,7 +74,34 @@ Rakuish::V3::Sys           会话级 cwd / env / root / resolve / try-op
 
 这是**并行迁移**而不是「半吊子兼容层」：V3 不复用任何 v2 语义，也不接受 shell 字符串。
 
-## 3. Phase 1–2 已落地的范围与明确不做的事
+### 2.3 `%magic` 全删的归属与边界（Phase 3 决策）
+
+产品确认（2026-11-09）：选「严格按设计」，并进一步确认**有了 DSL 之后不再保留魔法命令**。
+理由不是「DSL 什么都能做」，而是「剩下的能力本来就不该是文本命令」：只要 `%` 分支存在，
+`kind-of` 就仍是多套分流；且 `%` 与 Raku 的 `%hash` 语法天然冲突——v2 的 `Dispatcher`
+专门写了「`%STORE{...}` / `%RC<...>` 首个 token 含 `{` / `<` 才按 Raku 求值」的特例。
+删掉 magic，这整段歧义连同 `%` 分支一起消失，设计 §348 的「不再需要三套分流」才兑现。
+
+当前 v2 的 **21 个** magic 按四类安置：
+
+| 去向 | 命令 | 替代 |
+|---|---|---|
+| DSL / Sys / Raku 原生（8） | `help` `time` `load` `run` `quit` `exit` `repl` `cd` | 短 sub / `EVALFILE` / `exit` / `sys.cd` / 启动配置 |
+| V3 架构变化后消失（3） | `shell` `engine` `eval-engine` | 只有一个后端，没有引擎可切 |
+| REPL 运行时状态 → `repl` 对象（6） | `config` `inspect` `trace` `watch` `perf` `bt` | `repl.config<...>` / `repl.trace` / `repl.history` |
+| 纯交互动作 → 快捷键（4） | `hist` `edit` `commit` `cancel` | ↑ / Ctrl-R、Ctrl-X Ctrl-E、Ctrl-C |
+
+**硬边界**：`repl` 对象与快捷键只操作 REPL 自身状态，**不允许直接读文件或启动进程**；
+所有文件 / 进程操作必须经 `Sys`，否则 Phase 4 的 `Sandbox`（root / allowlist / 审计）
+会被绕过。`Command` 注册表（设计 §4.4 的 `role Command` + `CommandSpec`）按产品决定
+**从 Phase 4 提前到 Phase 3**，一次把可扩展结构做对；`CommandSpec → JSON Schema`
+仍留到 Phase 4。
+
+**求值器自带，不复用 v2 `Rakuish::Eval::eval-cell`**：后者内置 `expand-backticks`，
+会把成对的 `` `cmd` `` 静默转成 shell 捕获，等于把第二套语言偷带进 V3。V3 只复用
+纯 Raku 逻辑的 `Rakuish::Incomplete::is-incomplete`（多行续行）。
+
+## 3. Phase 1–2 已落地的范围与当时明确不做的事
 
 **做**：
 
@@ -87,7 +119,7 @@ Rakuish::V3::Sys           会话级 cwd / env / root / resolve / try-op
 
 | 不做 | 原因 / 阶段 |
 |---|---|
-| `Rakuish::DSL`、REPL 改为直接求值 Raku、`!` argv 分词 | Phase 3 |
+| ~~`Rakuish::DSL`、`Command` 注册表、V3 REPL~~ | ✅ 已于 Phase 3（0.31.0）落地；决策见 §2.3、路线见 §4 |
 | JSON-RPC 结构化 op、`Sandbox`、token、审计 | Phase 4 |
 | 删除 `Parser` / `Pipeline` / `Shell::*` / `rakuish-sh` | Phase 5；会与已合入的 P0 修复及 v2 测试冲突，需整体下线 |
 | `read` 的流式 / `:lines` 惰性读取、非法 UTF-8 替换策略 | Phase 2；本轮用 `max-bytes` 上限 + 明确异常兜住，不静默截断 |
@@ -105,7 +137,7 @@ Rakuish::V3::Sys           会话级 cwd / env / root / resolve / try-op
 | 0 | 本 ADR、v2 SPEC 标记 legacy、确定三核心类型 | ✅ 本轮 |
 | 1 | `Sys::FS` + `Result` + `Stat` + `IO::Path`，双平台测试 | ✅ 本轮 |
 | 2 | `Sys::Proc`（argv / stream / timeout / cancel） | ✅ 本轮（0.30.0） |
-| 3 | `Rakuish::DSL` + REPL 直接求值 Raku + `!` 只做 argv | ⏳ |
+| 3 | `Rakuish::V3::{DSL, Command, REPL::Session}` + `bin/rakuish-v3`；`%magic` 全删、`!` 只做 argv | ✅ 本轮（0.31.0） |
 | 4 | Agent JSON-RPC + `Sandbox`（root / token / allowlist / 审计） | ⏳ |
 | 5 | 删除 legacy、顶层名提升、`api = 3`、重写 README / SPEC / META6 | ⏳ |
 
@@ -120,13 +152,15 @@ Rakuish::V3::Sys           会话级 cwd / env / root / resolve / try-op
 **代价 / 风险**
 
 - 短期内仓库里同时存在 v2 与 V3 两套 API，文档必须明确标注哪套是主线；
-- Phase 3 改 REPL 会动到 `%magic` / `auto-shell` 等用户习惯，需要单独的产品确认；
+- Phase 3 改 REPL 会动到 `%magic` / `auto-shell` 等用户习惯；**产品已于 2026-11-09
+  确认「严格设计 + 全删 magic + `repl` 对象 + 快捷键」**，迁移成本与边界见 §2.3；
 - Phase 5 删除 legacy 前，现有 42 个 `.t` 与 bash 对拍工具仍在维护成本里。
 
-## 6. 验收口径（Phase 1–2）
+## 6. 验收口径（Phase 1–3）
 
 - `raku -Ilib t/v3/*.t`：Windows 与 Linux 均 `not ok = 0`；
-  （01 文件 API 73 条 / 02 会话语义 36 条 / 03 进程 API 49 条）；
+  （01 文件 API 73 / 02 会话语义 36 / 03 进程 API 49 /
+  04 DSL+Command 62 / 05 REPL 会话 56 条）；
 - `bash tools/run-all.sh`：V3 新增的 `t/v3/*.t` 必须稳定全绿；v2 全套存在**既有 flaky**
   （`61-spec-e2e.t` S-403，Linux 上连跑 3 次 2 失败 1 通过，详见 HANDOFF §12.3），
   因此验收以「失败清单不新增」为准，而不是只看「问题总数」这个数字；

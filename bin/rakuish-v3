@@ -1,0 +1,75 @@
+#!/usr/bin/env raku
+# Rakuish V3 —— Raku 原生 REPL 入口（ADR-0001 / Phase 3）
+#
+# 用法：
+#   raku bin/rakuish-v3                 # 从 stdin 逐行求值（管道或交互均可）
+#   raku bin/rakuish-v3 -e '1 + 1'     # 求值一行后退出
+#   raku bin/rakuish-v3 --help
+#   raku bin/rakuish-v3 --version
+#
+# 与 v2 的区别：没有 %magic、没有 auto-shell、没有反引号 shellq，
+# 也没有管道 / 重定向 / $VAR / glob / && 的 shell 语义。
+# 输入只有两类：
+#   ! git status          → argv 分词后交给 sys.exec（元字符原样当参数）
+#   其它（含 % 开头）    → Raku 表达式，直接 EVAL；失败就是失败，不回退 shell
+#
+# 完整 TTY 行编辑（↑ 历史、Tab 补全、Ctrl-C / Ctrl-D）由宿主通过
+# Session.key-bindings() / handle-key() 接入；本脚本是最小可运行驱动，
+# 便于 CI、管道和脚本使用。
+
+use lib $?FILE.IO.dirname.IO.parent.add('lib');
+use Rakuish::V3::REPL::Session;
+
+my constant VERSION = '0.31.0';   # 与 META6.json 同步
+
+sub help-text(--> Str) {
+    q:to/END/;
+    Rakuish V3 · Raku 原生 REPL
+
+    用法
+      raku bin/rakuish-v3                 从 stdin 逐行求值
+      raku bin/rakuish-v3 -e '1 + 1'     求值一行后退出
+      raku bin/rakuish-v3 --help         本说明
+      raku bin/rakuish-v3 --version      版本号
+
+    输入
+      ! git status             argv 分词 → sys.exec（| > $ * && 原样当参数）
+      其它全部                 Raku 表达式（%foo<a> 就是哈希访问，不是魔法命令）
+
+    REPL 对象（在表达式里直接可用）
+      sys.read('a.txt') / sys.ls('docs') / sys.exec('git','status')
+      repl.history / repl.config<key> / repl.trace = True
+      registry.names / registry.get('read').spec
+
+    常用短命令（DSL）
+      ls / read / write / append / stat / rm / cp / mv / mkdir / glob
+      exec / cd / pwd / env / timed { ... } / recent(7, 'md') / help()
+
+    快捷键（TTY 宿主）
+      Up / Down 历史 · Ctrl-R 搜索 · Ctrl-C 中断 · Ctrl-D 退出
+      Ctrl-X Ctrl-E 外部编辑器 · Tab 补全
+
+    退出：Ctrl-D 或输入 exit / exit N；EOF 自动结束。
+    END
+}
+
+my @a = @*ARGS;
+if @a.elems && @a[0] eq '--help'    { say help-text(); exit 0 }
+if @a.elems && @a[0] eq '--version' { say VERSION;     exit 0 }
+
+my $session = Rakuish::V3::REPL::Session.new;
+
+if @a.elems >= 2 && @a[0] eq '-e' {
+    my $r = $session.eval-line(@a[1]);
+    my $text = $session.render($r);
+    say $text if $text.chars;
+    exit($r.ok ?? 0 !! 1);
+}
+
+for $*IN.lines -> $line {
+    my $r = $session.eval-line($line);
+    my $text = $session.render($r);
+    say $text if $text.chars;
+    last if $session.exit-requested;
+}
+exit $session.exit-code;

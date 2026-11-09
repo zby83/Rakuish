@@ -2434,7 +2434,7 @@ REPL 实测 `ls | where name !^= '.'` 只剩 `Rakuish`、`ls -la` 报
 
 ---
 
-## 12. API v3 迁移（2026-11-09，0.30.0）
+## 12. API v3 迁移（2026-11-09，0.31.0）
 
 > 本节是**方向变更**，优先于前 11 节里「继续补 bash 语义」的旧结论。
 > 决策依据：[`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md)
@@ -2443,7 +2443,7 @@ REPL 实测 `ls | where name !^= '.'` 只剩 `Rakuish`、`ls -la` 报
 **一句话**：当前仓库不是「还差几个 bug」，而是底座选错了。v2 的 Parser / Pipeline /
 Shell::* 是用 Raku 实现的 bash 子集；v3 让 Raku 直接成为命令与脚本语言。
 
-### 12.1 已落地（Phase 0–2）
+### 12.1 已落地（Phase 0–3）
 
 | 新增 | 内容 |
 |---|---|
@@ -2453,8 +2453,13 @@ Shell::* 是用 Raku 实现的 bash 子集；v3 让 Raku 直接成为命令与�
 | `lib/Rakuish/V3/Sys/Proc.rakumod` | **Phase 2**：argv-only exec/spawn/wait/cancel、Supply 流式、timeout、输出上限 |
 | `lib/Rakuish/V3/Sys.rakumod` | 会话级 cwd/env/root、resolve 沙箱、try-op，委托 FS 与 Proc |
 | `t/v3/01-sys-fs.t`、`02-sys-session.t`、`03-sys-proc.t` | 73 + 36 + 49 条断言，Windows / Linux 双平台全绿 |
+| `lib/Rakuish/V3/Command.rakumod` | **Phase 3**：`role Command` / `CommandSpec`（可生成 JSON Schema）/ External / Builtin / 可扩展注册表 |
+| `lib/Rakuish/V3/DSL.rakumod` | **Phase 3**：短 sub（ls / read / write / exec / cd / timed / recent…），全部委托同一个 Sys |
+| `lib/Rakuish/V3/REPL/Session.rakumod` | **Phase 3**：只有 Raku 与 `!` argv 两类输入；`repl` 对象 + 快捷键；**无 magic / 无 auto-shell / 无反引号 shellq** |
+| `bin/rakuish-v3` | **Phase 3**：最小可运行入口（stdin 逐行 / `-e` / `--help` / `--version`） |
+| `t/v3/04-dsl-command.t`、`05-repl-session.t` | 62 + 56 条断言，Windows / Linux 双平台全绿 |
 | `tools/run-all.sh` | 扫描列表加 `t/v3/*.t` |
-| `META6.json` | **0.30.0**，provides 补齐 4 个 V3 模块；`bin/rakuish` FALLBACK_VERSION 同步 |
+| `META6.json` | **0.31.0**，provides 补齐 7 个 V3 模块；`bin/rakuish` FALLBACK_VERSION 同步 |
 
 ### 12.2 关键取舍（别误判为「漏了」）
 
@@ -2465,7 +2470,12 @@ Shell::* 是用 Raku 实现的 bash 子集；v3 让 Raku 直接成为命令与�
   Agent 边界用 `Sys.try-op` 统一收敛。
 - `cwd` / `env` 是 **Sys 对象属性**：`cd` 不 `chdir`、`set-env` 不改 `%*ENV`；
   进程侧通过 `Proc::Async.start(:cwd, :ENV)` 下传。
-- Phase 3–5（DSL+REPL / JSON-RPC+Sandbox / 删 legacy）**尚未做**，见 ADR §4 路线表。
+- **Phase 3 已落地（0.31.0）**：产品确认「严格设计 + 全删 magic」。21 个 magic
+  按四类安置（DSL/Sys 8 个、架构变化消失 3 个、`repl` 对象 6 个、快捷键 4 个），
+  见 ADR §2.3；V3 求值器自带，不复用 `eval-cell`（它会把反引号转成 shell 捕获）。
+  `repl` 对象与快捷键**禁止直接读写文件 / 启动进程**，否则 Phase 4 的 Sandbox
+  会被绕过。v2 的 `bin/rakuish` 保持原样，V3 入口是独立的 `bin/rakuish-v3`。
+- Phase 4–5（Agent JSON-RPC+Sandbox / 删 legacy）尚未做，见 ADR §4 路线表。
 - `glob` 刻意不用动态正则：Raku 的 `rx/<$rx-str>/` 会把插值文本当正则解析，
   模式里的 `/` 直接编译失败；改为双指针回溯匹配器。
 - **Proc 的三个 Raku 坑（都实测踩过，写进 `Proc.rakumod` 注释）**：
@@ -2480,10 +2490,10 @@ Shell::* 是用 Raku 实现的 bash 子集；v3 让 Raku 直接成为命令与�
 
 | 口径 | 结果 |
 |---|---|
-| `raku -Ilib t/v3/*.t`（Windows） | 73 + 36 + 49，`not ok` 0 |
-| 同上（Linux / WSL） | 73 + 36 + 49，`not ok` 0（Linux 真跑符号链接 5 条，Windows 权限不足 SKIP） |
-| `t/51-meta-provides.t` / `t/52-load-all-modules.t` | 全绿（66 个 provides 模块全部可 require） |
-| `bash tools/run-all.sh`（47 个 `.t`） | V3 三个测试稳定全绿；**问题总数 2**，全部来自 v2 `61-spec-e2e.t` 的 S-403，见下 |
+| `raku -Ilib t/v3/*.t`（Windows） | 73 + 36 + 49 + 62 + 56，`not ok` 0 |
+| 同上（Linux / WSL） | 同上（Linux 真跑符号链接 5 条，Windows 权限不足 SKIP） |
+| `t/51-meta-provides.t` / `t/52-load-all-modules.t` | 全绿（69 个 provides 模块全部可 require） |
+| `bash tools/run-all.sh`（49 个 `.t`） | V3 五个测试稳定全绿；**问题总数 2**，全部来自 v2 `61-spec-e2e.t` 的 S-403，见下 |
 
 > ⚠ **不要把这个 2 记成 V3 引入的回归**：`61-spec-e2e.t` 的
 > 「S-403：对象被序列化成行文本喂给了外部程序」在 Linux 上连跑 3 次是
@@ -2498,6 +2508,20 @@ Shell::* 是用 Raku 实现的 bash 子集；v3 让 Raku 直接成为命令与�
 - 那组 P0 修复（Pipeline / JSONServer / NativeSocket / Platform::Base /
   rakuish-serve.raku）与 `t/e2e/74-json-server-tcp.t` 已在 **`2952261`** 按原样
   单独提交并推送；V3 两个阶段都没有改它们的功能，需要回滚时可单独操作。
+- **Phase 3 的 Raku 坑（已写进模块注释 / 测试）**：
+  ① `my \sys = $obj` 无 sigil 绑定在 `EVAL` 里可见，REPL 才能直接写 `sys.read(...)`；
+  ② 累积重 EVAL 的格子之间必须用 `";\n"` 分隔（直接换行会报
+     `Two terms in a row across lines`），`no worries; do { ... }` 抑制历史重跑告警，
+     stdout 用 `temp $*OUT = CapturingOut` 收集、按已展示长度取 delta；
+  ③ `Command` 默认注册表不要写「元数据 Hash + `my ($s, @p) = ...`」——
+     List 赋给数组变量不摊平（实测 `spec.to-hash` 会对 List 调 `to-hash` 报错），
+     改用 slurpy `*@params` 收集；
+  ④ `BuiltinCommand.run` 必须把 handler 已返回的 `Result` 直接透传，
+     否则外层 `try-op` 会把子进程退出码伪装成 0、`out` 吞成空串；
+  ⑤ Windows 的 `IO::Path.modified` 实测返回 `Instant.from-posix(-8.2)`（1969 年），
+     DSL `recent` 检测早于 2000 年即如实降级为全量，不编造时间。
+- `bin/rakuish-v3` 是 stdin / `-e` 的最小驱动；完整 TTY 行编辑（逐键、补全、
+  历史回调）由宿主接 `Session.key-bindings()` / `handle-key()`，**尚未接入**。
 - Phase 4 做 Agent RPC 时，默认策略要兑现设计 §6.3：**exec 默认不允许**，
   显式开启 + 白名单；`Sandbox` 复用 `Sys.resolve` 的 root 校验与
   `Result.value` 的审计字段（exe / argv / timed-out / truncated）。

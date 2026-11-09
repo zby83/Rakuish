@@ -108,7 +108,7 @@ RAKUISH_PARSER=legacy raku -Ilib t/e2e/55-api-v2.t     # 回退通道 + 开关�
 只作 shell 层（lexer / parser / expand）的**移植素材**，详见
 [`v/README.md`](v/README.md)。
 
-当前版本：**`0.30.0`**（以 `META6.json` 为准）。
+当前版本：**`0.31.0`**（以 `META6.json` 为准）。
 
 | 组件 | 状态 |
 |---|---|
@@ -673,10 +673,12 @@ say $p.history;           # /home/zby/.xxx  ← 是路径，不是历史内容
 
 ---
 
-## API v3：Raku 原生命令引擎（并行迁移期，0.30.0）
+## API v3：Raku 原生命令引擎（并行迁移期，0.31.0）
 
 > 方向说明见 [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md)。
-> **V3 目前落地了文件 API 与进程 API（Phase 1–2）**；上文所有 v2 行为仍是 REPL 的现状。
+> **V3 已落地 Phase 1–3**：Sys 文件 / 进程 API、Command 注册表、DSL 短命令、
+> 以及无 magic 的 Raku 原生 REPL。**v2 的 `bin/rakuish` 行为未变**；V3 入口是独立的
+> `bin/rakuish-v3`，Phase 5 删除 legacy 时才收口成单一入口。
 
 v3 不再实现 bash 子集：命令就是 Raku 函数，路径就是 `IO::Path`，
 外部命令只接 argv 数组。`Sys` 是**会话级**对象，`cwd` / `env` 不改进程全局。
@@ -702,6 +704,9 @@ say $p.out if $p.ok;                              # Result.Bool 可直接短路
 | `Rakuish::V3::Sys::FS` | `read` / `write` / `append` / `ls` / `stat` / `rm` / `cp` / `mv` / `mkdir` / `glob` |
 | `Rakuish::V3::Sys::Proc` | `exec` / `spawn` / `wait` / `cancel`：argv-only、真流式、超时、输出上限 |
 | `Rakuish::V3::Result` | `Result`（`ok/code/value/out/err`，`.Bool` 供 `&&` 短路）、`Stat`、`WriteResult`、异常族 |
+| `Rakuish::V3::Command` | `CommandSpec`（参数 schema → JSON Schema）、`ExternalCommand` / `BuiltinCommand` / `CommandRegistry` |
+| `Rakuish::V3::DSL` | 短 sub：`ls` / `read` / `write` / `exec` / `cd` / `pwd` / `timed` / `recent` / `help` |
+| `Rakuish::V3::REPL::Session` | V3 会话：`eval-line` / `render` / `repl` 对象 / `key-bindings` / `handle-key` |
 
 **错误模型**：读 / 写 / 列目录 / stat 抛 `X::Rakuish::V3::*`；
 `rm` / `cp` / `mv` / `mkdir` 返回 `Result`；`exec` 永不抛（启动失败收敛成 `code=127`），
@@ -714,9 +719,44 @@ say $p.out if $p.ok;                              # Result.Bool 可直接短路
 `../` 越界直接抛 `X::Rakuish::V3::Sandbox`；`rm` 不跟随符号链接、
 拒绝删会话 root，`dry-run` 只给计划不动文件。
 
-**验收**：`raku -Ilib t/v3/*.t`（73 + 36 + 49 条）在 Windows 与 Linux 均全绿，
+### Phase 3：输入只有两类（0.31.0）
+
+`bin/rakuish-v3` 是独立入口（v2 的 `bin/rakuish` 行为未变）：
+
+```text
+> sys.read('README.md')                  # Raku 表达式
+> ls('docs').grep(*.extension eq 'md')  # DSL 短 sub
+> repl.history.grep(/git/)              # repl 对象：原 %hist / %config / %trace 的归处
+> registry.names                        # Command 注册表
+> ! git status                          # argv 便利入口：只做空格 / 引号分词
+> ! rg TODO src | grep md               # ← | 只是普通参数，不会执行管道
+> %h<a>                                 # Raku 哈希访问，不是魔法命令
+```
+
+- **没有 `%magic`**：`%` 开头一律按 Raku 求值。21 个 magic 按四类安置
+  （DSL/Sys 吃掉 8 个、架构变化消失 3 个、`repl` 对象 6 个、快捷键 4 个），
+  决策与硬边界见 `ADR-0001 §2.3`。
+- **没有 auto-shell**：`git status` 直接报「未声明例程」，不会偷偷转交外部程序。
+- **没有反引号 / 管道 / 重定向 / 变量展开**：求值器自带，不复用 v2 的
+  `Rakuish::Eval::eval-cell`（后者内置 `expand-backticks`）。
+- `sys` / `repl` / `registry` 由 REPL 注入为无 sigil 词法绑定；`repl` 对象只碰
+  REPL 自身状态，**不提供文件 / 进程旁路**，系统操作仍只经 `Sys`。
+- 纯交互动作走快捷键：↑/↓ 历史、Ctrl-R 搜索、Ctrl-C 中断、Ctrl-D 退出、
+  Ctrl-X Ctrl-E 外部编辑、Tab 补全（TTY 宿主接 `key-bindings()` / `handle-key()`）。
+
+**可扩展**：常用命令就是普通 Raku sub，或注册到 `CommandRegistry` 的 `Command`——
+不用改任何分支表 / help 表，返回值还能继续 `.map` / `.grep`：
+
+```raku
+sub recent(Int $days = 7, Str $ext = 'md') { ... }   # DSL 已内置这个示范
+$registry.register(BuiltinCommand.new(:cmd-name<double>,
+    :handler(-> $s, $x { $x * 2 })));
+```
+
+每个命令的 `CommandSpec` 可生成 JSON Schema，Phase 4 的 Agent 工具面直接复用。
+
+**验收**：`raku -Ilib t/v3/*.t`（73 + 36 + 49 + 62 + 56 条）在 Windows 与 Linux 均全绿，
 `t/51` / `t/52` 全绿。v2 全套另有一处**既有 flaky**（`61-spec-e2e.t` S-403，
 Linux 偶发），与 V3 无关，详见 `HANDOFF.md` §12.3。
 
-**后续**：Phase 3 DSL + REPL、Phase 4 Agent JSON-RPC + Sandbox、
-Phase 5 删除 legacy 并把 `api` 提到 `3`。
+**后续**：Phase 4 Agent JSON-RPC + Sandbox、Phase 5 删除 legacy 并把 `api` 提到 `3`。
