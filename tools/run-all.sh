@@ -20,8 +20,10 @@
 #   RAKUISH_PARSER=legacy raku -Ilib t/e2e/54-new-stack.t
 #   RAKUISH_PARSER=legacy raku -Ilib t/e2e/55-api-v2.t
 #
-# ⚠ 退出码和 not ok 计数必须一起看：测试崩在中途时 not ok 计数是 0 但退出码非 0，
-#   只看计数会把"测试崩了"当成"全绿"。
+# ⚠ 本脚本的退出码已反映汇总结果（v0.28.0 起）：问题总数为 0 才 exit 0，
+#   否则 exit 1。所以 CI 直接看 `bash tools/run-all.sh` 的退出码即可，
+#   不需要再解析日志 —— 但人肉核对时仍要把 not ok 计数和退出码一起看：
+#   测试崩在中途时 not ok 计数是 0 而退出码非 0，只看计数会把"崩溃"当"全绿"。
 #
 # 用法：
 #   bash tools/run-all.sh            # v2 全套（默认，L1-L4）
@@ -45,7 +47,9 @@ run_one() {
     local rc_m=$?
     local n_m p_m
     n_m=$(grep -c 'not ok' "tmp/$name.out")
-    p_m=$(grep -cE '^1\.\.[0-9]+$' "tmp/$name.out")
+    # plan 行允许带 SKIP 注释：整文件跳过时 TAP 输出是 `1..0 # SKIP 原因`，
+    # 用行尾锚定的 ^1\.[0-9]+$ 会把它误判成「缺 plan」⇒ 唯一合法跳过也报红。
+    p_m=$(grep -cE '^1\.\.[0-9]+( *# *SKIP.*)?$' "tmp/$name.out")
     printf '%-36s MoarVM rc=%s notok=%s plan=%s\n' "$name" "$rc_m" "$n_m" "$p_m" >> tmp/all.log
 
     total=$(( total + n_m ))
@@ -61,4 +65,10 @@ done
 echo "-----------------------------------------" >> tmp/all.log
 echo "问题总数（not ok + 非零退出码 + 缺 TAP plan）: $total" >> tmp/all.log
 cat tmp/all.log
-exit 0
+
+# 退出码必须反映真实结果：$total 已把 not ok、非零 rc、缺 plan 三种异常
+# 累加进来，为 0 才算全绿。旧版无条件 exit 0，CI/脚本调用方永远拿不到失败信号。
+if [ "$total" -eq 0 ]; then
+    exit 0
+fi
+exit 1

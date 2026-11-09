@@ -1,6 +1,7 @@
 # Rakuish
 
-**双语言交互环境**：能跑 shell 脚本，也能执行 Raku 语句。**只支持 Linux。**
+**双语言交互环境**：能跑 shell 脚本，也能执行 Raku 语句。**Linux 是正式目标平台；Windows 11 亦可用**
+（`Rakuish::Platform::Win32` 后端，边界见「目标平台」一节）。
 
 用 Raku 实现的 IPython 式 eval 环境 —— REPL 里默认求值 Raku 表达式（结果按 `Out[n]`
 显示），`!` 前缀把整行交给 **shell 引擎**（独立进程，默认真 `bash`），
@@ -100,56 +101,34 @@ RAKUISH_PARSER=legacy raku -Ilib t/e2e/55-api-v2.t     # 回退通道 + 开关�
 只作 shell 层（lexer / parser / expand）的**移植素材**，详见
 [`v/README.md`](v/README.md)。
 
+当前版本：**`0.28.0`**（以 `META6.json` 为准）。
+
 | 组件 | 状态 |
 |---|---|
-| 交互层依赖（Prompt / Terminal::LineEditor / Commands） | ✅ 已装 |
-| `Rakuish::Incomplete`（多行输入判定） | ✅ 13 条断言，MoarVM 全绿 |
-| `Rakuish::Platform`（实现差异隔离层） | ✅ 30 条断言，MoarVM 全绿 |
-| `Rakuish::Eval`（快档求值 + `Out[n]` + 错误渲染） | ✅ 57 条断言，MoarVM 全绿 |
-| `Rakuish::Loop`（交互主循环：分流 / 多行 / magic） | ✅ 97 条断言，MoarVM 全绿 |
-| 脚本模式（`rakuish run x.rakuish` / **按 shebang 选解释器**） | ✅ t/43 16 + t/52 14 条断言，MoarVM 全绿 |
-| **`Rakuish::Result`**（`run` → 结果对象 / 链式加工 / `run-pipe` 真管道） | ✅ t/44 26 条断言，MoarVM 全绿 |
-| **`Rakuish::Builtins`**（`cd`/`pwd`/`export`/`unset`/`alias`/`type`/`exit`/`read`/`source`/`test` 归 REPL 宿主） | ✅ t/45 81 条断言，MoarVM 全绿 |
-| **DSL 糖**（`run … :in('data')` / `Result.paths` / 裸 `run` 直接展示 `.out`） | ✅ t/46 13 + t/47 15 条断言，MoarVM 全绿 |
-| **PATH 补全**（命令 + 内建 + 别名合并去重 / `run` 首参补成带引号 / 按 PATH 串缓存） | ✅ t/48 17 条断言，MoarVM 全绿 |
-| **脚本模式认 shebang**（`rakuish run x.sh` 走 bash / python3，不再当 Raku 求值） | ✅ t/52 14 条断言，MoarVM 全绿 |
-| **native 后端语义对齐矩阵**（99 条 bash 构造：**一致 / 明确不支持**两档，**0 静默不同**；清单入对拍每次验收都回归） | ✅ `tools/native-scan.sh` + [`docs/NATIVE-PARITY.md`](docs/NATIVE-PARITY.md)，MoarVM 全绿 |
-| **脚本模式错误输出无装饰**（stderr 只有「文件:行号」+ 消息，没有 REPL 的分级头 / 出错行 / 提示） | ✅ t/43，MoarVM 全绿 |
-| **`cd -`**（回上一个目录；内建行不再被「未完成格」吃掉；两个实现都同步 `PWD`/`OLDPWD`） | ✅ t/19、t/04，MoarVM 全绿 |
-| **`read -p`** 提示语走 **stderr** 且**只在 stdin 是终端时**打印（bash 语义） | ✅ t/45、对拍 21-readp，MoarVM 全绿 |
-| `Rakuish::Slow`（慢档：真 sh 跑 shell） | ✅ 77 条断言，MoarVM 全绿 |
-| `Rakuish::Shell::Lexer`（引号感知词法） | ✅ t/31，MoarVM 全绿 |
-| `Rakuish::Shell::Parser`（Pipeline / Command / Redirect） | ✅ t/32，MoarVM 全绿 |
-| `Rakuish::Shell::Expand`（引号感知展开 + glob） | ✅ t/33，MoarVM 全绿 |
-| `Rakuish::Shell::Exec`（原生管道 / 重定向：posix_spawn + pipe + dup2） | ✅ t/34，MoarVM 全绿 |
-| `Rakuish::Shell::Session`（跨格存活的 shell 变量表） | ✅ t/35，MoarVM 全绿 |
-| 原生 `&&` / `||` 顺序语义（左结合，与真 sh 逐条对拍） | ✅ t/36，MoarVM 全绿 |
-| 原生命令替换 `$(...)` 与反引号 + bash 展开顺序（展开→分词→glob） | ✅ t/37，MoarVM 全绿 |
-| 原生 heredoc（`<<EOF` / `<<'EOF'` / `<<-EOF`） | ✅ t/38，MoarVM 全绿 |
-| 原生特殊参数 `$?` / `$$` + brace 展开 `{a,b}` / `{1..5}` | ✅ t/39，MoarVM 全绿 |
-| 原生算术展开 `$((...))`（含 `**` 优先级、进制、赋值副作用） | ✅ t/40，MoarVM 全绿 |
-| 原生参数展开 `${V:-w}` / `${V#p}` / `${V//p/r}` / `${V^^}` / `${V:off:len}` 全套算子 | ✅ t/41，MoarVM 全绿 |
-| **shell 引擎**（独立进程；后端默认 bash，`%shell native` 可切自研实现） | ✅ t/42，MoarVM 全绿 |
-| 原生 shell 层接入（`!` 直通 / 自动 shell / 反引号捕获） | ✅ t/34 + 既有套件无回归 |
-| `%run` 跑整脚本（汇总块 + `--numbers` 行号）—— **按 shebang 选解释器**，`.sh` 默认 **bash**（不是 dash！） | ✅ t/07、t/08 |
-| `%time` 计时求值 | ✅ t/10 |
-| `%load` 载入文件进 workspace（`-r` 行范围 / `-s` 符号提取） | ✅ t/11 |
-| Ctrl-C 中断（REPL 保活 + `%run` 脚本真被杀） | ✅ t/12 + 真实 SIGINT 冒烟 |
-| 会话持久化（`.repl` 回放 / `%repl` 看开关清） | ✅ t/13、t/23 |
-| 报错美化（分级 + 源码高亮 + 到位提示） | ✅ t/24 |
-| `%help` 结构化命令总览 | ✅ t/25 |
-| `~/.rakuishrc` 启动配置（color / replay / history） | ✅ t/27 |
-| 多行块（行尾运算符续行 / heredoc / Ctrl-D 不误杀） | ✅ t/28 |
-| Raku 求值失败自动转交 shell（`auto-shell` 可关） | ✅ t/29 |
-| 反引号捕获（`` `cmd` `` → 当值用） | ✅ t/18 |
-| TAB 补全（magic / shell 命令 + 内建 + 别名 / store 键 / 路径 / Raku 变量 / 关键字 / 例程） | ✅ t/09、t/20、t/26、t/30、t/48 |
-| `cd` 原生 chdir（相对路径**归一化**：`cd ..` 落在父目录本身，不留 `/x/..`） / 彩色 `ls` / `ll`（`ls <文件>` 打印**它自己**，与 bash 一致） | ✅ t/19、t/22 |
-| `cd` 报错文案**两处实现统一**（`cd` 与 `%cd` 逐字相同：没有这个目录 / 不是目录 / 进不去） | ✅ t/19 |
-| 命令高亮 / 值渲染 / 颜色开关 / 词法作用域 | ✅ t/15、t/17、t/21、t/16 |
-| 启动器冒烟（shebang / 可执行位 / 语法检查） | ✅ t/14 |
+| 交互层依赖（Prompt / Terminal::LineEditor / Commands） | ✅ 已装（MoarVM 侧） |
+| 目标平台 | ✅ Linux 正式支持；Windows 11 走 `Rakuish::Platform::Win32`，全套件 0 失败（依赖 bash 的 7 个文件整文件 `SKIP`） |
+| **v2 引擎内建**（`cd` `pwd` `echo` `env` `ls` `where` `sort` `select` `test` `export` `which` `exit` + `[` / `read` / `alias` / `source` / `mkdir` / `rm` / `mv` / `cp`，共 20 个） | ✅ `t/engine/58-spec-builtin.t` 72 + `t/engine/45-builtins.t` 81 条断言 |
+| `Rakuish::Platform`（实现差异隔离层，POSIX / Win32 双后端） | ✅ `t/platform/` 6 个文件 67 条断言 |
+| `Rakuish::Parser`（词法 / glob / 特殊参数 / 多行判定） | ✅ `t/parser/` 7 个文件 100 条断言 |
+| **`Rakuish::Result`**（`run` → 结果对象 / 链式加工 / `run-pipe` 真管道） | ✅ `t/engine/44-result.t`（26 条，需 bash ⇒ Windows `SKIP`） |
+| **`Rakuish::Builtins`**（REPL 宿主侧 `cd`/`pwd`/`export`/`unset`/`alias`/`type`/`exit`/`read`/`source`/`test`） | ✅ `t/engine/45-builtins.t` 81 条断言 |
+| **DSL 糖**（`run … :in('data')` / `Result.paths` / 裸 `run` 直接展示 `.out`） | ✅ `t/engine/46-rdsl-sugar.t`（13 条，需 bash ⇒ Windows `SKIP`） |
+| **native 后端语义对齐矩阵**（99 条 bash 构造：**一致 / 明确不支持**两档，**0 静默不同**；清单入对拍每次验收都回归） | ✅ `tools/native-scan.sh` + [`docs/NATIVE-PARITY.md`](docs/NATIVE-PARITY.md) |
+| **脚本模式**（`rakuish run x.rakuish` / **按 shebang 选解释器** / 错误输出无装饰） | ✅ `t/e2e/43-script.t` 24 + `t/e2e/50-p5-script.t` 12 条断言 |
+| 内建语义 SPEC 对拍（分发 / 中断 / 管道挂死） | ✅ `t/engine/60-spec-dispatch.t` 21 + `t/engine/62-spec-interrupt.t` 15 + `t/engine/65-spec-pipe-hang.t` 6 条断言 |
+| 栈开关与链路语义（`RAKUISH_PARSER=legacy` 回退、`&&` / `||` 会话语义） | ✅ `t/e2e/54-new-stack.t` 22 + `t/e2e/55-api-v2.t` 18 + `t/e2e/68-spec-andor-session.t` 9 条断言 |
+| SPEC 全链端到端 | ✅ `t/e2e/61-spec-e2e.t` 52 条断言 |
+| 单进程模型（REPL 不 spawn 第二个解释器） | ✅ `t/e2e/66-single-process.t` 7 条断言 |
+| `~/.rakuishrc` 启动配置（color / replay / history） | ✅ `t/e2e/27-rc.t` 38 条断言 |
+| Ctrl-C 中断（REPL 保活 + `%run` 脚本真被杀） | ✅ `t/e2e/12-ctrlc.t` 4 条断言 |
+| 加载冒烟（`rakuish` 入口 / `bin` 可执行） | ✅ `t/e2e/11-load.t` 8 + `t/e2e/14-bin.t` 4 条断言 |
+| `Rakuish::Slow`（慢档：真 sh 跑 shell） | ✅ `t/engine/05-slow.t` 9 条断言 |
+| `%run` / `%summary` / `%time`（慢档真 sh 跑脚本，汇总块 + `--numbers`） | ✅ `t/engine/06` / `07` / `08` / `10-time.t`（需 bash ⇒ Windows `SKIP`） |
+| 元数据与模块加载（`META6.json` provides 全对得上 / 62 个模块逐个 `require`） | ✅ `t/51-meta-provides.t` 3 + `t/52-load-all-modules.t` 63 条断言 |
 
-**测试规模**：53 个 `.t`、**789 条断言**（prove 口径），`bash tools/run-all.sh` 全绿
-（问题总数 = 0）。
+**测试规模**：43 个 `.t`、**674 条断言**（顶层断言行口径；2026-11-09 在 Windows 11 实测，
+**0 失败**，其中 7 个依赖 bash / POSIX 工具的文件整文件 `SKIP`）。Linux 上这 7 个文件会真跑，
+断言数高于此值 —— 全绿入口以 `bash tools/run-all.sh` 为准。
 
 自写的多行判定不是权宜之计：**Raku 实现在这件事上都靠不住** —— 它既没有
 `<HERE>` 位置标记，也不区分"未写完"与"写错了"（`1 +` 和 `1 +)` 的消息一模一样），
@@ -311,7 +290,7 @@ exit 7;           # 退出码透传
 
 ## 脚本模式的正确性（0.15.0 起 / C 方案 P4）
 
-三件事，都属于"错了还看不出来"的那类，所以都用真实子进程断言（`t/49-p4-cells.t`）。
+三件事，都属于"错了还看不出来"的那类，所以都用真实子进程断言（`t/e2e/43-script.t` + `t/e2e/61-spec-e2e.t`）。
 
 1. **cell 切分不再被块内花括号破坏**。`q{...}` / `qq(...)` 现在按嵌套层数配对，
    `for 1..3 -> $i { say "v={$i}" }`、`%h{$i} = ...` 这类不再静默终止。
@@ -325,7 +304,7 @@ exit 7;           # 退出码透传
    现在把文件读满、拼成一个编译单元一次 `EVAL`。副作用只发生一次，耗时从 O(n²) 回到 O(n)，
    顺带把 `use v6.d` / `class` / `sub MAIN` / heredoc / `END` 这些文件级语义全部拿回来。
    代价是**编译期错误整份都不执行**（对齐 `raku foo.raku` 与 bash）；运行期错误仍保留之前的输出。
-   证据见 `t/50-p5-script.t`。REPL 维持原有的重放式累积（跨格 `my` / 容器状态靠它活着），不受影响。
+   证据见 `t/e2e/50-p5-script.t`。REPL 维持原有的重放式累积（跨格 `my` / 容器状态靠它活着），不受影响。
 
 ## 会话内建归 REPL 宿主（0.13.0 起 / C 方案 P2）
 
@@ -474,11 +453,11 @@ Rakuish 不是 bash 的兼容层（见「非目标」），但日常高频场景
 
 | # | 限制 | 成因 | 现状 |
 |---|---|---|---|
-| L1 | 空字符串参数（`cmd ""`）到不了子进程 | Rakudo 在 Win32 上 `run` 会把空参数丢弃（原生 `run` 同样表现） | 已用 `t/64-spec-argv.t` 锁住该行为；将来 Rakudo 修好会变红提醒更新 |
-| L2 | 不做信号级兼容 | 只承诺"能中断整组作业"，`ExitStatus.interrupted = True` | 中断语义见设计文档 §6.5，`t/62-spec-interrupt.t` 覆盖 |
-| L3 | Win32 无原生进程间管道 | Rakudo 把 IO::Handle 传给 `run(:in)` 会以 STATUS -16 退出 | `supports-native-pipe=False` 时自动降级临时文件中转，`t/65-spec-pipe-hang.t` 带 60s 超时守门 |
-| L4 | `~/.rakuish/config.raku` 里的顶层 `return {...}` 靠靶向包装接住 | `EVALFILE` 在调用者词法环境里编译，裸 `return` 会穿透到宿主函数 | `load-user-config` 内部用子例程 `eval-file` 隔一层；`t/63-spec-userconfig.t` 覆盖 |
-| L5 | 目录结构与设计文档 §14 "目标形态" 有偏差 | `Executor` 仍在 `lib/Rakuish/Executor.rakumod`，未拆成 `Engine/{Executor,Pipeline,Redirect}` | 对外 API（`Executor.run` / `run-pipeline`）稳定；拆分属纯结构重构，留待后续版本，不为形状改而改 |
+| L1 | 空字符串参数（`cmd ""`）到不了子进程 | Rakudo 在 Win32 上 `run` 会把空参数丢弃（原生 `run` 同样表现） | 已用 `t/platform/64-spec-argv.t` 锁住该行为；将来 Rakudo 修好会变红提醒更新 |
+| L2 | 不做信号级兼容 | 只承诺"能中断整组作业"，`ExitStatus.interrupted = True` | 中断语义见设计文档 §6.5，`t/engine/62-spec-interrupt.t` 覆盖 |
+| L3 | Win32 无原生进程间管道 | Rakudo 把 IO::Handle 传给 `run(:in)` 会以 STATUS -16 退出 | `supports-native-pipe=False` 时自动降级临时文件中转，`t/engine/65-spec-pipe-hang.t` 带 60s 超时守门 |
+| L4 | `~/.rakuish/config.raku` 里的顶层 `return {...}` 靠靶向包装接住 | `EVALFILE` 在调用者词法环境里编译，裸 `return` 会穿透到宿主函数 | `load-user-config` 内部用子例程 `eval-file` 隔一层；`t/platform/63-spec-userconfig.t` 覆盖 |
+| L5 | 旧路径 `lib/Rakuish/Executor.rakumod` 仍在 | §14 目录重构后 `Engine/{Executor,Pipeline,Redirect}` 三个文件已落地，旧文件只留**兼容壳**（`class Executor is Rakuish::Engine::Executor::Executor`，零逻辑） | 新代码一律走 `Rakuish::Engine::*`；旧全名只为 v1 调用方不炸 |
 
 ---
 
@@ -512,7 +491,7 @@ zef uninstall Rakuish
 （zef 把模块源码放在 `<前缀>/sources/<HASH>`，不能按模块文件的父目录推算 ——
 这是 0.9.3 修掉的真 bug。）
 
-> 注意：本项目**只支持 Linux**（LineEditor 依赖真实 pty，且 `%run` 走真 `sh`）。
+> 注意：**依赖真 bash 的那一层不在 Windows 承诺内** —— `%run` 走真 `sh`、管道里的外部程序组合、heredoc、`run :in` 引擎链路；Windows 上这些用例整文件 `SKIP`，其余主干正常跑。差异清单见 [`docs/WINDOWS-VERIFY-v0.26.0.md`](docs/WINDOWS-VERIFY-v0.26.0.md)。
 
 ## 核心设计（摘要，详见设计文档）
 
@@ -584,7 +563,7 @@ DrvFs 上：行尾、权限、文件锁语义都不对，实测慢 10-15%。
 
 ```bash
 ~/bin/rakuish-dev <命令>          # 重建干净 PATH 后执行
-~/bin/rakuish-dev raku t/01-incomplete.t
+~/bin/rakuish-dev raku t/parser/01-incomplete.t
 ```
 
 它做三件事：把 `RAKU_ROOT`（rakubrew 2026.09 的 install/bin）放到 PATH 首位、
@@ -677,5 +656,10 @@ say $p.history;           # /home/zby/.xxx  ← 是路径，不是历史内容
 
 ## 目标平台
 
-Linux（x86_64 / aarch64）。需要 Raku —— CI 与本地都用
+| 平台 | 定位 | 依据 |
+|---|---|---|
+| Linux（x86_64 / aarch64） | **正式目标平台** | 全套件真跑，含依赖真 bash 的用例（管道组合、heredoc、`run :in`） |
+| Windows 11 | **可用，边界明确**（`Rakuish::Platform::Win32` 后端） | 43 个 `.t` 0 失败；依赖 bash / POSIX 工具的 7 个文件整文件 `SKIP`，见 [`docs/WINDOWS-VERIFY-v0.26.0.md`](docs/WINDOWS-VERIFY-v0.26.0.md) |
+
+需要 Raku —— CI 与本地都用
 [rakudo-star](https://rakudo.org/) 的原生发行版。

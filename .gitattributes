@@ -1,10 +1,16 @@
-# 行尾一律 LF。本项目只在 Linux 上跑，且大量测试是"逐字节比较"，
-# 行尾混入 CRLF 会变成满屏假差异。
-*text=auto eol=lf
+# 行尾一律 LF。正式目标平台是 Linux，Windows 11 为可用/测试平台，
+# 且大量测试是"逐字节比较"，行尾混入 CRLF 会变成满屏假差异。
+# 注意语法：`*` 与 `text` 之间必须有空格，写成 `*text=auto` 属性名会被
+# 解析成 `*text`，等于没设 auto。
+* text=auto eol=lf
+
+# 脚本必须能在 WSL/Linux 直接执行，显式钉死
+*.sh text eol=lf
 
 # 二进制文件不许被行尾转换
 *.png binary
 *.jpg binary
+*.jpeg binary
 *.gif binary
 *.pdf binary
 *.zip binary

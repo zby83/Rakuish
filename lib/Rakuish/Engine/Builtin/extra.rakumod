@@ -78,10 +78,17 @@ class Rm does Command is export {
                 return (Nil, bad());
             }
             my $r = catch(sub {
-                if $plat.is-dir($abs) {
+                # 顶层目标若本身是符号链接，一律只删链接，不递归进去
+                my $is-link = $plat.stat($abs).is-symlink
+                           || ($abs.IO.l ?? True !! False);
+                if $is-link {
+                    $plat.remove-file($abs);
+                }
+                elsif $plat.is-dir($abs) {
                     die "is a directory (use -r)" unless $recursive;
                     self.remove-tree($plat, $abs);
-                } else {
+                }
+                else {
                     $plat.remove-file($abs);
                 }
             });
@@ -97,8 +104,16 @@ class Rm does Command is export {
         my $entries = catch(sub { $plat.list-dir($dir) });
         return unless $entries.ok;
         for @($entries.value) -> $io {
-            if $io.d { self.remove-tree($plat, $io.Str) }
-            else { $plat.remove-file($io.Str) }
+            my Str $path = $io.Str;
+            # 符号链接只 unlink 链接本体，绝不跟进去递归 —— 否则 rm -r 能删到
+            # 链接指向的目录树，链在 / 上就是删全盘。
+            # 注意 Platform::stat 的 is-symlink 在通用后端目前恒 False
+            # （见 REVIEW-2026-11-09 3.1），故这里用 `:l` 补一道真实判定。
+            my $is-link = $plat.stat($path).is-symlink
+                       || ($path.IO.l ?? True !! False);
+            if $is-link { $plat.remove-file($path) }
+            elsif $plat.is-dir($path) { self.remove-tree($plat, $path) }
+            else { $plat.remove-file($path) }
         }
         $plat.remove-dir($dir);
     }

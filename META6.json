@@ -10,7 +10,10 @@
   "license": "MIT",
   "depends": [
     "Prompt",
-    "Commands"
+    "Commands",
+    "JSON::Fast",
+    "Terminal::ANSIColor",
+    "Terminal::Capabilities::Autodetect"
   ],
   "provides": {
     "Rakuish::Builtin::Core": "lib/Rakuish/Builtin/Core.rakumod",
