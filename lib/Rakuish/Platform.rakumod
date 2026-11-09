@@ -64,6 +64,9 @@ our class ProcessHandle is export {
     has Str  $.exe = '';
     has List $.handles = ();     # 需要关闭的文件句柄
     has Bool $.spawned = True;
+    # S-1102：本进程是否被 interrupt-job 终止。wait 据此填 ExitStatus.interrupted，
+    # 上层只看这一个布尔量，不需要知道底层是 SIGINT 还是 TerminateProcess。
+    has Bool $.interrupted is rw = False;
 }
 
 our class Stat is export {
@@ -93,6 +96,11 @@ our role Platform is export {
     method spawn(Path $exe, @args, Path $cwd, %env,
                  IoSpec $in, IoSpec $out, IoSpec $err --> ProcessHandle) { ... }
     method wait(ProcessHandle $h --> ExitStatus) { ... }
+    # 退出码归一化：后端原始码 ⇒ 0..255（SPEC §11 进程组，S-1102）
+    method norm-code(Int $c --> Int) { ... }
+    # 取原生 pid（拿不到即未定义）；terminate-pid 在此之上做平台实现
+    method pid-of(ProcessHandle $h --> Int) { ... }
+    method terminate-pid(Int $pid --> Bool) { ... }
     # 是否支持把上游 OS 句柄直接交给下游（真匿名管道直连）。
     # Win32 + Rakudo 的 run(:in(IO::Handle)) 会以 STATUS -16 退出，故 Win32 后端返回 False，
     # Executor 自动降级为「临时文件中转」，语义等价。

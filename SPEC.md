@@ -203,7 +203,7 @@ Platform 是唯一的系统出口。Posix 与 Win32 两个后端实现同一组�
 
 | 组 | 方法 |
 |---|---|
-| 进程 | `spawn(Path $exe, @args, Path $cwd, %env, $in, $out, $err)`、`wait`、`norm-code`、`create-job`、`add-to-job`、`interrupt-job`、`release-job`、`supports-native-pipe` |
+| 进程 | `spawn(Path $exe, @args, Path $cwd, %env, $in, $out, $err)`、`wait`、`norm-code`、`pid-of`、`terminate-pid`、`create-job`、`add-to-job`、`interrupt-job`、`release-job`、`supports-native-pipe` |
 | 路径 | `path-sep`、`list-sep`、`split-path`、`join-path`、`basename`、`dirname`、`is-absolute`、`absolute`、`normalize`、`expand-tilde`、`walk`、`lookup-executable` |
 | 文件 | `read-file`、`write-file`、`append-file`、`exists`、`is-dir`、`stat`、`list-dir`、`is-executable`、`mkdir`、`remove-file`、`remove-dir`、`rename`、`copy`、`chmod` |
 | 环境 | `env`、`get-env`、`set-env`、`unset-env`、`env-path`、`get-cwd`、`set-cwd`、`home-dir`、`temp-dir` |
@@ -216,8 +216,14 @@ Platform 是唯一的系统出口。Posix 与 Win32 两个后端实现同一组�
   该策略只存在于 `Platform::Win32.set-cwd` 内部，`cd` 内建完全不知情。
 - **S-1102（中断语义）**：对外只暴露 `interrupt-job(JobGroupHandle)`，不暴露信号编号；
   `ExitStatus.interrupted` 为 True 即"因中断而终止"，不论底层是 SIGINT 还是 TerminateJobObject。
+  实现路径固定为 `interrupt-job → pid-of → terminate-pid`（POSIX 后端 `kill -TERM`，Win32 后端
+  `taskkill /T /F`）——MoarVM 的 `Proc` **没有** `kill` 方法，任何直接用 `$proc.kill` 的写法都是死的。
+  中断后 `wait` 返回的 `exit-code` 按 shell 惯例归一为 `130`（128+SIGINT），上层读 `interrupted` 即可。
 - **S-1103（命令行转义）**：POSIX 传 argv 数组；Windows 传整条命令行字符串。
   转义**只能**发生在 `Platform::Win32.spawn` 内部，上层永远只传 `@args`。
+- **S-1105（文本解码与默认宽度）**：`read-file` 一律按 UTF-8 解码，遇非法字节**不得抛异常**，
+  替换为 U+FFFD（必要时回落 gb18030 / latin-1）——外部命令输出常见 GBK 字节流；
+  `term-width` 的兜底值必须**等于** `default-term-width`，同一平台不允许存在两个"默认宽度"。
 
 **与设计稿的字面差异（已定案）**：`spawn` 采用 `(exe, args, cwd, env, in, out, err)` 七参形态，
 而非设计稿的 `%io` 哈希——Raku 里显式 `IoSpec` 三参已覆盖 `inherit/pipe/from-pipe/read/write/append/closed`

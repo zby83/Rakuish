@@ -24,6 +24,9 @@ for &::('Rakuish::Builtin::Objects::object-builtins')().values { $ex.register($_
 my Str $dir = "t/tmp-e2e-{$*PID}";
 my $scratch = $dir.IO;
 $scratch.mkdir unless $scratch.e;
+# 管道用例的对象源放沙箱里，别拿 lib/ 当素材：lib/ 的内容会随 precomp 编译变动，
+# 拿它断言对象行数会变成 flaky（实测在连续跑测试时偶发 0 行）。
+for <alpha.txt beta.txt> -> $n { ($scratch.add($n)).spurt('x') }
 
 LEAVE {
     try { $scratch.dir.grep(*.f).map(*.unlink) }
@@ -59,13 +62,13 @@ sub run-capture(Str $line --> Hash) {
     ok %r<out>.contains('HI'), 'S-401：外部程序真的读到了上游字节';
 }
 {
-    my %r = run-capture('ls lib | where name =~ \'.rakumod\'');
+    my %r = run-capture("ls {$dir} | where name =~ '.txt'");
     is %r<code>, 0, 'S-402：对象 → 内建，退出码 0';
     ok %r<out>.lines.elems > 0, 'S-402：where 有产出';
     nok %r<out>.contains('Path<'), 'S-402：对象未被中途 Str 化';
 }
 {
-    my %r = run-capture('ls lib | raku -e \'say ($*IN.slurp.lines.grep(*.chars).elems ?? "MANY" !! "NONE")\' | echo');
+    my %r = run-capture("ls {$dir} | raku -e \'say ($*IN.slurp.lines.grep(*.chars).elems ?? \"MANY\" !! \"NONE\")\' | echo");
     is %r<code>, 0, 'S-403：对象 → 外部程序，退出码 0';
     ok %r<out>.contains('MANY'), 'S-403：对象被序列化成行文本喂给了外部程序';
 }

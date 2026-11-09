@@ -235,12 +235,43 @@ class Executor is export {
         }
 
         my %io = build-io(self, $sc);
+        # 捕获态（run-shell-line :capture(True)）下，未显式重定向的 fd 必须落临时文件，
+        # 否则 IoSpec.inherit 会把子进程输出直接甩到终端、而 out-buffer 是空的。
+        # 用文件而不用 pipe：Windows 上 Proc 流读取时机容易和 wait 打架。
+        my Str $cap-out = '';
+        my Str $cap-err = '';
+        if $!capture {
+            my Str $dir = $!plat.temp-dir.Str;
+            my Str $stem = "{$dir}/rakuish-cap-{$*PID}-{(now * 1000).Int}";
+            if %io<out>.kind eq 'inherit' {
+                $cap-out = $stem ~ '-out.tmp';
+                %io<out> = IoSpec.write(Path.new(str => $cap-out));
+            }
+            if %io<err>.kind eq 'inherit' {
+                $cap-err = $stem ~ '-err.tmp';
+                %io<err> = IoSpec.write(Path.new(str => $cap-err));
+            }
+        }
         my $ph = $!plat.spawn($exe, @args, $!plat.get-cwd, self.env,
                               %io<in>, %io<out>, %io<err>);
         self.track-process($ph);
         my $st = $!plat.wait($ph);
+        self.collect-capture($cap-out, $cap-err) if $cap-out.chars || $cap-err.chars;
         return self.interrupt-status if $!interrupted;
         $st;
+    }
+
+    method capturing(--> Bool) { $!capture }
+
+    # 把捕获用临时文件的内容收进缓冲并清理（§6.5）
+    method collect-capture(Str $out-path, Str $err-path) {
+        for ({ path => $out-path, buf => @!out-buf }, { path => $err-path, buf => @!err-buf }) -> %it {
+            next unless %it<path>.chars;
+            my $text = try { %it<path>.IO.slurp };
+            %it<buf>.push: $text if $text.defined && $text.chars;
+            try { %it<path>.IO.unlink };
+        }
+        Nil;
     }
 
     method run-builtin(Command $b, @word-args, $input, Bool :$is-first = True --> ExitStatus) {

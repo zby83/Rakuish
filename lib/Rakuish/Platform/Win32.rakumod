@@ -70,7 +70,17 @@ our class Win32 is export is Base {
     method term-width(--> Int) {
         my $c = %*ENV<COLUMNS>;
         return $c.Int if $c.defined && $c ~~ /^\d+$/ && $c.Int > 20;
-        80;
+        self.default-term-width;
+    }
+
+    # ── 中断（S-1102）─────────────────────────────────────────────
+    # MoarVM 的 Proc 没有 kill 方法，Windows 上也没有 SIGTERM；
+    # 唯一可靠的整组终止手段是 taskkill /T（连子进程一起）。
+    method terminate-pid(Int $pid --> Bool) {
+        return False unless $pid.defined && $pid > 0;
+        my $o = try { run('taskkill', '/PID', $pid.Str, '/T', '/F', :out, :err) };
+        return False if $!;
+        $o.defined ?? ($o.exitcode == 0) !! False;
     }
 
     # ── 平台默认值出口（SPEC S-1104）─────────────────────────────

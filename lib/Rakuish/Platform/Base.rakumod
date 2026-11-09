@@ -54,7 +54,9 @@ our class Base is export does Platform {
             $rc = $o.ok ?? ($o.value // 0) !! 127;
         }
         for $h.handles -> $fh { try { $fh.close } }
-        ExitStatus.new(:exit-code(self.norm-code($rc)), :interrupted(False), :found(True));
+        # 被中断终止时，退出码按 shell 惯例归一为 128+SIGINT；上层只需看 interrupted
+        my Int $code = $h.interrupted ?? 130 !! self.norm-code($rc);
+        ExitStatus.new(:exit-code($code), :interrupted($h.interrupted), :found(True));
     }
 
     # Windows 上 exitcode 偶发大整数（进程被强杀等），统一收敛到 0..255
@@ -73,10 +75,31 @@ our class Base is export does Platform {
         $job.members.push($h);
     }
 
+    # S-1102：中断只对外暴露 interrupt-job(JobGroupHandle)，内部走 pid-of + terminate-pid。
+    # 旧实现写 `$h.raw.kill('TERM')`，但 MoarVM 的 Proc **没有 kill 方法**
+    # （实测 "No such method 'kill' for invocant of type 'Proc'"），
+    # `has-method('kill')` 恒为 False ⇒ 中断静默失效。改为拿 pid 交给后端终止。
+    method pid-of(ProcessHandle $h --> Int) {
+        return Int unless $h.defined && $h.raw.defined;
+        my $o = catch(sub { $h.raw.pid });
+        return Int unless $o.ok;
+        my $p = $o.value;
+        $p.defined ?? $p.Int !! Int;
+    }
+
     method interrupt-job(JobGroupHandle $job) {
         for $job.members -> $h {
-            try { $h.raw.kill('TERM') } if $h.raw && $h.raw.has-method('kill');
+            my Int $pid = self.pid-of($h);
+            next unless $pid.defined && $pid > 0;
+            self.terminate-pid($pid);
+            $h.interrupted = True;
         }
+    }
+
+    # POSIX 默认实现：kill -TERM。Win32 后端覆盖为 taskkill /T /F。
+    method terminate-pid(Int $pid --> Bool) {
+        my $o = catch(sub { run('kill', '-TERM', $pid.Str, :out, :err).so });
+        ($o.ok && $o.value) ?? True !! False;
     }
 
     method release-job(JobGroupHandle $job) { }
@@ -104,11 +127,13 @@ our class Base is export does Platform {
     method dirname(Str $p --> Str)  { my $par = $p.IO.parent; $par.defined ?? $par.Str !! '.' }
     method is-absolute(Str $p --> Bool) { $p.IO.is-absolute }
 
-    method absolute(Str $p, Str $base --> Path) {
+    # 返回**归一化**的绝对路径（`C:\base\..\x` 这种结果上层无法直接用）
+    method absolute(Str $p, Str $base = '' --> Path) {
         my $path = $p.IO;
-        return Path.new(str => $path.absolute.Str) if $path.is-absolute;
-        my $merged = ($base.chars ?? $base !! '.') ~ self.path-sep ~ $p;
-        Path.new(str => $merged.IO.absolute.Str);
+        return self.normalize($path.absolute.Str) if $path.is-absolute;
+        my Str $b = $base.defined && $base.chars ?? $base !! '.';
+        my $merged = $b ~ self.path-sep ~ $p;
+        self.normalize($merged.IO.absolute.Str);
     }
 
     # 纯词法归一：只消解 . 与 ..，不碰文件系统（§3.3）
@@ -167,9 +192,17 @@ our class Base is export does Platform {
         Path.new(str => $rest.chars ?? ($home ~ self.path-sep ~ $rest) !! $home);
     }
 
-    method lookup-executable(Str $name, @dirs, %env --> Path) {
+    # 契约形态 lookup-executable($name)：@dirs / %env 都是可选，
+    # 缺省时按「%*ENV 的 PATH + 本后端 list-sep」自己拆（S-1103：上层不自己遍历 PATH）。
+    method lookup-executable(Str $name, @dirs = Empty, %env = %*ENV --> Path) {
         return Path.new(str => '') unless $name.chars;
         my Str $sep = self.path-sep;
+
+        # 没给 dirs ⇒ 从 env 的 PATH 取
+        my @search = @dirs.List;
+        unless @search.grep({ $_.defined && $_.Str.chars }) {
+            @search = self.split-path(self.env-path(%env // %*ENV)).List;
+        }
 
         # 带路径分隔符 / 绝对路径：只做 exists+可执行判断
         if $name.IO.is-absolute || $name.contains('/') || $name.contains($sep) {
@@ -181,7 +214,7 @@ our class Base is export does Platform {
         my @exts = self.exec-extensions.List;
         my Bool $has-ext = (@exts.grep({ $name.lc.ends-with($_.lc) }).elems > 0) || @exts.elems == 0;
 
-        for @dirs -> $d {
+        for @search -> $d {
             next unless $d.defined && $d.Str.chars;
             if $has-ext {
                 my $cand = $d.IO.child($name);
@@ -258,7 +291,12 @@ our class Base is export does Platform {
     method read-file(Str $p --> Str) {
         my $blob = try { $p.IO.slurp(:bin) };
         return '' if $!;
-        norm-newlines($blob.decode('utf-8'));
+        # 非法字节不得抛异常：外部命令输出常见 GBK/GB18030（如 ping、tasklist），
+        # 契约要求 read-file 永远返回 Str，坏字节统一替换为 U+FFFD。
+        my $text = try { $blob.decode('utf-8', :replacement) };
+        $text = try { $blob.decode('gb18030', :replacement) } if $!;
+        $text = $blob.decode('latin-1') if $!;
+        norm-newlines($text // '');
     }
 
     method write-file(Str $p, Str $content) { spurt($p, $content); Nil }
@@ -374,7 +412,8 @@ our class Base is export does Platform {
     method term-width(--> Int) {
         my $c = %*ENV<COLUMNS>;
         return $c.Int if $c.defined && $c ~~ /^\d+$/ && $c.Int > 20;
-        80;
+        # 兜底值必须与 default-term-width 一致，否则同一平台出现两个"默认宽度"
+        self.default-term-width;
     }
 
     method enable-vt(--> Bool) { False }

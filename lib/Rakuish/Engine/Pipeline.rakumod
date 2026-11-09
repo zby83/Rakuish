@@ -100,10 +100,27 @@ our sub run-mixed-pipeline($ex, @cmds --> ExitStatus) is export {
             %io<out> = IoSpec.write(Path.new(str => $sink));
         }
 
+        # 捕获态 + 末段：没显式重定向的 fd 落临时文件，wait 后收进 capture 缓冲。
+        # 否则 IoSpec.inherit 会让输出直冲终端，run-shell-line(:capture) 拿不到。
+        my Str $cap-out = '';
+        my Str $cap-err = '';
+        if $is-last && $ex.capturing {
+            my Str $stem = "{$ex.plat.temp-dir.Str}/rakuish-cap-{$*PID}-{(now * 1000).Int}";
+            if %io<out>.kind eq 'inherit' {
+                $cap-out = $stem ~ '-out.tmp';
+                %io<out> = IoSpec.write(Path.new(str => $cap-out));
+            }
+            if %io<err>.kind eq 'inherit' {
+                $cap-err = $stem ~ '-err.tmp';
+                %io<err> = IoSpec.write(Path.new(str => $cap-err));
+            }
+        }
+
         my $ph = $ex.plat.spawn($exe, @args, $ex.plat.get-cwd, $ex.env,
                                 %io<in>, %io<out>, %io<err>);
         $ex.track-process($ph);
         $last = $ex.plat.wait($ph);
+        $ex.collect-capture($cap-out, $cap-err) if $cap-out.chars || $cap-err.chars;
         return $ex.interrupt-status if $ex.interrupted;
 
         if $up-file.chars { @tmp.push($up-file) }   # 上游文件已消费

@@ -69,10 +69,12 @@ is $or-ok.stdout.trim, 'fallback', 'v2：|| 左侧失败 ⇒ 右侧执行';
 my $nf = run-shell-line('rakuish-no-such-cmd-xyz', :capture(True));
 is $nf.code, 127, 'v2：未知命令 ⇒ 127';
 
-my $tmp = 't-api-v2-out.tmp';
-LEAVE { $tmp.IO.unlink if $tmp.IO.e }
-run-shell-line("echo v2-redir > {$tmp}", :capture(True));
-is $tmp.IO.slurp.trim, 'v2-redir', 'v2：> 重定向落到文件';
+my constant TMP-REDIR = 't-api-v2-out.tmp';
+# 注意：unit 作用域里的 my 变量在 LEAVE 执行时已失效（读出来是 Any），
+# 这里必须用 constant，否则 LEAVE 里 .IO 会抛 "No such method 'IO' for Any"。
+LEAVE { TMP-REDIR.IO.unlink if TMP-REDIR.IO.e }
+run-shell-line("echo v2-redir > {TMP-REDIR}", :capture(True));
+is TMP-REDIR.IO.slurp.trim, 'v2-redir', 'v2：> 重定向落到文件';
 
 # ── ⑤ legacy 是显式回退，不是默认 ────────────────────────────
 %*ENV<RAKUISH_PARSER> = 'legacy';

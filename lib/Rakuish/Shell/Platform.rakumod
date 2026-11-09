@@ -166,3 +166,89 @@ our sub install-signal-handler(--> Nil) is export {
     }
     Nil
 }
+
+# ══════════════════════════════════════════════════════════════════
+# Platform 契约（docs/ARCH-REVIEW-WINDOWS.md §6.2 的 host 层签名）
+#   约定：平台分支只允许出现在本模块与 Backend 实现里；
+#   业务代码（engine / repl / builtin）不得出现 is-win 判断。
+# ══════════════════════════════════════════════════════════════════
+
+# tmpdir 的 IO 形态（契约签名要求 IO::Path，Str 版本保留兼容）
+our sub tmpdir(--> IO::Path) is export { default-tmpdir().IO }
+
+# PATH 按平台分隔符切分后的目录列表（已在解析期去掉空段）
+our sub path-dirs(--> List) is export {
+    env-path().split(path-sep()).grep(*.chars).List
+}
+
+# 显式扫描 PATH 找可执行文件。
+# ⚠ 不用 `where` / `which` 外部命令：Windows 上 `where` 的输出编码不可控，
+#   且 POSIX 上没有 `where`；两种平台都靠 is-exec 自己判。
+# 找不到返回类型对象（.defined 为 False），调用方用 .defined 判断。
+our sub which(Str $name --> IO::Path) is export {
+    return IO::Path unless $name.trim.chars;
+    my Bool $has-ext = $name.IO.extension.chars > 0;
+    my @exts = $*DISTRO.is-win ?? exec-extensions() !! ();
+    for path-dirs() -> $d {
+        my $base = $d.IO.add($name);
+        my @cands = $*DISTRO.is-win && !$has-ext
+            ?? @exts.map({ $base.parent.add($base.basename ~ '.' ~ $_) }).List
+            !! ($base,);
+        for @cands -> $c {
+            return $c if is-exec($c);
+        }
+    }
+    IO::Path
+}
+
+# 起一个子进程并捕获 stdout/stderr/exitcode。
+# 返回 Hash：{ code, stdout, stderr }。code 已按 norm-exitcode 归一。
+our sub spawn-capture(@argv, :%env, :$cwd --> Hash) is export {
+    return { code => 127, stdout => q{}, stderr => "spawn-capture: empty argv" } unless @argv.elems;
+    my $p = run(
+        |@argv,
+        :out, :err,
+        |(%env.defined && %env.elems ?? (:env(%env)) !! ()),
+        |($cwd.defined ?? (:cwd($cwd)) !! ()),
+    );
+    my $out = try { $p.out.slurp(:close) } // q{};
+    my $err = try { $p.err.slurp(:close) } // q{};
+    { code => norm-exitcode($p.exitcode), stdout => $out, stderr => $err }
+}
+
+# 环境快照落盘 / 读回。
+# 格式：每行 `KEY=VALUE`，UTF-8；值为空也保留该行。
+# 值里的 `\`、`\r`、`\n` 做反斜杠转义 —— 环境变量值确实可能含换行，
+# 而 §6.3 明确弃用 NUL 分隔（Windows 无法承载）。
+our sub env-to-file(%env, IO::Path $path) is export {
+    my @lines;
+    for %env.kv -> $k, $v {
+        next unless $k.defined && $k.Str.chars;
+        my $val = ($v // q{}).Str;
+        $val = $val.subst('\\', '\\\\', :g).subst("\r", '\\r', :g).subst("\n", '\\n', :g);
+        @lines.push("{ $k.Str }={ $val }");
+    }
+    $path.parent.mkdir if $path.parent.defined && !$path.parent.e;
+    $path.spurt(@lines.join("\n") ~ "\n", :enc('utf-8'));
+    $path
+}
+
+our sub env-from-file(IO::Path $path --> Hash) is export {
+    my %env;
+    return %env unless $path.defined && $path.e;
+    for $path.lines(:enc('utf-8')) -> $line {
+        next unless $line.chars;
+        my $i = $line.index('=');
+        next unless $i.defined;
+        my $k = $line.substr(0, $i);
+        my $v = $line.substr($i + 1);
+        # 先换哨兵再解其它转义，避免 \\n 被误读成「反斜杠 + 换行」
+        $v = $v.subst('\\\\', "\x[0]", :g)
+              .subst('\\r', "\r", :g)
+              .subst('\\n', "\n", :g)
+              .subst("\x[0]", '\\', :g);
+        %env{$k} = $v;
+    }
+    %env
+}
+
