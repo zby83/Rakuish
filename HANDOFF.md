@@ -2434,7 +2434,7 @@ REPL 实测 `ls | where name !^= '.'` 只剩 `Rakuish`、`ls -la` 报
 
 ---
 
-## 12. API v3 迁移（2026-11-09，0.32.0）
+## 12. API v3 迁移（2026-11-09，0.29.0 → 0.32.0）
 
 > 本节是**方向变更**，优先于前 11 节里「继续补 bash 语义」的旧结论。
 > 决策依据：[`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md)
@@ -2555,6 +2555,75 @@ Shell::* 是用 Raku 实现的 bash 子集；v3 让 Raku 直接成为命令与�
 - 旧口径 `prove -e raku -Ilib t/` 的 `-Ilib` 会被 prove 自己吞掉、且默认不递归；
   正确写法：`prove -r -e "<raku 绝对路径> -Ilib" t/`（且需先把 raku 放进 PATH，
   否则 `which` 与外部程序相关的用例会假失败）。
+
+---
+
+## 13. Phase 5a：入口收口（2026-11-09，0.33.0）
+
+> 用户要求：**保留一个兼容入口，等试用后再决定整体下线 v2**。
+> 因此 Phase 5 拆成 5a（本节，已做）与 5b（待确认）。
+
+### 13.1 5a 做了什么
+
+| 改动 | 内容 |
+|---|---|
+| `bin/rakuish` | **重写为 V3 默认入口**：REPL（TTY 带提示符 / 管道逐行）、`-e`、Raku 脚本（预加载 DSL）、`--v2` / `--agent` 转发、`--help` / `--version` |
+| `bin/rakuish-v2` | 新增：原 v2 启动器的**完整副本，一字未改**（仅 `FALLBACK_VERSION` 跟版本走） |
+| `bin/rakuish-v3` | 保留为别名（转发到 `bin/rakuish`），供旧脚本平滑过渡 |
+| `bin/rakuish-agent` | 入口不变，仅修 `use lib` 的跨盘路径 bug |
+| v2 测试 / 工具 | `t/e2e/43`、`50`、`52`、`t/engine/45`、`tools/bash-parity.sh`、`tools/stress.sh` 的入口路径改指 `bin/rakuish-v2`；**v2 语义零改动** |
+| `t/e2e/14-bin.t` | 增加兼容入口存在 / 可执行检查 |
+| `docs/SPEC-v3.md` | 新增，V3 规格真值（V-xx 条款编号，取代 v2 的 S-xx） |
+| `SPEC.md` | 顶部标注 **LEGACY（v2）**，指向 `SPEC-v3.md` |
+| `README.md` | V3 提到最前 + 「快速开始（V3，默认）」；v2 章节整体标注「兼容入口的文档（LEGACY）」 |
+| `docs/ADR-0001` | 新增 §2.4「Phase 5 拆分」：为什么本轮**不动顶层名与 `api = 3`** |
+
+### 13.2 5a 刻意没做（5b 才做）
+
+| 不做 | 原因 |
+|---|---|
+| 删除 `Parser` / `Pipeline` / `Shell::*` / `rakuish-sh` | 兼容入口还在用，删了它就跑不起来 |
+| `Rakuish::V3::*` 提升为 `Rakuish::*` | **`Rakuish::Result` 已被 v2 占用**（v2 的 `Result` 是 shell 退出码对象，与 V3 的 `Result` 语义不同），直接提升会覆盖它、弄坏兼容入口 |
+| `api` 改成 `3` | v2 仍在仓库里，改 3 等于对外宣称 v2 已消失；`t/e2e/55-api-v2.t` 也硬断言 `api = 2` |
+| 删 v2 测试 | 兼容入口需要回归保护 |
+
+> 5b 的顺序建议：先删 v2 模块与测试 → 再把 `Rakuish::V3::*` 提升为顶层名（此时 `Rakuish::Result` 才空出来）
+> → 改 `api = 3` 并同步 `t/e2e/55` → 重写 README / META6 → 删 `bin/rakuish-v2` 与 `--v2` 转发。
+
+### 13.3 5a 踩到的坑（写进代码注释）
+
+- **`.dirname` 在 Windows 上会丢盘符**：`'C:/Users/Admin/x/bin'.IO.dirname` 返回 `/Users/Admin/x/bin`，
+  再 `.add(...)` 得到 `/Users/Admin/x/bin/rakuish-v2` —— 盘符没了。
+  v2 老启动器靠「当前盘恰好是 `C:`」才没暴露。**正确写法 `$?FILE.IO.parent`**（保留盘符），
+  已在 `bin/rakuish` / `bin/rakuish-v3` / `bin/rakuish-agent` 统一。
+- **脚本模式不该打印 `Out[n]`**：`Session.render` 是 REPL 渲染器，会给每个表达式加 `Out[n] = ...`；
+  脚本模式改为「只输出 `say` 的 stdout + 出错时打错误」，否则 `say` 之后会多一行 `Out[1] = Bool::True`。
+- **`run($exe, $script, :in($fh), :out, :err)`** 是测试里喂 stdin 的最简可靠写法（不经过 shell），
+  比 `echo | raku` 稳，Windows / Linux 都能用。
+- **`-e` 的 stdout 是被捕获的，不是直通**：`Session.eval-line` 把 `say` 的输出收进
+  `Result.out`，由 `render` 统一打印。所以「不想渲染 `Bool::True`」时**不能整段跳过 render**
+  —— 那样连 `say 2**8` 的 `256` 一起吞掉（第一版就这么错了，测试立刻抓到）。
+  正确做法：`True` 分支只 `print $r.out`，其余照常 `render`。
+- **`core.filemode=false`**：这台 Windows 的 git 不跟踪执行位，
+  `chmod +x` 之后索引里仍是 `100644`，clone 到 Linux 会跑不了。
+  必须 `git update-index --chmod=+x <path>` 显式写进索引（5a 已对四个 bin 做过）。
+
+### 13.4 5a 验收
+
+| 口径 | 结果 |
+|---|---|
+| `t/v3/07-entrypoints.t` | 64 条，Windows / Linux 双平台全绿 |
+| `t/v3/*.t` 全七份 | 73 + 36 + 49 + 62 + 56 + 96 + 64 = **436** 条，双平台 `not ok` 0 |
+| `t/51` / `t/52` | 全绿（`t/52` 73 个模块全部可 require） |
+| 四入口版本一致 | `bin/rakuish`、`--v2`、`bin/rakuish-v3`、`bin/rakuish-agent` 均 `0.33.0` |
+| v2 受影响用例 | `t/e2e/14`、`43`、`50`、`52`、`t/engine/45`、`t/e2e/55`、`t/51` 全绿（`52` 在 Windows 按既有规则 SKIP） |
+| `bash tools/run-all.sh`（51 个 `.t` = v2 44 + V3 7） | V3 七个 + 全部 v2 通过；**问题总数 2，全部来自既有 flaky `61-spec-e2e.t` S-403**，失败清单与前几轮完全一致，无新增回归 |
+
+> ⚠ 顺带修掉一个历史缺陷：`bin/rakuish` 与 `META6.json` 一直带 UTF-8 BOM，
+> 而 `bin/rakuish` 的 BOM 正好压在 shebang 前面 —— 即 `./bin/rakuish` 在 Linux 上
+> **从来就跑不起来**（报 `#!/usr/bin/env: No such file or directory`），只能 `raku bin/rakuish`。
+> 5a 把两个入口的 BOM 剥掉（`raku -c` 均 `Syntax OK`），`META6.json` 的 BOM 未动
+> （`JSON::Fast` 能解析，且不属于本轮范围）。
 
 ---
 

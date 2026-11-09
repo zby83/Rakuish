@@ -47,7 +47,7 @@ for c in "${cases[@]}"; do
   i=$((i+1))
   echo "! $frag" > "$W/c.rakuish"
   bout=$(bash -c "$frag" 2>&1); brc=$?
-  rout=$("$R" -I "$ROOT/lib" "$ROOT/bin/rakuish" "$W/c.rakuish" 2>&1); rrc=$?
+  rout=$("$R" -I "$ROOT/lib" "$ROOT/bin/rakuish-v2" "$W/c.rakuish" 2>&1); rrc=$?
   if [ "$brc" = "$rrc" ] && [ "$bout" = "$rout" ]; then
     st='一致'; same=$((same+1)); note=''
   else

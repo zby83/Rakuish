@@ -39,7 +39,7 @@ plan 14;
 
 my $root = repo-root();
 my @base = ($*EXECUTABLE.Str, '-I', $root.add('lib').Str,
-            $root.add('bin/rakuish').Str);
+            $root.add('bin/rakuish-v2').Str);
 
 sub run-file(Str $fname, Str $src, *@args) {
     my $f = $*TMPDIR.add("rk-shebang-{$*PID}-{(1000..9999).pick}-{$fname}");

@@ -1,140 +1,176 @@
-﻿#!/usr/bin/env raku
-# Rakuish —— 双语言 REPL / 脚本运行器
+#!/usr/bin/env raku
+# Rakuish —— Raku 原生 REPL / 脚本入口（API v3，Phase 5a 起为默认）
 #
 # 用法：
-#   raku bin/rakuish                 # 交互式 REPL（需要 tty）
-#   raku bin/rakuish run foo.rakuish  # 跑脚本
-#   raku bin/rakuish foo.rakuish      # 同上（run 可省）
-#   raku bin/rakuish --help
+#   raku bin/rakuish                    V3 REPL（TTY 带提示符；管道则逐行求值）
+#   raku bin/rakuish -e '1 + 1'        求值一段 Raku 后退出
+#   raku bin/rakuish foo.raku [args]   跑 Raku 脚本（预加载 V3 DSL）
+#   raku bin/rakuish --v2 [args...]    ★ v2 兼容入口（原 bin/rakuish 的全部用法）
+#   raku bin/rakuish --agent [args...] 转发到 V3 Agent 入口
+#   raku bin/rakuish --help | --version
 #
-# shebang 用法（脚本首行，注意 `-S` 让 env 把后续参数一起传进来）：
-#   #!/usr/bin/env -S rakuish run
-# 或者直接把 rakuish 装成 PATH 上的可执行文件后写：
-#   #!/usr/bin/env rakuish
-# 两种情况脚本路径都是 argv[1]，所以「裸文件参数 = 脚本」这条必须留。
+# v2 兼容入口是 bin/rakuish-v2：原启动器**一字未改地**保留在那里，
+# 只有显式 `--v2` 才会进入。它仍支持 run / --json / --daemon / %magic / !bash 子集。
+# 之所以不把 v2 用法偷偷自动转发：V3 的承诺就是「输入落到哪一层永远明确」，
+# 猜测参数形态等于把 auto-shell 那套猜语义换成猜入口。
 #
-# 依赖：Prompt（REPL 的行编辑器 / TAB 补全）。**脚本模式不加载它**——
-# 跑 CI 的机器上没必要为了一次批处理装行编辑器。
+# V3 输入只有两类：
+#   ! git status          → argv 分词后交给 sys.exec（元字符原样当参数）
+#   其它（含 % 开头）    → Raku 表达式，直接 EVAL；失败就是失败，不回退 shell
 #
 # 模块搜索路径按脚本自身位置推算，所以从任意目录调用都能找到 lib/。
 
-use lib $?FILE.IO.dirname.IO.parent.add('lib');
+use lib $?FILE.IO.parent.parent.add('lib');
+use Rakuish::V3::REPL::Session;
 
-my constant FALLBACK_VERSION = '0.32.0';   # 与 META6.json 同步（t/51 守护）
+my constant FALLBACK_VERSION = '0.33.0';   # 与 META6.json 同步（t/51 / t/55 守护）
 
-
-sub meta-fallback(--> Str) {
-    # zef 安装后 bin 旁边没有 META6.json —— 退回分发元数据
-    my $v = try { $?DISTRIBUTION.meta<version> };
-    return $v.Str if $v.defined && $v.Str.chars;
-    FALLBACK_VERSION;
-}
+# 注意：不要用 $?FILE.IO.dirname —— 它在 Windows 上返回 Str 且**丢掉盘符**
+# （C:/Users/... → /Users/...），从其它盘调用时会指到错误位置。
+sub project-root(--> IO::Path) { $?FILE.IO.parent.parent }
+sub sibling(Str $name --> IO::Path) { $?FILE.IO.parent.add($name) }
 
 sub meta-version(--> Str) {
-    # 源码树里直接读 META6.json
-    my $f = $?FILE.IO.dirname.IO.parent.add('META6.json');
+    my $f = project-root().add('META6.json');
     if $f.e {
         my $t = try { $f.slurp };
         if $t.defined && $t ~~ /'"version"' \s* ':' \s* '"' (<-["]>+) '"'/ {
             return $0.Str;
         }
     }
-    # zef 安装后 bin 旁边没有 META6.json —— 退回分发元数据
     my $v = try { $?DISTRIBUTION.meta<version> };
     return $v.Str if $v.defined && $v.Str.chars;
     FALLBACK_VERSION;
 }
 
-sub usage(--> Nil) {
-    say 'rakuish ' ~ meta-version();
-    say '';
-    say '用法：';
-    say '  rakuish                    启动交互式 REPL（自动 fork daemon）';
-    say '  rakuish --daemon | -D      仅启动后台 shell 引擎（给 REPL 用）';
-    say '  rakuish --json              Agent 批处理：stdin→stdout JSON 行流（自动 daemon）';
-    say '  rakuish run <脚本> [参数...]  运行脚本';
-    say '  rakuish <脚本> [参数...]      运行脚本（run 可省）';
-    say '  rakuish --help | -h         显示本帮助';
-    say '  rakuish --version | -V      显示版本';
-    say '';
-    say '脚本里可以直接写 Raku 语句、!shell 行、%magic 命令，';
-    say '与 REPL 共用同一套语义；区别是不打印 Out[n]、不猜外部命令。';
+# 转发到另一个入口：stdio 全部继承，退出码原样带回。
+# 用 argv 数组调用，不经过 shell，参数里的空格 / 引号 / 元字符都不解释。
+sub forward(Str $name, *@args --> Int) {
+    my $target = sibling($name);
+    unless $target.e {
+        $*ERR.say: "rakuish: 找不到 {$name} 入口 {$target.Str}";
+        return 127;
+    }
+    my $p = run($*EXECUTABLE.Str, $target.Str, |@args);
+    $p.exitcode // 1
 }
 
-# ── 参数解析 ────────────────────────────────────────────────────────
-# 把脚本路径与脚本参数从 @*ARGS 里摘出去，剩下的留在 @*ARGS 给脚本用
-# （脚本内 `@*ARGS` 拿到的就是真正的脚本参数，不含脚本名本身）。
-my $script;
-my @rest = @*ARGS;
+sub help-text(--> Str) {
+    q:to/END/;
+    Rakuish · Raku 原生命令与脚本环境（V3）
 
-if @rest.elems {
-    my $first = @rest[0].Str;
-    if $first eq '--json' {
-        # JSON Server mode — stdin 逐行命令 → stdout 逐行 JSON 结果
-        # 长驻进程，accum 状态跨请求保持
-        use Rakuish::JSONServer;
-        exit json-server-loop();
-    }
-    elsif $first eq '--daemon' or $first eq '-D' {
-        # 后台 shell 引擎模式 —— 跑 Engine.rakumod 的 run-daemon-loop
-        # 独立进程，由 REPL 自动拉起（start-daemon-if-needed）
-        use Rakuish::Shell::Engine;
-        run-daemon-loop();
-        exit 0;
-    }
-    elsif $first eq '--help' or $first eq '-h' {
-        usage();
-        exit 0;
-    }
-    elsif $first eq '--version' or $first eq '-V' {
-        say 'rakuish ' ~ meta-version();
-        exit 0;
-    }
-    elsif $first eq 'run' or $first eq 'script' {
-        @rest.shift;
-        unless @rest.elems {
-            $*ERR.say: 'rakuish: run 后面要跟脚本路径';
-            exit 2;
+    用法
+      rakuish                       启动 V3 REPL
+      rakuish -e '1 + 1'            求值一段 Raku 后退出
+      rakuish foo.raku [args...]    跑 Raku 脚本（已预加载 DSL）
+      rakuish --v2 [args...]        v2 兼容入口（原启动器，含 %magic / !bash 子集）
+      rakuish --agent [args...]     V3 Agent（结构化 op，见 rakuish-agent --help）
+      rakuish --help / --version    本说明 / 版本号
+
+    输入（V3 只有两类）
+      ! git status             argv 分词 → sys.exec（| > $ * && 原样当参数）
+      其它全部                 Raku 表达式（%foo<a> 就是哈希访问，不是魔法命令）
+      没有 %magic、没有 auto-shell、没有反引号 shellq、没有 bash 语法
+
+    REPL 对象与短命令（表达式里直接可用）
+      sys.read('a.txt') / sys.ls('docs') / sys.exec('git','status')
+      repl.history / repl.config<key> / repl.trace = True
+      registry.names / registry.get('read').spec
+      ls / read / write / append / stat / rm / cp / mv / mkdir / glob
+      exec / cd / pwd / env / timed { ... } / recent(7, 'md') / help()
+
+    快捷键（TTY 宿主）
+      Up / Down 历史 · Ctrl-R 搜索 · Ctrl-C 中断 · Ctrl-D 退出
+      Ctrl-X Ctrl-E 外部编辑器 · Tab 补全
+
+    退出：Ctrl-D 或输入 exit / exit N；管道 EOF 自动结束。
+    END
+}
+
+my @a = @*ARGS;
+
+if @a.elems {
+    given @a[0] {
+        when '--v2' | '--legacy' {
+            exit forward('rakuish-v2', |@a.skip(1));
         }
-        $script = @rest.shift;
-    }
-    else {
-        $script = @rest.shift;
+        when '--agent' {
+            exit forward('rakuish-agent', |@a.skip(1));
+        }
+        when '--help' | '-h' {
+            say "rakuish " ~ meta-version();
+            say help-text();
+            exit 0;
+        }
+        when '--version' | '-V' {
+            say 'rakuish ' ~ meta-version();
+            exit 0;
+        }
+        when '-e' {
+            unless @a.elems >= 2 {
+                $*ERR.say: 'rakuish: -e 后面要跟一段 Raku 代码';
+                exit 2;
+            }
+            my $session = Rakuish::V3::REPL::Session.new;
+            my $r = $session.eval-line(@a[1]);
+            # `-e` 等于跑一个 REPL 格，默认仍打印 `Out[1] = ...`。
+            # 唯一例外：值恰好是 `Bool::True` 时不打印那行 —— Raku 里 say / print /
+            # note 都返回 True，渲染它只会给 `-e 'say 1'` 添噪声。
+            # 注意要**保留**捕获到的 stdout（不然 `-e 'say 1'` 会什么都不输出）；
+            # 确实想看 True 就写 `-e 'True.raku'` 或 `-e 'say True'`。
+            if $r.ok && $r.value ~~ Bool && $r.value {
+                print $r.out if $r.out.chars;
+            }
+            else {
+                my $text = $session.render($r);
+                say $text if $text.chars;
+            }
+            exit($r.ok ?? 0 !! 1);
+        }
+        default {
+            if @a[0].starts-with('-') {
+                $*ERR.say: "rakuish: 未知选项 {@a[0]}（用 --help 查看用法）";
+                exit 2;
+            }
+            # 脚本就是 Raku 脚本：整份源码作为一个 cell 求值，
+            # 与 REPL 共用同一套词法环境（sys / repl / registry + DSL），
+            # 不另建解释器、不解析 shebang、不模拟 %magic。
+            my $file = @a[0].IO;
+            unless $file.e {
+                $*ERR.say: "rakuish: 找不到脚本 {@a[0]}";
+                exit 2;
+            }
+            @*ARGS = @a.skip(1);
+            my $session = Rakuish::V3::REPL::Session.new;
+            my $r = $session.eval-line($file.slurp);
+            if $r.op eq 'more' {
+                $*ERR.say: "rakuish: 脚本 {@a[0]} 存在未闭合结构，拒绝静默不执行";
+                exit 2;
+            }
+            # 脚本模式不打印 Out[n]（那是 REPL 的格子标签）：
+            # stdout 原样透传，stderr 原样透传，值不另作展示。
+            print $r.out if $r.out.chars;
+            $*ERR.print($r.err) if $r.err.chars;
+            exit($r.ok ?? 0 !! 1);
+        }
     }
 }
-
-if $script.defined and $script ne q{} {
-    # 脚本模式：@*ARGS 只剩脚本参数，供脚本内使用。
-    use Rakuish::Loop;
-    @*ARGS = @rest;
-    exit run-script($script);
-}
-
-
-# ── 启动常驻 shell daemon（Phase 2：加速 !cmd 到 ~10ms）───────────
-# 只在交互式 REPL 启用。脚本模式是一次性执行，不需要常驻。
-# rakuish --daemon / -D 是同一个二进制的 daemon mode 分支 —— 这里
-# 用 bash 后台化拉起它。启动失败不阻止 REPL（自动回退单次进程）。
-use Rakuish::Shell::Engine;
-try { start-daemon-if-needed };
-END { try { stop-daemon } };
-
-# ── 用户配置脚本（设计文档 §8.4）────────────────────────────────────
-# `~/.rakuish/config.raku` 是 Raku 脚本，跑一遍即生效；文件不存在就跳过。
-# 想在排障时跳过它：设 RAKUISH_NO_USERCONFIG=1。
-use Rakuish::Config;
-try { Rakuish::Config::load-user-config() unless %*ENV<RAKUISH_NO_USERCONFIG> };
 
 # ── 交互式 REPL ─────────────────────────────────────────────────────
-use Rakuish::Loop;
-try require Prompt;
-if $! {
-    $*ERR.say: q{rakuish: 找不到 Prompt 模块（行编辑器 / TAB 补全依赖它）。};
-    $*ERR.say: q{          请先 `zef install Prompt` 再启动。};
-    exit 1;
+# 管道下不打印任何提示符，保证 stdout 只有求值结果（CI / 脚本可安全 pipe）。
+my $tty = so try { $*IN.t };
+if $tty {
+    say 'Rakuish ' ~ meta-version() ~ ' · Raku 原生 REPL（--help 查看用法，--v2 回到旧栈）';
 }
 
-# 颜色、历史路径等参数写进 ~/.rakuishrc（key = value，见 %help），
-# 由 run-loop 按「默认值 < rc < 环境变量」统一解析，这里不用再传参。
-my $rc = run-loop();
-exit $rc;
+my $session = Rakuish::V3::REPL::Session.new;
+loop {
+    print 'rakuish> ' if $tty;
+    my $line = $*IN.get;
+    last unless $line.defined;
+    my $r = $session.eval-line($line);
+    my $text = $session.render($r);
+    say $text if $text.chars;
+    last if $session.exit-requested;
+}
+exit $session.exit-code;

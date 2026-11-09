@@ -7,7 +7,11 @@
 #   t/engine/     L2 引擎 + 内建
 #   t/platform/   L3 平台后端
 #   t/e2e/        L4 端到端（真实进程）
-#   t/v3/         API v3：Sys + DSL / Command / REPL + Agent / Sandbox（双平台，0.29.0 起）
+#   t/v3/         API v3：Sys + DSL / Command / REPL + Agent / Sandbox + 入口收口（双平台，0.29.0 起）
+#
+# ⚠ 0.33.0（Phase 5a）起 `bin/rakuish` 是 V3 默认入口；v2 脚本模式用例已统一
+#   指向兼容入口 `bin/rakuish-v2`（t/e2e/43、50、52，t/engine/45，
+#   tools/bash-parity.sh、tools/stress.sh）。v2 语义本身没动。
 #
 # t/legacy/ 已下线（v0.27.3）：其中值得留的语义用例已按 SPEC 重写进
 # t/e2e/68-spec-andor-session.t，其余（bash 对拍、ls 着色、$(( )) 算术、

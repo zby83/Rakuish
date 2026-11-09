@@ -220,7 +220,7 @@ nok $s2.text.contains('错误'), 'test 不报错';
 # ── 11. 脚本模式：$*PROGRAM 与报错定位 ─────────────────────────────
 my $root = repo-root();
 my @base = ($*EXECUTABLE.Str, '-I', $root.add('lib').Str,
-            $root.add('bin/rakuish').Str);
+            $root.add('bin/rakuish-v2').Str);
 my $prog = $*TMPDIR.add("rk-p2prog-{$*PID}.rakuish");
 
 # ① $*PROGRAM 指向脚本本身

@@ -1,11 +1,33 @@
 # Rakuish
 
-> **路线提示（2026-11-09）**：项目已进入 **API v3 迁移期**。下文描述的 v2
-> （`!` 前缀 + bash 子集 + 独立 shell 引擎）**仍是当前 REPL 行为，但已冻结**，
-> 不再补 bash 语义。新方向是「Raku 是唯一的命令语言」，见
-> [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) 与
-> [`docs/DESIGN-RAKU-NATIVE.md`](docs/DESIGN-RAKU-NATIVE.md)。
-> Phase 1 已落地的 V3 文件 API 见文末「API v3」一节。
+> **0.33.0（Phase 5a）起，默认入口 `bin/rakuish` 已是 V3：Raku 原生。**
+> 没有 bash 子集、没有 `%magic`、没有 auto-shell 回退；`!` 只做 argv 分词。
+> V3 规格真值：[`docs/SPEC-v3.md`](docs/SPEC-v3.md)；
+> 方向与决策：[`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md)。
+>
+> **v2 仍在**：原启动器**一字未改**地保留为 `bin/rakuish-v2`，
+> 也可 `rakuish --v2` 进入。下文「非目标」到「目标平台」之间的大部分章节
+> 描述的是这套 **v2 兼容入口**（`!` + bash 子集 + 独立 shell 引擎），已冻结、
+> 不再补 bash 语义；整体下线 v2 的时间**待试用后确认**（Phase 5b）。
+
+## 快速开始（V3，默认）
+
+```bash
+raku bin/rakuish                      # V3 REPL（TTY 带提示符；管道下逐行求值）
+raku bin/rakuish -e '1 + 1'           # 求值一段 Raku
+raku bin/rakuish foo.raku [args...]   # Raku 脚本，已预加载 DSL
+raku bin/rakuish --v2 --help          # v2 兼容入口（%magic / !bash 子集）
+raku bin/rakuish --agent --help       # V3 Agent（结构化 op）
+```
+
+输入只有两类：`! git status` → argv 分词交给 `sys.exec`；
+其它（**含 `%` 开头**）→ Raku 表达式，失败就失败，不回退 shell。
+完整的 API、Agent op 与安全默认值见文末「API v3」一节和 `docs/SPEC-v3.md`。
+
+---
+
+> **以下为 v2 兼容入口的文档（LEGACY）**，对应 `bin/rakuish-v2` / `rakuish --v2`。
+> 默认入口不再使用这套语义。
 
 **双语言交互环境**：能跑 shell 脚本，也能执行 Raku 语句。**Linux 是正式目标平台；Windows 11 亦可用**
 （`Rakuish::Platform::Win32` 后端，边界见「目标平台」一节）。
@@ -108,7 +130,11 @@ RAKUISH_PARSER=legacy raku -Ilib t/e2e/55-api-v2.t     # 回退通道 + 开关�
 只作 shell 层（lexer / parser / expand）的**移植素材**，详见
 [`v/README.md`](v/README.md)。
 
-当前版本：**`0.32.0`**（以 `META6.json` 为准）。
+当前版本：**`0.33.0`**（以 `META6.json` 为准）。
+
+**主线状态**：Phase 0–4 + 5a 已落地 —— V3 是默认入口，v2 保留兼容入口；
+`META6.api` 仍为 `2`（顶层名提升与 `api = 3` 留到 5b 整体下线 v2 时）。
+V3 的双平台回归见文末「API v3」一节。下面这张表是 **v2 兼容栈**的状态：
 
 | 组件 | 状态 |
 |---|---|
@@ -238,16 +264,18 @@ RAKUISH_PARSER=legacy raku -Ilib t/e2e/55-api-v2.t     # 回退通道 + 开关�
 > 管道/重定向靠 `posix_spawn_file_actions_adddup2` 描述。
 > 压测：2400 次原生执行零失败。细节见 [`HANDOFF.md`](HANDOFF.md) §4.5。
 
-## 运行 REPL
+## 运行 REPL（v2 兼容入口）
 
-项目是"教学型"双语言 REPL，直接跑 `bin/rakuish` 即可（需要 tty / 真实尺寸的 pty）：
+> ⚠ **0.33.0 起 `bin/rakuish` 是 V3 入口**。下面这套 v2 双语言 REPL
+> 要用 `raku bin/rakuish --v2`（或直接 `raku bin/rakuish-v2`）启动。
+> V3 的用法见本文顶部「快速开始」。
 
 ```bash
 # 方式一：显式用 raku 跑（和开发环境一致，最稳）
-raku bin/rakuish
+raku bin/rakuish --v2
 
-# 方式二：加可执行位后直接跑（已加好）
-./bin/rakuish
+# 方式二：直接跑兼容入口
+./bin/rakuish-v2
 ```
 
 模块搜索路径按脚本自身位置推算，所以从任意目录调用都能找到 `lib/`，不依赖当前工作目录。
@@ -673,13 +701,17 @@ say $p.history;           # /home/zby/.xxx  ← 是路径，不是历史内容
 
 ---
 
-## API v3：Raku 原生命令引擎（并行迁移期，0.32.0）
+## API v3：Raku 原生命令引擎（**默认入口**，0.33.0）
 
-> 方向说明见 [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md)。
-> **V3 已落地 Phase 1–4**：Sys 文件 / 进程 API、Command 注册表、DSL 短命令、
-> 无 magic 的 Raku 原生 REPL，以及类型化 Agent + 默认安全 Sandbox。
-> **v2 的 `bin/rakuish` 行为未变**；V3 有三个独立入口（`rakuish-v3` REPL、
-> `rakuish-agent` Agent 服务），Phase 5 删除 legacy 时才收口。
+> 方向说明见 [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md)，
+> 规格真值见 [`docs/SPEC-v3.md`](docs/SPEC-v3.md)。
+> **V3 已落地 Phase 1–4 + 5a**：Sys 文件 / 进程 API、Command 注册表、DSL 短命令、
+> 无 magic 的 Raku 原生 REPL、类型化 Agent + 默认安全 Sandbox，以及入口收口。
+>
+> `bin/rakuish` 现在就是 V3 默认入口；原 v2 启动器保留为 `bin/rakuish-v2`
+> （`rakuish --v2` 转发），`bin/rakuish-v3` 仍作为旧别名可用。
+> `rakuish --agent` 转发到 `bin/rakuish-agent`。**整体下线 v2（5b）待试用后确认**，
+> 届时才会把 `Rakuish::V3::*` 提升为顶层名、把 `api` 提到 `3`。
 
 v3 不再实现 bash 子集：命令就是 Raku 函数，路径就是 `IO::Path`，
 外部命令只接 argv 数组。`Sys` 是**会话级**对象，`cwd` / `env` 不改进程全局。
@@ -725,7 +757,7 @@ say $p.out if $p.ok;                              # Result.Bool 可直接短路
 
 ### Phase 3：输入只有两类（0.31.0）
 
-`bin/rakuish-v3` 是独立入口（v2 的 `bin/rakuish` 行为未变）：
+默认入口 `bin/rakuish` 就是这套会话（`bin/rakuish-v3` 保留为旧别名）：
 
 ```text
 > sys.read('README.md')                  # Raku 表达式
@@ -757,7 +789,7 @@ $registry.register(BuiltinCommand.new(:cmd-name<double>,
     :handler(-> $s, $x { $x * 2 })));
 ```
 
-每个命令的 `CommandSpec` 可生成 JSON Schema，Phase 4 的 Agent 工具面直接复用。
+每个命令的 `CommandSpec` 可生成 JSON Schema，Phase 4 的 Agent 工具面即由此复用。
 
 ### Phase 4：类型化 Agent + 默认安全 Sandbox（0.32.0）
 
@@ -787,9 +819,27 @@ $ printf '{"id":1,"token":"SECRET","op":"write_file","path":"a.txt","content":"h
 传输：`--mode jsonl`（默认，stdin/stdout）或 `--mode tcp`（只绑回环）。
 启动信息（含 token）只打印到 stderr，不污染 stdout 的 JSONL 协议。
 
-**验收**：`raku -Ilib t/v3/*.t`（73 + 36 + 49 + 62 + 56 + 96 条）在 Windows 与 Linux 均全绿，
-`t/51` / `t/52` 全绿；本轮 `bash tools/run-all.sh`（50 个 `.t`）**问题总数 0**。
-v2 的 `61-spec-e2e.t` S-403 是**既有偶发 flaky**（此前多轮出现过 2 条失败，
-本轮未触发），与 V3 无关，详见 `HANDOFF.md` §12.3。
+### Phase 5a：入口收口 + v2 兼容入口（0.33.0）
 
-**后续**：Phase 5 删除 legacy、顶层名提升、`api` 提到 `3`、重写 SPEC / README。
+| 入口 | 用途 |
+|---|---|
+| `bin/rakuish` | **默认 V3**：REPL / `-e` / Raku 脚本 |
+| `bin/rakuish --v2 [args...]` | 转发到 v2 兼容入口（stdio 继承、退出码带回） |
+| `bin/rakuish --agent [args...]` | 转发到 V3 Agent |
+| `bin/rakuish-v2` | 原 v2 启动器完整副本（`--json` / `--daemon` / `%magic` / `!` bash 子集） |
+| `bin/rakuish-v3` | V3 旧别名，保留可用 |
+
+默认入口**不猜参数形态**自动转发：哪一层由用户显式写出，避免把 `auto-shell`
+换成「猜入口」。`t/v3/07-entrypoints.t` 双平台守护两入口隔离。
+V3 规格在 `docs/SPEC-v3.md`；`SPEC.md` 已标记为 v2 LEGACY。
+
+**5b 未做**（等产品试用后再定）：删除 `Parser` / `Pipeline` / `Shell::*` /
+`rakuish-sh` / daemon、顶层名提升、`api = 3`、重写 SPEC / README。
+5a 不做顶层名提升是因为 `Rakuish::Result` 等名字仍被 v2 占用，
+此时提升会覆盖 v2 的类、弄坏刚承诺保留的兼容入口，详见 `ADR-0001 §2.4`。
+
+**验收**：`raku -Ilib t/v3/*.t`（73 + 36 + 49 + 62 + 56 + 96 + **64** 条 = 436）
+在 Windows 与 Linux 均全绿，`t/51` / `t/52` 全绿；`bash tools/run-all.sh`
+共 51 个 `.t`（v2 44 + V3 7），本轮实测见 `HANDOFF.md` §13。
+v2 的 `61-spec-e2e.t` S-403 是**既有偶发 flaky**（此前多轮出现过 2 条失败），
+与 V3 无关，详见 `HANDOFF.md` §12.3；判断回归比对**失败清单**而非问题总数。

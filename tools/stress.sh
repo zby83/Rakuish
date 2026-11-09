@@ -69,7 +69,7 @@ for f in ${1:-stress/[0-9]*.rakuish}; do
   mkdir -p "$SAND"
 
   t0=$(date +%s%N)
-  TMPDIR=$SAND "$R" -I "$ROOT/lib" "$ROOT/bin/rakuish" "$ROOT/$f" \
+  TMPDIR=$SAND "$R" -I "$ROOT/lib" "$ROOT/bin/rakuish-v2" "$ROOT/$f" \
       >"$OUTDIR/$n.out" 2>"$OUTDIR/$n.err"
   rc=$?
   t1=$(date +%s%N)

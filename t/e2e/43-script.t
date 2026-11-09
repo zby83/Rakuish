@@ -25,7 +25,7 @@ plan 24;
 
 my $root = repo-root();
 my @base = ($*EXECUTABLE.Str, '-I', $root.add('lib').Str,
-            $root.add('bin/rakuish').Str);
+            $root.add('bin/rakuish-v2').Str);
 
 sub run-file(Str $src, *@args) {
     my $f = $*TMPDIR.add("rk-{$*PID}-{(1000..9999).pick}.rakuish");

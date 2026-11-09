@@ -13,15 +13,18 @@ sub repo-root(--> IO::Path) {
     }
 }
 
-# 启动器冒烟：bin/rakuish 这个给用户跑的入口得一直存在、可执行、
+# 启动器冒烟：bin/rakuish（V3 默认入口）得一直存在、可执行、
 # 首行是 shebang、且语法检查通过（两实现分别跑各自的那份 raku）。
+# Phase 5a 起还要锁住 v2 兼容入口 bin/rakuish-v2 仍在且语法正确 ——
+# 用户还没决定整体下线 v2，这条回归线不能少。
 # 注意：真正的"读终端"那段靠 Prompt，只能在 pty 里人工/集成冒烟，
 # 这里只锁住"启动器本身没坏"这条 cheapest 的回归线。
 
 my $proj = repo-root();                       # 向上找 META6.json，与目录层级解耦
 my $bin  = $proj.add('bin/rakuish');
+my $bin2 = $proj.add('bin/rakuish-v2');
 
-plan 4;
+plan 6;
 
 ok  $bin.e,                    'bin/rakuish 存在';
 # Windows 没有 x 位，且 Rakudo 的 IO::Path.x 在 Windows 上会抛
@@ -36,3 +39,8 @@ ok  $first.starts-with('#!'),  '首行是 shebang';
 my $proc = run($*EXECUTABLE.Str, '-c', $bin.Str, :out, :err);
 my $rc   = $proc.exitcode;
 ok  $rc == 0,                  "raku -c 语法检查通过 (rc={$rc})";
+
+ok  $bin2.e,                   'v2 兼容入口 bin/rakuish-v2 仍存在';
+my $proc2 = run($*EXECUTABLE.Str, '-c', $bin2.Str, :out, :err);
+my $rc2   = $proc2.exitcode;
+ok  $rc2 == 0,                 "v2 兼容入口 raku -c 语法检查通过 (rc={$rc2})";

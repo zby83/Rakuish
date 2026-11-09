@@ -1,7 +1,7 @@
 # ADR-0001：Rakuish 不再实现 bash / POSIX 子集（API v3）
 
 - **日期**：2026-11-09
-- **状态**：Accepted（Phase 0–4 已落地，Phase 5 待续）
+- **状态**：Accepted（Phase 0–4 + **5a** 已落地；**5b 待用户试用后确认**，见 §2.4）
 - **依据**：`docs/DESIGN-RAKU-NATIVE.md`、`docs/REVIEW-2026-11-09.md`
 - **影响范围**：命令语言底座、文件 / 进程 API、REPL、脚本、Agent 接口
 
@@ -68,11 +68,38 @@ Rakuish::V3::Sys           会话级 cwd / env / root / resolve / try-op
 ```
 
 - 与 v2 完全隔离，`META6.provides` 追加条目即可加载；
-- `api` 字段暂保持 `2`：在 Phase 5 删除 legacy、顶层名提升完成前，把 `api` 改成 `3`
-  会让依赖方以为 v2 已经消失；
-- Phase 5 再把 `Rakuish::V3::*` 提升为 `Rakuish::*`、`api = 3`、重写 SPEC / README。
+- `api` 字段保持 `2`：在 5b 删除 legacy、顶层名提升完成前，把 `api` 改成 `3`
+  会让依赖方以为 v2 已经消失（且 `t/e2e/55-api-v2.t` 有硬断言）；
+- 顶层名提升与 `api = 3` 归 **5b**，前提是先整体下线 v2，见 §2.4。
 
 这是**并行迁移**而不是「半吊子兼容层」：V3 不复用任何 v2 语义，也不接受 shell 字符串。
+
+### 2.4 Phase 5 拆分决策（2026-11-09 产品确认）
+
+产品指令：「开 P5，**保留一个兼容入口**，等我做好试试再说整体下线 v2 的事」。
+因此原路线表里「Phase 5 = 删除 legacy + 顶层名提升 + `api = 3`」这个**原子步骤拆成两步**：
+
+| | 范围 | 状态 |
+|---|---|---|
+| **5a（本轮，0.33.0）** | `bin/rakuish` 收口为 V3 默认入口（REPL / `-e` / Raku 脚本）；原启动器原样保留为 `bin/rakuish-v2`，只能显式 `rakuish --v2` 进入；`--agent` 转发 Agent；`SPEC-v3.md` 成为 V3 规格真值、`SPEC.md` 标 legacy；README 主次对调；`t/v3/07-entrypoints.t` 双平台锁住两入口隔离 | ✅ |
+| **5b（待产品确认）** | 删除 `Parser` / `Pipeline` / `Shell::*` / `rakuish-sh` / daemon 与 v2 测试；`Rakuish::V3::*` 提升为 `Rakuish::*`；`META6.api = 3`；重写 `SPEC.md` / README；v2 兼容入口是否保留另议 | ⏳ |
+
+**为什么 5a 不做顶层名提升**：v2 兼容入口仍在，顶层命名空间已被占用 ——
+`Rakuish::Result`（v2）、`Rakuish::REPL::*` 下 8 个 v2 子模块、
+`Rakuish::Config` / `Eval` / `Loop` / `Script` 等都与 V3 目标名冲突。
+此时把 `Rakuish::V3::Result` 提升成 `Rakuish::Result` 会**直接覆盖 v2 的类**，
+把刚承诺保留的兼容入口弄坏；只提升无冲突的那几个又会让同一套 API 出现两个名字。
+所以 5b 必须与「删 v2」同批原子完成，5a 继续用 `Rakuish::V3::*`。
+
+**为什么 `api` 仍是 `2`**：`api` 描述的是**发行版对外契约**。5a 之后 v2 代码、
+v2 兼容入口、v2 的 44 个 `.t` 都还在仓库里且可运行；写 `api = 3` 等于向 zef / 依赖方
+宣称 v2 已消失，是虚假宣称。`api = 3` 与顶层名提升、legacy 删除一起在 5b 落地。
+
+**v2 兼容入口的硬契约**（`t/v3/07-entrypoints.t` 守护）：
+`bin/rakuish-v2` 是原 `bin/rakuish` 的完整副本（仅同步版本常量），
+`run <脚本>` / `<脚本>` / `--json` / `--daemon` / `%magic` / `!` bash 子集全部可用；
+默认入口**不猜参数形态**自动转发——「输入落到哪一层永远明确」是 V3 的承诺，
+猜测参数形态等于把 `auto-shell` 换成「猜入口」。
 
 ### 2.3 `%magic` 全删的归属与边界（Phase 3 决策）
 
@@ -101,7 +128,7 @@ Rakuish::V3::Sys           会话级 cwd / env / root / resolve / try-op
 会把成对的 `` `cmd` `` 静默转成 shell 捕获，等于把第二套语言偷带进 V3。V3 只复用
 纯 Raku 逻辑的 `Rakuish::Incomplete::is-incomplete`（多行续行）。
 
-## 3. Phase 1–2 已落地的范围与当时明确不做的事
+## 3. Phase 1–4 已落地的范围与当时明确不做的事
 
 **做**：
 
@@ -121,7 +148,7 @@ Rakuish::V3::Sys           会话级 cwd / env / root / resolve / try-op
 |---|---|
 | ~~`Rakuish::DSL`、`Command` 注册表、V3 REPL~~ | ✅ 已于 Phase 3（0.31.0）落地；决策见 §2.3、路线见 §4 |
 | ~~JSON-RPC 结构化 op、`Sandbox`、token、审计~~ | ✅ 已于 Phase 4（0.32.0）落地 |
-| 删除 `Parser` / `Pipeline` / `Shell::*` / `rakuish-sh` | Phase 5；会与已合入的 P0 修复及 v2 测试冲突，需整体下线 |
+| 删除 `Parser` / `Pipeline` / `Shell::*` / `rakuish-sh` | **5b**；用户要求先保留 v2 兼容入口试用，整体下线待确认，见 §2.4 |
 | `read` 的流式 / `:lines` 惰性读取、非法 UTF-8 替换策略 | Phase 2；本轮用 `max-bytes` 上限 + 明确异常兜住，不静默截断 |
 | 完整 glob（`**`、字符集、brace） | Phase 2；本轮只支持 `*` / `?` 的基础匹配 |
 | 符号链接中间目录的逐级沙箱校验 | Phase 4 `Sandbox`；本轮只校验路径本身是链接时的解析目标 |
@@ -139,7 +166,8 @@ Rakuish::V3::Sys           会话级 cwd / env / root / resolve / try-op
 | 2 | `Sys::Proc`（argv / stream / timeout / cancel） | ✅ 本轮（0.30.0） |
 | 3 | `Rakuish::V3::{DSL, Command, REPL::Session}` + `bin/rakuish-v3`；`%magic` 全删、`!` 只做 argv | ✅ 本轮（0.31.0） |
 | 4 | Agent 类型化 op + `Sandbox`（root / token / allowlist / 审计）+ JSONL / TCP | ✅ 本轮（0.32.0） |
-| 5 | 删除 legacy、顶层名提升、`api = 3`、重写 README / SPEC / META6 | ⏳ |
+| 5a | 默认入口收口为 V3、`bin/rakuish-v2` 兼容入口、`--agent` 转发、`SPEC-v3.md`、README 主次对调 | ✅ 本轮（0.33.0） |
+| 5b | 删除 legacy、顶层名提升、`api = 3`、重写 SPEC / README（**等产品试用后确认**） | ⏳ 见 §2.4 |
 
 ## 5. 后果
 
@@ -151,19 +179,25 @@ Rakuish::V3::Sys           会话级 cwd / env / root / resolve / try-op
 
 **代价 / 风险**
 
-- 短期内仓库里同时存在 v2 与 V3 两套 API，文档必须明确标注哪套是主线；
+- 5a 之后**默认入口已是 V3**，但仓库里仍并存 v2 代码与兼容入口；文档必须明确标注
+  哪套是主线（README 顶部路线提示 + `SPEC-v3.md` 为 V3 真值、`SPEC.md` 标 legacy）；
 - Phase 3 改 REPL 会动到 `%magic` / `auto-shell` 等用户习惯；**产品已于 2026-11-09
   确认「严格设计 + 全删 magic + `repl` 对象 + 快捷键」**，迁移成本与边界见 §2.3；
-- Phase 5 删除 legacy 前，现有 42 个 `.t` 与 bash 对拍工具仍在维护成本里。
+- 5b 删除 legacy 前，v2 的 44 个 `.t`、bash 对拍工具与 daemon 仍在维护成本里；
+  v2 `61-spec-e2e.t` 的 S-403 偶发 flaky 也随之下线，5a 不单独修它。
 
-## 6. 验收口径（Phase 1–4）
+## 6. 验收口径（Phase 1–5a）
 
 - `raku -Ilib t/v3/*.t`：Windows 与 Linux 均 `not ok = 0`；
   （01 文件 API 73 / 02 会话语义 36 / 03 进程 API 49 /
-  04 DSL+Command 62 / 05 REPL 会话 56 / 06 Sandbox+Agent 96 条）；
-- `bash tools/run-all.sh`：V3 新增的 `t/v3/*.t` 必须稳定全绿；**Phase 4 本轮实测
-  50 个 `.t` 问题总数 0**。v2 全套另有**既有偶发 flaky**（`61-spec-e2e.t` S-403，
-  Linux 上曾连跑 3 次 2 失败 1 通过，详见 HANDOFF §12.3），本轮未触发；
+  04 DSL+Command 62 / 05 REPL 会话 56 / 06 Sandbox+Agent 96 /
+  07 入口收口 64 条）；
+- `t/v3/07-entrypoints.t` 额外钉住：默认入口无 magic / 无 auto-shell、
+  `!` argv 原样、Raku 脚本无 `Out[n]`、v2 兼容入口脚本 / `!echo` 仍可用、
+  转发继承 stdio 与退出码、四个入口版本常量与 META6 一致、`api` 仍为 2；
+- `bash tools/run-all.sh`：V3 新增的 `t/v3/*.t` 必须稳定全绿；Phase 4 / 5a 的
+  实测数字见 HANDOFF §12–13。v2 全套另有**既有偶发 flaky**（`61-spec-e2e.t`
+  S-403，Linux 上曾连跑 3 次 2 失败 1 通过，详见 HANDOFF §12.3）；
   因此验收仍以「失败清单不新增」为准，而不是只看「问题总数」这个数字；
 - `META6.json` 版本按 semver 递增，`provides` 覆盖所有新模块；
 - 每个新增能力有对应 `.t`；断言同时包含正向（必须含 Y）与反向（不得含 X）。

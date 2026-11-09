@@ -1,6 +1,12 @@
-# Rakuish 语法 SPEC（v0.2 / API v2）
+# Rakuish 语法 SPEC（v0.2 / API v2 · **LEGACY**）
 
-> **本文件是唯一真值。** 测试用例的 `expected` 必须能在这里找到对应条款（编号 `S-xx`）；
+> ⚠ **自 0.33.0（Phase 5a）起，本文件只描述 v2 兼容入口 `bin/rakuish-v2` 的语法。**
+> 默认入口 `bin/rakuish` 已是 V3（Raku 原生，无 bash 子集 / 无 `%magic`），
+> 它的唯一真值是 [`docs/SPEC-v3.md`](docs/SPEC-v3.md)；两者语义互不复用。
+> v2 栈计划在 Phase 5b 整体下线（**待产品试用后确认**），届时本文件应删除或改写。
+> 见 [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) §2.4。
+
+> **在 v2 范围内，本文件仍是唯一真值。** 测试用例的 `expected` 必须能在这里找到对应条款（编号 `S-xx`）；
 > SPEC 里没有的构造，测试直接断言 `X::Rakuish::Unsupported`。
 > 与 bash/POSIX 的差异不是"还没做"，而是**明确的设计决定**——见 §9 不支持的构造。
 

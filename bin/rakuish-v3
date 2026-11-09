@@ -17,10 +17,10 @@
 # Session.key-bindings() / handle-key() 接入；本脚本是最小可运行驱动，
 # 便于 CI、管道和脚本使用。
 
-use lib $?FILE.IO.dirname.IO.parent.add('lib');
+use lib $?FILE.IO.parent.parent.add('lib');   # 不用 .dirname：Windows 上会丢盘符
 use Rakuish::V3::REPL::Session;
 
-my constant VERSION = '0.32.0';   # 与 META6.json 同步
+my constant VERSION = '0.33.0';   # 与 META6.json 同步
 
 sub help-text(--> Str) {
     q:to/END/;
