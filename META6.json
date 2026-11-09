@@ -1,6 +1,6 @@
 ﻿{
   "name": "Rakuish",
-  "version": "0.33.1",
+  "version": "0.33.2",
   "api": "2",
   "auth": "zef:skyter10086",
   "description": "Raku 原生的命令与脚本环境。默认入口 bin/rakuish 已是 V3：Raku 表达式 + ! argv、会话级 Sys 文件 / 进程 API、DSL 短命令、可扩展 Command 注册表、无 magic 的 REPL、类型化 Agent 与默认安全 Sandbox；v2 双语言 REPL（! bash 子集 + %magic）保留为 bin/rakuish-v2 兼容入口（--v2），见 SPEC-v3.md / SPEC.md 与 docs/ADR-0001-raku-native.md。",

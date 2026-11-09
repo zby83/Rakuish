@@ -130,7 +130,7 @@ RAKUISH_PARSER=legacy raku -Ilib t/e2e/55-api-v2.t     # 回退通道 + 开关�
 只作 shell 层（lexer / parser / expand）的**移植素材**，详见
 [`v/README.md`](v/README.md)。
 
-当前版本：**`0.33.1`**（以 `META6.json` 为准）。
+当前版本：**`0.33.2`**（以 `META6.json` 为准）。
 
 **主线状态**：Phase 0–4 + 5a 已落地 —— V3 是默认入口，v2 保留兼容入口；
 `META6.api` 仍为 `2`（顶层名提升与 `api = 3` 留到 5b 整体下线 v2 时）。

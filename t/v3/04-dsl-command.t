@@ -28,7 +28,7 @@ is $spec.params[0].name, 'path', '参数名 path';
 ok $spec.params[0].required, 'path 必填';
 my $schema = $spec.to-json-schema;
 is $schema<type>, 'object', 'schema type = object';
-ok $schema<required>.contains('path'), 'schema required 含 path';
+ok 'path' (elem) $schema<required>, 'schema required 含 path';
 is $schema<properties><path><type>, 'string', 'path 映射为 string';
 is $reg.to-json-schema.elems, 13, '注册表整体 schema 列表';
 ok $spec.to-hash<summary>.chars > 0, 'spec 可序列化';

@@ -2558,7 +2558,7 @@ Shell::* 是用 Raku 实现的 bash 子集；v3 让 Raku 直接成为命令与�
 
 ---
 
-## 13. Phase 5a：入口收口（2026-11-09，0.33.0 → 0.33.1）
+## 13. Phase 5a：入口收口（2026-11-09，0.33.0 → 0.33.2）
 
 > 用户要求：**保留一个兼容入口，等试用后再决定整体下线 v2**。
 > 因此 Phase 5 拆成 5a（本节，已做）与 5b（待确认）。
@@ -2615,7 +2615,7 @@ Shell::* 是用 Raku 实现的 bash 子集；v3 让 Raku 直接成为命令与�
 | `t/v3/07-entrypoints.t` | 68 条，Windows / Linux 双平台全绿 |
 | `t/v3/*.t` 全七份 | 73 + 36 + 49 + 62 + 56 + 96 + 68 = **440** 条，双平台 `not ok` 0 |
 | `t/51` / `t/52` | 全绿（`t/52` 73 个模块全部可 require） |
-| 四入口版本一致 | `bin/rakuish`、`--v2`、`bin/rakuish-v3`、`bin/rakuish-agent` 均 `0.33.1` |
+| 四入口版本一致 | `bin/rakuish`、`--v2`、`bin/rakuish-v3`、`bin/rakuish-agent` 均 `0.33.2` |
 | v2 受影响用例 | `t/e2e/14`、`43`、`50`、`52`、`t/engine/45`、`t/e2e/55`、`t/51` 全绿（`52` 在 Windows 按既有规则 SKIP） |
 | `bash tools/run-all.sh`（51 个 `.t` = v2 44 + V3 7） | V3 七个 + 全部 v2 通过；**问题总数 2，全部来自既有 flaky `61-spec-e2e.t` S-403**，失败清单与前几轮完全一致，无新增回归 |
 
@@ -2641,6 +2641,19 @@ Shell::* 是用 Raku 实现的 bash 子集；v3 让 Raku 直接成为命令与�
 
 > 保留的粗糙面（有意为之）：`prefix:<-->` 的候选列表会原样显示，因为那是 Rakudo 的
 > 原始诊断信息，V3 不裁剪编译器报错。若将来要按 `--verbose` 分级，属独立改动。
+
+### 13.6 0.33.2：`zef install .` 输出里的两条告警
+
+装包时的 `Potential difficulties` 与一条测试期告警，都是真问题：
+
+| 告警 | 根因 | 处理 |
+|---|---|---|
+| `Redeclaration of symbol '$t0'` / `'$aborted'` at `Engine/Pipeline:169,173` | P0 修复合并时把两版护栏代码拼在了一起：`wait-external` 里**前一组 `$t0` / `$aborted` / `$stop-watch` 声明完全被后面的重复声明遮蔽**，`$stop-watch` 从未被使用 —— 纯死代码 | 删掉被遮蔽的那组与过期注释，把两段说明合并成一段；`raku -c` 不再有告警 |
+| `Calling '.contains' on a List` at `t/v3/04-dsl-command.t:31` | `$schema<required>` 是 JSON 数组（List），`.contains` 是 Str 语义，Raku 会提示改用 `(elem)` | 改成 `'path' (elem) $schema<required>` |
+
+> 这两条不影响功能（装包成功、测试全绿），但 `zef install` 会把它们打给**终端用户**看，
+> 属于观感缺陷，且第一条掩盖了「护栏到底用的哪组变量」这个真问题。
+> 教训：合并补丁后要跑一次 `raku -c` 看 stderr，`Potential difficulties` 是免费的自检信号。
 
 ---
 

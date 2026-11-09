@@ -153,19 +153,14 @@ our sub wait-external($ex, $ph, Str $sink --> ExitStatus) is export {
     my Int $limit   = ($env-limit.defined && $env-limit.Str.trim.chars) ?? $env-limit.Int !! 64 * 1024 * 1024;
     my Int $timeout = ($env-time.defined  && $env-time.Str.trim.chars)  ?? $env-time.Int  !! 60;
 
-    # ⚠ 只允许**主线程**调 plat.wait：RV/Proc 的 wait 不是线程安全的，
-    # 两个线程同时 wait 同一个 close 之间的临界区会偶发拿到空的退出码（实测 3 次 1 次）。
-    # 所以监控线程只做两件事：量临时文件大小、超限时 terminate —— 从不 wait。
-    my Instant $t0 = now;
-    my Bool $aborted = False;
-    my Bool $stop-watch = False;
-    # ⚠ 线程方向是反的：不能让工作线程 sleep、主线程 waitpid。
+    # ⚠ plat.wait **不是线程安全的**：两个线程同时 wait 同一个句柄，临界区会偶发
+    # 拿到空的退出码（实测 3 次 1 次）。所以下面只有工作线程一个人 wait。
+    # ⚠ 线程方向也不能反过来：不能让工作线程 sleep、主线程 waitpid。
     # MoarVM 的事件循环跑在主线程，主线程一旦阻塞在 waitpid 上：
     #   · start 的任务根本派发不出去（线程不会被创建）；
     #   · 侥幸起来的线程再 sleep 也会卡死（定时器要靠主线程的 loop 推进）。
-    # 实测这两种写法都让护栏「静默失效」，ping 跑满 30 次无人管。
-    # 所以：**工作线程负责 wait，主线程负责 sleep + 量文件 + 超限 terminate**，
-    # 并且全程只有工作线程一个人调 plat.wait（wait 非线程安全）。
+    # 实测那种写法让护栏「静默失效」（ping 跑满 30 次无人管）。
+    # 所以：**工作线程负责 wait，主线程负责 sleep + 量文件 + 超限 terminate**。
     my Instant $t0 = now;
     my $sink-io = $sink.IO;
     my $plat = $ex.plat;

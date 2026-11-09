@@ -20,7 +20,7 @@
 use lib $?FILE.IO.parent.parent.add('lib');   # 不用 .dirname：Windows 上会丢盘符
 use Rakuish::V3::REPL::Session;
 
-my constant VERSION = '0.33.1';   # 与 META6.json 同步
+my constant VERSION = '0.33.2';   # 与 META6.json 同步
 
 sub help-text(--> Str) {
     q:to/END/;
