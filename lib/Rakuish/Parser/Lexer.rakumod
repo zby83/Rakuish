@@ -229,6 +229,12 @@ our sub lex(Str $src --> List) is export {
             add-lit($c, $cl, $cc); $i++; $col++; next;
         }
 
+        # `[[ ... ]]` 是 bash 的条件表达式，SPEC §9 明确不支持；
+        # 单个 `[` 仍是 test 的别名，不能误伤，所以只在命令起始位置看紧跟的第二个 `[`
+        if $c eq '[' && ($i + 1 < $n) && @ch[$i + 1] eq '[' && $cmd-start {
+            unsupported($src, $cl, $cc, 'conditional expression [[ ]]', '用 test / [ ... ]')
+        }
+
         if $c eq '(' { unsupported($src, $cl, $cc, "subshell '( )'") }
         if $c eq ')' { unsupported($src, $cl, $cc, "subshell '( )'") }
 

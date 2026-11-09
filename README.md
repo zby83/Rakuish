@@ -41,8 +41,9 @@ shell 语义（展开 / 管道 / heredoc / glob / 算术）在**独立的引擎�
 | 回退通道 | `RAKUISH_PARSER=legacy`（别名 `v1`）⇒ 旧栈原样接管 |
 | 开关优先级 | 环境变量 > `%config<parser>` > 默认 `new` |
 
-v2 起 `run-shell-line` 默认走新栈；旧栈代码整条保留，v1 老测试整体移入
-`t/legacy/`（不参与默认验收），回退通道仍可一键跑。**语法真值只看 [`SPEC.md`](SPEC.md)**——
+v2 起 `run-shell-line` 默认走新栈；旧栈代码整条保留，v1 老测试已下线
+（`t/legacy/` 于 v0.27.3 删除，值得留的语义按 SPEC 重写进 `t/e2e/68-spec-andor-session.t`），
+回退通道仍可一键跑同一套件。**语法真值只看 [`SPEC.md`](SPEC.md)**——
 v2 不与 bash 对齐：`$(( ))` / `${a:-b}` / 子 shell 等构造明确不支持，需要计算请用
 Raku 表达式或对象管道。
 
@@ -78,14 +79,17 @@ Engine 细分：
 | L1 解析器 | `t/parser/` | 纯函数：词法、自动 glob、`$?`/`$$`/`$0` |
 | L2 引擎+内建 | `t/engine/` | 内建命令、分发与打印、中断、管道挂死回归 |
 | L3 平台后端 | `t/platform/` | Platform 契约、用户配置、argv 策略 |
-| L4 端到端 | `t/e2e/` | 真实进程、单进程模型、栈开关、API 契约 |
-| — | `t/legacy/` | v1 对拍与旧栈语义细节，**不参与默认验收** |
+| L4 端到端 | `t/e2e/` | 真实进程、单进程模型、栈开关、API 契约、链语义（`68-spec-andor-session`） |
+
+> **v1 老单已下线**：`t/legacy/` 在本版删除。去向逐条写在
+> `t/e2e/68-spec-andor-session.t` 的文件头（保留 / 按 §9 淘汰各自对应哪个老文件）。
 
 跑法：
 
 ```bash
-bash tools/run-all.sh             # v2：L1-L4（默认验收）
-bash tools/run-all.sh --legacy    # 连 t/legacy 一起跑（改回退通道时用）
+bash tools/run-all.sh                                # v2：L1-L4（默认验收）
+RAKUISH_PARSER=legacy raku -Ilib t/e2e/54-new-stack.t  # 回退通道冒烟
+RAKUISH_PARSER=legacy raku -Ilib t/e2e/55-api-v2.t     # 回退通道 + 开关优先级
 ```
 
 

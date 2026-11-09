@@ -7,17 +7,19 @@
 #   t/engine/     L2 引擎 + 内建
 #   t/platform/   L3 平台后端
 #   t/e2e/        L4 端到端（真实进程）
-#   t/legacy/     v1 老单（对拍 bash、旧栈语义细节）—— **不参与默认验收**
 #
-# 默认只跑前四层（v2 真值）；改回退通道或排查 v1 行为时才跑 legacy：
-#   RAKUISH_PARSER=legacy bash tools/run-all.sh --legacy
+# t/legacy/ 已下线（v0.27.3）：其中值得留的语义用例已按 SPEC 重写进
+# t/e2e/68-spec-andor-session.t，其余（bash 对拍、ls 着色、$(( )) 算术、
+# 双后端委托等）按 SPEC §9「明确不支持」淘汰。
+# 回退通道只剩冒烟覆盖（SPEC 测试断言的是 v2 真值，legacy 下本就不该全绿）：
+#   RAKUISH_PARSER=legacy raku -Ilib t/e2e/54-new-stack.t
+#   RAKUISH_PARSER=legacy raku -Ilib t/e2e/55-api-v2.t
 #
 # ⚠ 退出码和 not ok 计数必须一起看：测试崩在中途时 not ok 计数是 0 但退出码非 0，
 #   只看计数会把"测试崩了"当成"全绿"。
 #
 # 用法：
-#   bash tools/run-all.sh            # v2 全套（默认）
-#   bash tools/run-all.sh --legacy   # 顺带跑 t/legacy
+#   bash tools/run-all.sh            # v2 全套（默认，L1-L4）
 
 _here="$(cd "$(dirname "$0")" && pwd)"
 source "$_here/env.sh"          # 统一探测 raku（并塞进 PATH，供 shebang 用）
@@ -25,9 +27,6 @@ cd "$_here/.." || exit 1
 
 R=$RAKU
 mkdir -p tmp
-
-WITH_LEGACY=0
-[ "$1" = "--legacy" ] && WITH_LEGACY=1
 
 total=0
 : > tmp/all.log
@@ -53,13 +52,6 @@ for t in t/parser/*.t t/engine/*.t t/platform/*.t t/e2e/*.t t/[0-9]*.t; do
     [ -e "$t" ] || continue
     run_one "$t"
 done
-
-if [ "$WITH_LEGACY" -eq 1 ]; then
-    for t in t/legacy/*.t; do
-        [ -e "$t" ] || continue
-        run_one "$t"
-    done
-fi
 
 echo "-----------------------------------------" >> tmp/all.log
 echo "问题总数（not ok + 非零退出码 + 缺 TAP plan）: $total" >> tmp/all.log

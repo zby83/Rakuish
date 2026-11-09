@@ -175,8 +175,10 @@ class Executor is export {
                 my Str $conn = $cl.connectors.elems >= $i ?? $cl.connectors[$i - 1].Str !! 'semi';
                 # 中断后整条命令行都停：`a && b`、`a || b` 都不许再往下走
                 last if $last.interrupted;
-                if $conn eq 'and' && !$last.success { last }   # C-101
-                if $conn eq 'or'  &&  $last.success { last }   # C-102
+                # 短路只跳过**当前这条 pipeline**，后续连接符继续按左结合求值
+                # （S-604：`a && b || c` = `(a && b) || c`，a 失败时 b 跳过、c 仍要跑）
+                next if $conn eq 'and' && !$last.success;      # C-101
+                next if $conn eq 'or'  &&  $last.success;      # C-102
             }
             $last = self.run-pipeline($pl);
             # 每执行完一条 pipeline 就更新 $?；短路跳过的分支不执行，
