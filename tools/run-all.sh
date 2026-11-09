@@ -11,6 +11,11 @@
 # t/legacy/ 已下线（v0.27.3）：其中值得留的语义用例已按 SPEC 重写进
 # t/e2e/68-spec-andor-session.t，其余（bash 对拍、ls 着色、$(( )) 算术、
 # 双后端委托等）按 SPEC §9「明确不支持」淘汰。
+#
+# t/repl/ 与 t/shell/ 已删除（v0.27.4）：两者是 v1 老栈的单用例护栏，
+# 本脚本从未扫描它们 ⇒ legacy 下线后彻底成为孤儿。其中仍有价值的语义
+# 分别由 t/e2e/61-spec-e2e.t、68-spec-andor-session.t 与 t/engine|platform
+# 承接，其余随 SPEC §9 一并淘汰。
 # 回退通道只剩冒烟覆盖（SPEC 测试断言的是 v2 真值，legacy 下本就不该全绿）：
 #   RAKUISH_PARSER=legacy raku -Ilib t/e2e/54-new-stack.t
 #   RAKUISH_PARSER=legacy raku -Ilib t/e2e/55-api-v2.t
