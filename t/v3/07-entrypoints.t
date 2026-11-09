@@ -164,6 +164,14 @@ ok %pipe<out>.contains('"x y"'),        '! 的引号分词保留空格参数';
 nok %pipe<out>.contains('rakuish>'),    '管道下不打印交互提示符';
 nok %pipe<out>.contains('Out[4]'),      'exit 不会被渲染成假的表达式结果';
 
+# 把启动参数当 REPL 命令敲（用户实际踩过）：V3 不为此开魔法分支，
+# 但仍要给出「这是启动参数、请在 shell 里用」的提示，而不是只甩一段栈回溯。
+my %flag-in-repl = invoke($BIN, :stdin("--help\n1 + 1\n"));
+ok %flag-in-repl<out>.contains('提示:'),      '提示符里敲 --help 会给出提示';
+ok %flag-in-repl<out>.contains('启动参数'),   '提示明确说明 --help 是启动参数';
+ok %flag-in-repl<out>.contains('Out[1] = 2'), '提示之后 REPL 继续正常工作（失败格不占 Out 编号）';
+nok %flag-in-repl<out>.contains('rakuish> --help'), '没有把它偷偷当成 REPL 命令分发';
+
 # ── ③ v2 兼容入口 ────────────────────────────────────────────────
 my %h2 = invoke($BIN, '--v2', '--help');
 ok %h2<out>.contains('%magic'),   '--v2 的 help 仍描述 %magic';

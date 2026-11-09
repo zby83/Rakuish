@@ -130,7 +130,7 @@ RAKUISH_PARSER=legacy raku -Ilib t/e2e/55-api-v2.t     # 回退通道 + 开关�
 只作 shell 层（lexer / parser / expand）的**移植素材**，详见
 [`v/README.md`](v/README.md)。
 
-当前版本：**`0.33.0`**（以 `META6.json` 为准）。
+当前版本：**`0.33.1`**（以 `META6.json` 为准）。
 
 **主线状态**：Phase 0–4 + 5a 已落地 —— V3 是默认入口，v2 保留兼容入口；
 `META6.api` 仍为 `2`（顶层名提升与 `api = 3` 留到 5b 整体下线 v2 时）。
@@ -838,7 +838,7 @@ V3 规格在 `docs/SPEC-v3.md`；`SPEC.md` 已标记为 v2 LEGACY。
 5a 不做顶层名提升是因为 `Rakuish::Result` 等名字仍被 v2 占用，
 此时提升会覆盖 v2 的类、弄坏刚承诺保留的兼容入口，详见 `ADR-0001 §2.4`。
 
-**验收**：`raku -Ilib t/v3/*.t`（73 + 36 + 49 + 62 + 56 + 96 + **64** 条 = 436）
+**验收**：`raku -Ilib t/v3/*.t`（73 + 36 + 49 + 62 + 56 + 96 + **68** 条 = 440）
 在 Windows 与 Linux 均全绿，`t/51` / `t/52` 全绿；`bash tools/run-all.sh`
 共 51 个 `.t`（v2 44 + V3 7），本轮实测见 `HANDOFF.md` §13。
 v2 的 `61-spec-e2e.t` S-403 是**既有偶发 flaky**（此前多轮出现过 2 条失败），

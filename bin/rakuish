@@ -23,7 +23,7 @@
 use lib $?FILE.IO.parent.parent.add('lib');
 use Rakuish::V3::REPL::Session;
 
-my constant FALLBACK_VERSION = '0.33.0';   # 与 META6.json 同步（t/51 / t/55 守护）
+my constant FALLBACK_VERSION = '0.33.1';   # 与 META6.json 同步（t/51 / t/55 守护）
 
 # 注意：不要用 $?FILE.IO.dirname —— 它在 Windows 上返回 Str 且**丢掉盘符**
 # （C:/Users/... → /Users/...），从其它盘调用时会指到错误位置。
@@ -160,7 +160,9 @@ if @a.elems {
 # 管道下不打印任何提示符，保证 stdout 只有求值结果（CI / 脚本可安全 pipe）。
 my $tty = so try { $*IN.t };
 if $tty {
-    say 'Rakuish ' ~ meta-version() ~ ' · Raku 原生 REPL（--help 查看用法，--v2 回到旧栈）';
+    say 'Rakuish ' ~ meta-version() ~ ' · Raku 原生 REPL';
+    say '  输入即 Raku：1 + 1 / my $x = 1 / say "hi"；外部命令用 ! git status';
+    say '  启动参数在 shell 里用：rakuish --help / rakuish --v2（提示符里敲 --help 会当成 Raku 的 -- 运算符）';
 }
 
 my $session = Rakuish::V3::REPL::Session.new;
@@ -171,6 +173,12 @@ loop {
     my $r = $session.eval-line($line);
     my $text = $session.render($r);
     say $text if $text.chars;
+    # 最常见的误用：把启动参数当 REPL 命令敲。V3 不会为它开魔法分支
+    # （输入一律按 Raku 求值），但值得给一句提示，省掉读栈回溯。
+    if !$r.ok && $line.trim ~~ /^ '--' \w+ $/ {
+        say '提示: --help / --version / --v2 / --agent 是**启动参数**，要在 shell 里写 '
+          ~ '`rakuish --help`；提示符里输入一律按 Raku 求值，所以 `--help` 被当成 `--` 运算符。';
+    }
     last if $session.exit-requested;
 }
 exit $session.exit-code;

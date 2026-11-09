@@ -2558,7 +2558,7 @@ Shell::* 是用 Raku 实现的 bash 子集；v3 让 Raku 直接成为命令与�
 
 ---
 
-## 13. Phase 5a：入口收口（2026-11-09，0.33.0）
+## 13. Phase 5a：入口收口（2026-11-09，0.33.0 → 0.33.1）
 
 > 用户要求：**保留一个兼容入口，等试用后再决定整体下线 v2**。
 > 因此 Phase 5 拆成 5a（本节，已做）与 5b（待确认）。
@@ -2612,10 +2612,10 @@ Shell::* 是用 Raku 实现的 bash 子集；v3 让 Raku 直接成为命令与�
 
 | 口径 | 结果 |
 |---|---|
-| `t/v3/07-entrypoints.t` | 64 条，Windows / Linux 双平台全绿 |
-| `t/v3/*.t` 全七份 | 73 + 36 + 49 + 62 + 56 + 96 + 64 = **436** 条，双平台 `not ok` 0 |
+| `t/v3/07-entrypoints.t` | 68 条，Windows / Linux 双平台全绿 |
+| `t/v3/*.t` 全七份 | 73 + 36 + 49 + 62 + 56 + 96 + 68 = **440** 条，双平台 `not ok` 0 |
 | `t/51` / `t/52` | 全绿（`t/52` 73 个模块全部可 require） |
-| 四入口版本一致 | `bin/rakuish`、`--v2`、`bin/rakuish-v3`、`bin/rakuish-agent` 均 `0.33.0` |
+| 四入口版本一致 | `bin/rakuish`、`--v2`、`bin/rakuish-v3`、`bin/rakuish-agent` 均 `0.33.1` |
 | v2 受影响用例 | `t/e2e/14`、`43`、`50`、`52`、`t/engine/45`、`t/e2e/55`、`t/51` 全绿（`52` 在 Windows 按既有规则 SKIP） |
 | `bash tools/run-all.sh`（51 个 `.t` = v2 44 + V3 7） | V3 七个 + 全部 v2 通过；**问题总数 2，全部来自既有 flaky `61-spec-e2e.t` S-403**，失败清单与前几轮完全一致，无新增回归 |
 
@@ -2624,6 +2624,23 @@ Shell::* 是用 Raku 实现的 bash 子集；v3 让 Raku 直接成为命令与�
 > **从来就跑不起来**（报 `#!/usr/bin/env: No such file or directory`），只能 `raku bin/rakuish`。
 > 5a 把两个入口的 BOM 剥掉（`raku -c` 均 `Syntax OK`），`META6.json` 的 BOM 未动
 > （`JSON::Fast` 能解析，且不属于本轮范围）。
+
+### 13.5 0.33.1：REPL 里的「启动参数」误用（首个试用反馈）
+
+试用时在提示符里敲 `--help`，得到 `Cannot resolve caller prefix:<-->(List:D)`
+一长串候选列表。**这不是解析 bug**：V3 里提示符输入一律按 Raku 求值，
+`--help` 就是 `--` 前缀运算符 + 标识符，报错是正确语义。问题在**入门文案**：
+
+- 旧 banner 写着「（--help 查看用法，--v2 回到旧栈）」，等于诱导用户在提示符里敲启动参数；
+  现改为三行：一行标题 + 「输入即 Raku」示例 + **明确写出「启动参数在 shell 里用」**；
+- 新增一条针对性提示：某格求值失败、且整行正好是 `--<名字>` 时，追加
+  「`--help` / `--version` / `--v2` / `--agent` 是启动参数，要在 shell 里写 `rakuish --help`」。
+  **注意：这只是提示，不改变分派**——没有为 `--help` 开魔法分支，它照旧按 Raku 求值失败；
+- `t/v3/07-entrypoints.t` 加 4 条断言锁住：有提示、提示说明「启动参数」、提示后 REPL 仍正常、
+  且没有把它当 REPL 命令偷偷分发。
+
+> 保留的粗糙面（有意为之）：`prefix:<-->` 的候选列表会原样显示，因为那是 Rakudo 的
+> 原始诊断信息，V3 不裁剪编译器报错。若将来要按 `--verbose` 分级，属独立改动。
 
 ---
 

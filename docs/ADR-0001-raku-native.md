@@ -191,7 +191,7 @@ v2 兼容入口、v2 的 44 个 `.t` 都还在仓库里且可运行；写 `api =
 - `raku -Ilib t/v3/*.t`：Windows 与 Linux 均 `not ok = 0`；
   （01 文件 API 73 / 02 会话语义 36 / 03 进程 API 49 /
   04 DSL+Command 62 / 05 REPL 会话 56 / 06 Sandbox+Agent 96 /
-  07 入口收口 64 条）；
+  07 入口收口 68 条）；
 - `t/v3/07-entrypoints.t` 额外钉住：默认入口无 magic / 无 auto-shell、
   `!` argv 原样、Raku 脚本无 `Out[n]`、v2 兼容入口脚本 / `!echo` 仍可用、
   转发继承 stdio 与退出码、四个入口版本常量与 META6 一致、`api` 仍为 2；
