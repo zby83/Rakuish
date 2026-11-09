@@ -29,7 +29,7 @@ else {
 
 # ── S3：argv 原样透传（转义只在本层）─────────────────────────────
 my @argv = 'plain', 'has space', 'back\slash', 'trail\\', 'quote"inside';
-my @probe = ('C:\\rakudo\\bin\\raku.exe', '-e', 'for @*ARGS { .say }');
+my @probe = ($*EXECUTABLE.Str, '-e', 'for @*ARGS { .say }');
 
 # 用 raku 自己当探针：它按 MSVC 规则解析命令行，正好检验 @args 是否走样。
 # 注意：`-e` 之后的参数原样进 @*ARGS，不要再加 `--`（Rakudo 会把它也当成参数）。
@@ -56,7 +56,10 @@ my @probe = ('C:\\rakudo\\bin\\raku.exe', '-e', 'for @*ARGS { .say }');
                         IoSpec.pipe, IoSpec.pipe, IoSpec.inherit);
     my $out = $h.raw.out.slurp(:close);
     $plat.wait($h);
-    is-deeply $out.lines.List, ('a', 'b'), 'S3：空串参数被 Rakudo 丢弃（已知限制，文档已记录）';
+    # Win32 的 Rakudo 会丢空串；POSIX 上会原样保留 —— 断言按平台取期望值。
+    my @want = $plat.is-windows ?? ('a', 'b') !! ('a', '', 'b');
+    is-deeply $out.lines.List, @want.List,
+        'S3：空串参数行为与平台一致（Win32 Rakudo 丢弃，已知限制）';
 }
 
 done-testing;

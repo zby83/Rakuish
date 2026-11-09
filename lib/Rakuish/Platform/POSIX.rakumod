@@ -27,6 +27,31 @@ our class POSIX is export is Base {
         Nil;
     }
 
+    # ── §7.3：POSIX 上 uid/gid/mode 必须有值 ──────────────────────
+    # Raku 核心不暴露这三个字段，退回 coreutils/BSD stat 取；
+    # 取不到就保持未定义（绝不假报 0，上层只准用 .defined 判断）。
+    method stat(Str $p --> Stat) {
+        my $st = callsame();
+        return $st unless $st.is-file || $st.is-dir;
+
+        my ($uid, $gid, $mode);
+        # GNU stat：-c '%u %g %a'；BSD/macOS stat：-f '%u %g %Lp'
+        for ('-c', '%u %g %a'), ('-f', '%u %g %Lp') -> ($flag, $fmt) {
+            my $out = try {
+                my $proc = run('stat', $flag, $fmt, $p, :out, :err);
+                $proc.out.slurp(:close).trim;
+            };
+            next unless $out.defined && $out.chars;
+            my @f = $out.words;
+            next unless @f.elems >= 3 && @f[0] ~~ /^\d+$/;
+            ($uid, $gid, $mode) = @f[0].Int, @f[1].Int, (try { @f[2].Int.parse-base(8) });
+            last;
+        }
+
+        return $st unless $uid.defined;
+        $st.clone(:$uid, :$gid, :$mode);
+    }
+
     method enable-vt(--> Bool) { True }
 
     method term-width(--> Int) {

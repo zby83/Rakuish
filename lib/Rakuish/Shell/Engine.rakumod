@@ -367,7 +367,7 @@ our sub stop-daemon(--> Nil) is export {
         try { DAEMON-PID.unlink };
         try { DAEMON-REQ.unlink };
         try { DAEMON-RESP.unlink };
-        return Nil;
+        return;
     }
     # 杀 daemon。PID 文件可能是僵尸（daemon 自己崩了），
     # bash 命令里加 `|| true` 让 kill 失败不抛。

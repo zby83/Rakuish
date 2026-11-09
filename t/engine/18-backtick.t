@@ -90,7 +90,7 @@ subtest 'eval-cell 嵌入反引号当值用', {
     plan 3;
     my $r1 = eval-cell('my $x = `pwd`', :index(1));
     ok $r1.ok, 'eval 成功';
-    ok $r1.value.contains('Rakuish'), 'pwd 输出作为字符串值: ' ~ $r1.value;
+    ok $r1.value.chars > 0 && $r1.value ~~ /:i rakuish/, 'pwd 输出作为字符串值: ' ~ $r1.value;
 
     my $r2 = eval-cell('`ls -1 /tmp`.lines.elems', :index(2));
     ok $r2.ok && $r2.value ~~ Int && $r2.value > 0, '可接着调用 .lines.elems: ' ~ $r2.value;

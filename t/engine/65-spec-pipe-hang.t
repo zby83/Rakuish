@@ -43,7 +43,8 @@ sub guarded(Str $what, Str $line) {
     $p.result;
 }
 
-my Str $RK = '"C:\\rakudo\\bin\\raku.exe"';
+# 探针用当前解释器自身：Windows 侧路径含空格风险，POSIX 侧没有 raku.exe。
+my Str $RK = $*EXECUTABLE.Str ~~ /\s/ ?? '"' ~ $*EXECUTABLE.Str ~ '"' !! $*EXECUTABLE.Str;
 sub rk(*@code) { $RK ~ ' ' ~ @code.map({ "-e " ~ q{'} ~ $_ ~ q{'} }).join(' ') }
 
 # ── R3-1：大流量 外部 → 外部 ─────────────────────────────────────
