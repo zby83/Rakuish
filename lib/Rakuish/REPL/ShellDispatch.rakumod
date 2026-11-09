@@ -308,65 +308,10 @@ our sub change-dir(Str $target, Bool :$color = False --> Str) is export {
         ~ ($color ?? $C-RESET !! q{});
 }
 
-our sub human-size(Int $bytes --> Str) is export {
-    my @u = <B K M G T P>;
-    my $i = 0;
-    my $n = $bytes.Num;
-    while $n >= 1024 && $i < @u.elems - 1 { $n /= 1024; $i++ }
-    $i == 0 ?? "{$bytes}{@u[0]}" !! sprintf('%.1f%s', $n, @u[$i])
-}
-
-our sub list-dir-colored(Str $arg, Bool :$long = False, Bool :$color = False --> Str) is export {
-    my $raw = strip-quotes($arg.trim);
-    # ⚠ 0.16.5：目标**可以是文件** —— `ls <文件>` 打印它自己（bash 行为）。
-    #   以前一律当目录处理，文件 ⇒ 报「不是目录或不存在」；
-    #   而在 `drive` 那一层参数还没传进来之前，更是直接列当前目录。
-    my $exp = $raw eq q{} ?? q{} !! expand-path($raw);
-    my $target = $exp eq q{}
-        ?? $*CWD
-        !! do {
-            my $e = $exp.IO;
-            $e.is-absolute ?? $e !! $*CWD.add($e)
-        };
-    unless $target.e {
-        return ($color ?? $C-RED !! q{}) ~ "ls: 没有这个文件或目录：{$exp}"
-             ~ ($color ?? $C-RESET !! q{});
-    }
-    # 每行 = [IO::Path, 显示名]
-    my @rows;
-    if $target.d {
-        for $target.dir
-            .grep(-> $e { !$e.basename.starts-with(q{.}) })
-            .sort(*.basename) -> $e {
-            @rows.push([$e, $e.basename]);
-        }
-        if @rows.elems == 0 {
-            return ($color ?? $C-DIM !! q{}) ~ "(空目录)" ~ ($color ?? $C-RESET !! q{});
-        }
-    }
-    else {
-        # 文件 / 符号链接：打印**它自己**。显示用户写的那个路径（与 bash 一致：
-        # `ls /tmp/x.txt` 打印 `/tmp/x.txt`，不是 `x.txt`）。
-        @rows.push([$target, $exp]);
-    }
-    my @lines;
-    for @rows -> $row {
-        my ($e, $name) = $row;
-        my ($c, $glyph);
-        if $e.l { $c = 'cyan';           $glyph = '@' }
-        elsif $e.d { $c = 'bold blue'; $glyph = '/' }
-        elsif is-exec($e) { $c = 'bold green'; $glyph = '*' }
-        else        { $c = 'reset';         $glyph = q{} }
-        my $disp = $name ~ $glyph;
-        if $long {
-            my $t = $e.l ?? 'l' !! $e.d ?? 'd' !! '-';
-            my $size = $e.f ?? human-size($e.s) !! q{};
-            $disp = "$t " ~ $disp ~ ($size ?? "  $size" !! q{});
-        }
-        @lines.push($color ?? colored($disp, $c) !! $disp);
-    }
-    @lines.join("\n")
-}
+# ⚠ 0.27.5：这里的 `human-size` / `list-dir-colored` 已删除。
+#   它们曾是 REPL 层**另一套** ls（自己 dir、自己过滤隐藏项、自己着色），
+#   和引擎内建 ls 各说各话 —— 同一台机器上 `ls` 有两种真相，正是分裂的源头。
+#   现在 `ls` / `ll` 一律转发引擎内建（ll = ls -l），显示统一走 display-text。
 
 our sub ls-colorize(Str $cmd --> Str) is export {
     my $real = $cmd.trim;

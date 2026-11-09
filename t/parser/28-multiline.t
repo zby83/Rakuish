@@ -76,9 +76,39 @@ ok !is-incomplete(q[cat ..]),  q{cat .. 不触发续行};
 my $words = q{<} ~ q[a b>];    # 一层 q{} 写不出 <a b>（内嵌 { 会撑破外层引号）
 ok !is-incomplete($words), q{quote-words 词表不被当成悬空运算符};
 
-# ── 9. 回归护栏：ls 带 flag 时交给真实 ls ────────────────────────────
-# 之前内建把 `-la` 当成目录名，报 "ls: 不是目录或不存在: /tmp/-la"。
+# ── 9. 回归护栏：ls 的 flag 不许被当成路径 ───────────────────────────
+# 之前内建把 `-la` 当成目录名，报 "ls: 不是目录或不存在: /tmp/-la"；
+# 后来文案漂成英文的 "no such path:"，而护栏还在匹配旧的中文串，
+# 于是「满屏 no such path 也照样 ok」——假绿了两个版本。
+# 现在断言的是**当前**文案，并且正着断言输出里真有目录内容。
+$o = run-block(q[ls -l]);
+ok !$o.contains(q{no such path}), q{ls -l 不把 -l 当成路径};
+ok $o.contains('README.md'), q{ls -l 真的列出了当前目录的内容};
+
+# `-la` 里的 a 我们本来就不支持：只能报「不支持」（stderr），
+# 绝不能退化成「目录不存在」，也绝不能悄悄把目录列出来。
+# 注：run-block 只截 $*OUT，note 走真 stderr，故这里断言「什么都没列出」。
 $o = run-block(q[ls -la]);
-ok !$o.contains(q{不是目录或不存在}), q{ls -la 不会把 -la 当成目录名};
+ok !$o.contains(q{no such path}), q{ls -la：-la 不会被当成路径去 stat};
+ok !$o.contains('README.md'), q{ls -la：不支持就是没输出，不是照列当前目录};
+
+# ── 10. 回归护栏：REPL 里的 `ls` 显示的是名字，不是绝对路径 ──────────
+# 引擎层 ls 返回 Path 对象（供管道消费，需要全路径）；
+# 但终端上跟用户打照面的应该是 basename —— 这两件事别又搅回一起。
+$o = run-block(q[ls]);
+ok $o.contains('README.md'), q{ls 真的列出了当前目录的内容};
+ok !$o.contains('C:\\Users'), q{ls 显示的是名字，不是绝对路径};
+
+# 隐藏项默认就在：过滤是管道的活儿（`ls | where name !^= '.'`），不是 ls 的默认动作
+ok $o.contains('.precomp') || $o.contains('.git'), q{ls 默认不过滤隐藏项};
+
+$o = run-block(q{ls | where name !^= '.'});
+ok $o.contains('README.md'), q{ls | where name !^= '.'：正常项还在};
+ok !$o.contains('.precomp') && !$o.contains('.git'), q{ls | where name !^= '.'：隐藏项被管道滤掉};
+
+# `ll` 是 `ls -l` 的别名：走的是同一个内建，不是另一套彩色列目录
+$o = run-block(q[ll]);
+ok $o.contains('README.md'), q{ll 列出内容};
+ok $o ~~ /'d' \S* \s/ || $o ~~ /\-/, q{ll 是长格式（带权限列）};
 
 done-testing;

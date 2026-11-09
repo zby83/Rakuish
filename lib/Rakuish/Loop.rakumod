@@ -743,43 +743,18 @@ our sub drive(&read-line, Bool :$color = True,
             }
         }
 
-        # ── ls/ll 内建：彩色目录列表（纯白太丑）──
+        # ── ls / ll：一律走 shell 引擎的内建 ls（唯一语义来源）──────────
+        # 早期这里有一套独立的彩色列目录：自己过滤隐藏项、自己加 `/` 后缀、
+        # 自己定长格式。结果 `ls`（走本地）与 `ls -l` / `ls | where`（走引擎）
+        # 是三套行为，文档也就跟着写了三套。现在只留一处：Engine::Builtin::ls。
+        # `ll` 不再是另一套实现，只是 `ls -l` 的拼写糖。
         if ls-cell($src) {
-            my $cmd  = $src.words[0];
-            # ⚠ 参数要从 `ls-arg` **拿回来**（0.16.5 修）：
-            #   以前这里写的是 `($0 // q{}).Str.trim`，而 `$0` 是词法作用域的
-            #   ⇒ 抽进 `ls-cell` 之后永远是空串 ⇒ 参数被静默吃掉。
-            my $rest = (ls-arg($src) // q{}).Str.trim;
-            # **带 flag 就不拦**：交给真实 ls（ls-colorize 会自动补 --color=always）。
-            # 内建只负责「列一个目录」这件它做得好的事；之前把 `-la`
-            # 当成目录名去 list，报错的原文是 `ls: 不是目录或不存在: /tmp/-la`
-            # （实测发现，且我曾在 %help 里误写过「带选项也走内建」）。
-            if $rest ne q{} and $rest.starts-with(q{-}) {
-                shell-dispatch($src, :state($lex-state));
-                log-parts(@parts);
-                $session.advance;
-                next;
-            }
-            # ⚠ **多个目标也交给真 ls**（0.16.5）：内建只处理「一个目标」。
-            #   `ls a b`、带空格的路径（`ls "my file.txt"`）都交给 bash
-            #   —— 它对带引号的路径处理得更对（我们这里只是文本切分）。
-            if $rest.words.elems > 1 {
-                shell-dispatch($src, :state($lex-state));
-                log-parts(@parts);
-                $session.advance;
-                next;
-            }
-            # ⚠ **带 glob 字符也交给真 ls**（0.16.5）：`ls *.txt` 要的是
-            #   **shell 的通配**（真 ls 前面由 bash 展开），内建不会展开。
-            if $rest.contains(q{*}) or $rest.contains(q{?}) or $rest.contains(q{[}) {
-                shell-dispatch($src, :state($lex-state));
-                log-parts(@parts);
-                $session.advance;
-                next;
-            }
-            my $out = list-dir-colored($rest, :long($cmd eq 'll'), :color($color));
-            out-line($out);
-            $session.record($src, True, $out, q{});
+            my Str $cmd  = $src.words[0];
+            my Str $rest = (ls-arg($src) // q{}).Str.trim;
+            my Str $forward = $cmd eq 'll'
+                ?? ('ls -l' ~ ($rest eq q{} ?? q{} !! " $rest"))
+                !! $src;
+            shell-dispatch($forward, :state($lex-state));
             log-parts(@parts);
             $session.advance;
             next;

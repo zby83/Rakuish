@@ -28,19 +28,47 @@ class Where does Command is export {
         $expr .= trim;
 
         my @kept;
-        if $expr ~~ /^ \.? (<[\w\-]>+) \s* ('>='|'<='|'=='|'!='|'=~'|'>'|'<') \s* (.+?) $/ {
+        if $expr ~~ /^ \.? (<[\w\-]>+) \s* ('>='|'<='|'!^='|'!$='|'=='|'!='|'!~'|'^='|'$='|'=~'|'>'|'<'|'=') \s* (.+?) $/ {
             my Str $field = $0.Str;
             my Str $op    = $1.Str;
             my Str $rhs   = $2.Str;
+
+            # `!~~` / `~~`（Raku 智能匹配）、`==` 后面又跟运算符…… 这类写法会被
+            # 上面的正则切歪：`!~~` 被读成 `!~` + 值 `~ /.../`，于是「不包含」
+            # 恒为真、整列全过 —— 又是「不报错也不生效」。右边以运算符字符开头
+            # 就直接判为不认识，别猜。
+            if $rhs.starts-with('~') || $rhs.starts-with('=') {
+                $ctx<executor>.note(
+                    "rakuish: where: unsupported operator: {$op}{$rhs}"
+                    ~ "（文本比较用 =~ / !~ / ^= / !^= / \$= / !\$=，不是 Raku 的 ~~）");
+                return (Nil, ExitStatus.new(:exit-code(EXIT-SYNTAX)));
+            }
+
             for @items -> $item {
                 @kept.push($item) if compare($item, $field, $op, $rhs);
             }
         } else {
             # 裸字段：真值过滤
+            # ⚠ `$v.truthy` 只在 Bool 上存在；size/mtime 这类字段是 Int，
+            #   直接调会炸 `No such method 'truthy' for invocant of type 'Int'`
+            #   （实测：`ls | where size` 就这么崩过）。统一走 Bool 上下文。
             my Str $field = $expr.subst(/^ \.? /, '');
+
+            # 也不是裸字段（多半是花括号闭包 `{ .basename !~~ ... }` 或写错）：
+            # 那就**明说不支持**。以前这里会静默放行/静默清空 ——
+            # 文档写着 `where { ... }` 能过滤隐藏项，实测一个都没滤掉，
+            # 这种「不报错也不生效」比报错更坏。
+            my $probe = @items.elems ?? field-of(@items[0], $field) !! Nil;
+            unless $probe.defined {
+                $ctx<executor>.note(
+                    "rakuish: where: unsupported predicate: {$expr}"
+                    ~ "（写法是 <字段> <运算符> <值>，如：name !^= '.'）");
+                return (Nil, ExitStatus.new(:exit-code(EXIT-SYNTAX)));
+            }
+
             for @items -> $item {
                 my $v = field-of($item, $field);
-                @kept.push($item) if $v.defined && $v.truthy;
+                @kept.push($item) if $v.defined && $v.Bool;
             }
         }
         (@kept.List, ok());

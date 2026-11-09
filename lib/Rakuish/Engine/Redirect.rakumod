@@ -44,6 +44,18 @@ our sub value-text($value --> Str) is export {
     $value.Str ~ "\n";
 }
 
+# 值 → **给人看**的文本。与 value-text 只差一处：Path 给名字，不给全路径。
+#   · 序列化（管道喂给外部程序 / 重定向写文件）必须全路径 —— 下游还要拿它干活，
+#     所以 value-text 保持 `.Str`；
+#   · 终端显示只给名字 —— 一屏绝对路径把同一个目录前缀重复 N 遍，没信息量。
+# 要看全路径：`.Str` / `.absolute`。
+our sub display-text($value --> Str) is export {
+    return '' unless $value.defined;
+    return $value.map({ display-text($_) }).join("\n") if $value ~~ Positional;
+    return $value.basename if $value.^name eq 'Rakuish::Platform::Path';
+    $value.Str;
+}
+
 # 外部程序用的 IoSpec 三件套（SPEC R-103..R-106）
 our sub build-io($ex, SimpleCommand $sc --> Hash) is export {
     my %r = $sc.redirects;

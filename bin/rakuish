@@ -1,4 +1,4 @@
-#!/usr/bin/env raku
+﻿#!/usr/bin/env raku
 # Rakuish —— 双语言 REPL / 脚本运行器
 #
 # 用法：
@@ -20,7 +20,7 @@
 
 use lib $?FILE.IO.dirname.IO.parent.add('lib');
 
-my constant FALLBACK_VERSION = '0.27.3';   # 与 META6.json 同步（t/51 守护）
+my constant FALLBACK_VERSION = '0.28.0';   # 与 META6.json 同步（t/51 守护）
 
 
 sub meta-fallback(--> Str) {

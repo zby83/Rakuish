@@ -450,7 +450,9 @@ Rakuish 不是 bash 的兼容层（见「非目标」），但日常高频场景
 
 | 想干的事 | bash | Rakuish |
 |---|---|---|
-| 列目录 | `ls -la` | `ls` / `ls lib`（`!ls -la` 走系统 ls） |
+| 列目录 | `ls -la` | `ls`（Path 对象）/ `ls -l`（长格式文本）；`!ls -la` 走系统 ls |
+| 只看名字 | `ls \| cat` | `ls --text` |
+| 跳过隐藏项 | `ls`（默认就跳过） | `ls \| where name !^= '.'`（`ls` 默认**全列**，过滤是管道的活） |
 | 找文件 | `find . -name '*.raku'` | `!find . -name '*.raku'`（外部程序，原样可用） |
 | 过滤 | `ls \| grep raku` | `ls \| where name =~ 'raku'`（对象管道，不过字符串） |
 | 取一列 | `awk '{print $1}'` | `ls \| select name` |

@@ -46,7 +46,18 @@ ok @entries.grep({ $_.isa(Path) }).elems == @entries.elems, 'list-dir 只返回 
 
 # ── is-executable（§11 组 3）────────────────────────────────
 ok $plat.is-executable($*EXECUTABLE.Str), 'is-executable 认得出当前 raku 可执行文件';
-nok $plat.is-executable('README.md'), 'is-executable 对普通文本文件为 False';
+# drvfs（WSL 下的 /mnt/c）这类文件系统不保留权限位：spurt 出来的普通文本也报 777，
+# 此时 is-executable 没有判别力，硬写 nok 只会在这种环境下误报。先探一次，不可信就 skip。
+my Str $plain = "t/tmp-exec-probe-{$*PID}.txt";
+$plain.IO.spurt('plain');
+try { $plain.IO.chmod(0o644) }
+if $plat.is-executable($plain) {
+    skip '文件系统不保留权限位（drvfs 等），该断言在此环境下无判别力', 1;
+}
+else {
+    nok $plat.is-executable($plain), 'is-executable 对普通文本文件为 False';
+}
+try { $plain.IO.unlink }
 
 # ── walk（glob 的底层）──────────────────────────────────────
 my @t-files = $plat.walk('*.t', 't');

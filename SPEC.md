@@ -58,7 +58,7 @@
 | 条款 | 规则 |
 |---|---|
 | S-301 | **默认不自动展开**（`%config<auto-glob> = False`）。`! echo *.md` 原样传 `*.md` |
-| S-302 | 显式展开用 Raku 的 `glob()`，或对象管道：`! ls --obj \| where { .ext eq "md" }` |
+| S-302 | 显式展开用 Raku 的 `glob()`，或对象管道：`! ls \| where name =~ '.md'`（`ls` 默认就产对象，无需 `--obj` 开关；`where` 只认 `<字段> <运算符> <值>`，**不认闭包 `{ ... }`**，写错直接退出码 2） |
 | S-303 | 开启方式：`%config<auto-glob> = True`，或运行时 `RAKUISH_AUTO_GLOB=1/true/yes/on` |
 | S-304 | 开启后**只对裸词**生效：整段字面量、无插值、不处于引号上下文 |
 | S-305 | 通配符只认 `*` 与 `?`；`[` 不参与 glob（它是内建 `test` 的别名） |
@@ -170,12 +170,12 @@ rakuish: unsupported construct at line 1, col 6: subshell '( )' is not supported
 | `test` / `[` | 表达式 | Bool + status | `[` 与 `test` 语义完全相同，尾部 `]` 被吃掉 |
 | `read` | — | Str | 先取 `$ctx<input>`，否则 `plat.read-line` |
 | `which` | name | Path? | `plat.lookup-executable` |
-| `ls` | Path? | List[Path] / Str | 默认返回 Path 对象；`--text` 返回文本 |
+| `ls` | Path? | List[Path] / Str | 选项只有 `-l` / `--text` / `--`（**不外挂别人的 flag**）。默认返回 Path 对象列表，**列全部条目含隐藏项**——隐藏是「名字以 `.` 开头」这一约定，取舍交给管道：`ls \| where name !^= '.'`。REPL 显示 basename，要全路径用 `.Str`。`-l` 长格式（大小给精确字节）、`--text` 纯名字文本。其余选项 ⇒ stderr `unsupported option` + 退出码 2（**flag 一律不当路径、也不静默忽略**） |
 | `mkdir` `rm` `mv` `cp` | ... | status | 全部走 Platform 文件接口（`rm -r` 递归经 `plat.list-dir`） |
 | `alias` | name=cmd | — | 存会话配置，不持久化 |
 | `source` | Path | — | 解析 + 执行脚本（同 Engine，不新建进程） |
 | `exit` | Int? | — | 抛 `X::Rakuish::Control::Exit`，由宿主捕获 |
-| `where` `select` `sort` | block / fields / key? | List | 对象管道内建，全内存 |
+| `where` `select` `sort` | 表达式 / 字段 / key? | List | 对象管道内建，全内存。`where` 的谓词形式固定为 `<字段> <运算符> <值>`（字段可带前导 `.`）：数值 `>` `<` `>=` `<=` `==` `!=`；文本 `=` `!=` `=~` `!~`（包含/不包含）`^=` `!^=`（开头/不以开头）`$=` `!$=`（结尾/不以结尾），**全部按字面量比较，不是正则**。裸字段 = 真值过滤。Raku 的闭包 `{ ... }` 与 `~~` **不支持**，直接 stderr + 退出码 2（不静默放行） |
 
 `test` 的判定项：
 

@@ -68,7 +68,13 @@ sub run-capture(Str $line --> Hash) {
     nok %r<out>.contains('Path<'), 'S-402：对象未被中途 Str 化';
 }
 {
-    my %r = run-capture("ls {$dir} | raku -e \'say ($*IN.slurp.lines.grep(*.chars).elems ?? \"MANY\" !! \"NONE\")\' | echo");
+    # 这条必须用 q{} 拼、不能写成双引号字符串：双引号会把 $*IN 当插值求值，
+    # 于是**测试进程自己**去 slurp stdin —— 在非交互环境（prove / zef install，
+    # stdin 是打开且无数据的管道）下永久阻塞，且期间看不到任何子进程，极难定位。
+    my %r = run-capture(
+        'ls ' ~ $dir
+        ~ q{ | raku -e 'say ($*IN.slurp.lines.grep(*.chars).elems ?? "MANY" !! "NONE")'}
+        ~ q{ | echo});
     is %r<code>, 0, 'S-403：对象 → 外部程序，退出码 0';
     ok %r<out>.contains('MANY'), 'S-403：对象被序列化成行文本喂给了外部程序';
 }

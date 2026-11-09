@@ -113,9 +113,21 @@ our sub compare($item, Str $field, Str $op, Str $raw-right --> Bool) is export {
     }
 
     my Str $ls = $left.Str;
+    # 文本比较一律**字面量**，不是正则。
+    #   · `=~` / `!~`：包含 / 不包含（原来 `~~ /$right/` 也是字面插值，等价，
+    #     只是把行为写明白；别再往这里塞正则 —— `^[.]` 那种写法会被当字面）。
+    #   · `^=` / `!^=`：以…开头 / 不以…开头（跳过隐藏项就靠这个：
+    #     `ls | where name !^= '.'`，不用为 `.` 的转义操心）。
+    #   · `$=` / `!$=`：以…结尾。
     given $op {
-        when '!=' { $ls ne $right }
-        when '=~' { $ls ~~ /$right/ ?? True !! False }
-        default   { $ls eq $right }
+        when '!='  { $ls ne $right }
+        when '='   { $ls eq $right }
+        when '=~'  { $ls.contains($right) }
+        when '!~'  { !$ls.contains($right) }
+        when '^='  { $ls.starts-with($right) }
+        when '!^=' { !$ls.starts-with($right) }
+        when '$='  { $ls.ends-with($right) }
+        when '!$=' { !$ls.ends-with($right) }
+        default    { $ls eq $right }
     }
 }

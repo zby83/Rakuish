@@ -2165,6 +2165,147 @@ rakuish:~$> cd -
 
 ---
 
+### 7.17 ✅ 2026-11-09 `ls` 的 flag 被当成路径 + **护栏假绿两个版本**（0.27.4）
+
+**现象**（用户实测报告）：REPL 里敲 `ls -alh`，报
+
+```
+rakuish: ls: no such path: C:\Users\Admin\rakuish\-la
+```
+
+而 `zef install . --force-install` 照样 `Testing [OK]`——用户的原话是
+「ls -alh 都报错了，你还全绿呢？」。**这句质问是对的，绿是假的。**
+
+**两个独立缺陷叠在一起：**
+
+1. **实现退化了。** v2 重写内建时 `ls` 只认 `--text`，**其余 token 一律当路径**
+   （`lib/Rakuish/Engine/Builtin/ls.rakumod`），于是 `-alh` 被拼成
+   `C:\Users\Admin\rakuish\-la` 去找。§7.13（0.16.5）写的「带 flag 交给真 ls」
+   在 v2 里**从没实现过**，文档却一直留着那句话。
+2. **护栏是假的。** `t/parser/28-multiline.t` 里那条护栏断言的是**旧的中文文案**
+   `ls: 不是目录或不存在`，而实现早就换成了英文 `no such path:` ⇒
+   `!$o.contains(q{不是目录或不存在})` **恒真**。于是「满屏 no such path」
+   也照样 ok，一路绿了两个版本。
+
+> 这也是「zef 日志里那行 `-la` 报错」被当成「测试故意构造的负向用例」放过去的原因：
+> 日志噪声真的存在，但**没有一个测试在看它**。
+
+**修法：**
+
+- `ls` 支持 `-a -A -1 -l -h --text --`，短选项可合并（`-alh`）；
+  未知选项 ⇒ stderr `unsupported option: -z（支持 …）` + **退出码 2**，
+  不再把它当路径（这是本次的关键：**报错要报真的那个错**）。
+  > **⚠ 0.28.0 起 `-a / -A / -1 / -h` 已撤销**：那套 flag 是为了跟 bash 对齐才加的，
+  > 与本项目「不自造兼容层」的定位冲突，见 §7.18。保留的只有 `-l` / `--text` / `--`。
+- 默认**不列**隐藏项（bash 语义），`-a` / `-A` 才列；单文件目标原样给；
+  多目标带 `名字:` 头部；`-h` 只影响长格式的大小列。
+  > **⚠ 0.28.0 起默认改为全列**（含隐藏项），过滤交给管道 `where`；`-a/-A/-h` 撤销，见 §7.18。
+- 长格式的诚实降级：`mtime` 取不到（见下）或 `mode` 为 0 时，那两列显示 `-`，
+  **绝不编一个 1970 年的假时间**。
+
+**护栏改法（比修复本身更重要）：**
+
+- `t/parser/28-multiline.t` 的断言换成**当前**文案 `no such path`，
+  并补一条**正向**断言：`ls -la` 的输出里真的含 `README.md`
+  （只断言「不含错误」的测试，永远防不住「什么都没输出」）。
+- `t/engine/58-spec-builtin.t` 新增 16 条 ls 选项契约
+  （`-la` 退出码 / 长格式是 Str / 真含 README.md / `-a` 带隐藏项 /
+  默认无隐藏项 / 多目标 2 条 / 未知选项退出码 2 且不产值）。
+
+**教训**：断言**输出文案**的测试必须与实现同源——文案一漂就绿到底；
+每条「不含 X」都该配一条「必须含 Y」。
+
+**已知未修（Windows 专有，Linux 不受影响）**：MoarVM 2026.09 在本机
+`IO.modified` 直接返回垃圾值（实测 `README.md` → `Instant:-0.144686132`，
+转出来是 `1969-12-31`），且 `Win32` 后端的 `stat.mode` 恒 0。
+所以 `ls -l` 的时间列与权限串在 **Windows 上只能显示 `-`**；
+要真正显示得给 `Rakuish::Platform::Win32` 补一层 `GetFileAttributesExW`
+（FILETIME → epoch）的 NativeCall 实现，属独立工作量，未在本轮做。
+
+**验收**（0.27.4 改完后 Windows 实测）：42 个 `.t` / `not ok` 计 **0** /
+plan 齐 **42**；`zef install . --force-install` → `Testing [OK]`，
+日志里唯一的 stderr 是**我们自己构造的**负向用例
+`ls: unsupported option: -z（支持 -a -A -1 -l -h --text）`；
+REPL 实测 `ls -alh` 正常出长格式、`ls -z` 走 `exit 2`。
+
+---
+
+### 7.18 ✅ 2026-11-09 把 bash 这把尺子丢掉：`ls` 收窄 + `where` 谓词体系（0.28.0）
+
+**起因**（用户原话）：「把 bash 忘了吧」「`ls` 不能用自己实现的吗」——
+上一节（§7.17）虽然修好了 `ls`，但修法是**照着 bash 抄**：为对齐语义补了
+`-a / -A / -1 / -h`，注释里写「与 bash 一致」，SPEC 里列「bash 与 Rakuish 对照」。
+问题不在代码（`ls` 本来就是零 spawn 的自研实现），而在**标尺**：
+一直在拿一个我们并不打算兼容的东西当答案。
+
+**结论：方案 A（彻底自洽）**，不留半吊子兼容层。
+
+| 项 | 改前（对齐 bash） | 改后（自洽） |
+|---|---|---|
+| `ls` 选项 | `-a -A -1 -l -h --text --` | 只 `-l` / `--text` / `--` |
+| 默认隐藏项 | 不列（bash 语义） | **全列**——「列目录」就是列目录 |
+| 隐藏过滤 | `-a` / `-A` 的差集 | 管道的活：`ls \| where name !^= '.'` |
+| REPL 显示 | 绝对路径 | basename（全路径要 `.Str`） |
+
+理由很硬：`ls` 的返回值是 **Path 对象列表**，不是给人看的字符串。
+对象管道的世界里，「要不要隐藏项」是**下游的谓词**，不是罗列动作的固有属性。
+给它加 flag，等于把字符串管道的思维塞回对象管道。
+
+**`where` 的谓词语法（本轮补齐并写进 SPEC §7.2 表格）：**
+
+```
+where <字段> <运算符> <值>        字段可带前导 `.`，全内存，无正则
+  数值： >  <  >=  <=  ==  !=
+  文本： =  !=  =~  !~  ^=  !^=  $=  !$=
+        全等  不等  包含  不包含  开头  不以…开头  结尾  不以…结尾
+裸字段（`where size`）= 真值过滤
+```
+
+文本比较**一律字面量**，这点是刻意的：Raku 的 `Regex.new` 在 rakudo 2026.09 下
+报 "only takes named arguments"（位置参数传 pattern 不行），`rx/$s/` 也是字面插值；
+真要跑用户给的正则，等于把「用户输入当代码执行」引进来。于是给出
+`^=` / `$=` / `=~` 三个**够用且无歧义**的运算符，`ls | where name !^= '.'`
+连 `.` 的转义都不用操心。
+
+**本轮真发现的两个「静默陷阱」**（都是文档示例照抄导致）：
+
+1. **`where { .basename !~~ /^'.'/ }` 恒真全列。**
+   文档从 v1 起就拿这句当「跳过隐藏项」的示例。实测：花括号被当字面 token，
+   谓词正则把 `!~~` 切歪成 `!~` + 右值 `~ /^'.'/` ⇒「不包含 `~ /.../`」
+   对每个名字都为真 ⇒ **一个都没滤掉，还不报错**。
+   现在：右值以 `~` / `=` 开头 ⇒ stderr `unsupported operator` + **退出码 2**。
+2. **裸字段过滤在数值字段上崩。**
+   `where size` 走 `$v.truthy`，而 `truthy` 只存在于 Bool；`size` 是 Int ⇒
+   `No such method 'truthy' for invocant of type 'Int'`。改成 `$v.Bool`。
+
+顺带：比较表达式里有 `>` 时**必须加引号**（`where 'size > 0'`），
+否则 `>` 会被当成重定向 —— 这是 shell 语法，不是 `where` 的锅，写进 SPEC 提示即可。
+
+**改动清单：**
+
+| 文件 | 改了什么 |
+|---|---|
+| `lib/Rakuish/Engine/Builtin/ls.rakumod` | 删 `-a/-A/-h/-1`；默认全列；注释里的 bash 参照换成自有语义 |
+| `lib/Rakuish/Engine/Builtin/where.rakumod` | 运算符表加 `=`；右值守卫（`~~` 系直接拒绝）；裸字段改 `$v.Bool` |
+| `lib/Rakuish/Engine/Builtin/Support.rakumod` | `compare` 文本分支补 `=` |
+| `lib/Rakuish/Engine/Builtin/ShellDispatch.rakumod` | 删另一套 `human-size` / `list-dir-colored`（60 行死代码） |
+| `SPEC.md` | S-302 示例改 `where name =~ '.md'`；`ls` 行、`where` 行重写谓词语法 |
+| `README.md` | bash 对照表「跳过隐藏项」改 `ls \| where name !^= '.'` |
+| `t/engine/58-spec-builtin.t` | 新增 ls 选项契约 + where 六种文本运算符 + **两条反面**（`~~` 拒绝、Int 不崩） |
+| `t/parser/28-multiline.t` | ls 显示 basename、默认含隐藏项、管道过滤隐藏项、`ll` 别名 |
+
+**验收（Windows 实测，0.28.0）**：42 个 `.t` / `not ok` = **0**；
+`58-spec-builtin.t` 71 条断言全过（含 `where { ... }` ⇒ exit 2、`where basename` 不崩）；
+REPL 实测 `ls | where name !^= '.'` 只剩 `Rakuish`、`ls -la` 报
+`unsupported option: -la（支持 -l --text --）` 且**退出码 2**。
+
+**教训（连着 §7.17 那条一起看）**：文档里的示例必须**真跑过**。
+上一轮的教训是「断言要跟实现同源」，这一轮是「示例也要跟实现同源」——
+写进 README/SPEC 的每一行 `!` 命令，都该能在测试里找到对应的一条断言，
+否则它就是一句**没人验证过的广告**。
+
+---
+
 ## 8. 接手方 checklist
 
 ### 8.1 第一小时（照做，不做会浪费半天）

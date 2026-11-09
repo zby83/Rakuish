@@ -43,7 +43,10 @@ class Executor is export {
 
     method emit($value) {
         return unless $value.defined;
-        my Str $text = value-text($value);
+        # 显示走 display-text（Path 只给名字），不做 value-text ——
+        # 后者是**序列化**规则，全路径是给下游命令看的，不是给人看的。
+        my Str $text = display-text($value);
+        $text ~= "\n" unless $text.ends-with("\n");
         if $!capture { @!out-buf.push: $text }
         else { print $text }
         Nil;
