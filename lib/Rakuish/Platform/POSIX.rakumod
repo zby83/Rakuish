@@ -44,12 +44,22 @@ our class POSIX is export is Base {
             next unless $out.defined && $out.chars;
             my @f = $out.words;
             next unless @f.elems >= 3 && @f[0] ~~ /^\d+$/;
-            ($uid, $gid, $mode) = @f[0].Int, @f[1].Int, (try { @f[2].Int.parse-base(8) });
+            $uid  = @f[0].Int;
+            $gid  = @f[1].Int;
+            # %a / %Lp 给的是八进制文本（'755'），parse-base(8) → 493。
+            # 别写成 .Int.parse-base(8)：Int 没有 parse-base，try 会静默吞成 Any，
+            # 然后 Any 塞进 Int 属性直接炸类型检查（曾在 Linux 侧连锁 3 个测试文件）。
+            $mode = try { @f[2].parse-base(8) };
             last;
         }
 
         return $st unless $uid.defined;
-        $st.clone(:$uid, :$gid, :$mode);
+        # 逐个按 defined 取舍，绝不让 Any 进 clone
+        my %extra;
+        %extra<uid>  = $uid  if $uid.defined;
+        %extra<gid>  = $gid  if $gid.defined;
+        %extra<mode> = $mode if $mode.defined;
+        %extra.elems ?? $st.clone(|%extra) !! $st;
     }
 
     method enable-vt(--> Bool) { True }

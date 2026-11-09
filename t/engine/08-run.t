@@ -58,7 +58,13 @@ subtest "run-magic：无参数给用法", {
     ok $s.text.contains('用法'), '提示用法';
 };
 
-$script.unlink;
-$dir.rmdir;
+# run-magic 会在 $dir 里留下不止 $script 本身的东西，直接 rmdir 会抛
+# "directory not empty"，让整文件 rc=1（断言全绿却判失败）。递归清干净。
+sub nuke(IO::Path $d) {
+    return unless $d.e;
+    for $d.dir { .d ?? nuke($_) !! (try .unlink) }
+    try $d.rmdir;
+}
+nuke($dir);
 
 done-testing;

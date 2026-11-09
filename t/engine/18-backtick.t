@@ -90,7 +90,10 @@ subtest 'eval-cell 嵌入反引号当值用', {
     plan 3;
     my $r1 = eval-cell('my $x = `pwd`', :index(1));
     ok $r1.ok, 'eval 成功';
-    ok $r1.value.chars > 0 && $r1.value ~~ /:i rakuish/, 'pwd 输出作为字符串值: ' ~ $r1.value;
+    # pwd 输出就是当前目录：只断言它是绝对路径，不写死目录名
+    # （原写 /:i rakuish/，仓库换个目录名就跑不过）。
+    my $r1-abs = $r1.value.starts-with('/') || $r1.value ~~ /^ \w+ ':'/;
+    ok $r1.value.chars > 0 && ?$r1-abs, 'pwd 输出作为字符串值: ' ~ $r1.value;
 
     my $r2 = eval-cell('`ls -1 /tmp`.lines.elems', :index(2));
     ok $r2.ok && $r2.value ~~ Int && $r2.value > 0, '可接着调用 .lines.elems: ' ~ $r2.value;
@@ -120,8 +123,12 @@ subtest '端到端 嵌入反引号', {
     }
     my $txt = $sink.text;
     ok $txt.contains('Out[1]:'), '嵌入反引号 cell 显示 Out[1]';
-    ok $txt.contains('/home'), '捕获的 pwd 输出出现';
-    ok $txt.contains('base=[/home') && $txt.contains('n=['), '跨行 my 能引用嵌入反引号的值';
+    # 从输出里把 base=[…] / n=[…] 抠出来验证，不再假设 cwd 在 /home 下
+    my $base = ($txt ~~ / 'base=[' (.*?) ']' /) ?? ~$0 !! '';
+    my $base-abs = $base.starts-with('/') || $base ~~ /^ \w+ ':'/;
+    ok $base.chars > 0 && ?$base-abs, '捕获的 pwd 输出出现: ' ~ $base;
+    my $n = ($txt ~~ / 'n=[' (\d+) ']' /) ?? +$0 !! -1;
+    ok $n >= 0, '跨行 my 能引用嵌入反引号的值，n=' ~ $n;
     ok $txt.contains('standalone'), '整行反引号仍作为 shellq 工作';
 };
 
