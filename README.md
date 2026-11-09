@@ -108,7 +108,7 @@ RAKUISH_PARSER=legacy raku -Ilib t/e2e/55-api-v2.t     # 回退通道 + 开关�
 只作 shell 层（lexer / parser / expand）的**移植素材**，详见
 [`v/README.md`](v/README.md)。
 
-当前版本：**`0.31.0`**（以 `META6.json` 为准）。
+当前版本：**`0.32.0`**（以 `META6.json` 为准）。
 
 | 组件 | 状态 |
 |---|---|
@@ -673,12 +673,13 @@ say $p.history;           # /home/zby/.xxx  ← 是路径，不是历史内容
 
 ---
 
-## API v3：Raku 原生命令引擎（并行迁移期，0.31.0）
+## API v3：Raku 原生命令引擎（并行迁移期，0.32.0）
 
 > 方向说明见 [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md)。
-> **V3 已落地 Phase 1–3**：Sys 文件 / 进程 API、Command 注册表、DSL 短命令、
-> 以及无 magic 的 Raku 原生 REPL。**v2 的 `bin/rakuish` 行为未变**；V3 入口是独立的
-> `bin/rakuish-v3`，Phase 5 删除 legacy 时才收口成单一入口。
+> **V3 已落地 Phase 1–4**：Sys 文件 / 进程 API、Command 注册表、DSL 短命令、
+> 无 magic 的 Raku 原生 REPL，以及类型化 Agent + 默认安全 Sandbox。
+> **v2 的 `bin/rakuish` 行为未变**；V3 有三个独立入口（`rakuish-v3` REPL、
+> `rakuish-agent` Agent 服务），Phase 5 删除 legacy 时才收口。
 
 v3 不再实现 bash 子集：命令就是 Raku 函数，路径就是 `IO::Path`，
 外部命令只接 argv 数组。`Sys` 是**会话级**对象，`cwd` / `env` 不改进程全局。
@@ -707,6 +708,9 @@ say $p.out if $p.ok;                              # Result.Bool 可直接短路
 | `Rakuish::V3::Command` | `CommandSpec`（参数 schema → JSON Schema）、`ExternalCommand` / `BuiltinCommand` / `CommandRegistry` |
 | `Rakuish::V3::DSL` | 短 sub：`ls` / `read` / `write` / `exec` / `cd` / `pwd` / `timed` / `recent` / `help` |
 | `Rakuish::V3::REPL::Session` | V3 会话：`eval-line` / `render` / `repl` 对象 / `key-bindings` / `handle-key` |
+| `Rakuish::V3::Sandbox` | 安全策略：op 白名单、token、`exec` 开关与命令白名单、大小 / 超时 / 输出上限、JSONL 审计 |
+| `Rakuish::V3::Agent` | 类型化 op 处理器：每会话一个 `Sys`，认证 → 策略 → 分派 → 审计 → 结构化响应 |
+| `Rakuish::V3::Agent::Server` | 传输层：JSONL over stdin/stdout、`serve-once` TCP（只绑 127.0.0.1） |
 
 **错误模型**：读 / 写 / 列目录 / stat 抛 `X::Rakuish::V3::*`；
 `rm` / `cp` / `mv` / `mkdir` 返回 `Result`；`exec` 永不抛（启动失败收敛成 `code=127`），
@@ -755,8 +759,37 @@ $registry.register(BuiltinCommand.new(:cmd-name<double>,
 
 每个命令的 `CommandSpec` 可生成 JSON Schema，Phase 4 的 Agent 工具面直接复用。
 
-**验收**：`raku -Ilib t/v3/*.t`（73 + 36 + 49 + 62 + 56 条）在 Windows 与 Linux 均全绿，
-`t/51` / `t/52` 全绿。v2 全套另有一处**既有 flaky**（`61-spec-e2e.t` S-403，
-Linux 偶发），与 V3 无关，详见 `HANDOFF.md` §12.3。
+### Phase 4：类型化 Agent + 默认安全 Sandbox（0.32.0）
 
-**后续**：Phase 4 Agent JSON-RPC + Sandbox、Phase 5 删除 legacy 并把 `api` 提到 `3`。
+`bin/rakuish-agent` 是 Agent 服务入口，每行一个**结构化请求**（不是 shell 字符串）：
+
+```text
+$ printf '{"id":1,"token":"SECRET","op":"write_file","path":"a.txt","content":"hi"}\n{"id":2,"token":"SECRET","op":"read_file","path":"a.txt"}\n' | raku bin/rakuish-agent --root /work --token SECRET
+{"id":1,"ok":true,"code":0,"op":"write_file","value":{"bytes":2,...},...}
+{"id":2,"ok":true,"code":0,"op":"read_file","value":"hi",...}
+```
+
+| 默认安全（设计 §6.3 / ADR 决策 5） | 值 / 行为 |
+|---|---|
+| 监听 | `127.0.0.1`（TCP 固定，刻意不提供 `--host` 覆盖） |
+| 认证 | 启动时生成 token（或 `--token`），每个请求必须带 |
+| 文件根 | 显式 `--root`，`../` 越界由 `Sys.resolve` 拦截 |
+| `exec` | **默认关闭**；需 `--allow-exec --allow git,rg`，白名单按 basename 匹配 |
+| 上限 | 读写 1 MiB / 超时 30s / 输出 1 MiB，请求只能调小不能调大 |
+| 审计 | 内存 + 可选 `--audit` JSONL；记 op/path/argv/结果，**不含 token 与文件内容** |
+
+支持 op：`read_file` / `write_file` / `list_dir` / `stat` / `exec` /
+`rm` / `mkdir` / `cp` / `mv` / `glob`（短别名 `read` / `write` / `list` / `ls`）。
+**不开放 `eval`**：任意 Raku 代码会绕过 root、白名单与审计。
+`exec.cwd` 必须过 root 校验；请求级 `env` 禁止覆盖 `PATH`，否则白名单命令会被劫持。
+每会话一个 `Sys`，cwd / env 互不污染；响应路径统一用 `/` 分隔。
+
+传输：`--mode jsonl`（默认，stdin/stdout）或 `--mode tcp`（只绑回环）。
+启动信息（含 token）只打印到 stderr，不污染 stdout 的 JSONL 协议。
+
+**验收**：`raku -Ilib t/v3/*.t`（73 + 36 + 49 + 62 + 56 + 96 条）在 Windows 与 Linux 均全绿，
+`t/51` / `t/52` 全绿；本轮 `bash tools/run-all.sh`（50 个 `.t`）**问题总数 0**。
+v2 的 `61-spec-e2e.t` S-403 是**既有偶发 flaky**（此前多轮出现过 2 条失败，
+本轮未触发），与 V3 无关，详见 `HANDOFF.md` §12.3。
+
+**后续**：Phase 5 删除 legacy、顶层名提升、`api` 提到 `3`、重写 SPEC / README。

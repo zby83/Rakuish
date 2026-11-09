@@ -1,9 +1,9 @@
 ﻿{
   "name": "Rakuish",
-  "version": "0.31.0",
+  "version": "0.32.0",
   "api": "2",
   "auth": "zef:skyter10086",
-  "description": "Raku 原生的命令与脚本环境（并行迁移期）。v2：双语言 REPL（! 前缀 bash 子集 + %magic），见 SPEC.md；v3 Phase 1–3：会话级 Sys 文件 / 进程 API、Command 注册表、DSL 短命令、无 magic 的 Raku 原生 REPL，见 docs/ADR-0001-raku-native.md。",
+  "description": "Raku 原生的命令与脚本环境（并行迁移期）。v2：双语言 REPL（! 前缀 bash 子集 + %magic），见 SPEC.md；v3 Phase 1–4：会话级 Sys 文件 / 进程 API、Command 注册表、DSL 短命令、无 magic 的 Raku 原生 REPL、类型化 Agent 与默认安全 Sandbox，见 docs/ADR-0001-raku-native.md。",
   "authors": [
     "zef:skyter10086"
   ],
@@ -84,7 +84,10 @@
     "Rakuish::V3::Sys::Proc": "lib/Rakuish/V3/Sys/Proc.rakumod",
     "Rakuish::V3::Command": "lib/Rakuish/V3/Command.rakumod",
     "Rakuish::V3::DSL": "lib/Rakuish/V3/DSL.rakumod",
-    "Rakuish::V3::REPL::Session": "lib/Rakuish/V3/REPL/Session.rakumod"
+    "Rakuish::V3::REPL::Session": "lib/Rakuish/V3/REPL/Session.rakumod",
+    "Rakuish::V3::Sandbox": "lib/Rakuish/V3/Sandbox.rakumod",
+    "Rakuish::V3::Agent": "lib/Rakuish/V3/Agent.rakumod",
+    "Rakuish::V3::Agent::Server": "lib/Rakuish/V3/Agent/Server.rakumod"
   },
   "bin": [
     "bin/rakuish",

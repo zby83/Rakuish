@@ -1,7 +1,7 @@
 # ADR-0001：Rakuish 不再实现 bash / POSIX 子集（API v3）
 
 - **日期**：2026-11-09
-- **状态**：Accepted（Phase 0–3 已落地，Phase 4–5 待续）
+- **状态**：Accepted（Phase 0–4 已落地，Phase 5 待续）
 - **依据**：`docs/DESIGN-RAKU-NATIVE.md`、`docs/REVIEW-2026-11-09.md`
 - **影响范围**：命令语言底座、文件 / 进程 API、REPL、脚本、Agent 接口
 
@@ -58,8 +58,8 @@ v2（`api = 2`，0.28.x）的 `SPEC.md` / `Parser` / `Engine::Pipeline` / `Shell
 ### 2.2 命名空间策略（本轮关键取舍）
 
 v2 代码和测试仍在仓库里且全绿，P0 修复已在 `2952261` 单独合入。
-**因此 Phase 1–3 都不删任何旧模块、不覆盖任何旧类**（下面只列 Phase 1 的三类，
-Phase 2 / 3 新增模块见 §4 路线表）：
+**因此 Phase 1–4 都不删任何旧模块、不覆盖任何旧类**（下面只列 Phase 1 的三类，
+Phase 2 / 3 / 4 新增模块见 §4 路线表）：
 
 ```
 Rakuish::V3::Result        Result / Stat / WriteResult / X::Rakuish::V3::*
@@ -120,7 +120,7 @@ Rakuish::V3::Sys           会话级 cwd / env / root / resolve / try-op
 | 不做 | 原因 / 阶段 |
 |---|---|
 | ~~`Rakuish::DSL`、`Command` 注册表、V3 REPL~~ | ✅ 已于 Phase 3（0.31.0）落地；决策见 §2.3、路线见 §4 |
-| JSON-RPC 结构化 op、`Sandbox`、token、审计 | Phase 4 |
+| ~~JSON-RPC 结构化 op、`Sandbox`、token、审计~~ | ✅ 已于 Phase 4（0.32.0）落地 |
 | 删除 `Parser` / `Pipeline` / `Shell::*` / `rakuish-sh` | Phase 5；会与已合入的 P0 修复及 v2 测试冲突，需整体下线 |
 | `read` 的流式 / `:lines` 惰性读取、非法 UTF-8 替换策略 | Phase 2；本轮用 `max-bytes` 上限 + 明确异常兜住，不静默截断 |
 | 完整 glob（`**`、字符集、brace） | Phase 2；本轮只支持 `*` / `?` 的基础匹配 |
@@ -138,7 +138,7 @@ Rakuish::V3::Sys           会话级 cwd / env / root / resolve / try-op
 | 1 | `Sys::FS` + `Result` + `Stat` + `IO::Path`，双平台测试 | ✅ 本轮 |
 | 2 | `Sys::Proc`（argv / stream / timeout / cancel） | ✅ 本轮（0.30.0） |
 | 3 | `Rakuish::V3::{DSL, Command, REPL::Session}` + `bin/rakuish-v3`；`%magic` 全删、`!` 只做 argv | ✅ 本轮（0.31.0） |
-| 4 | Agent JSON-RPC + `Sandbox`（root / token / allowlist / 审计） | ⏳ |
+| 4 | Agent 类型化 op + `Sandbox`（root / token / allowlist / 审计）+ JSONL / TCP | ✅ 本轮（0.32.0） |
 | 5 | 删除 legacy、顶层名提升、`api = 3`、重写 README / SPEC / META6 | ⏳ |
 
 ## 5. 后果
@@ -156,13 +156,14 @@ Rakuish::V3::Sys           会话级 cwd / env / root / resolve / try-op
   确认「严格设计 + 全删 magic + `repl` 对象 + 快捷键」**，迁移成本与边界见 §2.3；
 - Phase 5 删除 legacy 前，现有 42 个 `.t` 与 bash 对拍工具仍在维护成本里。
 
-## 6. 验收口径（Phase 1–3）
+## 6. 验收口径（Phase 1–4）
 
 - `raku -Ilib t/v3/*.t`：Windows 与 Linux 均 `not ok = 0`；
   （01 文件 API 73 / 02 会话语义 36 / 03 进程 API 49 /
-  04 DSL+Command 62 / 05 REPL 会话 56 条）；
-- `bash tools/run-all.sh`：V3 新增的 `t/v3/*.t` 必须稳定全绿；v2 全套存在**既有 flaky**
-  （`61-spec-e2e.t` S-403，Linux 上连跑 3 次 2 失败 1 通过，详见 HANDOFF §12.3），
-  因此验收以「失败清单不新增」为准，而不是只看「问题总数」这个数字；
+  04 DSL+Command 62 / 05 REPL 会话 56 / 06 Sandbox+Agent 96 条）；
+- `bash tools/run-all.sh`：V3 新增的 `t/v3/*.t` 必须稳定全绿；**Phase 4 本轮实测
+  50 个 `.t` 问题总数 0**。v2 全套另有**既有偶发 flaky**（`61-spec-e2e.t` S-403，
+  Linux 上曾连跑 3 次 2 失败 1 通过，详见 HANDOFF §12.3），本轮未触发；
+  因此验收仍以「失败清单不新增」为准，而不是只看「问题总数」这个数字；
 - `META6.json` 版本按 semver 递增，`provides` 覆盖所有新模块；
 - 每个新增能力有对应 `.t`；断言同时包含正向（必须含 Y）与反向（不得含 X）。

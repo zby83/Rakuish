@@ -1,0 +1,131 @@
+#!/usr/bin/env raku
+# Rakuish V3 Agent —— 类型化 JSON-RPC 服务入口（ADR-0001 / Phase 4）
+#
+# 用法：
+#   raku bin/rakuish-agent --root /work --token SECRET
+#       < requests.jsonl                      # JSONL over stdin/stdout（默认）
+#   raku bin/rakuish-agent --root /work --mode tcp --port 0
+#   raku bin/rakuish-agent --root /work --allow-exec --allow git,rg --audit /work/audit.jsonl
+#
+# 每行一个结构化请求（不是 shell 字符串）：
+#   {"id":1,"token":"SECRET","op":"read_file","path":"a.txt"}
+#   {"id":2,"token":"SECRET","op":"write_file","path":"b.txt","content":"hi"}
+#   {"id":3,"token":"SECRET","op":"exec","argv":["git","status"]}
+#
+# 默认安全：只监听 127.0.0.1、必须带 token、显式 root、exec 默认关闭、
+# 读写 1 MiB、超时 30s、输出 1 MiB、审计 JSONL。见 docs/DESIGN-RAKU-NATIVE.md §6.3。
+
+use lib $?FILE.IO.dirname.IO.parent.add('lib');
+use Rakuish::V3::Sandbox;
+use Rakuish::V3::Agent::Server;
+
+my constant VERSION = '0.32.0';   # 与 META6.json 同步
+
+sub help-text(--> Str) {
+    q:to/END/
+    Rakuish V3 Agent · 类型化 JSON-RPC
+
+    用法
+      raku bin/rakuish-agent --root DIR [选项]       默认 JSONL over stdin/stdout
+      raku bin/rakuish-agent --root DIR --mode tcp   TCP（只绑 127.0.0.1）
+
+    选项
+      --root DIR          文件根（必填，所有路径必须在其内）
+      --token STR         认证 token（不指定则启动时生成并打印到 stderr）
+      --allow-exec        显式开启 exec（默认关闭）
+      --allow LIST        逗号分隔的命令白名单，如 git,rg
+      --audit PATH        审计日志 JSONL 路径
+      --max-bytes N       读写上限（默认 1 MiB）
+      --timeout-ms N      exec 超时（默认 30s）
+      --max-output N      输出上限（默认 1 MiB）
+      --mode jsonl|tcp    传输模式（默认 jsonl）
+      --port N            TCP 端口（0 = 系统分配）
+      --session STR       会话 id（写入审计）
+      --help / --version
+      注意：TCP 固定只绑 127.0.0.1，刻意不提供 --host 覆盖（设计 §6.3）。
+
+    op（结构化参数，绝无 shell 字符串）
+      read_file / read           path, max_bytes, encoding, binary, offset, limit
+      write_file / write         path, content, atomic, append, mkdir, backup
+      list_dir / list / ls       path, recursive, hidden, max_depth
+      stat                       path
+      exec                       argv[], cwd, env, timeout_ms, max_output
+      rm / mkdir / cp / mv / glob
+
+    安全收紧
+      eval 不开放（任意代码会绕过沙箱）；exec 的 cwd 必须过 root 校验；
+      请求级 env 不允许覆盖 PATH（防白名单命令被劫持）；
+      审计只记 op / path / argv / 结果，不记 token 与文件内容。
+    END
+}
+
+my @a = @*ARGS;
+my %opt;
+my Int $i = 0;
+while $i < @a.elems {
+    my $k = @a[$i];
+    if $k eq '--help'    { say help-text(); exit 0 }
+    if $k eq '--version' { say VERSION;     exit 0 }
+    if $k eq '--allow-exec' {
+        %opt<allow-exec> = True;
+        $i = $i + 1;
+        next;
+    }
+    unless $k.starts-with('--') && @a[$i + 1].defined {
+        $*ERR.say("参数错误: $k");
+        exit 2;
+    }
+    %opt{$k.substr(2)} = @a[$i + 1];
+    $i = $i + 2;
+}
+
+unless %opt<root>.defined {
+    $*ERR.say('必须指定 --root（文件根）');
+    $*ERR.say('用法: raku bin/rakuish-agent --help');
+    exit 2;
+}
+
+my %sb = :root(%opt<root>),
+         :allow-exec(?%opt<allow-exec>),
+         :allowlist(%opt<allow>.defined
+             ?? %opt<allow>.split(',').map(*.trim).grep(*.chars).List
+             !! ()),
+         :max-bytes((%opt<max-bytes>   // 1048576).Int),
+         :timeout-ms((%opt<timeout-ms> // 30000).Int),
+         :max-output((%opt<max-output> // 1048576).Int);
+%sb<token> = %opt<token> if %opt<token>.defined;
+%sb<audit-log> = %opt<audit> if %opt<audit>.defined;
+
+my $sandbox = Rakuish::V3::Sandbox.new(|%sb);
+my %sum = $sandbox.summary;
+
+# 启动信息走 stderr，绝不污染 stdout 的 JSONL 协议；token 只在这里打印一次。
+$*ERR.say("Rakuish V3 Agent {VERSION}");
+$*ERR.say("  root      = ", %sum<root>);
+$*ERR.say("  host      = ", %sum<host>);
+$*ERR.say("  token     = ", %sum<token>);
+$*ERR.say("  exec      = ", %sum<allow_exec>
+    ?? 'on (allowlist: ' ~ %sum<allowlist>.join(', ') ~ ')'
+    !! 'off');
+$*ERR.say("  limits    = ", %sum<max_bytes>, 'B / ',
+    %sum<timeout_ms>, 'ms / ', %sum<max_output>, 'B');
+$*ERR.say("  audit     = ", (%opt<audit> // '(memory only)'));
+
+my $server = Rakuish::V3::Agent::Server.new(
+    :sandbox($sandbox), :session-id(%opt<session> // 'default'));
+
+my Str $mode = %opt<mode> // 'jsonl';
+if $mode eq 'jsonl' {
+    $server.run-jsonl();
+}
+elsif $mode eq 'tcp' {
+    my $info = $server.serve-once(
+        :port((%opt<port> // 0).Int),
+        :on-ready(-> $p { $*ERR.say("  listening = {$sandbox.host}:$p") })
+    );
+    $*ERR.say("  处理请求  = ", $info<lines>);
+}
+else {
+    $*ERR.say("未知 --mode: $mode（可选 jsonl / tcp）");
+    exit 2;
+}
