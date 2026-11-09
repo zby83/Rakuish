@@ -1,6 +1,6 @@
 ﻿{
   "name": "Rakuish",
-  "version": "0.29.0",
+  "version": "0.30.0",
   "api": "2",
   "auth": "zef:skyter10086",
   "description": "Raku 原生的命令与脚本环境（并行迁移期）。v2：双语言 REPL（! 前缀 bash 子集 + %magic），见 SPEC.md；v3 Phase 1：Rakuish::V3::Sys 会话级类型化文件 API（IO::Path / Result），见 docs/ADR-0001-raku-native.md。",
@@ -80,7 +80,8 @@
     "Rakuish::Text": "lib/Rakuish/Text.rakumod",
     "Rakuish::V3::Result": "lib/Rakuish/V3/Result.rakumod",
     "Rakuish::V3::Sys": "lib/Rakuish/V3/Sys.rakumod",
-    "Rakuish::V3::Sys::FS": "lib/Rakuish/V3/Sys/FS.rakumod"
+    "Rakuish::V3::Sys::FS": "lib/Rakuish/V3/Sys/FS.rakumod",
+    "Rakuish::V3::Sys::Proc": "lib/Rakuish/V3/Sys/Proc.rakumod"
   },
   "bin": [
     "bin/rakuish",

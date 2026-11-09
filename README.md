@@ -108,7 +108,7 @@ RAKUISH_PARSER=legacy raku -Ilib t/e2e/55-api-v2.t     # 回退通道 + 开关�
 只作 shell 层（lexer / parser / expand）的**移植素材**，详见
 [`v/README.md`](v/README.md)。
 
-当前版本：**`0.29.0`**（以 `META6.json` 为准）。
+当前版本：**`0.30.0`**（以 `META6.json` 为准）。
 
 | 组件 | 状态 |
 |---|---|
@@ -673,10 +673,10 @@ say $p.history;           # /home/zby/.xxx  ← 是路径，不是历史内容
 
 ---
 
-## API v3：Raku 原生命令引擎（并行迁移期，0.29.0）
+## API v3：Raku 原生命令引擎（并行迁移期，0.30.0）
 
 > 方向说明见 [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md)。
-> **V3 目前只落地了文件 API（Phase 1）**；上文所有 v2 行为仍是 REPL 的现状。
+> **V3 目前落地了文件 API 与进程 API（Phase 1–2）**；上文所有 v2 行为仍是 REPL 的现状。
 
 v3 不再实现 bash 子集：命令就是 Raku 函数，路径就是 `IO::Path`，
 外部命令只接 argv 数组。`Sys` 是**会话级**对象，`cwd` / `env` 不改进程全局。
@@ -691,24 +691,32 @@ $sys.write('README.md', $text.subst(/TODO/, 'DONE'), :atomic);
 
 my @md = $sys.ls('docs', :recursive).grep(*.extension eq 'md');
 my $r  = $sys.rm('tmp', :recursive, :dry-run);   # Result，先看计划
+
+my $p  = $sys.exec('git', 'status', '--short', :timeout-ms(30_000));
+say $p.out if $p.ok;                              # Result.Bool 可直接短路
 ```
 
 | 类型 | 作用 |
 |---|---|
-| `Rakuish::V3::Sys` | 会话上下文：`cwd` / `env` / `root` / `resolve` / `try-op` |
+| `Rakuish::V3::Sys` | 会话上下文：`cwd` / `env` / `root` / `resolve` / `try-op` / `exec` / `spawn` |
 | `Rakuish::V3::Sys::FS` | `read` / `write` / `append` / `ls` / `stat` / `rm` / `cp` / `mv` / `mkdir` / `glob` |
+| `Rakuish::V3::Sys::Proc` | `exec` / `spawn` / `wait` / `cancel`：argv-only、真流式、超时、输出上限 |
 | `Rakuish::V3::Result` | `Result`（`ok/code/value/out/err`，`.Bool` 供 `&&` 短路）、`Stat`、`WriteResult`、异常族 |
 
 **错误模型**：读 / 写 / 列目录 / stat 抛 `X::Rakuish::V3::*`；
-`rm` / `cp` / `mv` / `mkdir` 返回 `Result`；Agent 边界用 `Sys.try-op` 收口。
+`rm` / `cp` / `mv` / `mkdir` 返回 `Result`；`exec` 永不抛（启动失败收敛成 `code=127`），
+超时 `124`、取消 `137`；Agent 边界用 `Sys.try-op` 收口。
+
+**进程约定**：外部命令只收 argv 数组，`$` / `|` / `>` / `*` / `&&` 一律不解释；
+`cwd` / `env` 通过 `Proc::Async.start(:cwd, :ENV)` 传给子进程，宿主进程全局不变。
 
 **安全边界**：所有路径先过 `resolve` —— 词法归一化 + root 校验，
 `../` 越界直接抛 `X::Rakuish::V3::Sandbox`；`rm` 不跟随符号链接、
 拒绝删会话 root，`dry-run` 只给计划不动文件。
 
-**验收**：`raku -Ilib t/v3/*.t`（73 + 36 条）在 Windows 与 Linux 均全绿，
+**验收**：`raku -Ilib t/v3/*.t`（73 + 36 + 49 条）在 Windows 与 Linux 均全绿，
 `t/51` / `t/52` 全绿。v2 全套另有一处**既有 flaky**（`61-spec-e2e.t` S-403，
 Linux 偶发），与 V3 无关，详见 `HANDOFF.md` §12.3。
 
-**后续**：Phase 2 `Sys::Proc`、Phase 3 DSL + REPL、Phase 4 Agent JSON-RPC + Sandbox、
+**后续**：Phase 3 DSL + REPL、Phase 4 Agent JSON-RPC + Sandbox、
 Phase 5 删除 legacy 并把 `api` 提到 `3`。

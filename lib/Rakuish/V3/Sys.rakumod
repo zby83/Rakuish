@@ -9,13 +9,15 @@ unit class Rakuish::V3::Sys;
 #   · resolve 做词法归一化 + root 沙箱校验，所有 FS 操作都过它。
 
 use Rakuish::V3::Sys::FS;
+use Rakuish::V3::Sys::Proc;
 use Rakuish::V3::Result;
 
 has IO::Path $.cwd  = $*CWD.IO;
 has IO::Path $.root;
 has %.env    = %*ENV.Hash;
 has Int  $.max-bytes = 1024 * 1024;
-has Rakuish::V3::Sys::FS $.fs;
+has Rakuish::V3::Sys::FS   $.fs;
+has Rakuish::V3::Sys::Proc $.proc;
 
 submethod TWEAK() {
     $!root = $!cwd unless $!root.defined;
@@ -24,6 +26,7 @@ submethod TWEAK() {
         :resolver(-> $p { $self.resolve($p) }),
         :max-bytes($!max-bytes),
     );
+    $!proc = Rakuish::V3::Sys::Proc.new(:max-bytes($!max-bytes));
 }
 
 # ── 路径解析 / 沙箱 ───────────────────────────────────────────────────
@@ -129,6 +132,28 @@ method cp(|c)     { $!fs.cp(|c) }
 method mv(|c)     { $!fs.mv(|c) }
 method mkdir(|c)  { $!fs.mkdir(|c) }
 method glob(|c)   { $!fs.glob(|c) }
+
+# ── 进程 API（Phase 2）───────────────────────────────────────────────
+# 把会话的 cwd / env 显式塞进 start() 的参数，不改进程全局状态。
+method !proc-opts(%opts --> Hash) {
+    my %o = %opts;
+    %o<cwd> //= $!cwd;
+    %o<env> //= %!env;
+    %o
+}
+
+method exec(Str $exe, *@args, *%opts --> Result) {
+    my %o = self!proc-opts(%opts);
+    $!proc.exec($exe, |@args, |%o)
+}
+
+method spawn(Str $exe, *@args, *%opts) {
+    my %o = self!proc-opts(%opts);
+    $!proc.spawn($exe, |@args, |%o)
+}
+
+method wait($handle --> Result) { $!proc.wait($handle) }
+method cancel($handle --> Bool) { $!proc.cancel($handle) }
 
 # 会话 root 本身不允许被删除（文件系统根由 FS 侧再挡一道）
 method rm($p, *%opts --> Result) {
