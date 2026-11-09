@@ -2434,5 +2434,68 @@ REPL 实测 `ls | where name !^= '.'` 只剩 `Rakuish`、`ls -la` 报
 
 ---
 
+## 12. API v3 迁移（2026-11-09，0.29.0）
+
+> 本节是**方向变更**，优先于前 11 节里「继续补 bash 语义」的旧结论。
+> 决策依据：[`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md)
+> 与设计稿 [`docs/DESIGN-RAKU-NATIVE.md`](docs/DESIGN-RAKU-NATIVE.md)。
+
+**一句话**：当前仓库不是「还差几个 bug」，而是底座选错了。v2 的 Parser / Pipeline /
+Shell::* 是用 Raku 实现的 bash 子集；v3 让 Raku 直接成为命令与脚本语言。
+
+### 12.1 本轮落地（Phase 0 + Phase 1）
+
+| 新增 | 内容 |
+|---|---|
+| `docs/ADR-0001-raku-native.md` | 方向 ADR；设计 §10 的 6 条拍板结论按推荐值采纳 |
+| `lib/Rakuish/V3/Result.rakumod` | Result / Stat / WriteResult / X::Rakuish::V3::* |
+| `lib/Rakuish/V3/Sys/FS.rakumod` | read/write/append/ls/stat/rm/cp/mv/mkdir/glob，全用 IO::Path |
+| `lib/Rakuish/V3/Sys.rakumod` | 会话级 cwd/env/root、resolve 沙箱、try-op、FS 委托 |
+| `t/v3/01-sys-fs.t`、`t/v3/02-sys-session.t` | 73 + 36 条断言，Windows / Linux 双平台全绿 |
+| `tools/run-all.sh` | 扫描列表加 `t/v3/*.t` |
+| `META6.json` | 0.29.0，provides 补齐 3 个 V3 模块 |
+
+### 12.2 关键取舍（别误判为「漏了」）
+
+- **V3 用 `Rakuish::V3::*` 命名空间与 v2 隔离**：v2 一行没删、一个测试没改；
+  `api` 字段暂仍为 `2`，Phase 5 提升顶层名时才改 `3`。
+- 文件 API **抛异常**（Raku 风格）；`rm` / `cp` / `mv` / `mkdir` 返回 `Result`；
+  Agent 边界用 `Sys.try-op` 统一收敛。
+- `cwd` / `env` 是 **Sys 对象属性**：`cd` 不 `chdir`、`set-env` 不改 `%*ENV`。
+- Phase 2–5（`Sys::Proc` / DSL+REPL / JSON-RPC+Sandbox / 删 legacy）**尚未做**，
+  见 ADR §4 路线表。
+- `glob` 刻意不用动态正则：Raku 的 `rx/<$rx-str>/` 会把插值文本当正则解析，
+  模式里的 `/` 直接编译失败；改为双指针回溯匹配器。
+
+### 12.3 验收
+
+| 口径 | 结果 |
+|---|---|
+| `raku -Ilib t/v3/*.t`（Windows） | 73 + 36，`not ok` 0 |
+| 同上（Linux / WSL） | 73 + 36，`not ok` 0（Linux 真跑符号链接 5 条，Windows 权限不足 SKIP） |
+| `t/51-meta-provides.t` / `t/52-load-all-modules.t` | 全绿（65 个 provides 模块全部可 require） |
+| `bash tools/run-all.sh`（46 个 `.t`） | V3 两个测试稳定全绿；**问题总数 2**，全部来自 v2 `61-spec-e2e.t` 的 S-403，见下 |
+
+> ⚠ **不要把这个 2 记成 V3 引入的回归**：`61-spec-e2e.t` 的
+> 「S-403：对象被序列化成行文本喂给了外部程序」在 Linux 上连跑 3 次是
+> **2 失败 1 通过**；把工作区未提交的 Pipeline 护栏换成 HEAD 版、并移到纯 Linux
+> 文件系统副本后**同样复现**，Windows 侧实测全绿 ⇒ 是 v2「对象 → 外部程序」
+> 临时文件管道既有的 flaky，对应评审 §2.3。按 ADR-0001「不再补 bash 子集」，
+> 本轮不在 V3 范围内修它；要么给该用例加重试 / 等待护栏，要么等 Phase 5 删除 v2 栈。
+> 判断 V3 是否引入回归，应比对**失败清单**而不是只看「问题总数」。
+
+### 12.4 接手提醒
+
+- 工作区里还有一组**未提交的 P0 修复**（Pipeline / JSONServer / NativeSocket /
+  Platform::Base / rakuish-serve.raku）与未跟踪的 `t/e2e/74-json-server-tcp.t`，
+  V3 本轮**没有碰它们**；合并前先确认归属。
+- `bash tools/bash-parity.sh` 在 WSL 上曾实测挂住超过 8 分钟
+  （对应评审 §2.3 的无限上游管道问题），本轮未把它作为验收门禁。
+- 旧口径 `prove -e raku -Ilib t/` 的 `-Ilib` 会被 prove 自己吞掉、且默认不递归；
+  正确写法：`prove -r -e "<raku 绝对路径> -Ilib" t/`（且需先把 raku 放进 PATH，
+  否则 `which` 与外部程序相关的用例会假失败）。
+
+---
+
 **交接完成度**：本文档已覆盖「怎么跑 / 代码在哪 / 为什么这么写 / 改哪里看哪节 / 提交前做什么 / 还欠什么」。
 有问题优先看 `docs/PLAN-C.md`（设计）与 `GAPS-P4.md`（缺口与修法），两份文件的结论都比本文档细。

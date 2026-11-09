@@ -1,9 +1,9 @@
 ﻿{
   "name": "Rakuish",
-  "version": "0.28.0",
+  "version": "0.29.0",
   "api": "2",
   "auth": "zef:skyter10086",
-  "description": "双语交互式 REPL：Raku 语义跑在 REPL 进程里，shell 语义跑在**独立的引擎进程**里（默认走 bash，`%shell native` 可切到本项目自己实现的 Raku shell 层）；带 %magic 命令、TAB 补全、会话持久化、跨格存活的 shell 会话变量与退出码。",
+  "description": "Raku 原生的命令与脚本环境（并行迁移期）。v2：双语言 REPL（! 前缀 bash 子集 + %magic），见 SPEC.md；v3 Phase 1：Rakuish::V3::Sys 会话级类型化文件 API（IO::Path / Result），见 docs/ADR-0001-raku-native.md。",
   "authors": [
     "zef:skyter10086"
   ],
@@ -77,7 +77,10 @@
     "Rakuish::Shell::Posix": "lib/Rakuish/Shell/Posix.rakumod",
     "Rakuish::Shell::Session": "lib/Rakuish/Shell/Session.rakumod",
     "Rakuish::Slow": "lib/Rakuish/Slow.rakumod",
-    "Rakuish::Text": "lib/Rakuish/Text.rakumod"
+    "Rakuish::Text": "lib/Rakuish/Text.rakumod",
+    "Rakuish::V3::Result": "lib/Rakuish/V3/Result.rakumod",
+    "Rakuish::V3::Sys": "lib/Rakuish/V3/Sys.rakumod",
+    "Rakuish::V3::Sys::FS": "lib/Rakuish/V3/Sys/FS.rakumod"
   },
   "bin": [
     "bin/rakuish",

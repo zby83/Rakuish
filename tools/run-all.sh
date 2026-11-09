@@ -7,6 +7,7 @@
 #   t/engine/     L2 引擎 + 内建
 #   t/platform/   L3 平台后端
 #   t/e2e/        L4 端到端（真实进程）
+#   t/v3/         API v3：Raku 原生 Sys 文件 API（双平台，0.29.0 起）
 #
 # t/legacy/ 已下线（v0.27.3）：其中值得留的语义用例已按 SPEC 重写进
 # t/e2e/68-spec-andor-session.t，其余（bash 对拍、ls 着色、$(( )) 算术、
@@ -26,7 +27,7 @@
 #   测试崩在中途时 not ok 计数是 0 而退出码非 0，只看计数会把"崩溃"当"全绿"。
 #
 # 用法：
-#   bash tools/run-all.sh            # v2 全套（默认，L1-L4）
+#   bash tools/run-all.sh            # 全套（v2 L1-L4 + v3，默认）
 
 _here="$(cd "$(dirname "$0")" && pwd)"
 source "$_here/env.sh"          # 统一探测 raku（并塞进 PATH，供 shebang 用）
@@ -57,7 +58,7 @@ run_one() {
     [ "$p_m" -eq 0 ] && total=$(( total + 1 ))
 }
 
-for t in t/parser/*.t t/engine/*.t t/platform/*.t t/e2e/*.t t/[0-9]*.t; do
+for t in t/parser/*.t t/engine/*.t t/platform/*.t t/e2e/*.t t/v3/*.t t/[0-9]*.t; do
     [ -e "$t" ] || continue
     run_one "$t"
 done
