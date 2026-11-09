@@ -8,19 +8,19 @@
 #    两个用 `command -v raku` 兜底 ⇒ 升级 rakubrew 版本时**会悄悄失效**。
 #
 # 2) **把 raku 所在目录前置到 PATH**
-#    这一步不是锦上添花：`bin/rakuish` 与 `bin/rakuish-sh` 的 shebang 是
-#    `#!/usr/bin/env raku`，shell 引擎（shell 语义的实际执行者）靠它启动
-#    ⇒ **raku 必须在 PATH 里**，否则引擎全灭（成片 exit 127，
-#    看着像上百个功能缺陷）。本机的 raku 装在 rakubrew 下、默认不在 PATH。
+#    这一步不是锦上添花：`bin/rakuish` 与 `bin/rakuish-agent` 的 shebang 是
+#    `#!/usr/bin/env raku` ⇒ **raku 必须在 PATH 里**，否则直接执行入口脚本
+#    会成片 exit 127（看着像上百个功能缺陷）。本机的 raku 装在 rakubrew 下、
+#    默认不在 PATH。
 #
 # 用法：source "$(dirname "$0")/env.sh"  ⇒ 之后 $RAKU 就是可用的 raku 绝对路径。
-#       找不到 raku 时本文件直接 exit 2（与各工具原有的约定一致）。
+#       找不到 raku 时本文件直接 exit 2。
 
 # ── 1. 定位 raku ──────────────────────────────────────────────────
-# ⚠ **先把 RAKU 兜成空串**：本文件被 `set -u` 的工具 source
-#   （`stress.sh` / `bash-parity.sh`）⇒ 后面任何裸 `$RAKU` 引用都会致命。
-#   （0.16.4 自检时真踩过：`[ -z "$RAKU" ]` 在 RAKU 未设置时直接
-#   "line 31: RAKU: unbound variable" ⇒ 「找不到 raku」时不是干净 exit 2。）
+# ⚠ **先把 RAKU 兜成空串**：本文件可能被 `set -u` 的脚本 source
+#   ⇒ 后面任何裸 `$RAKU` 引用都会致命（0.16.4 自检时真踩过：
+#   `[ -z "$RAKU" ]` 在 RAKU 未设置时直接 "RAKU: unbound variable"，
+#   于是「找不到 raku」时不是干净 exit 2）。
 RAKU="${RAKU:-}"
 
 # 用户显式给的 RAKU 优先（可以是绝对路径，也可以是 PATH 里的命令名）

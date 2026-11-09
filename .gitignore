@@ -8,36 +8,21 @@ lib/.precomp/
 tmp/
 *.tmp
 *.log
+*.bak
 
-# Rakuish 会话产物
-.rakuish/
-*.repl
-*.repl.raku
-rakuish-history
-*.rakuish-history
-
-# V 版编译产物（v/ 下）
-v/rakuish
-v/v
-v/rk-*
-
-# 外部工具产物
-.aider*
-raku-pm.lock
 # 测试/调试临时文件
 _test_*
 _fix_*
 _dbg_*
 _run_*
 _commit*
-/tmp/
-*.bak
+_probe_*
 
-# 脚本化 REPL 测试误重定向到 cwd 的日志（内容是 %help / exit 之类 REPL 输入）
-# ⚠ 必须忽略的原因：文件名与真实命令同名（bash / true / nano），
-#   而 Windows 的 where 与 PATH 探测**优先命中 cwd** ——
-#   一个假的 `bash` 足以让 shell-binary 误判「本机有 bash」，把命令错误外包。
-/bash
-/true
-/nano
-/08-tmp/
+# 外部工具产物
+.aider*
+raku-pm.lock
+
+# V 语言实验目录的编译产物（v/ 源码本身是跟踪的）
+v/rakuish
+v/v
+v/rk-*

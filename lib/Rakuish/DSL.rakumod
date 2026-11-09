@@ -1,0 +1,92 @@
+unit module Rakuish::DSL;
+
+# Rakuish::DSL —— 给 REPL 与脚本用的短命令（ADR-0001 §2.3 / 设计 §5）。
+#
+# 这些是**普通 Raku sub**，不是 magic、不是 bash 内建：
+#   · 返回值是真值（IO::Path / Stat / Result / List），可赋值、可 .grep/.map、
+#     可 && 短路、可写进脚本，不需要解析文本行；
+#   · 扩展方式就是 Raku 本身：写个 sub、use 一个模块，无需改任何 given 分支
+#     或 help 表（文件末尾的 `recent` 就是一个示范）；
+#   · 全部委托给会话级 Sys，不直接碰文件 / 进程，Phase 4 的 Sandbox 不会漏。
+#
+# REPL 里还可以直接写 `sys.read(...)` / `repl.history`：由 V3 REPL 在 EVAL
+# 上下文注入 `my \sys` / `my \repl` 无 sigil 绑定（实测 EVAL 可见）。
+
+use Rakuish::Sys;
+use Rakuish::Result;
+use Rakuish::Command;
+
+my $SESSION;
+my $REGISTRY;
+
+# 由 V3 REPL 的 Session 在构造时调用；脚本可自行 bind-session($sys)。
+our sub bind-session(Rakuish::Sys $s --> Rakuish::Sys) is export {
+    $SESSION = $s;
+    $s
+}
+
+our sub session(--> Rakuish::Sys) is export {
+    $SESSION // X::Rakuish::Unsupported.new(
+        :detail('DSL 尚未绑定 Sys：先 bind-session($sys)，或用 Rakuish::REPL::Session 启动')
+    ).throw
+}
+
+our sub commands(--> CommandRegistry) is export {
+    $REGISTRY //= default-registry()
+}
+
+our sub help(--> List) is export { commands().names }
+
+# ── 文件 / 目录 ──────────────────────────────────────────────────────
+our sub ls(|c)     is export { session().ls(|c) }
+our sub read(|c)   is export { session().read(|c) }
+our sub write(|c)  is export { session().write(|c) }
+our sub append(|c) is export { session().append(|c) }
+our sub stat(|c)   is export { session().stat(|c) }
+our sub rm(|c)     is export { session().rm(|c) }
+our sub cp(|c)     is export { session().cp(|c) }
+our sub mv(|c)     is export { session().mv(|c) }
+our sub mkdir(|c)  is export { session().mkdir(|c) }
+our sub glob(|c)   is export { session().glob(|c) }
+
+# ── 进程（argv-only）─────────────────────────────────────────────────
+our sub exec(|c)   is export { session().exec(|c) }
+
+# ── 会话状态 ─────────────────────────────────────────────────────────
+our sub cd(|c)          is export { session().cd(|c) }
+our sub pwd(--> Str)    is export { session().cwd.Str }
+our sub cwd(--> IO::Path) is export { session().cwd }
+our sub resolve(|c)     is export { session().resolve(|c) }
+our sub env(--> Hash)   is export { session().env }
+our sub get-env($k)     is export { session().get-env($k) }
+our sub set-env($k, $v) is export { session().set-env($k, $v) }
+our sub unset-env($k)   is export { session().unset-env($k) }
+our sub try-op($op, &b) is export { session().try-op($op, &b) }
+
+# ── 替代 %time 的普通 Raku 函数：返回值与耗时都在 Result 里 ───────────
+our sub timed(&body --> Result) is export {
+    my Instant $t0 = now;
+    my $v = body();
+    Result.new(:ok, :value($v), :op<timed>, :elapsed(now - $t0))
+}
+
+# ── 示范：用户自己加一个「常用命令」────────────────────────────────
+# 这正是「内建 / magic 更方便」的正确形态：一个普通 sub，返回 List[IO::Path]，
+# 可被 .map / .grep / 赋值 / 写进脚本，无需注册到任何命令表。
+# modified 取不到时如实跳过（Windows 上可能不可靠，不编造 1970 假时间）。
+our sub recent(Int $days = 7, Str $ext = 'md', :$path = '.' --> List) is export {
+    my $sys = session();
+    my @files = $sys.ls($path, :recursive).grep({ .f && .extension eq $ext });
+
+    # Windows 上 IO::Path.modified 可能返回不可靠的 Instant（实测开发期拿到
+    # Instant.from-posix(-8.2)，约 1969 年，ADR §3 已记录）。如实降级：时间源
+    # 不可信时返回全量匹配，不编造时间，也不假装「最近」真的算过。
+    my $y2k = Instant.from-posix(946684800);
+    my @hits;
+    for @files -> $f {
+        my $m = try { $sys.stat($f).modified };
+        return @files.List unless $m.defined && $m >= $y2k;
+        @hits.push($f) if (now - $m) < $days * 86400;
+    }
+    @hits.List
+}

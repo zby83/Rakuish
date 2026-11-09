@@ -16,10 +16,10 @@
 # 读写 1 MiB、超时 30s、输出 1 MiB、审计 JSONL。见 docs/DESIGN-RAKU-NATIVE.md §6.3。
 
 use lib $?FILE.IO.parent.parent.add('lib');   # 不用 .dirname：Windows 上会丢盘符
-use Rakuish::V3::Sandbox;
-use Rakuish::V3::Agent::Server;
+use Rakuish::Sandbox;
+use Rakuish::Agent::Server;
 
-my constant VERSION = '0.33.2';   # 与 META6.json 同步
+my constant VERSION = '0.34.0';   # 与 META6.json 同步
 
 sub help-text(--> Str) {
     q:to/END/
@@ -96,7 +96,7 @@ my %sb = :root(%opt<root>),
 %sb<token> = %opt<token> if %opt<token>.defined;
 %sb<audit-log> = %opt<audit> if %opt<audit>.defined;
 
-my $sandbox = Rakuish::V3::Sandbox.new(|%sb);
+my $sandbox = Rakuish::Sandbox.new(|%sb);
 my %sum = $sandbox.summary;
 
 # 启动信息走 stderr，绝不污染 stdout 的 JSONL 协议；token 只在这里打印一次。
@@ -111,7 +111,7 @@ $*ERR.say("  limits    = ", %sum<max_bytes>, 'B / ',
     %sum<timeout_ms>, 'ms / ', %sum<max_output>, 'B');
 $*ERR.say("  audit     = ", (%opt<audit> // '(memory only)'));
 
-my $server = Rakuish::V3::Agent::Server.new(
+my $server = Rakuish::Agent::Server.new(
     :sandbox($sandbox), :session-id(%opt<session> // 'default'));
 
 my Str $mode = %opt<mode> // 'jsonl';

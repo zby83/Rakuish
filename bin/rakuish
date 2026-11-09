@@ -1,29 +1,26 @@
 #!/usr/bin/env raku
-# Rakuish —— Raku 原生 REPL / 脚本入口（API v3，Phase 5a 起为默认）
+# Rakuish —— Raku 原生 REPL / 脚本入口（API v3）
 #
 # 用法：
-#   raku bin/rakuish                    V3 REPL（TTY 带提示符；管道则逐行求值）
+#   raku bin/rakuish                    REPL（TTY 带提示符；管道则逐行求值）
 #   raku bin/rakuish -e '1 + 1'        求值一段 Raku 后退出
-#   raku bin/rakuish foo.raku [args]   跑 Raku 脚本（预加载 V3 DSL）
-#   raku bin/rakuish --v2 [args...]    ★ v2 兼容入口（原 bin/rakuish 的全部用法）
-#   raku bin/rakuish --agent [args...] 转发到 V3 Agent 入口
+#   raku bin/rakuish foo.raku [args]   跑 Raku 脚本（预加载 DSL）
+#   raku bin/rakuish --agent [args...] 转发到 Agent 入口（结构化 op）
 #   raku bin/rakuish --help | --version
 #
-# v2 兼容入口是 bin/rakuish-v2：原启动器**一字未改地**保留在那里，
-# 只有显式 `--v2` 才会进入。它仍支持 run / --json / --daemon / %magic / !bash 子集。
-# 之所以不把 v2 用法偷偷自动转发：V3 的承诺就是「输入落到哪一层永远明确」，
-# 猜测参数形态等于把 auto-shell 那套猜语义换成猜入口。
+# 这是唯一入口。v2 的双语言 REPL（! bash 子集 + %magic + 独立 shell 引擎）
+# 已在 0.34.0（Phase 5b）整体下线：没有兼容开关、没有第二套语法、没有后台守护进程。
 #
-# V3 输入只有两类：
+# 输入只有两类：
 #   ! git status          → argv 分词后交给 sys.exec（元字符原样当参数）
 #   其它（含 % 开头）    → Raku 表达式，直接 EVAL；失败就是失败，不回退 shell
 #
 # 模块搜索路径按脚本自身位置推算，所以从任意目录调用都能找到 lib/。
 
 use lib $?FILE.IO.parent.parent.add('lib');
-use Rakuish::V3::REPL::Session;
+use Rakuish::REPL::Session;
 
-my constant FALLBACK_VERSION = '0.33.2';   # 与 META6.json 同步（t/51 / t/55 守护）
+my constant FALLBACK_VERSION = '0.34.0';   # 与 META6.json 同步（t/51 守护）
 
 # 注意：不要用 $?FILE.IO.dirname —— 它在 Windows 上返回 Str 且**丢掉盘符**
 # （C:/Users/... → /Users/...），从其它盘调用时会指到错误位置。
@@ -57,17 +54,16 @@ sub forward(Str $name, *@args --> Int) {
 
 sub help-text(--> Str) {
     q:to/END/;
-    Rakuish · Raku 原生命令与脚本环境（V3）
+    Rakuish · Raku 原生命令与脚本环境（API v3）
 
     用法
-      rakuish                       启动 V3 REPL
+      rakuish                       启动 REPL
       rakuish -e '1 + 1'            求值一段 Raku 后退出
       rakuish foo.raku [args...]    跑 Raku 脚本（已预加载 DSL）
-      rakuish --v2 [args...]        v2 兼容入口（原启动器，含 %magic / !bash 子集）
-      rakuish --agent [args...]     V3 Agent（结构化 op，见 rakuish-agent --help）
+      rakuish --agent [args...]     Agent（结构化 op，见 rakuish-agent --help）
       rakuish --help / --version    本说明 / 版本号
 
-    输入（V3 只有两类）
+    输入（只有两类）
       ! git status             argv 分词 → sys.exec（| > $ * && 原样当参数）
       其它全部                 Raku 表达式（%foo<a> 就是哈希访问，不是魔法命令）
       没有 %magic、没有 auto-shell、没有反引号 shellq、没有 bash 语法
@@ -91,9 +87,6 @@ my @a = @*ARGS;
 
 if @a.elems {
     given @a[0] {
-        when '--v2' | '--legacy' {
-            exit forward('rakuish-v2', |@a.skip(1));
-        }
         when '--agent' {
             exit forward('rakuish-agent', |@a.skip(1));
         }
@@ -111,7 +104,7 @@ if @a.elems {
                 $*ERR.say: 'rakuish: -e 后面要跟一段 Raku 代码';
                 exit 2;
             }
-            my $session = Rakuish::V3::REPL::Session.new;
+            my $session = Rakuish::REPL::Session.new;
             my $r = $session.eval-line(@a[1]);
             # `-e` 等于跑一个 REPL 格，默认仍打印 `Out[1] = ...`。
             # 唯一例外：值恰好是 `Bool::True` 时不打印那行 —— Raku 里 say / print /
@@ -141,7 +134,7 @@ if @a.elems {
                 exit 2;
             }
             @*ARGS = @a.skip(1);
-            my $session = Rakuish::V3::REPL::Session.new;
+            my $session = Rakuish::REPL::Session.new;
             my $r = $session.eval-line($file.slurp);
             if $r.op eq 'more' {
                 $*ERR.say: "rakuish: 脚本 {@a[0]} 存在未闭合结构，拒绝静默不执行";
@@ -162,10 +155,10 @@ my $tty = so try { $*IN.t };
 if $tty {
     say 'Rakuish ' ~ meta-version() ~ ' · Raku 原生 REPL';
     say '  输入即 Raku：1 + 1 / my $x = 1 / say "hi"；外部命令用 ! git status';
-    say '  启动参数在 shell 里用：rakuish --help / rakuish --v2（提示符里敲 --help 会当成 Raku 的 -- 运算符）';
+    say '  启动参数在 shell 里用：rakuish --help（提示符里敲 --help 会当成 Raku 的 -- 运算符）';
 }
 
-my $session = Rakuish::V3::REPL::Session.new;
+my $session = Rakuish::REPL::Session.new;
 loop {
     print 'rakuish> ' if $tty;
     my $line = $*IN.get;
@@ -173,10 +166,10 @@ loop {
     my $r = $session.eval-line($line);
     my $text = $session.render($r);
     say $text if $text.chars;
-    # 最常见的误用：把启动参数当 REPL 命令敲。V3 不会为它开魔法分支
+    # 最常见的误用：把启动参数当 REPL 命令敲。这里不会为它开魔法分支
     # （输入一律按 Raku 求值），但值得给一句提示，省掉读栈回溯。
     if !$r.ok && $line.trim ~~ /^ '--' \w+ $/ {
-        say '提示: --help / --version / --v2 / --agent 是**启动参数**，要在 shell 里写 '
+        say '提示: --help / --version / --agent 是**启动参数**，要在 shell 里写 '
           ~ '`rakuish --help`；提示符里输入一律按 Raku 求值，所以 `--help` 被当成 `--` 运算符。';
     }
     last if $session.exit-requested;
