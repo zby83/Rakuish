@@ -131,4 +131,16 @@ like $rendered, /^ 'ok: true'/, 'REPL 渲染内置 Result 用 text';
 like $rendered, /'out:'/ && /done/, 'REPL 内置 Result 保留 stdout';
 nok $rendered.contains('Result.new'), '不展示 Result 的 raku 结构';
 
+# ls / glob / recent 返回 List[IO::Path]：展示成 shell 风格的名字，而不是 IO::Path 对象
+my $paths = [$*CWD.add('README.md'), $*CWD.add('META6.json')];
+my $ls-result = Result.new(:ok, :op<eval>, :value($paths));
+my Str $ls-text = $s6.render($ls-result);
+like $ls-text, /'README.md'/, 'List[IO::Path] 显示 basename';
+like $ls-text, /'META6.json'/, 'List[IO::Path] 多个文件都显示';
+nok $ls-text.contains('IO::Path'), '不显示 IO::Path 的 raku 结构';
+nok $ls-text.contains($*CWD.Str), '不显示绝对路径前缀';
+
+my $one-path = Result.new(:ok, :op<eval>, :value($*CWD));
+is $s6.render($one-path), $*CWD.Str, '单个 IO::Path 直接显示路径';
+
 done-testing;

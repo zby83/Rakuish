@@ -8,7 +8,7 @@
 > 没有 `--v2` 兼容开关。规格真值见 [`SPEC.md`](SPEC.md)，
 > 方向决策见 [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md)。
 
-当前版本：**`0.35.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.35.1`**（以 `META6.json` 为准，`api = 3`）。
 
 ---
 
@@ -114,6 +114,10 @@ say $r.to-json;              # 等价便捷方法
 
 JSON 中 `IO::Path` 统一 `/` 分隔，`Blob` 为字节数组；markdown 围栏会按内容自动加长，
 不会被内容里的三个反引号截断。未知格式抛 `X::Rakuish::Render`，不静默回落。
+
+`ls` / `glob` / `recent` 返回的是 `List[IO::Path]`；REPL 展示时会按 shell `ls`
+风格输出 **basename**（TTY 下多列、管道下每行一个），而不是 `IO::Path.new(...)` 结构。
+值本身仍是 `List[IO::Path]`，可继续 `.grep` / `.map`。
 
 ### `Rakuish::DSL` —— 短命令（可扩展）
 

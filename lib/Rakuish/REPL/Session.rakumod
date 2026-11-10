@@ -175,6 +175,39 @@ method !fmt($v --> Str) {
     (try { $x.raku } // $x.Str) // ''
 }
 
+# `ls` / `glob` / `recent` 返回的是 List[IO::Path]，不能按默认 .raku 展示成
+# `$(IO::Path.new(...), ...)`。这里给一个 shell `ls` 风格的展示：
+#   · 只显示 basename，按名字排序；
+#   · 非 TTY / 管道下每行一个（与 ls 管道行为一致）；
+#   · TTY 下按 COLUMNS 排成多列（与 ls 默认视觉一致）。
+method !render-path-list(@paths --> Str) {
+    my @names = @paths.map({ .basename }).sort({ .lc });
+    return '' unless @names.elems;
+
+    my Bool $tty = False;
+    try { $tty = $*OUT.t };
+    return @names.join("\n") unless $tty && @names.elems > 1;
+
+    my Int $width = (%*ENV<COLUMNS> // 0).Int;
+    $width = 80 if $width <= 0;
+    my Int $max = @names.map(*.chars).max;
+    my Int $cols = (($width + 2) div ($max + 2)) max 1;
+    return @names.join("\n") if $cols <= 1;
+
+    my Int $rows = (@names.elems + $cols - 1) div $cols;
+    my @lines;
+    for ^$rows -> $r {
+        my @cells;
+        for ^$cols -> $c {
+            my $i = $r * $cols + $c;
+            last if $i >= @names.elems;
+            @cells.push(@names[$i] ~ (' ' x ($max - @names[$i].chars)));
+        }
+        @lines.push(@cells.join('  ').subst(/\s+$/, ''));
+    }
+    @lines.join("\n");
+}
+
 method render(Result $r --> Str) {
     my @lines;
     @lines.push($r.out.chomp) if $r.out.chars;
@@ -185,6 +218,14 @@ method render(Result $r --> Str) {
         my $v = $r.value;
         if $v ~~ Result {
             @lines.push($v.text);
+        }
+        elsif $v ~~ Positional && $v.elems && $v.all ~~ IO::Path {
+            # ls / glob / recent 的 shell 风格列表
+            @lines.push(self!render-path-list($v));
+        }
+        elsif $v ~~ IO::Path {
+            # cd / pwd 等单路径结果
+            @lines.push($v.Str);
         }
         else {
             @lines.push("Out[{$!index}] = " ~ self!fmt($v));

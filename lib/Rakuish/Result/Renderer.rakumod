@@ -89,7 +89,14 @@ sub text-value($v, Int $indent = 0 --> Str) {
         when IO::Path              { return $v.Str }
         when Blob                  { return $v.list.join(' ') }
         when Pair                  { return $v.key.Str ~ ': ' ~ text-value($v.value, $indent + 2) }
-        when Positional            { return $v.map({ text-value($_, $indent) }).join("\n") }
+        when Positional            {
+            # ls / glob 这类 List[IO::Path] 的 text 展示用 basename，
+            # 与 REPL 的 shell 风格一致；JSON 仍保留完整路径。
+            if $v.elems && $v.all ~~ IO::Path {
+                return $v.map(*.basename).sort({ .lc }).join("\n");
+            }
+            return $v.map({ text-value($_, $indent) }).join("\n");
+        }
         when Hash {
             return '' unless $v.elems;
             return $v.keys.sort.map({

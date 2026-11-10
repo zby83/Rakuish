@@ -101,6 +101,14 @@ my $path-result = Result.new(:ok, :value($*CWD));
 my %pj = from-json($path-result.render('json'));
 is %pj<value>, $*CWD.Str.subst('\\', '/', :g), 'IO::Path 序列化为 / 分隔字符串';
 
+my $list-result = Result.new(:ok, :value([
+    $*CWD.add('README.md'), $*CWD.add('META6.json'),
+]));
+my Str $list-text = $list-result.render('text');
+like $list-text, /'README.md'/, 'List[IO::Path] 的 text 用 basename';
+nok $list-text.contains('IO::Path'), 'List[IO::Path] 的 text 不显示对象结构';
+nok $list-text.contains($*CWD.Str), 'List[IO::Path] 的 text 不显示绝对路径前缀';
+
 my $blob-result = Result.new(:ok, :value(Blob.new(1, 2, 3)));
 my %bj = from-json($blob-result.render('json'));
 is %bj<value>, [1, 2, 3], 'Blob 序列化为字节数组';
