@@ -97,6 +97,10 @@ method write($p, $data, Bool :$append = False, Bool :$atomic = True,
 
     my Str $backup-path = '';
     if $backup && $f.e {
+        my Int $old-size = (try { $f.s } // 0);
+        X::Rakuish::Limit.new(
+            :detail("备份超限: {$old-size} > {$!max-bytes} 字节 ({$f.Str})")
+        ).throw if $!max-bytes > 0 && $old-size > $!max-bytes;
         my IO::Path $bak = IO::Path.new($f.Str ~ '.bak');
         $bak.spurt($f.slurp(:bin), :bin);
         $backup-path = $bak.Str;
@@ -355,7 +359,12 @@ method !glob-match(Str $s, Str $pat --> Bool) {
     my Int $mark = 0;
 
     while $i < @s.elems {
-        if $j < @p.elems && (@p[$j] eq '?' || @p[$j] eq @s[$i]) {
+        if $j < @p.elems && @p[$j] eq '?' {
+            # 标准 glob：? 只匹配单个非分隔符字符
+            return False if @s[$i] eq '/';
+            $i++; $j++;
+        }
+        elsif $j < @p.elems && @p[$j] eq @s[$i] {
             $i++; $j++;
         }
         elsif $j < @p.elems && @p[$j] eq '*' {

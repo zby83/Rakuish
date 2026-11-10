@@ -193,7 +193,7 @@ raku bin/rakuish-agent --root /work --token SECRET --allow-exec --allow git
 |---|---|
 | `--root` | 必填，所有路径过 `resolve` 校验 |
 | 监听 | 固定 `127.0.0.1`（入口刻意不暴露 `--host`） |
-| token | 启动时生成 64 位 hex；**非密码学强度**，生产请显式 `--token` 传外部 CSPRNG 值 |
+| token | 未指定时用 OS CSPRNG 生成 64 位 hex；生产也可显式 `--token` 传入外部生成值 |
 | `exec` | **默认关闭**，需 `--allow-exec` + `--allow <命令>` 白名单 |
 | `--allow` / argv | 裸命令名只匹配裸白名单项；argv 带绝对路径时，白名单也必须写同一绝对路径（canonicalize 后比较），不能只比 basename |
 | 请求级 env | 只允许 `LANG` / `LANGUAGE` / `TZ` / `LC_*`；`PATH`、`LD_PRELOAD` 等危险键一律 403 |

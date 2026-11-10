@@ -66,6 +66,10 @@ ok $base.add('a.txt.bak').e, 'write :backup 生成备份文件';
 is $base.add('a.txt.bak').slurp, 'second!?', '备份内容是覆盖前的值';
 is $sys.read('a.txt'), 'third', '备份不干扰新内容';
 
+my $tiny = Rakuish::Sys::FS.new(:max-bytes(4));
+throws-like { $tiny.write($base.add('a.txt'), 'x', :backup) },
+    X::Rakuish::Limit, ':backup 旧文件超过 max-bytes 时拒绝，不整文件读入';
+
 # ── 异常路径 ──────────────────────────────────────────────────────────
 throws-like { $sys.read('nope.txt') }, X::Rakuish::NotFound,
     'read 不存在抛 X::NotFound';
@@ -124,6 +128,8 @@ is $sys.glob('*.txt').grep(*.basename eq 'deep.txt').elems, 0,
    'glob * 不跨目录（深层文件不被 *.txt 命中）';
 is $sys.glob('sub/deep/*.txt').grep(*.basename eq 'deep.txt').elems, 1,
    'glob 相对 root 的子目录模式命中';
+is $sys.glob('sub?deep.txt').elems, 0,
+   'glob ? 不跨目录分隔符';
 
 # ── rm：dry-run / 递归 / 护栏 ─────────────────────────────────────────
 my $dry = $sys.rm('sub', :recursive, :dry-run);

@@ -103,7 +103,7 @@ my %sum = $sandbox.summary;
 $*ERR.say("Rakuish V3 Agent {VERSION}");
 $*ERR.say("  root      = ", %sum<root>);
 $*ERR.say("  host      = ", %sum<host>);
-$*ERR.say("  token     = ", %sum<token>);
+$*ERR.say("  token     = ", $sandbox.token);
 $*ERR.say("  exec      = ", %sum<allow_exec>
     ?? 'on (allowlist: ' ~ %sum<allowlist>.join(', ') ~ ')'
     !! 'off');

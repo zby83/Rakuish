@@ -59,20 +59,23 @@ method serve-once(Int :$port = 0,
 
     my $conn = $srv.accept;
     my Int $n = 0;
-    for $conn.lines -> $line {
-        last if $n >= $max-lines;
-        next if $line.trim.chars == 0;
-        if $line.chars > MAX-LINE {
-            $conn.say(to-json({ id => 0, ok => False, code => 400,
-                                err => 'JSONL 行过长' }, :!pretty));
+
+    try {
+        for $conn.lines -> $line {
+            last if $n >= $max-lines;
+            next if $line.trim.chars == 0;
+            if $line.chars > MAX-LINE {
+                $conn.say(to-json({ id => 0, ok => False, code => 400,
+                                    err => 'JSONL 行过长' }, :!pretty));
+                $conn.flush;
+                next;
+            }
+            $n = $n + 1;
+            $conn.say($agent.handle-line($line));
             $conn.flush;
-            next;
         }
-        $conn.say($agent.handle-line($line));
-        $conn.flush;
-        $n = $n + 1;
     }
-    $conn.close;
+    try $conn.close;
     $srv.close;
     { host => $host, port => $real-port, lines => $n }
 }

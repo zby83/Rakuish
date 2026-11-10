@@ -2,7 +2,7 @@
 
 - **基线**：`docs/AUDIT-2026-11-11.md`，审计对象 `b2aa789`（0.35.1）
 - **修复版本**：`0.36.0`
-- **测试**：Windows 11 个文件 / 641 条断言；Linux `tools/run-all.sh` 问题总数 0；`zef install . --dry` 通过
+- **测试**：Windows 11 个文件 / 647 条断言；Linux `tools/run-all.sh` 问题总数 0；`zef install . --dry` 通过
 
 ---
 
@@ -61,11 +61,16 @@
 
 ## 5. 仍然保留的 P2（不阻断发布）
 
-- 默认 token 用 `rand`（非密码学）；生产应显式 `--token`。
-- `Sandbox.summary` 暴露 token（CLI 打印是有意的，公共 summary 仍可能被误用）。
-- `Sandbox.audit` 内存条目 / JSONL 审计文件无轮转。
-- `write :backup` 仍整文件 `slurp`，不受 `max-bytes` 限制。
-- `glob` 的 `?` 仍可能跨 `/`（`*` 已明确不跨）。
-- `serve-once` 仍只处理一个连接，缺少 idle/read timeout。
-- `class` / `role` / `grammar` 的跨格声明不持久；`rm` 指向 root 外的 symlink
-  会被 canonical 校验拒绝（安全优先，链接本身无法删除）。
+- `serve-once` 仍只处理一个连接，缺少 idle/read timeout（Raku 同步 `IO::Socket`
+  没有现成的读取超时，需换异步 transport 才能做）。
+- `class` / `role` / `grammar` 的跨格声明不持久；纯 `sub` / `use` 已支持。
+- `rm` 指向 root 外的 symlink 会被 canonical 校验拒绝（安全优先，链接本身无法删除）。
+
+### 本轮额外收尾
+
+- 默认 token 改用 OS CSPRNG：Windows `RtlGenRandom`，POSIX `/dev/urandom`；
+  拿不到安全随机源直接拒绝启动，不再静默回落 `rand`。
+- `Sandbox.summary` 的 token 改为 `<redacted>`；入口需要时直接读 `$sandbox.token`。
+- 审计内存条目默认上限 10000；JSONL 审计文件超过 10 MiB 时轮转为 `.1`。
+- `write :backup` 先检查旧文件大小，超过 `max-bytes` 抛 `X::Rakuish::Limit`。
+- `glob` 的 `?` 不再跨 `/`。

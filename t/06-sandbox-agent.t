@@ -39,6 +39,15 @@ my $auto = Rakuish::Sandbox.new(:root($base));
 is $auto.token.chars, 64, '未指定时生成 64 位 hex token';
 nok $auto.token eq $token, '生成值不是硬编码';
 is $auto.summary<host>, '127.0.0.1', 'summary 可序列化';
+is $auto.summary<token>, '<redacted>', 'summary 不回显 token';
+is $auto.token.chars, 64, '默认 token 是 64 位 hex（OS CSPRNG）';
+
+my $cap-sb = Rakuish::Sandbox.new(:root($base), :max-audit-entries(2));
+$cap-sb.audit({ op => 'a' });
+$cap-sb.audit({ op => 'b' });
+$cap-sb.audit({ op => 'c' });
+is $cap-sb.entries.elems, 2, '审计内存条目有上限';
+is $cap-sb.entries[1]<op>, 'c', '保留最新审计条目';
 
 is $s.clamp-bytes(10), 10, '调小上限生效';
 is $s.clamp-bytes(99999999), 1048576, '调大上限被钳住';

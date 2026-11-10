@@ -14,7 +14,12 @@ unit class Rakuish::Sandbox;
 # Agent 用 try-op 把 X::Rakuish::Sandbox 收敛成响应，避免两套判据。
 
 use JSON::Fast;
+use NativeCall;
 use Rakuish::Result;
+
+# Windows CSPRNG（advapi32!SystemFunction036）；POSIX 走 /dev/urandom。
+sub RtlGenRandom(Buf, uint32 --> int32)
+    is native('advapi32') is symbol('SystemFunction036') { * }
 
 has $.root is required;
 has Str  $.host       = '127.0.0.1';
@@ -24,6 +29,8 @@ has @.allowlist;
 has Int  $.max-bytes  = 1024 * 1024;
 has Int  $.timeout-ms = 30_000;
 has Int  $.max-output = 1024 * 1024;
+has Int  $.max-audit-entries = 10_000;
+has Int  $.max-audit-bytes   = 10 * 1024 * 1024;
 has $.audit-log;
 has @!entries;
 
@@ -43,9 +50,29 @@ submethod TWEAK() {
 }
 
 method !fresh-token(--> Str) {
-    # 本地回环会话 token：本机 PRNG，**非密码学强度**。 production 部署应
-    # 显式 --token 传入外部 CSPRNG 生成的值。如实标注，不假装是安全随机源。
-    (^32).map({ (rand * 256).Int }).map(*.fmt('%02x')).join
+    # 32 字节 OS CSPRNG：Windows 用 RtlGenRandom，POSIX 用 /dev/urandom。
+    # 不静默回落到 rand；拿不到安全随机源就拒绝启动（SANDBOX 初始化失败）。
+    my Buf $bytes;
+    if $*DISTRO.is-win {
+        my Buf $buf = Buf.allocate(32);
+        my Int $ok = RtlGenRandom($buf, 32);
+        X::Rakuish::Unsupported.new(
+            :detail('无法从 Windows CSPRNG 生成 sandbox token')
+        ).throw unless $ok == 1;
+        $bytes = $buf;
+    }
+    else {
+        my $fh = try { '/dev/urandom'.IO.open(:bin, :r) };
+        X::Rakuish::Unsupported.new(
+            :detail('无法打开 /dev/urandom，拒绝用弱随机生成 sandbox token')
+        ).throw unless $fh.defined;
+        $bytes = $fh.read(32);
+        $fh.close;
+        X::Rakuish::Unsupported.new(
+            :detail('从 /dev/urandom 读取 token 失败')
+        ).throw unless $bytes.defined && $bytes.elems == 32;
+    }
+    $bytes.list.map({ .fmt('%02x') }).join;
 }
 
 method allowed-ops(--> List) { OPS.List }
@@ -166,8 +193,18 @@ method audit(%entry --> Nil) {
     my %e = %entry;
     %e<ts> = DateTime.now.Str;
     @!entries.push(%e);
+    if $!max-audit-entries > 0 && @!entries.elems > $!max-audit-entries {
+        @!entries.splice(0, @!entries.elems - $!max-audit-entries);
+    }
     if $!audit-log.defined {
         # 单行 JSONL：必须 :!pretty，默认 pretty 会把一条记录拆成多行。
+        if $!max-audit-bytes > 0
+           && $!audit-log.e
+           && $!audit-log.s > $!max-audit-bytes {
+            my IO::Path $bak = IO::Path.new($!audit-log.Str ~ '.1');
+            try $bak.unlink;
+            try $!audit-log.rename($bak);
+        }
         try { $!audit-log.spurt(to-json(%e, :!pretty) ~ "\n", :append) }
     }
     Nil
@@ -179,5 +216,8 @@ method summary(--> Hash) {
     { host => $!host, root => $!root.Str, allow_exec => $!allow-exec,
       allowlist => @!allowlist.List, max_bytes => $!max-bytes,
       timeout_ms => $!timeout-ms, max_output => $!max-output,
-      token => $!token }
+      max_audit_entries => $!max-audit-entries,
+      max_audit_bytes => $!max-audit-bytes,
+      # summary 是诊断/日志对象，绝不回显 token；启动器需要时直接读 .token。
+      token => '<redacted>' }
 }
