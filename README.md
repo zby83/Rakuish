@@ -8,7 +8,7 @@
 > 没有 `--v2` 兼容开关。规格真值见 [`SPEC.md`](SPEC.md)，
 > 方向决策见 [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md)。
 
-当前版本：**`0.36.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.36.1`**（以 `META6.json` 为准，`api = 3`）。
 
 ---
 
