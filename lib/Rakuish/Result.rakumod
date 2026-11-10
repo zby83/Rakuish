@@ -1,5 +1,7 @@
 unit module Rakuish::Result;
 
+use Rakuish::Result::Renderer;
+
 # Rakuish::Result —— API v3 的类型化结果（ADR-0001）。
 #
 # 约定：
@@ -82,6 +84,9 @@ class Result is export {
     has Str  $.err  = '';
     has Str  $.op   = '';
     has Duration $.elapsed;
+    # 内置命令统一预渲染的 text 结果。空串表示“还没有缓存”，由 text 方法
+    # 按需用 render('text') 计算；结构化 value/out/err 仍然保留。
+    has Str  $.rendered = '';
 
     method Bool(--> Bool) { $!ok }                 # Raku 的 && / || 直接可用
     method lines(--> List) { $!out.lines.List }
@@ -93,4 +98,30 @@ class Result is export {
         %h<elapsed> = ~$!elapsed if $!elapsed.defined;
         %h
     }
+
+    # ── 多格式渲染 ────────────────────────────────────────────────────
+    # text / json / markdown；别名 txt / plain、md。未知格式抛
+    # X::Rakuish::Render（在 Rakuish::Result::Renderer 里定义）。
+    # json 默认紧凑，:pretty 可展开；其余格式忽略额外选项。
+    method render(Str $format = 'text', *%opts --> Str) {
+        # 同时接受 `render('json')` 与 `render(:format<json>)`：Raku 的
+        # 位置参数不会自动接住同名命名参数，这里显式合并一次。
+        my Str $fmt = (%opts<format> // $format).Str;
+        # 内置命令已经预渲染过 text：直接返回缓存，避免重复扫描 value。
+        return $!rendered if $!rendered.chars
+            && ($fmt.lc eq 'text' || $fmt.lc eq 'txt' || $fmt.lc eq 'plain');
+        Rakuish::Result::Renderer::render-result(self, $fmt, |%opts);
+    }
+
+    # 内置命令的 text 结果入口：优先返回预渲染缓存，否则按需计算。
+    method text(--> Str) {
+        $!rendered.chars ?? $!rendered !! self.render('text');
+    }
+
+    method to-text(--> Str)     { self.text }
+    method to-json(Bool :$pretty = False --> Str) { self.render('json', :$pretty) }
+    method to-markdown(--> Str) { self.render('markdown') }
+
+    # `say $result` / REPL 默认展示统一走 text，而不是对象的默认 gist。
+    method gist(--> Str) { self.text }
 }

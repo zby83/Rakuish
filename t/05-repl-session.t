@@ -1,5 +1,6 @@
 use Test;
 use Rakuish::Sys;
+use Rakuish::Result;
 use Rakuish::REPL::Session;
 
 # Phase 3 · V3 REPL 会话（ADR-0001 §2.3）
@@ -121,5 +122,13 @@ my $rr = $s6.eval-line('42');
 ok $s6.render($rr).contains('Out[1] = 42'), 'render 输出 Out[n]';
 my $skip = $s6.eval-line('   ');
 is $skip.op, 'skip', '空行被跳过';
+
+# 内置命令返回的是 Result 时，REPL 展示它的 text 渲染，而不是 Result 的 raku 结构
+my $inner = Result.new(:ok, :out("done\n"), :op<read>);
+my $outer = Result.new(:ok, :op<eval>, :value($inner));
+my Str $rendered = $s6.render($outer);
+like $rendered, /^ 'ok: true'/, 'REPL 渲染内置 Result 用 text';
+like $rendered, /'out:'/ && /done/, 'REPL 内置 Result 保留 stdout';
+nok $rendered.contains('Result.new'), '不展示 Result 的 raku 结构';
 
 done-testing;

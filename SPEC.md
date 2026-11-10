@@ -101,6 +101,18 @@ Ctrl-X Ctrl-E / Tab）。**repl 对象与快捷键禁止直接读写文件、启
 `IO::Path.mode` / `.modified` 在 Windows 上可能返回 0 或 1969 年假值，
 `Stat` 如实返回、不编造时间；`DSL.recent` 检测到不可信时间就降级为全量。
 
+**V-207**：`Result` 提供多格式渲染层 `render(Str $format = 'text', *%opts --> Str)`：
+
+| 格式 | 别名 | 说明 |
+|---|---|---|
+| `text` | `txt` / `plain` | 默认人读格式；`ok/op/code/elapsed/out/err/value`，不掺 ANSI |
+| `json` | — | JSON；默认紧凑，`:pretty` 展开；键序稳定（按 key 排序），路径统一 `/` |
+| `markdown` | `md` | 标题 + 元信息 + `stdout` / `stderr` / `value` 代码围栏；围栏会自动加长 |
+
+`to-text` / `to-json` / `to-markdown` 是等价便捷方法。未知格式抛
+`X::Rakuish::Render`（定义在 `Rakuish::Result::Renderer`），不静默回落 `text`。
+渲染层不读文件、不起进程、不改 `Result`。
+
 ---
 
 ## 5. DSL 与 Command（V-30x）
@@ -118,6 +130,12 @@ try-op / timed / help / recent`。
 
 **V-303**：`BuiltinCommand.run` 必须**透传** handler 已返回的 `Result`，
 否则外层 `try-op` 会把子进程退出码伪装成 0、`out` 吞成空串。
+
+**V-304**：内置命令统一附带 text 渲染：`BuiltinCommand.run` 返回的 `Result`
+保留结构化 `value/out/err/op`，同时把 `render('text')` 写入 `Result.rendered`。
+`Result.text` / `.to-text` / `.gist` 优先返回该缓存；`say $result` 与 REPL
+展示内置命令结果时走 text，而不是对象的 raku 结构。`render('json')` /
+`render('markdown')` 不受 text 缓存影响。
 
 ---
 

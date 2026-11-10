@@ -51,6 +51,41 @@ ok $e.value<argv>.defined, 'value 保留 argv 供审计';
 my $bad = $reg.run('read', $sys, 'missing-xyz.txt');
 nok $bad.ok, '读不存在文件失败';
 ok $bad.err.chars > 0, '异常被 try-op 收敛为 err';
+
+# ── 内置命令统一附带 text 渲染 ───────────────────────────────────────
+# 结构化 value/out 仍保留；text/rendered/gist 是同一份预渲染文本。
+sub assert-text($r, Str $label) {
+    ok $r.rendered.chars > 0, "{$label}: 有预渲染 text";
+    ok $r.text.contains('ok:'), "{$label}: text 含状态";
+    is $r.text, $r.rendered, "{$label}: text 与 rendered 一致";
+    is $r.render('text'), $r.rendered, "{$label}: render(text) 命中缓存";
+    is $r.gist, $r.rendered, "{$label}: gist 走 text";
+}
+assert-text($w,  'write');
+assert-text($rd, 'read');
+assert-text($e,  'exec');
+
+my $ls = $reg.run('ls', $sys, '.');
+my $st = $reg.run('stat', $sys, 'a.txt');
+my $gl = $reg.run('glob', $sys, '*.txt');
+my $ap = $reg.run('append', $sys, 'a.txt', '');
+my $mk = $reg.run('mkdir', $sys, 'text-dir');
+my $cp = $reg.run('cp', $sys, 'a.txt', 'text-dir/copy.txt');
+my $mv = $reg.run('mv', $sys, 'text-dir/copy.txt', 'text-dir/moved.txt');
+my $cd = $reg.run('cd', $sys, 'text-dir');
+my $cw = $reg.run('cd', $sys, '..');
+my $en = $reg.run('env', $sys);
+my $rmd = $reg.run('rm', $sys, 'text-dir', :recursive);
+
+for ($ls, 'ls'), ($st, 'stat'), ($gl, 'glob'), ($ap, 'append'),
+    ($mk, 'mkdir'), ($cp, 'cp'), ($mv, 'mv'), ($cd, 'cd'), ($cw, 'cd ..'),
+    ($en, 'env'), ($rmd, 'rm') -> ($res, $label) {
+    assert-text($res, $label);
+}
+ok $rd.value eq '中文 hello', 'read 的 value 仍是结构化内容（不是 text）';
+ok $e.out.trim eq 'proc-ok', 'exec 的 out 仍是纯 stdout（不是整份 text）';
+ok $e.rendered.contains('proc-ok'), 'exec 的 text 包含 stdout';
+
 my $unknown = $reg.run('nope', $sys);
 nok $unknown.ok, '未知命令失败';
 is $unknown.code, 127, '未知命令 code=127';

@@ -180,8 +180,15 @@ method render(Result $r --> Str) {
     @lines.push($r.out.chomp) if $r.out.chars;
     # 只有 Raku 求值格才显示 Out[n]：exec 的 value 是审计 Hash（out 已打印），
     # more / skip / exit / key 都不该冒出一个假的表达式结果。
+    # 内置命令返回 Result 时直接展示它的 text 渲染（而不是 Result 的 raku 结构）。
     if $r.ok && $r.value.defined && $r.op eq 'eval' {
-        @lines.push("Out[{$!index}] = " ~ self!fmt($r.value));
+        my $v = $r.value;
+        if $v ~~ Result {
+            @lines.push($v.text);
+        }
+        else {
+            @lines.push("Out[{$!index}] = " ~ self!fmt($v));
+        }
     }
     @lines.push('错误: ' ~ $r.err.trim) if $r.err.chars;
     @lines.join("\n")

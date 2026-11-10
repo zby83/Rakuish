@@ -1,4 +1,4 @@
-# Rakuish 交接文档（API v3，0.34.0）
+# Rakuish 交接文档（API v3，0.35.0）
 
 > 面向接手者。**想快速跑起来看 §2；想改代码看 §3–§5；提交前看 §6。**
 > 规格真值：[`SPEC.md`](SPEC.md) · 方向决策：[`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md)
@@ -46,7 +46,8 @@ lib/Rakuish/
   Sys.rakumod            会话对象：cwd/env/root + resolve 沙箱 + try-op + 委托 FS/Proc
   Sys/FS.rakumod         文件 API（read/write/append/ls/stat/rm/cp/mv/mkdir/glob）
   Sys/Proc.rakumod       进程 API（exec/spawn/wait/cancel，argv-only，真流式）
-  Result.rakumod         Result / Stat / WriteResult / X::Rakuish::*
+  Result.rakumod         Result / Stat / WriteResult / X::Rakuish::* + render 门面
+  Result/Renderer.rakumod 多格式渲染（text / json / markdown；json 稳定键序）
   DSL.rakumod            短 sub + bind-session（REPL 与脚本共用）
   Command.rakumod        role Command / CommandSpec（→JSON Schema）/ 注册表
   REPL/Session.rakumod   REPL 会话：输入分类、累积重 EVAL、续行、渲染、repl 对象
@@ -54,7 +55,7 @@ lib/Rakuish/
   Agent.rakumod          类型化 op 处理器（不碰网络）
   Agent/Server.rakumod   传输层（JSONL / TCP，serve-once 用 :on-ready 交端口）
   Incomplete.rakumod     纯 Raku 的多行续行判定（括号/引号平衡）
-t/01…07                 语义与入口契约（双平台同跑）
+t/01…08                 语义、渲染层与入口契约（双平台同跑）
 t/51                     META6 provides ↔ lib 文件一一对应 + 版本常量一致
 t/52                     每个模块都能 require（防编译期连锁失败）
 tools/run-all.sh         全套回归 → tmp/all.log，退出码 = 是否有问题
@@ -64,7 +65,7 @@ docs/ADR-0001-*.md       方向决策与 5a/5b 拆分
 SPEC.md                  唯一真值（V-xxx 条款）
 ```
 
-## 4. 五条必须守住的契约
+## 4. 六条必须守住的契约
 
 1. **入口不猜**：参数落在哪一层由用户显式写出（`rakuish --agent` / `! cmd` / Raku 表达式），
    不做「看着像命令就转 shell」——那等于把 auto-shell 换个名字。
@@ -74,6 +75,8 @@ SPEC.md                  唯一真值（V-xxx 条款）
 4. **一条出口**：所有文件 / 进程操作都过 `Sys`。`repl` 对象与快捷键**禁止**直接读写文件
    或起进程，否则 Agent 的 Sandbox（root / 白名单 / 上限 / 审计）会被绕过。
 5. **Agent 只接结构化 op**：没有 `eval` op；`exec` 默认关闭；请求级参数只能调小上限。
+6. **内置命令带 text 渲染**：`BuiltinCommand.run` 返回的 `Result` 保留结构化
+   `value/out`，同时缓存 `render('text')` 到 `rendered`；`say` / REPL 展示走 text。
 
 ## 5. 踩过的坑（都已写进代码注释，改之前先读）
 

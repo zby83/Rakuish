@@ -99,8 +99,16 @@ class BuiltinCommand does Command is export {
         # exec / rm / cp 等 Sys 方法本身已返回 Result：直接透传，不能套两层。
         # 否则外层 try-op 会把子进程的 exit code 伪装成 0、把 out/err 吞成空串
         # （实测 `exec` 明明成功却 out=[]），Agent 拿到的审计信息全丢。
-        return $r.value if $r.ok && $r.value ~~ Result;
-        $r
+        my $res = ($r.ok && $r.value ~~ Result) ?? $r.value !! $r;
+
+        # 内置命令的统一返回口径：结构化字段原样保留（value/out/err/op/...），
+        # 另外附带一份 text 渲染（Result.rendered / .text / .gist）。
+        # 不把 value 替换成文本 —— DSL 仍要能 .grep/.map/继续组合。
+        return Result.new(
+            :ok($res.ok), :code($res.code), :value($res.value),
+            :out($res.out), :err($res.err), :op($res.op),
+            :elapsed($res.elapsed), :rendered($res.render('text')),
+        );
     }
 }
 

@@ -8,7 +8,7 @@
 > 没有 `--v2` 兼容开关。规格真值见 [`SPEC.md`](SPEC.md)，
 > 方向决策见 [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md)。
 
-当前版本：**`0.34.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.35.0`**（以 `META6.json` 为准，`api = 3`）。
 
 ---
 
@@ -102,6 +102,19 @@ say $r.out if $r.ok;
 `exec` **永不抛**：正常 `0`、启动失败 `127`、超时 `124`、取消 `137`，
 `Result.value` 带 `exe / argv / timed-out / cancelled / truncated / start-failed` 供审计。
 
+**Result 渲染层**：`Result` 自带 `render`，可直接产出 text / json / markdown：
+
+```raku
+my $r = $sys.exec('git', 'status', '--short');
+say $r.render('text');       # 默认；人读
+say $r.render('json');       # 稳定键序；:pretty 展开
+say $r.render('markdown');   # 带 stdout/stderr/value 代码围栏
+say $r.to-json;              # 等价便捷方法
+```
+
+JSON 中 `IO::Path` 统一 `/` 分隔，`Blob` 为字节数组；markdown 围栏会按内容自动加长，
+不会被内容里的三个反引号截断。未知格式抛 `X::Rakuish::Render`，不静默回落。
+
 ### `Rakuish::DSL` —— 短命令（可扩展）
 
 ```raku
@@ -135,6 +148,10 @@ $reg.register(BuiltinCommand.new(
 ```
 
 加命令只需 `register(...)`：`CommandSpec` 同时给补全器与 Agent 生成参数 schema。
+
+内置命令返回的 `Result` 会**附带一份 text 渲染**（`rendered` / `text` / `gist`），
+`say $result` 和 REPL 展示时直接看人读文本；`value` / `out` 仍是结构化值，
+所以 `read` 仍返回 `Str`、`ls` 仍返回 `IO::Path` 列表，不影响链式组合。
 
 ---
 
