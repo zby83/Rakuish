@@ -32,6 +32,11 @@ is $r.to-json, $r.render('json'), 'to-json 等价 render(json)';
 is $r.to-markdown, $r.render('markdown'), 'to-markdown 等价 render(markdown)';
 is $r.text, $r.render('text'), 'text 等价 render(text)';
 is $r.gist, $r.text, 'gist 走 text 渲染';
+is Result.new(:ok, :out("stdout\n")).display, 'stdout', 'display 优先 stdout';
+is Result.new(:!ok, :err("boom\n")).display, 'boom', 'display 失败时给 stderr';
+is Result.new(:ok, :value(42)).display, '42', 'display 简单 value';
+is Result.new(:!ok, :out("partial\n"), :err("warn\n")).display, "partial\nwarn",
+    'display 同时保留 stdout / stderr';
 my $cached = Result.new(:ok, :rendered("cached text\n"));
 is $cached.text, "cached text\n", '预渲染的 rendered 优先返回';
 is $cached.render('text'), $cached.text, 'render(text) 命中预渲染缓存';

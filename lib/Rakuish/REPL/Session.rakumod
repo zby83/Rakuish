@@ -208,6 +208,42 @@ method !render-path-list(@paths --> Str) {
     @lines.join("\n");
 }
 
+# help() / registry.names：命令列表给人看，不要显示成 $("...")。
+method !render-command-help(@specs --> Str) {
+    my Int $w = @specs.map(*.name.chars).max // 0;
+    @specs.sort({ .name }).map({
+        .name ~ (' ' x ($w - .name.chars + 2)) ~ .summary
+    }).join("\n");
+}
+
+# env()：按 shell `env` 的习惯输出 KEY=VALUE，而不是 Raku Hash 的 raku 结构。
+method !render-env-hash(%h --> Str) {
+    %h.keys.sort({ .Str }).map({
+        "{$_}={%h{$_}}"
+    }).join("\n");
+}
+
+method !render-stat(Stat $s --> Str) {
+    my @lines;
+    @lines.push("path: {$s.path}");
+    @lines.push("type: {$s.type}");
+    @lines.push("size: {$s.size}");
+    @lines.push("mode: 0{$s.mode.fmt('%o')}") if $s.mode > 0;
+    # Windows 的 modified 可能是 1969 年假值；不可信就不显示，别给用户看 -0.15。
+    my $y2k = Instant.from-posix(946684800);
+    @lines.push("modified: {$s.modified.DateTime.Str}")
+        if $s.modified.defined && $s.modified >= $y2k;
+    @lines.push("readable: {$s.readable}  writable: {$s.writable}  executable: {$s.executable}");
+    @lines.join("\n");
+}
+
+method !render-write(WriteResult $w --> Str) {
+    my Str $text = "wrote {$w.bytes} bytes to {$w.path}";
+    $text ~= ' (backup: ' ~ $w.backup ~ ')' if $w.backup.chars;
+    $text ~= ' [non-atomic]' unless $w.atomic;
+    $text;
+}
+
 method render(Result $r --> Str) {
     my @lines;
     @lines.push($r.out.chomp) if $r.out.chars;
@@ -217,11 +253,33 @@ method render(Result $r --> Str) {
     if $r.ok && $r.value.defined && $r.op eq 'eval' {
         my $v = $r.value;
         if $v ~~ Result {
-            @lines.push($v.text);
+            @lines.push($v.display);
         }
         elsif $v ~~ Positional && $v.elems && $v.all ~~ IO::Path {
             # ls / glob / recent 的 shell 风格列表
             @lines.push(self!render-path-list($v));
+        }
+        elsif $v ~~ Positional && $v.elems && $v.all ~~ CommandSpec {
+            # help() 的命令列表
+            @lines.push(self!render-command-help($v));
+        }
+        elsif $v ~~ Positional && $v.elems && $v.all ~~ Str {
+            # registry.names 这类字符串列表，一行一个
+            @lines.push($v.join("\n"));
+        }
+        elsif $v ~~ Str {
+            # read / pwd：shell 习惯是直接显示内容/路径，不显示 Raku 引号
+            @lines.push($v);
+        }
+        elsif $v ~~ Hash {
+            # env()：shell `env` 风格
+            @lines.push(self!render-env-hash($v));
+        }
+        elsif $v ~~ Stat {
+            @lines.push(self!render-stat($v));
+        }
+        elsif $v ~~ WriteResult {
+            @lines.push(self!render-write($v));
         }
         elsif $v ~~ IO::Path {
             # cd / pwd 等单路径结果

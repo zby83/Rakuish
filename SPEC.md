@@ -74,6 +74,23 @@ say $r.out.lines.grep(*.contains('.md'));
 Ctrl-X Ctrl-E / Tab）。**repl 对象与快捷键禁止直接读写文件、启动进程**——
 所有系统操作必须过 `Sys`，否则 Agent 的 Sandbox 会被绕过。
 
+**V-126**：REPL 对常见返回值做 shell 习惯的展示，而不是一律 `.raku`：
+
+| 返回值 | 展示 |
+|---|---|
+| `List[IO::Path]`（`ls` / `glob` / `recent`） | basename 列表；TTY 多列，管道一行一个 |
+| `CommandSpec` 列表（`help()`） | 命令名 + 摘要对齐 |
+| `List[Str]`（如 `registry.names`） | 一行一个 |
+| `Hash`（如 `env()`） | `KEY=VALUE`，按 key 排序 |
+| `Str`（如 `read()` / `pwd()`） | 原样内容/路径，不显示 Raku 引号 |
+| `Stat` | `path/type/size/mode/modified/...` 字段 |
+| `WriteResult` | `wrote N bytes to PATH` |
+| `IO::Path` | 路径字符串 |
+| `Result` | 优先命令 stdout / stderr，回退 `text` |
+| 其它 | `Out[n] = .raku` |
+
+这些只是展示层，值本身仍是原来的类型，`.grep` / `.map` / `.value` 不受影响。
+
 ---
 
 ## 4. Sys API（V-20x）

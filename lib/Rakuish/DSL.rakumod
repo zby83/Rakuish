@@ -35,7 +35,7 @@ our sub commands(--> CommandRegistry) is export {
     $REGISTRY //= default-registry()
 }
 
-our sub help(--> List) is export { commands().names }
+our sub help(--> List) is export { commands().specs }
 
 # ── 文件 / 目录 ──────────────────────────────────────────────────────
 our sub ls(|c)     is export { session().ls(|c) }

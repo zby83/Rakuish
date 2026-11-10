@@ -127,9 +127,12 @@ is $skip.op, 'skip', '空行被跳过';
 my $inner = Result.new(:ok, :out("done\n"), :op<read>);
 my $outer = Result.new(:ok, :op<eval>, :value($inner));
 my Str $rendered = $s6.render($outer);
-like $rendered, /^ 'ok: true'/, 'REPL 渲染内置 Result 用 text';
-like $rendered, /'out:'/ && /done/, 'REPL 内置 Result 保留 stdout';
+is $rendered, 'done', 'REPL 内置 Result 优先显示 stdout';
 nok $rendered.contains('Result.new'), '不展示 Result 的 raku 结构';
+
+my $struct = Result.new(:ok, :value({ a => 1 }));
+my $struct-outer = Result.new(:ok, :op<eval>, :value($struct));
+like $s6.render($struct-outer), /^ 'ok: true'/, '无 stdout 的内置 Result 回退 text';
 
 # ls / glob / recent 返回 List[IO::Path]：展示成 shell 风格的名字，而不是 IO::Path 对象
 my $paths = [$*CWD.add('README.md'), $*CWD.add('META6.json')];

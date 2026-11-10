@@ -8,7 +8,7 @@
 > 没有 `--v2` 兼容开关。规格真值见 [`SPEC.md`](SPEC.md)，
 > 方向决策见 [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md)。
 
-当前版本：**`0.35.1`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.35.2`**（以 `META6.json` 为准，`api = 3`）。
 
 ---
 
@@ -45,7 +45,16 @@ Out[1] = 2
 rakuish> %h = a => 7; %h<a>       # % 是哈希，不是魔法命令
 Out[2] = 7
 rakuish> ! git status --short     # 外部命令：argv，不经过 shell
+rakuish> help()                   # 命令 + 摘要
+rakuish> env()                    # KEY=VALUE
+rakuish> stat('README.md')        # path / type / size ...
+rakuish> write('a.txt', 'hi')     # wrote 2 bytes to ...
+rakuish> read('a.txt')            # 直接显示内容
 ```
+
+内置结果按用户习惯展示：`help()` 是命令表，`env()` 是 `KEY=VALUE`，
+`stat()` 是字段列表，`write()` 是“写了多少字节到哪”，`read()` / `pwd()` 直接给内容/路径，
+`ls` / `glob` 给 basename 列表；不再显示 `IO::Path.new(...)` / `Stat.new(...)` 之类的对象结构。
 
 **没有** auto-shell：裸打 `git status` 会得到 Raku 的「未声明例程」编译错误——
 这正是设计目标，输入落到哪一层永远明确。

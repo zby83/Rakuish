@@ -124,4 +124,21 @@ class Result is export {
 
     # `say $result` / REPL 默认展示统一走 text，而不是对象的默认 gist。
     method gist(--> Str) { self.text }
+
+    # REPL 的“内置命令结果”展示口径：优先显示命令自己的 stdout；失败时显示
+    # stderr；路径/计数这类简单 value 直接给出；复杂结构回退到 text 全量。
+    # 完整诊断仍可用 .text / .render('text')，这里只影响交互展示。
+    method display(--> Str) {
+        if $!out.chars {
+            my Str $s = $!out.chomp;
+            $s ~= "\n" ~ $!err.chomp if $!err.chars;
+            return $s;
+        }
+        return $!err.chomp if !$!ok && $!err.chars;
+        if $!value.defined && ($!value ~~ Str | Int | Num | Bool | IO::Path) {
+            my Str $v = $!value.Str;
+            return $v if $v.chars;
+        }
+        self.text;
+    }
 }

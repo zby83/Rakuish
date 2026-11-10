@@ -1,4 +1,4 @@
-# Rakuish 交接文档（API v3，0.35.1）
+# Rakuish 交接文档（API v3，0.35.2）
 
 > 面向接手者。**想快速跑起来看 §2；想改代码看 §3–§5；提交前看 §6。**
 > 规格真值：[`SPEC.md`](SPEC.md) · 方向决策：[`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md)
