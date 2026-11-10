@@ -8,7 +8,7 @@
 > 没有 `--v2` 兼容开关。规格真值见 [`SPEC.md`](SPEC.md)，
 > 方向决策见 [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md)。
 
-当前版本：**`0.35.2`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.36.0`**（以 `META6.json` 为准，`api = 3`）。
 
 ---
 
@@ -76,6 +76,7 @@ for ls('.', :recursive).grep(*.extension eq 'rakumod') -> $f {
 
 `.rakuish` / `.raku` 交给入口时，整份源码作为**一个 cell** 求值：DSL 与
 `sys` / `repl` / `registry` 已预绑定，不打印 `Out[n]`，相对路径跟随**调用者 cwd**。
+REPL/脚本默认 `root` 是文件系统根；Agent 入口仍必须显式给 `--root`。
 
 ---
 
@@ -103,7 +104,7 @@ say $r.out if $r.ok;
 | `rm` / `cp` / `mv` / `mkdir` | 返回 `Result`；`rm` 支持 `:recursive` / `:dry-run`，不跟随符号链接 |
 | `exec` / `spawn` / `wait` / `cancel` | 只收 argv 数组；`Handle.stdout` / `.stderr` 是 `Channel.Supply` 真流式 |
 | `cd` / `get-env` / `set-env` / `env` | **会话级**：不 `chdir`、不改 `%*ENV` |
-| `resolve` | 词法归一化 + `root` 校验，`../` 越界抛 `X::Rakuish::Sandbox` |
+| `resolve` | 词法归一化 + 中间 symlink canonical 校验，越界抛 `X::Rakuish::Sandbox` |
 | `try-op` | 把异常收敛成 `Result`（Agent 边界用） |
 
 **错误模型**：读 / 写 / 列目录 / stat **抛异常**（Raku 风格）；
@@ -194,6 +195,8 @@ raku bin/rakuish-agent --root /work --token SECRET --allow-exec --allow git
 | 监听 | 固定 `127.0.0.1`（入口刻意不暴露 `--host`） |
 | token | 启动时生成 64 位 hex；**非密码学强度**，生产请显式 `--token` 传外部 CSPRNG 值 |
 | `exec` | **默认关闭**，需 `--allow-exec` + `--allow <命令>` 白名单 |
+| `--allow` / argv | 裸命令名只匹配裸白名单项；argv 带绝对路径时，白名单也必须写同一绝对路径（canonicalize 后比较），不能只比 basename |
+| 请求级 env | 只允许 `LANG` / `LANGUAGE` / `TZ` / `LC_*`；`PATH`、`LD_PRELOAD` 等危险键一律 403 |
 | 上限 | 读写 1 MiB、超时 30 s、输出 1 MiB；请求级参数**只能调小** |
 | 审计 | JSONL，只记 op / path / argv / 结果 / 时间戳，**不含 token 与文件内容** |
 | `eval` op | **不开放**（任意 Raku 代码会绕过 root / 白名单 / 审计） |

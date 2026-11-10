@@ -21,6 +21,9 @@ has Rakuish::Sys::Proc $.proc;
 
 submethod TWEAK() {
     $!root = $!cwd unless $!root.defined;
+    # root 本身也可能是符号链接；先 canonicalize，后续所有比较都以真实路径为准。
+    my $real-root = try { $!root.resolve };
+    $!root = $real-root if $real-root ~~ IO::Path;
     my $self = self;
     $!fs = Rakuish::Sys::FS.new(
         :resolver(-> $p { $self.resolve($p) }),
@@ -31,7 +34,6 @@ submethod TWEAK() {
 
 # ── 路径解析 / 沙箱 ───────────────────────────────────────────────────
 # 词法归一化：统一分隔符、消解 . 与 ..，保留盘符 / UNC 前缀。
-# 不用 .resolve，因为它跟随符号链接且要求路径存在；写文件前路径本就不存在。
 method !norm(Str $s --> Str) {
     my Str $x = $s.subst(:g, '\\', '/');
     my Str $prefix = '';
@@ -66,9 +68,43 @@ method !norm(Str $s --> Str) {
         !! ($prefix ~ ($tail.chars ?? '/' ~ $tail !! '/'));
 }
 
+# 把路径的真实目标（至少是最近的已存在祖先）解析出来。
+# - 已存在的路径：.resolve 会跟随所有 symlink；
+# - 不存在的新文件：解析最近的已存在父目录，再把不存在的尾部拼回去；
+# - dangling symlink：.resolve 失败 → 拒绝（不能借它写 root 外）。
+# 注意：本方法只用于“校验”，不替换调用方要操作的词法路径；
+# 这样 `rm symlink` 仍然删链接本身，而不是删目标。
+method !canonical(IO::Path $p --> IO::Path) {
+    my IO::Path $cur = $p;
+    my @tail;
+    my Int $guard = 0;
+    while !($cur.e || $cur.l) {
+        my $parent = $cur.parent;
+        last if $parent.Str eq $cur.Str;
+        @tail.unshift($cur.basename);
+        $cur = $parent;
+        X::Rakuish::Sandbox.new(:detail("路径层级过深: {$p.Str}")).throw
+            if ++$guard > 256;
+    }
+
+    my $base = $cur;
+    if $cur.l || $cur.e {
+        my $resolved = try { $cur.resolve };
+        X::Rakuish::Sandbox.new(
+            :detail("无法解析符号链接/路径: {$cur.Str}")
+        ).throw unless $resolved ~~ IO::Path;
+        $base = $resolved;
+    }
+
+    for @tail -> $seg { $base = $base.add($seg) }
+    $base;
+}
+
 method !assert-in-root(IO::Path $p) {
-    my Str $r = self!norm($!root.Str);
-    my Str $a = self!norm($p.Str);
+    my IO::Path $real = self!canonical($p);
+    my IO::Path $root-real = self!canonical($!root);
+    my Str $r = self!norm($root-real.Str);
+    my Str $a = self!norm($real.Str);
     my Bool $win = so $*DISTRO.is-win;
     $r = $r.lc if $win;
     $a = $a.lc if $win;
@@ -84,14 +120,8 @@ method resolve($p --> IO::Path) {
     my Str $abs = $io.is-absolute ?? $io.Str !! $io.absolute($!cwd.Str).Str;
     my IO::Path $norm = IO::Path.new(self!norm($abs));
 
+    # 校验真实路径（含每一级中间 symlink），而不是只做字符串前缀比较。
     self!assert-in-root($norm);
-
-    # 路径本身是符号链接时，校验它指向的真实位置仍在 root 内。
-    # 中间目录的链接逐级校验留给 Phase 4 的 Sandbox（ADR-0001 §3）。
-    if $norm.l {
-        my $real = try { $norm.resolve };
-        self!assert-in-root($real) if $real ~~ IO::Path;
-    }
     $norm
 }
 
@@ -138,6 +168,8 @@ method glob(|c)   { $!fs.glob(|c) }
 method !proc-opts(%opts --> Hash) {
     my %o = %opts;
     %o<cwd> //= $!cwd;
+    # 显式 :cwd 也必须过 root 校验，不能让 DSL/宿主用 cwd 绕过 Sandbox。
+    %o<cwd> = self.resolve(%o<cwd>) if %o<cwd>.defined;
     %o<env> //= %!env;
     %o
 }

@@ -40,6 +40,13 @@ is $sys.read('a.txt', :offset(2), :limit(3)), $text.substr(2, 3),
    'read :offset/:limit 按字符切片';
 is $sys.read('a.txt', :bin, :offset(3), :limit(3)).elems, 3,
    'read :bin :offset/:limit 按字节切片';
+is $sys.read('a.txt', :offset(999)), '', 'read :offset 超出文本长度返回空串';
+is $sys.read('a.txt', :bin, :offset(999)).elems, 0,
+   'read :bin :offset 超出字节长度返回空 Blob';
+throws-like { $sys.read('a.txt', :offset(-1)) }, X::Rakuish::Path,
+    'read 负 offset 抛 X::Path';
+throws-like { $sys.read('a.txt', :limit(-1)) }, X::Rakuish::Path,
+    'read 负 limit 抛 X::Path';
 
 my $w2 = $sys.write('a.txt', 'second');
 is $sys.read('a.txt'), 'second', 'write 覆盖已有文件后内容正确';
@@ -83,6 +90,9 @@ is $sys.ls('.', :recursive).grep(*.basename eq 'deep.txt').elems, 1,
    'ls :recursive 含深层文件';
 is $sys.ls('.', :recursive, :max-depth(1)).grep(*.basename eq 'deep.txt').elems, 0,
    'ls :max-depth(1) 不下钻';
+my @one = $sys.ls('a.txt');
+is @one.elems, 1, 'ls 文件目标返回单个路径（shell ls file 语义）';
+is @one[0].basename, 'a.txt', 'ls 文件目标 basename 正确';
 
 my $st = $sys.stat('a.txt');
 isa-ok $st, Stat, 'stat 返回 Stat';
@@ -147,9 +157,27 @@ if $can-link {
     ok $sys.rm('link.txt').ok, 'rm 链接成功';
     nok $link.e, '链接本身已删除';
     is $target.slurp, 'keep me', '链接目标内容未被删除（不跟随）';
+
+    my $cp-src = $base.add('cp-src');
+    mkdir $cp-src;
+    $cp-src.add('real.txt').spurt('real');
+    symlink($target.Str, $cp-src.add('child-link').Str);
+    throws-like { $sys.cp($cp-src.Str, 'cp-dst', :recursive) },
+        X::Rakuish::Unsupported, 'cp -r 遇到目录内 symlink 拒绝，不跟随到目标';
+
+    # 中间目录 symlink 指向 root 外：读写都必须被 canonical 校验拦下
+    my $outside = $*TMPDIR.IO.add("rakuish-outside-{$*PID}");
+    $outside.mkdir;
+    $outside.add('secret.txt').spurt('outside');
+    symlink($outside.Str, $base.add('escape-dir').Str);
+    throws-like { $sys.read('escape-dir/secret.txt') },
+        X::Rakuish::Sandbox, '中间 symlink 读 root 外被拒';
+    throws-like { $sys.write('escape-dir/written.txt', 'x') },
+        X::Rakuish::Sandbox, '中间 symlink 写 root 外被拒';
+    nok $outside.add('written.txt').e, 'root 外没有被写入';
 }
 else {
-    skip '本机无法创建符号链接（Windows 需开发者模式）', 5;
+    skip '本机无法创建符号链接（Windows 需开发者模式）', 8;
 }
 
 # ── Result / FS 独立使用 ──────────────────────────────────────────────

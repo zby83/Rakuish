@@ -16,6 +16,8 @@ use Rakuish::Sandbox;
 has Rakuish::Sandbox $.sandbox is required;
 has Str $.session-id = 'default';
 
+my constant MAX-LINE = 1_048_576;
+
 method new-agent(--> Rakuish::Agent) {
     Rakuish::Agent.new(:sandbox($!sandbox), :session-id($!session-id))
 }
@@ -26,7 +28,14 @@ method run-jsonl($in = $*IN, $out = $*OUT,
     my Int $n = 0;
     for $in.lines -> $line {
         next if $line.trim.chars == 0;
+        if $line.chars > MAX-LINE {
+            $out.say(to-json({ id => 0, ok => False, code => 400,
+                               err => 'JSONL 行过长' }, :!pretty));
+            $out.flush;
+            next;
+        }
         $out.say($agent.handle-line($line));
+        $out.flush;
         $n = $n + 1;
     }
     $n
@@ -53,7 +62,14 @@ method serve-once(Int :$port = 0,
     for $conn.lines -> $line {
         last if $n >= $max-lines;
         next if $line.trim.chars == 0;
+        if $line.chars > MAX-LINE {
+            $conn.say(to-json({ id => 0, ok => False, code => 400,
+                                err => 'JSONL 行过长' }, :!pretty));
+            $conn.flush;
+            next;
+        }
         $conn.say($agent.handle-line($line));
+        $conn.flush;
         $n = $n + 1;
     }
     $conn.close;

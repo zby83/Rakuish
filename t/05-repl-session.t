@@ -37,6 +37,66 @@ ok $g.err.contains('git'), '错误来自 Raku 未声明例程';
 nok $g.out.contains('On branch'), '没有偷偷执行外部 git';
 is $g.op, 'eval', '失败格仍是 eval';
 
+# ── 副作用只执行一次（不能整份历史重 EVAL）────────────────────────
+my $side-dir = $*TMPDIR.IO.add("rakuish-side-{$*PID}");
+$side-dir.mkdir;
+LEAVE { try { $side-dir.dir>>.unlink; $side-dir.rmdir } }
+my $side = Rakuish::REPL::Session.new(
+    sys => Rakuish::Sys.new(:root($side-dir), :cwd($side-dir)));
+$side.eval-line('append("log.txt", "one\n")');
+$side.eval-line('1 + 1');
+$side.eval-line('2 + 2');
+is $side-dir.add('log.txt').lines.elems, 1, 'REPL 后续格不重放 append 副作用';
+$side.eval-line('my $x = append("log.txt", "two\n");');
+$side.eval-line('3 + 3');
+is $side-dir.add('log.txt').lines.elems, 2,
+    '声明初始化里的 append 也只执行一次';
+
+# ── 顶层 my/数组/哈希跨格持久，且是同一容器 ───────────────────────
+my $st = Rakuish::REPL::Session.new(
+    sys => Rakuish::Sys.new(:root($side-dir), :cwd($side-dir)));
+$st.eval-line('my $x = 1;');
+$st.eval-line('$x = 5;');
+is $st.eval-line('$x + 1').value, 6, 'my 标量跨格保留修改';
+$st.eval-line('my @a = (1, 2);');
+$st.eval-line('@a.push(3);');
+is $st.eval-line('@a.elems').value, 3, 'my 数组跨格是同一容器';
+$st.eval-line('my %h = a => 1;');
+$st.eval-line('%h<b> = 2;');
+is $st.eval-line('%h.keys.sort.join(",")').value, 'a,b',
+    'my 哈希跨格保留新增键';
+$st.eval-line('my $word = "my fake";');
+is $st.eval-line('$word').value, 'my fake',
+    '字符串里的 my 不被扫描器误当声明';
+
+# ── 默认 REPL 是文件系统根，不是启动 cwd ───────────────────────────
+my $default = Rakuish::REPL::Session.new;
+my $up = $default.eval-line('cd(".."); sys.cwd.Str');
+ok $up.ok, '默认 REPL 可 cd 到父目录';
+nok $up.err.contains('路径越出 root'), '默认 REPL root 不是启动 cwd';
+
+# ── 多 Session：DSL 跟随当前求值会话，不串最后一个 bind-session ─────
+my $d1 = $*TMPDIR.IO.add("rakuish-s1-{$*PID}"); $d1.mkdir;
+my $d2 = $*TMPDIR.IO.add("rakuish-s2-{$*PID}"); $d2.mkdir;
+LEAVE { try { $d1.dir>>.unlink; $d2.dir>>.unlink; $d1.rmdir; $d2.rmdir } }
+my $s1 = Rakuish::REPL::Session.new(sys => Rakuish::Sys.new(:root($d1), :cwd($d1)));
+my $s2multi = Rakuish::REPL::Session.new(sys => Rakuish::Sys.new(:root($d2), :cwd($d2)));
+$s1.eval-line('write("only-s1.txt", "S1")');
+$s2multi.eval-line('write("only-s2.txt", "S2")');
+is $s1.eval-line('read("only-s1.txt")').value, 'S1',
+    '先创建的 Session 的 DSL 仍绑定自己的 Sys';
+is $s2multi.eval-line('read("only-s2.txt")').value, 'S2',
+    '后创建的 Session 的 DSL 绑定自己的 Sys';
+
+# ── 纯 sub / use 声明跨格；只要声明，不重放其它语句 ─────────────────
+my $decl = Rakuish::REPL::Session.new(
+    sys => Rakuish::Sys.new(:root($d1), :cwd($d1)));
+$decl.eval-line('sub twice($x) { $x * 2 }');
+is $decl.eval-line('twice(21)').value, 42, '纯 sub 声明跨格可用';
+$decl.eval-line('use JSON::Fast;');
+ok $decl.eval-line('to-json({ a => 1 }).contains("a")').value,
+    '纯 use 声明跨格可用';
+
 # ── 没有反引号 shellq ───────────────────────────────────────────────
 my $bq = $s.eval-line('`echo pwned`');
 nok $bq.ok, '反引号不再被解释成 shell 捕获';

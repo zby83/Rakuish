@@ -11,7 +11,6 @@ my $base  = $*TMPDIR.IO.add("v3-agent-t-{$*PID}");
 $base.mkdir;
 my Str $token = 'test-token-123';
 my Str $EXE   = $*EXECUTABLE.Str;
-my Str $EXE-NAME = $EXE.IO.basename.subst(/ '.exe' $ /, '');
 
 sub sbx(*%o) { Rakuish::Sandbox.new(:root($base), :token($token), |%o) }
 sub ag($s, Str :$id = 's1') {
@@ -50,9 +49,9 @@ is $s.clamp-output(512), 512, '输出上限可下调';
 # ── authorize：exec 的三道门 ────────────────────────────────────────
 is $s.authorize('exec', { argv => [$EXE, '-e', 'say 1'] }).code, 403,
     'exec 默认 403（未开启）';
-my $on = sbx(:allow-exec, :allowlist($EXE-NAME, 'git'));
+my $on = sbx(:allow-exec, :allowlist($EXE, 'git'));
 ok $on.authorize('exec', { argv => [$EXE, '-e', 'say 1'] }).ok,
-    '显式开启 + 白名单内放行';
+    '显式开启 + 白名单内绝对路径放行';
 is $on.authorize('exec', { argv => ['rm', '-rf'] }).code, 403,
     '白名单外命令拒绝';
 is $on.authorize('exec', { argv => ['x'] }).code, 403,
@@ -62,8 +61,12 @@ is $on.authorize('exec', { argv => 'not-an-array' }).code, 400,
 is $on.authorize('unknown', {}).code, 403, '未知 op 拒绝';
 
 my $win-name = sbx(:allow-exec, :allowlist('raku.exe'));
-ok $win-name.exe-allowed('C:/tools/raku.exe'), '白名单带 .exe 时匹配带后缀 exe';
-ok $win-name.exe-allowed('/usr/bin/raku'), '白名单带 .exe 时匹配无后缀 exe（跨平台归一化）';
+nok $win-name.exe-allowed('C:/tools/raku.exe'),
+    '裸名白名单不能放行任意绝对路径（防 basename 冒充）';
+ok $win-name.exe-allowed('raku.exe'), '裸名白名单匹配裸命令名';
+my $abs-only = sbx(:allow-exec, :allowlist($EXE));
+ok $abs-only.exe-allowed($EXE), '绝对路径白名单精确匹配';
+nok $abs-only.exe-allowed($EXE.IO.basename.Str), '绝对路径白名单不接受裸名';
 
 # ── 审计：内存 + JSONL 单行 ──────────────────────────────────────────
 my $audit-file = $base.add('audit.jsonl');
@@ -141,7 +144,7 @@ my %off = call($a, :id(30), :op<exec>, :argv([$EXE, '-e', 'say 1']));
 is %off<code>, 403, 'exec 默认拒绝';
 ok %off<err>.contains('--allow-exec'), '提示显式开启';
 
-my $a2 = ag(sbx(:allow-exec, :allowlist($EXE-NAME)));
+my $a2 = ag(sbx(:allow-exec, :allowlist($EXE)));
 my %ex = call($a2, :id(31), :op<exec>,
               :argv([$EXE, '-e', 'say "proc-ok 中文"']));
 ok %ex<ok>, '开启后白名单命令可执行';
@@ -171,6 +174,18 @@ my %path-hijack = call($a2, :id(36), :op<exec>,
                        :argv([$EXE, '-e', 'say 1']),
                        :env({ PATH => '/tmp/evil' }));
 nok %path-hijack<ok>, '请求级 env 覆盖 PATH 被拒（防白名单劫持）';
+
+my %ld-hijack = call($a2, :id(36), :op<exec>,
+                     :argv([$EXE, '-e', 'say %*ENV<LD_PRELOAD> // "none"']),
+                     :env({ LD_PRELOAD => '/tmp/evil.so' }));
+nok %ld-hijack<ok>, '请求级 env 注入 LD_PRELOAD 被拒';
+is %ld-hijack<code>, 403, '危险 env 返回 403';
+
+my %safe-env = call($a2, :id(36), :op<exec>,
+                    :argv([$EXE, '-e', 'say %*ENV<LANG> // "none"']),
+                    :env({ LANG => 'C.UTF-8' }));
+ok %safe-env<ok>, '安全 env（LANG）仍可透传';
+is %safe-env<out>.trim, 'C.UTF-8', 'LANG 真的传给了子进程';
 
 my %clip = call($a2, :id(37), :op<exec>,
                 :argv([$EXE, '-e', 'say "x" x 100']), :max_output(10));

@@ -66,8 +66,14 @@ my $r = sys.exec('git', 'status', '--short');
 say $r.out.lines.grep(*.contains('.md'));
 ```
 
-**V-124**：多行续行用纯 Raku 的括号平衡判定；跨格 `my` 靠累积源码整份重 EVAL，
-格与格之间用 `";\n"` 分隔。stdout 按已展示长度取 delta，不重复打印历史输出。
+**V-124**：多行续行用纯 Raku 的括号平衡判定；跨格顶层 `my` / `our` / `state`
+由只读扫描器转成 `%STATE` 别名，**每格只 EVAL 当前源码，不重放历史副作用**。
+嵌套块里的 `my` 仍是块内局部；纯 `sub` / `use` 声明格会缓存并在后续格前置，
+`class` / `role` / `grammar` 的跨格持久不在状态层内。stdout 直接回显当前格输出，
+不打印历史重复内容。
+
+> 历史实现（0.35.2 及以前）靠累积整份源码重 EVAL 保留 `my`，会把上一格的
+> `append` / `write` / `exec` 重跑一遍；V-124 已禁止这种做法。
 
 **V-125**：REPL 元能力不是文本命令：`repl.history` / `repl.config<k>` / `repl.trace`
 是对象 API，纯交互动作走快捷键（Up / Down / Ctrl-R / Ctrl-C / Ctrl-D /
@@ -96,12 +102,14 @@ Ctrl-X Ctrl-E / Tab）。**repl 对象与快捷键禁止直接读写文件、启
 ## 4. Sys API（V-20x）
 
 **V-201**：路径一律 `IO::Path`，不自建 `Platform::Path`。
-`resolve` 做词法归一化 + `root` 校验，`../` 越界抛 `X::Rakuish::Sandbox`。
+`resolve` 做词法归一化 + **中间 symlink canonical 校验**，`../` 或真实目标越界
+抛 `X::Rakuish::Sandbox`。
 
 **V-202**：文件 API（经 `Sys` 委托到 `Sys::FS`）：
 `read` / `write` / `append` / `ls` / `stat` / `rm` / `cp` / `mv` / `mkdir` / `glob`。
-`write` 默认原子写；`rm` 不跟随符号链接、拒绝删会话 root、支持 `:dry-run`；
-`glob` 支持 `*` / `?`，`*` 不跨目录分隔符。
+`write` 默认原子写（Windows 降级失败必须回滚，不先丢目标）；`rm` 不跟随符号链接、
+拒绝删会话 root、支持 `:dry-run`；`cp -r` 遇到 symlink 直接拒绝；`ls file` 返回
+单元素列表；`glob` 支持 `*` / `?`，`*` 不跨目录分隔符。
 
 **V-203**：进程 API（`Sys::Proc`）：`exec` / `spawn` / `wait` / `cancel`；
 `Handle.stdout` / `.stderr` 是 `Channel.Supply` 真流式输出。
@@ -109,7 +117,8 @@ Ctrl-X Ctrl-E / Tab）。**repl 对象与快捷键禁止直接读写文件、启
 
 **V-204**：`exec` 永不抛：正常 `0`、启动失败 `127`、超时 `124`、取消 `137`；
 `Result.value` 带 `exe / argv / timed-out / cancelled / truncated / start-failed` 供审计。
-输出按 UTF-8 **字节**裁剪，不切坏中文。
+输出由 `Handle.wait` 边读边按 UTF-8 **字节**限流，超过 `max-bytes` 保留安全前缀并
+丢弃后续（内存不随输出增长），且不切坏中文。
 
 **V-205**：错误模型——读 / 写 / 列目录 / stat **抛异常**（Raku 风格）；
 `rm` / `cp` / `mv` / `mkdir` 返回 `Result`；Agent 边界用 `Sys.try-op` 统一收敛。
@@ -176,8 +185,9 @@ try-op / timed / help / recent`。
 root / 白名单 / 审计。
 
 **V-504**：每个会话一个独立 `Sys`；多会话 cwd / env 互不污染。
-`exec.cwd` 必须过 `Sys.resolve` 的 root 校验；请求级 `env` **禁止覆盖 `PATH`**
-（否则白名单里的 `git` 可被指向任意程序）。
+`exec.cwd` 必须过 `Sys.resolve` 的 root 校验；请求级 `env` 只允许
+`LANG` / `LANGUAGE` / `TZ` / `LC_*`，禁止 `PATH`、`LD_PRELOAD` 等危险键。
+exec 白名单的绝对路径必须 canonicalize 后精确匹配，不能只比 basename。
 
 **V-505**：传输层两种，默认 JSONL over stdin/stdout；TCP **只绑 127.0.0.1**，
 启动信息走 stderr，不污染 stdout。
@@ -191,7 +201,7 @@ root / 白名单 / 审计。
 | V-601 | 显式 `--root`（无默认值，不传就起不来） |
 | V-602 | 监听 `127.0.0.1`；入口刻意不暴露 `--host` |
 | V-603 | 启动时生成 token；本机 PRNG 的 64 位 hex，**非密码学强度**，生产应显式 `--token` 传外部 CSPRNG 值 |
-| V-604 | `exec` **默认关闭**；开启需 `--allow-exec` + `--allow <命令>` 白名单 |
+| V-604 | `exec` **默认关闭**；开启需 `--allow-exec` + `--allow <命令>` 白名单；带路径的 argv 必须与白名单绝对路径精确匹配 |
 | V-605 | 读写 1 MiB、超时 30 s、输出 1 MiB；请求级参数**只能调小，不能调大** |
 | V-606 | 审计 JSONL：只记 op / path / argv / 结果与时间戳，**不含 token 与文件内容** |
 

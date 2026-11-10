@@ -26,7 +26,10 @@ our sub bind-session(Rakuish::Sys $s --> Rakuish::Sys) is export {
 }
 
 our sub session(--> Rakuish::Sys) is export {
-    $SESSION // X::Rakuish::Unsupported.new(
+    # Session 求值时会绑定动态 $*RAKUISH-SYS；脚本/裸用时回退到 bind-session。
+    my $s = $*RAKUISH-SYS // $SESSION;
+    return $s if $s.defined;
+    X::Rakuish::Unsupported.new(
         :detail('DSL 尚未绑定 Sys：先 bind-session($sys)，或用 Rakuish::REPL::Session 启动')
     ).throw
 }

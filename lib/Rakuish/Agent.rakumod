@@ -18,6 +18,7 @@ unit class Rakuish::Agent;
 use JSON::Fast;
 use Rakuish::Sys;
 use Rakuish::Result;
+use Rakuish::Result::Renderer;
 use Rakuish::Command;
 use Rakuish::Sandbox;
 
@@ -112,35 +113,9 @@ method !audit(Str $op, %req, %r, Str $stage --> Nil) {
     Nil
 }
 
-# ── 值转成纯 JSON（IO::Path → Str，Stat/WriteResult → to-hash）─────────
-method !norm-path(Str $s --> Str) { $s.subst(:g, '\\', '/') }
-
+# ── 值转成纯 JSON：复用 Result::Renderer，避免两套路径/嵌套规则漂移 ──
 method !json-value($v) {
-    return Nil unless $v.defined;
-    given $v {
-        when Str | Int | Num | Bool { $v }
-        # Agent 是跨进程协议：路径一律用 / 分隔，客户端不用处理两套分隔符。
-        when IO::Path               { self!norm-path($v.Str) }
-        when Stat | WriteResult     { $v.to-hash }
-        when Result {
-            my %h = $v.to-hash;
-            %h<value> = self!json-value($v.value) if $v.value.defined;
-            %h
-        }
-        when Blob      { $v.list }
-        when Positional { $v.map({ self!json-value($_) }).List }
-        when Hash {
-            my %h = $v;
-            my %out;
-            for %h.kv -> $k, $val {
-                %out{$k} = ($k eq 'path' && ($val ~~ Str))
-                    ?? self!norm-path($val)
-                    !! self!json-value($val);
-            }
-            %out
-        }
-        default { ~$v }
-    }
+    Rakuish::Result::Renderer::json-value($v);
 }
 
 method !dispatch(Str $op, %req --> Hash) {

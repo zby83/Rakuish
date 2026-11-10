@@ -56,6 +56,55 @@ class Handle is export {
     }
 
     method wait(--> Result) {
+        # 先并发消费 stdout/stderr，再等进程。否则子进程输出超过管道缓冲时
+        # 会阻塞，`max-bytes` 也只能在进程结束后才生效（无限输出会先吃内存）。
+        my Str $raw-out = '';
+        my Str $raw-err = '';
+        my Bool $truncated = False;
+
+        my $out-task = start {
+            loop {
+                my $chunk;
+                my Bool $got = so try { $chunk = $!out-ch.receive; True };
+                last unless $got && $chunk.defined;
+                my Str $piece = $chunk.Str;
+                if $!max-bytes > 0 {
+                    my Str $combined = $raw-out ~ $piece;
+                    if $combined.encode('utf-8').elems > $!max-bytes {
+                        $truncated = True;
+                        $raw-out = clip-bytes($combined, $!max-bytes, $truncated);
+                    }
+                    else {
+                        $raw-out = $combined;
+                    }
+                }
+                else {
+                    $raw-out ~= $piece;
+                }
+            }
+        };
+        my $err-task = start {
+            loop {
+                my $chunk;
+                my Bool $got = so try { $chunk = $!err-ch.receive; True };
+                last unless $got && $chunk.defined;
+                my Str $piece = $chunk.Str;
+                if $!max-bytes > 0 {
+                    my Str $combined = $raw-err ~ $piece;
+                    if $combined.encode('utf-8').elems > $!max-bytes {
+                        $truncated = True;
+                        $raw-err = clip-bytes($combined, $!max-bytes, $truncated);
+                    }
+                    else {
+                        $raw-err = $combined;
+                    }
+                }
+                else {
+                    $raw-err ~= $piece;
+                }
+            }
+        };
+
         # ⚠ Raku 坑（实测）：sink 上下文的 `try { await $broken };` **不会**吞掉
         #   异常，脚本会直接终止；必须把 try 的结果赋值给变量，强制非 sink 上下文。
         if $!timeout-ms > 0 {
@@ -75,27 +124,23 @@ class Handle is export {
             my $settled = try { await $!promise; True };
         }
 
-        my Str $broken-msg = '';
-        if $!promise.status ~~ Broken {
-            $broken-msg = (try { $!promise.cause.Str } // '进程启动或执行失败');
-        }
-
-        # Channel 由 Supply 的 done 自动关闭；kill 之后也能收尾（实测不挂死）。
-        # 再用 5s 护栏兜住任何平台上的异常收尾，保证 wait 永不无限阻塞。
-        my $drain = start {
-            ($!out-ch.list.join, $!err-ch.list.join)
-        };
+        # 进程结束后 channel 会关闭；给 5s 护栏，防止某个平台异常收尾挂死。
+        my $drain = start { await Promise.allof($out-task, $err-task); True };
         my $drained = (try {
             await Promise.anyof($drain, Promise.in(5));
             True
         }) // False;
         my Bool $drain-timeout = !($drain.status ~~ Kept);
-        my ($raw-out, $raw-err) = $drain-timeout ?? ('', '') !! $drain.result.list;
+        $truncated = True if $drain-timeout;
 
-        my Bool $truncated = False;
+        my Str $broken-msg = '';
+        if $!promise.status ~~ Broken {
+            $broken-msg = (try { $!promise.cause.Str } // '进程启动或执行失败');
+        }
+
+        # 正常情况下在上面的流式循环里已按 max-bytes 截断；这里再兜底一次。
         my Str $out = clip-bytes($raw-out, $!max-bytes, $truncated);
         my Str $err = clip-bytes($raw-err, $!max-bytes, $truncated);
-        $truncated = True if $drain-timeout;
 
         my $p = try { $!promise.result };
         my Int $exit = $p.defined ?? ($p.exitcode // 1) !! ($broken-msg.chars ?? 127 !! 1);
@@ -148,19 +193,25 @@ method spawn(Str $exe, *@args,
     # cwd / env 只在子进程生效，宿主进程全局状态一个字节都不动
     my $promise = $proc.start(:cwd($child-cwd), :ENV(%child-env));
 
-    if $has-in {
-        my $bytes = $in ~~ Blob ?? $in !! $in.Str.encode('utf-8');
-        my $wrote = try { await $proc.write($bytes); True };
-        $proc.close-stdin;
-    }
-
-    Handle.new(
+    my $handle = Handle.new(
         :$proc, :$promise, :$out-ch, :$err-ch,
         :started(now),
         :timeout-ms($timeout-ms // $!default-timeout-ms),
         :max-bytes($max-bytes // $!max-bytes),
         :$op, :$exe, :argv(@args),
-    )
+    );
+
+    # stdin 写入不能阻塞 spawn：子进程不读 stdin 时，await write 会永久卡住，
+    # 而 timeout 要等 Handle 返回后才生效。放到后台任务，wait()/cancel() 仍能工作。
+    if $has-in {
+        my $bytes = $in ~~ Blob ?? $in !! $in.Str.encode('utf-8');
+        start {
+            try { await $proc.write($bytes) };
+            try { $proc.close-stdin };
+        }
+    }
+
+    $handle
 }
 
 method exec(Str $exe, *@args, *%opts --> Result) {

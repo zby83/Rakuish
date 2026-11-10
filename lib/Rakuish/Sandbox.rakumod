@@ -56,10 +56,63 @@ method !basename(Str $s --> Str) {
     $s.IO.basename.lc.subst(/ '.exe' $ /, '')
 }
 
+method !path-qualified(Str $s --> Bool) {
+    $s.contains('/') || $s.contains('\\')
+}
+
+# 把可执行文件解析成真实路径；解析不到（不存在 / 坏链接）返回空串。
+method !real-exe(Str $s --> Str) {
+    my $r = try { $s.IO.resolve };
+    return '' unless $r ~~ IO::Path;
+    $r.Str;
+}
+
+method !same-path(Str $a, Str $b --> Bool) {
+    my Str $x = $a.subst(:g, '\\', '/');
+    my Str $y = $b.subst(:g, '\\', '/');
+    $x = $x.lc if $*DISTRO.is-win;
+    $y = $y.lc if $*DISTRO.is-win;
+    $x eq $y;
+}
+
+# 安全规则：
+#   · 请求里带路径分隔符（/ 或 \）⇒ 必须与白名单里的绝对路径
+#     canonicalize 后精确匹配；不能拿 basename 冒充。
+#   · 请求里是裸命令名 ⇒ 只和裸命令名白名单条目按 basename 匹配。
 method exe-allowed(Str $exe --> Bool) {
     return False unless @!allowlist.elems;
+
+    my Bool $exe-qualified = self!path-qualified($exe);
+    if $exe-qualified {
+        my Str $real = self!real-exe($exe);
+        return False unless $real.chars;
+        for @!allowlist -> $a {
+            my Str $entry = $a.Str;
+            next unless self!path-qualified($entry);
+            my Str $allowed-real = self!real-exe($entry);
+            next unless $allowed-real.chars;
+            return True if self!same-path($real, $allowed-real);
+        }
+        return False;
+    }
+
     my Str $b = self!basename($exe);
-    so ($b (elem) @!allowlist.map({ self!basename($_.Str) }).List)
+    for @!allowlist -> $a {
+        my Str $entry = $a.Str;
+        next if self!path-qualified($entry);
+        return True if self!basename($entry) eq $b;
+    }
+    False;
+}
+
+# 请求级 env 不是“任意透传”：只允许语言/时区这类安全键。
+# LD_PRELOAD / LD_LIBRARY_PATH / DYLD_* / BASH_ENV / PYTHONPATH / NODE_OPTIONS
+# 等都能让白名单程序加载任意代码，必须拒绝。
+method env-allowed(Str $key --> Bool) {
+    my Str $k = $key.uc;
+    return True if $k eq 'LANG' || $k eq 'LANGUAGE' || $k eq 'TZ';
+    return True if $k.starts-with('LC_');
+    False;
 }
 
 method authorize(Str $op, %req --> Result) {
@@ -79,6 +132,18 @@ method authorize(Str $op, %req --> Result) {
         return Result.new(:!ok, :code(403), :op($op),
                           :err("命令不在白名单: $exe"))
             unless self.exe-allowed($exe);
+
+        # 请求级 env：只允许安全键；危险变量会让白名单程序执行任意代码。
+        with %req<env> {
+            return Result.new(:!ok, :code(400), :op($op),
+                              :err('exec.env 必须是对象'))
+                unless $_ ~~ Associative;
+            for $_.kv -> $k, $v {
+                return Result.new(:!ok, :code(403), :op($op),
+                                  :err("env 不允许: {$k.Str}"))
+                    unless self.env-allowed($k.Str);
+            }
+        }
     }
     Result.new(:ok, :op($op))
 }

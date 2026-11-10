@@ -42,19 +42,28 @@ method read($p, Str :$enc = 'utf-8', Bool :$bin = False,
     X::Rakuish::Limit.new(:detail("读取超限: {$sz} > {$cap} 字节 ({$f.Str})")).throw
         if $cap > 0 && $sz > $cap;
 
-    my Int $start = ($offset // 0) max 0;
+    X::Rakuish::Path.new(:detail("offset 不能为负: {$offset}")).throw
+        if $offset.defined && $offset < 0;
+    X::Rakuish::Path.new(:detail("limit 不能为负: {$limit}")).throw
+        if $limit.defined && $limit < 0;
+
+    my Int $start = $offset // 0;
 
     if $bin {
         my $blob = $f.slurp(:bin);
         return $blob unless $offset.defined || $limit.defined;
-        my Int $len = ($limit // ($blob.elems - $start)) max 0;
-        return $blob.subbuf($start, $len min ($blob.elems - $start));
+        return Blob.new if $start >= $blob.elems;
+        my Int $avail = $blob.elems - $start;
+        my Int $len = $limit.defined ?? ($limit min $avail) !! $avail;
+        return $blob.subbuf($start, $len);
     }
 
     my Str $text = $f.slurp(:enc($enc));
     return $text unless $offset.defined || $limit.defined;
-    my Int $len = ($limit // ($text.chars - $start)) max 0;
-    $text.substr($start, $len min ($text.chars - $start))
+    return '' if $start >= $text.chars;
+    my Int $avail = $text.chars - $start;
+    my Int $len = $limit.defined ?? ($limit min $avail) !! $avail;
+    $text.substr($start, $len)
 }
 
 # ── write / append ────────────────────────────────────────────────────
@@ -105,11 +114,27 @@ method write($p, $data, Bool :$append = False, Bool :$atomic = True,
 
     my Bool $did-atomic = False;
     if $f.e {
-        # POSIX 的 rename(2) 可覆盖；Windows 的 MoveFileEx 不行，需要显式降级
+        # POSIX 的 rename(2) 可覆盖；Windows 的 MoveFileEx 不行，需要显式降级。
         $did-atomic = so try { $tmp.rename($f); True };
         unless $did-atomic {
-            $f.unlink;
-            $tmp.rename($f);
+            # 关键：不能先 unlink 目标。先把旧文件移到同目录备份，
+            # 新文件 rename 成功后才删备份；失败则把备份移回，绝不丢数据。
+            my Str $old-name = $f.Str ~ ".rakuish-v3-old-{$*PID}-{(now * 1e6).Int}.tmp";
+            my IO::Path $old = IO::Path.new($old-name);
+            my Bool $moved = so try { $f.rename($old); True };
+            X::Rakuish::Path.new(
+                :detail("无法替换目标文件（准备备份失败）: {$f.Str}")
+            ).throw unless $moved;
+
+            my Bool $replaced = so try { $tmp.rename($f); True };
+            unless $replaced {
+                my Bool $restored = so try { $old.rename($f); True };
+                X::Rakuish::Path.new(
+                    :detail("替换目标文件失败，且回滚" ~
+                            ($restored ?? '成功' !! '失败') ~ ": {$f.Str}")
+                ).throw;
+            }
+            try $old.unlink;
         }
     }
     else {
@@ -129,7 +154,10 @@ method append($p, $data, Bool :$mkdir = False, Str :$enc = 'utf-8' --> WriteResu
 method ls($p = '.', Bool :$all = False, Bool :$recursive = False,
           Int :$max-depth, Bool :$follow-symlinks = False --> List) {
     my IO::Path $d = self!resolve($p);
-    X::Rakuish::NotFound.new(:detail("目录不存在: {$d.Str}")).throw unless $d.d;
+    X::Rakuish::NotFound.new(:detail("路径不存在: {$d.Str}")).throw
+        unless $d.e || $d.l;
+    # shell `ls file` 会打印文件本身；这里保持同样习惯。
+    return ($d,) unless $d.d;
     my $limit = $max-depth // ($recursive ?? Inf !! 1);
     self!walk($d, 1, $limit, :$all, :$follow-symlinks)
 }
@@ -239,6 +267,9 @@ method cp($from, $to, Bool :$recursive = False,
 }
 
 method !copy-one(IO::Path $a, IO::Path $b, Bool :$recursive --> Int) {
+    X::Rakuish::Unsupported.new(
+        :detail("不复制符号链接（避免跟随到 root 外）: {$a.Str}")
+    ).throw if $a.l;
     if $a.d {
         X::Rakuish::Path.new(:detail("目录需要 :recursive: {$a.Str}")).throw
             unless $recursive;
@@ -261,15 +292,27 @@ method mv($from, $to, Bool :$overwrite = False --> Result) {
     my IO::Path $a = self!resolve($from);
     my IO::Path $b = self!resolve($to);
     X::Rakuish::NotFound.new(:detail("源不存在: {$a.Str}")).throw unless $a.e || $a.l;
+    my IO::Path $old;
+    my Bool $had-old = False;
     if $b.e {
         X::Rakuish::Exists.new(:detail("目标已存在: {$b.Str}（需要 :overwrite）")).throw
             unless $overwrite;
         X::Rakuish::Unsupported.new(:detail("Phase 1 不支持覆盖目录: {$b.Str}")).throw
             if $b.d;
-        $b.unlink;
+        # 先备份目标；rename 失败时能恢复，不能先 unlink 丢数据。
+        my Str $old-name = $b.Str ~ ".rakuish-v3-mv-{$*PID}-{(now * 1e6).Int}.tmp";
+        $old = IO::Path.new($old-name);
+        X::Rakuish::Path.new(:detail("无法备份目标: {$b.Str}")).throw
+            unless so try { $b.rename($old); True };
+        $had-old = True;
     }
     my Bool $renamed = so try { $a.rename($b); True };
-    unless $renamed {
+    if $renamed {
+        try $old.unlink if $had-old;
+    }
+    else {
+        # 恢复目标后再走跨设备 cp/rm 回退。
+        try $old.rename($b) if $had-old;
         self.cp($from, $to, :recursive($a.d), :overwrite);
         self.rm($from, :recursive($a.d), :force);
     }

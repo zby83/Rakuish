@@ -114,6 +114,12 @@ ok $cap2.value<truncated>, '中文输出超限被标记';
 ok $cap2.out.chars > 0 && $cap2.out.chars < 80, '裁剪结果是有效前缀';
 ok $cap2.out.encode('utf-8').elems <= 7, '裁剪不切坏 UTF-8 且不超过字节上限';
 
+# 无限输出必须在达到 max-bytes 时被杀，而不是先吃满内存/等到超时
+my $inf = $sys.exec($R, '-e', 'loop { print "x" x 1000 }',
+                    :max-bytes(128), :timeout-ms(5000));
+ok $inf.value<truncated>, '无限输出被标记 truncated';
+ok $inf.out.encode('utf-8').elems <= 128, '无限输出按字节上限截断';
+
 # ── Result.Bool ──────────────────────────────────────────────────────
 ok Result.new(:ok).Bool, 'Result.Bool 成功为 True';
 nok $bad.Bool, 'Result.Bool 失败为 False（可直接用 && 短路）';

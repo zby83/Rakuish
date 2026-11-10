@@ -1,4 +1,4 @@
-# Rakuish 交接文档（API v3，0.35.2）
+# Rakuish 交接文档（API v3，0.36.0）
 
 > 面向接手者。**想快速跑起来看 §2；想改代码看 §3–§5；提交前看 §6。**
 > 规格真值：[`SPEC.md`](SPEC.md) · 方向决策：[`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md)
@@ -50,7 +50,7 @@ lib/Rakuish/
   Result/Renderer.rakumod 多格式渲染（text / json / markdown；json 稳定键序）
   DSL.rakumod            短 sub + bind-session（REPL 与脚本共用）
   Command.rakumod        role Command / CommandSpec（→JSON Schema）/ 注册表
-  REPL/Session.rakumod   REPL 会话：输入分类、累积重 EVAL、续行、渲染、repl 对象
+  REPL/Session.rakumod   REPL 会话：输入分类、顶层状态扫描、续行、渲染、repl 对象
   Sandbox.rakumod        op 白名单 / token / exec 白名单 / 上限 / JSONL 审计
   Agent.rakumod          类型化 op 处理器（不碰网络）
   Agent/Server.rakumod   传输层（JSONL / TCP，serve-once 用 :on-ready 交端口）
@@ -88,7 +88,8 @@ SPEC.md                  唯一真值（V-xxx 条款）
   （`my $ok = try { await $p; True }`）。
 - 被 kill 的 `Proc::Async` Promise 状态是 **`Broken`**，不是 `Kept`；只有 `Planned`
   才算超时。搞错会把「命令不存在」误报成 124。
-- 累积重 EVAL 的格子之间必须用 `";\n"` 分隔，否则 `Two terms in a row`。
+- REPL **禁止**整份历史重 EVAL：只执行当前格；顶层 `my/our/state` 由扫描器
+  转成 `%STATE` 别名，副作用只跑一次。嵌套块的 `my` 保持局部。
 - `has @.x` 接收命名参数会摊平，但 `my ($s, @p) = %hash{...}` **不摊平** List ——
   元数据表要用 slurpy `*@params` 收集。
 - `JSON::Fast::to-json` 默认 pretty 会换行；JSONL 必须 `:!pretty`。

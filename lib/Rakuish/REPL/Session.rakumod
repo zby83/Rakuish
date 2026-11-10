@@ -49,12 +49,21 @@ has Int  $.exit-code      is rw = 0;
 has Bool $.interrupt-requested is rw = False;
 
 # ── 求值器内部状态 ───────────────────────────────────────────────────
-has Str $.accum is rw = '';      # 已成功求值的源码累积（跨格 my）
-has Int $.shown is rw = 0;       # 已展示过的 stdout 长度，用于算 delta
+has Str $.accum is rw = '';      # 兼容旧字段；不再用于整份重 EVAL
+has Int $.shown is rw = 0;       # 已展示过的 stdout 长度（当前格）
+has %.state;                    # 跨格持久化的顶层 my/our/state 变量
+has @!decls;                    # 跨格持久化的纯 sub/class/use 声明
 has @!pending;                  # 多行续行缓冲
 
 submethod TWEAK() {
-    $!sys      = Rakuish::Sys.new unless $!sys.defined;
+    unless $!sys.defined {
+        # REPL/脚本是可信的本地环境：默认 root 是文件系统根，而不是启动 cwd。
+        # 否则用户连 `cd ..` / 读绝对路径都做不到；Agent 入口仍要求显式 root。
+        my IO::Path $root = $*DISTRO.is-win
+            ?? IO::Path.new($*CWD.volume ~ '\\')
+            !! IO::Path.new('/');
+        $!sys = Rakuish::Sys.new(:root($root), :cwd($*CWD.IO));
+    }
     $!commands = default-registry()  unless $!commands.defined;
     bind-session($!sys);
 }
@@ -86,12 +95,257 @@ method !split-argv(Str $s --> List) {
     @out.List
 }
 
-# ── Raku 求值：累积重 EVAL + stdout delta 去重 ────────────────────────
-# 每格把历史源码整份重 EVAL，才有跨格 my/our/sub 持久；重跑历史时会重复
-# say 旧内容，因此用 $!shown 只回显本格新增的部分（与 v2 的 CapturingOut
-# 同一思路，但不带任何 shell 源码变换）。
+# ── 顶层声明状态化（替代整份历史重 EVAL）────────────────────────────
+# Raku 的 EVAL 不能跨调用保留词法 my；为了同时做到「my 跨格」和
+# 「副作用只执行一次」，这里只把**顶层声明**转成状态 Hash 的别名：
+#
+#   my $x = 41;      →  $x = 41;        （$x 已别名到 %STATE<$x>）
+#   my @a = (1,2);   →  @a = (1,2);
+#   my %h = a=>1;    →  %h = a=>1;
+#
+# 当前格里的普通语句只执行一次；不再把上一格的 sys.write / append / exec
+# 重新跑一遍。已知边界：嵌套块里的 my 保持局部（正确）；复杂类型约束/
+# 自定义 trait 会被简化掉；sub/class 的跨格持久仍不在本状态层内。
+
+method !take-name(Int $at, @ch, Int $n --> Str) {
+    return '' if $at >= $n;
+    my Str $sig = @ch[$at];
+    return '' unless $sig ~~ /^<[$@%&]>$/;
+    return '' if $at + 1 >= $n;
+    return '' unless @ch[$at + 1] ~~ /^<[A..Za..z_]>$/;
+    my Str $name = $sig;
+    my Int $j = $at + 1;
+    while $j < $n && @ch[$j] ~~ /^<[A..Za..z0..9_-]>$/ {
+        $name ~= @ch[$j];
+        $j++;
+    }
+    $name;
+}
+
+method !scan-cell(Str $src --> Hash) {
+    my @ch = $src.comb;
+    my Int $n = @ch.elems;
+    my Str $out = '';
+    my @names;
+    my Str $quote = '';
+    my Bool $esc = False;
+    my Int $brace = 0;
+    my Int $paren = 0;
+    my Int $bracket = 0;
+    my Bool $stmt-start = True;
+    my Int $i = 0;
+
+    while $i < $n {
+        my Str $c = @ch[$i];
+
+        if $quote ne '' {
+            $out ~= $c;
+            if $quote eq '"' && $esc {
+                $esc = False;
+            }
+            elsif $quote eq '"' && $c eq '\\' {
+                $esc = True;
+            }
+            elsif $c eq $quote {
+                $quote = '';
+            }
+            $i++;
+            next;
+        }
+
+        if $c eq q{'} || $c eq q{"} {
+            $quote = $c;
+            $out ~= $c;
+            $stmt-start = False;
+            $i++;
+            next;
+        }
+
+        if $c eq '#' {
+            while $i < $n {
+                $out ~= @ch[$i];
+                last if @ch[$i] eq "\n";
+                $i++;
+            }
+            $i++;
+            next;
+        }
+
+        if $stmt-start && $brace == 0 && $paren == 0 && $bracket == 0 {
+            my Str $rest = $src.substr($i);
+            my Str $kw = '';
+            for <my our state> -> $cand {
+                next unless $rest.starts-with($cand);
+                my Str $after = $rest.substr($cand.chars, 1);
+                next if $after ~~ /^<[A..Za..z0..9_-]>$/;
+                $kw = $cand;
+                last;
+            }
+            if $kw.chars {
+                my Int $j = $i + $kw.chars;
+                $j++ while $j < $n && @ch[$j] ~~ /\s/;
+
+                # 可选类型约束：`my Int $x` / `my IO::Path $p`
+                if $j < $n && @ch[$j] ne '(' && @ch[$j] !~~ /^<[$@%&]>/ {
+                    while $j < $n && @ch[$j] ~~ /^<[A..Za..z0..9_:]>$/ { $j++ }
+                    $j++ while $j < $n && @ch[$j] ~~ /\s/;
+                }
+
+                my @new;
+                if $j < $n && @ch[$j] eq '(' {
+                    my Int $k = $j + 1;
+                    while $k < $n && @ch[$k] ne ')' {
+                        my Str $name = self!take-name($k, @ch, $n);
+                        if $name.chars {
+                            @new.push($name);
+                            $k += $name.chars;
+                        }
+                        else {
+                            $k++;
+                        }
+                    }
+                }
+                else {
+                    my Int $k = $j;
+                    while $k < $n && @ch[$k] ne '=' && @ch[$k] ne ';' && @ch[$k] ne "\n" {
+                        if @ch[$k] eq ',' { $k++; next }
+                        my Str $name = self!take-name($k, @ch, $n);
+                        if $name.chars {
+                            @new.push($name);
+                            $k += $name.chars;
+                        }
+                        else {
+                            $k++;
+                        }
+                    }
+                }
+
+                @names.append(@new);
+                $i = $j;
+                $stmt-start = False;
+                next;
+            }
+        }
+
+        $out ~= $c;
+        given $c {
+            when '{' { $brace++ }
+            when '}' { $brace-- if $brace > 0 }
+            when '(' { $paren++ }
+            when ')' { $paren-- if $paren > 0 }
+            when '[' { $bracket++ }
+            when ']' { $bracket-- if $bracket > 0 }
+        }
+
+        if $c eq ';' && $brace == 0 && $paren == 0 && $bracket == 0 {
+            $stmt-start = True;
+        }
+        elsif $c eq "\n" {
+            $stmt-start = True;
+        }
+        elsif $c !~~ /\s/ {
+            $stmt-start = False;
+        }
+        $i++;
+    }
+
+    %( code => $out, names => @names.unique.List );
+}
+
+method !state-alias(Str $name --> Str) {
+    given $name.substr(0, 1) {
+        when '$' { 'my ' ~ $name ~ ' := %STATE<' ~ $name ~ '>;' }
+        when '@' {
+            '%STATE<' ~ $name ~ '> //= []; my ' ~ $name ~ ' := %STATE<' ~ $name ~ '>;'
+        }
+        when '%' {
+            '%STATE<' ~ $name ~ '> //= {}; my ' ~ $name ~ ' := %STATE<' ~ $name ~ '>;'
+        }
+        default { '' }
+    }
+}
+
+# 只接受“纯声明格”：整个 cell 就是一个 sub/class/role/grammar 或 use。
+# 混有其它语句的 cell 不缓存，避免把副作用也带进后续格。
+method !pure-decl(Str $src --> Hash) {
+    my Str $t = $src.trim;
+    return Nil unless $t.chars;
+
+    if $t ~~ /^ use \s+ \S+ \s* ';'? $/ {
+        return %( key => "use:$t", src => $t );
+    }
+
+    my $m = $t ~~ /^ (multi\s+)? sub \s+ (\S+)/;
+    return Nil unless $m;
+    my Str $kind = 'sub';
+    my Str $name = ~$m[1];
+    my Int $open = $t.index('{');
+    return Nil unless $open.defined;
+
+    my @ch = $t.comb;
+    my Int $n = @ch.elems;
+    my Str $quote = '';
+    my Bool $esc = False;
+    my Int $depth = 0;
+    my Int $i = $open;
+    my Int $close = -1;
+    while $i < $n {
+        my Str $c = @ch[$i];
+        if $quote ne '' {
+            if $quote eq '"' && $esc { $esc = False }
+            elsif $quote eq '"' && $c eq '\\' { $esc = True }
+            elsif $c eq $quote { $quote = '' }
+            $i++;
+            next;
+        }
+        if $c eq q{'} || $c eq q{"} { $quote = $c; $i++; next }
+        if $c eq '#' {
+            while $i < $n && @ch[$i] ne "\n" { $i++ }
+            next;
+        }
+        if $c eq '{' { $depth++ }
+        elsif $c eq '}' {
+            $depth--;
+            if $depth == 0 { $close = $i; last }
+        }
+        $i++;
+    }
+    return Nil if $close < 0;
+    return Nil if $t.substr($close + 1).trim.chars;
+
+    %( key => "{$kind}:{$name}", src => $t );
+}
+
+# ── Raku 求值：只执行当前格；顶层声明用 %STATE / @decls 持久化 ──────
 method !eval-raku(Str $src --> Result) {
-    my Str $full = $!accum.chars ?? $!accum ~ ";\n" ~ $src !! $src;
+    my %scanned = self!scan-cell($src);
+    my @new-names = %scanned<names>.List;
+    my %decl = self!pure-decl($src) // %();
+
+    # 同名声明：先移除旧版本，避免 prelude 与当前 cell 冲突。
+    @!decls = @!decls.grep({ .<key> ne %decl<key> }) if %decl<key>;
+
+    for @new-names -> $name {
+        next if %!state{$name}:exists;
+        given $name.substr(0, 1) {
+            when '$' { %!state{$name} = Any }
+            when '@' { %!state{$name} = [] }
+            when '%' { %!state{$name} = {} }
+        }
+    }
+
+    my @prelude;
+    for @!decls -> $d {
+        @prelude.push($d<src>);
+    }
+    for %!state.keys.sort -> $name {
+        my Str $alias = self!state-alias($name);
+        @prelude.push($alias) if $alias.chars;
+    }
+    my Str $code = @prelude.join("\n")
+        ~ (@prelude.elems ?? "\n" !! '')
+        ~ %scanned<code>;
+
     my $cap  = CapturingOut.new;
     my $t0   = now;
     my $value;
@@ -105,23 +359,25 @@ method !eval-raku(Str $src --> Result) {
         my \sys      = $!sys;
         my \repl     = self;
         my \registry = $!commands;
+        my $*RAKUISH-SYS = $!sys;
+        my %STATE := %!state;
         temp $*OUT = $cap;
-        $value = EVAL "no worries; do \{ $full \n }";
+        $value = EVAL "no worries; do \{ $code \n }";
     }
 
-    my Str $all   = $cap.text;
-    my Str $delta = $all.chars > $!shown ?? $all.substr($!shown) !! '';
+    my Str $all = $cap.text;
     $!shown = $all.chars;
 
     if $ok {
-        $!accum = $full;
+        @!decls.push(%decl) if %decl<key>;
+        $!accum = $src;
         $!index = $!index + 1;
         @!history.push($src);
         @!perf-hist.push([$!index, ((now - $t0) * 1000).Int, $src.substr(0, 40)])
             if $!perf;
     }
     Result.new(:ok($ok), :code($ok ?? 0 !! 1), :value($value),
-               :out($delta), :err($err), :op<eval>, :elapsed(now - $t0))
+               :out($all), :err($err), :op<eval>, :elapsed(now - $t0))
 }
 
 # ── 主入口 ────────────────────────────────────────────────────────────
