@@ -50,6 +50,7 @@ has Int  $.index is rw = 0;
 has Bool $.exit-requested is rw = False;
 has Int  $.exit-code      is rw = 0;
 has Bool $.interrupt-requested is rw = False;
+has Bool $.strict is rw = False;   # set -e 等价：失败格请求退出
 
 # ── 求值器内部状态 ───────────────────────────────────────────────────
 has Str $.accum is rw = '';      # 兼容旧字段；不再用于整份重 EVAL
@@ -385,10 +386,25 @@ method !eval-raku(Str $src --> Result) {
 }
 
 # ── 主入口 ────────────────────────────────────────────────────────────
+method !strict-result(Result $r --> Result) {
+    if $!strict && !$r.ok {
+        $!exit-requested = True;
+        $!exit-code = $r.code || 1;
+    }
+    $r;
+}
+
 method eval-line(Str $line --> Result) {
     return Result.new(:ok, :op<skip>) if $line.trim.chars == 0;
 
     my Str $t = $line.trim-leading;
+
+    # set -e / set +e：失败格请求退出（脚本/REPL 的 strict 模式）。
+    if $t.trim ~~ /^ 'set' \s+ <[-+]> 'e' ';'? $/ {
+        $!strict = $t.trim.contains('-e');
+        my Str $msg = $!strict ?? 'errexit on' !! 'errexit off';
+        return Result.new(:ok, :op<set>, :value($!strict), :out($msg));
+    }
 
     # shell 习惯的 history：显示本会话已执行行。
     if $t.trim eq 'history' {
@@ -406,7 +422,7 @@ method eval-line(Str $line --> Result) {
             my $exe = @argv.shift;
             $!index = $!index + 1;
             @!history.push($line);
-            return $!sys.exec($exe, |@argv);
+            return self!strict-result($!sys.exec($exe, |@argv));
         }
     }
 
@@ -417,7 +433,7 @@ method eval-line(Str $line --> Result) {
         if $shell-result.defined {
             $!index = $!index + 1;
             @!history.push($line);
-            return $shell-result;
+            return self!strict-result($shell-result);
         }
     }
 
@@ -443,7 +459,7 @@ method eval-line(Str $line --> Result) {
         return Result.new(:ok, :op<more>, :value(@parts.elems));
     }
     @!pending = ();
-    self!eval-raku($src)
+    self!strict-result(self!eval-raku($src))
 }
 
 # ── 渲染：值用 .raku，先 decont 避免 Scalar 多打 $ 前缀 ────────────────

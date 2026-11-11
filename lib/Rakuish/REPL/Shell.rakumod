@@ -16,7 +16,7 @@ has Rakuish::Sys $.sys is required;
 has IO::Path $.prev-cwd;
 
 my constant COMMANDS = <
-    cd pwd clear history ls cat rm mkdir cp mv stat echo head tail export unset touch
+    cd pwd clear history set ls cat rm mkdir cp mv stat echo head tail export unset touch
     glob grep wc help read write append exec env open ls-table open-data save-data
 >;
 
@@ -327,7 +327,7 @@ method !native-path(Str $p --> Str) {
 method !help-index(--> Str) {
     q:to/HELP/
         Shell 日常命令:
-          cd pwd clear history ls cat head tail echo
+          cd pwd clear history set ls cat head tail echo
           mkdir touch cp mv rm stat export unset glob grep wc help open
 
         Raku / 文件 API:
@@ -351,6 +351,7 @@ method usage(Str $cmd --> Str) {
         when 'pwd' { "用法: pwd [-L|-P]\n  显示当前会话目录（当前实现两种都等价）" }
         when 'clear' { "用法: clear\n  清屏；非 TTY 下不输出控制码" }
         when 'history' { "用法: history\n  显示本会话已执行的命令行（带编号）" }
+        when 'set' { "用法: set [-e|+e]\n  -e 失败时请求退出（errexit）；+e 关闭" }
         when 'ls' {
             q:to/USAGE/
         用法: ls [选项] [路径...]

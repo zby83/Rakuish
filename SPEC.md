@@ -116,6 +116,12 @@ Up/Down 翻历史、Ctrl-R 搜索、Ctrl-D 退出；历史默认保存在
 distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right` 后缀；
 `from-rows` 必须把单行 Hash / Pair 列表归一化成一行 Hash。
 
+**V-133**：REPL 支持 `set -e` / `set +e`：
+- `set -e` 打开 strict；任一 shell、`!` 或 Raku 求值失败后设置
+  `exit-requested`，退出码取该结果的 `code`（无则 1）。
+- `set +e` 关闭 strict；失败只返回错误 `Result`，不退出。
+- strict 是会话级状态，不改变单个 `Result` 的 `ok/code/err`。
+
 **V-126**：REPL 对常见返回值做 shell 习惯的展示，而不是一律 `.raku`：
 
 | 返回值 | 展示 |

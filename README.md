@@ -10,7 +10,7 @@
 > 下一阶段路线见 [`docs/ROADMAP-2026-11-11.md`](docs/ROADMAP-2026-11-11.md)，
 > 数据引擎设计见 [`docs/DESIGN-DATA-ENGINE.md`](docs/DESIGN-DATA-ENGINE.md)。
 
-当前版本：**`0.43.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.44.0`**（以 `META6.json` 为准，`api = 3`）。
 
 ---
 
@@ -73,6 +73,16 @@ rakuish> read('a.txt')            # 直接显示内容
 TTY 下使用 `Terminal::LineEditor`：Up/Down 翻历史、Ctrl-R 搜索、Ctrl-A/E 行首行尾、
 Ctrl-D 退出，Tab 补全命令名、路径和 `help <命令>`；历史保存在 `~/.rakuish-history`。
 管道下仍走普通逐行输入。
+
+严格模式：
+
+```text
+set -e     # 失败格请求退出，退出码 1
+set +e     # 关闭
+```
+
+`set -e` 对 shell 命令、`!` 外部命令和 Raku 求值失败同样生效；它在 REPL 里也是
+“下一个失败就退出”，不要和普通的交互式试错混用。
 
 `--help` / `--version` / `--agent` 是**启动参数**，要在 shell 里跟在 `rakuish` 后面；
 在提示符里敲 `--help` 会被当成 Raku 的 `--` 运算符（入口会给一句提示）。

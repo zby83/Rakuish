@@ -69,6 +69,22 @@ $st.eval-line('my $word = "my fake";');
 is $st.eval-line('$word').value, 'my fake',
     '字符串里的 my 不被扫描器误当声明';
 
+# ── set -e / strict：失败格请求退出 ─────────────────────────────────
+my $strict = Rakuish::REPL::Session.new(
+    sys => Rakuish::Sys.new(:root($side-dir), :cwd($side-dir)));
+ok $strict.eval-line('set -e').ok, 'set -e 成功';
+ok $strict.strict, 'set -e 打开 strict';
+my $bad = $strict.eval-line('ls definitely-missing');
+nok $bad.ok, 'strict 下失败命令仍返回错误 Result';
+ok $strict.exit-requested, 'strict 下失败请求退出';
+is $strict.exit-code, 1, 'strict 退出码为 1';
+my $loose = Rakuish::REPL::Session.new(
+    sys => Rakuish::Sys.new(:root($side-dir), :cwd($side-dir)));
+$loose.eval-line('set -e');
+$loose.eval-line('set +e');
+nok $loose.eval-line('ls definitely-missing').ok, 'set +e 后普通失败仍返回错误';
+nok $loose.exit-requested, 'set +e 后不请求退出';
+
 # ── shell 习惯的裸路径参数：cd .. / ls .. / stat . ─────────────────
 my $sd = $*TMPDIR.IO.add("rakuish-shellish-{$*PID}");
 my $sd-sub = $sd.add('sub'); mkdir $sd; mkdir $sd-sub;
