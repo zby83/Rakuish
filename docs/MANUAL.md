@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**0.70.0**（API v3）
+适用版本：**0.71.0**（API v3）
 
 本文是使用手册；规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
 [`HANDOFF.md`](../HANDOFF.md)。Rakuish 不是 bash 兼容层：**命令是 Raku，
@@ -139,13 +139,20 @@ TTY 下使用 `Terminal::LineEditor`：
 - Up / Down 历史
 - Ctrl-R 搜索
 - Ctrl-A / Ctrl-E 行首 / 行尾
+- **Ctrl-C 中断当前输入 / 清空续行缓冲（0.71 起不退出会话）**：丢弃半行、
+  重画 prompt，不产生一格输出；退出仍用 Ctrl-D 或 `exit`
 - Ctrl-D 退出
 - Tab 补全命令、路径、`help <cmd>`
 - 0.68 起在 `$db.query('...')` / `$db.cursor('...')` 的 SQL 字符串里，
   Tab 还会补关键字 / 表名 / 列名（见下「SQL 上下文补全」）
 - 0.69 起支持表别名前缀（`s.am` → `s.amount`）与关键字大小写跟随
   （`SEL` → `SELECT`）；仍不解析 SQL AST
+- 0.71 起 SQL 补全还认 `q[...]` 与 `sql =>` / `:sql(` 具名形态
 - 历史文件 `~/.rakuish-history`
+
+Ctrl-C 只作用于**输入阶段**：cell 正在求值时行编辑器不在读键，此时 Ctrl-C
+是终端交给进程的 SIGINT，仍按 Rakudo 默认行为处理，不承诺中断运行中的 cell。
+设计见 [ADR-0008](ADR-0008-input-interrupt-sql-forms.md) §3.1 / SPEC V-168。
 
 ### 编辑模式与 hints（0.66 / ADR-0003）
 
@@ -180,7 +187,8 @@ config set plugins on|off             # 本地 Raku 插件（默认 off）
 可手动查询。TTY 下在 prompt 前显示一行暗灰文字；管道 / 非 TTY 完全不输出。
 
 边界：`tools/tty-check.py` 已在 WSL 真 PTY 下自动验证 banner / 彩色 prompt /
-Vi 徽标 / Tab 补全 / SQL 补全 / describe / 嵌套 REPL；但**真实终端模拟器**
+Vi 徽标 / Tab 补全 / SQL 补全 / Ctrl-C 中断 / describe / 嵌套 REPL；
+但**真实终端模拟器**
 （Windows Terminal、Konsole、tmux 等）的光标手感仍需人工确认。normal 模式下
 bracketed paste 的字符会被当 vi 键吞掉，粘贴前先按 `i`；不做多行 buffer /
 可视块 / `.` 重复。
@@ -652,21 +660,26 @@ describe                                  # 会话命令：无参数摘要上一
 - 不承诺大表 `count(distinct ...)` 的性能，可用既有查询超时限制。
 
 
-### SQL 上下文补全（0.68）
+### SQL 上下文补全（0.68 / 0.71）
 
 `open-db` 会把新建引擎注册为当前会话 Engine（`repl.engine` 可读）。在
 `$db.query('select * from sa` 里按 Tab，`Session.completions` 会先识别 SQL
 字符串上下文，从 `tables()` / `schema()` 取元数据补表名 / 列名 / 关键字。
 
-- 只识别 `'...'` / `"..."` 字符串，且调用名是 `query/cursor/execute/sql(...)`
-  等白名单（不解析 `q[...]`、heredoc 或 SQL AST）。
+- 识别 `'...'` / `"..."` 字符串，以及 0.71 起的不插值 `q[...]` / `q{...}` /
+  `q(...)` / `q<...>`；调用名是 `query/cursor/execute/sql(...)` 等白名单，
+  也接受 `query(sql => '...')` / `query(:sql('...'))` 具名形态
+  （不解析 `qq` / `Q` / heredoc / 嵌套 `q[...]` 或 SQL AST）。
 - 0.69：`from sales s` / `join users as u` 建立别名映射，`s.am` 只补该表的列；
   关键字按片段大小写输出（`SEL` → `SELECT`、`Sel` → `Select`）。
+- `q[...]` 适合 SQL 里含字符串字面量的场景：`$db.query(q[select * from sales
+  where region = 'east' and am` 里按 Tab 仍能补 `amount`。
 - **SQL AST 级补全明确不做**（ADR-0006 §4）：不引解析器依赖、两引擎方言不同、
   Tab 热路径不划算。
 - 纯函数、只读元数据；驱动缺失 / 库被锁时安静退化，不让 Tab 崩 REPL。
 - 原 Shell 补全（命令名 / 路径 / help 参数）完全不变；非 TTY 不触发。
-- 见 [ADR-0005](ADR-0005-data-workbench.md) §3 / SPEC V-161。
+- 见 [ADR-0005](ADR-0005-data-workbench.md) §3 / [ADR-0008](ADR-0008-input-interrupt-sql-forms.md) §3.2 /
+  SPEC V-161 / V-169。
 
 ### 只读与安全
 
@@ -886,10 +899,13 @@ raku bin/rakuish-agent --root /work --token SECRET --mode tcp --serve --worker
 - CSV 方言选项只在 Raku 层；Shell 薄层不解析方言；写路径不支持 `skip` /
   `all-varchar`，不承诺编码 / 多行字段精细控制
 - `describe` 返回结构化 Table，无 Engine 时表名形态报错；大表统计不承诺性能
-- SQL 补全不解析 AST（V-908），不识别 `q[...]` / heredoc；别名是词法启发式
+- SQL 补全不解析 AST（V-908），不识别 `qq` / `Q` / heredoc / 嵌套 `q[...]`；
+  别名是词法启发式（0.71 起支持单层 `q[...]`）
 - REPL 的 `open-data` / `save-data` 解析到 DSL 版本（V-165 修复）；脚本里
   显式调 `Rakuish::Data::open-data($sys, ...)` 仍可用
 - SQL 补全只识别引号字符串 + 元数据启发式；不做 SQL AST 级补全或方言参数
+- Ctrl-C 只中断输入阶段，不中断正在求值的 cell；行编辑器子类构造失败时
+  回退到原生 `CLIInput`，此时 Ctrl-C 退回「abort == EOF」的 0.70 行为
 - `tty-exec` / `! --tty` 的输出不可捕获、不进 `_` / `Out[n]`；没有超时保护，
   必须自己结束子进程；不自动探测交互式程序，Agent 不开放该入口（V-167 / ADR-0007）
 - TTY 直通期间行编辑器的 `start-parser` 理论上仍有一次挂起读；PTY 集成测试

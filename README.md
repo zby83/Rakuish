@@ -13,12 +13,13 @@
 > CSV / 补全设计见 [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md)，
 > CSV 方言 / describe / 补全增强见 [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md)，
 > 交互式子进程 TTY 直通见 [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)，
+> 输入中断与 SQL 补全形态见 [`docs/ADR-0008-input-interrupt-sql-forms.md`](docs/ADR-0008-input-interrupt-sql-forms.md)，
 > 下一阶段路线见 [`docs/ROADMAP-2026-11-11.md`](docs/ROADMAP-2026-11-11.md)，
 > 数据引擎设计见 [`docs/DESIGN-DATA-ENGINE.md`](docs/DESIGN-DATA-ENGINE.md)，
 > 审计关闭状态见 [`docs/AUDIT-STATUS-2026-11-11.md`](docs/AUDIT-STATUS-2026-11-11.md)，
 > **完整使用手册见 [`docs/MANUAL.md`](docs/MANUAL.md)**。
 
-当前版本：**`0.70.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.71.0`**（以 `META6.json` 为准，`api = 3`）。
 
 ---
 
@@ -95,8 +96,8 @@ rakuish> read('a.txt')            # 直接显示内容
 边界见 ADR-0003 / SPEC V-154…156。
 
 TTY 下使用 `Terminal::LineEditor`：Up/Down 翻历史、Ctrl-R 搜索、Ctrl-A/E 行首行尾、
-Ctrl-D 退出，Tab 补全命令名、路径和 `help <命令>`；历史保存在 `~/.rakuish-history`。
-管道下仍走普通逐行输入。
+**Ctrl-C 中断当前输入（0.71 起不再退出会话）**、Ctrl-D 退出，Tab 补全命令名、
+路径和 `help <命令>`；历史保存在 `~/.rakuish-history`。管道下仍走普通逐行输入。
 
 严格模式：
 
@@ -351,6 +352,19 @@ my $t = open-data('sales.csv', :allow-external);   # int / num 由 DuckDB 推断
 save-data('out.csv', $t, :allow-external);          # COPY ... FORMAT CSV, HEADER
 $db.query('select * from sa|')                      # Tab → sales
 ```
+
+**0.71 输入中断与补全形态**（设计见 [`docs/ADR-0008-input-interrupt-sql-forms.md`](docs/ADR-0008-input-interrupt-sql-forms.md)）：
+
+```text
+Ctrl-C                  # 丢弃半行输入 / 清空续行缓冲，重画 prompt（不退出）
+Ctrl-D                  # 才退出会话
+$db.query(q[select * from sales where region = 'east' and am|])   # Tab → amount
+$db.query(sql => 'select * from sa|')                              # Tab → sales
+$db.query(:sql('select * from sa|'))                               # Tab → sales
+```
+
+Ctrl-C 只作用于输入阶段，不承诺中断正在求值的 cell；SQL 仍只做词法启发式，
+不解析 AST（V-168 / V-169）。
 
 **0.70 交互式子进程**（设计见 [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)）：
 

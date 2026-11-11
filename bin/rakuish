@@ -24,7 +24,7 @@ use Rakuish::REPL::Keymap;
 use Terminal::LineEditor;
 use Terminal::LineEditor::RawTerminalInput;
 
-my constant FALLBACK_VERSION = '0.70.0';   # 与 META6.json 同步（t/51 守护）
+my constant FALLBACK_VERSION = '0.71.0';   # 与 META6.json 同步（t/51 守护）
 
 # 注意：不要用 $?FILE.IO.dirname —— 它在 Windows 上返回 Str 且**丢掉盘符**
 # （C:/Users/... → /Users/...），从其它盘调用时会指到错误位置。
@@ -81,7 +81,7 @@ sub help-text(--> Str) {
       perf [N] 查看每格耗时（Shell 薄层命令，数据来自会话而非文本魔法）
 
     快捷键（TTY 宿主）
-      Up / Down 历史 · Ctrl-R 搜索 · Ctrl-C 中断 · Ctrl-D 退出
+      Up / Down 历史 · Ctrl-R 搜索 · Ctrl-C 中断输入（不退出） · Ctrl-D 退出
       Ctrl-X Ctrl-E 外部编辑器 · Tab 补全
 
     界面与计时（0.62）
@@ -127,6 +127,13 @@ sub help-text(--> Str) {
       ! -- --tty foo         -- 之后是字面 argv，不解析元选项
       输出实时可见但不进 _ / Out[n]；非 TTY 明确拒绝；Agent 不开放
       普通 ! 命令仍受 30s 超时与输出捕获约束，超时会给提示
+
+    输入中断与补全形态（0.71，ADR-0008）
+      Ctrl-C 中断当前输入 / 清空续行缓冲，重画 prompt（不退出、不产生空 Out）
+      Ctrl-D / exit 才退出会话；求值中的 SIGINT 仍按 Rakudo 默认
+      $db.query(q[select * from sales where region = 'east' and am])  Tab 补 amount
+      query(sql => '...') / query(:sql('...'))  具名参数也进 SQL 补全
+      仍不做 SQL AST / qq / heredoc；边界见 docs/MANUAL.md / SPEC V-168…169
 
     退出：Ctrl-D 或输入 exit / exit N；管道 EOF 自动结束。
     END
@@ -330,6 +337,19 @@ loop {
         $line = $*IN.get;
     }
     last unless $line.defined;
+
+    # 0.71 / ADR-0008 §3.1：Ctrl-C 只中断当前输入，不退出宿主 REPL。
+    # 复用 Session.handle-key 的值 API 清掉续行缓冲；不 eval、不进历史、
+    # 不产生空 Out[n] 格。原生 CLIInput 回退路径没有 take-interrupt，
+    # 语义保持 0.70 不变。
+    if $cli.defined && $cli.^can('take-interrupt') && $cli.take-interrupt {
+        $session.handle-key('Ctrl-C');
+        $continuing = False;
+        $hint-text = '';
+        say $color ?? "\e[90m  · 已中断当前输入（Ctrl-C）；Ctrl-D 退出\e[0m"
+                   !! '  · 已中断当前输入（Ctrl-C）；Ctrl-D 退出';
+        next;
+    }
     $cli.add-history($line) if $cli.defined && $line.trim.chars;
 
     my Instant $t0 = now;

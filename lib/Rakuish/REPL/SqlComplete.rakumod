@@ -1,11 +1,13 @@
 unit module Rakuish::REPL::SqlComplete;
 
 # Rakuish::REPL::SqlComplete —— SQL 字符串上下文补全
-# （0.68 / ADR-0005 §3；0.69 增强 / ADR-0006 §4）。
+# （0.68 / ADR-0005 §3；0.69 增强 / ADR-0006 §4；
+#  0.71 调用形态扩展 / ADR-0008 §3.2）。
 #
 # 纯函数：无文件 I/O、无进程、**不解析 SQL AST**、不碰 $*OUT。
-# 只在「光标位于 '...' / "..." 字符串内，且该字符串是 query/cursor/execute/
-# sql(...) 的参数」时给出候选；其它输入一律返回空，让 Shell 补全原样工作。
+# 只在「光标位于 '...' / "..." / q[...] 等不插值字符串内，且该字符串是
+# query/cursor/execute/sql(...) 的参数（含 sql => / :sql( 具名形态）」时
+# 给出候选；其它输入一律返回空，让 Shell 补全原样工作。
 #
 # 所有 Engine 调用都包在 try 里：驱动缺失 / 库被锁 / 元数据查询失败时
 # 优雅退化成「没有补全」，绝不让 Tab 把 REPL 弄崩。
@@ -14,6 +16,8 @@ unit module Rakuish::REPL::SqlComplete;
 #
 # 0.69 明确不做 SQL AST 级补全：引解析器会拖住核心安装、DuckDB/SQLite 方言
 # 不同、Tab 热路径不划算。这里只做启发式增强（别名、表前缀列、大小写风格）。
+# 0.71 新增的 q[...] / 具名参数同样只是词法前缀判定，不碰候选生成；
+# qq / Q / qx / heredoc 与嵌套 q[...] 仍是明确边界（ADR-0008 §4）。
 
 my constant KEYWORDS = <
     select from where group by order having limit offset join left right inner
@@ -70,41 +74,74 @@ sub alias-map(Str $sql --> Hash) {
     %map
 }
 
+# 0.71 / ADR-0008 §3.2：不插值 q[...] 的分隔符对。
+# qq / Q / qx / heredoc 明确不在此列（插值与转义语义不同）。
+my %QPAIRS = (
+    '[' => ']', '{' => '}', '(' => ')', '<' => '>',
+);
+
 # 返回空 Hash 表示「不是 SQL 上下文」。
-# 命中时给出 frag（当前词）、word-start（该词在整行的起点）、mode、tail。
-# 0.69 额外给出 aliases（别名→表）与 alias-table（当前 `x.` 前缀指向的表）。
+# 命中时给出 frag（当前词）、word-start（该词在整行的起点）、mode、tail、
+# quote-style（single / double / q）、aliases（别名→表）与 alias-table。
 our sub sql-context(Str $line, Int $pos --> Hash) is export {
     my Int $at = ($pos max 0) min $line.chars;
     my Str $prefix = $line.substr(0, $at);
 
-    # 扫描未闭合的引号；反斜杠转义按「跳过下一个字符」处理。
+    # 扫描未闭合的字符串：'...' / "..."（0.68 原有）与
+    # q[...] / q{...} / q(...) / q<...>（0.71 新增）。
+    # 反斜杠按「跳过下一个字符」处理；不处理嵌套分隔符。
     my @c = $prefix.comb;
-    my Str $quote = '';
-    my Int $qstart = -1;
+    my Str $closer = '';
+    my Str $style  = '';
+    my Int $open   = -1;
+    my Int $start  = -1;
     my Int $i = 0;
     while $i < @c.elems {
-        my $ch = @c[$i];
-        if $quote eq '' {
+        my Str $ch = @c[$i];
+        if $closer eq '' {
             if $ch eq "'" || $ch eq '"' {
-                $quote = $ch;
-                $qstart = $i;
+                $closer = $ch;
+                $style  = $ch eq "'" ?? 'single' !! 'double';
+                $open   = $i;
+                $start  = $i + 1;
+            }
+            elsif $ch eq 'q'
+                  && $i + 1 < @c.elems
+                  && %QPAIRS.EXISTS-KEY(@c[$i + 1])
+                  && ($i == 0 || !(@c[$i - 1] ~~ /<[\w]>/)) {
+                # q 前必须是词边界，避免把标识符尾部的 q 当引号算子。
+                $closer = %QPAIRS{@c[$i + 1]};
+                $style  = 'q';
+                $open   = $i;
+                $start  = $i + 2;
+                $i++;                      # 跳过开括号
             }
         }
         else {
             if $ch eq '\\' { $i += 2; next }
-            if $ch eq $quote { $quote = ''; $qstart = -1 }
+            if $ch eq $closer {
+                $closer = '';
+                $style  = '';
+                $open   = -1;
+                $start  = -1;
+            }
         }
         $i++;
     }
-    return %() if $quote eq '' || $qstart < 0;
+    return %() if $closer eq '' || $open < 0 || $start < 0;
 
-    my Str $before = $prefix.substr(0, $qstart);
+    my Str $before = $prefix.substr(0, $open);
+    # 调用形态：name( / name(:sql( / name(sql => ；名字须在 CALLS 白名单。
+    # 仍是「紧邻前缀」的词法判定，不扫描整行、不做括号配对回溯。
     my Str $tail-call = $before.substr(($before.chars - 100) max 0);
-    return %() unless $tail-call ~~ / (<[a..z A..Z _ -]>+) \s* '(' \s* $/;
+    return %() unless $tail-call ~~ m:ignorecase/
+        (<[a..z A..Z _ -]>+) \s* '(' \s*
+        [ ':sql' \s* '(' \s* | 'sql' \s* '=>' \s* ]? $
+    /;
     my Str $call = ~$0;
     return %() unless $call.lc (elem) CALLS;
 
-    my Str $sql = $prefix.substr($qstart + 1);
+    my Str $sql = $prefix.substr($start);
     my $m = $sql ~~ / (<[\w]>* ) $/;
     my Str $frag = $m.defined ?? ~$m[0] !! '';
     my Int $word-start = $at - $frag.chars;
@@ -131,7 +168,7 @@ our sub sql-context(Str $line, Int $pos --> Hash) is export {
                     !! 'all';
 
     %( :$frag, :$word-start, :$mode, :$sql, :%aliases, :$alias-table,
-       tail => $line.substr($at) )
+       :quote-style($style), tail => $line.substr($at) )
 }
 
 sub table-names($engine --> List) {

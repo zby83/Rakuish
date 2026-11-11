@@ -1,6 +1,6 @@
 # Rakuish 交接文档
 
-- **版本**：`0.70.0`（API v3）
+- **版本**：`0.71.0`（API v3）
 - **日期**：2026-11-11
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → [`docs/ADR-0002-agent-serve.md`](docs/ADR-0002-agent-serve.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
@@ -21,7 +21,7 @@ Rakuish 是一个 **Raku 原生的命令、脚本与数据环境**：
 
 ---
 
-## 2. 当前基线（0.70.0）
+## 2. 当前基线（0.71.0）
 
 ```bash
 git clone <repo>
@@ -29,12 +29,12 @@ cd rakuish
 raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # 全套
 zef install . --force-install
-rakuish --version            # 0.70.0
+rakuish --version            # 0.71.0
 ```
 
 | 项 | 当前值 |
 |---|---|
-| Windows 测试 | 28 个文件 / 1431 条断言 |
+| Windows 测试 | 29 个文件 / 1485 条断言 |
 | Linux 测试 | `run-all.sh` 问题总数 0 |
 | `META6.api` | 3 |
 | 模块 provides | 27 |
@@ -370,6 +370,8 @@ zef install . --force-install
 | glob 转义/嵌套 brace | 已实现（0.65，`Sys.glob` / Raku `glob()`） | Shell 薄层文件名参数只展开 `* ?` |
 | Vi/Helix 模态 | 已实现（0.66，ADR-0003）；0.70 `tools/tty-check.py` 自动验收 | 真实终端光标手感仍需人工确认；子类依赖 LineEditor 0.0.23 内部 |
 | 交互式子进程 | 0.70 `tty-exec` / `! --tty` 显式 TTY 直通（V-167 / ADR-0007） | 输出不进 `_`；无超时需自行结束；行编辑器挂起读理论上可能吞首字符（PTY 测试已验证未发生） |
+| Ctrl-C 中断 | 0.71 `InterruptCLIInput` + `take-interrupt`，Ctrl-C 只清输入 / 续行缓冲（V-168 / ADR-0008） | 只作用于输入阶段；求值中的 SIGINT 仍按 Rakudo 默认；子类构造失败回退原生 `CLIInput` 时是 0.70 行为 |
+| SQL 补全形态 | 0.71 `q[...]` 与 `sql =>` / `:sql(`（V-169 / ADR-0008） | 不识别 `qq` / `Q` / heredoc / 嵌套 `q[]`；仍无 SQL AST；别名是词法启发式 |
 | 本地 Raku 插件 | 已实现（0.66，默认 off） | 加载即执行本地代码，不是沙箱；只加载可信文件 |
 | OS 隔离 | 同用户文件策略 | 不是容器级安全 |
 | Windows 时间戳 | 可能 1969 | 已如实降级 |

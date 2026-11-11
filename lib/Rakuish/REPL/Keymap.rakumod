@@ -1,15 +1,19 @@
 unit module Rakuish::REPL::Keymap;
 
-# Rakuish::REPL::Keymap —— Vi/Helix 模态编辑与键位预设（0.66 / ADR-0003）。
+# Rakuish::REPL::Keymap —— Vi/Helix 模态编辑与键位预设（0.66 / ADR-0003），
+# 以及 Ctrl-C 输入中断（0.71 / ADR-0008）。
 #
-# 两层：
-#   · ViState    纯逻辑的单行模态编辑模型（缓冲/光标/撤销/yank），可测、可复用；
-#   · ViCLIInput Terminal::LineEditor::CLIInput 子类，把模态接进真实行编辑器。
+# 三层：
+#   · ViState            纯逻辑的单行模态编辑模型（缓冲/光标/撤销/yank）；
+#   · InterruptCLIInput  CLIInput 子类：把 Ctrl-C 的 abort 收敛成「中断输入」
+#                        而不是宿主 EOF（0.71 / ADR-0008 §3.1）；
+#   · ViCLIInput         继承 InterruptCLIInput，把模态接进真实行编辑器。
 #
 # 行编辑器 0.0.23 的 keymap 只接受「已存在的 edit action」，dispatch 是硬编码
 # when 链、没有自定义回调。因此这里覆盖 decode-keyname / special-actions /
-# input-class 三个方法，不复制 read-input、不 fork 依赖。构造失败由 make-cli
-# 自动回退到原生 CLIInput + Alt-* 键位预设。
+# input-class / prompt 四个方法，不复制 read-input、不 fork 依赖。构造失败由
+# make-cli 自动回退到原生 CLIInput + Alt-* 键位预设（回退后 Ctrl-C 是 0.70
+# 行为，HANDOFF §10 如实记录）。
 
 use Terminal::LineEditor;
 use Terminal::LineEditor::RawTerminalInput;
@@ -192,6 +196,34 @@ class ViState is export {
 my ViState $VI = ViState.new;
 sub vi-state(--> ViState) is export { $VI }
 
+# ── Ctrl-C 中断（0.71 / ADR-0008 §3.1）──────────────────────────────
+# 依赖的 read-input 把 `Ctrl-C => abort-input` 变成「返回未定义 Str」，宿主
+# 会当 EOF 退出。这里不碰 read-input：只在解码层记下这次 abort 是 Ctrl-C，
+# 在 prompt 层把它收敛成「定义的空行 + 一次性可查询标志」。
+# 真 EOF 与 Ctrl-D 依旧返回未定义 Str，退出语义一字未改。
+my class InterruptCLIInput is Terminal::LineEditor::CLIInput {
+    has Bool $!interrupted = False;
+
+    method decode-keyname($input) {
+        my $key = callsame();
+        $!interrupted = True if $key.defined && $key eq 'Ctrl-C';
+        $key
+    }
+
+    # 一次性消费；宿主借它区分「Ctrl-C 中断」与「用户真的敲了空行」。
+    method take-interrupt(--> Bool) {
+        return False unless $!interrupted;
+        $!interrupted = False;
+        True
+    }
+
+    method prompt(Str:D $prompt = '', Str :$mask --> Str) {
+        $!interrupted = False;
+        my $in = callsame();
+        $in.defined ?? $in !! ($!interrupted ?? '' !! Str)
+    }
+}
+
 # ── 真实行编辑器接线 ─────────────────────────────────────────────────
 my class ViField is Terminal::LineEditor::ScrollingSingleLineInput::ANSI {
     method edit-vi-normal()       { vi-state().set-mode('normal'); False }
@@ -229,7 +261,7 @@ my class ViField is Terminal::LineEditor::ScrollingSingleLineInput::ANSI {
     }
 }
 
-my class ViCLIInput is Terminal::LineEditor::CLIInput {
+my class ViCLIInput is InterruptCLIInput {
     method input-class() { ViField }
 
     method special-actions() {
@@ -345,6 +377,12 @@ sub make-cli(Str :$style = 'emacs', Str :$start-mode = 'insert',
             $cli = Nil if $bound == 0;
         }
     }
+    unless $cli.defined {
+        # emacs 也走中断子类：三种 edit-mode 的 Ctrl-C 语义必须一致。
+        $cli = try { InterruptCLIInput.new(:&get-completions) };
+    }
+    # 依赖升级导致子类构造失败时仍给出可用的行编辑器；此时 Ctrl-C 退回
+    # 0.70 行为（abort == EOF），由 HANDOFF §10 如实记录，不假装修好。
     unless $cli.defined {
         $cli = try { Terminal::LineEditor::CLIInput.new(:&get-completions) };
     }

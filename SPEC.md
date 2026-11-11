@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.70.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.71.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -398,8 +398,9 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
   关键字」启发式决定补表名还是列名；返回**完整替换行**（与 Shell 约定一致）。
 - 所有 Engine 调用包在 `try` 里：驱动缺失 / 库被锁 / 元数据查询失败都优雅
   退化成空补全，不让 Tab 崩 REPL。非 TTY / 管道下不创建行编辑器，不触发。
-- **边界**：不识别 `q[...]` / heredoc；不解析 SQL AST；不引 `\d` / 裸 SQL
-  命令等第二套语法；SQL 仍是字符串参数。
+- **边界（0.71 修订）**：`q[...]` 等不插值引号算子与 `sql =>` / `:sql(`
+  具名形态已由 V-169 支持；仍不识别 `qq` / `Q` / heredoc / 嵌套 `q[...]`，
+  不解析 SQL AST，不引 `\d` / 裸 SQL 命令等第二套语法；SQL 仍是字符串参数。
 - 测试：`t/23-sql-complete.t`（30 断言：上下文识别、关键字/表名/列名、
   完整替换行与 tail、异常退化、Session 联动、Shell 回退、open-db 注册链路）。
 
@@ -442,8 +443,9 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
 - 在 V-161 启发式上增加：`from sales s` / `join users as u` 的**别名映射**；
   `s.am` 前缀只补 `sales` 的列且不塞关键字，返回完整替换行 `s.amount`；
   关键字大小写跟随输入片段（`SEL` → `SELECT`、`Sel` → `Select`）；扩展调用名。
-- 仍**不解析 SQL AST**：不引解析器依赖、不处理 `q[...]` / heredoc、不承诺
-  方言完整性；所有 Engine 元数据调用继续包在 `try` 里优雅退化。
+- 仍**不解析 SQL AST**：不引解析器依赖、不处理 `qq` / `Q` / heredoc
+  （`q[...]` 由 V-169 以纯词法方式支持）、不承诺方言完整性；所有 Engine
+  元数据调用继续包在 `try` 里优雅退化。
 - 理由见 ADR-0006 §4：DuckDB / SQLite 方言不同、Tab 热路径成本不划算、
   启发式已覆盖主要场景。SQL AST 级补全列为 V-908「不做」。
 
@@ -491,6 +493,41 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
 - 测试：`t/26-nested-repl.t`（32 断言；Windows 跳过 4 条真 PTY 集成，
   WSL/Linux 用 Python `pty` 起真实子进程验证首字符不丢、退出码回传）；
   `tools/tty-check.py` 是完整交互自检工具。
+
+**V-168**：Ctrl-C 中断输入而非退出 REPL（0.71，[ADR-0008](docs/ADR-0008-input-interrupt-sql-forms.md) §3.1）：
+
+- 问题：`Terminal::LineEditor` 默认把 `Ctrl-C` 绑成 `abort-input`，
+  `prompt()` 返回未定义 `Str`；`bin/rakuish` 把未定义当 EOF，于是整个会话
+  退出，与 `Session.key-bindings` 的「中断当前 cell / 清空续行缓冲」及
+  `handle-key('Ctrl-C')` 的值 API 不一致。
+- `REPL::Keymap::InterruptCLIInput`（继承 `CLIInput`）在 `decode-keyname`
+  记本次 prompt 的 Ctrl-C 标志，`prompt` 把「abort 且标志为真」收敛成
+  **定义的空串**；`take-interrupt` 一次性供宿主查询。真 EOF 与 Ctrl-D
+  仍返回未定义 `Str`，退出语义不变。`ViCLIInput` 继承该子类，`make-cli`
+  在 emacs 模式也构造它；构造失败回退原生 `CLIInput` 时如实记录为 0.70 行为。
+- 宿主命中中断标志后调用 `$session.handle-key('Ctrl-C')` 复用值 API 清
+  `@!pending`，不 `eval-line`、不进历史、不产生空 `Out[n]` 格，打印暗灰
+  提示并 `next` 重画 prompt。`Ctrl-D` / `exit N` 仍是退出入口。
+- **边界**：只处理输入阶段的 Ctrl-C；cell 求值中行编辑器不读键，SIGINT
+  仍按 Rakudo 默认行为，不承诺中断运行中的 cell。不复制 `read-input`、
+  不用哨兵字符串、不装全局 SIGINT handler（ADR-0008 §4）。
+- 测试：`t/19-repl-experience.t`（解码 / 一次性标志 / 三模式类接线）、
+  `t/27-interrupt.t`（值 API + 真 PTY：半行 → Ctrl-C → 仍活 →
+  `Out[1] = 42` → Ctrl-D 退出；Windows 跳过 8 条）、`tools/tty-check.py` 增 2 项。
+
+**V-169**：SQL 补全的调用形态扩展（0.71，ADR-0008 §3.2）：
+
+- `sql-context` 的扫描器除 `'...'` / `"..."` 外，还支持**不插值**
+  `q[...]` / `q{...}` / `q(...)` / `q<...>`；`q` 前须词边界，反斜杠跳过
+  下一字符，不处理嵌套分隔符。SQL 内含单引号时不再打断上下文。
+- 调用检测放宽为「CALLS 白名单名字 + `(`，其后可跟 `:sql(` 或 `sql =>`」
+  的紧邻前缀；不扫描整行、不做括号配对回溯。返回结构新增 `quote-style`
+  （`single` / `double` / `q`）。
+- 候选生成、完整替换行与 `tail` 保留、别名映射、大小写风格、Engine 异常
+  优雅退化、Shell 回退**全部不变**；仍不做 SQL AST（V-908 不变），
+  不识别 `qq` / `Q` / `qx` / heredoc。
+- 测试：`t/23-sql-complete.t` 新增 q 四种分隔符 / 两种具名形态 / 内嵌单引号 /
+  tail 保留 / 双引号回归 / `qq` 与非白名单负向。
 
 **V-126**：REPL 对常见返回值做 shell 习惯的展示，而不是一律 `.raku`:
 
@@ -668,5 +705,6 @@ exec 白名单的绝对路径必须 canonicalize 后精确匹配，不能只比 
 - `bash tools/run-all.sh`：任意一条 `not ok` / 非零退出码 / 缺 TAP plan 都算问题，
   脚本退出码即 `问题总数 == 0`。
 - `python3 tools/tty-check.py`（Linux / WSL）：真 PTY 交互自检，覆盖 banner、
-  彩色 prompt、Vi 徽标、Tab / SQL 补全、describe，以及嵌套 REPL 的 TTY 直通。
+  彩色 prompt、Vi 徽标、Tab / SQL 补全、describe、Ctrl-C 中断后继续求值，
+  以及嵌套 REPL 的 TTY 直通；`t/27-interrupt.t` 在 Linux/WSL 也跑真 PTY 断言。
 - 每个条款有对应断言；正向（必须含 Y）与反向（不得含 X）成对出现。

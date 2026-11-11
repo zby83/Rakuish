@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Rakuish 真 TTY 交互自检（0.70 起可复现，不再只能人肉试）。
+"""Rakuish 真 TTY 交互自检（0.70 起可复现，0.71 加 Ctrl-C 中断验收）。
 
 真实终端会应答 ESC[6n（光标位置报告），`script` 不会；每个 prompt 会发
 两次 DSR：
@@ -166,6 +166,11 @@ def wait_new_prompt(before, timeout=18):
 STEPS = [
     ("startup", None, 0, False),
     ("eval 1+1", "1 + 1\r", 0.8, True),
+    # 0.71 / ADR-0008：半行输入后按 Ctrl-C，REPL 必须继续活着，
+    # 且下一格仍能求值（中断本身不产生空 Out[n] 格）。
+    ("ctrl-c half line", "say 'half-line", 0.4, False),
+    ("ctrl-c abort", "\x03", 0.8, False),
+    ("eval after ctrl-c", "40 + 2\r", 0.8, True),
     ("hint ls", "hint ls\r", 0.8, True),
     ("perf", "perf\r", 0.8, True),
     ("vi mode on", "config set edit-mode vi\r", 0.8, True),
@@ -228,10 +233,12 @@ TXT_OUT.write_text(text, encoding="utf-8")
 
 CHECKS = [
     ("banner wordmark", "Rakuish"),
-    ("version in banner", r"v0\.(?:69|70)\.\d+"),
+    ("version in banner", r"v0\.(?:69|70|71)\.\d+"),
     ("colored prompt arrow", "\u276f"),
     ("git branch badge", "git:main"),
     ("eval result", r"Out\[1\] = 2"),
+    ("ctrl-c interrupt hint", "已中断当前输入"),
+    ("eval after ctrl-c", r"Out\[\d+\] = 42"),
     ("hint output", "\u63d0\u793a|\u7528\u6cd5"),
     ("perf report", "perf|\u8017\u65f6|ms"),
     ("vi badge", "VI\u00b7|VI\\|normal|NORMAL"),

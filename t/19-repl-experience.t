@@ -95,7 +95,8 @@ else {
 
 my $emacs-cli = make-cli(:style<emacs>, :get-completions(-> $l, $p { () }));
 ok $emacs-cli.defined, 'emacs 模式构造行编辑器';
-is $emacs-cli.^name, 'Terminal::LineEditor::CLIInput', 'emacs 用原生 CLIInput';
+ok $emacs-cli.^name.contains('InterruptCLIInput'),
+    'emacs 也走中断子类（0.71 / ADR-0008）';
 
 my $vi-cli = make-cli(:style<vi>, :start-mode<normal>,
                       :get-completions(-> $l, $p { () }));
@@ -107,6 +108,23 @@ is $vi-cli.decode-keyname("\e"), 'Escape', 'ESC 解码成 Escape';
 vi-state().set-mode('insert');
 nok $vi-cli.decode-keyname('h').defined, 'insert 模式下 h 不当按键（直接插入）';
 ok bind-vi-keys($vi-cli) > 0, 'vi 键位全部可绑定';
+
+# ── 二·b、Ctrl-C 中断标志（0.71 / ADR-0008 §3.1）────────────────────
+# 真 PTY 下的「进程不退出」由 t/27 验证；这里只测可纯逻辑判定的解码 / 标志。
+ok $emacs-cli.^can('take-interrupt'), '行编辑器暴露 take-interrupt';
+nok $emacs-cli.take-interrupt, '未经 Ctrl-C 时没有中断标志';
+is $emacs-cli.decode-keyname(chr(3)), 'Ctrl-C', 'Ctrl-C 字节解码成 Ctrl-C';
+ok $emacs-cli.take-interrupt, 'Ctrl-C 置中断标志';
+nok $emacs-cli.take-interrupt, '中断标志一次性消费';
+is $emacs-cli.decode-keyname(chr(4)), 'Ctrl-D', 'Ctrl-D 仍解码成 Ctrl-D';
+nok $emacs-cli.take-interrupt, 'Ctrl-D 不误报中断';
+ok $vi-cli.^can('take-interrupt'), 'vi 子类继承中断入口';
+is $vi-cli.decode-keyname(chr(3)), 'Ctrl-C', 'vi 模式 Ctrl-C 也解码';
+ok $vi-cli.take-interrupt, 'vi 模式 Ctrl-C 置标志';
+nok $vi-cli.take-interrupt, 'vi 模式标志同样一次性';
+if $plain.defined {
+    nok $plain.^can('take-interrupt'), '原生 CLIInput 没有中断入口（回退边界）';
+}
 
 # ── 三、hints ────────────────────────────────────────────────────────
 ok hint-for('config').contains('config'), '会话命令提示给出用法';

@@ -1207,8 +1207,8 @@ method key-bindings(--> Hash) {
         'Up'          => '历史上一格',
         'Down'        => '历史下一格',
         'Ctrl-R'      => '搜索历史（带 :query）',
-        'Ctrl-C'      => '中断当前 cell / 清空续行缓冲',
-        'Ctrl-D'      => '退出会话',
+        'Ctrl-C'      => '中断当前输入 / 清空续行缓冲（不退出）',
+        'Ctrl-D'      => '退出会话（EOF）',
         'Ctrl-X Ctrl-E' => '用外部编辑器编辑当前输入',
         'Tab'         => '补全（Raku 名字 / 路径 / 命令 spec）',
     }
