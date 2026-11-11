@@ -105,6 +105,15 @@ is $cr.code, 137, 'cancel 后 code=137';
 ok $cr.value<cancelled>, 'value 标记 cancelled';
 nok $sys.cancel($h), '对已结束句柄 cancel 返回 False';
 
+# ── jobs 视图：spawn 注册、wait/cancel 清理 ─────────────────────────
+my $jh = $sys.spawn($R, '-e', 'sleep 20');
+is $sys.jobs.elems, 1, 'spawn 注册为后台 job';
+is $sys.jobs.get('status').List, ('running',), 'job 状态 running';
+my $jid = $sys.jobs.get('id').List[0];
+ok $sys.job($jid).defined, 'job(id) 取回句柄';
+ok $sys.cancel($jh), '取消后台 job';
+is $sys.jobs.elems, 0, 'cancel 后 job 清理';
+
 # ── 输出上限（按 UTF-8 字节，且不切坏多字节字符）─────────────────────
 my $cap = $sys.exec($R, '-e', 'say "x" x 100', :max-bytes(10));
 is $cap.out.trim.chars, 10, 'stdout 按字节上限裁剪';

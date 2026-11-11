@@ -113,6 +113,12 @@ nok $s.completions('ls ', 3).List.grep(* eq 'ls .hidden').elems,
 ok $s.completions('help ', 5).List.grep(* eq 'help ls ').elems == 1,
     'help 补全命令名';
 
+# ── jobs shell 视图 ─────────────────────────────────────────────────
+my $jh = $s.sys.spawn($*EXECUTABLE.Str, '-e', 'sleep 1');
+like out('jobs'), /'running'/, 'jobs 列出后台进程';
+ok $s.sys.cancel($jh), '取消后台进程';
+like out('jobs'), /'没有后台任务'/, '取消后 jobs 为空';
+
 # ── Raku 变量参数不被 shell 层误吞 ──────────────────────────────────
 $base.add('var-file.txt').spurt('v');
 $s.eval-line('my $vp = "var-file.txt";');

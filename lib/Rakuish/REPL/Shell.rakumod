@@ -16,7 +16,7 @@ has Rakuish::Sys $.sys is required;
 has IO::Path $.prev-cwd;
 
 my constant COMMANDS = <
-    cd pwd clear history set ls cat rm mkdir cp mv stat echo head tail export unset touch
+    cd pwd clear history set jobs ls cat rm mkdir cp mv stat echo head tail export unset touch
     glob grep wc help read write append exec env open ls-table open-data save-data
 >;
 
@@ -327,7 +327,7 @@ method !native-path(Str $p --> Str) {
 method !help-index(--> Str) {
     q:to/HELP/
         Shell 日常命令:
-          cd pwd clear history set ls cat head tail echo
+          cd pwd clear history set jobs ls cat head tail echo
           mkdir touch cp mv rm stat export unset glob grep wc help open
 
         Raku / 文件 API:
@@ -352,6 +352,7 @@ method usage(Str $cmd --> Str) {
         when 'clear' { "用法: clear\n  清屏；非 TTY 下不输出控制码" }
         when 'history' { "用法: history\n  显示本会话已执行的命令行（带编号）" }
         when 'set' { "用法: set [-e|+e]\n  -e 失败时请求退出（errexit）；+e 关闭" }
+        when 'jobs' { "用法: jobs\n  列出本会话通过 sys.spawn 启动的后台进程" }
         when 'ls' {
             q:to/USAGE/
         用法: ls [选项] [路径...]
@@ -758,6 +759,12 @@ method completions(Str $line, Int $pos --> List) {
     @out.sort.List;
 }
 
+method !cmd-jobs(@args --> Result) {
+    my $t = $!sys.jobs;
+    my Str $out = $t.elems ?? $t.to-text !! '没有后台任务';
+    self!ok('jobs', $t, :$out);
+}
+
 method handle(Str $line --> Result) {
     my Str $trim = $line.trim;
     return Nil unless $trim.chars;
@@ -808,6 +815,7 @@ method handle(Str $line --> Result) {
         when 'grep'   { self!cmd-grep(@args) }
         when 'wc'     { self!cmd-wc(@args) }
         when 'help'   { self!cmd-help(@args) }
+        when 'jobs'   { self!cmd-jobs(@args) }
         when 'open'   { self!cmd-open(@args) }
         default       { Nil }
     }

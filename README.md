@@ -10,7 +10,7 @@
 > 下一阶段路线见 [`docs/ROADMAP-2026-11-11.md`](docs/ROADMAP-2026-11-11.md)，
 > 数据引擎设计见 [`docs/DESIGN-DATA-ENGINE.md`](docs/DESIGN-DATA-ENGINE.md)。
 
-当前版本：**`0.46.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.47.0`**（以 `META6.json` 为准，`api = 3`）。
 
 ---
 
@@ -83,6 +83,16 @@ set +e     # 关闭
 
 `set -e` 对 shell 命令、`!` 外部命令和 Raku 求值失败同样生效；它在 REPL 里也是
 “下一个失败就退出”，不要和普通的交互式试错混用。
+
+后台任务：
+
+```raku
+my $h = sys.spawn('raku', '-e', 'sleep 20');
+jobs                 # id / status / exe / argv / started
+sys.cancel($h);      # 或 sys.wait($h)
+```
+
+`jobs` 只列出当前 `Sys` 会话启动的进程，`wait` / `cancel` 后自动清理。
 
 `--help` / `--version` / `--agent` 是**启动参数**，要在 shell 里跟在 `rakuish` 后面；
 在提示符里敲 `--help` 会被当成 Raku 的 `--` 运算符（入口会给一句提示）。

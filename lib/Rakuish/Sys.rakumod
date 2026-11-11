@@ -11,6 +11,7 @@ unit class Rakuish::Sys;
 use Rakuish::Sys::FS;
 use Rakuish::Sys::Proc;
 use Rakuish::Result;
+use Rakuish::Data::Table;
 
 has IO::Path $.cwd  = $*CWD.IO;
 has IO::Path $.root;
@@ -19,6 +20,9 @@ has Int  $.max-bytes = 1024 * 1024;
 has Int  $.max-entries = 100_000;
 has Rakuish::Sys::FS   $.fs;
 has Rakuish::Sys::Proc $.proc;
+has Int  $.job-seq = 0;
+has %.jobs;                 # job-id => { handle, exe, argv, started }
+has %.job-of;               # Handle.WHICH => job-id
 
 submethod TWEAK() {
     $!root = $!cwd unless $!root.defined;
@@ -184,11 +188,57 @@ method exec(Str $exe, *@args, *%opts --> Result) {
 
 method spawn(Str $exe, *@args, *%opts) {
     my %o = self!proc-opts(%opts);
-    $!proc.spawn($exe, |@args, |%o)
+    my $h = $!proc.spawn($exe, |@args, |%o);
+    $!job-seq = $!job-seq + 1;
+    my Int $id = $!job-seq;
+    %!jobs{$id} = {
+        handle  => $h,
+        exe     => $exe,
+        argv    => @args.List,
+        started => $h.started,
+    };
+    %!job-of{$h.WHICH} = $id;
+    $h
 }
 
-method wait($handle --> Result) { $!proc.wait($handle) }
-method cancel($handle --> Bool) { $!proc.cancel($handle) }
+method wait($handle --> Result) {
+    my $r = $!proc.wait($handle);
+    self!drop-job($handle);
+    $r
+}
+
+method cancel($handle --> Bool) {
+    my Bool $ok = $!proc.cancel($handle);
+    self!drop-job($handle);
+    $ok
+}
+
+method !drop-job($handle --> Nil) {
+    my $key = $handle.WHICH;
+    my $id = %!job-of{$key}:delete;
+    %!jobs{$id}:delete if $id.defined;
+}
+
+method jobs(--> Rakuish::Data::Table) {
+    my @rows;
+    for %!jobs.keys.sort({ $_.Int }) -> $id {
+        my %j = %!jobs{$id};
+        my Str $status = %j<handle>.promise.status ~~ Planned ?? 'running' !! 'done';
+        @rows.push({
+            id      => $id.Int,
+            status  => $status,
+            exe     => %j<exe>,
+            argv    => %j<argv>.join(' '),
+            started => %j<started>.DateTime.Str,
+        });
+    }
+    Rakuish::Data::Table.from-rows(
+        @rows, :columns<id status exe argv started>);
+}
+
+method job(Int $id) {
+    %!jobs{$id}<handle> // Nil;
+}
 
 # 会话 root 本身不允许被删除（文件系统根由 FS 侧再挡一道）
 method rm($p, *%opts --> Result) {

@@ -133,6 +133,11 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
 - `!` 命令的未闭合引号直接返回 127，不把残片当 argv 执行。
 - `peach` 是 DSL 的并行 map，`:degree` 控制并发度，结果保序。
 
+**V-136**：`Sys` 记录本会话 `spawn` 的后台任务：
+- `jobs` 返回 `Table`（id/status/exe/argv/started），REPL 有同名 shell 命令。
+- `wait` / `cancel` 成功后清理；`job(id)` 可取回 Handle。
+- 任务记录不跨 `Sys` 会话，不写全局进程表。
+
 **V-126**：REPL 对常见返回值做 shell 习惯的展示，而不是一律 `.raku`：
 
 | 返回值 | 展示 |
