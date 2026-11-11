@@ -295,6 +295,54 @@ method !native-path(Str $p --> Str) {
     $*DISTRO.is-win ?? $p.subst(:g, '/', '\\') !! $p;
 }
 
+method usage(Str $cmd --> Str) {
+    given $cmd {
+        when 'cd' { q:to/USAGE/
+        用法: cd [目录|-]
+          cd           回到 $*HOME
+          cd ..        上一级
+          cd -         上一个目录
+          cd ~/x       展开家目录
+        USAGE
+        }
+        when 'pwd' { "用法: pwd\n  显示当前会话目录" }
+        when 'clear' { "用法: clear\n  清屏；非 TTY 下不输出控制码" }
+        when 'history' { "用法: history\n  显示本会话已执行的命令行（带编号）" }
+        when 'ls' {
+            q:to/USAGE/
+        用法: ls [选项] [路径...]
+          -a, -A        显示隐藏项
+          -l            长格式（类型/权限/大小/日期/名称）
+          -h            人类可读大小（配合 -l）
+          -F, -p        目录后加 /
+          -R            递归
+          -t            按修改时间排序
+          -S            按大小排序
+          -r            反向排序
+          -d            只列目录本身
+          -1            一行一个
+        USAGE
+        }
+        when 'cat' { "用法: cat 文件...\n  原样输出文件内容" }
+        when 'head' { "用法: head [-n N] 文件\n  输出前 N 行（默认 10）" }
+        when 'tail' { "用法: tail [-n N] 文件\n  输出后 N 行（默认 10）" }
+        when 'echo' { "用法: echo [-n] 文字...\n  输出参数，空格分隔；参数中的 \$NAME 按会话 env 展开" }
+        when 'mkdir' { "用法: mkdir [-p] 目录...\n  创建目录" }
+        when 'touch' { "用法: touch 文件...\n  文件不存在时创建空文件" }
+        when 'cp' { "用法: cp [-r] 源 目标\n  -r, -R 复制目录树" }
+        when 'mv' { "用法: mv 源 目标\n  移动/重命名；目标存在时覆盖" }
+        when 'rm' { "用法: rm [-r] [-f] [-n] 路径...\n  -r, -R 递归\n  -f 不存在也成功\n  -n dry-run" }
+        when 'stat' { "用法: stat 路径\n  显示 path/type/size/mode/modified" }
+        when 'export' { "用法: export KEY=VALUE...\n  写入会话 env" }
+        when 'unset' { "用法: unset KEY...\n  删除会话 env 变量" }
+        when 'glob' { "用法: glob 模式 [目录]\n  * 不跨目录；? 只匹配单个非分隔符" }
+        when 'grep' { "用法: grep [-inv] [-F|-E] 模式 文件...\n  -i 忽略大小写\n  -n 行号\n  -v 反向匹配\n  -F 字面量，-E 正则（默认）" }
+        when 'wc' { "用法: wc [-l] [-w] [-c] 文件...\n  -l 行数，-w 词数，-c 字符数" }
+        when 'help' { "用法: help [命令]\n  不带参数走 Raku help()；带命令显示该命令帮助" }
+        default { '' }
+    }
+}
+
 method !cmd-pwd(@args --> Result) {
     return self!err('pwd', 'pwd 不接受参数') if @args.elems;
     my Str $p = self!native-path($!sys.cwd.Str);
@@ -576,6 +624,14 @@ method !cmd-wc(@args --> Result) {
     self!ok('wc', @rows.List, :out(@rows.join("\n")));
 }
 
+method !cmd-help(@args --> Result) {
+    return Nil unless @args.elems;
+    my Str $cmd = @args[0].Str;
+    my Str $usage = self.usage($cmd);
+    return self!err('help', "没有这个内置命令: {$cmd}") unless $usage.chars;
+    self!ok('help', $cmd, :out($usage));
+}
+
 method handle(Str $line --> Result) {
     my Str $trim = $line.trim;
     return Nil unless $trim.chars;
@@ -588,9 +644,14 @@ method handle(Str $line --> Result) {
 
     my constant KNOWN = <
         cd pwd clear history ls cat rm mkdir cp mv stat echo head tail export unset touch
-        glob grep wc
+        glob grep wc help
     >;
     return Nil unless $cmd (elem) KNOWN;
+
+    if @args.grep({ .Str eq '--help' || .Str eq '-?' }).elems {
+        my Str $usage = self.usage($cmd);
+        return self!ok('help', $cmd, :out($usage)) if $usage.chars;
+    }
 
     if @args.grep({ $_ eq '|' || $_ eq '>' || $_ eq '>>' || $_ eq '<' }).elems {
         return self!err('shell', '不支持管道/重定向；用 ! 交给外部 argv 程序');
@@ -624,6 +685,7 @@ method handle(Str $line --> Result) {
         when 'glob'   { self!cmd-glob(@args) }
         when 'grep'   { self!cmd-grep(@args) }
         when 'wc'     { self!cmd-wc(@args) }
+        when 'help'   { self!cmd-help(@args) }
         default       { Nil }
     }
 }

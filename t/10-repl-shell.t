@@ -47,6 +47,13 @@ like out('ls a.txt b.md'), /'a.txt'/, 'ls 支持多个路径（1）';
 like out('ls a.txt b.md'), /'b.md'/, 'ls 支持多个路径（2）';
 is out('clear'), '', 'clear 在非 TTY 下不输出控制码';
 
+# ── 内置命令帮助 ────────────────────────────────────────────────────
+like out('ls --help'), /^ '用法: ls'/, 'ls --help 显示用法';
+like out('ls --help'), /'-h'/, 'ls --help 列出 -h';
+like out('rm --help'), /^ '用法: rm'/, 'rm --help 显示用法';
+like out('help cp'), /^ '用法: cp'/, 'help cp 显示用法';
+nok out('ls --help').contains('IO::Path'), '帮助不显示对象结构';
+
 # ── cat / head / tail / echo ─────────────────────────────────────────
 is out('cat a.txt'), "one\ntwo\nthree", 'cat 原样输出（显示层去掉末尾换行）';
 is out('head -n 2 a.txt'), "one\ntwo", 'head -n 输出前两行';

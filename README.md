@@ -8,7 +8,7 @@
 > 没有 `--v2` 兼容开关。规格真值见 [`SPEC.md`](SPEC.md)，
 > 方向决策见 [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md)。
 
-当前版本：**`0.37.4`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.37.5`**（以 `META6.json` 为准，`api = 3`）。
 
 ---
 
@@ -61,6 +61,7 @@ rakuish> read('a.txt')            # 直接显示内容
 `ls [-a -l -h -F -R -t -S -r -d]` / `cat` / `head [-n N]` / `tail [-n N]` /
 `echo` / `mkdir [-p]` / `touch` / `cp [-r]` / `mv` / `rm [-r] [-f]` /
 `stat` / `export` / `unset` / `glob` / `grep [-inv]` / `wc [-lwc]`。
+每个命令支持 `--help`（或 `-?`）查看自己的用法；也可以 `help ls`。
 它只翻译这些命令，不是第二套 shell：管道、重定向、子 shell 不支持；
 参数里的 `$NAME` 按会话 env 展开，`~` 展开到家目录。
 
