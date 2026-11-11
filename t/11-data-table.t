@@ -30,6 +30,24 @@ is $t.sort-by('size', :reverse).get('name').List, ('b.txt', 'a.txt', 'sub'),
 is $t.first(2).elems, 2, 'first';
 is $t.last(1).get('name').List, ('sub',), 'last';
 
+is $t.limit(2).elems, 2, 'limit';
+is $t.offset(1).get('name').List, ('a.txt', 'sub'), 'offset';
+is $t.each({ .<name> }).List, ('b.txt', 'a.txt', 'sub'), 'each';
+is $t.count, 3, 'count';
+is $t.sum('size'), 3, 'sum';
+is $t.mean('size'), 1, 'mean';
+is $t.min('size'), 0, 'min';
+is $t.max('size'), 2, 'max';
+is $t.distinct('type').elems, 2, 'distinct';
+
+my $joined = $t.join(
+    Rakuish::Data::Table.from-rows([{ name => 'a.txt', owner => 'alice' }]),
+    :on<name>,
+);
+is $joined.elems, 3, 'left join 行数';
+is $joined.where({ .<name> eq 'a.txt' }).get('owner').List, ('alice',),
+    'left join 匹配';
+
 # ── CSV ─────────────────────────────────────────────────────────────
 my Str $csv = q:to/CSV/;
 name,note

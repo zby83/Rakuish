@@ -9,8 +9,45 @@ unit class Rakuish::Data::Table;
 
 use JSON::Fast;
 
-has @.columns;
-has @.rows;
+has @.columns is rw;
+has @.rows is rw;
+
+method new(:$columns = [], :$rows = []) {
+    my $obj = self.bless;
+    my @r = self!normalize-rows($rows);
+    my @cols = $columns ~~ Positional ?? $columns.List !! ($columns,);
+    @cols = @r[0].keys.sort unless @cols.elems || !@r.elems;
+    $obj.columns = @cols;
+    $obj.rows = @r;
+    $obj;
+}
+
+method !normalize-rows($rows --> List) {
+    my @raw = $rows ~~ Associative
+        ?? ($rows,)
+        !! $rows.List;
+    my @out;
+    my @pairs;
+    for @raw -> $r {
+        if $r ~~ Pair {
+            @pairs.push($r);
+            next;
+        }
+        if @pairs {
+            my %h;
+            for @pairs -> $p { %h{$p.key} = $p.value }
+            @out.push(%h);
+            @pairs = ();
+        }
+        @out.push($r.Hash) if $r ~~ Associative;
+    }
+    if @pairs {
+        my %h;
+        for @pairs -> $p { %h{$p.key} = $p.value }
+        @out.push(%h);
+    }
+    @out.List;
+}
 
 submethod TWEAK() {
     if @!columns.elems == 0 && @!rows.elems {
@@ -19,11 +56,107 @@ submethod TWEAK() {
 }
 
 method from-rows(@rows, :@columns --> Rakuish::Data::Table) {
-    my @cols = @columns // (@rows.elems ?? @rows[0].keys.sort !! ());
-    Rakuish::Data::Table.new(:columns(@cols), :rows(@rows));
+    my @normalized = self!normalize-rows(@rows);
+    my @cols = @columns.elems
+        ?? @columns
+        !! (@normalized.elems ?? @normalized[0].keys.sort !! ());
+    Rakuish::Data::Table.new(:columns(@cols), :rows(@normalized));
 }
 
 method elems(--> Int) { @!rows.elems }
+
+method limit(Int $n --> Rakuish::Data::Table) {
+    my @rows = @!rows.head($n);
+    Rakuish::Data::Table.new(:columns(@!columns), :rows(@rows));
+}
+
+method offset(Int $n --> Rakuish::Data::Table) {
+    my @rows = @!rows.skip($n).List;
+    Rakuish::Data::Table.new(:columns(@!columns), :rows(@rows));
+}
+
+method each(&f --> List) {
+    @!rows.map(&f).List;
+}
+
+method count(--> Int) { @!rows.elems }
+
+method !numeric(Str $col --> List) {
+    @!rows.map({ $_{$col} })
+         .grep({ .defined && $_ ~~ Numeric })
+         .map(*.Num)
+         .List;
+}
+
+method sum(Str $col --> Num) {
+    self!numeric($col).sum;
+}
+
+method mean(Str $col --> Num) {
+    my @v = self!numeric($col);
+    @v.elems ?? @v.sum / @v.elems !! 0e0;
+}
+
+method min(Str $col --> Any) {
+    my @v = self!numeric($col);
+    @v.elems ?? @v.min !! Nil;
+}
+
+method max(Str $col --> Any) {
+    my @v = self!numeric($col);
+    @v.elems ?? @v.max !! Nil;
+}
+
+method distinct(*@cols --> Rakuish::Data::Table) {
+    my @keep = @cols.elems ?? @cols.map(*.Str) !! @!columns;
+    my @rows;
+    my %seen;
+    for @!rows -> $row {
+        my Str $key = @keep.map({ ($row{$_} // '') ~ "\x[1F]" }).join('');
+        next if %seen{$key};
+        %seen{$key} = True;
+        @rows.push($row);
+    }
+    Rakuish::Data::Table.new(:columns(@!columns), :rows(@rows));
+}
+
+method join(Rakuish::Data::Table $other, Str :$on!,
+            Str :$left-on = $on, Str :$right-on = $on
+            --> Rakuish::Data::Table) {
+    my @left = @!rows;
+    my @right = $other.rows;
+    my %idx;
+    for @right -> $r {
+        my Str $k = ($r{$right-on} // '').Str;
+        %idx{$k} //= [];
+        %idx{$k}.push($r);
+    }
+    my @rows;
+    for @left -> $l {
+        my Str $k = ($l{$left-on} // '').Str;
+        if %idx{$k}:exists {
+            for %idx{$k}.List -> $r {
+                my %merged = $l.Hash;
+                for $r.keys -> $c {
+                    my Str $name = $c.Str;
+                    $name ~= '_right' if %merged{$name}:exists;
+                    %merged{$name} = $r{$c};
+                }
+                @rows.push(%merged);
+            }
+        }
+        else {
+            @rows.push($l.Hash);
+        }
+    }
+    my @cols = @!columns.map(*.Str);
+    for $other.columns -> $c {
+        my Str $name = $c.Str;
+        $name ~= '_right' if @cols.grep(* eq $name).elems;
+        @cols.push($name) unless @cols.grep(* eq $name);
+    }
+    Rakuish::Data::Table.new(:columns(@cols), :rows(@rows));
+}
 
 method where(&pred --> Rakuish::Data::Table) {
     my @rows = @!rows.grep(&pred);
