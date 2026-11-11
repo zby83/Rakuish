@@ -19,7 +19,7 @@ use lib $?FILE.IO.parent.parent.add('lib');   # 不用 .dirname：Windows 上会
 use Rakuish::Sandbox;
 use Rakuish::Agent::Server;
 
-my constant VERSION = '0.42.0';   # 与 META6.json 同步
+my constant VERSION = '0.43.0';   # 与 META6.json 同步
 
 sub help-text(--> Str) {
     q:to/END/

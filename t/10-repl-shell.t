@@ -104,6 +104,15 @@ is out('grep -i ONE a.txt'), 'one', 'grep -i 忽略大小写';
 is out('wc -l a.txt'), '3 a.txt', 'wc -l 统计行数并带文件名';
 like out('history'), /'pwd'/, 'history 显示本会话命令';
 
+# ── Tab 补全 provider ────────────────────────────────────────────────
+ok $s.completions('c', 1).List.grep(* eq 'cat ').elems == 1, '命令名补全 cat';
+ok $s.completions('ls ', 3).List.grep(* eq 'ls a.txt').elems == 1,
+    '路径补全 a.txt';
+nok $s.completions('ls ', 3).List.grep(* eq 'ls .hidden').elems,
+    '默认不补全隐藏项';
+ok $s.completions('help ', 5).List.grep(* eq 'help ls ').elems == 1,
+    'help 补全命令名';
+
 # ── Raku 变量参数不被 shell 层误吞 ──────────────────────────────────
 $base.add('var-file.txt').spurt('v');
 $s.eval-line('my $vp = "var-file.txt";');

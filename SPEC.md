@@ -82,8 +82,8 @@ Ctrl-X Ctrl-E / Tab）。**repl 对象与快捷键禁止直接读写文件、启
 
 **V-128**：TTY 交互入口使用 `Terminal::LineEditor` 提供行编辑与历史：
 Up/Down 翻历史、Ctrl-R 搜索、Ctrl-D 退出；历史默认保存在
-`~/.rakuish-history`。管道 / 脚本输入仍走普通逐行读取，不输出提示符或
-终端控制序列。
+`~/.rakuish-history`。Tab 补全命令名、路径和 `help <命令>`。
+管道 / 脚本输入仍走普通逐行读取，不输出提示符或终端控制序列。
 
 **V-129**：结构化数据层：
 - `Rakuish::Data::Table`：行是 Hash，列为字符串；支持 `where/get/select/sort-by/

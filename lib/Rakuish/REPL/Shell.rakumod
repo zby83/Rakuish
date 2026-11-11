@@ -15,6 +15,11 @@ use Rakuish::Data::Table;
 has Rakuish::Sys $.sys is required;
 has IO::Path $.prev-cwd;
 
+my constant COMMANDS = <
+    cd pwd clear history ls cat rm mkdir cp mv stat echo head tail export unset touch
+    glob grep wc help read write append exec env open ls-table open-data save-data
+>;
+
 # ── 分词：空格 + 单/双引号 + 反斜杠转义 ─────────────────────────────
 method !split(Str $s --> List) {
     my @out;
@@ -704,6 +709,54 @@ method !cmd-help(@args --> Result) {
     self!ok('help', $cmd, :out($usage));
 }
 
+method completions(Str $line, Int $pos --> List) {
+    my Int $at = $pos min $line.chars;
+    my Str $prefix = $line.substr(0, $at);
+    return () if $prefix.starts-with('!');
+    return () if $prefix ~~ /<[$@%&()\[\]{};|<>]>/;
+
+    # 命令名补全：还没输入空格，或刚输入 help。
+    if $prefix !~~ /\s/ {
+        return COMMANDS.grep({ .starts-with($prefix) })
+            .sort.map({ $_ ~ ' ' }).List;
+    }
+
+    my Str $cmd = ($prefix.split(/\s+/))[0] // '';
+    return () unless $cmd (elem) COMMANDS;
+
+    if $cmd eq 'help' && $prefix ~~ /^ 'help' \s+ (\S*)$/ {
+        my Str $frag = ~$0;
+        return COMMANDS.grep({ .starts-with($frag) })
+            .sort.map({ 'help ' ~ $_ ~ ' ' }).List;
+    }
+
+    my Int $start = $prefix.chars;
+    while $start > 0 && $prefix.substr($start - 1, 1) !~~ /\s/ {
+        $start--;
+    }
+    my Str $before = $prefix.substr(0, $start);
+    my Str $frag = $prefix.substr($start);
+    return () if $frag.contains('$');
+
+    my Str $dir = '';
+    my Str $base = $frag;
+    if $frag.contains('/') || $frag.contains('\\') {
+        my Int $slash = max($frag.rindex('/') // -1, $frag.rindex('\\') // -1);
+        $dir = $frag.substr(0, $slash + 1);
+        $base = $frag.substr($slash + 1);
+    }
+    my @entries = try {
+        $!sys.ls($dir.chars ?? $dir !! '.', :all($base.starts-with('.')))
+    } // ();
+    my @out;
+    for @entries -> $e {
+        my Str $name = $e.basename;
+        next unless $name.starts-with($base);
+        @out.push($before ~ $dir ~ $name ~ ($e.d ?? '/' !! ''));
+    }
+    @out.sort.List;
+}
+
 method handle(Str $line --> Result) {
     my Str $trim = $line.trim;
     return Nil unless $trim.chars;
@@ -714,11 +767,7 @@ method handle(Str $line --> Result) {
     @args = @args.map({ self!expand-home(.Str) }).List;
     @args = self!expand-env(@args);
 
-    my constant KNOWN = <
-        cd pwd clear history ls cat rm mkdir cp mv stat echo head tail export unset touch
-        glob grep wc help read write append exec env open ls-table open-data save-data
-    >;
-    return Nil unless $cmd (elem) KNOWN;
+    return Nil unless $cmd (elem) COMMANDS;
 
     if @args.grep({ .Str eq '--help' || .Str eq '-?' }).elems {
         my Str $usage = self.usage($cmd);

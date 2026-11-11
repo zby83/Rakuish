@@ -580,6 +580,10 @@ method render(Result $r --> Str) {
     @lines.join("\n")
 }
 
+method completions(Str $line, Int $pos --> List) {
+    $!shell.completions($line, $pos);
+}
+
 # ── 快捷键：纯交互动作不占文本命令 ────────────────────────────────────
 method key-bindings(--> Hash) {
     {

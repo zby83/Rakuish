@@ -10,7 +10,7 @@
 > 下一阶段路线见 [`docs/ROADMAP-2026-11-11.md`](docs/ROADMAP-2026-11-11.md)，
 > 数据引擎设计见 [`docs/DESIGN-DATA-ENGINE.md`](docs/DESIGN-DATA-ENGINE.md)。
 
-当前版本：**`0.42.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.43.0`**（以 `META6.json` 为准，`api = 3`）。
 
 ---
 
@@ -71,7 +71,8 @@ rakuish> read('a.txt')            # 直接显示内容
 这正是设计目标，输入落到哪一层永远明确。
 
 TTY 下使用 `Terminal::LineEditor`：Up/Down 翻历史、Ctrl-R 搜索、Ctrl-A/E 行首行尾、
-Ctrl-D 退出；历史保存在 `~/.rakuish-history`。管道下仍走普通逐行输入。
+Ctrl-D 退出，Tab 补全命令名、路径和 `help <命令>`；历史保存在 `~/.rakuish-history`。
+管道下仍走普通逐行输入。
 
 `--help` / `--version` / `--agent` 是**启动参数**，要在 shell 里跟在 `rakuish` 后面；
 在提示符里敲 `--help` 会被当成 Raku 的 `--` 运算符（入口会给一句提示）。

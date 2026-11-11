@@ -22,7 +22,7 @@ use Rakuish::REPL::Session;
 use Terminal::LineEditor;
 use Terminal::LineEditor::RawTerminalInput;
 
-my constant FALLBACK_VERSION = '0.42.0';   # 与 META6.json 同步（t/51 守护）
+my constant FALLBACK_VERSION = '0.43.0';   # 与 META6.json 同步（t/51 守护）
 
 # 注意：不要用 $?FILE.IO.dirname —— 它在 Windows 上返回 Str 且**丢掉盘符**
 # （C:/Users/... → /Users/...），从其它盘调用时会指到错误位置。
@@ -169,7 +169,11 @@ my $session = Rakuish::REPL::Session.new;
 my $cli;
 my $history-file;
 if $tty {
-    $cli = try { Terminal::LineEditor::CLIInput.new };
+    $cli = try {
+        Terminal::LineEditor::CLIInput.new(
+            :get-completions(-> $line, $pos { $session.completions($line, $pos) })
+        );
+    };
     $history-file = try { $*HOME.add('.rakuish-history') };
     if $cli.defined && $history-file.defined && $history-file.e {
         try { $cli.load-history($history-file.Str) };
