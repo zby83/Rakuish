@@ -177,6 +177,12 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
 - `alias name=command` / `alias name command` 写入配置；`unalias` 删除。
 - alias 只展开 Shell 命令行的首个词，最多 10 层，防循环。
 
+**V-144**：启动 hook：
+- `hook add EVENT CODE`、`hook clear EVENT`、`hook run EVENT`；
+  hook 存在配置 `hooks.EVENT` 数组。
+- `bin/rakuish` 在 `-e` / 脚本 / 交互模式求值前运行 `start` hook。
+- hook 失败时打印错误并停止启动；hook 内容是本地可信配置。
+
 **V-126**：REPL 对常见返回值做 shell 习惯的展示，而不是一律 `.raku`：
 
 | 返回值 | 展示 |

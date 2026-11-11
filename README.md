@@ -10,7 +10,7 @@
 > 下一阶段路线见 [`docs/ROADMAP-2026-11-11.md`](docs/ROADMAP-2026-11-11.md)，
 > 数据引擎设计见 [`docs/DESIGN-DATA-ENGINE.md`](docs/DESIGN-DATA-ENGINE.md)。
 
-当前版本：**`0.54.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.55.0`**（以 `META6.json` 为准，`api = 3`）。
 
 ---
 
@@ -111,6 +111,18 @@ config
 
 配置默认写入 `~/.rakuish-config.json`；可用 `RAKUISH_CONFIG` 覆盖路径。
 alias 只展开 Shell 命令行的第一个词，不会改变 Raku 表达式。
+
+启动 hook：
+
+```text
+hook add start echo "hello"
+hook
+hook run start
+hook clear start
+```
+
+`start` hook 在 REPL/脚本求值前执行；写入配置，下次启动自动运行。
+hook 是本地可信配置，等同于启动时执行一条命令，不要放不可信内容。
 
 后台任务：
 

@@ -199,6 +199,68 @@ method !cmd-config(Str $raw --> Result) {
                :err('用法: config [get KEY|set KEY VALUE|unset KEY]'))
 }
 
+method !hooks(--> Hash) {
+    my $h = %!config<hooks>;
+    $h ~~ Hash ?? $h !! %();
+}
+
+method run-hooks(Str $event --> List) {
+    my %h = self!hooks;
+    return () unless %h{$event} ~~ Positional;
+    my @res;
+    for %h{$event}.List -> $code {
+        @res.push(self.eval-line($code.Str));
+        last if $!exit-requested;
+    }
+    @res.List;
+}
+
+method !cmd-hook(Str $raw --> Result) {
+    my Str $t = $raw.trim;
+    my @args = $t.split(/\s+/);
+    if @args.elems <= 1 {
+        my @lines;
+        for self!hooks.keys.sort -> $e {
+            @lines.push("{$e}:");
+            @lines.push("  {$_}") for self!hooks{$e}.List;
+        }
+        return Result.new(:ok, :op<hook>, :value(self!hooks),
+                          :out(@lines.join("\n")));
+    }
+    my Str $sub = @args[1];
+    if $sub eq 'add' && @args.elems >= 4 {
+        my Str $event = @args[2];
+        my Str $code = @args[3..*].join(' ');
+        my %h = self!hooks;
+        %h{$event} //= [];
+        %h{$event}.push($code);
+        %!config<hooks> = %h;
+        self!save-config;
+        return Result.new(:ok, :op<hook>, :value($code),
+                          :out("hook {$event} += {$code}"));
+    }
+    if $sub eq 'clear' && @args.elems >= 3 {
+        my Str $event = @args[2];
+        my %h = self!hooks;
+        %h{$event}:delete;
+        %!config<hooks> = %h;
+        self!save-config;
+        return Result.new(:ok, :op<hook>, :value($event),
+                          :out("hook {$event} cleared"));
+    }
+    if $sub eq 'run' && @args.elems >= 3 {
+        my Str $event = @args[2];
+        my @rs = self.run-hooks($event);
+        my Str $out = @rs.map({ $_.out.chomp }).grep(*.chars).join("\n");
+        my Str $err = @rs.map({ $_.err.chomp }).grep(*.chars).join("\n");
+        my Bool $all-ok = so @rs.map(*.ok).all;
+        return Result.new(:ok($all-ok), :op<hook>,
+                          :value(@rs.List), :out($out), :err($err));
+    }
+    Result.new(:!ok, :code(2), :op<hook>,
+               :err('用法: hook [add EVENT CODE|clear EVENT|run EVENT]'))
+}
+
 # ── `!` 的 argv 分词：只处理空格与引号，元字符一律原样当参数 ──────────
 # 不做 $VAR / * / ? / | / > / && / ; / heredoc / 命令替换。
 method !unclosed-quote(Str $s --> Bool) {
@@ -580,6 +642,9 @@ method eval-line(Str $line --> Result) {
     }
     if $t.trim eq 'config' || $t.trim.starts-with('config ') {
         return self!cmd-config($t);
+    }
+    if $t.trim eq 'hook' || $t.trim.starts-with('hook ') {
+        return self!cmd-hook($t);
     }
     # 历史替换只认整行 !! / !$ / !n；`!cmd` 仍是外部命令。
     if !$!expanding && $t.trim ~~ /^ '!' ('!' | '$' | '-'? \d+) $/ {

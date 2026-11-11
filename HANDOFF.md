@@ -1,4 +1,4 @@
-# Rakuish 交接文档（API v3，0.54.0）
+# Rakuish 交接文档（API v3，0.55.0）
 
 > 面向接手者。**想快速跑起来看 §2；想改代码看 §3–§5；提交前看 §6。**
 > 规格真值：[`SPEC.md`](SPEC.md) · 方向决策：[`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md)
@@ -55,7 +55,7 @@ lib/Rakuish/
   Data/Engine/SQLite.rakumod 可选 SQLite 适配器（运行时 require DB::SQLite）
   DSL.rakumod            短 sub + bind-session + cmd/cmd-result 桥
   Command.rakumod        role Command / CommandSpec（→JSON Schema）/ 注册表
-  REPL/Session.rakumod   REPL 会话：输入分类、配置/alias、`_`/`Out`、续行、渲染
+  REPL/Session.rakumod   REPL 会话：输入分类、配置/alias/hooks、`_`/`Out`、续行、渲染
   REPL/Shell.rakumod    日常命令薄层（cd/ls/cat/rm/...，翻译成直接 Sys 调用）
   Sandbox.rakumod        op 白名单 / token / exec 白名单 / sql_query 开关 / 上限 / JSONL 审计
   Agent.rakumod          类型化 op 处理器（不碰网络；可选只读 sql_query）

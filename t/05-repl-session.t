@@ -134,6 +134,12 @@ ok $cfg-path.e, 'config 文件已落盘';
 my $cfg2 = Rakuish::REPL::Session.new(
     sys => Rakuish::Sys.new(:root($side-dir), :cwd($side-dir)));
 is $cfg2.eval-line('config get theme').out.trim, 'dark', '新会话加载 config';
+ok $cfg2.eval-line('hook add start echo hook-ok').ok, '添加启动 hook';
+is $cfg2.run-hooks('start').map(*.out).join('|').trim, 'hook-ok',
+    'run-hooks 执行 start';
+is $cfg2.eval-line('hook run start').out.trim, 'hook-ok', 'hook run start';
+ok $cfg2.eval-line('hook clear start').ok, '清除启动 hook';
+is $cfg2.run-hooks('start').elems, 0, '清除后无 hook';
 %*ENV<RAKUISH_CONFIG>:delete;
 
 # ── shell 习惯的裸路径参数：cd .. / ls .. / stat . ─────────────────
