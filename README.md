@@ -8,12 +8,13 @@
 > 没有 `--v2` 兼容开关。规格真值见 [`SPEC.md`](SPEC.md)，
 > 方向决策见 [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md)，
 > Agent 服务设计见 [`docs/ADR-0002-agent-serve.md`](docs/ADR-0002-agent-serve.md)，
+> REPL 交互体验设计见 [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md)，
 > 下一阶段路线见 [`docs/ROADMAP-2026-11-11.md`](docs/ROADMAP-2026-11-11.md)，
 > 数据引擎设计见 [`docs/DESIGN-DATA-ENGINE.md`](docs/DESIGN-DATA-ENGINE.md)，
 > 审计关闭状态见 [`docs/AUDIT-STATUS-2026-11-11.md`](docs/AUDIT-STATUS-2026-11-11.md)，
 > **完整使用手册见 [`docs/MANUAL.md`](docs/MANUAL.md)**。
 
-当前版本：**`0.65.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.66.0`**（以 `META6.json` 为准，`api = 3`）。
 
 ---
 
@@ -76,6 +77,13 @@ rakuish> read('a.txt')            # 直接显示内容
 **纯声明格跨格持久**（0.65）：`class` / `role` / `grammar` / `sub` / `use`
 单独成格时，后续格可直接使用；混合语句格不缓存。glob 支持反斜杠转义与
 嵌套 brace：`glob('{a,{b,c}}.txt')`、`glob('\{a,b\}.txt')`。边界见 SPEC V-153。
+
+**交互体验（0.66）**：`config set edit-mode vi|helix|emacs` 切换 Vi/Helix 模态
+（默认 emacs），`hints on|off` 控制上下文提示（默认 on），
+`plugins on|off` 允许加载本地 Raku 插件（默认 off）。`hint [输入行]` 查提示，
+`plugin list|load PATH|unload NAME|info NAME` 管插件；插件是返回 `Command`
+对象的 Raku 文件，**加载即执行本地代码**，只加载可信文件，Agent 侧不开放。
+边界见 ADR-0003 / SPEC V-154…156。
 
 TTY 下使用 `Terminal::LineEditor`：Up/Down 翻历史、Ctrl-R 搜索、Ctrl-A/E 行首行尾、
 Ctrl-D 退出，Tab 补全命令名、路径和 `help <命令>`；历史保存在 `~/.rakuish-history`。
@@ -435,6 +443,12 @@ raku bin/rakuish-agent --root /work --token SECRET --allow-sql --db analytics.du
 Raku 线程无法强杀，纯文件 I/O 这类不可取消操作仍会在后台跑完——
 这是明确记录的边界，不是 OS 级进程隔离。
 
+**0.66 REPL 交互体验**（设计见 [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md)）：
+Vi/Helix 模态编辑（`Esc` / `i` / `h l w b 0 $ x dd u`）、`Alt-*` 键位预设、
+上下文 hints、显式本地 Raku 插件。默认全部不改变既有行为：`edit-mode=emacs`、
+`plugins=off`；行编辑器子类构造失败自动回退。真 TTY 光标行为未端到端验证，
+插件加载即执行本地代码（不是沙箱），normal 模式下粘贴前先按 `i`。
+
 ---
 
 ## 项目结构
@@ -456,13 +470,16 @@ lib/Rakuish/
   DSL.rakumod          短 sub + 会话绑定 + cmd 桥
   Command.rakumod      Command 协议 / CommandSpec / 注册表
   REPL/Chrome.rakumod  banner/prompt/颜色/耗时格式化（纯展示层）
+  REPL/Keymap.rakumod  Vi/Helix 模态语义 + 行编辑器子类 + 键位预设
+  REPL/Hints.rakumod   上下文提示（纯函数）
+  REPL/Plugins.rakumod 显式本地 Raku 插件（默认 off）
   REPL/Session.rakumod REPL 会话：求值、续行、渲染、`_`/`Out`、声明持久、配置/hooks
   REPL/Shell.rakumod   日常命令薄层（cd/ls/cat/rm/...，只翻译成 Sys 调用）
   Sandbox.rakumod      op 白名单 / token / exec 白名单 / 上限 / 审计
   Agent.rakumod        类型化 op 处理器（不碰网络）
   Agent/Server.rakumod 传输层（JSONL / TCP / 常驻多客户端）
   Incomplete.rakumod   纯 Raku 的多行续行判定
-t/01…18                语义、入口、shell 观感、数据层、分页、界面与计时、Agent、Parquet、类型持久/glob（双平台）
+t/01…19                语义、入口、shell 观感、数据层、分页、界面与计时、Agent、Parquet、类型持久/glob、模态/hints/插件（双平台）
 t/51 / t/52            元数据护栏、全模块 require 冒烟
 ```
 

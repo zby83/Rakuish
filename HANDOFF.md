@@ -1,9 +1,9 @@
 # Rakuish 交接文档
 
-- **版本**：`0.65.0`（API v3）
+- **版本**：`0.66.0`（API v3）
 - **日期**：2026-11-11
 - **面向**：接手开发者 / 下一个 AI
-- **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → [`docs/ADR-0002-agent-serve.md`](docs/ADR-0002-agent-serve.md)
+- **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → [`docs/ADR-0002-agent-serve.md`](docs/ADR-0002-agent-serve.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md)
 
 ---
 
@@ -21,7 +21,7 @@ Rakuish 是一个 **Raku 原生的命令、脚本与数据环境**：
 
 ---
 
-## 2. 当前基线（0.65.0）
+## 2. 当前基线（0.66.0）
 
 ```bash
 git clone <repo>
@@ -29,15 +29,15 @@ cd rakuish
 raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # 全套
 zef install . --force-install
-rakuish --version            # 0.65.0
+rakuish --version            # 0.66.0
 ```
 
 | 项 | 当前值 |
 |---|---|
-| Windows 测试 | 20 个文件 / 1027 条断言 |
+| Windows 测试 | 21 个文件 / 1119 条断言 |
 | Linux 测试 | `run-all.sh` 问题总数 0 |
 | `META6.api` | 3 |
-| 模块 provides | 20 |
+| 模块 provides | 23 |
 | 入口 | `bin/rakuish`、`bin/rakuish-agent` |
 | 可选依赖 | `DB::DuckDB`、`DB::SQLite` |
 | 核心依赖 | `JSON::Fast`、`Terminal::LineEditor` |
@@ -224,8 +224,8 @@ Parser → AST → Executor → Builtin
 ### 5.3 建议的方向
 
 - **保留 v3 底座**，不要回退到 bash/parser；
-- 若继续投入，优先级是 **OS 级可取消 worker（0.67 候选）/ 流式 Cursor /
-  Vi/hints 与插件机制**，不是再加 shell flag；
+- 若继续投入，优先级是 **OS 级可取消 worker / 流式 Cursor（0.67 候选）**，
+  Vi/hints / 插件机制已于 0.66 交付；不是再加 shell flag；
 - REPL 若要彻底解决状态，做 **持久求值器**，而不是历史重放；
 - 不要为了“像 shell”恢复 `%magic` 或 auto-shell。
 
@@ -287,6 +287,9 @@ Parser → AST → Executor → Builtin
 | `Data/Pager.rakumod` | 分页 | 非 TTY 返回文本 |
 | `DSL.rakumod` | 短 sub / cmd | 不引第二套语法 |
 | `REPL/Chrome.rakumod` | banner/prompt/颜色/耗时格式 | 纯展示，不求值、不解析输入 |
+| `REPL/Keymap.rakumod` | Vi/Helix 模态语义 + 行编辑器子类 | 只绑已有 edit action；构造失败自动回退 |
+| `REPL/Hints.rakumod` | 上下文提示 | 纯函数；管道下不输出 |
+| `REPL/Plugins.rakumod` | 显式本地 Raku 插件 | 默认关闭；加载即执行本地代码，不是沙箱 |
 | `REPL/Session.rakumod` | 输入分类/EVAL/渲染 | 不重放历史；顶层类型词法化；动态 `$*RAKUISH-SYS` |
 | `REPL/Shell.rakumod` | shell 观感 | 只翻译成 Sys；文件名参数只展开 `* ?` |
 | `Sandbox.rakumod` | 安全策略 | 默认拒绝 |
@@ -301,7 +304,8 @@ Parser → AST → Executor → Builtin
 - `t/08` 渲染、`t/09` 展示、`t/10` Shell、`t/11` Table；
 - `t/12` DuckDB、`t/13` SQLite、`t/14` explore、`t/15` 界面与计时、
   `t/16` 常驻多客户端 / 请求取消、`t/17` Parquet / 大结果、
-  `t/18` 类型声明跨格 / glob 转义与嵌套 brace；
+  `t/18` 类型声明跨格 / glob 转义与嵌套 brace、
+  `t/19` Vi/Helix 模式 / hints / 插件；
 - `t/51` provides/版本、`t/52` 全模块加载。
 
 ---
@@ -342,6 +346,8 @@ zef install . --force-install
 | Table 大结果 | LIMIT 下推 / batches / 渲染上限，Table 仍物化 | 流式 Cursor 未实现 |
 | `class/role/grammar` 跨格 | 纯声明格可持久（0.65） | 混合格 / 类型对象身份仍受限 |
 | glob 转义/嵌套 brace | 已实现（0.65，`Sys.glob` / Raku `glob()`） | Shell 薄层文件名参数只展开 `* ?` |
+| Vi/Helix 模态 | 已实现（0.66，ADR-0003） | 真 TTY 光标行为未端到端验证；子类依赖 LineEditor 0.0.23 内部 |
+| 本地 Raku 插件 | 已实现（0.66，默认 off） | 加载即执行本地代码，不是沙箱；只加载可信文件 |
 | OS 隔离 | 同用户文件策略 | 不是容器级安全 |
 | Windows 时间戳 | 可能 1969 | 已如实降级 |
 | SQLite 连接并发 | 单连接 | 单写者 |

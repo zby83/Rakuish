@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.65.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.66.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -277,6 +277,45 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
   且 `!split` 会把 `\` 当转义前缀吃掉；完整语法请用 Raku `glob('...')`。
 - 测试：`t/18-repl-types-glob.t`（50 断言：三类声明、重定义顺序、副作用不
   重放、失败回滚、转义 / 嵌套 brace / 字符集 / Shell 入口）。
+
+**V-154**：Vi/Helix 编辑模式与键位预设（0.66，ADR-0003 §3.1）：
+
+- `config set edit-mode emacs|vi|helix`（默认 `emacs`，完全不碰原生键位）；
+  `config set vi-start insert|normal` 决定每行起始模式。配置当格生效：
+  重建行编辑器并迁移历史。
+- `REPL::Keymap::ViState` 是纯逻辑的单行模态模型（insert / normal / select、
+  缓冲 / 光标 / 撤销 / yank），`repl.vi` 可访问；单行 REPL 里 `j` / `k` 映射
+  历史上下格。
+- TTY 下 `ViCLIInput` 子类覆盖 `decode-keyname` / `special-actions` /
+  `input-class`：normal 模式把可打印字符映射成 `vi-<char>` 键名，只绑定依赖
+  已有的 edit action 或少数自定义 `edit-vi-*`，**不复制 `read-input`**。构造 /
+  绑定失败自动回退原生 `CLIInput` + `Alt-*` 预设。
+- **边界**：本机无真 TTY，模态输入的光标行为未端到端验证；normal 模式下
+  bracketed paste 会被当 vi 键吞掉（粘贴前按 `i`）；不做多行 buffer /
+  可视块 / `.` 重复。子类化依赖 `Terminal::LineEditor` 0.0.23 内部结构。
+
+**V-155**：上下文提示（0.66，ADR-0003 §3.2）：
+
+- `hint [输入行]` 查询；TTY 下 `config set hints on|off`（默认 `on`）在 prompt
+  前打印一行暗灰提示；**管道 / 非 TTY 完全不输出**（V-116 不变）。
+- 提示来自 `hint-for`（命令 usage 首行 / registry spec 参数 / `!` argv 说明 /
+  启动参数误用）与 `result-hint`（失败格下一步建议）；同一首词只提示一次。
+- 不做「输入中实时弹窗」：行编辑器没有输入变化 hook，硬塞补全列表会污染补全。
+
+**V-156**：显式本地 Raku 插件（0.66，ADR-0003 §3.3）：
+
+- `config set plugins on`（默认 **off**）后可用 `plugin load PATH`；
+  `plugin list | info NAME | unload NAME | help`。
+- 路径经 `Sys.resolve` root 校验、源码经 `Sys.read`；插件是 Raku 文件，最后一个
+  表达式求值为 `Command` 对象或 `List[Command]`，注册进会话 `CommandRegistry`
+  （`registry.names` / `help()` / `cmd('name', ...)` 可见），**不进 Shell 文本
+  命令表**。重名冲突（内建 / 其它插件）返回 409；`unload` 只移除自己的命令。
+- **加载即执行本地 Raku 代码**，等同 `use` 一个本地模块，不是沙箱：只加载可信
+  文件。不自动扫描目录、不联网、不持久化、不开机加载。
+- Agent 的 op 白名单不暴露 `plugin`，Sandbox 不加载插件；插件的
+  `run($sys, ...)` 拿到会话 `Sys`，必须经它做文件 / 进程操作（V-129）。
+- 测试：`t/19-repl-experience.t`（89 断言：模态语义、预设合法性、行编辑器
+  子类与回退、hints、插件默认拒绝 / 冲突 / 越界 / 卸载、Agent 白名单、管道）。
 
 **V-126**：REPL 对常见返回值做 shell 习惯的展示，而不是一律 `.raku`：
 

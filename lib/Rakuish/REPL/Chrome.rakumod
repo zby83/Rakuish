@@ -105,6 +105,7 @@ our sub forget-branch-cache(--> Nil) is export {
 }
 
 our sub banner-text(Str :$version!, Str :$cwd = '', Str :$editor = '',
+                    Str :$mode = '', Str :$plugins = '',
                     Bool :$color = False --> Str) is export {
     my Str $raku = (try { $*RAKU.version.Str }) // '';
     my Str $vm   = (try { $*VM.config<name> })  // (try { $*VM.name }) // 'MoarVM';
@@ -120,6 +121,8 @@ our sub banner-text(Str :$version!, Str :$cwd = '', Str :$editor = '',
     @meta.push(~$vm);
     @meta.push(shorten-path($cwd)) if $cwd.chars;
     @meta.push('行编辑 ' ~ $editor) if $editor.chars;
+    @meta.push('编辑模式 ' ~ $mode) if $mode.chars && $mode.lc ne 'emacs';
+    @meta.push('插件 ' ~ $plugins) if $plugins.chars && $plugins ne '0';
     @lines.push(paint('  ' ~ @meta.join('  ·  '), GRAY, $color));
     @lines.join("\n") ~ "\n"
 }
@@ -131,6 +134,7 @@ our sub prompt-text(Str :$cwd!, Int :$index = 0, :$elapsed,
                     Str :$branch = '', Bool :$color = False,
                     Bool :$clock = True, Bool :$timing = True,
                     Bool :$continuing = False, Str :$style = 'full',
+                    Str :$mode = '',
                     --> Str) is export {
     my Bool $use-color = $color && $style.lc ne 'plain';
     my Bool $compact   = $style.lc eq 'compact';
@@ -148,6 +152,8 @@ our sub prompt-text(Str :$cwd!, Int :$index = 0, :$elapsed,
     @parts.push(paint(format-elapsed($elapsed),
                       (!$ok ?? RED !! YELLOW), $use-color))
         if $timing && $elapsed.defined && !$compact;
+    @parts.push(paint($mode, GREEN, $use-color))
+        if $mode.chars && !$compact;
 
     my Str $arrow = $use-color ?? paint('❯ ', BOLD-CYAN, True) !! '> ';
     @parts.join('  ') ~ '  ' ~ $arrow

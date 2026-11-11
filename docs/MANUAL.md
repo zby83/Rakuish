@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**0.65.0**（API v3）
+适用版本：**0.66.0**（API v3）
 
 本文是使用手册；规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
 [`HANDOFF.md`](../HANDOFF.md)。Rakuish 不是 bash 兼容层：**命令是 Raku，
@@ -142,6 +142,41 @@ TTY 下使用 `Terminal::LineEditor`：
 - Tab 补全命令、路径、`help <cmd>`
 - 历史文件 `~/.rakuish-history`
 
+### 编辑模式与 hints（0.66 / ADR-0003）
+
+默认 `emacs` 键位，完全不改 `Terminal::LineEditor` 的原生行为。想用 Vi/Helix：
+
+```text
+config set edit-mode vi|helix|emacs
+config set vi-start insert|normal     # 每行起始模式
+config set hints on|off               # 上下文提示（默认 on）
+config set plugins on|off             # 本地 Raku 插件（默认 off）
+```
+
+`edit-mode` 当格生效（重建行编辑器并迁移历史）。非 emacs 时 prompt 显示
+`VI·NORMAL` / `HELIX·INSERT` 之类的模式徽标，banner 也列出编辑模式。
+
+| 键 | 动作 |
+|---|---|
+| `Esc` | 进 normal |
+| `i` / `a` / `A` / `I` / `o` / `O` | 进 insert（各自带光标定位） |
+| `h` / `l` / `0` / `$` | 左 / 右 / 行首 / 行尾 |
+| `w` / `b` / `e` | 词移动 |
+| `x` / `D` / `dd` | 删字符 / 删到行尾 / 清空整行 |
+| `u` / `p` | 撤销 / 粘贴 |
+| `j` / `k` | 历史下 / 上一格（单行 REPL 的映射） |
+
+`repl.vi` 是同一套语义的纯逻辑对象（缓冲 / 光标 / 模式 / 撤销），可脚本化；
+`repl.vi-keys` 是键位表。构造行编辑器失败会自动回退到原生 `CLIInput` 的
+`Alt-*` 预设（`Alt-h/j/k/l` 移动、`Alt-w/b` 词移动、`Alt-x` 删除等）。
+
+**hints** 是「上一格给下一格的提示」：命令用法首行、registry 参数摘要、
+`!` 的 argv 说明、失败格的下一步建议。同一首词只提示一次，`hint <输入行>`
+可手动查询。TTY 下在 prompt 前显示一行暗灰文字；管道 / 非 TTY 完全不输出。
+
+边界：真 TTY 光标行为未端到端验证；normal 模式下 bracketed paste 的字符会
+被当 vi 键吞掉，粘贴前先按 `i`；不做多行 buffer / 可视块 / `.` 重复。
+
 ### 界面与计时（0.62）
 
 TTY 下的 banner 是**极简字标**（`  Rakuish` + 细分割线，不用字符拼字），
@@ -242,6 +277,8 @@ set +e     # 关闭
 | `jobs` | 后台任务表 |
 | `open [--raw] 文件` | JSON/CSV → Table；否则文本 |
 | `explore [路径]` | 结构化分页；无参数看上一格 |
+| `hint [输入行]` | 上下文提示；不带参数查上一格 |
+| `plugin list\|load PATH\|unload NAME\|info NAME` | 本地 Raku 插件（默认关闭，见下文） |
 | `set -e/+e` | strict |
 | `alias` / `unalias` / `config` / `hook` | 见 §10 |
 
@@ -274,6 +311,38 @@ glob('\{a,b\}.txt')       # 名字就叫 {a,b}.txt 的文件
 Shell 薄层（`ls` / `cat` / `rm` 等）的文件名参数**只展开 `* ?`**：含
 `{ } [ ]` 的参数会交回 Raku 求值（`glob` 命令除外），且 `!split` 会把 `\`
 当转义前缀吃掉。要用转义或嵌套 brace，请写 Raku `glob('...')`。
+
+#### 本地 Raku 插件（0.66 / ADR-0003）
+
+插件就是一个本地 Raku 文件，最后一个表达式求值为 `Command` 对象（或
+`List[Command]`）。**加载即执行本地 Raku 代码**，等同 `use` 一个本地模块，
+所以默认关闭、只加载你信任的文件。
+
+```text
+config set plugins on
+plugin load ./mytools.rakumod
+plugin list
+plugin info mytools.rakumod
+plugin unload mytools.rakumod
+```
+
+```raku
+# mytools.rakumod —— 注意 Result / BuiltinCommand 是模块导出的短名
+use Rakuish::Command;
+use Rakuish::Result;
+BuiltinCommand.new(
+    :cmd-name<hello>, :summary('示例插件'),
+    :handler(-> $sys, |args { Result.new(:ok, :out('hello')) })
+)
+```
+
+- 路径先经 `Sys.resolve` 做 root 校验，源码经 `Sys.read`，扩展名限
+  `.rakumod` / `.raku`；不自动扫描目录、不联网、不持久化、不开机加载。
+- 注册进会话 `CommandRegistry`：`registry.names` / `help()` /
+  `cmd('hello', ...)` 可见；**不进** Shell 薄层的文本命令表。
+- 与内建或其它插件重名返回 409；`unload` 只移除自己注册的命令。
+- 插件的 `run($sys, ...)` 拿到会话 `Sys`，必须经它做文件 / 进程操作。
+- Agent 的 op 白名单不暴露 `plugin`，Sandbox 不加载插件。
 
 ---
 
@@ -651,6 +720,10 @@ raku bin/rakuish-agent --root /work --token SECRET --mode tcp --serve \
 - 类型声明跨格只覆盖**纯声明格**：混合格、含 phaser 的格不缓存；
   类型对象身份不跨格，`.^name` 带外层包名（SPEC V-153）
 - glob 完整语法在 `Sys.glob` / Raku `glob()` 层；Shell 薄层文件名参数只展开 `* ?`
+- Vi/Helix 模态依赖 `Terminal::LineEditor` 0.0.23 内部结构；构造失败自动回退
+  `emacs`；真 TTY 光标行为未端到端验证，normal 模式下粘贴前先按 `i`
+- 本地 Raku 插件**不是沙箱**：加载即执行本地代码，默认 `off`，只加载可信文件；
+  Agent 不开放 `plugin` op（ADR-0003 / SPEC V-156）
 - Table 类型按值推断；混合列可能降为 `any`
 - Parquet 读写是显式授权的外部访问例外（`:allow-external`），Agent 不开放
 - `Table` 仍以物化为主；`:max-rows` / `batches` 只防止大结果一次进内存，

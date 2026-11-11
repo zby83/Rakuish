@@ -25,6 +25,9 @@ use Rakuish::Data::Pager;
 use Rakuish::Data;
 use Rakuish::REPL::Shell;
 use Rakuish::REPL::Chrome;        # banner/prompt/耗时格式化（纯展示层）
+use Rakuish::REPL::Keymap;        # Vi/Helix 模态与键位预设（ADR-0003）
+use Rakuish::REPL::Hints;         # 上下文提示（纯函数）
+use Rakuish::REPL::Plugins;       # 显式本地 Raku 插件
 use Rakuish::Incomplete;          # 纯 Raku 多行续行，设计 §5.1 允许复用
 use JSON::Fast;
 
@@ -41,6 +44,7 @@ my class CapturingOut {
 has Rakuish::Sys $.sys;
 has CommandRegistry $.commands;
 has Rakuish::REPL::Shell $.shell;
+has PluginManager $.plugins;
 
 # ── 原 %magic 的 REPL 运行时状态（会话级，可读写）────────────────────
 has @.history is rw;
@@ -64,6 +68,7 @@ has %.state;                    # 跨格持久化的顶层 my/our/state 变量
 has @!decls;                    # 跨格持久化的纯 sub/class/use 声明
 has @!pending;                  # 多行续行缓冲
 has @!out;                      # 成功结果历史；Out[1] 是第一个成功格
+has %!hinted;                   # hints 去重：同一首词只提示一次
 
 submethod TWEAK() {
     unless $!sys.defined {
@@ -76,6 +81,7 @@ submethod TWEAK() {
     }
     $!commands = default-registry()  unless $!commands.defined;
     $!shell = Rakuish::REPL::Shell.new(:sys($!sys)) unless $!shell.defined;
+    $!plugins = PluginManager.new unless $!plugins.defined;
     self!load-config;
     bind-session($!sys);
 }
@@ -741,6 +747,15 @@ method eval-line(Str $line --> Result) {
         return self!cmd-perf($t);
     }
 
+    # 0.66：hints（会话数据查询）与 plugin（显式本地 Raku 插件）。
+    # 仍然不是 %magic：它们是普通会话命令，与 config/alias/hook 同级。
+    if $t.trim eq 'hint' || $t.trim.starts-with('hint ') {
+        return self!cmd-hint($t);
+    }
+    if $t.trim eq 'plugin' || $t.trim.starts-with('plugin ') {
+        return self!cmd-plugin($t);
+    }
+
     # 配置 / alias：会话级命令，不交给 Shell 参数解析。
     if $t.trim eq 'alias' || $t.trim.starts-with('alias ') {
         return self!cmd-alias($t);
@@ -1026,6 +1041,74 @@ method !cmd-perf(Str $raw --> Result) {
     $n = 200 if $n > 200;
     Result.new(:ok, :op<perf>, :value(@!perf-hist.List),
                :out(self.perf-report(:limit($n))))
+}
+
+# ── 0.66：Vi/Helix 状态、hints、插件（ADR-0003）─────────────────────
+method vi(--> ViState)   { vi-state() }
+method vi-keys(--> Hash) { vi-actions() }
+
+method hint-text(Str $line = '' --> Str) {
+    my Str $t = $line.chars ?? $line
+              !! (@!history.elems ?? @!history[*-1] !! '');
+    hint-for($t, :shell($!shell), :registry($!commands))
+}
+
+# 入口每格调用：失败优先给下一步建议；成功时给一次性的命令用法提示。
+method next-hint(Str $line, Result $r --> Str) {
+    unless $r.ok {
+        my Str $advice = result-hint($r, $line);
+        return $advice if $advice.chars;
+    }
+    my Str $ctx = hint-for($line, :shell($!shell), :registry($!commands));
+    return '' unless $ctx.chars;
+    my Str $key = $line.trim.words[0] // '';
+    return '' if %!hinted{$key}:exists;
+    %!hinted{$key} = True;
+    $ctx
+}
+
+method !cmd-hint(Str $raw --> Result) {
+    my @p = $raw.trim.split(/\s+/, 2);
+    my Str $h = self.hint-text(@p[1] // '');
+    Result.new(:ok, :op<hint>, :value($h),
+               :out($h.chars ?? $h !! '（该输入没有上下文提示）'))
+}
+
+method !cmd-plugin(Str $raw --> Result) {
+    my @p = $raw.trim.split(/\s+/, 3);
+    my Str $sub = @p[1] // 'list';
+    my Str $arg = (@p[2] // '').trim;
+    my Str $usage = '用法: plugin [list|load PATH|unload NAME|info NAME]';
+    given $sub {
+        when 'list' {
+            my $table = $!plugins.list;
+            Result.new(:ok, :op<plugin>, :value($table),
+                       :out($table.elems ?? $table.to-text !! '（未加载插件）'))
+        }
+        when 'info' {
+            return Result.new(:!ok, :code(2), :op<plugin>, :err($usage))
+                unless $arg.chars;
+            Result.new(:ok, :op<plugin>, :value($arg),
+                       :out($!plugins.info($arg)))
+        }
+        when 'load' {
+            return Result.new(:!ok, :code(2), :op<plugin>, :err($usage))
+                unless $arg.chars;
+            $!plugins.load($!sys, $!commands, $arg,
+                           :enabled($!plugins.enabled(%!config)))
+        }
+        when 'unload' {
+            return Result.new(:!ok, :code(2), :op<plugin>, :err($usage))
+                unless $arg.chars;
+            $!plugins.unload($!commands, $arg)
+        }
+        when 'help' | '--help' | '-?' {
+            Result.new(:ok, :op<help>, :value<plugin>, :out($usage))
+        }
+        default {
+            Result.new(:!ok, :code(2), :op<plugin>, :err($usage))
+        }
+    }
 }
 
 method completions(Str $line, Int $pos --> List) {

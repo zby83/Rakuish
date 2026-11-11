@@ -342,7 +342,7 @@ method !help-index(--> Str) {
     q:to/HELP/
         Shell 日常命令:
           cd pwd clear history set jobs which alias unalias config hook explore ls cat head tail echo
-          mkdir touch cp mv rm stat export unset glob grep wc help perf open
+          mkdir touch cp mv rm stat export unset glob grep wc help perf open hint plugin
 
         Raku / 文件 API:
           read write append exec env
@@ -368,6 +368,8 @@ method usage(Str $cmd --> Str) {
         when 'pwd' { "用法: pwd [-L|-P]\n  显示当前会话目录（当前实现两种都等价）" }
         when 'clear' { "用法: clear\n  清屏；非 TTY 下不输出控制码" }
         when 'history' { "用法: history\n  显示本会话已执行的命令行（带编号）" }
+        when 'hint' { "用法: hint [输入行]\n  查看该输入的上下文提示；不带参数查上一格\n  config set hints on|off 控制 TTY 下自动显示" }
+        when 'plugin' { "用法: plugin [list|load PATH|unload NAME|info NAME]\n  加载显式本地 Raku 插件（返回 Command 对象）；需 config set plugins on\n  加载即执行本地 Raku 代码，只加载可信文件；Agent 不开放" }
         when 'which' { "用法: which 命令\n  查 Shell 内置或 PATH 上的外部命令" }
         when 'alias' { "用法: alias [name=command]\n  查看或设置会话别名（写入 ~/.rakuish-config.json）" }
         when 'unalias' { "用法: unalias name\n  删除别名" }
