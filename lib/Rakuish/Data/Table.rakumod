@@ -137,6 +137,30 @@ method schema(--> Rakuish::Data::Table) {
     );
 }
 
+# 0.69 / ADR-0006 §3：列级摘要仍是**值**（Table），不是文本报告。
+# 与 Engine.describe 返回同样的 name/type/nullable/non_null/distinct/total/sample
+# 列集合，方便把「文件读进来的 Table」与「数据库里的表」用同一套代码处理。
+method describe(Int :$sample = 3 --> Rakuish::Data::Table) {
+    my Int $n = ($sample max 0) min 20;
+    my @rows;
+    for @!columns -> $c {
+        my Str $name = $c.Str;
+        my @defined = @!rows.map({ $_{$name} }).grep({ .defined }).List;
+        my @distinct = @defined.map(*.Str).unique.List;
+        @rows.push({
+            name     => $name,
+            type     => %!types{$name} // 'any',
+            nullable => @defined.elems < @!rows.elems,
+            non_null => @defined.elems,
+            distinct => @distinct.elems,
+            total    => @!rows.elems,
+            sample   => @distinct.head($n).join(' | '),
+        });
+    }
+    Rakuish::Data::Table.from-rows(@rows,
+        :columns<name type nullable non_null distinct total sample>)
+}
+
 method column-type(Str $col --> Str) { %!types{$col} // 'any' }
 
 method limit(Int $n --> Rakuish::Data::Table) {

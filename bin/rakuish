@@ -24,7 +24,7 @@ use Rakuish::REPL::Keymap;
 use Terminal::LineEditor;
 use Terminal::LineEditor::RawTerminalInput;
 
-my constant FALLBACK_VERSION = '0.68.0';   # 与 META6.json 同步（t/51 守护）
+my constant FALLBACK_VERSION = '0.69.0';   # 与 META6.json 同步（t/51 守护）
 
 # 注意：不要用 $?FILE.IO.dirname —— 它在 Windows 上返回 Str 且**丢掉盘符**
 # （C:/Users/... → /Users/...），从其它盘调用时会指到错误位置。
@@ -111,6 +111,15 @@ sub help-text(--> Str) {
       open-data('x.csv', :allow-external)  由 DuckDB 推断 int/num（默认仍走 Sys）
       save-data('x.csv', $t, :allow-external)  COPY ... FORMAT CSV, HEADER
       open-db(...) 注册当前会话 Engine；Tab 在 SQL 字符串里补表名 / 列名
+
+    数据剖析与方言（0.69，ADR-0006）
+      describe [表名]            列摘要 Table（name/type/nullable/non_null/…）
+      describe($t) / describe('表名')   Raku 值 API，可继续 .where / .to-json
+      open-data('x.csv', :allow-external, :csv-options({ delimiter => ';' }))
+        CSV 方言：delimiter/quote/escape/nullstr/header/skip/all-varchar
+        读选项全部 ? 绑定；写出仅支持 delimiter/quote/escape/header/nullstr
+      Tab 支持表别名前缀（s.am → s.amount）与关键字大小写（SEL → SELECT）
+      不做 SQL AST 解析；边界见 docs/MANUAL.md / SPEC V-162…165
 
     退出：Ctrl-D 或输入 exit / exit N；管道 EOF 自动结束。
     END

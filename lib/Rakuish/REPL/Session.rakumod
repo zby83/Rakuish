@@ -22,7 +22,10 @@ use Rakuish::Command;
 use Rakuish::DSL;
 use Rakuish::Data::Table;
 use Rakuish::Data::Pager;
-use Rakuish::Data;
+# 必须只加载、不导入：Rakuish::Data 也导出 open-data/save-data，但那是带
+# $sys 的底层签名。若用 use 会覆盖 DSL 的同名导出，使 EVAL 里文档示例的
+# open-data('x.csv') / save-data(...) 变成参数错误（0.69 修，V-165）。
+need Rakuish::Data;
 use Rakuish::REPL::Shell;
 use Rakuish::REPL::Chrome;        # banner/prompt/耗时格式化（纯展示层）
 use Rakuish::REPL::Keymap;        # Vi/Helix 模态与键位预设（ADR-0003）
@@ -760,6 +763,13 @@ method eval-line(Str $line --> Result) {
         return self!cmd-plugin($t);
     }
 
+    # 0.69：describe 是值 API 的会话入口（不是 %magic、不是文本报告）。
+    # 只拦「首词是 describe 且后面是普通参数」；describe(...) 这类 Raku 调用
+    # 仍交给 EVAL，由 DSL.describe 处理。
+    if $t.trim eq 'describe' || $t.trim.starts-with('describe ') {
+        return self!cmd-describe($t);
+    }
+
     # 配置 / alias：会话级命令，不交给 Shell 参数解析。
     if $t.trim eq 'alias' || $t.trim.starts-with('alias ') {
         return self!cmd-alias($t);
@@ -1076,6 +1086,40 @@ method !cmd-hint(Str $raw --> Result) {
     my Str $h = self.hint-text(@p[1] // '');
     Result.new(:ok, :op<hint>, :value($h),
                :out($h.chars ?? $h !! '（该输入没有上下文提示）'))
+}
+
+method !cmd-describe(Str $raw --> Result) {
+    my @p = $raw.trim.split(/\s+/, 2);
+    my Str $arg = (@p[1] // '').trim;
+    my Str $usage = '用法: describe [表名]'
+        ~ "\n  无参数：摘要上一格 Table；否则列出已注册 Engine 的表"
+        ~ "\n  有参数：describe('表名') 的结构摘要（需先 open-db(...)）";
+
+    my $table;
+    if $arg.chars {
+        return Result.new(:!ok, :code(2), :op<describe>,
+                          :err('还没有会话 Engine，先用 open-db(...) 打开数据库'))
+            unless $!engine.defined;
+        $table = try { $!engine.describe($arg) };
+    }
+    else {
+        my $last = @!out.elems ?? @!out[*-1] !! Nil;
+        if $last ~~ Rakuish::Data::Table {
+            $table = try { $last.describe };
+        }
+        elsif $!engine.defined {
+            $table = try { $!engine.tables };
+        }
+        else {
+            return Result.new(:!ok, :code(2), :op<describe>, :err($usage));
+        }
+    }
+    return Result.new(:!ok, :code(2), :op<describe>,
+                      :err(($! ?? $!.message !! 'describe 失败').Str))
+        unless $table.defined;
+
+    Result.new(:ok, :op<describe>, :value($table),
+               :out($table.to-text(:max-rows(50))))
 }
 
 method !cmd-plugin(Str $raw --> Result) {

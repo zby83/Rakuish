@@ -1,6 +1,7 @@
 use Rakuish::Data::Engine;
 use Rakuish::Data::Table;
 use Rakuish::Data::Cursor;
+use Rakuish::Data::CsvOptions;
 use Rakuish::Result;
 
 unit class Rakuish::Data::Engine::DuckDB does Rakuish::Data::Engine;
@@ -184,7 +185,10 @@ method close(--> Nil) {
 # 与 Parquet 共用授权模型：只有 :!safe 的受控引擎可以调用，路径由调用方
 # 经 Sys.resolve 校验过。read_csv_auto 让 DuckDB 做类型推断，不再由 Raku
 # 手写解析器把一切当字符串。
-method read-csv(Str $path, Int :$max-rows --> Rakuish::Data::Table) {
+# :%csv-options 是 0.69 的白名单方言（ADR-0006 §2）。空选项时 clause 为空、
+# COPY 选项仍是 (FORMAT CSV, HEADER)，与 0.68 逐字一致。
+method read-csv(Str $path, :%csv-options = {},
+                Int :$max-rows --> Rakuish::Data::Table) {
     CATCH { default {
         .throw if $_ ~~ X::Rakuish::V3;
         X::Rakuish::Data.new(:detail('CSV 读取失败: ' ~ .message.chomp)).throw;
@@ -193,12 +197,14 @@ method read-csv(Str $path, Int :$max-rows --> Rakuish::Data::Table) {
         :detail('CSV 读取需要显式允许外部访问（:!safe / open-data :allow-external）')
     ).throw if $!safe;
     X::Rakuish::Sandbox.new(:detail('CSV 路径不能为空')).throw unless $path.chars;
-    return self.query('select * from read_csv_auto(?)', $path)
-        unless $max-rows.defined;
-    self.query('select * from read_csv_auto(?)', $path, :max-rows($max-rows))
+    my %dialect = csv-read-clause(%csv-options);
+    my Str $sql = 'select * from read_csv_auto(?' ~ %dialect<clause> ~ ')';
+    my @args = ($path, |%dialect<values>.List);
+    return self.query($sql, |@args) unless $max-rows.defined;
+    self.query($sql, |@args, :max-rows($max-rows))
 }
 
-method write-csv(Str $path, Str $sql --> Int) {
+method write-csv(Str $path, Str $sql, :%csv-options = {} --> Int) {
     CATCH { default {
         .throw if $_ ~~ X::Rakuish::V3;
         X::Rakuish::Data.new(:detail('CSV 导出失败: ' ~ .message.chomp)).throw;
@@ -212,8 +218,9 @@ method write-csv(Str $path, Str $sql --> Int) {
     X::Rakuish::Data.new(
         :detail('CSV 导出 SQL 不允许包含分号')
     ).throw if $sql.contains(';');
+    my Str $opts = csv-write-options(%csv-options);
     my Str $esc = $path.subst("'", "''", :g);
-    $!db.execute("COPY ($sql) TO '$esc' (FORMAT CSV, HEADER)");
+    $!db.execute("COPY ($sql) TO '$esc' $opts");
     0
 }
 

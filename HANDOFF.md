@@ -1,9 +1,9 @@
 # Rakuish 交接文档
 
-- **版本**：`0.68.0`（API v3）
+- **版本**：`0.69.0`（API v3）
 - **日期**：2026-11-11
 - **面向**：接手开发者 / 下一个 AI
-- **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → [`docs/ADR-0002-agent-serve.md`](docs/ADR-0002-agent-serve.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md)
+- **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → [`docs/ADR-0002-agent-serve.md`](docs/ADR-0002-agent-serve.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md)
 
 ---
 
@@ -21,7 +21,7 @@ Rakuish 是一个 **Raku 原生的命令、脚本与数据环境**：
 
 ---
 
-## 2. 当前基线（0.68.0）
+## 2. 当前基线（0.69.0）
 
 ```bash
 git clone <repo>
@@ -29,15 +29,15 @@ cd rakuish
 raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # 全套
 zef install . --force-install
-rakuish --version            # 0.68.0
+rakuish --version            # 0.69.0
 ```
 
 | 项 | 当前值 |
 |---|---|
-| Windows 测试 | 25 个文件 / 1272 条断言 |
+| Windows 测试 | 27 个文件 / 1399 条断言 |
 | Linux 测试 | `run-all.sh` 问题总数 0 |
 | `META6.api` | 3 |
-| 模块 provides | 26 |
+| 模块 provides | 27 |
 | 入口 | `bin/rakuish`、`bin/rakuish-agent` |
 | 可选依赖 | `DB::DuckDB`、`DB::SQLite` |
 | 核心依赖 | `JSON::Fast`、`Terminal::LineEditor` |
@@ -230,8 +230,10 @@ Parser → AST → Executor → Builtin
 - **保留 v3 底座**，不要回退到 bash/parser；
 - 0.67 已交付 **流式 Cursor / 连接级 worker 硬取消**（ADR-0004），
   0.68 已交付 **CSV 受控外部读写 / Engine 元数据补全**（ADR-0005），
-  0.66 已交付 Vi/hints / 插件；剩余方向是 CSV 方言参数、SQL AST 级补全、
-  基于元数据的 `describe` 值 API，不是再加 shell flag；
+  0.69 已交付 **CSV 方言 / describe 值 API / 补全增强**（ADR-0006），
+  0.66 已交付 Vi/hints / 插件；**SQL AST 级补全与可恢复游标已明确不做**，
+  剩余未排期方向只有 CSV 方言精细控制、SQL 元数据 `describe` 的扩展统计，
+  不是再加 shell flag；
 - REPL 若要彻底解决状态，做 **持久求值器**，而不是历史重放；
 - 不要为了“像 shell”恢复 `%magic` 或 auto-shell。
 
@@ -288,17 +290,18 @@ Parser → AST → Executor → Builtin
 | `Result.rakumod` | 类型 + 异常 | 不破坏 render 契约 |
 | `Result/Renderer` | text/json/markdown | 稳定键序、路径 `/` |
 | `Data.rakumod` | JSON/CSV/Parquet open/save | 只经 Sys；Parquet/CSV 外部读写需显式 `:allow-external` |
-| `Data/Table.rakumod` | Table 值/schema/types/batches | 单行 Hash 归一化、类型保留 |
+| `Data/Table.rakumod` | Table 值/schema/types/describe/batches | 单行 Hash 归一化、类型保留 |
 | `Data/Cursor.rakumod` | 惰性游标（batches/rows/take/close） | 显式 Iterator + fetch；不嵌套 gather |
-| `Data/Engine*` | 数据库适配 | 可选依赖、只读默认、超时、`:max-rows` 下推、`cursor()`、CSV/Parquet 外部读写 |
+| `Data/CsvOptions.rakumod` | CSV 方言白名单 | 纯函数；读用 ? 绑定、写只拼校验过的字面量 |
+| `Data/Engine*` | 数据库适配 | 可选依赖、只读默认、超时、`cursor()`、`describe()`、CSV/Parquet 外部读写 |
 | `Data/Pager.rakumod` | 分页 | 非 TTY 返回文本 |
 | `DSL.rakumod` | 短 sub / cmd | 不引第二套语法 |
 | `REPL/Chrome.rakumod` | banner/prompt/颜色/耗时格式 | 纯展示，不求值、不解析输入 |
 | `REPL/Keymap.rakumod` | Vi/Helix 模态语义 + 行编辑器子类 | 只绑已有 edit action；构造失败自动回退 |
 | `REPL/Hints.rakumod` | 上下文提示 | 纯函数；管道下不输出 |
 | `REPL/Plugins.rakumod` | 显式本地 Raku 插件 | 默认关闭；加载即执行本地代码，不是沙箱 |
-| `REPL/SqlComplete.rakumod` | SQL 上下文补全 | 纯函数；只读 tables()/schema()；异常退化成空补全 |
-| `REPL/Session.rakumod` | 输入分类/EVAL/渲染 | 不重放历史；顶层类型词法化；动态 `$*RAKUISH-SYS` |
+| `REPL/SqlComplete.rakumod` | SQL 上下文补全 | 纯函数；别名/前缀列/大小写；异常退化成空补全 |
+| `REPL/Session.rakumod` | 输入分类/EVAL/渲染 | 不重放历史；顶层类型词法化；`need Rakuish::Data` 避免同名导出覆盖（V-165） |
 | `REPL/Shell.rakumod` | shell 观感 | 只翻译成 Sys；文件名参数只展开 `* ?` |
 | `Sandbox.rakumod` | 安全策略 | 默认拒绝 |
 | `Agent.rakumod` | op 分派 | 无 eval；审计 |
@@ -316,7 +319,8 @@ Parser → AST → Executor → Builtin
   `t/18` 类型声明跨格 / glob 转义与嵌套 brace、
   `t/19` Vi/Helix 模式 / hints / 插件、
   `t/20` 流式 Cursor、`t/21` 连接级 worker / 硬取消、
-  `t/22` CSV 受控外部读写、`t/23` SQL 上下文补全；
+  `t/22` CSV 受控外部读写、`t/23` SQL 上下文补全、
+  `t/24` CSV 方言 / V-165 名字解析、`t/25` describe 值 API / 补全增强；
 - `t/51` provides/版本、`t/52` 全模块加载。
 
 ---
@@ -355,8 +359,10 @@ zef install . --force-install
 | Agent OS 级硬取消 | 0.67 `--worker` 每连接独立进程，超时真 kill（默认 off） | 硬取消后该连接关闭；不保证杀掉孙进程；非 worker 模式仍是 0.63 语义 |
 | 多客户端 daemon | `--serve` 常驻 + 连接数上限（0.63） | 无开机自启 / 速率限制 / 跨进程 Engine |
 | worker 模式 | 默认关闭；配置经 stdin、审计集中父进程（0.67） | 每连接付一次 Rakudo 启动；不是 daemon |
-| CSV 外部读写 | 与 Parquet 共用 `:allow-external`（0.68，V-160） | 只识别标准 CSV；不做方言参数 / 分区写出 |
-| SQL 上下文补全 | 纯函数 + 最后 open-db 的 Engine（0.68，V-161） | 只识别 '...'/"..."；不解析 SQL AST |
+| CSV 外部读写 | 与 Parquet 共用 `:allow-external`（0.68）+ 7 项方言白名单（0.69，V-162） | 不做编码 / 多行字段精细控制 / 分区写出；方言只在 Raku 层 |
+| describe 值 API | Table.describe + Engine.describe 默认实现（0.69，V-163） | 大表 count(distinct) 不承诺性能；不做直方图 |
+| SQL 上下文补全 | 纯函数 + 别名/前缀列/大小写（0.68 / 0.69） | 只识别 '...'/"..."；**不做 SQL AST 解析**（V-908） |
+| REPL 同名导出 | Session 改 `need Rakuish::Data`（0.69，V-165） | 新增导出同名 sub 时仍需留意 EVAL 词法作用域 |
 | Table 大结果 | 0.67 `Engine.cursor()` 真惰性；`query()` 仍物化 | 游标一次性、无事务一致性快照 |
 | `class/role/grammar` 跨格 | 纯声明格可持久（0.65） | 混合格 / 类型对象身份仍受限 |
 | glob 转义/嵌套 brace | 已实现（0.65，`Sys.glob` / Raku `glob()`） | Shell 薄层文件名参数只展开 `* ?` |

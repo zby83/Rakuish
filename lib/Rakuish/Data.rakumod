@@ -49,7 +49,8 @@ sub parquet-value($v, Str $type) {
 
 # Parquet / CSV 共用的导出流程（0.68）：建临时表 → 参数化 insert → COPY。
 # 只有显式 :allow-external 才会调到这里；$abs 已由调用方经 Sys.resolve 校验。
-sub export-table($db, Rakuish::Data::Table $table, Str $abs, Str $format --> Nil) {
+sub export-table($db, Rakuish::Data::Table $table, Str $abs, Str $format,
+                 :%csv-options = {} --> Nil) {
     my @cols = $table.columns.map(*.Str);
     X::Rakuish::Data.new(
         :detail('外部格式导出需要至少一列')
@@ -71,7 +72,7 @@ sub export-table($db, Rakuish::Data::Table $table, Str $abs, Str $format --> Nil
     }
     my Str $sql = 'select * from __rakuish_export';
     $format eq 'csv'
-        ?? $db.write-csv($abs, $sql)
+        ?? $db.write-csv($abs, $sql, :%csv-options)
         !! $db.write-parquet($abs, $sql);
     Nil
 }
@@ -182,14 +183,23 @@ our sub to-csv-data(Rakuish::Data::Table $table --> Str) is export {
 }
 
 our sub open-data(Rakuish::Sys $sys, Str $path, Bool :$raw = False,
-                  Bool :$allow-external = False) is export {
+                  Bool :$allow-external = False,
+                  :%csv-options = {}) is export {
     my Str $ext = $path.IO.extension.lc;
+    # 0.69 方言选项只在「.csv + 显式授权」时有意义；其余组合明确拒绝，
+    # 不静默忽略（否则拼错开关会以为生效了）。
+    X::Rakuish::Unsupported.new(
+        :detail('CSV 方言选项只在 .csv 且显式 :allow-external 时可用（默认路径仍由 Raku 解析器读取）')
+    ).throw if %csv-options.elems
+              && !($allow-external && $ext eq 'csv');
     # 显式授权时 Parquet / CSV 走受控 DuckDB 外部访问（V-152 / V-160）。
     # 路径一律先经 Sys.resolve；Agent 的 op 白名单不暴露这个开关。
     if $allow-external && ($ext eq 'parquet' || $ext eq 'pq' || $ext eq 'csv') {
         my Str $abs = $sys.resolve($path).Str;
         return with-duckdb(-> $db {
-            $ext eq 'csv' ?? $db.read-csv($abs) !! $db.read-parquet($abs)
+            $ext eq 'csv'
+                ?? $db.read-csv($abs, :%csv-options)
+                !! $db.read-parquet($abs)
         });
     }
     # 二进制 Parquet 没有「按文本读取」的退路，必须显式开启。
@@ -210,8 +220,13 @@ our sub open-data(Rakuish::Sys $sys, Str $path, Bool :$raw = False,
 
 our sub save-data(Rakuish::Sys $sys, Str $path, $value,
                   Bool :$pretty = True,
-                  Bool :$allow-external = False) is export {
+                  Bool :$allow-external = False,
+                  :%csv-options = {}) is export {
     my Str $ext = $path.IO.extension.lc;
+    X::Rakuish::Unsupported.new(
+        :detail('CSV 方言选项只在 .csv 且显式 :allow-external 时可用')
+    ).throw if %csv-options.elems
+              && !($allow-external && $ext eq 'csv');
     my Bool $external-format = $ext eq 'parquet' || $ext eq 'pq' || $ext eq 'csv';
     if $external-format && $allow-external {
         my $table = $value ~~ Rakuish::Data::Table
@@ -220,7 +235,8 @@ our sub save-data(Rakuish::Sys $sys, Str $path, $value,
         my Str $abs = $sys.resolve($path).Str;
         with-duckdb(-> $db {
             export-table($db, $table, $abs,
-                         $ext eq 'csv' ?? 'csv' !! 'parquet')
+                         $ext eq 'csv' ?? 'csv' !! 'parquet',
+                         :%csv-options)
         });
         return True;
     }

@@ -11,12 +11,13 @@
 > REPL 交互体验设计见 [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md)，
 > Cursor / worker 设计见 [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md)，
 > CSV / 补全设计见 [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md)，
+> CSV 方言 / describe / 补全增强见 [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md)，
 > 下一阶段路线见 [`docs/ROADMAP-2026-11-11.md`](docs/ROADMAP-2026-11-11.md)，
 > 数据引擎设计见 [`docs/DESIGN-DATA-ENGINE.md`](docs/DESIGN-DATA-ENGINE.md)，
 > 审计关闭状态见 [`docs/AUDIT-STATUS-2026-11-11.md`](docs/AUDIT-STATUS-2026-11-11.md)，
 > **完整使用手册见 [`docs/MANUAL.md`](docs/MANUAL.md)**。
 
-当前版本：**`0.68.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.69.0`**（以 `META6.json` 为准，`api = 3`）。
 
 ---
 
@@ -345,6 +346,26 @@ save-data('out.csv', $t, :allow-external);          # COPY ... FORMAT CSV, HEADE
 $db.query('select * from sa|')                      # Tab → sales
 ```
 
+**0.69 数据剖析与方言**（设计见 [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md)）：
+
+- **CSV 方言**：`:csv-options({ delimiter => ';' })` 等 7 个白名单选项；
+  读路径全部 `?` 绑定，写路径只拼校验过的字面量。只在 `.csv` +
+  `:allow-external` 时生效，默认文本路径不变（V-162）。
+- **describe 值 API**：`describe [表名]` / `describe($table)` 返回结构化 Table
+  （`name/type/nullable/non_null/distinct/total/sample`），可继续 `.where` /
+  `.to-json`；`Table.describe` 与 `Engine.describe` 列集合一致（V-163）。
+- **补全增强**：表别名前缀 `s.am` → `s.amount`、关键字跟随大小写
+  `SEL` → `SELECT`。**不做 SQL AST 解析**（V-164 / ADR-0006 §4）。
+- 顺手修了一个 0.68 之前的名字解析缺陷：REPL 里裸写 `open-data('x.csv')`
+  曾解析到需要 `$sys` 的底层函数，现在正确落到 DSL 版本（V-165）。
+
+```raku
+my $t = open-data('semi.csv', :allow-external,
+                  :csv-options({ delimiter => ';', header => False }));
+describe($t)                      # 列摘要 Table，不是文本报告
+describe('sales')                 # 需先 open-db(...)
+```
+
 默认只读、默认 `enable_external_access=false`；SQL 文件访问不能绕过 `Sys` root。
 Agent 的 `sql_query` 默认关闭；显式 `--allow-sql --db` 后才开放参数化只读查询。
 
@@ -506,9 +527,10 @@ lib/Rakuish/
   Result.rakumod       Result / Stat / WriteResult / 异常族
   Result/Renderer.rakumod  多格式渲染（text/json/markdown）
   Data.rakumod         open/save + JSON/CSV/Parquet（显式 :allow-external）
-  Data/Table.rakumod   Table（值方法/schema/types/渲染/batches）
+  Data/Table.rakumod   Table（值方法/schema/types/describe/渲染/batches）
   Data/Cursor.rakumod  惰性查询游标（batches/rows/take/close）
-  Data/Engine.rakumod  引擎角色（query :max-rows / cursor / read-write parquet·csv）
+  Data/CsvOptions.rakumod CSV 方言白名单 / 绑定与字面量生成（纯函数）
+  Data/Engine.rakumod  引擎角色（query/cursor/describe/read-write parquet·csv）
   Data/Engine/DuckDB.rakumod / SQLite.rakumod  可选引擎
   Data/Pager.rakumod   explore 结构化分页
   DSL.rakumod          短 sub + 会话绑定 + cmd 桥
@@ -517,7 +539,7 @@ lib/Rakuish/
   REPL/Keymap.rakumod  Vi/Helix 模态语义 + 行编辑器子类 + 键位预设
   REPL/Hints.rakumod   上下文提示（纯函数）
   REPL/Plugins.rakumod 显式本地 Raku 插件（默认 off）
-  REPL/SqlComplete.rakumod SQL 上下文补全（纯函数，读 Engine 元数据）
+  REPL/SqlComplete.rakumod SQL 上下文补全（纯函数，别名/前缀列/大小写风格）
   REPL/Session.rakumod REPL 会话：求值、续行、渲染、`_`/`Out`、声明持久、配置/hooks
   REPL/Shell.rakumod   日常命令薄层（cd/ls/cat/rm/...，只翻译成 Sys 调用）
   Sandbox.rakumod      op 白名单 / token / exec 白名单 / 上限 / 审计
@@ -525,7 +547,7 @@ lib/Rakuish/
   Agent/Server.rakumod 传输层（JSONL / TCP / 常驻多客户端 / worker 开关）
   Agent/Worker.rakumod 连接级 worker（JSONL 转发 / OS 硬取消 / 监督审计）
   Incomplete.rakumod   纯 Raku 的多行续行判定
-t/01…23                语义、入口、shell 观感、数据层、分页、界面与计时、Agent、Parquet、类型持久/glob、模态/hints/插件、Cursor、worker、CSV、SQL 补全（双平台）
+t/01…25                语义、入口、shell 观感、数据层、分页、界面与计时、Agent、Parquet、类型持久/glob、模态/hints/插件、Cursor、worker、CSV、SQL 补全、CSV 方言、describe/补全增强（双平台）
 t/51 / t/52            元数据护栏、全模块 require 冒烟
 ```
 

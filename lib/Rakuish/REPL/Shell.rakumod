@@ -17,7 +17,7 @@ has IO::Path $.prev-cwd;
 
 my constant COMMANDS = <
     cd pwd clear history set jobs which alias unalias config hook explore ls cat rm mkdir cp mv stat echo head tail export unset touch
-    glob grep wc help perf read write append exec env open ls-table open-data save-data
+    glob grep wc help perf read write append exec env open ls-table open-data save-data describe
 >;
 
 # ── 分词：空格 + 单/双引号 + 反斜杠转义 ─────────────────────────────
@@ -394,7 +394,7 @@ method usage(Str $cmd --> Str) {
           --json        输出结构化 JSON（name/type/size/modified/path）
         USAGE
         }
-        when 'open' { "用法: open [--raw] [--external] 文件\n  .json → Record/Table；.csv → Table；.parquet/.pq → Table（必须 --external）；其它按文本" }
+        when 'open' { "用法: open [--raw] [--external] 文件\n  .json → Record/Table；.csv → Table；.parquet/.pq → Table（必须 --external）；其它按文本\n  CSV 方言参数只在 Raku 层：open-data(path, :allow-external, :csv-options(...))" }
         when 'cat' { "用法: cat 文件...\n  原样输出文件内容" }
         when 'head' { "用法: head [-n N] 文件\n  输出前 N 行（默认 10）" }
         when 'tail' { "用法: tail [-n N] 文件\n  输出后 N 行（默认 10）" }
@@ -420,8 +420,9 @@ method usage(Str $cmd --> Str) {
         when 'exec' { "用法: exec 程序 [参数...]\n  argv-only，不经过 shell；返回 Result" }
         when 'env' { "用法: env\n  显示会话环境变量（KEY=VALUE）" }
         when 'ls-table' { "用法: ls-table [路径]\n  返回 Rakuish::Data::Table（name/type/size/modified/path）" }
-        when 'open-data' { "用法: open-data 文件 [--raw] [:allow-external]\n  .parquet/.pq 需 :allow-external（经 Sys root 校验，Agent 不开放）" }
-        when 'save-data' { "用法: save-data 文件 值 [:allow-external]\n  按扩展名写 JSON/CSV/Parquet，其它写文本" }
+        when 'open-data' { "用法: open-data 文件 [--raw] [:allow-external] [:csv-options]\n  .parquet/.pq 需 :allow-external；.csv + :allow-external 可传 delimiter/quote/escape/header/skip/all-varchar/nullstr" }
+        when 'save-data' { "用法: save-data 文件 值 [:allow-external] [:csv-options]\n  按扩展名写 JSON/CSV/Parquet；写出方言仅支持 delimiter/quote/escape/header/nullstr" }
+        when 'describe' { "用法: describe [表名]\n  返回结构化 Table（name/type/nullable/non_null/distinct/total/sample）\n  无参数摘要上一格 Table；有参数需先 open-db(...)" }
         when 'perf' { "用法: perf [N]\n  显示最近 N 格耗时（默认 10，上限 200）与平均/最慢；耗时由 prompt 同源数据记录" }
         when 'help' { "用法: help [命令]\n  不带参数列出全部内置命令；带命令显示该命令帮助" }
         default { '' }

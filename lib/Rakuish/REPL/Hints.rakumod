@@ -17,6 +17,8 @@ my constant SESSION-HINTS = %(
     'plugin'  => 'plugin list | load PATH | unload NAME | info NAME（需 config set plugins on）',
     'hint'    => 'hint [输入行] 查看上下文提示；config set hints on|off',
     'history' => 'history 显示本会话输入；!! / !N / !$ 重跑历史',
+    'describe' => 'describe [表名] 返回列摘要 Table；无参数摘要上一格 Table，表名需先 open-db(...)',
+    'open-data' => 'open-data 文件 :allow-external :csv-options({ delimiter => ";" })；方言只在 Raku 层',
 );
 
 sub hint-for(Str $line, :$shell, :$registry --> Str) is export {

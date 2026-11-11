@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**0.68.0**（API v3）
+适用版本：**0.69.0**（API v3）
 
 本文是使用手册；规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
 [`HANDOFF.md`](../HANDOFF.md)。Rakuish 不是 bash 兼容层：**命令是 Raku，
@@ -142,6 +142,8 @@ TTY 下使用 `Terminal::LineEditor`：
 - Tab 补全命令、路径、`help <cmd>`
 - 0.68 起在 `$db.query('...')` / `$db.cursor('...')` 的 SQL 字符串里，
   Tab 还会补关键字 / 表名 / 列名（见下「SQL 上下文补全」）
+- 0.69 起支持表别名前缀（`s.am` → `s.amount`）与关键字大小写跟随
+  （`SEL` → `SELECT`）；仍不解析 SQL AST
 - 历史文件 `~/.rakuish-history`
 
 ### 编辑模式与 hints（0.66 / ADR-0003）
@@ -277,8 +279,9 @@ set +e     # 关闭
 | `unset KEY...` | 删会话 env |
 | `help [cmd]` / `help --find TEXT` | 帮助 / 搜索 usage |
 | `jobs` | 后台任务表 |
-| `open [--raw] 文件` | JSON/CSV → Table；否则文本 |
+| `open [--raw] [--external] 文件` | JSON/CSV → Table；Parquet 需 `--external` |
 | `explore [路径]` | 结构化分页；无参数看上一格 |
+| `describe [表名]` | 列摘要 Table；无参数摘要上一格 Table，表名需 `open-db(...)` |
 | `hint [输入行]` | 上下文提示；不带参数查上一格 |
 | `plugin list\|load PATH\|unload NAME\|info NAME` | 本地 Raku 插件（默认关闭，见下文） |
 | `set -e/+e` | strict |
@@ -571,8 +574,53 @@ save-data('out.csv', $t, :allow-external);          # COPY ... FORMAT CSV, HEADE
 - 路径经 `Sys.resolve` root 校验，Agent 的 op 白名单不开放；与 Parquet
   共用同一套显式授权（V-152 / V-160）。
 - `Engine.read-csv(:max-rows)` 会下推 `LIMIT`；驱动错误统一为
-  `X::Rakuish::Data`。不做 CSV 方言参数、分区写出或按 schema 强制类型。
+  `X::Rakuish::Data`。不做分区写出或按 schema 强制类型。
 - 设计取舍见 [ADR-0005](ADR-0005-data-workbench.md) §2。
+
+### CSV 方言参数（0.69 / ADR-0006 §2）
+
+```raku
+my $t = open-data('semi.csv', :allow-external,
+                  :csv-options({ delimiter => ';', header => False,
+                                 skip => 1, 'all-varchar' => True }));
+save-data('out.csv', $t, :allow-external,
+          :csv-options({ delimiter => ';', header => False }));
+```
+
+| 选项 | 读 | 写 | 说明 |
+|---|---|---|---|
+| `delimiter` | ✅ | ✅ | 单字符，如 `';'`；分号合法 |
+| `quote` / `escape` | ✅ | ✅ | 单字符 |
+| `nullstr` | ✅ | ✅ | ≤64 字符，写出时映射为 `NULL '...'` |
+| `header` | ✅ | ✅ | Bool；`False` 写出时无表头 |
+| `skip` | ✅ | ❌ | 0..100000，写出时明确拒绝 |
+| `all-varchar` | ✅ | ❌ | Bool，写出时明确拒绝 |
+
+- 未知键明确报错（拼错 `delimeter` 会被发现），不静默忽略。
+- 读路径选项全部 `?` 参数绑定，值不进 SQL；写路径是 `COPY` 字面量，
+  先过字符校验（不接受单引号 / 反斜杠 / 换行 / NUL）。
+- **方言只在 Raku 层**：Shell `open --external` 不做第二套参数语法；
+  必须 `.csv` + `:allow-external`，否则明确拒绝。默认文本路径不变。
+- 空选项生成的 SQL 与 0.68 完全一致；路径仍经 `Sys.resolve`，Agent 不开放。
+
+### describe 值 API（0.69 / ADR-0006 §3）
+
+```raku
+my $t = open-data('sales.csv', :allow-external);
+describe($t).where({ .<nullable> })       # 摘要本身也是 Table
+describe('sales')                         # 需先 open-db(...)
+describe                                  # 会话命令：无参数摘要上一格 Table
+```
+
+- 返回结构化 Table，列固定为
+  `name / type / nullable / non_null / distinct / total / sample`；不是文本报告，
+  可继续 `.where` / `.sort-by` / `.to-json`。`:sample(N)` 控制样例值个数（0..20）。
+- `Engine.describe` 是角色默认实现，只调用 `schema()` / `query()`，DuckDB 与
+  SQLite 都可用；聚合失败时该列统计留空，不编造数字。
+- 表名只允许字母 / 数字 / 下划线且不以数字开头（防注入）；未注册 Engine 时
+  表名形态明确报错并提示 `open-db(...)`。
+- 不承诺大表 `count(distinct ...)` 的性能，可用既有查询超时限制。
+
 
 ### SQL 上下文补全（0.68）
 
@@ -581,7 +629,11 @@ save-data('out.csv', $t, :allow-external);          # COPY ... FORMAT CSV, HEADE
 字符串上下文，从 `tables()` / `schema()` 取元数据补表名 / 列名 / 关键字。
 
 - 只识别 `'...'` / `"..."` 字符串，且调用名是 `query/cursor/execute/sql(...)`
-  （不解析 `q[...]`、heredoc 或 SQL AST）。
+  等白名单（不解析 `q[...]`、heredoc 或 SQL AST）。
+- 0.69：`from sales s` / `join users as u` 建立别名映射，`s.am` 只补该表的列；
+  关键字按片段大小写输出（`SEL` → `SELECT`、`Sel` → `Select`）。
+- **SQL AST 级补全明确不做**（ADR-0006 §4）：不引解析器依赖、两引擎方言不同、
+  Tab 热路径不划算。
 - 纯函数、只读元数据；驱动缺失 / 库被锁时安静退化，不让 Tab 崩 REPL。
 - 原 Shell 补全（命令名 / 路径 / help 参数）完全不变；非 TTY 不触发。
 - 见 [ADR-0005](ADR-0005-data-workbench.md) §3 / SPEC V-161。
@@ -797,7 +849,14 @@ raku bin/rakuish-agent --root /work --token SECRET --mode tcp --serve --worker
   游标一次性、单连接，无事务一致性快照
 - SQL 驱动错误统一为 `X::Rakuish::Data`；只读 / 沙箱 / 超时异常原样抛
 - `--worker` 默认关闭；开启后超时会 kill 整个连接进程并断连，不保证杀孙进程
-- Parquet / CSV 的 `:allow-external` 是 V-129 的两个显式例外，Agent 不开放
+- Parquet / CSV 的 `:allow-external` 是 V-129 的两个显式例外，Agent 不开放；
+  0.69 的 CSV 方言只是给这两个例外加选项，不新增第三个例外
+- CSV 方言选项只在 Raku 层；Shell 薄层不解析方言；写路径不支持 `skip` /
+  `all-varchar`，不承诺编码 / 多行字段精细控制
+- `describe` 返回结构化 Table，无 Engine 时表名形态报错；大表统计不承诺性能
+- SQL 补全不解析 AST（V-908），不识别 `q[...]` / heredoc；别名是词法启发式
+- REPL 的 `open-data` / `save-data` 解析到 DSL 版本（V-165 修复）；脚本里
+  显式调 `Rakuish::Data::open-data($sys, ...)` 仍可用
 - SQL 补全只识别引号字符串 + 元数据启发式；不做 SQL AST 级补全或方言参数
 
 ---
@@ -848,7 +907,7 @@ $sys.cd / get-env / set-env / env / resolve / try-op
 # Data
 ls-table / open-data / save-data
 Table: where/get/select/sort-by/first/last/limit/offset/each/count/
-       sum/mean/min/max/distinct/join/schema/column-type/
+       sum/mean/min/max/distinct/join/schema/describe/column-type/
        to-text/to-json/to-markdown
 
 # Engine

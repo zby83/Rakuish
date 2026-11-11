@@ -22,7 +22,7 @@ use Rakuish::Agent::Server;
 use Rakuish::Agent::Worker;
 use Rakuish::Sys;
 
-my constant VERSION = '0.68.0';   # 与 META6.json 同步
+my constant VERSION = '0.69.0';   # 与 META6.json 同步
 
 sub help-text(--> Str) {
     q:to/END/

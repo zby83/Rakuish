@@ -1,7 +1,7 @@
 # Rakuish 数据引擎设计（DuckDB / SQLite / Table）
 
 - **日期**：2026-11-11
-- **当前版本**：`0.68.0`
+- **当前版本**：`0.69.0`
 - **问题**：数据化 / 结构化层能否用 SQLite 或 DuckDB？以后想做成类似 IPython 的数据环境，应该怎么设计？
 - **结论**：**能，而且应该用；但 DuckDB 当分析引擎，SQLite 只在需要事务型应用状态时用；不要让 SQL 绕过 Sandbox。**
 - **参考**：
@@ -12,15 +12,17 @@
   - [Securing DuckDB](https://duckdb.org/docs/1.4/operations_manual/securing_duckdb/overview)
   - [DB::DuckDB](https://gitee.com/skyter10086/DB-DuckDB)、[Alien::Libduckdb](https://raku.land/zef:skyter10086/Alien::Libduckdb)
 
-> **0.40–0.68 已落地**：`Data::Engine` 角色 + DuckDB/SQLite 适配器；默认只读、
+> **0.40–0.69 已落地**：`Data::Engine` 角色 + DuckDB/SQLite 适配器；默认只读、
 > DuckDB 默认 `enable_external_access=false`；`open-db`、事务、查询超时、`_`/`Out`、
 > Agent `sql_query` 和 `explore` 均已实现；0.64 加了 Parquet 读写（显式授权）、
 > `LIMIT` 下推 / `batches` / 渲染上限与统一错误模型；0.67 加了真正的流式
-> `Engine.cursor()`（DuckDB `:stream` / SQLite 逐行）与连接级 worker 硬取消
-> （后者见 [ADR-0004](ADR-0004-cursor-worker.md)）；0.68 把 CSV 纳入同一套
-> 显式外部访问模型，并接入 Engine 元数据驱动的 SQL 上下文补全
-> （[ADR-0005](ADR-0005-data-workbench.md)）。
-> 仍待做的是**真正的流式 Cursor**（Table 本身仍物化）和可取消 worker。
+> `Engine.cursor()`（DuckDB `:stream` / SQLite 逐行）、连接级 worker 硬取消
+> （[ADR-0004](ADR-0004-cursor-worker.md)）；0.68 把 CSV 纳入同一套显式外部
+> 访问模型并接入 SQL 上下文补全（[ADR-0005](ADR-0005-data-workbench.md)）；
+> 0.69 加了 CSV 方言白名单、`describe()` 值 API 与补全启发式增强
+> （[ADR-0006](ADR-0006-data-profile.md)）。
+> `Table` 本身仍是物化值（惰性查询走 `cursor()`）；可恢复 / 事务一致性游标与
+> SQL AST 级补全明确不做。
 
 ---
 
@@ -297,6 +299,10 @@ SQL
   DuckDB `read_csv_auto` / `COPY FORMAT CSV`，与 Parquet 共用 `export-table`
   导出流程；默认文本路径不变（V-160）。`REPL::SqlComplete` 读 `tables()` /
   `schema()` 补关键字 / 表名 / 列名（V-161）。
+- 0.69：`Data::CsvOptions` 白名单（读路径 `?` 绑定、写路径校验过的字面量）；
+  `Table.describe` 与角色默认 `Engine.describe` 统一列集合；`SqlComplete`
+  支持别名 / 表前缀列 / 大小写风格；Session 改 `need Rakuish::Data` 修掉
+  REPL 同名导出覆盖（V-162…165 / ADR-0006）。
 
 ### 下一步
 
@@ -308,7 +314,11 @@ SQL
 4. ✅ ~~CSV 的受控外部读取~~：0.68 已交付（V-160），与 Parquet 共用授权。
 5. **可恢复 / 事务一致性游标**：**不做**（ADR-0005 §4）—— 驱动不暴露可滚动
    游标或 CHECKPOINT，OFFSET 模拟会重复 / 漏行。
-6. **CSV 方言参数**：显式 `:delimiter` / 编码 / 多行字段控制，按需求排期。
+6. ✅ ~~CSV 方言参数~~：0.69 已交付 7 项白名单（V-162）；编码 / 多行字段
+   精细控制仍不做，方言只在 Raku 层。
+7. **SQL AST 级补全**：**不做**（ADR-0006 §4）—— 不引解析器依赖，启发式
+   别名 / 前缀列已覆盖主要场景。
+8. **可恢复 / 事务一致性游标**：**不做**（同上）。
 
 ---
 

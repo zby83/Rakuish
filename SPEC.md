@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.68.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.69.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -250,7 +250,8 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
   由受控的 `:!safe` 引擎执行。**Agent 的 op 白名单不暴露该开关**，
   引擎默认 `enable_external_access=false` 不变。这是 V-129「只经 Sys」在
   显式授权下的例外；0.68 起 CSV 纳入同一模型（V-160），Parquet / CSV 是
-  **全部**例外，不扩大到 Agent、不开放任意 SQL 文件函数。
+  **全部**例外，不扩大到 Agent、不开放任意 SQL 文件函数。0.69 的 CSV 方言
+  参数（V-162）只是给这两个例外加选项，不新增第三个例外。
 - `Engine.query(:$max-rows)` 把 `LIMIT` 下推进 SQL，在物化前截断；
   DuckDB / SQLite 一致。`Table.batches(:size)` 返回惰性分批 `Seq`；
   `to-text` / `to-markdown` / `to-json(:$max-rows)` 是展示上限
@@ -399,6 +400,59 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
   命令等第二套语法；SQL 仍是字符串参数。
 - 测试：`t/23-sql-complete.t`（30 断言：上下文识别、关键字/表名/列名、
   完整替换行与 tail、异常退化、Session 联动、Shell 回退、open-db 注册链路）。
+
+**V-162**：CSV 方言参数（0.69，[ADR-0006](docs/ADR-0006-data-profile.md) §2）：
+
+- `open-data` / `save-data` 增加 `:%csv-options`，`Data::CsvOptions` 是纯函数
+  白名单：`delimiter` / `quote` / `escape` / `nullstr` / `header` / `skip` /
+  `all-varchar`。未知键明确抛 `X::Rakuish::Unsupported`，不静默忽略。
+- **读路径**：选项一律写成 `name => ?` 并用参数绑定，值不进 SQL 字符串；
+  选项名只来自常量表。**写路径**：`COPY` 选项不支持绑定，字面量须先过
+  「单字符可打印 ASCII / 长度 ≤64、不含单引号、反斜杠、换行、NUL」校验；
+  `skip` / `all-varchar` 在写路径明确拒绝，不假装生效。
+- 方言选项**只在 Raku 层**且必须 `.csv` + `:allow-external`；默认路径仍走
+  `Sys.read` / `Sys.write` + Raku 解析器（V-129）。空选项生成的 SQL 与 0.68
+  逐字一致。Shell 薄层 `open --external` 不做第二套参数语法。
+- 路径仍经 `Sys.resolve` root 校验；Agent 的 `OPS` 白名单不变、不新增 op。
+- **不承诺**：编码 / 多行字段精细控制、按 schema 强制类型、分区写出。
+- 测试：`t/24-csv-dialect.t`（57 断言：白名单纯函数、注入拒绝、方言往返、
+  默认行为不变、Agent 白名单、REPL 链路）。
+
+**V-163**：`describe` 值 API（0.69，ADR-0006 §3）：
+
+- `Table.describe(:$sample)` 与 `Engine.describe(Str $table, :$sample)` 都返回
+  **Table**，列集合固定为 `name/type/nullable/non_null/distinct/total/sample`；
+  不返回文本报告，可继续组合。
+- `Engine.describe` 是**角色默认实现**，只依赖契约里的 `schema()` / `query()`
+  聚合（`count(*)` / `count(col)` / `count(distinct col)`），因此 DuckDB /
+  SQLite 与第三方引擎自动获得。表名限定 `[A-Za-z_][A-Za-z0-9_]*` 并加双引号；
+  单列聚合失败时该列统计留空、整表不失败、不编造数字。
+- DSL `describe($value)`：Table → 值摘要；Str → 当前会话 Engine 的表摘要；
+  其它类型明确抛 `X::Rakuish::Unsupported`。REPL `describe [表名]` 是会话
+  命令（与 `hint` / `plugin` / `perf` 同级，**不是 `%magic`**）：无参数取上一格
+  成功值（Table 直接摘要，否则列出 `tables()`），有参数需已注册 Engine。
+- **不承诺**：大表 `count(distinct ...)` 性能（可用既有查询超时限制）、
+  文本直方图、关联分析。
+- 测试：`t/25-describe-complete.t`（69 断言）。
+
+**V-164**：SQL 上下文补全增强（0.69，ADR-0006 §4）：
+
+- 在 V-161 启发式上增加：`from sales s` / `join users as u` 的**别名映射**；
+  `s.am` 前缀只补 `sales` 的列且不塞关键字，返回完整替换行 `s.amount`；
+  关键字大小写跟随输入片段（`SEL` → `SELECT`、`Sel` → `Select`）；扩展调用名。
+- 仍**不解析 SQL AST**：不引解析器依赖、不处理 `q[...]` / heredoc、不承诺
+  方言完整性；所有 Engine 元数据调用继续包在 `try` 里优雅退化。
+- 理由见 ADR-0006 §4：DuckDB / SQLite 方言不同、Tab 热路径成本不划算、
+  启发式已覆盖主要场景。SQL AST 级补全列为 V-908「不做」。
+
+**V-165**：REPL 的 `open-data` / `save-data` 名字解析（0.69，缺陷修复）：
+
+- `REPL::Session` 同时 `use Rakuish::DSL` 与 `use Rakuish::Data` 时，后者导出的
+  同名 sub（带 `$sys` 首参）会覆盖 DSL 版本，导致文档示例的单参数形态在
+  EVAL 里报参数错误。Session 内部只用全限定名，故改为 `need Rakuish::Data`。
+- 此后 REPL 中 `open-data('x.csv')` / `save-data('x.csv', $t)` 解析到 DSL 的
+  会话级版本；`Rakuish::Data::open-data($sys, ...)` 仍可供脚本显式调用。
+- 测试：`t/24-csv-dialect.t` 的 V-165 回归段。
 
 **V-126**：REPL 对常见返回值做 shell 习惯的展示，而不是一律 `.raku`：
 
@@ -563,7 +617,8 @@ exec 白名单的绝对路径必须 canonicalize 后精确匹配，不能只比 
 | V-904 | `class` / `role` / `grammar` 的跨格持久 | 已实现（0.65，V-153）；类型对象身份不跨格 |
 | V-905 | worker 派生孙进程的强杀、跨连接状态共享、可恢复/事务一致性游标 | 不做（无 job object / 进程组；见 V-158、V-159 边界） |
 | V-906 | 持久求值器 / 常驻编译单元 | 不做（现有声明缓存已覆盖主要场景；换底座须独立 ADR，且仍禁止历史重放） |
-| V-907 | CSV 方言参数、SQL AST 级补全 | 后续按需求排期；当前是启发式（ADR-0005 §4） |
+| V-907 | CSV 方言参数 | 已实现（0.69，V-162 / ADR-0006 §2）；不做编码 / 多行字段精细控制 |
+| V-908 | SQL AST 级补全 | 不做（ADR-0006 §4）：不引解析器依赖，启发式已覆盖主要场景 |
 
 ---
 

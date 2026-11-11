@@ -16,6 +16,7 @@ use Rakuish::Sys;
 use Rakuish::Result;
 use Rakuish::Command;
 need Rakuish::Data;
+need Rakuish::Data::Table;
 need Rakuish::Data::Engine::DuckDB;
 need Rakuish::Data::Engine::SQLite;
 
@@ -51,14 +52,34 @@ our sub cat(|c)    is export { session().read(|c) }
 our sub echo(*@args) is export { @args.join(' ') }
 
 our sub open-data($path, Bool :$raw = False,
-                  Bool :$allow-external = False) is export {
+                  Bool :$allow-external = False,
+                  :%csv-options = {}) is export {
     Rakuish::Data::open-data(session(), $path.Str, :$raw,
-                             :$allow-external);
+                             :$allow-external, :%csv-options);
 }
 our sub save-data($path, $value, Bool :$pretty = True,
-                  Bool :$allow-external = False) is export {
+                  Bool :$allow-external = False,
+                  :%csv-options = {}) is export {
     Rakuish::Data::save-data(session(), $path.Str, $value, :$pretty,
-                             :$allow-external);
+                             :$allow-external, :%csv-options);
+}
+
+# 0.69 / ADR-0006 §3：describe 是值 API —— Table 走纯值摘要，表名走会话
+# Engine 的元数据摘要；两者都返回 Table，可继续组合。脚本里没有 REPL 会话时
+# 表名形态明确报错，不静默返回空表。
+our sub describe($value, Int :$sample = 3) is export {
+    return $value.describe(:$sample) if $value ~~ Rakuish::Data::Table;
+    if $value ~~ Str {
+        my $sess = try { $*RAKUISH-SESSION };
+        my $engine = $sess.defined ?? (try { $sess.engine }) !! Nil;
+        X::Rakuish::Unsupported.new(
+            :detail('describe 表名需要先在 REPL 里 open-db(...) 注册会话 Engine')
+        ).throw unless $engine.defined;
+        return $engine.describe($value.Str, :$sample);
+    }
+    X::Rakuish::Unsupported.new(
+        :detail('describe 只接受 Table 值，或已注册 Engine 的表名')
+    ).throw;
 }
 
 our sub open-db($path = ':memory:', Str :$engine = 'duckdb',

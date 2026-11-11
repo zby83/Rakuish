@@ -1,8 +1,9 @@
 unit module Rakuish::REPL::SqlComplete;
 
-# Rakuish::REPL::SqlComplete —— SQL 字符串上下文补全（0.68 / ADR-0005 §3）。
+# Rakuish::REPL::SqlComplete —— SQL 字符串上下文补全
+# （0.68 / ADR-0005 §3；0.69 增强 / ADR-0006 §4）。
 #
-# 纯函数：无文件 I/O、无进程、不解析 SQL AST、不碰 $*OUT。
+# 纯函数：无文件 I/O、无进程、**不解析 SQL AST**、不碰 $*OUT。
 # 只在「光标位于 '...' / "..." 字符串内，且该字符串是 query/cursor/execute/
 # sql(...) 的参数」时给出候选；其它输入一律返回空，让 Shell 补全原样工作。
 #
@@ -10,18 +11,68 @@ unit module Rakuish::REPL::SqlComplete;
 # 优雅退化成「没有补全」，绝不让 Tab 把 REPL 弄崩。
 #
 # 返回的是**完整替换行**（与 Shell.completions 的约定一致），不是词后缀。
+#
+# 0.69 明确不做 SQL AST 级补全：引解析器会拖住核心安装、DuckDB/SQLite 方言
+# 不同、Tab 热路径不划算。这里只做启发式增强（别名、表前缀列、大小写风格）。
 
 my constant KEYWORDS = <
     select from where group by order having limit offset join left right inner
     outer on as and or not null is in like between asc desc distinct count sum
     avg min max insert into values update set delete create table describe show
-    with union all
+    with union all case when then else end cast coalesce nullif round abs lower
+    upper length trim substr date interval exists using natural cross full
 >;
 
-my constant CALLS = <query cursor execute sql sql_query read-csv write-csv>;
+my constant CALLS = <
+    query cursor execute sql sql_query sql-query query-sql
+    read-csv read_csv write-csv write_csv
+    read-parquet read_parquet write-parquet write_parquet
+>;
+
+# 别名解析的停用词：这些词出现在表名后时是子句，不是别名。
+my constant STOP = <
+    where join left right inner outer full cross natural on group order having
+    limit offset union and or select set with by asc desc as using values
+    insert update delete from lateral qualify when then else
+>;
+
+# 把关键字按用户已输入的片段大小写风格输出：sel→select、SEL→SELECT、Sel→Select。
+sub style-keyword(Str $kw, Str $frag --> Str) {
+    return $kw unless $frag.chars && $frag ~~ /<[A..Z]>/;
+    return $kw.uc if $frag eq $frag.uc;
+    return $kw.substr(0, 1).uc ~ $kw.substr(1)
+        if $frag.substr(0, 1) eq $frag.substr(0, 1).uc;
+    $kw
+}
+
+# from sales s / join users as u → { s => sales, u => users, sales => sales }。
+# 没有别名时表名自身也能作前缀（sales.）。纯词法，不做 SQL 解析。
+sub alias-map(Str $sql --> Hash) {
+    my @t = $sql.words;
+    my %map;
+    for @t.kv -> $i, $tok {
+        my Str $lead = $tok.lc.subst(/ ',' $ /, '');
+        next unless $lead eq 'from' || $lead eq 'join';
+        my Str $tbl = (@t[$i + 1] // '').subst(/ ',' $ /, '');
+        next unless $tbl.chars && $tbl ~~ /^ <[A..Za..z_]> <[A..Za..z0..9_ .]>* $/;
+        my Str $next = @t[$i + 2] // '';
+        my Str $alias = '';
+        if $next.lc eq 'as' {
+            $alias = @t[$i + 3] // '';
+        }
+        elsif $next.chars && !($next.lc (elem) STOP)
+              && $next ~~ /^ <[A..Za..z_]> \w* $/ {
+            $alias = $next;
+        }
+        %map{$tbl.lc} = $tbl;
+        %map{$alias.lc} = $tbl if $alias.chars;
+    }
+    %map
+}
 
 # 返回空 Hash 表示「不是 SQL 上下文」。
 # 命中时给出 frag（当前词）、word-start（该词在整行的起点）、mode、tail。
+# 0.69 额外给出 aliases（别名→表）与 alias-table（当前 `x.` 前缀指向的表）。
 our sub sql-context(Str $line, Int $pos --> Hash) is export {
     my Int $at = ($pos max 0) min $line.chars;
     my Str $prefix = $line.substr(0, $at);
@@ -58,17 +109,28 @@ our sub sql-context(Str $line, Int $pos --> Hash) is export {
     my Str $frag = $m.defined ?? ~$m[0] !! '';
     my Int $word-start = $at - $frag.chars;
 
-    # 最近关键字启发式：from/join 后面补表名，select/where/... 后面补列名。
+    # `s.am` → frag 是 am，前缀 s. 指向别名 s 对应的表；此时只补该表的列。
     my Str $pre = $sql.substr(0, $sql.chars - $frag.chars).lc;
+    my %aliases = alias-map($pre);
+    my $pm = $pre ~~ / (<[\w .]>+) '.' $/;
+    my Str $alias-table = '';
+    if $pm.defined {
+        my Str $key = (~$pm[0]).lc;
+        $alias-table = %aliases{$key} // '';
+    }
+
+    # 最近关键字启发式：from/join 后面补表名，select/where/... 后面补列名。
     my @tokens = $pre.words;
     my Str $last = @tokens.tail // '';
-    my Str $mode = $last eq 'from' | 'join' | 'into' | 'update' | 'table'
-                    | 'describe' ?? 'table'
-                !! ($last eq 'select' | 'where' | 'having' | 'on' | 'set'
-                    | 'by' | 'and' | 'or' || $pre.ends-with(',')) ?? 'column'
-                !! 'all';
+    my Str $mode = $alias-table.chars
+                    ?? 'column'
+                    !! $last eq 'from' | 'join' | 'into' | 'update' | 'table'
+                       | 'describe' ?? 'table'
+                    !! ($last eq 'select' | 'where' | 'having' | 'on' | 'set'
+                        | 'by' | 'and' | 'or' || $pre.ends-with(',')) ?? 'column'
+                    !! 'all';
 
-    %( :$frag, :$word-start, :$mode, :$sql,
+    %( :$frag, :$word-start, :$mode, :$sql, :%aliases, :$alias-table,
        tail => $line.substr($at) )
 }
 
@@ -84,12 +146,17 @@ sub table-names($engine --> List) {
     }).grep(*.chars).List
 }
 
-sub column-names($engine, Str $sql --> List) {
+sub column-names($engine, Str $sql, :@only --> List) {
     my @tables;
-    for $sql.lc.match(/ <|w> (from|join) \s+ (<[\w .]>+) /, :g) -> $hit {
-        @tables.push(~$hit[1]) if $hit[1].defined;
+    if @only.elems {
+        @tables = @only.List;
     }
-    @tables = table-names($engine).head(8) unless @tables.elems;
+    else {
+        for $sql.lc.match(/ <|w> (from|join) \s+ (<[\w .]>+) /, :g) -> $hit {
+            @tables.push(~$hit[1]) if $hit[1].defined;
+        }
+        @tables = table-names($engine).head(8) unless @tables.elems;
+    }
 
     my @out;
     for @tables.unique -> $name {
@@ -111,13 +178,23 @@ our sub sql-completions(Str $line, Int $pos, :$engine --> List) is export {
 
     my Str $frag = %c<frag>;
     my Str $mode = %c<mode>;
+    my Str $alias-table = %c<alias-table> // '';
     my @cand;
-    @cand.append(KEYWORDS.grep({ .starts-with($frag.lc) }))
-        if $frag.chars || $mode eq 'all';
 
-    if $engine.defined {
-        @cand.append(table-names($engine))  if $mode ne 'column';
-        @cand.append(column-names($engine, %c<sql>)) if $mode ne 'table';
+    # `s.am` 只补 s 指向那张表的列，不塞关键字 / 其它表名。
+    if $alias-table.chars {
+        @cand.append(column-names($engine, %c<sql>, :only([$alias-table])))
+            if $engine.defined;
+    }
+    else {
+        @cand.append(KEYWORDS.map({ style-keyword($_, $frag) })
+                              .grep({ .lc.starts-with($frag.lc) }))
+            if $frag.chars || $mode eq 'all';
+
+        if $engine.defined {
+            @cand.append(table-names($engine))  if $mode ne 'column';
+            @cand.append(column-names($engine, %c<sql>)) if $mode ne 'table';
+        }
     }
 
     my Str $head = $line.substr(0, %c<word-start>);
