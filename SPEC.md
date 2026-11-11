@@ -127,6 +127,12 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
 - `sql` 必须参数化 `params[]`；结果转 `Table`，再按 `max-rows` 截断。
 - 不开放 `sql_exec` / DDL；未知 op 仍 404，策略拒绝是 403。
 
+**V-135**：资源与递归边界：
+- `ls` 递归结果超过 `Sys.max-entries`（默认 100000）抛 `X::Rakuish::Limit`。
+- `write` 的原子临时文件使用 `spurt(:exclusive)`，不再可预测地覆盖已有临时文件。
+- `!` 命令的未闭合引号直接返回 127，不把残片当 argv 执行。
+- `peach` 是 DSL 的并行 map，`:degree` 控制并发度，结果保序。
+
 **V-126**：REPL 对常见返回值做 shell 习惯的展示，而不是一律 `.raku`：
 
 | 返回值 | 展示 |

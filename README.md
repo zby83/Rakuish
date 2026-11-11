@@ -10,7 +10,7 @@
 > 下一阶段路线见 [`docs/ROADMAP-2026-11-11.md`](docs/ROADMAP-2026-11-11.md)，
 > 数据引擎设计见 [`docs/DESIGN-DATA-ENGINE.md`](docs/DESIGN-DATA-ENGINE.md)。
 
-当前版本：**`0.45.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.46.0`**（以 `META6.json` 为准，`api = 3`）。
 
 ---
 
@@ -230,13 +230,16 @@ say read('a.txt');
 write('b.txt', 'hi', :atomic);
 for recent(7, 'md') -> $f { say $f.basename }
 
+# 并行 map（保序）；:degree 控制并发度
+my @sizes = peach(ls('docs'), { .s });
+
 # 想要「常用命令」就写个普通 sub，返回可组合的值——不用注册、不用改分支表
 sub todo-files { ls('.', :recursive).grep({ read($_) ~~ /'TODO'/ }) }
 ```
 
 导出：`ls / read / cat / write / append / stat / rm / cp / mv / mkdir / glob / exec /
 cd / pwd / cwd / resolve / env / get-env / set-env / unset-env / echo / try-op /
-timed / help / recent`。
+timed / peach / help / recent`。
 
 ### `Rakuish::Command` —— 命令注册表
 

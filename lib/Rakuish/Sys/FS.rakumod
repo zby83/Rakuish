@@ -13,6 +13,7 @@ use Rakuish::Data::Table;
 
 has Callable $.resolver = -> $p { $p ~~ IO::Path ?? $p !! $p.Str.IO };
 has Int $.max-bytes = 1024 * 1024;
+has Int $.max-entries = 100_000;
 
 method !resolve($p --> IO::Path) {
     my $r = $!resolver.($p);
@@ -115,7 +116,7 @@ method write($p, $data, Bool :$append = False, Bool :$atomic = True,
     my IO::Path $tmp = IO::Path.new($tmp-name);
     LEAVE { try $tmp.unlink if $tmp.e }
 
-    $tmp.spurt($bytes, :bin);
+    $tmp.spurt($bytes, :bin, :exclusive);
 
     my Bool $did-atomic = False;
     if $f.e {
@@ -164,7 +165,11 @@ method ls($p = '.', Bool :$all = False, Bool :$recursive = False,
     # shell `ls file` 会打印文件本身；这里保持同样习惯。
     return ($d,) unless $d.d;
     my $limit = $max-depth // ($recursive ?? Inf !! 1);
-    self!walk($d, 1, $limit, :$all, :$follow-symlinks)
+    my @entries = self!walk($d, 1, $limit, :$all, :$follow-symlinks);
+    X::Rakuish::Limit.new(
+        :detail("目录条目超限: {@entries.elems} > {$!max-entries} ({$d.Str})")
+    ).throw if $!max-entries > 0 && @entries.elems > $!max-entries;
+    @entries.List
 }
 
 method !walk(IO::Path $d, Int $depth, $limit,

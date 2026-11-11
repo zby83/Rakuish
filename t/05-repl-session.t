@@ -85,6 +85,11 @@ $loose.eval-line('set +e');
 nok $loose.eval-line('ls definitely-missing').ok, 'set +e 后普通失败仍返回错误';
 nok $loose.exit-requested, 'set +e 后不请求退出';
 
+my $bang = $loose.eval-line('! echo "unterminated');
+nok $bang.ok, '! 未闭合引号不执行';
+is $bang.code, 127, '! 未闭合引号返回 127';
+like $bang.err, /'引号'/, '! 未闭合引号有明确错误';
+
 # ── shell 习惯的裸路径参数：cd .. / ls .. / stat . ─────────────────
 my $sd = $*TMPDIR.IO.add("rakuish-shellish-{$*PID}");
 my $sd-sub = $sd.add('sub'); mkdir $sd; mkdir $sd-sub;

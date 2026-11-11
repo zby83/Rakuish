@@ -75,6 +75,23 @@ submethod TWEAK() {
 
 # ── `!` 的 argv 分词：只处理空格与引号，元字符一律原样当参数 ──────────
 # 不做 $VAR / * / ? / | / > / && / ; / heredoc / 命令替换。
+method !unclosed-quote(Str $s --> Bool) {
+    my Str $q = '';
+    my Bool $escape = False;
+    for $s.comb -> $ch {
+        if $escape { $escape = False; next }
+        if $q eq '' {
+            if $ch eq '\\' { $escape = True; next }
+            $q = $ch if $ch eq "'" || $ch eq '"';
+        }
+        else {
+            if $ch eq '\\' { $escape = True; next }
+            $q = '' if $ch eq $q;
+        }
+    }
+    $q ne '';
+}
+
 method !split-argv(Str $s --> List) {
     my @out;
     my Str $cur   = '';
@@ -416,9 +433,15 @@ method eval-line(Str $line --> Result) {
     if $t.starts-with('!') {
         my Str $next = $t.chars > 1 ?? $t.substr(1, 1) !! '';
         if $next ne '=' && $next ne '~' {
-            my @argv = self!split-argv($t.substr(1).trim);
-            return Result.new(:!ok, :code(127), :op<exec>,
-                              :err('! 后面没有命令')) unless @argv.elems;
+            my Str $cmdline = $t.substr(1).trim;
+            if self!unclosed-quote($cmdline) {
+                return self!strict-result(
+                    Result.new(:!ok, :code(127), :op<exec>,
+                               :err('! 命令的引号未闭合')));
+            }
+            my @argv = self!split-argv($cmdline);
+            return self!strict-result(Result.new(:!ok, :code(127), :op<exec>,
+                              :err('! 后面没有命令'))) unless @argv.elems;
             my $exe = @argv.shift;
             $!index = $!index + 1;
             @!history.push($line);

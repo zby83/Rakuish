@@ -133,6 +133,10 @@ is $sys.glob('sub?deep.txt').elems, 0,
 ok $sys.glob('**/*.txt').grep(*.basename eq 'deep.txt').elems >= 1,
    'globstar **/ 匹配任意深度';
 
+my $limited = Rakuish::Sys.new(:root($base), :cwd($base), :max-entries(2));
+throws-like { $limited.ls('.', :recursive) }, X::Rakuish::Limit,
+    '递归目录条目上限';
+
 # ── rm：dry-run / 递归 / 护栏 ─────────────────────────────────────────
 my $dry = $sys.rm('sub', :recursive, :dry-run);
 ok $dry.ok, 'rm :dry-run 返回 ok';

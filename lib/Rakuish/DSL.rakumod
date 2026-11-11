@@ -76,6 +76,10 @@ our sub open-db($path = ':memory:', Str :$engine = 'duckdb',
         }
     }
 }
+our sub peach(@items, &code, Int :$degree = 4) is export {
+    @items.hyper(:degree(($degree max 1)), :batch(1)).map(&code).List;
+}
+
 our sub write(|c)  is export { session().write(|c) }
 our sub append(|c) is export { session().append(|c) }
 our sub stat(|c)   is export { session().stat(|c) }

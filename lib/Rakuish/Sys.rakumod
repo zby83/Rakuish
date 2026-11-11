@@ -16,6 +16,7 @@ has IO::Path $.cwd  = $*CWD.IO;
 has IO::Path $.root;
 has %.env    = %*ENV.Hash;
 has Int  $.max-bytes = 1024 * 1024;
+has Int  $.max-entries = 100_000;
 has Rakuish::Sys::FS   $.fs;
 has Rakuish::Sys::Proc $.proc;
 
@@ -28,6 +29,7 @@ submethod TWEAK() {
     $!fs = Rakuish::Sys::FS.new(
         :resolver(-> $p { $self.resolve($p) }),
         :max-bytes($!max-bytes),
+        :max-entries($!max-entries),
     );
     $!proc = Rakuish::Sys::Proc.new(:max-bytes($!max-bytes));
 }
