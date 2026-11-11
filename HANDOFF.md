@@ -1,156 +1,369 @@
-# Rakuish 交接文档（API v3，0.61.0）
+# Rakuish 交接文档
 
-> 面向接手者。**想快速跑起来看 §2；想改代码看 §3–§5；提交前看 §6。**
-> 规格真值：[`SPEC.md`](SPEC.md) · 方向决策：[`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md)
-> · 原始设计：[`docs/DESIGN-RAKU-NATIVE.md`](docs/DESIGN-RAKU-NATIVE.md)
+- **版本**：`0.61.0`（API v3）
+- **日期**：2026-11-11
+- **面向**：接手开发者 / 下一个 AI
+- **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md)
 
-## 1. 这是什么
+---
 
-一个 **Raku 原生的命令与脚本环境**：REPL + 一套可编程的系统 API（文件 / 进程）。
-**不是 shell 实现**：没有 bash 子集、没有 `%magic`、没有 auto-shell。
+## 1. 一句话
 
-2026-11-09 的方向变更（0.29.0 → 0.34.0）把项目底座换了：
+Rakuish 是一个 **Raku 原生的命令、脚本与数据环境**：
 
-| 曾经（v2，已删除） | 现在（v3） |
-|---|---|
-| `!` 后面是自建 bash 子集（`Parser` / `Pipeline` / `Shell::*`） | `!` 只做 argv 分词，元字符原样当参数 |
-| `%magic` 第二套命令语言 | `%h<a>` 就是 Raku 哈希；REPL 元能力变成 `repl` 对象 + 快捷键 |
-| `$VAR` / `>` / `&&` / glob / heredoc 自建语义 | 用 Raku 本身表达 |
-| 自建 `Platform::Path` | `IO::Path` |
-| 独立 shell 引擎进程 + daemon | 没有；外部命令就是 OS 子进程 |
-| `Rakuish::V3::*` 与 v2 并行 | 已提升为顶层 `Rakuish::*`，`api = 3` |
+- REPL 里可以写 Raku，也可以用 shell 习惯的 `cd/ls/read/rm/...`；
+- 系统操作收敛到会话级 `Sys`，外部命令只接 argv；
+- 数据能力用 `Table` + DuckDB/SQLite，不把一切变成文本；
+- Agent 只接结构化 op，不接 shell 字符串。
 
-**v2 的 61 个模块、5 个入口、44 个测试、对拍/压测工具与相关文档已在 0.34.0 整体删除**
-（Git 历史里仍可查）。所以看到任何「`bin/rakuish-v2`」「`%magic`」「bash 对拍」的旧说法，
-一律视为过期。
+**它不是 bash，不是 POSIX，不是“Raku 写的 shell 模拟器”。**
+凡是看起来像“再补一个 bash 语义”的需求，先回到 ADR-0001。
 
-## 2. 第一小时
+---
+
+## 2. 当前基线（0.61.0）
 
 ```bash
-cd <repo>
-raku -Ilib t/01-sys-fs.t          # 单文件跑通
-bash tools/run-all.sh             # 全套；退出码 0 = 无问题
-raku bin/rakuish -e '1 + 1'       # 入口冒烟
-raku bin/rakuish                  # 交互（TTY）
+git clone <repo>
+cd rakuish
+raku -Ilib t/01-sys-fs.t     # 单文件
+bash tools/run-all.sh        # 全套
+zef install . --force-install
+rakuish --version            # 0.61.0
 ```
 
-环境：Rakudo/MoarVM，运行期依赖只有 `JSON::Fast`；`tools/env.sh` 负责把 raku 找出来
-（rakubrew 装的版本默认不在 PATH，而 `bin/rakuish` 的 shebang 是 `#!/usr/bin/env raku`）。
+| 项 | 当前值 |
+|---|---|
+| Windows 测试 | 16 个文件 / 879 条断言 |
+| Linux 测试 | `run-all.sh` 问题总数 0 |
+| `META6.api` | 3 |
+| 模块 provides | 19 |
+| 入口 | `bin/rakuish`、`bin/rakuish-agent` |
+| 可选依赖 | `DB::DuckDB`、`DB::SQLite` |
+| 核心依赖 | `JSON::Fast`、`Terminal::LineEditor` |
 
-## 3. 代码在哪
+**安装时如果 precomp 或 `rakuish.exe` 被锁**：先结束残留 `rakuish` / `rakudo`
+进程；Windows 上测试/交互进程可能持有 precomp 内存映射。不是代码 bug。
+
+---
+
+## 3. 架构地图
 
 ```text
-bin/rakuish              唯一入口：REPL / -e / 脚本 / --agent 转发 / help
-bin/rakuish-agent        Agent 入口（JSONL over stdio，或 --mode tcp 只绑 127.0.0.1）
+bin/rakuish
+  ├─ REPL 模式 ──> Rakuish::REPL::Session
+  │                  ├─ 输入分类（! / Shell 薄层 / Raku）
+  │                  ├─ 当前格 EVAL + 顶层状态扫描
+  │                  ├─ Shell 薄层（REPL/Shell）
+  │                  └─ 渲染 / 历史 / 配置 / hooks
+  ├─ -e / 脚本 ──> 同一个 Session（整份源码一个 cell）
+  └─ --agent ───> bin/rakuish-agent
+
 lib/Rakuish/
-  Sys.rakumod            会话对象：cwd/env/root + resolve 沙箱 + try-op + 委托 FS/Proc
-  Sys/FS.rakumod         文件 API（read/write/append/ls/stat/rm/cp/mv/mkdir/glob）
-  Sys/Proc.rakumod       进程 API（exec/spawn/wait/cancel，argv-only，真流式）
-  Result.rakumod         Result / Stat / WriteResult / X::Rakuish::* + render 门面
-  Result/Renderer.rakumod 多格式渲染（text / json / markdown；json 稳定键序）
-  Data.rakumod           open/save + JSON/CSV 数据层
-  Data/Table.rakumod     Table（where/get/select/sort-by；text/json/markdown）
-  Data/Engine.rakumod    数据引擎角色（query/execute/tables/schema/close）
-  Data/Engine/DuckDB.rakumod 可选 DuckDB 适配器（运行时 require DB::DuckDB）
-  Data/Engine/SQLite.rakumod 可选 SQLite 适配器（运行时 require DB::SQLite）
-  Data/Pager.rakumod     结构化分页（explore 用；非 TTY 直接返回文本）
-  DSL.rakumod            短 sub + bind-session + cmd/cmd-result 桥
-  Command.rakumod        role Command / CommandSpec（→JSON Schema）/ 注册表
-  REPL/Session.rakumod   REPL 会话：输入分类、配置/alias/hooks、`_`/`Out`、续行、渲染
-  REPL/Shell.rakumod    日常命令薄层（cd/ls/cat/rm/...，翻译成直接 Sys 调用）
-  Sandbox.rakumod        op 白名单 / token / exec 白名单 / sql_query 开关 / 上限 / JSONL 审计
-  Agent.rakumod          类型化 op 处理器（不碰网络；可选只读 sql_query）
-  Agent/Server.rakumod   传输层（JSONL / TCP，serve-once 异步 listen + idle timeout）
-  Incomplete.rakumod     纯 Raku 的多行续行判定（括号/引号平衡）
-t/01…13                 语义、渲染层、日常 shell 观感、数据层与入口契约（双平台同跑）
-t/51                     META6 provides ↔ lib 文件一一对应 + 版本常量一致
-t/52                     每个模块都能 require（防编译期连锁失败）
-tools/run-all.sh         全套回归 → tmp/all.log，退出码 = 是否有问题
-tools/env.sh             raku 探测（$RAKU + PATH）
-tools/install.sh         chmod + zef install
-docs/ADR-0001-*.md       方向决策与 5a/5b 拆分
-SPEC.md                  唯一真值（V-xxx 条款）
+  Sys                  会话 cwd/env/root + resolve + try-op + jobs
+  Sys::FS              文件 API（IO::Path）
+  Sys::Proc            argv-only 进程 API（Proc::Async 真流式）
+  Result               Result/Stat/WriteResult/异常族 + render 门面
+  Result::Renderer     text/json/markdown
+  Data                  open/save + JSON/CSV
+  Data::Table           结构化值 + where/select/join/schema/types
+  Data::Engine          引擎角色（query/execute/tx/tables/schema）
+  Data::Engine::DuckDB  可选 DuckDB 适配器
+  Data::Engine::SQLite  可选 SQLite 适配器
+  Data::Pager           explore 分页
+  DSL                   普通 sub + bind-session + cmd 桥
+  Command               Command/CommandSpec/Registry
+  REPL::Session         会话、扫描器、渲染、配置、_ / Out
+  REPL::Shell           日常命令薄层
+  Sandbox               op 白名单/token/限制/审计
+  Agent                 结构化 op 处理
+  Agent::Server         JSONL/TCP 传输
+  Incomplete            多行续行
 ```
 
-## 4. 六条必须守住的契约
+### 3.1 三条边界
 
-1. **入口不猜**：参数落在哪一层由用户显式写出（`rakuish --agent` / `! cmd` / Raku 表达式），
-   不做「看着像命令就转 shell」——那等于把 auto-shell 换个名字。
-2. **argv-only**：外部命令永不经过 shell，`| > $ * &&` 原样当参数（`t/03` 有反向断言）。
-3. **会话级 `cwd` / `env`**：`cd` 不 `chdir`，`set-env` 不改 `%*ENV`；下传子进程靠
-   `Proc::Async.start(:cwd, :ENV)`（注意是 `start`，不是 `new`）。
-4. **一条出口**：所有文件 / 进程操作都过 `Sys`。`repl` 对象与快捷键**禁止**直接读写文件
-   或起进程，否则 Agent 的 Sandbox（root / 白名单 / 上限 / 审计）会被绕过。
-5. **Agent 只接结构化 op**：没有 `eval` op；`exec` 默认关闭；`sql_query` 默认关闭、
-   只读参数化；请求级参数只能调小上限。
-6. **内置命令带 text 渲染**：`BuiltinCommand.run` 返回的 `Result` 保留结构化
-   `value/out`，同时缓存 `render('text')` 到 `rendered`；`say` / REPL 展示走 text。
+1. **所有文件/进程操作必须过 `Sys`**。REPL 对象、快捷键、Shell 薄层都不能
+   绕过 `Sys` 直接 `spurt` / `Proc::Async`，否则 Agent 的 Sandbox 失效。
+2. **外部命令只接 argv**，永不拼 shell 字符串。
+3. **Agent 只接结构化 op**，没有 `eval`，`exec`/`sql_query` 默认关闭。
 
-## 5. 踩过的坑（都已写进代码注释，改之前先读）
+### 3.2 求值模型（重要）
 
-**Raku 语言层**
+REPL 不重放历史。每格：
 
-- `Proc::Async.new` 会**静默吞掉** `:cwd` / `:env`（`*%_`）——必须传给 `start`，
-  且命名参数是大写 `:ENV`。
-- **sink 上下文的 `try { await $broken }` 不吞异常**，必须把结果赋值给变量
-  （`my $ok = try { await $p; True }`）。
-- 被 kill 的 `Proc::Async` Promise 状态是 **`Broken`**，不是 `Kept`；只有 `Planned`
-  才算超时。搞错会把「命令不存在」误报成 124。
-- REPL **禁止**整份历史重 EVAL：只执行当前格；顶层 `my/our/state` 由扫描器
-  转成 `%STATE` 别名，副作用只跑一次。嵌套块的 `my` 保持局部。
-- REPL 对 `cd ..` / `ls -la` / `rm -rf` / `cat file` 这类日常命令有 Shell 薄层；
-  参数里的 `$NAME` / `~` 会展开，带 Raku 表达式或非字面参数的行仍走 Raku。
-- `has @.x` 接收命名参数会摊平，但 `my ($s, @p) = %hash{...}` **不摊平** List ——
-  元数据表要用 slurpy `*@params` 收集。
-- `JSON::Fast::to-json` 默认 pretty 会换行；JSONL 必须 `:!pretty`。
-- `IO::Path.dirname` 在 Windows 上**丢盘符**（`C:/a/b` → `/a/b`），用 `.parent`。
+1. 扫描当前源码的顶层 `my/our/state`，转成 `%STATE` 别名；
+2. 缓存纯 `sub` / `use` 声明；
+3. 只 EVAL **当前格**；
+4. 成功值进入 `@!out`，供 `_` / `Out[n]`。
 
-**平台 / 工具链**
+`class` / `role` / `grammar` 的跨格持久尚未实现；不要通过“重放整份历史”来修，
+会重新引入 P0-1 的副作用问题。
 
-- Windows 的 `IO::Path.modified` 可能返回 `Instant.from-posix(-8.2)`（1969 年）。
-  `Stat` 如实返回，`DSL.recent` 检测到早于 2000 年就降级为全量，**不编造时间**。
-- Windows 建符号链接需要权限：相关用例 SKIP 而非失败（`t/01`）。
-- 本机 `core.filemode=false`：`chmod +x` **不进 git 索引**，必须
-  `git update-index --chmod=+x <path>`，否则 clone 到 Linux 无法直接执行。
-- `bin/rakuish` 曾长期带 UTF-8 BOM 且压在 shebang 前（`./bin/rakuish` 在 Linux 上
-  直接跑不起来）。**入口文件不要带 BOM**。
-- 仓库根曾出现 `Users/` 这类目录：路径拼接 bug 把相对路径写成了绝对路径。
+---
 
-**行为细节**
+## 4. 从 v1 到 v3：为什么换架构
 
-- 求值失败的格子**不占** `Out[n]` 编号（编号只在成功求值时递增）。
-- `-e` 的 stdout 是**被捕获的**（`Result.out`），由 `render` 统一打印；
-  想跳过 `Out[n]` 那行时只跳过渲染部分，别把 stdout 一起吞了。
-- `rm` 的计划本身是「子在前、父在后」的后序，**不要 reverse**；删完要检测残留，
-  否则 `rmdir` 非空目录失败被 `try` 吞掉后仍返回 `ok=True`（假绿）。
-- `glob` **不要用动态正则**（`rx/<$s>/` 会把模式文本当正则解析，`/` 直接编译失败），
-  用双指针回溯匹配器；`*` 不跨目录分隔符。
+### 4.1 v1：Raku eval 环境
 
-## 6. 提交前
+最早仓库是 `raku-eval`，后来改名 Rakuish。v1 的结构大致是：
 
-1. `bash tools/run-all.sh` 退出码必须为 0（任意 `not ok` / 非零退出码 / 缺 TAP plan
-   都会让退出码非 0——不要只看「not ok 计数」）。
-2. 改了 `lib/` 就跑一遍 `raku -Ilib -c`（或全部模块）：`Redeclaration` 这类
-   `Potential difficulties` 会出现在 `zef install` 的输出里给终端用户看。
-3. **版本号必须递增**（`META6.json`）：patch = 修 bug / minor = 新能力 /
-   major = 不兼容变更（删模块、改语义）。同步 `bin/rakuish` 与
-   `bin/rakuish-agent` 里的版本常量（`t/51` 守护）。
-4. 新增模块记得加进 `META6.json` 的 `provides`（`t/51` 会比对文件与登记）。
-5. 新能力必须带断言；**正向与反向成对**（「必须含 Y」+「不得含 X」）。
-6. 文档三联：`README.md`（用户视角）、`SPEC.md`（条款）、本文件（交接）。
+- `RakuEval::Incomplete`：多行输入判定；
+- `Rakuish::Platform`：平台差异隔离；
+- `Rakuish::Eval`：求值 + `Out[n]` 渲染；
+- `Rakuish::Loop`：交互循环、历史、补全、`%magic`；
+- `Rakuish::Slow`：慢档/真 `sh` 后端；
+- 后续加入 shell 引擎、后台 daemon、JSON server、`.repl` 重放、配置/alias。
 
-## 7. 已知缺口
+v1 的产品形态是 **IPython 式 Raku 环境 + shell 逃生口**：
+`!` 走 shell，反引号捕获，`%run/%load/%time/%config` 等 magic，
+auto-shell 会把“看起来像命令”的输入交给 shell。
 
-| 项 | 现状 |
-|---|---|
-| TTY 行编辑 | 已接 `Terminal::LineEditor`：↑/↓ 历史、Ctrl-R、历史落盘、Tab 命令/路径/help 补全 |
-| glob 完整语法 | 支持 `*` / `?` / `**/` / `foo/**/bar` / `[a-z]` / `{a,b}`；转义与 brace 嵌套未实现 |
-| Windows 时间戳 | `IO::Path.modified` 可能不可信，已如实降级，未做 Win32 API 兜底 |
-| Agent token | 默认用 OS CSPRNG（Windows `RtlGenRandom` / POSIX `/dev/urandom`）生成 64 位 hex |
-| 性能 | 未做基准；`ls(:recursive)` 有 `max-depth` / 数量上限保护，但未压测大目录 |
+**贡献**：`Out[n]`、行编辑/补全、历史、配置、`%time`、脚本运行这些交互体验
+方向是正确的；问题在于它逐渐长成“两套语言 + 两套执行栈”。
 
-## 8. 回头看历史
+### 4.2 v2：API v2 的 bash 子集
 
-需要 v2 的实现细节（bash 子集、magic、shell 引擎、双后端）时，用 Git 历史查：
-`git show 0.33.2:META6.json`、`git log --oneline -- lib/Rakuish/Shell` 等。
-0.34.0 那个提交（`删除 v2`）是一次性整体删除，`git show --stat <sha>` 能看到完整清单。
+v2 是 v1 的“新栈”：
+
+```text
+Parser → AST → Executor → Builtin
+```
+
+- 用 Raku 实现 bash 子集：`$VAR`、`|`、`>`、`&&`、`test`、`export`、
+  heredoc、glob、`[[ ]]` 等；
+- 独立 shell 引擎进程 `bin/rakuish-sh`，真 `bash` / `native` 双后端；
+- `%magic` 第二套命令语言；
+- 后台 daemon、JSON batch / TCP server；
+- 自建 `Platform::Path` / `Stat`；
+- v2 与 v1 legacy 栈可切换，长期并存。
+
+**为什么失败**：不是差几个 bug，而是底座选择错误。v2 审计列出的 7 个 P0
+（`rm -r`、`test -L`、`ls -la`、管道挂死、TCP 无认证、双栈漂移等）是
+“自建 bash 语义”的必然产物：
+
+- 自建 Path 丢 `IO::Path` 能力；
+- 自建 Lexer 要自己解析 flag；
+- 用临时文件模拟管道，挂死/撑盘；
+- shell 字符串协议 + 手写 socket，认证/编码都难；
+- 两套语言、两套执行栈长期漂移。
+
+**贡献**：v2 的 `Result` 化、错误展示、配置/alias、补全、JSON 传输思路被保留；
+但它不应被“修好”，而应被删除。
+
+### 4.3 v3：Raku 原生（当前）
+
+0.29–0.34 逐步落地，0.34.0 删除 v2：
+
+- `Rakuish::Sys` 会话级系统出口；
+- `IO::Path` 替代自建 Path；
+- argv-only 进程 API；
+- `Result` 类型 + 多格式渲染；
+- DSL / Command 注册表；
+- 无 magic 的 REPL；
+- Agent 结构化 op + Sandbox；
+- 0.39 以后加数据层、DuckDB/SQLite、`explore`、配置/hooks。
+
+**关键提交**（Git 历史可查）：
+
+- `6c04f15` 建仓，`c547827` Incomplete；
+- `71860a9` v1 真 sh Slow 后端；
+- `29de8c4` API v2 新栈接管；
+- `278b4ee` 删除 v2，0.34.0；
+- `3ee1980` / `360eb38` / `3275149` / `dfd1cb6` v3 Phase 1–4；
+- 0.39–0.61 见 `git log --oneline`。
+
+---
+
+## 5. 现在这套架构是最优的吗？
+
+### 5.1 对“Agent 系统操作 + 数据环境”这个目标：是正确底座
+
+**优点**：
+
+- 单一语义：输入落到哪一层明确，没有 auto-shell / magic 歧义；
+- `Sys` 是唯一出口，Sandbox 可以集中审计；
+- `IO::Path` / `Proc::Async` 直接使用 Raku/OS 能力，不自建半套；
+- 结构化 Result / Table 对 Agent 和 REPL 都友好；
+- 数据层与系统层分离，DuckDB/SQLite 可选，不拖核心安装。
+
+### 5.2 但它不是“绝对最优”
+
+以下是下一任接手者应该知道的真实弱点：
+
+1. **REPL 状态扫描器是权宜方案**
+   - 只支持顶层 `my/our/state` 与纯 `sub/use`；`class/role/grammar` 不持久。
+   - 持久编译器/常驻 cell 服务是更彻底的方案，但工程量大；不要用“重放历史”补。
+2. **Shell 薄层是影子 API**
+   - `ls/read/...` 在 `Sys` 之上又有一套参数解析；要持续防止两套语义漂移。
+   - 新命令应先问：这是 `Sys` API，还是 Shell 观感？不要两边都加。
+3. **Agent 超时不是硬取消**
+   - 请求 deadline 是同步返回后检查；`exec`/SQL 有实际超时，但其他阻塞操作
+     无法真正 kill。生产级需要 worker/进程隔离。
+4. **Sandbox 是同用户文件策略，不是 OS 隔离**
+   - canonical symlink 校验能挡路径逃逸，但挡不住同用户任意代码/内核级问题。
+5. **Table 仍以物化为主**
+   - 大结果需 Cursor/流式；当前有 max-rows 保护但不是惰性执行。
+6. **单连接 serve-once**
+   - 适合本地 Agent 小服务，不是多客户端 daemon。
+
+### 5.3 建议的方向
+
+- **保留 v3 底座**，不要回退到 bash/parser；
+- 若继续投入，优先级是 **可取消 worker / 多客户端 Agent**，不是再加 shell flag；
+- 数据层加 **Parquet / 惰性 Cursor**；
+- REPL 若要彻底解决状态，做 **持久求值器**，而不是历史重放；
+- 不要为了“像 shell”恢复 `%magic` 或 auto-shell。
+
+---
+
+## 6. v1/v2 中值得保留的东西
+
+| 来自 | 东西 | 现状 |
+|---|---|---|
+| v1 | `Out[n]` / 历史 | 已完成，且补了 `_` |
+| v1 | 行编辑 / Tab 补全 / 历史文件 | 已接 `Terminal::LineEditor` |
+| v1 | 配置 / alias / 启动配置 | 已做 `config`/`alias`/`hook` |
+| v1 | `%time` 计时 | 变成 `timed { ... }` |
+| v1 | `%load` 载入文件 | 用 Raku `EVALFILE` / 脚本；未做专用命令 |
+| v1/v2 | 错误展示 / 结果渲染 | 收敛到 `Result.render` |
+| v2 | `Result` 化、JSON 传输 | 保留并重做 |
+| v2 | Shell 日常观感 | 保留为薄层，但不接 bash 语义 |
+
+**不要复活**：
+
+- `Parser` / `Pipeline` / 临时文件管道；
+- 自建 `Platform::Path` / `Stat`；
+- 独立 shell 引擎 / daemon / shell 字符串协议；
+- `%magic` / auto-shell / 反引号 shellq；
+- v1/v2 双栈并存；
+- 无界历史重放。
+
+---
+
+## 7. 必须守住的契约
+
+1. **入口不猜**：`--agent` / `!` / Raku 表达式由用户显式选择。
+2. **argv-only**：外部命令不经过 shell。
+3. **会话级 cwd/env**：不 `chdir`、不改 `%*ENV`。
+4. **一条出口**：所有文件/进程操作过 `Sys`。
+5. **Agent 无 eval**：`exec`/`sql_query` 默认关闭；请求参数只能调小上限。
+6. **Result 双形态**：结构化 `value/out` + text 渲染缓存。
+7. **不重放历史副作用**。
+8. **Shell 薄层不绕过 Sandbox**。
+
+违反其中任何一条，先停下来改设计，不要用测试“修绿”。
+
+---
+
+## 8. 文件与职责
+
+| 文件 | 职责 | 改动注意 |
+|---|---|---|
+| `bin/rakuish` | 入口、REPL、`-e`、脚本、hooks | 版本常量与 META 同步 |
+| `bin/rakuish-agent` | Agent 入口、参数 | 默认安全值 |
+| `Sys.rakumod` | cwd/env/root/resolve/try-op/jobs | 任何路径操作过 resolve |
+| `Sys/FS.rakumod` | 文件 API | 读/写/stat 抛异常；rm/cp 返回 Result |
+| `Sys/Proc.rakumod` | argv 进程 | `Proc::Async.start(:cwd,:ENV)` |
+| `Result.rakumod` | 类型 + 异常 | 不破坏 render 契约 |
+| `Result/Renderer` | text/json/markdown | 稳定键序、路径 `/` |
+| `Data.rakumod` | JSON/CSV/open/save | 只经 Sys |
+| `Data/Table.rakumod` | Table 值/schema/types | 单行 Hash 归一化、类型保留 |
+| `Data/Engine*` | 数据库适配 | 可选依赖、只读默认、超时 |
+| `Data/Pager.rakumod` | 分页 | 非 TTY 返回文本 |
+| `DSL.rakumod` | 短 sub / cmd | 不引第二套语法 |
+| `REPL/Session.rakumod` | 输入分类/EVAL/渲染 | 不重放历史；动态 `$*RAKUISH-SYS` |
+| `REPL/Shell.rakumod` | shell 观感 | 只翻译成 Sys |
+| `Sandbox.rakumod` | 安全策略 | 默认拒绝 |
+| `Agent.rakumod` | op 分派 | 无 eval；审计 |
+| `Agent/Server.rakumod` | 传输 | 只绑 127.0.0.1；idle timeout |
+| `Incomplete.rakumod` | 续行 | 纯逻辑 |
+
+测试：
+
+- `t/01` FS、`t/02` Sys、`t/03` Proc、`t/04` DSL/Command；
+- `t/05` REPL、`t/06` Agent/Sandbox、`t/07` 入口；
+- `t/08` 渲染、`t/09` 展示、`t/10` Shell、`t/11` Table；
+- `t/12` DuckDB、`t/13` SQLite、`t/14` explore；
+- `t/51` provides/版本、`t/52` 全模块加载。
+
+---
+
+## 9. 开发流程
+
+```bash
+# 1. 改代码
+# 2. 单测
+raku -Ilib t/xx.t
+# 3. 全量
+bash tools/run-all.sh
+# 4. 安装验证
+zef install . --force-install
+# 5. 版本
+# META6.json + bin/rakuish + bin/rakuish-agent
+# 6. 文档三联
+# README / MANUAL / SPEC / ROADMAP / HANDOFF
+# 7. 提交
+```
+
+规则：
+
+- 新模块必须加入 `META6.provides`（`t/51`）。
+- 新能力必须有正向 + 反向断言。
+- `lib/` 改动后跑全模块 `require`（`t/52`）。
+- 版本常量与 `META6` 同步；`t/51` 守护。
+- Windows/Linux 都跑 `tools/run-all.sh`。
+
+---
+
+## 10. 已知缺口与风险
+
+| 项 | 现状 | 风险 |
+|---|---|---|
+| Agent 硬取消 | deadline 是返回后检查 | 阻塞操作仍占资源 |
+| 多客户端 | `serve-once` 单连接 | 不是 daemon |
+| Table 大结果 | 物化 | 内存压力 |
+| `class/role/grammar` 跨格 | 不持久 | REPL 限制 |
+| glob 转义/嵌套 brace | 未实现 | 边界语法 |
+| OS 隔离 | 同用户文件策略 | 不是容器级安全 |
+| Windows 时间戳 | 可能 1969 | 已如实降级 |
+| SQLite 连接并发 | 单连接 | 单写者 |
+| `cmd` 递归 | 仅 REPL | 不用于脚本 |
+
+---
+
+## 11. 下一任 AI 的工作方式
+
+1. **先读** `docs/MANUAL.md`、`SPEC.md`、本文件；不要凭文件名猜行为。
+2. **先跑** `bash tools/run-all.sh`，确认基线；不要把已有失败当自己引入。
+3. **不要重写架构**：v3 是刻意选的；要改先写 ADR/设计。
+4. **不要加 bash**：新需求先问能否用 Raku/结构化值表达。
+5. **不要重放历史**：修 REPL 状态用声明持久/持久求值器。
+6. **不要绕过 Sys**：文件/进程一律经 `Sys`。
+7. **默认拒绝**：Agent/Sandbox 新 op 默认关闭，显式开关 + 上限 + 审计。
+8. **小步提交**：每个能力带测试、文档、版本；不要一次性大重构。
+9. **保持诚实**：Windows/超时/安全边界的不确定性写进文档，不假装解决。
+
+### 接手检查清单
+
+- [ ] `prove6 -Ilib t` 全绿
+- [ ] `tools/run-all.sh` 退出 0
+- [ ] `zef install . --force-install` 通过
+- [ ] 版本/`provides` 同步
+- [ ] README/MANUAL/SPEC/ROADMAP 同步
+- [ ] 没有新增 shell 字符串解析
+- [ ] 新 op 默认关闭、审计、限额
+- [ ] 没有重放历史副作用
+
+---
+
+## 12. 术语
+
+- **Session**：`Rakuish::REPL::Session`，一格 REPL。
+- **Sys**：会话级系统出口。
+- **Result**：结构化结果；`ok/code/value/out/err/op/elapsed`。
+- **Table**：行 Hash + 列 + 类型。
+- **Engine**：数据库适配器。
+- **Shell 薄层**：日常命令翻译层，不是第二套 shell。
+- **Sandbox**：Agent 的 op 策略/限额/审计。
+- **v1/v2/v3**：历史架构代际；只有 v3 在仓库中。

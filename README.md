@@ -9,7 +9,8 @@
 > 方向决策见 [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md)，
 > 下一阶段路线见 [`docs/ROADMAP-2026-11-11.md`](docs/ROADMAP-2026-11-11.md)，
 > 数据引擎设计见 [`docs/DESIGN-DATA-ENGINE.md`](docs/DESIGN-DATA-ENGINE.md)，
-> 审计关闭状态见 [`docs/AUDIT-STATUS-2026-11-11.md`](docs/AUDIT-STATUS-2026-11-11.md)。
+> 审计关闭状态见 [`docs/AUDIT-STATUS-2026-11-11.md`](docs/AUDIT-STATUS-2026-11-11.md)，
+> **完整使用手册见 [`docs/MANUAL.md`](docs/MANUAL.md)**。
 
 当前版本：**`0.61.0`**（以 `META6.json` 为准，`api = 3`）。
 
@@ -135,6 +136,9 @@ sys.cancel($h);      # 或 sys.wait($h)
 
 `jobs` 只列出当前 `Sys` 会话启动的进程，`wait` / `cancel` 后自动清理。
 
+常用命令已覆盖：文件/目录、进程、数据、配置、Agent。
+完整参数、示例和边界见 **[docs/MANUAL.md](docs/MANUAL.md)**；本文只保留速览和架构入口。
+
 `--help` / `--version` / `--agent` 是**启动参数**，要在 shell 里跟在 `rakuish` 后面；
 在提示符里敲 `--help` 会被当成 Raku 的 `--` 运算符（入口会给一句提示）。
 
@@ -251,7 +255,7 @@ explore                 # 查看上一格
 
 TTY 下用 `Enter` 翻页、`q` 退出；`RAKUISH_PAGER=never` 可关闭交互分页。
 
-### `Rakuish::Data::Engine` —— DuckDB 分析引擎（0.40）
+### `Rakuish::Data::Engine` —— DuckDB / SQLite 数据引擎
 
 `DB::DuckDB` 是可选依赖：没装时核心 rakuish 不受影响，`open-db` 会给出安装提示。
 
@@ -267,7 +271,7 @@ $db.close;
 ```
 
 默认只读、默认 `enable_external_access=false`；SQL 文件访问不能绕过 `Sys` root。
-Agent 后续只会开放参数化的只读查询，不会开放任意 SQL。
+Agent 的 `sql_query` 默认关闭；显式 `--allow-sql --db` 后才开放参数化只读查询。
 
 ```bash
 zef install DB::DuckDB   # 需要 DuckDB C 库；Alien::Libduckdb 会处理
@@ -401,15 +405,21 @@ lib/Rakuish/
   Sys/FS.rakumod       文件 API（read/write/ls/stat/rm/cp/mv/mkdir/glob）
   Sys/Proc.rakumod     进程 API（exec/spawn/wait/cancel，argv-only）
   Result.rakumod       Result / Stat / WriteResult / 异常族
-  DSL.rakumod          短 sub + 会话绑定
+  Result/Renderer.rakumod  多格式渲染（text/json/markdown）
+  Data.rakumod         open/save + JSON/CSV 数据层
+  Data/Table.rakumod   Table（值方法/schema/types/渲染）
+  Data/Engine.rakumod  数据引擎角色
+  Data/Engine/DuckDB.rakumod / SQLite.rakumod  可选引擎
+  Data/Pager.rakumod   explore 结构化分页
+  DSL.rakumod          短 sub + 会话绑定 + cmd 桥
   Command.rakumod      Command 协议 / CommandSpec / 注册表
-  REPL/Session.rakumod REPL 会话：求值、续行、渲染、repl 对象、快捷键
+  REPL/Session.rakumod REPL 会话：求值、续行、渲染、`_`/`Out`、配置/hooks
   REPL/Shell.rakumod   日常命令薄层（cd/ls/cat/rm/...，只翻译成 Sys 调用）
   Sandbox.rakumod      op 白名单 / token / exec 白名单 / 上限 / 审计
   Agent.rakumod        类型化 op 处理器（不碰网络）
   Agent/Server.rakumod 传输层（JSONL / TCP）
   Incomplete.rakumod   纯 Raku 的多行续行判定
-t/01…13                语义、入口、日常 shell 观感与数据层契约（双平台）
+t/01…14                语义、入口、日常 shell 观感、数据层、分页契约（双平台）
 t/51 / t/52            元数据护栏、全模块 require 冒烟
 ```
 

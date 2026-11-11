@@ -1,9 +1,10 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.61.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
+> 使用说明见 [`docs/MANUAL.md`](docs/MANUAL.md)。
 >
 > 方向依据：[ADR-0001](docs/ADR-0001-raku-native.md) · 原始设计：[DESIGN-RAKU-NATIVE.md](docs/DESIGN-RAKU-NATIVE.md)。
 > `META6.api` 为 `3`，与实际宣称一致。
@@ -48,12 +49,16 @@
 
 ## 3. 输入分类（V-12x）
 
-**V-121**：REPL 每行输入只有两类，没有第三套分流：
+**V-121**：REPL 每行只有两类输入，没有第三套语言：
 
 | 首字符 | 处理 |
 |---|---|
 | `!` | argv 分词（空格 + 引号），交给 `sys.exec`；`!=` / `!~~` 仍按 Raku 运算符求值 |
 | 其它（**含 `%`**） | Raku 表达式，直接 EVAL；编译 / 运行失败就是失败，**不回退 shell** |
+
+日常命令 `cd` / `ls` / `cat` / `read` / `rm` 等由 Shell 薄层翻译成 `Sys`
+调用（V-127），这是**命令别名层**，不是第三套语法；带 Raku 表达式或复杂引号的
+输入仍交回 Raku。
 
 **V-122**：`%foo<a>` / `%STORE{...}` 是 Raku 哈希访问，不是魔法命令。
 V3 没有 `kind-of` 的 `%` 分支、没有 magic handler、没有 magic help 表。
@@ -87,12 +92,16 @@ Up/Down 翻历史、Ctrl-R 搜索、Ctrl-D 退出；历史默认保存在
 
 **V-129**：结构化数据层：
 - `Rakuish::Data::Table`：行是 Hash，列为字符串；支持 `where/get/select/sort-by/
-  first/last/to-text/to-json/to-markdown`。
+  first/last/limit/offset/each/count/sum/mean/min/max/distinct/join`、
+  `schema/column-type`、`to-text/to-json/to-markdown`。
+- `Table` 类型集合 `int / num / str / bool / datetime / list / map / any`；
+  构造时推断，链式操作保留，`join` 合并右表类型。
 - `Rakuish::Data`：`open-data` / `save-data` / `from-json-data` / `to-json-data` /
   `from-csv-data` / `to-csv-data`。
 - `Sys.ls-table` / `DSL.ls-table` 返回 `Table`，字段至少
   `name/type/size/modified/path`。
-- REPL 支持 `open [--raw] 文件`、`ls --json`；`glob` 支持 `**/` 递归前缀。
+- REPL 支持 `open [--raw] 文件`、`ls --json`、`explore [路径]`；
+  `glob` 支持 `**/` 递归前缀。
 - 数据层只经 `Sys` 读写文件，不绕过 Sandbox。
 
 **V-130**：数据引擎是可选能力：
@@ -102,7 +111,8 @@ Up/Down 翻历史、Ctrl-R 搜索、Ctrl-D 退出；历史默认保存在
 - 默认只读；只读下 `execute` 和 DDL query 抛 `X::Rakuish::Unsupported`。
 - 默认 `enable_external_access=false`；SQL 不能借 DuckDB 的文件函数绕过
   `Sys` 的 root/Sandbox。
-- Agent 不开放任意 SQL；后续只允许参数化只读查询和受控 views。
+- Agent 的 `sql_query` 默认关闭；显式 `--allow-sql --db` 后只允许参数化只读查询，
+  不开放 `sql_exec` / DDL / 任意 SQL。
 
 **V-131**：SQLite 是可选的小型事务引擎：
 - `Rakuish::Data::Engine::SQLite` 运行时 require `DB::SQLite`，不成为核心依赖。
@@ -154,7 +164,7 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
   `timed_out => True`。
 - DuckDB Engine 支持 `max-execution-time-ms`，映射到 DuckDB `max_execution_time`；
   超时查询抛数据库中断错误。
-- Agent `--sql-timeout-ms` 配置 DuckDB 查询超时；SQLite 暂无等价能力。
+- SQLite 超时见 V-147；Agent `--sql-timeout-ms` 对两种引擎一致生效。
 
 **V-140**：REPL 值历史：
 - `_` 是上一成功格的值；`Out[1]` 起是成功格结果历史（首个元素为占位）。
@@ -227,10 +237,12 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
 这些只是展示层，值本身仍是原来的类型，`.grep` / `.map` / `.value` 不受影响。
 
 **V-127**：REPL 提供“日常 shell 观感”薄层，但**不是第二套 shell**：
-支持 `cd [dir|-]` / `pwd [-L|-P]` / `clear` / `history` / `ls [-a -l -h -F -R -t -S -r -d]` /
-`cat` / `head|tail [-n N]` / `echo [-n]` / `mkdir [-p]` / `touch` / `cp [-r]` / `mv` /
-`rm [-r] [-f]` / `stat` / `export` / `unset` / `glob` / `grep [-inv]` /
-`wc [-lwc]`。命令只翻译成直接 `Sys` 调用；每个命令支持 `--help` / `-?`
+支持 `cd [dir|-]` / `pwd [-L|-P]` / `clear` / `history` / `set -e|+e` /
+`jobs` / `which` / `alias` / `unalias` / `config` / `hook` / `explore` /
+`ls [-a -l -h -F -R -t -S -r -d]` / `cat` / `read` / `head|tail [-n N]` /
+`echo [-n]` / `mkdir [-p]` / `touch` / `cp [-r]` / `mv` / `rm [-r] [-f]` /
+`stat` / `export` / `unset` / `glob` / `grep [-inv]` / `wc [-lwc]`。
+命令只翻译成直接 `Sys` 调用；每个命令支持 `--help` / `-?`
 查看自己的用法，也支持 `help <命令>`。不支持管道、重定向、子 shell。
 参数中的 `$NAME` 按会话 env 展开，`~` 展开到 `$*HOME`；带 Raku 表达式或
 非字面参数的输入仍交给 Raku。实现位于 `Rakuish::REPL::Shell`，不改变底层
@@ -318,10 +330,10 @@ try-op / timed / help / recent`。
 响应码：`400` 坏 JSON / `401` token 错误 / `403` 策略拒绝 / `404` 未知 op /
 `500` 执行异常；成功 `0`。响应里的路径统一为 `/`。
 
-**V-503**：op 白名单（14 个别名）：
+**V-503**：op 白名单（含别名）：
 `read_file|read`、`write_file|write`、`list_dir|list|ls`、`stat`、`exec`、
-`rm`、`mkdir`、`cp`、`mv`、`glob`。**没有 `eval` op** —— 任意 Raku 代码会绕过
-root / 白名单 / 审计。
+`rm`、`mkdir`、`cp`、`mv`、`glob`、`sql_query`。**没有 `eval` op** —— 任意 Raku
+代码会绕过 root / 白名单 / 审计。`sql_query` 还需 `Sandbox.allow-sql` 和只读 Engine。
 
 **V-504**：每个会话一个独立 `Sys`；多会话 cwd / env 互不污染。
 `exec.cwd` 必须过 `Sys.resolve` 的 root 校验；请求级 `env` 只允许
@@ -339,7 +351,7 @@ exec 白名单的绝对路径必须 canonicalize 后精确匹配，不能只比 
 |---|---|
 | V-601 | 显式 `--root`（无默认值，不传就起不来） |
 | V-602 | 监听 `127.0.0.1`；入口刻意不暴露 `--host` |
-| V-603 | 启动时生成 token；本机 PRNG 的 64 位 hex，**非密码学强度**，生产应显式 `--token` 传外部 CSPRNG 值 |
+| V-603 | 启动时生成 token；OS CSPRNG（Windows `RtlGenRandom` / POSIX `/dev/urandom`）生成 64 位 hex；生产也可显式 `--token` 传入外部生成值 |
 | V-604 | `exec` **默认关闭**；开启需 `--allow-exec` + `--allow <命令>` 白名单；带路径的 argv 必须与白名单绝对路径精确匹配 |
 | V-605 | 读写 1 MiB、超时 30 s、输出 1 MiB；请求级参数**只能调小，不能调大** |
 | V-606 | 审计 JSONL：只记 op / path / argv / 结果与时间戳，**不含 token 与文件内容** |
@@ -352,8 +364,8 @@ exec 白名单的绝对路径必须 canonicalize 后精确匹配，不能只比 
 |---|---|---|
 | V-901 | bash / POSIX 语法（管道、重定向、变量展开、glob、heredoc、`&&` 短路语义、`$?`） | 永不支持；用 Raku 表达 |
 | V-902 | `%magic` 分流、auto-shell 回退、反引号 shellq | 已删除（Phase 3） |
-| V-903 | 完整 glob（`**`、字符集、brace） | 后续 |
-| V-904 | 完整 TTY 逐键行编辑（↑ 历史回调、Tab 补全实际接线） | 宿主接 `key-bindings()` / `handle-key()`；当前入口只做 stdin 逐行驱动 |
+| V-903 | glob 转义、brace 嵌套等剩余完整语法 | 后续；当前支持 V-135 列出的集合 |
+| V-904 | `class` / `role` / `grammar` 的跨格持久 | 后续；纯 `sub` / `use` 已缓存 |
 
 ---
 

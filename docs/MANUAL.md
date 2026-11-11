@@ -1,0 +1,593 @@
+# Rakuish Manual
+
+适用版本：**0.61.0**（API v3）
+
+本文是使用手册；规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
+[`HANDOFF.md`](../HANDOFF.md)。Rakuish 不是 bash 兼容层：**命令是 Raku，
+外部命令只接 argv，Shell 薄层只负责日常文件操作的观感**。
+
+---
+
+## 目录
+
+1. [安装与依赖](#1-安装与依赖)
+2. [入口模式](#2-入口模式)
+3. [REPL 基本模型](#3-repl-基本模型)
+4. [Shell 薄层命令](#4-shell-薄层命令)
+5. [Raku 表达式与外部命令](#5-raku-表达式与外部命令)
+6. [脚本与 DSL](#6-脚本与-dsl)
+7. [结构化数据](#7-结构化数据)
+8. [数据引擎：DuckDB / SQLite](#8-数据引擎duckdb--sqlite)
+9. [文件与进程 API](#9-文件与进程-api)
+10. [配置、alias、hook](#10-配置aliashook)
+11. [Agent 结构化服务](#11-agent-结构化服务)
+12. [错误、限制与安全边界](#12-错误限制与安全边界)
+13. [故障排查](#13-故障排查)
+14. [API 速查](#14-api-速查)
+
+---
+
+## 1. 安装与依赖
+
+```bash
+zef install .
+rakuish --version
+```
+
+要求：
+
+- Rakudo / MoarVM（实测 2026.09 系列）
+- `zef`
+- 核心依赖：`JSON::Fast`、`Terminal::LineEditor`
+- 可选：`DB::DuckDB`（分析引擎）、`DB::SQLite`（事务型小库）
+
+源码运行：
+
+```bash
+raku -Ilib bin/rakuish
+```
+
+Windows 上若 `rakuish.exe` / precomp 文件被残留 `raku` 进程占用，先结束残留进程再安装。
+
+---
+
+## 2. 入口模式
+
+| 命令 | 行为 |
+|---|---|
+| `rakuish` | 交互 REPL；TTY 有提示符，管道下逐行求值 |
+| `rakuish -e '1 + 1'` | 求值一段 Raku，打印结果后退出 |
+| `rakuish script.raku a b` | 把整份源码当一个 cell 跑；参数进 `@*ARGS` |
+| `rakuish --help` | 启动参数帮助 |
+| `rakuish --version` | 版本 |
+| `rakuish --agent ...` | 转发到 `rakuish-agent` |
+
+**启动参数必须在 shell 里传给 `rakuish`**；REPL 内敲 `--help` 是 Raku 的 `--`
+运算符，不是启动参数。
+
+脚本模式：
+
+- 预加载 `Rakuish::DSL`、`sys`、`repl`、`registry`
+- 不打印 `Out[n]`
+- 相对路径跟随调用者 cwd
+- REPL/脚本默认 root 是文件系统根；Agent 必须显式 `--root`
+
+---
+
+## 3. REPL 基本模型
+
+REPL 每行只有两类输入：
+
+| 输入 | 处理 |
+|---|---|
+| `! git status` | 去 `!`，只做 argv 分词，调用 `sys.exec`；`|`、`>`、`$`、`*`、`&&` 原样作为参数 |
+| 其它（含 `%`） | Raku 表达式；失败就是失败，不回退 shell |
+
+另外有**日常命令薄层**：`cd`、`ls`、`cat` 等，只把常见 shell 输入翻译成
+`Sys` 调用；它不是第三套语言，也不支持管道/重定向/子 shell。
+
+```text
+rakuish> 1 + 1
+Out[1] = 2
+rakuish> %h = a => 7; %h<a>     # % 是哈希
+Out[2] = 7
+rakuish> ! git status --short    # 外部命令，argv-only
+rakuish> help ls                 # 命令帮助
+```
+
+### `_` / `Out[n]`
+
+- `_`：上一成功格的值
+- `Out[1]`：第一个成功结果；`Out[2]` 第二个……
+- 失败格不增加 `Out` 编号
+- 值可以是 `Table`、`List[IO::Path]`、`Str`、`Stat` 等
+
+```raku
+ls --json .
+_.where({ .<type> eq 'file' }).select('name').to-text
+Out[1]
+```
+
+### 多行输入
+
+括号 / 引号未闭合时进入续行；空行提交。`class` / `role` / `grammar` 的跨格持久
+仍是已知限制，纯 `sub` / `use` 会缓存。
+
+### 行编辑
+
+TTY 下使用 `Terminal::LineEditor`：
+
+- Up / Down 历史
+- Ctrl-R 搜索
+- Ctrl-A / Ctrl-E 行首 / 行尾
+- Ctrl-D 退出
+- Tab 补全命令、路径、`help <cmd>`
+- 历史文件 `~/.rakuish-history`
+
+### strict
+
+```text
+set -e     # 下一个失败请求退出
+set +e     # 关闭
+```
+
+适用于 shell、`!` 外部命令、Raku 求值失败。
+
+### 历史替换
+
+```text
+!!        重跑上一条
+!3        重跑第 3 条
+!-1       重跑倒数第一条
+!$        重跑上一条最后一个词
+```
+
+只有整行 `!!` / `!$` / `!n` / `!-n` 做替换；`!cmd` 仍是外部命令。
+替换后立即求值，结果再入历史；`expanding` 标志防递归。
+
+---
+
+## 4. Shell 薄层命令
+
+这些命令由 `Rakuish::REPL::Shell` 处理，参数是字面路径/简单 flag；带 Raku
+表达式、变量或复杂引号时会交回 Raku。每个命令支持 `--help` 或 `help <cmd>`。
+
+### 文件与目录
+
+| 命令 | 说明 |
+|---|---|
+| `pwd [-L|-P]` | 当前会话目录 |
+| `cd [dir|-]` | 切换会话 cwd；不 `chdir` 进程 |
+| `ls [-a -A -l -h -F -p -R -t -S -r -d -1 --json] [paths]` | 目录列表；`-l` 长格式，`--json` 返回 `Table` |
+| `cat 文件...` | 原样输出 |
+| `read 文件...` | 与 `cat` 同源；二进制用 `sys.read(..., :bin)` |
+| `head [-n N]` / `tail [-n N]` | 前/后 N 行 |
+| `mkdir [-p]` | 建目录 |
+| `touch` | 建空文件 |
+| `cp [-r]` | 复制；目录需要 `-r` |
+| `mv` | 移动/重命名 |
+| `rm [-r] [-f] [-n]` | 删除；`-n` 是 dry-run |
+| `stat 路径` | 元数据 |
+| `glob 模式 [目录]` | 返回 `List[IO::Path]` |
+| `grep [-inv] [-F|-E] 模式 文件...` | 行匹配 |
+| `wc [-lwc] 文件...` | 行/词/字符数 |
+| `which 命令` | Shell 内置或 PATH 外部命令 |
+
+`ls` 的 `-h` 需要配合 `-l`；`-F` 给目录加 `/`；`-R` 会有限制
+（见 [限制](#12-错误限制与安全边界)）。
+
+### 其他日常命令
+
+| 命令 | 说明 |
+|---|---|
+| `clear` | 清屏；非 TTY 无控制码 |
+| `history` | 本会话命令行 |
+| `export KEY=VALUE...` | 写会话 env |
+| `unset KEY...` | 删会话 env |
+| `help [cmd]` / `help --find TEXT` | 帮助 / 搜索 usage |
+| `jobs` | 后台任务表 |
+| `open [--raw] 文件` | JSON/CSV → Table；否则文本 |
+| `explore [路径]` | 结构化分页；无参数看上一格 |
+| `set -e/+e` | strict |
+| `alias` / `unalias` / `config` / `hook` | 见 §10 |
+
+### 路径与展开
+
+- 参数里的 `$NAME` 按会话 env 展开
+- `~` 展开到 `$*HOME`
+- glob 由命令自己展开；不经过 shell
+- **不支持**：管道 `|`、重定向 `>`、子 shell、heredoc、`&&` 的 shell 语义
+
+---
+
+## 5. Raku 表达式与外部命令
+
+### 外部命令
+
+```raku
+sys.exec('git', 'status', '--short');
+```
+
+或 REPL 便捷写法：
+
+```text
+! git status --short
+```
+
+argv-only：
+
+- 参数原样传入，不解释 `$()`、反引号、`|`、`>`、`*`、`&&`
+- 启动失败 `127`、超时 `124`、取消 `137`
+- `Result` 永不抛，失败看 `ok/code/err`
+
+### 方法链
+
+```raku
+my $t = ls-table('.');
+$t.where({ .<type> eq 'file' })
+  .select('name', 'size')
+  .sort-by('size', :reverse)
+  .first(10)
+  .to-text;
+```
+
+### `cmd` 桥
+
+只在 REPL / 绑定 Session 的上下文可用：
+
+```raku
+my $t = cmd('ls --json .');
+$t.where({ .<type> eq 'file' }).elems;
+```
+
+`cmd` 失败抛 `X::Rakuish::CommandFailed`；`cmd-result` 返回完整 `Result`。
+
+### `==>` 的边界
+
+`==>` 是 Raku feed 操作符，只接**例程调用**，左值作为最后一个参数；
+它不能写 `.where(...)`。多参数 Table 操作继续用方法链。
+
+```raku
+sub files($t) { $t.where({ .<type> eq 'file' }) }
+cmd('ls --json .') ==> files();
+```
+
+---
+
+## 6. 脚本与 DSL
+
+```raku
+#!/usr/bin/env rakuish
+use Rakuish::DSL;
+
+for ls('.', :recursive).grep(*.extension eq 'rakumod') -> $f {
+    my $text = read($f);
+    write($f, $text.subst(/TODO/, 'DONE'), :atomic);
+}
+```
+
+### DSL 导出
+
+`ls / ls-table / read / cat / write / append / stat / rm / cp / mv / mkdir /
+glob / exec / cmd / cmd-result / cd / pwd / cwd / resolve / env / get-env /
+set-env / unset-env / echo / try-op / timed / peach / help / recent`
+
+### 事务 / 并行
+
+```raku
+my $db = open-db(':memory:', :!read-only);
+$db.begin;
+$db.execute('insert into t values (?)', 1);
+$db.commit;
+
+my @sizes = peach(ls('docs'), { .s }, :degree(4));
+```
+
+---
+
+## 7. 结构化数据
+
+### Table
+
+```raku
+my $t = ls-table('.');          # name/type/size/modified/path
+$t.where({ .<type> eq 'file' });
+$t.get('name');
+$t.select('name', 'size');
+$t.sort-by('size', :reverse);
+$t.first(10);
+$t.limit(10).offset(5);
+$t.distinct('type');
+$t.join($other, :on<name>);
+$t.count;
+$t.sum('size');
+$t.mean('size');
+$t.to-text;
+$t.to-json;
+$t.to-markdown;
+```
+
+类型：
+
+`int / num / str / bool / datetime / list / map / any`
+
+```raku
+$t.column-type('size');   # int
+$t.schema.to-text;        # name/type/nullable
+```
+
+### JSON / CSV
+
+```raku
+my $json = open-data('data.json');
+my $csv  = open-data('data.csv');
+save-data('out.json', $json);
+save-data('out.csv', $csv);
+```
+
+REPL：
+
+```text
+open data.json
+open --raw README.md
+ls --json .
+```
+
+### explore
+
+```text
+explore data.csv
+explore docs/
+ls --json .
+explore
+```
+
+TTY 下 Enter 翻页、`q` 退出；`RAKUISH_PAGER=never` 强制非交互。
+
+---
+
+## 8. 数据引擎：DuckDB / SQLite
+
+DuckDB 是可选分析引擎；SQLite 是可选事务/小数据引擎。核心不强制安装。
+
+### DuckDB
+
+```raku
+my $db = open-db(':memory:', :!read-only);
+$db.execute('create table t (x int)');
+$db.execute('insert into t values (?)', 1);
+$db.query('select * from t').to-text;
+$db.close;
+```
+
+### SQLite
+
+```raku
+my $db = open-db(':memory:', :engine<sqlite>, :!read-only);
+$db.execute('create table t (x int)');
+$db.execute('insert into t values (?)', 1);
+$db.query('select * from t').to-text;
+$db.close;
+```
+
+### 只读与安全
+
+- 默认只读；`execute` / DDL / 事务会拒绝
+- DuckDB 默认 `enable_external_access=false`
+- SQL 不能借引擎文件函数绕过 `Sys` root
+
+### 事务
+
+```raku
+$db.begin;
+$db.execute('insert into t values (?)', 1);
+$db.rollback;    # 或 $db.commit
+```
+
+### 查询超时
+
+```raku
+my $db = Rakuish::Data::Engine::DuckDB.new(
+    :max-execution-time-ms(1000),
+);
+```
+
+SQLite 同样支持 `max-execution-time-ms`（通过 `sqlite3_interrupt`）。
+Agent 用 `--sql-timeout-ms` 统一配置。
+
+---
+
+## 9. 文件与进程 API
+
+### Sys
+
+```raku
+my $sys = Rakuish::Sys.new(:root('/work'), :cwd('/work'));
+my $text = $sys.read('README.md');
+$sys.write('README.md', $text, :atomic);
+my @md = $sys.ls('docs', :recursive);
+my $r = $sys.exec('git', 'status', '--short');
+```
+
+| 方法 | 说明 |
+|---|---|
+| `read / write / append` | 文本或 `:bin`；`write` 默认原子 |
+| `ls / glob / stat` | `IO::Path` |
+| `rm / cp / mv / mkdir` | 返回 `Result` |
+| `exec / spawn / wait / cancel` | argv-only |
+| `cd / get-env / set-env / env` | 会话级 |
+| `resolve` | canonical + root 校验 |
+| `jobs / job` | 后台任务 |
+| `try-op` | 异常收敛为 Result |
+
+### 错误模型
+
+- 读/写/列目录/stat：抛异常
+- `rm/cp/mv/mkdir`：返回 `Result`
+- `exec`：永不抛；看 `ok/code`
+- Agent 边界：`try-op` 收敛
+
+### Result 渲染
+
+```raku
+$r.render('text');
+$r.render('json', :pretty);
+$r.render('markdown');
+$r.to-json;
+```
+
+---
+
+## 10. 配置、alias、hook
+
+配置文件默认 `~/.rakuish-config.json`，`RAKUISH_CONFIG` 可覆盖。
+
+```text
+alias ll=ls -alh
+alias
+unalias ll
+
+config set theme dark
+config get theme
+config unset theme
+config
+
+hook add start echo "hello"
+hook
+hook run start
+hook clear start
+```
+
+- alias 只展开 Shell 命令行第一个词，最多 10 层
+- `start` hook 在 `-e` / 脚本 / 交互求值前运行
+- hook 是**本地可信配置**，不要放不可信内容
+
+---
+
+## 11. Agent 结构化服务
+
+Agent 不是 shell 字符串服务；请求是 JSON 对象，每行一个。
+
+```bash
+raku bin/rakuish-agent --root /work --token SECRET
+raku bin/rakuish-agent --root /work --token SECRET --mode tcp
+raku bin/rakuish-agent --root /work --token SECRET --allow-exec --allow git
+raku bin/rakuish-agent --root /work --token SECRET \
+  --allow-sql --db analytics.duckdb --engine duckdb
+```
+
+请求：
+
+```json
+{"id":1,"token":"SECRET","op":"read_file","path":"a.txt"}
+{"id":2,"token":"SECRET","op":"write_file","path":"b.txt","content":"hi"}
+{"id":3,"token":"SECRET","op":"exec","argv":["git","status"]}
+{"id":4,"token":"SECRET","op":"sql_query","sql":"select * from t where id = ?","params":[7]}
+```
+
+op：
+
+`read_file/read`、`write_file/write`、`list_dir/list/ls`、`stat`、`exec`、
+`rm`、`mkdir`、`cp`、`mv`、`glob`、`sql_query`
+
+码：
+
+`400` 坏 JSON、`401` token、`403` 策略、`404` 未知 op、`500` 执行异常、
+`504` 请求 deadline。
+
+### 默认安全
+
+- 显式 `--root`
+- 只绑 `127.0.0.1`
+- OS CSPRNG token；不指定时生成并打印到 stderr
+- `exec` 默认关闭；白名单绝对路径 canonical 匹配
+- `sql_query` 默认关闭；只读、参数化、行数上限
+- 请求级 env 只允许 `LANG/LANGUAGE/TZ/LC_*`
+- 审计 JSONL；SQL 只记指纹和参数个数
+- `serve-once` 单连接，支持 idle timeout
+
+### 超时
+
+```bash
+--idle-timeout-ms 30000
+--sql-timeout-ms 30000
+--request-timeout-ms 30000
+```
+
+请求 deadline 是同步边界：超时会返回 504；`exec` / SQL 会把实际执行超时压到
+deadline 内，但不可取消的底层操作只能保证返回后检查，不伪装中止。
+
+---
+
+## 12. 错误、限制与安全边界
+
+- root 是同用户文件策略，不是 OS 级隔离
+- symlink 已做 canonical 校验；Windows 创建 symlink 需权限
+- `ls` 递归默认 `max-entries=100000`；`cp -r` 预检条目数
+- 读写默认 1 MiB；`exec` 输出上限 1 MiB
+- `serve-once` 只处理一个连接；多客户端不是承诺
+- 嵌套 `exit` 保持 Raku 进程语义；只有整行 `exit` / `exit N` 映射为会话退出
+- class/role/grammar 跨格持久未实现
+- Table 类型按值推断；混合列可能降为 `any`
+
+---
+
+## 13. 故障排查
+
+### `zef install .` 报 precomp / exe locked
+
+先结束残留 `rakuish` / `rakudo` 进程，再：
+
+```bash
+zef install . --force-install
+```
+
+### `read docs/ADR-0001.md` 被当 Raku 表达式
+
+0.52.1 起 `read` 是 Shell 命令，按字面路径读取；确认版本 >= 0.52.1。
+
+### `explore` 在测试/管道下没有分页
+
+非 TTY 直接返回全文；要强制关闭交互：
+
+```text
+RAKUISH_PAGER=never
+```
+
+### Windows 时间戳异常
+
+`IO::Path.modified` 可能不可信；`Stat` 如实返回，`recent` 降级，不编造时间。
+
+### Agent 403
+
+- 未 `--allow-exec` / `--allow`
+- argv 绝对路径不在白名单
+- 请求 env 含危险键
+- 未 `--allow-sql` / `--db`
+
+---
+
+## 14. API 速查
+
+```raku
+# Sys
+$sys.read / write / append / ls / stat / rm / cp / mv / mkdir / glob
+$sys.exec / spawn / wait / cancel / jobs / job
+$sys.cd / get-env / set-env / env / resolve / try-op
+
+# Data
+ls-table / open-data / save-data
+Table: where/get/select/sort-by/first/last/limit/offset/each/count/
+       sum/mean/min/max/distinct/join/schema/column-type/
+       to-text/to-json/to-markdown
+
+# Engine
+open-db(:engine<duckdb|sqlite>)
+query/execute/tables/schema/begin/commit/rollback/close
+
+# REPL
+_ / Out[n] / cmd / cmd-result / explore
+alias / unalias / config / hook / which / help --find
+```
+
+更完整的条款和测试对应关系见 [`SPEC.md`](../SPEC.md) 与 [`HANDOFF.md`](../HANDOFF.md)。

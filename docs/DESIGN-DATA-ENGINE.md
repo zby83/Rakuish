@@ -1,7 +1,7 @@
 # Rakuish 数据引擎设计（DuckDB / SQLite / Table）
 
 - **日期**：2026-11-11
-- **当前版本**：`0.41.0`
+- **当前版本**：`0.61.0`
 - **问题**：数据化 / 结构化层能否用 SQLite 或 DuckDB？以后想做成类似 IPython 的数据环境，应该怎么设计？
 - **结论**：**能，而且应该用；但 DuckDB 当分析引擎，SQLite 只在需要事务型应用状态时用；不要让 SQL 绕过 Sandbox。**
 - **参考**：
@@ -12,10 +12,9 @@
   - [Securing DuckDB](https://duckdb.org/docs/1.4/operations_manual/securing_duckdb/overview)
   - [DB::DuckDB](https://gitee.com/skyter10086/DB-DuckDB)、[Alien::Libduckdb](https://raku.land/zef:skyter10086/Alien::Libduckdb)
 
-> **0.40 已落地**：`Rakuish::Data::Engine` 角色 + `Engine::DuckDB` 适配器；
-> 默认只读、默认 `enable_external_access=false`，只读下拒绝 DDL/写操作；
-> `open-db` 作为 DSL 入口。**0.41** 已加 `Engine::SQLite`（可选、默认只读、
-> 参数化、单连接）；查询超时、strict 和 Agent SQL op 仍在后续。
+> **0.40–0.61 已落地**：`Data::Engine` 角色 + DuckDB/SQLite 适配器；默认只读、
+> DuckDB 默认 `enable_external_access=false`；`open-db`、事务、查询超时、`_`/`Out`、
+> Agent `sql_query` 和 `explore` 均已实现。仍待做的是惰性 Cursor/Parquet 和可取消 worker。
 
 ---
 
@@ -215,7 +214,7 @@ SQLite 需要禁止 `ATTACH`、`load_extension`、`readfile`/`writefile`，并�
 |---|---|
 | 变量 | 用 Raku `my`，已有跨格持久化 |
 | 结果 | 查询返回 `Table`，REPL 自动表格渲染 |
-| 上次结果 | 增加 `_` / `Out[n]`（后续） |
+| 上次结果 | `_` / `Out[n]`（已实现 0.52） |
 | 帮助 | `help db` / `$db.schema` / `?` 命令 |
 | 自动补全 | 表名、列名、SQL 关键字（基于 engine 元数据） |
 | SQL 执行 | 优先 `$db.query(...)`，不做 bash 管道 |
@@ -270,29 +269,24 @@ SQL
 
 ---
 
-## 9. 实施顺序
+## 9. 实施状态与下一步
 
-### 0.40：DuckDB 只读分析
+### 已完成（0.40–0.61）
 
-1. `Data::Engine` 角色 + `Table.from-db-result`。
-2. `Data::Engine::DuckDB`（只读 + `:memory:`）。
-3. `open-db` / `db.query` / `tables` / `schema` / `load`（经 Sys 读文件）。
-4. 安全：`enable_external_access=false`、禁止 `ATTACH/INSTALL/LOAD/COPY`、行数上限。
-5. 测试：DB 结果 → Table、SQL 参数、只读、外部访问拒绝。
+- `Data::Engine` 角色 + DuckDB/SQLite 适配器；
+- 默认只读、SQLite 参数化、单连接、事务；
+- `open-db`、`query/execute/tables/schema/close`；
+- DuckDB `max_execution_time` 与 SQLite `sqlite3_interrupt` 查询超时；
+- `_` / `Out[n]`、Table schema/types、`explore` 分页；
+- Agent `sql_query`（只读、参数化、行数上限、审计指纹）。
 
-### 0.41：读写与 SQLite
+### 下一步
 
-1. DuckDB 写事务、`execute`、`insert-rows`。
-2. SQLite 只读/小表；DBIish 适配。
-3. `save` 到 Parquet/CSV。
-4. Agent 的 `sql_query` 可选（只读、参数化、view allowlist）。
-
-### 0.42：IPython 体验
-
-- `_` 上一次结果、`Out` 历史。
-- 表名/列名补全。
-- `describe` / `tables` 快捷命令。
-- 简单可视化/HTML 渲染。
+1. **惰性 Cursor / 大结果**：不要一次性物化 `select *`。
+2. **Parquet 读写**：暴露 DuckDB 的 read/write-parquet。
+3. **可取消 worker**：把阻塞查询从 Agent 主线程隔离。
+4. **受控外部访问**：人类 REPL 显式允许 CSV/Parquet，Agent 保持禁用。
+5. **表名/列名补全**：基于 Engine 元数据接入 Tab 补全。
 
 ---
 
