@@ -183,6 +183,11 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
 - `bin/rakuish` 在 `-e` / 脚本 / 交互模式求值前运行 `start` hook。
 - hook 失败时打印错误并停止启动；hook 内容是本地可信配置。
 
+**V-145**：`Table` schema/types：
+- 类型集合：`int / num / str / bool / datetime / list / map / any`。
+- 构造时推断；`select/where/limit/...` 保留，`join` 合并右表类型。
+- `column-type(NAME)` 与 `schema`（name/type/nullable）是稳定 API。
+
 **V-126**：REPL 对常见返回值做 shell 习惯的展示，而不是一律 `.raku`：
 
 | 返回值 | 展示 |

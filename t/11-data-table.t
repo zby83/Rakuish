@@ -14,6 +14,10 @@ my $t = Rakuish::Data::Table.from-rows([
 
 is $t.elems, 3, 'Table 行数';
 is $t.columns.List, <name size type>, 'Table 列';
+is $t.column-type('size'), 'int', '列类型推断为 int';
+is $t.schema.columns.List, <name type nullable>, 'schema 列';
+is $t.schema.where({ .<name> eq 'size' }).get('type').List, ('int',),
+    'schema 报告 size 类型';
 like $t.to-text, /'name'/ && /'a.txt'/, 'Table text 渲染';
 like $t.to-markdown, /'| name | size | type |'/, 'Table markdown';
 my $json = from-json($t.to-json);

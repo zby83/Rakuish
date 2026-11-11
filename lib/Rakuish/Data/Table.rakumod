@@ -11,15 +11,39 @@ use JSON::Fast;
 
 has @.columns is rw;
 has @.rows is rw;
+has %.types is rw;              # column => int/num/str/bool/datetime/list/map/any
 
-method new(:$columns = [], :$rows = []) {
+method new(:$columns = [], :$rows = [], :$types) {
     my $obj = self.bless;
     my @r = self!normalize-rows($rows);
     my @cols = $columns ~~ Positional ?? $columns.List !! ($columns,);
     @cols = @r[0].keys.sort unless @cols.elems || !@r.elems;
     $obj.columns = @cols;
     $obj.rows = @r;
+    my %t;
+    if $types ~~ Hash {
+        %t = $types.Hash;
+    }
+    if %t.elems == 0 {
+        for @cols -> $c {
+            %t{$c.Str} = self!infer-type(@r.map({ $_{$c} }).List);
+        }
+    }
+    $obj.types = %t;
     $obj;
+}
+
+method !infer-type(@values --> Str) {
+    my @v = @values.grep({ .defined });
+    return 'any' unless @v.elems;
+    return 'bool'  if @v.all ~~ Bool;
+    return 'int'   if @v.all ~~ Int;
+    return 'num'   if @v.all ~~ (Int | Num | Rat);
+    return 'datetime' if @v.all ~~ (DateTime | Instant);
+    return 'list'  if @v.all ~~ Positional;
+    return 'map'   if @v.all ~~ Associative;
+    return 'str'   if @v.all ~~ Str;
+    'any';
 }
 
 method !normalize-rows($rows --> List) {
@@ -55,24 +79,45 @@ submethod TWEAK() {
     }
 }
 
-method from-rows(@rows, :@columns --> Rakuish::Data::Table) {
+method from-rows(@rows, :@columns, :$types --> Rakuish::Data::Table) {
     my @normalized = self!normalize-rows(@rows);
     my @cols = @columns.elems
         ?? @columns
         !! (@normalized.elems ?? @normalized[0].keys.sort !! ());
-    Rakuish::Data::Table.new(:columns(@cols), :rows(@normalized));
+    Rakuish::Data::Table.new(:columns(@cols), :rows(@normalized), :$types);
 }
 
 method elems(--> Int) { @!rows.elems }
 
+method schema(--> Rakuish::Data::Table) {
+    my @rows;
+    for @!columns -> $c {
+        my Str $name = $c.Str;
+        my Bool $nullable = @!rows.elems
+            && @!rows.grep({ !$_{$name}.defined }).elems > 0;
+        @rows.push({
+            name     => $name,
+            type     => %!types{$name} // 'any',
+            nullable => $nullable,
+        });
+    }
+    Rakuish::Data::Table.new(
+        :columns<name type nullable>,
+        :rows(@rows),
+        :types({ name => 'str', type => 'str', nullable => 'bool' }),
+    );
+}
+
+method column-type(Str $col --> Str) { %!types{$col} // 'any' }
+
 method limit(Int $n --> Rakuish::Data::Table) {
     my @rows = @!rows.head($n);
-    Rakuish::Data::Table.new(:columns(@!columns), :rows(@rows));
+    Rakuish::Data::Table.new(:columns(@!columns), :rows(@rows), :types(%!types));
 }
 
 method offset(Int $n --> Rakuish::Data::Table) {
     my @rows = @!rows.skip($n).List;
-    Rakuish::Data::Table.new(:columns(@!columns), :rows(@rows));
+    Rakuish::Data::Table.new(:columns(@!columns), :rows(@rows), :types(%!types));
 }
 
 method each(&f --> List) {
@@ -117,7 +162,7 @@ method distinct(*@cols --> Rakuish::Data::Table) {
         %seen{$key} = True;
         @rows.push($row);
     }
-    Rakuish::Data::Table.new(:columns(@!columns), :rows(@rows));
+    Rakuish::Data::Table.new(:columns(@!columns), :rows(@rows), :types(%!types));
 }
 
 method join(Rakuish::Data::Table $other, Str :$on!,
@@ -150,17 +195,19 @@ method join(Rakuish::Data::Table $other, Str :$on!,
         }
     }
     my @cols = @!columns.map(*.Str);
+    my %types = %!types;
     for $other.columns -> $c {
         my Str $name = $c.Str;
         $name ~= '_right' if @cols.grep(* eq $name).elems;
         @cols.push($name) unless @cols.grep(* eq $name);
+        %types{$name} = $other.column-type($c.Str);
     }
-    Rakuish::Data::Table.new(:columns(@cols), :rows(@rows));
+    Rakuish::Data::Table.new(:columns(@cols), :rows(@rows), :types(%types));
 }
 
 method where(&pred --> Rakuish::Data::Table) {
     my @rows = @!rows.grep(&pred);
-    Rakuish::Data::Table.new(:columns(@!columns), :rows(@rows));
+    Rakuish::Data::Table.new(:columns(@!columns), :rows(@rows), :types(%!types));
 }
 
 method get(Str $col --> List) {
@@ -174,7 +221,9 @@ method select(*@cols --> Rakuish::Data::Table) {
         for @keep -> $c { %r{$c} = $row{$c} if $row{$c}:exists }
         %r;
     });
-    Rakuish::Data::Table.new(:columns(@keep), :rows(@rows));
+    my %t;
+    for @keep -> $c { %t{$c.Str} = %!types{$c.Str} // 'any' }
+    Rakuish::Data::Table.new(:columns(@keep), :rows(@rows), :types(%t));
 }
 
 method sort-by(Str $col, Bool :$reverse = False --> Rakuish::Data::Table) {
@@ -184,17 +233,17 @@ method sort-by(Str $col, Bool :$reverse = False --> Rakuish::Data::Table) {
         my $c = ($av.defined ?? $av !! '') cmp ($bv.defined ?? $bv !! '');
         $reverse ?? (($bv.defined ?? $bv !! '') cmp ($av.defined ?? $av !! '')) !! $c;
     });
-    Rakuish::Data::Table.new(:columns(@!columns), :rows(@rows));
+    Rakuish::Data::Table.new(:columns(@!columns), :rows(@rows), :types(%!types));
 }
 
 method first(Int $n = 1 --> Rakuish::Data::Table) {
     my @rows = @!rows.head($n);
-    Rakuish::Data::Table.new(:columns(@!columns), :rows(@rows));
+    Rakuish::Data::Table.new(:columns(@!columns), :rows(@rows), :types(%!types));
 }
 
 method last(Int $n = 1 --> Rakuish::Data::Table) {
     my @rows = @!rows.tail($n);
-    Rakuish::Data::Table.new(:columns(@!columns), :rows(@rows));
+    Rakuish::Data::Table.new(:columns(@!columns), :rows(@rows), :types(%!types));
 }
 
 method !cell($v --> Str) {

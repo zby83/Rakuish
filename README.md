@@ -10,7 +10,7 @@
 > 下一阶段路线见 [`docs/ROADMAP-2026-11-11.md`](docs/ROADMAP-2026-11-11.md)，
 > 数据引擎设计见 [`docs/DESIGN-DATA-ENGINE.md`](docs/DESIGN-DATA-ENGINE.md)。
 
-当前版本：**`0.55.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.56.0`**（以 `META6.json` 为准，`api = 3`）。
 
 ---
 
@@ -232,8 +232,12 @@ ls **/*.rakumod
 
 `Table` 支持 `where` / `get` / `select` / `sort-by` / `first` / `last` /
 `limit` / `offset` / `each` / `count` / `sum` / `mean` / `min` / `max` /
-`distinct` / `join` / `to-text` / `to-json` / `to-markdown`；
+`distinct` / `join` / `schema` / `column-type` / `to-text` / `to-json` / `to-markdown`；
 它是真 Hash 行，不是文本表格。
+
+类型由首行推断（`int` / `num` / `str` / `bool` / `datetime` / `list` / `map` / `any`），
+`select` / `where` / `join` 等操作会保留/合并类型；`$t.schema` 返回
+`name/type/nullable` 表。
 
 ### `Rakuish::Data::Engine` —— DuckDB 分析引擎（0.40）
 
