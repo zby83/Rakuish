@@ -61,6 +61,27 @@ method execute(Str $sql, *@params --> Int) {
     $!db.execute($sql, |@params);
 }
 
+method begin() {
+    X::Rakuish::Unsupported.new(
+        :detail('只读 DuckDB 引擎不允许事务')
+    ).throw if $!read-only;
+    $!db.session.begin;
+}
+
+method commit() {
+    X::Rakuish::Unsupported.new(
+        :detail('只读 DuckDB 引擎不允许事务')
+    ).throw if $!read-only;
+    $!db.session.commit;
+}
+
+method rollback() {
+    X::Rakuish::Unsupported.new(
+        :detail('只读 DuckDB 引擎不允许事务')
+    ).throw if $!read-only;
+    $!db.session.rollback;
+}
+
 method tables(--> Rakuish::Data::Table) {
     self.query('show tables');
 }

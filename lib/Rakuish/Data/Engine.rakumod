@@ -7,6 +7,9 @@ unit role Rakuish::Data::Engine;
 
 method query(Str $sql, *@params --> Rakuish::Data::Table) { ... }
 method execute(Str $sql, *@params --> Int) { ... }
+method begin() { ... }
+method commit() { ... }
+method rollback() { ... }
 method tables(--> Rakuish::Data::Table) { ... }
 method schema(Str $table --> Rakuish::Data::Table) { ... }
 method close(--> Nil) { ... }

@@ -33,6 +33,17 @@ else {
         '参数化写入后可查询';
     like $db.tables.to-text, /'t'/, 'tables';
     like $db.schema('t').to-text, /'x'/, 'schema';
+    $db.execute('create table tx (x int)');
+    $db.begin;
+    $db.execute('insert into tx values (?)', 1);
+    $db.rollback;
+    is $db.query('select count(*) as n from tx').get('n').List, (0,),
+        'SQLite rollback';
+    $db.begin;
+    $db.execute('insert into tx values (?)', 2);
+    $db.commit;
+    is $db.query('select count(*) as n from tx').get('n').List, (1,),
+        'SQLite commit';
     $db.close;
 
     my $fac = open-db(':memory:', :engine<sqlite>, :!read-only);

@@ -31,6 +31,17 @@ else {
         '查询写后的数据';
     like $db.tables.to-text, /'t'/, 'tables 列出表';
     like $db.schema('t').to-text, /'x'/, 'schema 列出列';
+    $db.execute('create table tx (x int)');
+    $db.begin;
+    $db.execute('insert into tx values (1)');
+    $db.rollback;
+    is $db.query('select count(*) as n from tx').get('n').List, (0,),
+        'DuckDB rollback';
+    $db.begin;
+    $db.execute('insert into tx values (2)');
+    $db.commit;
+    is $db.query('select count(*) as n from tx').get('n').List, (1,),
+        'DuckDB commit';
     $db.close;
 
     my $timed = Rakuish::Data::Engine::DuckDB.new(

@@ -10,7 +10,7 @@
 > 下一阶段路线见 [`docs/ROADMAP-2026-11-11.md`](docs/ROADMAP-2026-11-11.md)，
 > 数据引擎设计见 [`docs/DESIGN-DATA-ENGINE.md`](docs/DESIGN-DATA-ENGINE.md)。
 
-当前版本：**`0.56.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.57.0`**（以 `META6.json` 为准，`api = 3`）。
 
 ---
 
@@ -273,6 +273,14 @@ $sdb.close;
 
 `DB::SQLite` 同样是运行时可选依赖；SQLite 适合小表/应用状态，不用于大分析。
 SQLite 的 `:memory:` 连接固定为单连接，避免连接池各开一个独立内存库。
+
+写事务（DuckDB / SQLite 同一 API）：
+
+```raku
+$db.begin;
+$db.execute('insert into t values (?)', 1);
+$db.rollback;    # 或 $db.commit
+```
 
 ### `Rakuish::DSL` —— 短命令（可扩展）
 

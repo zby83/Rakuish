@@ -188,6 +188,11 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
 - 构造时推断；`select/where/limit/...` 保留，`join` 合并右表类型。
 - `column-type(NAME)` 与 `schema`（name/type/nullable）是稳定 API。
 
+**V-146**：`Data::Engine` 写事务：
+- `begin` / `commit` / `rollback` 是 Engine 角色方法；DuckDB、SQLite 都实现。
+- 只读引擎调用事务抛 `X::Rakuish::Unsupported`。
+- 事务属于引擎连接，不跨 Session/Agent 共享。
+
 **V-126**：REPL 对常见返回值做 shell 习惯的展示，而不是一律 `.raku`：
 
 | 返回值 | 展示 |

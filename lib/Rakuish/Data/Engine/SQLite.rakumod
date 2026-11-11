@@ -52,6 +52,27 @@ method execute(Str $sql, *@params --> Int) {
         !! $!conn.execute($sql);
 }
 
+method begin() {
+    X::Rakuish::Unsupported.new(
+        :detail('只读 SQLite 引擎不允许事务')
+    ).throw if $!read-only;
+    $!conn.begin;
+}
+
+method commit() {
+    X::Rakuish::Unsupported.new(
+        :detail('只读 SQLite 引擎不允许事务')
+    ).throw if $!read-only;
+    $!conn.commit;
+}
+
+method rollback() {
+    X::Rakuish::Unsupported.new(
+        :detail('只读 SQLite 引擎不允许事务')
+    ).throw if $!read-only;
+    $!conn.rollback;
+}
+
 method tables(--> Rakuish::Data::Table) {
     self.query("select name from sqlite_master where type = 'table' order by name");
 }
