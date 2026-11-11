@@ -84,6 +84,8 @@ class Result is export {
     has Str  $.err  = '';
     has Str  $.op   = '';
     has Duration $.elapsed;
+    # shell 层的 echo -n：调用方打印时不要追加换行（不影响 value/out）。
+    has Bool $.no-newline = False;
     # 内置命令统一预渲染的 text 结果。空串表示“还没有缓存”，由 text 方法
     # 按需用 render('text') 计算；结构化 value/out/err 仍然保留。
     has Str  $.rendered = '';

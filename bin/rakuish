@@ -20,7 +20,7 @@
 use lib $?FILE.IO.parent.parent.add('lib');
 use Rakuish::REPL::Session;
 
-my constant FALLBACK_VERSION = '0.37.5';   # 与 META6.json 同步（t/51 守护）
+my constant FALLBACK_VERSION = '0.37.6';   # 与 META6.json 同步（t/51 守护）
 
 # 注意：不要用 $?FILE.IO.dirname —— 它在 Windows 上返回 Str 且**丢掉盘符**
 # （C:/Users/... → /Users/...），从其它盘调用时会指到错误位置。
@@ -116,7 +116,9 @@ if @a.elems {
             }
             else {
                 my $text = $session.render($r);
-                say $text if $text.chars;
+                if $text.chars {
+                    $r.no-newline ?? print($text) !! say($text);
+                }
             }
             exit($r.ok ?? 0 !! 1);
         }
@@ -167,7 +169,9 @@ loop {
     last unless $line.defined;
     my $r = $session.eval-line($line);
     my $text = $session.render($r);
-    say $text if $text.chars;
+    if $text.chars {
+        $r.no-newline ?? print($text) !! say($text);
+    }
     # 最常见的误用：把启动参数当 REPL 命令敲。这里不会为它开魔法分支
     # （输入一律按 Raku 求值），但值得给一句提示，省掉读栈回溯。
     if !$r.ok && $line.trim ~~ /^ '--' \w+ $/ {

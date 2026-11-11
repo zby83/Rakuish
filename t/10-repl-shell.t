@@ -52,6 +52,10 @@ like out('ls --help'), /^ '用法: ls'/, 'ls --help 显示用法';
 like out('ls --help'), /'-h'/, 'ls --help 列出 -h';
 like out('rm --help'), /^ '用法: rm'/, 'rm --help 显示用法';
 like out('help cp'), /^ '用法: cp'/, 'help cp 显示用法';
+like out('help'), /'Shell 日常命令'/, 'help 列出全部命令组';
+like out('help read'), /^ '用法: read'/, 'help read 覆盖 Raku API';
+like out('read --help'), /^ '用法: read'/, 'read --help 也可用';
+like out('env --help'), /^ '用法: env'/, 'env --help 也可用';
 nok out('ls --help').contains('IO::Path'), '帮助不显示对象结构';
 
 # ── cat / head / tail / echo ─────────────────────────────────────────
@@ -59,6 +63,7 @@ is out('cat a.txt'), "one\ntwo\nthree", 'cat 原样输出（显示层去掉末�
 is out('head -n 2 a.txt'), "one\ntwo", 'head -n 输出前两行';
 is out('tail -n 1 a.txt'), 'three', 'tail -n 输出最后一行';
 is out('echo hello world'), 'hello world', 'echo 输出参数';
+is out('echo -n hi'), 'hi', 'echo -n 不追加换行';
 
 # ── mkdir / touch / cp / mv / rm ────────────────────────────────────
 is out('mkdir -p d/e'), '', 'mkdir 成功且安静';

@@ -98,8 +98,8 @@ Ctrl-X Ctrl-E / Tab）。**repl 对象与快捷键禁止直接读写文件、启
 这些只是展示层，值本身仍是原来的类型，`.grep` / `.map` / `.value` 不受影响。
 
 **V-127**：REPL 提供“日常 shell 观感”薄层，但**不是第二套 shell**：
-支持 `cd [dir|-]` / `pwd` / `clear` / `history` / `ls [-a -l -h -F -R -t -S -r -d]` /
-`cat` / `head|tail [-n N]` / `echo` / `mkdir [-p]` / `touch` / `cp [-r]` / `mv` /
+支持 `cd [dir|-]` / `pwd [-L|-P]` / `clear` / `history` / `ls [-a -l -h -F -R -t -S -r -d]` /
+`cat` / `head|tail [-n N]` / `echo [-n]` / `mkdir [-p]` / `touch` / `cp [-r]` / `mv` /
 `rm [-r] [-f]` / `stat` / `export` / `unset` / `glob` / `grep [-inv]` /
 `wc [-lwc]`。命令只翻译成直接 `Sys` 调用；每个命令支持 `--help` / `-?`
 查看自己的用法，也支持 `help <命令>`。不支持管道、重定向、子 shell。

@@ -119,8 +119,8 @@ method !err(Str $op, Str $msg, Int $code = 1 --> Result) {
     Result.new(:!ok, :$code, :$op, :err($msg));
 }
 
-method !ok(Str $op, $value, Str :$out = '' --> Result) {
-    Result.new(:ok, :$op, :$value, :$out);
+method !ok(Str $op, $value, Str :$out = '', Bool :$no-newline = False --> Result) {
+    Result.new(:ok, :$op, :$value, :$out, :$no-newline);
 }
 
 method !stat-text(Rakuish::Result::Stat $st --> Str) {
@@ -295,6 +295,19 @@ method !native-path(Str $p --> Str) {
     $*DISTRO.is-win ?? $p.subst(:g, '/', '\\') !! $p;
 }
 
+method !help-index(--> Str) {
+    q:to/HELP/
+        Shell 日常命令:
+          cd pwd clear history ls cat head tail echo
+          mkdir touch cp mv rm stat export unset glob grep wc help
+
+        Raku / 文件 API:
+          read write append exec env
+
+        用 `help <命令>` 或 `<命令> --help` 查看具体参数。
+        HELP
+}
+
 method usage(Str $cmd --> Str) {
     given $cmd {
         when 'cd' { q:to/USAGE/
@@ -305,7 +318,7 @@ method usage(Str $cmd --> Str) {
           cd ~/x       展开家目录
         USAGE
         }
-        when 'pwd' { "用法: pwd\n  显示当前会话目录" }
+        when 'pwd' { "用法: pwd [-L|-P]\n  显示当前会话目录（当前实现两种都等价）" }
         when 'clear' { "用法: clear\n  清屏；非 TTY 下不输出控制码" }
         when 'history' { "用法: history\n  显示本会话已执行的命令行（带编号）" }
         when 'ls' {
@@ -338,13 +351,21 @@ method usage(Str $cmd --> Str) {
         when 'glob' { "用法: glob 模式 [目录]\n  * 不跨目录；? 只匹配单个非分隔符" }
         when 'grep' { "用法: grep [-inv] [-F|-E] 模式 文件...\n  -i 忽略大小写\n  -n 行号\n  -v 反向匹配\n  -F 字面量，-E 正则（默认）" }
         when 'wc' { "用法: wc [-l] [-w] [-c] 文件...\n  -l 行数，-w 词数，-c 字符数" }
-        when 'help' { "用法: help [命令]\n  不带参数走 Raku help()；带命令显示该命令帮助" }
+        when 'read' { "用法: read 路径 [:bin] [:offset N] [:limit N]\n  读取文件；:bin 返回 Blob，offset/limit 按字符/字节切片" }
+        when 'write' { "用法: write 路径 数据 [:append] [:mkdir] [:backup] [:atomic]\n  写入文件，默认原子替换" }
+        when 'append' { "用法: append 路径 数据\n  追加写入；不宣称原子" }
+        when 'exec' { "用法: exec 程序 [参数...]\n  argv-only，不经过 shell；返回 Result" }
+        when 'env' { "用法: env\n  显示会话环境变量（KEY=VALUE）" }
+        when 'help' { "用法: help [命令]\n  不带参数列出全部内置命令；带命令显示该命令帮助" }
         default { '' }
     }
 }
 
 method !cmd-pwd(@args --> Result) {
-    return self!err('pwd', 'pwd 不接受参数') if @args.elems;
+    for @args -> $a {
+        return self!err('pwd', "不支持的 pwd 选项: {$a.Str}")
+            unless $a.Str eq '-L' || $a.Str eq '-P';
+    }
     my Str $p = self!native-path($!sys.cwd.Str);
     self!ok('pwd', $p, :out($p));
 }
@@ -452,7 +473,7 @@ method !cmd-echo(@args --> Result) {
         @words.push($a.Str);
     }
     my Str $text = @words.join(' ');
-    self!ok('echo', $text, :out($text));
+    self!ok('echo', $text, :out($text), :no-newline($no-newline));
 }
 
 method !cmd-head-tail(Str $op, @args --> Result) {
@@ -625,7 +646,7 @@ method !cmd-wc(@args --> Result) {
 }
 
 method !cmd-help(@args --> Result) {
-    return Nil unless @args.elems;
+    return self!ok('help', '', :out(self!help-index)) unless @args.elems;
     my Str $cmd = @args[0].Str;
     my Str $usage = self.usage($cmd);
     return self!err('help', "没有这个内置命令: {$cmd}") unless $usage.chars;
@@ -644,7 +665,7 @@ method handle(Str $line --> Result) {
 
     my constant KNOWN = <
         cd pwd clear history ls cat rm mkdir cp mv stat echo head tail export unset touch
-        glob grep wc help
+        glob grep wc help read write append exec env
     >;
     return Nil unless $cmd (elem) KNOWN;
 

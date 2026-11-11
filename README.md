@@ -8,7 +8,7 @@
 > 没有 `--v2` 兼容开关。规格真值见 [`SPEC.md`](SPEC.md)，
 > 方向决策见 [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md)。
 
-当前版本：**`0.37.5`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.37.6`**（以 `META6.json` 为准，`api = 3`）。
 
 ---
 
@@ -57,9 +57,9 @@ rakuish> read('a.txt')            # 直接显示内容
 `stat()` 是字段列表，`write()` 是“写了多少字节到哪”，`read()` / `pwd()` 直接给内容/路径，
 `ls` / `glob` 给 basename 列表；不再显示 `IO::Path.new(...)` / `Stat.new(...)` 之类的对象结构。
 
-日常命令有 shell 习惯的薄层：`cd` / `cd -` / `pwd` / `clear` / `history` /
+日常命令有 shell 习惯的薄层：`cd` / `cd -` / `pwd [-L|-P]` / `clear` / `history` /
 `ls [-a -l -h -F -R -t -S -r -d]` / `cat` / `head [-n N]` / `tail [-n N]` /
-`echo` / `mkdir [-p]` / `touch` / `cp [-r]` / `mv` / `rm [-r] [-f]` /
+`echo [-n]` / `mkdir [-p]` / `touch` / `cp [-r]` / `mv` / `rm [-r] [-f]` /
 `stat` / `export` / `unset` / `glob` / `grep [-inv]` / `wc [-lwc]`。
 每个命令支持 `--help`（或 `-?`）查看自己的用法；也可以 `help ls`。
 它只翻译这些命令，不是第二套 shell：管道、重定向、子 shell 不支持；
