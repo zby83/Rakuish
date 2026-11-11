@@ -1,9 +1,9 @@
 # Rakuish 交接文档
 
-- **版本**：`0.62.0`（API v3）
+- **版本**：`0.63.0`（API v3）
 - **日期**：2026-11-11
 - **面向**：接手开发者 / 下一个 AI
-- **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md)
+- **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → [`docs/ADR-0002-agent-serve.md`](docs/ADR-0002-agent-serve.md)
 
 ---
 
@@ -21,7 +21,7 @@ Rakuish 是一个 **Raku 原生的命令、脚本与数据环境**：
 
 ---
 
-## 2. 当前基线（0.62.0）
+## 2. 当前基线（0.63.0）
 
 ```bash
 git clone <repo>
@@ -29,12 +29,12 @@ cd rakuish
 raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # 全套
 zef install . --force-install
-rakuish --version            # 0.62.0
+rakuish --version            # 0.63.0
 ```
 
 | 项 | 当前值 |
 |---|---|
-| Windows 测试 | 17 个文件 / 931 条断言 |
+| Windows 测试 | 18 个文件 / 950 条断言 |
 | Linux 测试 | `run-all.sh` 问题总数 0 |
 | `META6.api` | 3 |
 | 模块 provides | 20 |
@@ -198,21 +198,25 @@ Parser → AST → Executor → Builtin
 2. **Shell 薄层是影子 API**
    - `ls/read/...` 在 `Sys` 之上又有一套参数解析；要持续防止两套语义漂移。
    - 新命令应先问：这是 `Sys` API，还是 Shell 观感？不要两边都加。
-3. **Agent 超时不是硬取消**
-   - 请求 deadline 是同步返回后检查；`exec`/SQL 有实际超时，但其他阻塞操作
-     无法真正 kill。生产级需要 worker/进程隔离。
+3. **Agent 超时不是 OS 级硬取消**（0.63 已改进，仍有边界）
+   - 0.63 起 dispatch 在独立任务里执行，deadline 到点立即 504，连接继续可用；
+     `exec`/SQL 因底层超时会真的终止（ADR-0002 / SPEC V-148）。
+   - Raku 线程无法强杀：纯文件 I/O 被判超时后仍在后台跑完（结果丢弃）。
+     要进程级隔离需另开 worker 方案，别把「响应及时」当成「已 kill」。
 4. **Sandbox 是同用户文件策略，不是 OS 隔离**
    - canonical symlink 校验能挡路径逃逸，但挡不住同用户任意代码/内核级问题。
 5. **Table 仍以物化为主**
    - 大结果需 Cursor/流式；当前有 max-rows 保护但不是惰性执行。
-6. **单连接 serve-once**
-   - 适合本地 Agent 小服务，不是多客户端 daemon。
+6. **常驻服务仍不是 daemon**
+   - 0.63 起 `--mode tcp --serve` 支持多客户端，每连接独立 Sys / Engine / 审计；
+     `serve-once` 保留为单连接兼容入口（语义未改，t/06 守护）。
+   - 仍是本地可信服务：无开机自启、无跨进程 Engine 共享、无速率限制。
 
 ### 5.3 建议的方向
 
 - **保留 v3 底座**，不要回退到 bash/parser；
-- 若继续投入，优先级是 **可取消 worker / 多客户端 Agent**，不是再加 shell flag；
-- 数据层加 **Parquet / 惰性 Cursor**；
+- 若继续投入，优先级是 **OS 级可取消 worker（0.67 候选）/ Parquet / 惰性 Cursor**，
+  不是再加 shell flag；
 - REPL 若要彻底解决状态，做 **持久求值器**，而不是历史重放；
 - 不要为了“像 shell”恢复 `%magic` 或 auto-shell。
 
@@ -278,7 +282,7 @@ Parser → AST → Executor → Builtin
 | `REPL/Shell.rakumod` | shell 观感 | 只翻译成 Sys |
 | `Sandbox.rakumod` | 安全策略 | 默认拒绝 |
 | `Agent.rakumod` | op 分派 | 无 eval；审计 |
-| `Agent/Server.rakumod` | 传输 | 只绑 127.0.0.1；idle timeout |
+| `Agent/Server.rakumod` | 传输（JSONL / serve-once / serve 常驻） | 只绑 127.0.0.1；idle timeout；每连接独立 Agent |
 | `Incomplete.rakumod` | 续行 | 纯逻辑 |
 
 测试：
@@ -286,7 +290,8 @@ Parser → AST → Executor → Builtin
 - `t/01` FS、`t/02` Sys、`t/03` Proc、`t/04` DSL/Command；
 - `t/05` REPL、`t/06` Agent/Sandbox、`t/07` 入口；
 - `t/08` 渲染、`t/09` 展示、`t/10` Shell、`t/11` Table；
-- `t/12` DuckDB、`t/13` SQLite、`t/14` explore、`t/15` 界面与计时；
+- `t/12` DuckDB、`t/13` SQLite、`t/14` explore、`t/15` 界面与计时、
+  `t/16` 常驻多客户端 / 请求取消；
 - `t/51` provides/版本、`t/52` 全模块加载。
 
 ---
@@ -322,8 +327,8 @@ zef install . --force-install
 
 | 项 | 现状 | 风险 |
 |---|---|---|
-| Agent 硬取消 | deadline 是返回后检查 | 阻塞操作仍占资源 |
-| 多客户端 | `serve-once` 单连接 | 不是 daemon |
+| Agent OS 级硬取消 | 0.63 起 deadline 即时 504，但 Raku 线程不可强杀 | 不可取消的文件 I/O 仍在后台跑完 |
+| 多客户端 daemon | `--serve` 常驻 + 连接数上限（0.63） | 无开机自启 / 速率限制 / 跨进程 Engine |
 | Table 大结果 | 物化 | 内存压力 |
 | `class/role/grammar` 跨格 | 不持久 | REPL 限制 |
 | glob 转义/嵌套 brace | 未实现 | 边界语法 |

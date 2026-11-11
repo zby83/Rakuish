@@ -85,13 +85,35 @@ method handle(%req, Instant :$t0 = now --> Hash) {
         return %r;
     }
 
-    my %d = self!dispatch($op, %req);
-    if $deadline.defined && now > $deadline {
+    # 请求执行搬到独立任务（ADR-0002 §3.3）：deadline 到点立即回 504，
+    # 连接不再被一个卡住的 op 占住。exec / SQL 的底层超时仍按 V-148 压进
+    # 参数，它们会真的被终止；纯文件 I/O 这类不可取消操作跑完后结果直接丢弃
+    # （Raku 线程无法强杀，这个边界写在 ADR-0002 §2，不假装解决）。
+    my $job = start { self!dispatch($op, %req) };
+    if $deadline.defined {
+        my $remaining = ($deadline - now).Num;
+        $remaining = 0e0 if $remaining < 0;
+        await Promise.anyof($job, Promise.in($remaining));
+    }
+    else {
+        try { await $job };
+    }
+
+    if $job.status ~~ Broken {
+        my Str $msg = (try { $job.cause.message } // 'unknown').Str;
+        my %r = self!reply(%base, :!ok, :code(500),
+                           :err("请求执行异常: $msg"), :$t0);
+        self!audit($op, %req, %r, 'op');
+        return %r;
+    }
+    if $job.status !~~ Kept {
         my %r = self!reply(%base, :!ok, :code(504),
                            :err('request timeout'), :$t0);
         self!audit($op, %req, %r, 'timeout');
         return %r;
     }
+
+    my %d = $job.result;
     my %r = self!reply(%base,
                        :ok(%d<ok>), :code(%d<code>),
                        :err(%d<err> // ''), :out(%d<out> // ''),

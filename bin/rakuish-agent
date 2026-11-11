@@ -20,7 +20,7 @@ use Rakuish::Sandbox;
 use Rakuish::Agent::Server;
 use Rakuish::Sys;
 
-my constant VERSION = '0.62.0';   # 与 META6.json 同步
+my constant VERSION = '0.63.0';   # 与 META6.json 同步
 
 sub help-text(--> Str) {
     q:to/END/
@@ -46,9 +46,11 @@ sub help-text(--> Str) {
       --timeout-ms N      exec 超时（默认 30s）
       --max-output N      输出上限（默认 1 MiB）
       --mode jsonl|tcp    传输模式（默认 jsonl）
+      --serve             TCP 常驻多客户端（默认仍是 serve-once 单连接）
+      --max-connections N 常驻模式最大同时连接数（默认 16）
       --port N            TCP 端口（0 = 系统分配）
-      --idle-timeout-ms N serve-once 连接空闲超时（默认 30000）
-      --session STR       会话 id（写入审计）
+      --idle-timeout-ms N 连接空闲超时（默认 30000）
+      --session STR       会话 id（写入审计；常驻模式按连接加 -cN 后缀）
       --help / --version
       注意：TCP 固定只绑 127.0.0.1，刻意不提供 --host 覆盖（设计 §6.3）。
 
@@ -85,6 +87,11 @@ while $i < @a.elems {
         $i = $i + 1;
         next;
     }
+    if $k eq '--serve' {
+        %opt<serve> = True;
+        $i = $i + 1;
+        next;
+    }
     unless $k.starts-with('--') && @a[$i + 1].defined {
         $*ERR.say("参数错误: $k");
         exit 2;
@@ -118,7 +125,10 @@ my $sandbox = Rakuish::Sandbox.new(|%sb);
 my %sum = $sandbox.summary;
 
 # 可选只读数据引擎：只有显式 --db 才创建；sql_query 仍需 --allow-sql。
+# 常驻多客户端模式每连接要独立连接，所以构造收成 factory 闭包，由
+# Server.serve 对每个连接调用一次（ADR-0002 §3.2）。
 my $engine;
+my &make-engine;
 if %opt<db>.defined {
     my $sys = Rakuish::Sys.new(:root($sandbox.root), :cwd($sandbox.root));
     my Str $db-path = $sys.resolve(%opt<db>.Str).Str;
@@ -132,16 +142,12 @@ if %opt<db>.defined {
        && ($sql-timeout == 0 || $sandbox.request-timeout-ms < $sql-timeout) {
         $sql-timeout = $sandbox.request-timeout-ms;
     }
-    if $engine-name eq 'sqlite' {
-        $engine = ::($class).new(
-            :path($db-path), :read-only, :safe,
-            :max-execution-time-ms($sql-timeout));
-    }
-    else {
-        $engine = ::($class).new(
-            :path($db-path), :read-only, :safe,
-            :max-execution-time-ms($sql-timeout));
-    }
+    &make-engine = -> {
+        ::($class).new(:path($db-path), :read-only, :safe,
+                       :max-execution-time-ms($sql-timeout));
+    };
+    # jsonl / serve-once 是单会话，直接建一个；常驻模式不预建以免共享连接。
+    $engine = &make-engine.() unless %opt<serve>;
 }
 
 # 启动信息走 stderr，绝不污染 stdout 的 JSONL 协议；token 只在这里打印一次。
@@ -168,12 +174,34 @@ if $mode eq 'jsonl' {
     $server.run-jsonl();
 }
 elsif $mode eq 'tcp' {
-    my $info = $server.serve-once(
-        :port((%opt<port> // 0).Int),
-        :idle-timeout-ms((%opt<idle-timeout-ms> // 30000).Int),
-        :on-ready(-> $p { $*ERR.say("  listening = {$sandbox.host}:$p") })
-    );
-    $*ERR.say("  处理请求  = ", $info<lines>);
+    my Int $idle = (%opt<idle-timeout-ms> // 30000).Int;
+    my Int $port = (%opt<port> // 0).Int;
+    if %opt<serve> {
+        # 常驻模式（ADR-0002）：不再一个连接就退出；Ctrl-C 收尾。
+        my $stop = Promise.new;
+        try { signal(SIGINT).tap({ $stop.keep unless $stop.status ~~ Kept }) };
+        $*ERR.say('  mode      = serve（常驻多客户端，Ctrl-C 停止）');
+        my %args = :port($port), :idle-timeout-ms($idle),
+                   :max-connections((%opt<max-connections> // 16).Int),
+                   :stop($stop),
+                   :on-ready(-> $p { $*ERR.say("  listening = {$sandbox.host}:$p") });
+        %args<engine-factory> = &make-engine if &make-engine.defined;
+        my $info = $server.serve(|%args);
+        unless $info<ok> {
+            $*ERR.say('rakuish-agent: ', $info<err>);
+            exit 2;
+        }
+        $*ERR.say('  处理请求  = ', $info<lines>,
+                  ' · 连接 ', $info<connections>,
+                  ' · 拒绝 ', $info<rejected>);
+    }
+    else {
+        my $info = $server.serve-once(
+            :port($port), :idle-timeout-ms($idle),
+            :on-ready(-> $p { $*ERR.say("  listening = {$sandbox.host}:$p") })
+        );
+        $*ERR.say("  处理请求  = ", $info<lines>);
+    }
 }
 else {
     $*ERR.say("未知 --mode: $mode（可选 jsonl / tcp）");

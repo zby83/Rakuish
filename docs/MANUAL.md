@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**0.62.0**（API v3）
+适用版本：**0.63.0**（API v3）
 
 本文是使用手册；规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
 [`HANDOFF.md`](../HANDOFF.md)。Rakuish 不是 bash 兼容层：**命令是 Raku，
@@ -550,8 +550,25 @@ op：
 --request-timeout-ms 30000
 ```
 
-请求 deadline 是同步边界：超时会返回 504；`exec` / SQL 会把实际执行超时压到
-deadline 内，但不可取消的底层操作只能保证返回后检查，不伪装中止。
+请求 deadline 到点**立即**返回 504（0.63 起）：dispatch 在独立任务里执行，
+超时响应不等待底层操作结束，后台结果直接丢弃，连接继续可用。
+`exec` / SQL 会把实际执行超时压到 deadline 内，因此这两类操作会真的被终止；
+Raku 线程无法强杀，纯文件 I/O 这类不可取消操作仍会在后台跑完
+（[ADR-0002](ADR-0002-agent-serve.md) §2，不宣称 OS 级进程隔离）。
+
+### 常驻多客户端（0.63）
+
+```bash
+raku bin/rakuish-agent --root /work --token SECRET --mode tcp --serve
+raku bin/rakuish-agent --root /work --token SECRET --mode tcp --serve \
+  --max-connections 8 --idle-timeout-ms 30000
+```
+
+- 默认 `--mode tcp` 仍是**单连接** `serve-once`；`--serve` 才启动常驻 accept loop。
+- 每连接独立 `Sys`（cwd / env / jobs）、独立审计 `session`（`<base>-cN`）；
+  配置 `--db` 时每连接新建只读 Engine，不共享连接。
+- `--max-connections` 默认 16，超限关闭新连接并计数；Ctrl-C 优雅停止。
+- 安全默认不变：token / root / 白名单 / 审计脱敏 / 参数只能调小。
 
 ---
 
@@ -561,7 +578,7 @@ deadline 内，但不可取消的底层操作只能保证返回后检查，不�
 - symlink 已做 canonical 校验；Windows 创建 symlink 需权限
 - `ls` 递归默认 `max-entries=100000`；`cp -r` 预检条目数
 - 读写默认 1 MiB；`exec` 输出上限 1 MiB
-- `serve-once` 只处理一个连接；多客户端不是承诺
+- `serve-once` 只处理一个连接；常驻多客户端请用 `--serve`（0.63）
 - 嵌套 `exit` 保持 Raku 进程语义；只有整行 `exit` / `exit N` 映射为会话退出
 - class/role/grammar 跨格持久未实现
 - Table 类型按值推断；混合列可能降为 `any`

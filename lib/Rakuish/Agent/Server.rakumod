@@ -19,9 +19,14 @@ has $.engine;
 
 my constant MAX-LINE = 1_048_576;
 
-method new-agent(--> Rakuish::Agent) {
-    Rakuish::Agent.new(:sandbox($!sandbox), :session-id($!session-id),
-                       :engine($!engine))
+# 多客户端模式下每连接必须拿到独立 Sys / Engine：:&engine-factory 由入口
+# 提供，每次调用新建一个只读连接；单会话路径仍用共享 $!engine。
+method new-agent(Str :$session-id = $!session-id,
+                 :$engine = $!engine,
+                 :&engine-factory --> Rakuish::Agent) {
+    my $e = &engine-factory.defined ?? &engine-factory.() !! $engine;
+    Rakuish::Agent.new(:sandbox($!sandbox), :session-id($session-id),
+                       :engine($e))
 }
 
 # 逐行 JSONL；返回处理的请求数。
@@ -113,4 +118,108 @@ method serve-once(Int :$port = 0,
 
     { host => $host, port => $real-port, lines => $n,
       timed_out => $timed-out }
+}
+
+# ── 常驻多客户端服务（ADR-0002 §3.1）────────────────────────────────
+# 与 serve-once 的区别：accept loop 不 done；每连接独立 Agent（独立 Sys /
+# session-id / Engine）；每个连接在自己的任务里串行处理 JSONL，互不阻塞。
+# :$stop 是外部停止信号，keep 后不再接受新连接并结束 react。
+method serve(Int :$port = 0,
+             Int :$idle-timeout-ms = 30_000,
+             Int :$max-connections = 16,
+             Int :$max-lines = 1000,
+             :&engine-factory,
+             Promise :$stop,
+             :&on-ready --> Hash) {
+    if $!engine.defined && !(&engine-factory.defined) {
+        return { ok => False,
+                 err => '常驻模式需要 engine-factory，不能共享 Engine 连接' };
+    }
+
+    my Str $host = $!sandbox.host;
+    my Int $real-port = $port;
+    if $real-port == 0 {
+        my $probe = IO::Socket::INET.new(
+            :listen, :localhost($host), :localport(0));
+        $real-port = $probe.localport.Int;
+        $probe.close;
+    }
+
+    my $server = IO::Socket::Async.listen($host, $real-port);
+    my $lock  = Lock.new;
+    my Int $active   = 0;
+    my Int $lines    = 0;
+    my Int $rejected = 0;
+    my Int $total    = 0;
+    my Bool $announced = False;
+    my $stop-p = $stop // Promise.new;
+    my $idle = $idle-timeout-ms > 0 ?? $idle-timeout-ms / 1000 !! 0;
+
+    react {
+        whenever Promise.in(0.05) {
+            unless $announced {
+                $announced = True;
+                &on-ready.($real-port) if &on-ready.defined;
+            }
+        }
+        whenever $stop-p { done }
+        whenever $server -> $conn {
+            my Int $cid = 0;
+            my Bool $admit = $lock.protect({
+                if $active < $max-connections {
+                    $total++;
+                    $cid = $total;
+                    $active++;
+                    True
+                }
+                else { False }
+            });
+            if !$admit {
+                $lock.protect({ $rejected++ });
+                try $conn.close;
+            }
+            else {
+                my Str $sid = "{$!session-id}-c{$cid}";
+                my $agent = self.new-agent(:session-id($sid), :&engine-factory);
+                # tap 必须在 accept 线程立刻建立，否则会丢掉连接后马上到达的数据。
+                my $channel = Channel.new;
+                my $tap = $conn.Supply.lines.tap(
+                    -> $l { $channel.send($l) },
+                    done => { $channel.close },
+                );
+                start {
+                    my Int $n = 0;
+                    loop {
+                        my $next = start { try { $channel.receive } };
+                        if $idle > 0 {
+                            await Promise.anyof($next, Promise.in($idle));
+                            last unless $next.status ~~ Kept;
+                        }
+                        else {
+                            try { await $next };
+                        }
+                        my $line = $next.status ~~ Kept ?? $next.result !! Nil;
+                        last unless $line.defined;
+                        next if $line.trim.chars == 0;
+                        last if $n >= $max-lines;
+                        if $line.chars > MAX-LINE {
+                            $conn.print(to-json({ id => 0, ok => False, code => 400,
+                                                  err => 'JSONL 行过长' }, :!pretty) ~ "\n");
+                            next;
+                        }
+                        $n++;
+                        $lock.protect({ $lines++ });
+                        $conn.print($agent.handle-line($line) ~ "\n");
+                    }
+                    try $tap.close;
+                    try $conn.close;
+                    $lock.protect({ $active-- });
+                }
+            }
+        }
+    }
+
+    { ok => True, host => $host, port => $real-port,
+      lines => $lines, connections => $total, rejected => $rejected,
+      timed_out => False }
 }

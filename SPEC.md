@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.62.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.63.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -211,8 +211,10 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
 **V-148**：Agent 请求 deadline：
 - `--request-timeout-ms` 默认 30000；超时响应 504，审计 stage=timeout。
 - `exec` 和 SQL 会把实际执行超时压到不超过请求 deadline。
-- deadline 在同步操作返回后检查；对不可取消的底层操作只能保证响应不晚于
-  “操作结束 + 检查”，不伪造已中止。
+- 0.63 起 dispatch 在独立任务中执行，deadline 到点**立即**返回 504，
+  超时任务的结果丢弃，连接继续可用（ADR-0002）；不再是「等操作返回后再检查」。
+- Raku 线程无法强杀：不可取消的纯文件 I/O 仍会在后台跑完；exec / SQL 因底层
+  超时被压进参数会真的终止。不宣称 OS 级进程硬取消，边界见 ADR-0002 §2。
 
 **V-149**：`explore` 结构化分页：
 - 无参数时探索上一格 Table；带路径时加载 JSON/CSV/目录为 Table。
@@ -359,6 +361,19 @@ exec 白名单的绝对路径必须 canonicalize 后精确匹配，不能只比 
 
 **V-505**：传输层两种，默认 JSONL over stdin/stdout；TCP **只绑 127.0.0.1**，
 启动信息走 stderr，不污染 stdout。
+
+**V-151**：Agent 常驻多客户端（0.63 / [ADR-0002](docs/ADR-0002-agent-serve.md)）：
+- `Agent::Server.serve()` 是常驻 accept loop；`serve-once` **保留**为单连接兼容入口，
+  语义不变（`t/06` 守护）。`--serve` 显式开启，默认仍是单连接。
+- 每连接独立 `Rakuish::Agent`（独立 `Sys` / cwd / env / jobs，独立 `session` 审计）；
+  Engine 连接不共享：常驻模式必须由 `engine-factory` 每连接新建，
+  否则拒绝启动，不静默共享。
+- `--max-connections` 只做**拒绝**（超限关闭新连接并计数），不放宽已有能力；
+  `$stop` Promise 优雅停止；每连接独立 idle timeout。
+- 安全契约不变：默认拒绝、`exec` / `sql_query` 默认关闭、token / root / 白名单 /
+  env 安全键 / 审计脱敏 / 请求级参数只能调小。
+- 测试：`t/16-agent-serve.t`（504 即时、并发连接、session 隔离、engine-factory
+  每连接调用、慢请求后连接仍可用、stop 收尾）。
 
 ---
 

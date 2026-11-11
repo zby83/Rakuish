@@ -7,12 +7,13 @@
 > （`!` bash 子集 + `%magic` + 独立 shell 引擎 + 后台守护进程）已整体删除，
 > 没有 `--v2` 兼容开关。规格真值见 [`SPEC.md`](SPEC.md)，
 > 方向决策见 [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md)，
+> Agent 服务设计见 [`docs/ADR-0002-agent-serve.md`](docs/ADR-0002-agent-serve.md)，
 > 下一阶段路线见 [`docs/ROADMAP-2026-11-11.md`](docs/ROADMAP-2026-11-11.md)，
 > 数据引擎设计见 [`docs/DESIGN-DATA-ENGINE.md`](docs/DESIGN-DATA-ENGINE.md)，
 > 审计关闭状态见 [`docs/AUDIT-STATUS-2026-11-11.md`](docs/AUDIT-STATUS-2026-11-11.md)，
 > **完整使用手册见 [`docs/MANUAL.md`](docs/MANUAL.md)**。
 
-当前版本：**`0.62.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.63.0`**（以 `META6.json` 为准，`api = 3`）。
 
 ---
 
@@ -372,7 +373,8 @@ $reg.register(BuiltinCommand.new(
 
 ```bash
 raku bin/rakuish-agent --root /work --token SECRET                 # JSONL over stdin/stdout
-raku bin/rakuish-agent --root /work --token SECRET --mode tcp      # 只绑 127.0.0.1
+raku bin/rakuish-agent --root /work --token SECRET --mode tcp      # 单连接 serve-once
+raku bin/rakuish-agent --root /work --token SECRET --mode tcp --serve --max-connections 16  # 常驻多客户端
 raku bin/rakuish-agent --root /work --token SECRET --allow-exec --allow git
 raku bin/rakuish-agent --root /work --token SECRET --allow-sql --db analytics.duckdb
 ```
@@ -406,6 +408,14 @@ raku bin/rakuish-agent --root /work --token SECRET --allow-sql --db analytics.du
 | 审计 | JSONL，只记 op / path / argv / 结果 / 时间戳；`sql_query` 只记 SQL 指纹与参数个数，**不含 token、文件内容或 SQL 原文** |
 | `eval` op | **不开放**（任意 Raku 代码会绕过 root / 白名单 / 审计） |
 
+**0.63 常驻多客户端与请求取消**（设计见 [`docs/ADR-0002-agent-serve.md`](docs/ADR-0002-agent-serve.md)）：
+`--mode tcp --serve` 启动常驻 accept loop（默认仍是单连接 `serve-once`），
+每连接独立 `Sys` / 会话 id / 只读 Engine 连接，`--max-connections` 默认 16，Ctrl-C 停止。
+请求 deadline 现在是**即时返回**：dispatch 在独立任务里执行，超时立刻回 504
+并丢弃后台结果，连接继续可用；`exec` / SQL 的底层超时会真的终止。
+Raku 线程无法强杀，纯文件 I/O 这类不可取消操作仍会在后台跑完——
+这是明确记录的边界，不是 OS 级进程隔离。
+
 ---
 
 ## 项目结构
@@ -431,9 +441,9 @@ lib/Rakuish/
   REPL/Shell.rakumod   日常命令薄层（cd/ls/cat/rm/...，只翻译成 Sys 调用）
   Sandbox.rakumod      op 白名单 / token / exec 白名单 / 上限 / 审计
   Agent.rakumod        类型化 op 处理器（不碰网络）
-  Agent/Server.rakumod 传输层（JSONL / TCP）
+  Agent/Server.rakumod 传输层（JSONL / TCP / 常驻多客户端）
   Incomplete.rakumod   纯 Raku 的多行续行判定
-t/01…15                语义、入口、日常 shell 观感、数据层、分页、界面与计时（双平台）
+t/01…16                语义、入口、日常 shell 观感、数据层、分页、界面与计时、Agent 服务（双平台）
 t/51 / t/52            元数据护栏、全模块 require 冒烟
 ```
 
