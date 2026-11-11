@@ -109,9 +109,22 @@ method !audit(Str $op, %req, %r, Str $stage --> Nil) {
     %e<path> = %req<path>.Str if %req<path>.defined;
     %e<argv> = %req<argv>.map(*.Str).List
         if $op eq 'exec' && %req<argv>.defined;
+    if $op eq 'sql_query' && %req<sql>.defined {
+        %e<sql-fingerprint> = self!sql-fingerprint(%req<sql>.Str);
+        %e<sql-params> = (%req<params> // ()).elems;
+    }
     %e<err>  = %r<err> if %r<err>.chars;
-    $!sandbox.audit(%e);   # 绝不传 token / content
+    $!sandbox.audit(%e);   # 绝不传 token / content / SQL 原文
     Nil
+}
+
+method !sql-fingerprint(Str $sql --> Str) {
+    # FNV-1a：审计只需稳定指纹，不引入额外加密依赖。
+    my uint64 $h = 1469598103934665603;
+    for $sql.encode('utf-8').list -> uint8 $b {
+        $h = (($h +^ $b) * 1099511628211) +& 0xFFFFFFFFFFFFFFFF;
+    }
+    $h.base(16);
 }
 
 # ── 值转成纯 JSON：复用 Result::Renderer，避免两套路径/嵌套规则漂移 ──

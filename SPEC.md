@@ -141,6 +141,9 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
 - `wait` / `cancel` 成功后清理；`job(id)` 可取回 Handle。
 - 任务记录不跨 `Sys` 会话，不写全局进程表。
 
+**V-137**：Agent 审计 `sql_query` 只记录 FNV-1a SQL 指纹和参数个数，
+不记录 SQL 原文、参数值或结果行内容。
+
 **V-126**：REPL 对常见返回值做 shell 习惯的展示，而不是一律 `.raku`：
 
 | 返回值 | 展示 |

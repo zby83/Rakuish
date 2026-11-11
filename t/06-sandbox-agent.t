@@ -195,6 +195,10 @@ my %sq = call($sql-agent, :id(36), :op<sql_query>, :sql('select n'), :params([])
 ok %sq<ok>, 'allow-sql + engine 时 sql_query 成功';
 is %sq<value>.elems, 2, 'sql_query 结果受 max-rows 限制';
 is %sq<value>[0]<sql>, 'select n', 'sql 原样传给引擎';
+my %sqaudit = $sql-sbx.entries[*-1];
+ok %sqaudit<sql-fingerprint>.chars, '审计记录 SQL 指纹';
+nok %sqaudit<sql-fingerprint> eq 'select n', '审计不含 SQL 原文';
+is %sqaudit<sql-params>, 0, '审计只记参数个数';
 
 my %sqno = call(ag(sbx(:allow-sql)), :id(37), :op<sql_query>, :sql('select 1'));
 nok %sqno<ok>, '没有 engine 时 sql_query 失败';
