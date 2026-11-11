@@ -43,6 +43,8 @@ our sub help(--> List) is export { commands().specs }
 # ── 文件 / 目录 ──────────────────────────────────────────────────────
 our sub ls(|c)     is export { session().ls(|c) }
 our sub read(|c)   is export { session().read(|c) }
+our sub cat(|c)    is export { session().read(|c) }
+our sub echo(*@args) is export { @args.join(' ') }
 our sub write(|c)  is export { session().write(|c) }
 our sub append(|c) is export { session().append(|c) }
 our sub stat(|c)   is export { session().stat(|c) }

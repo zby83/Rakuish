@@ -69,6 +69,19 @@ $st.eval-line('my $word = "my fake";');
 is $st.eval-line('$word').value, 'my fake',
     '字符串里的 my 不被扫描器误当声明';
 
+# ── shell 习惯的裸路径参数：cd .. / ls .. / stat . ─────────────────
+my $sd = $*TMPDIR.IO.add("rakuish-shellish-{$*PID}");
+my $sd-sub = $sd.add('sub'); mkdir $sd; mkdir $sd-sub;
+LEAVE { try { $sd-sub.dir>>.unlink; $sd.dir>>.unlink; $sd-sub.rmdir; $sd.rmdir } }
+my $sh = Rakuish::REPL::Session.new(
+    sys => Rakuish::Sys.new(:root($sd), :cwd($sd-sub)));
+my $cd-dotdot = $sh.eval-line('cd ..');
+ok $cd-dotdot.ok, 'cd .. 按 shell 习惯解析';
+is $sh.sys.cwd.Str.subst('\\', '/', :g), $sd.Str.subst('\\', '/', :g),
+    'cd .. 真的切到父目录';
+ok $sh.eval-line('ls sub').ok, 'ls 裸路径参数按 shell 习惯解析';
+ok $sh.eval-line('stat .').ok, 'stat . 按 shell 习惯解析';
+
 # ── 默认 REPL 是文件系统根，不是启动 cwd ───────────────────────────
 my $default = Rakuish::REPL::Session.new;
 my $up = $default.eval-line('cd(".."); sys.cwd.Str');

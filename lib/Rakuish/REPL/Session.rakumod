@@ -20,6 +20,7 @@ use Rakuish::Sys;
 use Rakuish::Result;
 use Rakuish::Command;
 use Rakuish::DSL;
+use Rakuish::REPL::Shell;
 use Rakuish::Incomplete;          # 纯 Raku 多行续行，设计 §5.1 允许复用
 
 my class CapturingOut {
@@ -34,6 +35,7 @@ my class CapturingOut {
 
 has Rakuish::Sys $.sys;
 has CommandRegistry $.commands;
+has Rakuish::REPL::Shell $.shell;
 
 # ── 原 %magic 的 REPL 运行时状态（会话级，可读写）────────────────────
 has @.history is rw;
@@ -65,6 +67,7 @@ submethod TWEAK() {
         $!sys = Rakuish::Sys.new(:root($root), :cwd($*CWD.IO));
     }
     $!commands = default-registry()  unless $!commands.defined;
+    $!shell = Rakuish::REPL::Shell.new(:sys($!sys)) unless $!shell.defined;
     bind-session($!sys);
 }
 
@@ -386,6 +389,12 @@ method eval-line(Str $line --> Result) {
 
     my Str $t = $line.trim-leading;
 
+    # shell 习惯的 history：显示本会话已执行行。
+    if $t.trim eq 'history' {
+        my Str $text = @!history.kv.map(-> $i, $v { "{$i + 1}  {$v}" }).join("\n");
+        return Result.new(:ok, :op<history>, :value(@!history.List), :out($text));
+    }
+
     # 1) `!` argv 便利入口。`!=` / `!~~` 是 Raku 运算符，仍按 Raku 求值。
     if $t.starts-with('!') {
         my Str $next = $t.chars > 1 ?? $t.substr(1, 1) !! '';
@@ -400,7 +409,18 @@ method eval-line(Str $line --> Result) {
         }
     }
 
-    # 2) 其余一律 Raku（% 开头不再分流）。先处理多行续行。
+    # 2) shell 习惯的常用命令：必须在续行判定前处理 `cd -`（Raku 会把它当
+    #    不完整表达式）。只处理单行、无待续行的输入。
+    if !@!pending && !$line.contains("\n") {
+        my $shell-result = $!shell.handle($line);
+        if $shell-result.defined {
+            $!index = $!index + 1;
+            @!history.push($line);
+            return $shell-result;
+        }
+    }
+
+    # 3) 其余一律 Raku（% 开头不再分流）。先处理多行续行。
     my @parts = @!pending.List;
     @parts.push($line);
     my Str $src = @parts.join("\n");
@@ -503,13 +523,20 @@ method !render-write(WriteResult $w --> Str) {
 method render(Result $r --> Str) {
     my @lines;
     @lines.push($r.out.chomp) if $r.out.chars;
-    # 只有 Raku 求值格才显示 Out[n]：exec 的 value 是审计 Hash（out 已打印），
-    # more / skip / exit / key 都不该冒出一个假的表达式结果。
-    # 内置命令返回 Result 时直接展示它的 text 渲染（而不是 Result 的 raku 结构）。
-    if $r.ok && $r.value.defined && $r.op eq 'eval' {
+    # Shell 薄层的 Result 也按普通值展示；exec 的 value 是审计 Hash，不能套。
+    my constant SHELL-OPS = <
+        ls cat cd pwd rm mkdir cp mv stat echo head tail export unset touch glob shell history
+    >;
+    my Bool $value-op = $r.op eq 'eval' || $r.op (elem) SHELL-OPS;
+    my Bool $shell-op = $r.op (elem) SHELL-OPS;
+    my Bool $shell-value = $r.op eq 'ls' && $r.out.chars == 0;
+    if $r.ok && $r.value.defined && $value-op && (!$shell-op || $shell-value) {
         my $v = $r.value;
         if $v ~~ Result {
             @lines.push($v.display);
+        }
+        elsif $r.op eq 'ls' && $v ~~ Positional && $v.elems == 0 {
+            # 空目录：shell ls 不打印任何东西
         }
         elsif $v ~~ Positional && $v.elems && $v.all ~~ IO::Path {
             # ls / glob / recent 的 shell 风格列表

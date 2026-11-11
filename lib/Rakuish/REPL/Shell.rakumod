@@ -1,0 +1,562 @@
+unit class Rakuish::REPL::Shell;
+
+# Rakuish::REPL::Shell —— REPL 的“日常 shell 观感”薄层。
+#
+# 它不是第二套 shell 引擎：不执行管道/重定向/子 shell，也不把命令变成
+# 字符串协议。它只把最常见的**命令 + 参数**翻译成直接的 Sys 调用，让
+# `cd ..`、`ls -la`、`rm -rf`、`cat file` 这类日常输入符合用户习惯。
+# 带 `$var`、表达式、引号或非字面参数的输入仍交给 Raku。
+
+use Rakuish::Sys;
+use Rakuish::Result;
+
+has Rakuish::Sys $.sys is required;
+has IO::Path $.prev-cwd;
+
+# ── 分词：空格 + 单/双引号 + 反斜杠转义 ─────────────────────────────
+method !split(Str $s --> List) {
+    my @out;
+    my Str $cur = '';
+    my Str $quote = '';
+    my Bool $esc = False;
+    my Bool $started = False;
+
+    for $s.comb -> $c {
+        if $quote ne '' {
+            if $quote eq '"' && $esc {
+                $cur ~= $c;
+                $esc = False;
+            }
+            elsif $quote eq '"' && $c eq '\\' {
+                $esc = True;
+            }
+            elsif $c eq $quote {
+                $quote = '';
+            }
+            else {
+                $cur ~= $c;
+            }
+            $started = True;
+            next;
+        }
+        if $c eq q{'} || $c eq q{"} {
+            $quote = $c;
+            $started = True;
+            next;
+        }
+        if $c eq '\\' {
+            $esc = True;
+            $started = True;
+            next;
+        }
+        if $esc {
+            $cur ~= $c;
+            $esc = False;
+            $started = True;
+            next;
+        }
+        if $c ~~ /\s/ {
+            if $started {
+                @out.push($cur);
+                $cur = '';
+                $started = False;
+            }
+            next;
+        }
+        $cur ~= $c;
+        $started = True;
+    }
+    @out.push($cur) if $started;
+    @out.List;
+}
+
+method !expand-home(Str $arg --> Str) {
+    return $arg unless $arg eq '~'
+        || $arg.starts-with('~/') || $arg.starts-with('~\\');
+    my Str $home = (try { $*HOME.Str }) // '';
+    return $arg unless $home.chars;
+    $arg eq '~' ?? $home !! $home ~ $arg.substr(1);
+}
+
+method !expand-env(@args --> List) {
+    my @out;
+    for @args -> $a {
+        my Str $s = $a.Str;
+        if $s ~~ /^ '$' (<[A..Za..z_]> <[A..Za..z0..9_]>*) $/ {
+            my $v = $!sys.get-env(~$0);
+            @out.push($v.defined ?? $v.Str !! $s);
+        }
+        else {
+            @out.push($s);
+        }
+    }
+    @out.List;
+}
+
+method !is-glob(Str $s --> Bool) {
+    $s.contains('*') || $s.contains('?');
+}
+
+# shell 的 glob 展开；没有匹配时保留原 token（与 shell 一致）。
+method !expand-globs(@args --> List) {
+    my @out;
+    for @args -> $a {
+        my Str $s = $a.Str;
+        next if $s eq '';
+        if self!is-glob($s) {
+            my @hits = try { $!sys.glob($s) } // ();
+            if @hits.elems {
+                @out.append(@hits.map(*.Str));
+                next;
+            }
+        }
+        @out.push($s);
+    }
+    @out.List;
+}
+
+method !err(Str $op, Str $msg, Int $code = 1 --> Result) {
+    Result.new(:!ok, :$code, :$op, :err($msg));
+}
+
+method !ok(Str $op, $value, Str :$out = '' --> Result) {
+    Result.new(:ok, :$op, :$value, :$out);
+}
+
+method !stat-text(Rakuish::Result::Stat $st --> Str) {
+    my @lines;
+    @lines.push("path: {$st.path}");
+    @lines.push("type: {$st.type}");
+    @lines.push("size: {$st.size}");
+    @lines.push("mode: 0{$st.mode.fmt('%o')}") if $st.mode > 0;
+    my $y2k = Instant.from-posix(946684800);
+    @lines.push("modified: {$st.modified.DateTime.Str}")
+        if $st.modified.defined && $st.modified >= $y2k;
+    @lines.join("\n");
+}
+
+method !ls-text(@entries, Bool :$classify, Bool :$long --> Str) {
+    my @sorted = @entries.sort({ .basename.lc });
+    if $long {
+        my @rows;
+        for @sorted -> $e {
+            my $st = try { $!sys.stat($e) };
+            my Str $mode = $st.defined && $st.mode > 0
+                ?? '0' ~ $st.mode.fmt('%o') !! '----------';
+            my Int $size = $st.defined ?? $st.size !! 0;
+            my Str $date = '';
+            if $st.defined && $st.modified.defined
+               && $st.modified >= Instant.from-posix(946684800) {
+                $date = $st.modified.DateTime.Str.substr(0, 10);
+            }
+            my Str $kind = $e.d ?? 'd' !! ($e.l ?? 'l' !! '-');
+            my Str $name = $e.basename;
+            $name ~= '/' if $classify && $e.d;
+            @rows.push($kind ~ ' ' ~ $mode ~ ' ' ~ $size.fmt('%8d') ~ ' ' ~ $date ~ ' ' ~ $name);
+        }
+        return @rows.join("\n");
+    }
+    my @names = @sorted.map({
+        .basename ~ ($classify && .d ?? '/' !! '')
+    });
+    @names.join("\n");
+}
+
+method !cmd-ls(@args --> Result) {
+    my Bool $all = False;
+    my Bool $long = False;
+    my Bool $recursive = False;
+    my Bool $classify = False;
+    my @paths;
+
+    for @args -> $a {
+        my Str $s = $a.Str;
+        if $s.starts-with('-') && $s ne '-' {
+            for $s.substr(1).comb -> $f {
+                given $f {
+                    when 'a' { $all = True }
+                    when 'l' { $long = True }
+                    when 'R' { $recursive = True }
+                    when 'F' { $classify = True }
+                    when '1' { } # 默认就是一行一个
+                    default {
+                        return self!err('ls', "不支持的 ls 选项: -{$f}");
+                    }
+                }
+            }
+        }
+        else {
+            @paths.push($s);
+        }
+    }
+    return self!err('ls', 'ls 暂不支持多个路径') if @paths.elems > 1;
+
+    my Str $path = @paths.elems ?? @paths[0] !! '.';
+    my @entries;
+    if self!is-glob($path) {
+        @entries = try { $!sys.glob($path) } // ();
+    }
+    else {
+        my $r = try { $!sys.ls($path, :$all, :$recursive) };
+        return self!err('ls', $!.message) unless $r.defined;
+        @entries = $r.List;
+    }
+    my Str $text = ($long || $classify)
+        ?? self!ls-text(@entries, :$classify, :$long) !! '';
+    self!ok('ls', @entries.List, :out($text));
+}
+
+method !cmd-cat(@args --> Result) {
+    return self!err('cat', '用法: cat 文件...') unless @args.elems;
+    my Str $text = '';
+    for self!expand-globs(@args) -> $p {
+        my $v = try { $!sys.read($p) };
+        return self!err('cat', $!.message) unless $v.defined;
+        $text ~= $v.Str;
+    }
+    self!ok('cat', $text, :out($text));
+}
+
+method !cmd-cd(@args --> Result) {
+    return self!err('cd', '用法: cd [目录|-]') if @args.elems > 1;
+    my Str $target;
+    if @args.elems == 0 {
+        $target = (try { $*HOME.Str }) // '';
+        return self!err('cd', '无法确定 HOME') unless $target.chars;
+    }
+    elsif @args[0] eq '-' {
+        return self!err('cd', '没有上一个目录') unless $!prev-cwd.defined;
+        $target = $!prev-cwd.Str;
+    }
+    else {
+        $target = self!expand-home(@args[0].Str);
+    }
+    my $old = $!sys.cwd;
+    my $p = try { $!sys.cd($target) };
+    return self!err('cd', $!.message) unless $p.defined;
+    $!prev-cwd = $old;
+    self!ok('cd', $p, :out(''));
+}
+
+method !cmd-pwd(@args --> Result) {
+    return self!err('pwd', 'pwd 不接受参数') if @args.elems;
+    my Str $p = $!sys.cwd.Str;
+    self!ok('pwd', $p, :out($p));
+}
+
+method !cmd-rm(@args --> Result) {
+    my Bool $recursive = False;
+    my Bool $force = False;
+    my Bool $dry = False;
+    my @paths;
+    for @args -> $a {
+        my Str $s = $a.Str;
+        if $s.starts-with('-') && $s ne '-' {
+            for $s.substr(1).comb -> $f {
+                given $f {
+                    when 'r' | 'R' { $recursive = True }
+                    when 'f' { $force = True }
+                    when 'n' { $dry = True }
+                    default { return self!err('rm', "不支持的 rm 选项: -{$f}") }
+                }
+            }
+        }
+        else { @paths.push($s) }
+    }
+    return self!err('rm', '用法: rm [-r] [-f] 路径...') unless @paths.elems;
+
+    my Int $count = 0;
+    my @outs;
+    for self!expand-globs(@paths) -> $p {
+        my $r = try { $!sys.rm($p, :$recursive, :$force, :dry-run($dry)) };
+        return self!err('rm', $!.message) unless $r.defined;
+        return $r unless $r.ok;
+        $count += ($r.value // 0).Int;
+        @outs.push($r.out) if $r.out.chars;
+    }
+    self!ok('rm', $count, :out(''));
+}
+
+method !cmd-mkdir(@args --> Result) {
+    my @paths;
+    for @args -> $a {
+        if $a.Str eq '-p' || $a.Str eq '--parents' { next }
+        return self!err('mkdir', "不支持的 mkdir 选项: {$a.Str}")
+            if $a.Str.starts-with('-');
+        @paths.push($a.Str);
+    }
+    return self!err('mkdir', '用法: mkdir [-p] 目录...') unless @paths.elems;
+    my @made;
+    for @paths -> $p {
+        my $r = try { $!sys.mkdir($p) };
+        return self!err('mkdir', $!.message) unless $r.defined;
+        return $r unless $r.ok;
+        @made.push($r.value // $p);
+    }
+    self!ok('mkdir', @made.List, :out(''));
+}
+
+method !cmd-cp(@args --> Result) {
+    my Bool $recursive = False;
+    my @paths;
+    for @args -> $a {
+        my Str $s = $a.Str;
+        if $s eq '-r' || $s eq '-R' || $s eq '--recursive' {
+            $recursive = True;
+        }
+        elsif $s.starts-with('-') {
+            return self!err('cp', "不支持的 cp 选项: {$s}");
+        }
+        else { @paths.push($s) }
+    }
+    return self!err('cp', '用法: cp [-r] 源 目标') unless @paths.elems == 2;
+    my $r = try { $!sys.cp(@paths[0], @paths[1], :$recursive) };
+    return self!err('cp', $!.message) unless $r.defined;
+    return $r unless $r.ok;
+    self!ok('cp', $r.value, :out(''));
+}
+
+method !cmd-mv(@args --> Result) {
+    return self!err('mv', '用法: mv 源 目标') unless @args.elems == 2;
+    my $r = try { $!sys.mv(@args[0], @args[1]) };
+    return self!err('mv', $!.message) unless $r.defined;
+    return $r unless $r.ok;
+    self!ok('mv', $r.value, :out(''));
+}
+
+method !cmd-stat(@args --> Result) {
+    return self!err('stat', '用法: stat 路径') unless @args.elems == 1;
+    my $st = try { $!sys.stat(@args[0]) };
+    return self!err('stat', $!.message) unless $st.defined;
+    self!ok('stat', $st, :out(self!stat-text($st)));
+}
+
+method !cmd-echo(@args --> Result) {
+    my Bool $no-newline = False;
+    my @words;
+    for @args -> $a {
+        if $a.Str eq '-n' && !$no-newline { $no-newline = True; next }
+        @words.push($a.Str);
+    }
+    my Str $text = @words.join(' ');
+    self!ok('echo', $text, :out($text));
+}
+
+method !cmd-head-tail(Str $op, @args --> Result) {
+    my Int $n = 10;
+    my Str $file = '';
+    my Int $i = 0;
+    while $i < @args.elems {
+        my Str $a = @args[$i].Str;
+        if $a eq '-n' {
+            return self!err($op, '用法: head|tail [-n N] 文件') if $i + 1 >= @args.elems;
+            $n = @args[$i + 1].Int;
+            $i += 2;
+        }
+        elsif $a ~~ /^ '-' (<[0..9]>+) $/ {
+            $n = $0.Int;
+            $i++;
+        }
+        else {
+            return self!err($op, '用法: head|tail [-n N] 文件') if $file.chars;
+            $file = $a;
+            $i++;
+        }
+    }
+    return self!err($op, '用法: head|tail [-n N] 文件')
+        unless $file.chars && $n >= 0;
+    my $text = try { $!sys.read($file) };
+    return self!err($op, $!.message) unless $text.defined;
+    my @lines = $text.Str.lines;
+    my @selected = $op eq 'head' ?? @lines.head($n) !! @lines.tail($n);
+    my Str $out = @selected.join("\n");
+    self!ok($op, $out, :out($out));
+}
+
+method !cmd-export(@args --> Result) {
+    return self!err('export', '用法: export KEY=VALUE ...') unless @args.elems;
+    for @args -> $a {
+        my Str $s = $a.Str;
+        my Int $eq = $s.index('=');
+        return self!err('export', "需要 KEY=VALUE: {$s}") unless $eq.defined;
+        $!sys.set-env($s.substr(0, $eq), $s.substr($eq + 1));
+    }
+    self!ok('export', @args.List, :out(''));
+}
+
+method !cmd-unset(@args --> Result) {
+    return self!err('unset', '用法: unset KEY...') unless @args.elems;
+    for @args -> $a { $!sys.unset-env($a.Str) }
+    self!ok('unset', @args.List, :out(''));
+}
+
+method !cmd-touch(@args --> Result) {
+    return self!err('touch', '用法: touch 文件...') unless @args.elems;
+    for @args -> $a {
+        my $p = try { $!sys.resolve($a.Str) };
+        return self!err('touch', $!.message) unless $p.defined;
+        if !($p.e || $p.l) {
+            my $r = try { $!sys.write($a.Str, '', :atomic) };
+            return self!err('touch', $!.message) unless $r.defined;
+        }
+    }
+    self!ok('touch', @args.List, :out(''));
+}
+
+method !cmd-glob(@args --> Result) {
+    return self!err('glob', '用法: glob 模式 [目录]') unless @args.elems;
+    my $r = try {
+        @args.elems > 1
+            ?? $!sys.glob(@args[0].Str, @args[1].Str)
+            !! $!sys.glob(@args[0].Str)
+    };
+    return self!err('glob', $!.message) unless $r.defined;
+    my @names = $r.List.map(*.basename);
+    self!ok('glob', $r.List, :out(@names.join("\n")));
+}
+
+method !cmd-grep(@args --> Result) {
+    my Bool $ignore = False;
+    my Bool $line-no = False;
+    my Bool $invert = False;
+    my Bool $fixed = False;
+    my @rest;
+    for @args -> $a {
+        my Str $s = $a.Str;
+        if $s.starts-with('-') && $s ne '-' {
+            for $s.substr(1).comb -> $f {
+                given $f {
+                    when 'i' { $ignore = True }
+                    when 'n' { $line-no = True }
+                    when 'v' { $invert = True }
+                    when 'F' { $fixed = True }
+                    when 'E' { $fixed = False }
+                    default { return self!err('grep', "不支持的 grep 选项: -{$f}") }
+                }
+            }
+        }
+        else { @rest.push($s) }
+    }
+    return self!err('grep', '用法: grep [-inv] 模式 文件...') unless @rest.elems >= 2;
+    my Str $pat = @rest.shift;
+    my @files = self!expand-globs(@rest);
+    my $rx = $fixed ?? Nil !! (try {
+        $ignore ?? rx:i/ <$pat> / !! rx/ <$pat> /
+    });
+    return self!err('grep', "无效正则: {$pat}") if !$fixed && !$rx.defined;
+    my @out;
+    for @files -> $file {
+        my $text = try { $!sys.read($file) };
+        return self!err('grep', $!.message) unless $text.defined;
+        for $text.Str.lines.kv -> $i, $line {
+            my Bool $hit;
+            if $fixed {
+                $hit = $ignore
+                    ?? $line.lc.contains($pat.lc)
+                    !! $line.contains($pat);
+            }
+            else {
+                $hit = so($line ~~ $rx);
+            }
+            $hit = !$hit if $invert;
+            next unless $hit;
+            my Str $row = '';
+            $row ~= "{$i + 1}:" if $line-no;
+            $row ~= "{$file}:" if @files.elems > 1;
+            @out.push($row ~ $line);
+        }
+    }
+    self!ok('grep', @out.List, :out(@out.join("\n")));
+}
+
+method !cmd-wc(@args --> Result) {
+    my Bool $lines = False;
+    my Bool $words = False;
+    my Bool $chars = False;
+    my @files;
+    for @args -> $a {
+        my Str $s = $a.Str;
+        if $s.starts-with('-') && $s ne '-' {
+            for $s.substr(1).comb -> $f {
+                given $f {
+                    when 'l' { $lines = True }
+                    when 'w' { $words = True }
+                    when 'c' { $chars = True }
+                    default { return self!err('wc', "不支持的 wc 选项: -{$f}") }
+                }
+            }
+        }
+        else { @files.push($s) }
+    }
+    $lines = $words = $chars = True
+        unless $lines || $words || $chars;
+    @files = self!expand-globs(@files);
+    return self!err('wc', '用法: wc [-l] [-w] [-c] 文件...') unless @files.elems;
+
+    my @rows;
+    for @files -> $file {
+        my $text = try { $!sys.read($file) };
+        return self!err('wc', $!.message) unless $text.defined;
+        my Str $t = $text.Str;
+        my Int $l = $t.lines.elems;
+        my Int $w = $t.words.elems;
+        my Int $c = $t.chars;
+        my @cols;
+        @cols.push($l) if $lines;
+        @cols.push($w) if $words;
+        @cols.push($c) if $chars;
+        @cols.push($file);
+        @rows.push(@cols.join(' '));
+    }
+    self!ok('wc', @rows.List, :out(@rows.join("\n")));
+}
+
+method handle(Str $line --> Result) {
+    my Str $trim = $line.trim;
+    return Nil unless $trim.chars;
+    my @args = self!split($trim);
+    return Nil unless @args.elems;
+
+    my Str $cmd = @args.shift.Str;
+    @args = @args.map({ self!expand-home(.Str) }).List;
+    @args = self!expand-env(@args);
+
+    my constant KNOWN = <
+        cd pwd ls cat rm mkdir cp mv stat echo head tail export unset touch glob grep wc
+    >;
+    return Nil unless $cmd (elem) KNOWN;
+
+    if @args.grep({ $_ eq '|' || $_ eq '>' || $_ eq '>>' || $_ eq '<' }).elems {
+        return self!err('shell', '不支持管道/重定向；用 ! 交给外部 argv 程序');
+    }
+
+    # 带 Raku 变量/表达式/元字符的参数不猜，交回 Raku。
+    # grep 的模式允许正则元字符，作为字面匹配传给 grep。
+    if $cmd ne 'export' && $cmd ne 'grep'
+       && @args.elems
+       && @args.grep({ .Str ~~ /<[$@%&()\[\]{};|<>]>/ }).elems {
+        return Nil;
+    }
+
+    given $cmd {
+        when 'cd'    { self!cmd-cd(@args) }
+        when 'pwd'   { self!cmd-pwd(@args) }
+        when 'ls'    { self!cmd-ls(@args) }
+        when 'cat'   { self!cmd-cat(@args) }
+        when 'rm'    { self!cmd-rm(@args) }
+        when 'mkdir' { self!cmd-mkdir(@args) }
+        when 'cp'    { self!cmd-cp(@args) }
+        when 'mv'    { self!cmd-mv(@args) }
+        when 'stat'  { self!cmd-stat(@args) }
+        when 'echo'  { self!cmd-echo(@args) }
+        when 'head'  { self!cmd-head-tail('head', @args) }
+        when 'tail'  { self!cmd-head-tail('tail', @args) }
+        when 'export' { self!cmd-export(@args) }
+        when 'unset'  { self!cmd-unset(@args) }
+        when 'touch'  { self!cmd-touch(@args) }
+        when 'glob'   { self!cmd-glob(@args) }
+        when 'grep'   { self!cmd-grep(@args) }
+        when 'wc'     { self!cmd-wc(@args) }
+        default       { Nil }
+    }
+}

@@ -97,6 +97,15 @@ Ctrl-X Ctrl-E / Tab）。**repl 对象与快捷键禁止直接读写文件、启
 
 这些只是展示层，值本身仍是原来的类型，`.grep` / `.map` / `.value` 不受影响。
 
+**V-127**：REPL 提供“日常 shell 观感”薄层，但**不是第二套 shell**：
+支持 `cd [dir|-]` / `pwd` / `history` / `ls [-a -l -F -R]` / `cat` /
+`head|tail [-n N]` / `echo` / `mkdir [-p]` / `touch` / `cp [-r]` / `mv` /
+`rm [-r] [-f]` / `stat` / `export` / `unset` / `glob` / `grep [-inv]` /
+`wc [-lwc]`。命令只翻译成直接 `Sys` 调用；不支持管道、重定向、子 shell。
+参数中的 `$NAME` 按会话 env 展开，`~` 展开到 `$*HOME`；带 Raku 表达式或
+非字面参数的输入仍交给 Raku。实现位于 `Rakuish::REPL::Shell`，不改变底层
+`Sys` / DSL API。
+
 ---
 
 ## 4. Sys API（V-20x）

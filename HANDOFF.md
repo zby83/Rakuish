@@ -1,4 +1,4 @@
-# Rakuish 交接文档（API v3，0.36.1）
+# Rakuish 交接文档（API v3，0.37.2）
 
 > 面向接手者。**想快速跑起来看 §2；想改代码看 §3–§5；提交前看 §6。**
 > 规格真值：[`SPEC.md`](SPEC.md) · 方向决策：[`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md)
@@ -51,11 +51,12 @@ lib/Rakuish/
   DSL.rakumod            短 sub + bind-session（REPL 与脚本共用）
   Command.rakumod        role Command / CommandSpec（→JSON Schema）/ 注册表
   REPL/Session.rakumod   REPL 会话：输入分类、顶层状态扫描、续行、渲染、repl 对象
+  REPL/Shell.rakumod    日常命令薄层（cd/ls/cat/rm/...，翻译成直接 Sys 调用）
   Sandbox.rakumod        op 白名单 / token / exec 白名单 / 上限 / JSONL 审计
   Agent.rakumod          类型化 op 处理器（不碰网络）
   Agent/Server.rakumod   传输层（JSONL / TCP，serve-once 用 :on-ready 交端口）
   Incomplete.rakumod     纯 Raku 的多行续行判定（括号/引号平衡）
-t/01…08                 语义、渲染层与入口契约（双平台同跑）
+t/01…10                 语义、渲染层、日常 shell 观感与入口契约（双平台同跑）
 t/51                     META6 provides ↔ lib 文件一一对应 + 版本常量一致
 t/52                     每个模块都能 require（防编译期连锁失败）
 tools/run-all.sh         全套回归 → tmp/all.log，退出码 = 是否有问题
@@ -90,6 +91,8 @@ SPEC.md                  唯一真值（V-xxx 条款）
   才算超时。搞错会把「命令不存在」误报成 124。
 - REPL **禁止**整份历史重 EVAL：只执行当前格；顶层 `my/our/state` 由扫描器
   转成 `%STATE` 别名，副作用只跑一次。嵌套块的 `my` 保持局部。
+- REPL 对 `cd ..` / `ls -la` / `rm -rf` / `cat file` 这类日常命令有 Shell 薄层；
+  参数里的 `$NAME` / `~` 会展开，带 Raku 表达式或非字面参数的行仍走 Raku。
 - `has @.x` 接收命名参数会摊平，但 `my ($s, @p) = %hash{...}` **不摊平** List ——
   元数据表要用 slurpy `*@params` 收集。
 - `JSON::Fast::to-json` 默认 pretty 会换行；JSONL 必须 `:!pretty`。

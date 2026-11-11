@@ -8,7 +8,7 @@
 > 没有 `--v2` 兼容开关。规格真值见 [`SPEC.md`](SPEC.md)，
 > 方向决策见 [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md)。
 
-当前版本：**`0.36.1`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.37.2`**（以 `META6.json` 为准，`api = 3`）。
 
 ---
 
@@ -37,6 +37,7 @@ raku bin/rakuish --agent --help       # Agent（结构化 op）
 | 你敲的 | 处理 |
 |---|---|
 | `! git status` | argv 分词（空格 + 引号）后交给 `sys.exec`；`\|` `>` `$` `*` `&&` **原样当参数** |
+| `cd ..` / `ls docs` / `stat .` / `read file` | 内置命令 + **裸字面路径**改写成函数调用；`$var` / 表达式 / 引号参数仍按 Raku |
 | 其它（**含 `%` 开头**） | Raku 表达式，直接求值；失败就是失败，不回退 shell |
 
 ```text
@@ -55,6 +56,12 @@ rakuish> read('a.txt')            # 直接显示内容
 内置结果按用户习惯展示：`help()` 是命令表，`env()` 是 `KEY=VALUE`，
 `stat()` 是字段列表，`write()` 是“写了多少字节到哪”，`read()` / `pwd()` 直接给内容/路径，
 `ls` / `glob` 给 basename 列表；不再显示 `IO::Path.new(...)` / `Stat.new(...)` 之类的对象结构。
+
+日常命令有 shell 习惯的薄层：`cd` / `cd -` / `pwd` / `history` / `ls [-a -l -F -R]` /
+`cat` / `head [-n N]` / `tail [-n N]` / `echo` / `mkdir [-p]` / `touch` /
+`cp [-r]` / `mv` / `rm [-r] [-f]` / `stat` / `export` / `unset` / `glob` /
+`grep [-inv]` / `wc [-lwc]`。它只翻译这些命令，不是第二套 shell：
+管道、重定向、子 shell 不支持；参数里的 `$NAME` 按会话 env 展开，`~` 展开到家目录。
 
 **没有** auto-shell：裸打 `git status` 会得到 Raku 的「未声明例程」编译错误——
 这正是设计目标，输入落到哪一层永远明确。
@@ -143,8 +150,8 @@ for recent(7, 'md') -> $f { say $f.basename }
 sub todo-files { ls('.', :recursive).grep({ read($_) ~~ /'TODO'/ }) }
 ```
 
-导出：`ls / read / write / append / stat / rm / cp / mv / mkdir / glob / exec /
-cd / pwd / cwd / resolve / env / get-env / set-env / unset-env / try-op /
+导出：`ls / read / cat / write / append / stat / rm / cp / mv / mkdir / glob / exec /
+cd / pwd / cwd / resolve / env / get-env / set-env / unset-env / echo / try-op /
 timed / help / recent`。
 
 ### `Rakuish::Command` —— 命令注册表
@@ -216,11 +223,12 @@ lib/Rakuish/
   DSL.rakumod          短 sub + 会话绑定
   Command.rakumod      Command 协议 / CommandSpec / 注册表
   REPL/Session.rakumod REPL 会话：求值、续行、渲染、repl 对象、快捷键
+  REPL/Shell.rakumod   日常命令薄层（cd/ls/cat/rm/...，只翻译成 Sys 调用）
   Sandbox.rakumod      op 白名单 / token / exec 白名单 / 上限 / 审计
   Agent.rakumod        类型化 op 处理器（不碰网络）
   Agent/Server.rakumod 传输层（JSONL / TCP）
   Incomplete.rakumod   纯 Raku 的多行续行判定
-t/01…07                语义与入口契约（双平台）
+t/01…10                语义、入口与日常 shell 观感契约（双平台）
 t/51 / t/52            元数据护栏、全模块 require 冒烟
 ```
 
