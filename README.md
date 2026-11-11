@@ -10,7 +10,7 @@
 > 下一阶段路线见 [`docs/ROADMAP-2026-11-11.md`](docs/ROADMAP-2026-11-11.md)，
 > 数据引擎设计见 [`docs/DESIGN-DATA-ENGINE.md`](docs/DESIGN-DATA-ENGINE.md)。
 
-当前版本：**`0.40.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.41.0`**（以 `META6.json` 为准，`api = 3`）。
 
 ---
 
@@ -193,6 +193,19 @@ Agent 后续只会开放参数化的只读查询，不会开放任意 SQL。
 ```bash
 zef install DB::DuckDB   # 需要 DuckDB C 库；Alien::Libduckdb 会处理
 ```
+
+SQLite 作为可选的小型事务引擎：
+
+```raku
+my $sdb = open-db(':memory:', :engine<sqlite>, :!read-only);
+$sdb.execute('create table t (x int)');
+$sdb.execute('insert into t values (?)', 1);
+$sdb.query('select * from t').to-text;
+$sdb.close;
+```
+
+`DB::SQLite` 同样是运行时可选依赖；SQLite 适合小表/应用状态，不用于大分析。
+SQLite 的 `:memory:` 连接固定为单连接，避免连接池各开一个独立内存库。
 
 ### `Rakuish::DSL` —— 短命令（可扩展）
 

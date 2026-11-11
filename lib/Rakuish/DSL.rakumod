@@ -17,6 +17,7 @@ use Rakuish::Result;
 use Rakuish::Command;
 need Rakuish::Data;
 need Rakuish::Data::Engine::DuckDB;
+need Rakuish::Data::Engine::SQLite;
 
 my $SESSION;
 my $REGISTRY;
@@ -56,10 +57,24 @@ our sub save-data($path, $value, Bool :$pretty = True) is export {
     Rakuish::Data::save-data(session(), $path.Str, $value, :$pretty);
 }
 
-our sub open-db($path = ':memory:', Bool :$read-only = True,
-                Bool :$safe = True) is export {
-    my Str $p = $path eq ':memory:' ?? $path !! session().resolve($path.Str).Str;
-    Rakuish::Data::Engine::DuckDB.new(:path($p), :$read-only, :$safe);
+our sub open-db($path = ':memory:', Str :$engine = 'duckdb',
+                Bool :$read-only = True, Bool :$safe = True) is export {
+    my Str $p = $path eq ':memory:'
+        ?? ':memory:'
+        !! session().resolve($path.Str).Str;
+    given $engine.lc {
+        when 'sqlite' {
+            Rakuish::Data::Engine::SQLite.new(:path($p), :$read-only, :$safe);
+        }
+        when 'duckdb' {
+            Rakuish::Data::Engine::DuckDB.new(:path($p), :$read-only, :$safe);
+        }
+        default {
+            X::Rakuish::Unsupported.new(
+                :detail("未知数据引擎: {$engine}（可选 duckdb / sqlite）")
+            ).throw;
+        }
+    }
 }
 our sub write(|c)  is export { session().write(|c) }
 our sub append(|c) is export { session().append(|c) }

@@ -10,7 +10,7 @@ my $mod = try { require ::('DB::DuckDB') };
 my Bool $have = try { $mod.^name eq 'DB::DuckDB' } // False;
 
 if !$have {
-    skip 'DB::DuckDB 未安装，跳过 DuckDB 引擎测试', 12;
+    skip 'DB::DuckDB 未安装，跳过 DuckDB 引擎测试', 9;
     done-testing;
 }
 else {

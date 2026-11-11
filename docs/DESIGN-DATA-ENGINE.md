@@ -1,7 +1,7 @@
 # Rakuish 数据引擎设计（DuckDB / SQLite / Table）
 
 - **日期**：2026-11-11
-- **当前版本**：`0.40.0`
+- **当前版本**：`0.41.0`
 - **问题**：数据化 / 结构化层能否用 SQLite 或 DuckDB？以后想做成类似 IPython 的数据环境，应该怎么设计？
 - **结论**：**能，而且应该用；但 DuckDB 当分析引擎，SQLite 只在需要事务型应用状态时用；不要让 SQL 绕过 Sandbox。**
 - **参考**：
@@ -14,7 +14,8 @@
 
 > **0.40 已落地**：`Rakuish::Data::Engine` 角色 + `Engine::DuckDB` 适配器；
 > 默认只读、默认 `enable_external_access=false`，只读下拒绝 DDL/写操作；
-> `open-db` 作为 DSL 入口。SQLite 适配器、查询超时和 Agent SQL op 仍在后续。
+> `open-db` 作为 DSL 入口。**0.41** 已加 `Engine::SQLite`（可选、默认只读、
+> 参数化、单连接）；查询超时、strict 和 Agent SQL op 仍在后续。
 
 ---
 

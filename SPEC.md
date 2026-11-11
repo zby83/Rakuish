@@ -104,6 +104,13 @@ Up/Down 翻历史、Ctrl-R 搜索、Ctrl-D 退出；历史默认保存在
   `Sys` 的 root/Sandbox。
 - Agent 不开放任意 SQL；后续只允许参数化只读查询和受控 views。
 
+**V-131**：SQLite 是可选的小型事务引擎：
+- `Rakuish::Data::Engine::SQLite` 运行时 require `DB::SQLite`，不成为核心依赖。
+- 适配器固定一个连接（`:memory:` 不能走连接池，否则每个连接一个库）。
+- 参数化 `query/execute` 使用 prepared statement。
+- 默认只读；只读下拒绝 `execute` 和 DDL query。
+- SQLite 用于小表/应用状态，不作为大分析引擎。
+
 **V-126**：REPL 对常见返回值做 shell 习惯的展示，而不是一律 `.raku`：
 
 | 返回值 | 展示 |
