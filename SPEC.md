@@ -171,6 +171,12 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
 - 历史替换只识别整行 `!!` / `!$` / `!n` / `!-n`；`!cmd` 仍是外部命令。
   替换后立即求值，替换结果再入历史；用 `expanding` 标志防递归。
 
+**V-143**：会话配置与 alias：
+- 配置默认 `~/.rakuish-config.json`，`RAKUISH_CONFIG` 可覆盖；启动时加载。
+- `config [get KEY|set KEY VALUE|unset KEY]` 读写顶层键。
+- `alias name=command` / `alias name command` 写入配置；`unalias` 删除。
+- alias 只展开 Shell 命令行的首个词，最多 10 层，防循环。
+
 **V-126**：REPL 对常见返回值做 shell 习惯的展示，而不是一律 `.raku`：
 
 | 返回值 | 展示 |

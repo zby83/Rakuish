@@ -119,6 +119,23 @@ is $hs.eval-line('!1').value, 7, '!1 取第 1 条';
 is $hs.eval-line('!$').value, 4, '!$ 取上一条最后参数';
 nok $hs.eval-line('!999').ok, '越界历史项报错';
 
+# ── config / alias ──────────────────────────────────────────────────
+my $cfg-path = $*TMPDIR.add("rakuish-cfg-{$*PID}.json");
+%*ENV<RAKUISH_CONFIG> = $cfg-path.Str;
+my $cfg = Rakuish::REPL::Session.new(
+    sys => Rakuish::Sys.new(:root($side-dir), :cwd($side-dir)));
+ok $cfg.eval-line('alias e=echo hi').ok, '设置 alias';
+is $cfg.eval-line('e').out.trim, 'hi', 'alias 展开后执行';
+ok $cfg.eval-line('config set theme dark').ok, '设置 config';
+is $cfg.eval-line('config get theme').out.trim, 'dark', '读取 config';
+ok $cfg.eval-line('unalias e').ok, '删除 alias';
+ok $cfg.eval-line('alias check=echo ok').ok, 'alias 写入后仍可设置';
+ok $cfg-path.e, 'config 文件已落盘';
+my $cfg2 = Rakuish::REPL::Session.new(
+    sys => Rakuish::Sys.new(:root($side-dir), :cwd($side-dir)));
+is $cfg2.eval-line('config get theme').out.trim, 'dark', '新会话加载 config';
+%*ENV<RAKUISH_CONFIG>:delete;
+
 # ── shell 习惯的裸路径参数：cd .. / ls .. / stat . ─────────────────
 my $sd = $*TMPDIR.IO.add("rakuish-shellish-{$*PID}");
 my $sd-sub = $sd.add('sub'); mkdir $sd; mkdir $sd-sub;

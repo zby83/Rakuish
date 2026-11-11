@@ -16,7 +16,7 @@ has Rakuish::Sys $.sys is required;
 has IO::Path $.prev-cwd;
 
 my constant COMMANDS = <
-    cd pwd clear history set jobs which ls cat rm mkdir cp mv stat echo head tail export unset touch
+    cd pwd clear history set jobs which alias unalias config ls cat rm mkdir cp mv stat echo head tail export unset touch
     glob grep wc help read write append exec env open ls-table open-data save-data
 >;
 
@@ -338,7 +338,7 @@ method !native-path(Str $p --> Str) {
 method !help-index(--> Str) {
     q:to/HELP/
         Shell 日常命令:
-          cd pwd clear history set jobs which ls cat head tail echo
+          cd pwd clear history set jobs which alias unalias config ls cat head tail echo
           mkdir touch cp mv rm stat export unset glob grep wc help open
 
         Raku / 文件 API:
@@ -363,6 +363,9 @@ method usage(Str $cmd --> Str) {
         when 'clear' { "用法: clear\n  清屏；非 TTY 下不输出控制码" }
         when 'history' { "用法: history\n  显示本会话已执行的命令行（带编号）" }
         when 'which' { "用法: which 命令\n  查 Shell 内置或 PATH 上的外部命令" }
+        when 'alias' { "用法: alias [name=command]\n  查看或设置会话别名（写入 ~/.rakuish-config.json）" }
+        when 'unalias' { "用法: unalias name\n  删除别名" }
+        when 'config' { "用法: config [get KEY|set KEY VALUE|unset KEY]\n  查看/修改会话配置" }
         when 'set' { "用法: set [-e|+e]\n  -e 失败时请求退出（errexit）；+e 关闭" }
         when 'jobs' { "用法: jobs\n  列出本会话通过 sys.spawn 启动的后台进程" }
         when 'ls' {

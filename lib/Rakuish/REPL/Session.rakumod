@@ -23,6 +23,7 @@ use Rakuish::DSL;
 use Rakuish::Data::Table;
 use Rakuish::REPL::Shell;
 use Rakuish::Incomplete;          # 纯 Raku 多行续行，设计 §5.1 允许复用
+use JSON::Fast;
 
 my class CapturingOut {
     has @.buf is rw;
@@ -72,7 +73,130 @@ submethod TWEAK() {
     }
     $!commands = default-registry()  unless $!commands.defined;
     $!shell = Rakuish::REPL::Shell.new(:sys($!sys)) unless $!shell.defined;
+    self!load-config;
     bind-session($!sys);
+}
+
+# ── 配置 / alias ─────────────────────────────────────────────────────
+method config-path(--> IO::Path) {
+    my $env = %*ENV<RAKUISH_CONFIG>;
+    return IO::Path.new($env) if $env.defined && $env.chars;
+    my $home = try { $*HOME } // $*CWD;
+    $home.add('.rakuish-config.json');
+}
+
+method !load-config(--> Nil) {
+    my $p = self.config-path;
+    return unless $p.e;
+    my $data = try { from-json($p.slurp) };
+    %!config = $data.Hash if $data ~~ Hash;
+    Nil
+}
+
+method !save-config(--> Nil) {
+    my $p = self.config-path;
+    try { $p.parent.mkdir unless $p.parent.d; $p.spurt(to-json(%!config, :pretty)); }
+    Nil
+}
+
+method !aliases(--> Hash) {
+    my $a = %!config<aliases>;
+    $a ~~ Hash ?? $a !! %();
+}
+
+method !expand-alias(Str $line --> Str) {
+    my Str $out = $line;
+    my %a = self!aliases;
+    for ^10 {
+        my @parts = $out.split(/\s+/, 2);
+        last unless @parts.elems;
+        my Str $name = @parts[0];
+        last unless %a{$name}:exists;
+        my Str $rest = @parts.elems > 1 ?? @parts[1] !! '';
+        $out = %a{$name}.Str ~ ($rest.chars ?? ' ' ~ $rest !! '');
+    }
+    $out
+}
+
+method !cmd-alias(Str $raw --> Result) {
+    my Str $t = $raw.trim;
+    if $t eq 'alias' {
+        my @lines = self!aliases.keys.sort.map({ "{$_}={self!aliases{$_}}" });
+        return Result.new(:ok, :op<alias>, :value(self!aliases),
+                          :out(@lines.join("\n")));
+    }
+    my Str $rest = $t.substr(5).trim;
+    if $rest.starts-with('--') {
+        return Result.new(:!ok, :code(2), :op<alias>,
+                          :err('用法: alias [name=command]'));
+    }
+    my Int $eq = $rest.index('=');
+    my Str $name;
+    my Str $value;
+    if $eq.defined {
+        $name  = $rest.substr(0, $eq).trim;
+        $value = $rest.substr($eq + 1).trim;
+    }
+    else {
+        my @p = $rest.split(/\s+/, 2);
+        $name = @p[0] // '';
+        $value = @p.elems > 1 ?? @p[1] !! '';
+    }
+    return Result.new(:!ok, :code(2), :op<alias>,
+                      :err('用法: alias name=command')) unless $name.chars;
+    if !$value.chars {
+        %!config<aliases>{$name}:delete;
+    }
+    else {
+        %!config<aliases>{$name} = $value;
+    }
+    self!save-config;
+    Result.new(:ok, :op<alias>, :value($name), :out("alias {$name}={$value}"));
+}
+
+method !cmd-unalias(Str $raw --> Result) {
+    my Str $name = $raw.trim.substr(8).trim;
+    return Result.new(:!ok, :code(2), :op<unalias>,
+                      :err('用法: unalias name')) unless $name.chars;
+    %!config<aliases>{$name}:delete;
+    self!save-config;
+    Result.new(:ok, :op<unalias>, :value($name), :out("unalias {$name}"));
+}
+
+method !cmd-config(Str $raw --> Result) {
+    my Str $t = $raw.trim;
+    my @args = $t.split(/\s+/);
+    if @args.elems <= 1 {
+        my @lines = %!config.keys.sort.map({
+            my $v = %!config{$_};
+            "{$_}={$v ~~ Str ?? $v !! to-json($v, :!pretty)}"
+        });
+        return Result.new(:ok, :op<config>, :value(%!config),
+                          :out(@lines.join("\n")));
+    }
+    my Str $sub = @args[1];
+    if $sub eq 'get' && @args.elems >= 3 {
+        my Str $k = @args[2];
+        return Result.new(:!ok, :code(1), :op<config>, :err("没有配置: {$k}"))
+            unless %!config{$k}:exists;
+        return Result.new(:ok, :op<config>, :value(%!config{$k}),
+                          :out(%!config{$k}.Str));
+    }
+    if $sub eq 'set' && @args.elems >= 4 {
+        my Str $k = @args[2];
+        my Str $v = @args[3..*].join(' ');
+        %!config{$k} = $v;
+        self!save-config;
+        return Result.new(:ok, :op<config>, :value($v), :out("{$k}={$v}"));
+    }
+    if $sub eq 'unset' && @args.elems >= 3 {
+        my Str $k = @args[2];
+        %!config{$k}:delete;
+        self!save-config;
+        return Result.new(:ok, :op<config>, :value($k), :out("unset {$k}"));
+    }
+    Result.new(:!ok, :code(2), :op<config>,
+               :err('用法: config [get KEY|set KEY VALUE|unset KEY]'))
 }
 
 # ── `!` 的 argv 分词：只处理空格与引号，元字符一律原样当参数 ──────────
@@ -447,6 +571,16 @@ method eval-line(Str $line --> Result) {
         return Result.new(:ok, :op<history>, :value(@!history.List), :out($text));
     }
 
+    # 配置 / alias：会话级命令，不交给 Shell 参数解析。
+    if $t.trim eq 'alias' || $t.trim.starts-with('alias ') {
+        return self!cmd-alias($t);
+    }
+    if $t.trim.starts-with('unalias ') {
+        return self!cmd-unalias($t);
+    }
+    if $t.trim eq 'config' || $t.trim.starts-with('config ') {
+        return self!cmd-config($t);
+    }
     # 历史替换只认整行 !! / !$ / !n；`!cmd` 仍是外部命令。
     if !$!expanding && $t.trim ~~ /^ '!' ('!' | '$' | '-'? \d+) $/ {
         return Result.new(:!ok, :code(127), :op<history>,
@@ -500,7 +634,7 @@ method eval-line(Str $line --> Result) {
     # 2) shell 习惯的常用命令：必须在续行判定前处理 `cd -`（Raku 会把它当
     #    不完整表达式）。只处理单行、无待续行的输入。
     if !@!pending && !$line.contains("\n") {
-        my $shell-result = $!shell.handle($line);
+        my $shell-result = $!shell.handle(self!expand-alias($line));
         if $shell-result.defined {
             $!index = $!index + 1;
             @!history.push($line);

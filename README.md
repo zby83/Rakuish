@@ -10,7 +10,7 @@
 > 下一阶段路线见 [`docs/ROADMAP-2026-11-11.md`](docs/ROADMAP-2026-11-11.md)，
 > 数据引擎设计见 [`docs/DESIGN-DATA-ENGINE.md`](docs/DESIGN-DATA-ENGINE.md)。
 
-当前版本：**`0.53.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.54.0`**（以 `META6.json` 为准，`api = 3`）。
 
 ---
 
@@ -96,6 +96,21 @@ which ls
 ```
 
 `!cmd` 仍是外部命令；只有整行的 `!!` / `!$` / `!n` 才做历史替换。
+
+配置与别名：
+
+```text
+alias ll=ls -alh
+alias
+unalias ll
+
+config set theme dark
+config get theme
+config
+```
+
+配置默认写入 `~/.rakuish-config.json`；可用 `RAKUISH_CONFIG` 覆盖路径。
+alias 只展开 Shell 命令行的第一个词，不会改变 Raku 表达式。
 
 后台任务：
 
