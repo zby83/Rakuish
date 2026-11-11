@@ -1,4 +1,4 @@
-# Rakuish 交接文档（API v3，0.39.0）
+# Rakuish 交接文档（API v3，0.40.0）
 
 > 面向接手者。**想快速跑起来看 §2；想改代码看 §3–§5；提交前看 §6。**
 > 规格真值：[`SPEC.md`](SPEC.md) · 方向决策：[`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md)
@@ -50,6 +50,8 @@ lib/Rakuish/
   Result/Renderer.rakumod 多格式渲染（text / json / markdown；json 稳定键序）
   Data.rakumod           open/save + JSON/CSV 数据层
   Data/Table.rakumod     Table（where/get/select/sort-by；text/json/markdown）
+  Data/Engine.rakumod    数据引擎角色（query/execute/tables/schema/close）
+  Data/Engine/DuckDB.rakumod 可选 DuckDB 适配器（运行时 require DB::DuckDB）
   DSL.rakumod            短 sub + bind-session（REPL 与脚本共用）
   Command.rakumod        role Command / CommandSpec（→JSON Schema）/ 注册表
   REPL/Session.rakumod   REPL 会话：输入分类、顶层状态扫描、续行、渲染、repl 对象
@@ -58,7 +60,7 @@ lib/Rakuish/
   Agent.rakumod          类型化 op 处理器（不碰网络）
   Agent/Server.rakumod   传输层（JSONL / TCP，serve-once 用 :on-ready 交端口）
   Incomplete.rakumod     纯 Raku 的多行续行判定（括号/引号平衡）
-t/01…11                 语义、渲染层、日常 shell 观感、数据层与入口契约（双平台同跑）
+t/01…12                 语义、渲染层、日常 shell 观感、数据层与入口契约（双平台同跑）
 t/51                     META6 provides ↔ lib 文件一一对应 + 版本常量一致
 t/52                     每个模块都能 require（防编译期连锁失败）
 tools/run-all.sh         全套回归 → tmp/all.log，退出码 = 是否有问题

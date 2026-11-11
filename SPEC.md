@@ -95,6 +95,15 @@ Up/Down 翻历史、Ctrl-R 搜索、Ctrl-D 退出；历史默认保存在
 - REPL 支持 `open [--raw] 文件`、`ls --json`；`glob` 支持 `**/` 递归前缀。
 - 数据层只经 `Sys` 读写文件，不绕过 Sandbox。
 
+**V-130**：数据引擎是可选能力：
+- `Rakuish::Data::Engine` 定义 `query/execute/tables/schema/close` 契约。
+- `Rakuish::Data::Engine::DuckDB` 通过**运行时 require** 使用 `DB::DuckDB`，
+  不成为核心依赖；缺失时明确报安装提示。
+- 默认只读；只读下 `execute` 和 DDL query 抛 `X::Rakuish::Unsupported`。
+- 默认 `enable_external_access=false`；SQL 不能借 DuckDB 的文件函数绕过
+  `Sys` 的 root/Sandbox。
+- Agent 不开放任意 SQL；后续只允许参数化只读查询和受控 views。
+
 **V-126**：REPL 对常见返回值做 shell 习惯的展示，而不是一律 `.raku`：
 
 | 返回值 | 展示 |

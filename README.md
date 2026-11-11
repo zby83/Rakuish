@@ -10,7 +10,7 @@
 > 下一阶段路线见 [`docs/ROADMAP-2026-11-11.md`](docs/ROADMAP-2026-11-11.md)，
 > 数据引擎设计见 [`docs/DESIGN-DATA-ENGINE.md`](docs/DESIGN-DATA-ENGINE.md)。
 
-当前版本：**`0.39.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.40.0`**（以 `META6.json` 为准，`api = 3`）。
 
 ---
 
@@ -171,6 +171,28 @@ ls **/*.rakumod
 
 `Table` 支持 `where` / `get` / `select` / `sort-by` / `first` / `last` / `to-text` /
 `to-json` / `to-markdown`；它是真 Hash 行，不是文本表格。
+
+### `Rakuish::Data::Engine` —— DuckDB 分析引擎（0.40）
+
+`DB::DuckDB` 是可选依赖：没装时核心 rakuish 不受影响，`open-db` 会给出安装提示。
+
+```raku
+my $db = open-db(':memory:', :!read-only);   # 只读是默认
+$db.execute('create table sales (region varchar, amount double)');
+$db.execute('insert into sales values (?, ?)', 'east', 42.5);
+my $t = $db.query('select region, sum(amount) s from sales group by region');
+$t.sort-by('s', :reverse).to-text;
+$db.tables;          # Table
+$db.schema('sales'); # Table
+$db.close;
+```
+
+默认只读、默认 `enable_external_access=false`；SQL 文件访问不能绕过 `Sys` root。
+Agent 后续只会开放参数化的只读查询，不会开放任意 SQL。
+
+```bash
+zef install DB::DuckDB   # 需要 DuckDB C 库；Alien::Libduckdb 会处理
+```
 
 ### `Rakuish::DSL` —— 短命令（可扩展）
 

@@ -16,6 +16,7 @@ use Rakuish::Sys;
 use Rakuish::Result;
 use Rakuish::Command;
 need Rakuish::Data;
+need Rakuish::Data::Engine::DuckDB;
 
 my $SESSION;
 my $REGISTRY;
@@ -53,6 +54,12 @@ our sub open-data($path, Bool :$raw = False) is export {
 }
 our sub save-data($path, $value, Bool :$pretty = True) is export {
     Rakuish::Data::save-data(session(), $path.Str, $value, :$pretty);
+}
+
+our sub open-db($path = ':memory:', Bool :$read-only = True,
+                Bool :$safe = True) is export {
+    my Str $p = $path eq ':memory:' ?? $path !! session().resolve($path.Str).Str;
+    Rakuish::Data::Engine::DuckDB.new(:path($p), :$read-only, :$safe);
 }
 our sub write(|c)  is export { session().write(|c) }
 our sub append(|c) is export { session().append(|c) }

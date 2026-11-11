@@ -1,0 +1,36 @@
+use Test;
+use Rakuish::Result;
+use Rakuish::Data::Engine::DuckDB;
+use Rakuish::Data::Table;
+
+# t/12 —— DuckDB 数据引擎适配器（可选依赖）
+# 没安装 DB::DuckDB 时如实 skip，不让核心测试失败。
+
+my $mod = try { require ::('DB::DuckDB') };
+my Bool $have = try { $mod.^name eq 'DB::DuckDB' } // False;
+
+if !$have {
+    skip 'DB::DuckDB 未安装，跳过 DuckDB 引擎测试', 12;
+    done-testing;
+}
+else {
+    my $ro = Rakuish::Data::Engine::DuckDB.new;
+    my $t = $ro.query('select 1 as n, 2 as m');
+    isa-ok $t, Rakuish::Data::Table, 'query 返回 Table';
+    is $t.get('n').List, (1,), 'query 列值';
+    throws-like { $ro.execute('create table t (x int)') },
+        X::Rakuish::Unsupported, '只读引擎拒绝 execute';
+    throws-like { $ro.query('create table t (x int)') },
+        X::Rakuish::Unsupported, '只读引擎拒绝 DDL query';
+    $ro.close;
+
+    my $db = Rakuish::Data::Engine::DuckDB.new(:!read-only, :!safe);
+    is $db.execute('create table t (x int)'), 0, '建表';
+    is $db.execute('insert into t values (1), (2)'), 2, '插入行数';
+    is $db.query('select * from t order by x').get('x').List, (1, 2),
+        '查询写后的数据';
+    like $db.tables.to-text, /'t'/, 'tables 列出表';
+    like $db.schema('t').to-text, /'x'/, 'schema 列出列';
+    $db.close;
+    done-testing;
+}
