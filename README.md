@@ -12,7 +12,7 @@
 > 审计关闭状态见 [`docs/AUDIT-STATUS-2026-11-11.md`](docs/AUDIT-STATUS-2026-11-11.md)，
 > **完整使用手册见 [`docs/MANUAL.md`](docs/MANUAL.md)**。
 
-当前版本：**`0.61.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.62.0`**（以 `META6.json` 为准，`api = 3`）。
 
 ---
 
@@ -138,6 +138,19 @@ sys.cancel($h);      # 或 sys.wait($h)
 
 常用命令已覆盖：文件/目录、进程、数据、配置、Agent。
 完整参数、示例和边界见 **[docs/MANUAL.md](docs/MANUAL.md)**；本文只保留速览和架构入口。
+
+### 界面与计时（0.62）
+
+TTY 启动显示极简 banner（版本 / Raku / VM / 时间 / cwd / 行编辑状态），
+prompt 每行显示 `时间 · cwd · git 分支 · 格号 · 上格耗时 · ❯`；失败格显示退出码，
+续行用 `···`。管道 / 脚本一律纯文本，不输出提示符与任何控制序列。
+
+计时是**会话数据**，不是 `%magic`：`timed { ... }` / `bench({ ... }, :repeat(5))`
+返回可组合的 `Result`，`perf [N]` 查看每格耗时与平均/最慢，`repl.perf-hist` 是原始记录。
+
+`config set` 即时生效：`color auto|on|off`、`clock on|off`、`timing on|off`、
+`git on|off`、`prompt-style full|compact|plain`、`banner on|off`；
+环境变量 `NO_COLOR` 强制关色、`FORCE_COLOR=1` 强制开。
 
 `--help` / `--version` / `--agent` 是**启动参数**，要在 shell 里跟在 `rakuish` 后面；
 在提示符里敲 `--help` 会被当成 Raku 的 `--` 运算符（入口会给一句提示）。
@@ -413,13 +426,14 @@ lib/Rakuish/
   Data/Pager.rakumod   explore 结构化分页
   DSL.rakumod          短 sub + 会话绑定 + cmd 桥
   Command.rakumod      Command 协议 / CommandSpec / 注册表
+  REPL/Chrome.rakumod  banner/prompt/颜色/耗时格式化（纯展示层）
   REPL/Session.rakumod REPL 会话：求值、续行、渲染、`_`/`Out`、配置/hooks
   REPL/Shell.rakumod   日常命令薄层（cd/ls/cat/rm/...，只翻译成 Sys 调用）
   Sandbox.rakumod      op 白名单 / token / exec 白名单 / 上限 / 审计
   Agent.rakumod        类型化 op 处理器（不碰网络）
   Agent/Server.rakumod 传输层（JSONL / TCP）
   Incomplete.rakumod   纯 Raku 的多行续行判定
-t/01…14                语义、入口、日常 shell 观感、数据层、分页契约（双平台）
+t/01…15                语义、入口、日常 shell 观感、数据层、分页、界面与计时（双平台）
 t/51 / t/52            元数据护栏、全模块 require 冒烟
 ```
 

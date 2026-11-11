@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**0.61.0**（API v3）
+适用版本：**0.62.0**（API v3）
 
 本文是使用手册；规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
 [`HANDOFF.md`](../HANDOFF.md)。Rakuish 不是 bash 兼容层：**命令是 Raku，
@@ -123,6 +123,42 @@ TTY 下使用 `Terminal::LineEditor`：
 - Ctrl-D 退出
 - Tab 补全命令、路径、`help <cmd>`
 - 历史文件 `~/.rakuish-history`
+
+### 界面与计时（0.62）
+
+TTY 下的 banner 是**极简字标**（`  Rakuish` + 细分割线，不用字符拼字），
+第二行给出版本、Raku / VM、启动时间、cwd 与行编辑状态。prompt 单行显示：
+
+```text
+12:37:06  ~/rakuish  git:main  [3]  1.2ms  ❯
+```
+
+依次是时间、会话 cwd（长路径折叠）、git 分支、格号、上格耗时、箭头；
+失败格额外显示 `[exit=N]`，多行续行的提示符是 `···`。
+**管道 / 脚本下不打印 banner 与 prompt，也不输出任何 ANSI**（SPEC V-116）。
+
+计时能力全部是 Raku 原生的值，不是文本魔法命令：
+
+| 写法 | 结果 |
+|---|---|
+| `timed { ... }` | `Result`，`value` 是返回值，`elapsed` 是耗时；`:repeat(N)` 连跑 N 次 |
+| `bench({ ... }, :repeat(5))` | `Result`，`value<min/mean/max/total/repeat>` 可组合，`out` 是人读摘要 |
+| `perf [N]` | 最近 N 格耗时 + 平均 / 最慢（默认 10，上限 200） |
+| `repl.perf-hist` | 会话级原始记录 `[格号, 毫秒, 源码, 是否成功]` |
+
+`%time` 这类魔法命令**没有恢复**：`%` 始终是 Raku 哈希（SPEC V-122），
+耗时改由每格自动记录 + prompt 显示，覆盖所有输入类型。
+
+界面配置（`config set KEY VALUE`，当格即生效）：
+
+| 键 | 值 | 默认 |
+|---|---|---|
+| `color` | `auto` / `on` / `off` | `auto`（TTY 即开） |
+| `clock` / `timing` / `git` / `banner` | `on` / `off` | `on` |
+| `prompt-style` | `full` / `compact` / `plain` | `full` |
+
+`NO_COLOR`（任意值）强制关色，`FORCE_COLOR=1` 强制开；`compact` 只留路径，
+`plain` 去掉 ANSI 与 `❯`。git 分支只读 `.git/HEAD`，经 `Sys`，不启动进程。
 
 ### strict
 
@@ -588,6 +624,7 @@ query/execute/tables/schema/begin/commit/rollback/close
 # REPL
 _ / Out[n] / cmd / cmd-result / explore
 alias / unalias / config / hook / which / help --find
+perf [N] / timed { ... } / bench({ ... }) / repl.perf-hist
 ```
 
 更完整的条款和测试对应关系见 [`SPEC.md`](../SPEC.md) 与 [`HANDOFF.md`](../HANDOFF.md)。

@@ -17,7 +17,7 @@ has IO::Path $.prev-cwd;
 
 my constant COMMANDS = <
     cd pwd clear history set jobs which alias unalias config hook explore ls cat rm mkdir cp mv stat echo head tail export unset touch
-    glob grep wc help read write append exec env open ls-table open-data save-data
+    glob grep wc help perf read write append exec env open ls-table open-data save-data
 >;
 
 # ── 分词：空格 + 单/双引号 + 反斜杠转义 ─────────────────────────────
@@ -339,11 +339,14 @@ method !help-index(--> Str) {
     q:to/HELP/
         Shell 日常命令:
           cd pwd clear history set jobs which alias unalias config hook explore ls cat head tail echo
-          mkdir touch cp mv rm stat export unset glob grep wc help open
+          mkdir touch cp mv rm stat export unset glob grep wc help perf open
 
         Raku / 文件 API:
           read write append exec env
           ls-table open-data save-data
+
+        计时（Raku 原生，不是 magic）:
+          timed { ... } / bench({ ... }, :repeat(5)) / perf
 
         用 `help <命令>` 或 `<命令> --help` 查看具体参数。
         HELP
@@ -410,6 +413,7 @@ method usage(Str $cmd --> Str) {
         when 'ls-table' { "用法: ls-table [路径]\n  返回 Rakuish::Data::Table（name/type/size/modified/path）" }
         when 'open-data' { "用法: open-data 文件 [--raw]\n  读取 JSON/CSV/文本为结构化值" }
         when 'save-data' { "用法: save-data 文件 值\n  按扩展名写 JSON/CSV，其它写文本" }
+        when 'perf' { "用法: perf [N]\n  显示最近 N 格耗时（默认 10，上限 200）与平均/最慢；耗时由 prompt 同源数据记录" }
         when 'help' { "用法: help [命令]\n  不带参数列出全部内置命令；带命令显示该命令帮助" }
         default { '' }
     }

@@ -1,6 +1,6 @@
 # Rakuish 交接文档
 
-- **版本**：`0.61.0`（API v3）
+- **版本**：`0.62.0`（API v3）
 - **日期**：2026-11-11
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md)
@@ -21,7 +21,7 @@ Rakuish 是一个 **Raku 原生的命令、脚本与数据环境**：
 
 ---
 
-## 2. 当前基线（0.61.0）
+## 2. 当前基线（0.62.0）
 
 ```bash
 git clone <repo>
@@ -29,15 +29,15 @@ cd rakuish
 raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # 全套
 zef install . --force-install
-rakuish --version            # 0.61.0
+rakuish --version            # 0.62.0
 ```
 
 | 项 | 当前值 |
 |---|---|
-| Windows 测试 | 16 个文件 / 879 条断言 |
+| Windows 测试 | 17 个文件 / 931 条断言 |
 | Linux 测试 | `run-all.sh` 问题总数 0 |
 | `META6.api` | 3 |
-| 模块 provides | 19 |
+| 模块 provides | 20 |
 | 入口 | `bin/rakuish`、`bin/rakuish-agent` |
 | 可选依赖 | `DB::DuckDB`、`DB::SQLite` |
 | 核心依赖 | `JSON::Fast`、`Terminal::LineEditor` |
@@ -73,6 +73,7 @@ lib/Rakuish/
   Data::Pager           explore 分页
   DSL                   普通 sub + bind-session + cmd 桥
   Command               Command/CommandSpec/Registry
+  REPL::Chrome          banner/prompt/颜色/耗时格式（纯展示，0.62）
   REPL::Session         会话、扫描器、渲染、配置、_ / Out
   REPL::Shell           日常命令薄层
   Sandbox               op 白名单/token/限制/审计
@@ -224,7 +225,7 @@ Parser → AST → Executor → Builtin
 | v1 | `Out[n]` / 历史 | 已完成，且补了 `_` |
 | v1 | 行编辑 / Tab 补全 / 历史文件 | 已接 `Terminal::LineEditor` |
 | v1 | 配置 / alias / 启动配置 | 已做 `config`/`alias`/`hook` |
-| v1 | `%time` 计时 | 变成 `timed { ... }` |
+| v1 | `%time` 计时 | 变成 `timed` / `bench` / `perf` + prompt 每格耗时（0.62），不恢复 magic |
 | v1 | `%load` 载入文件 | 用 Raku `EVALFILE` / 脚本；未做专用命令 |
 | v1/v2 | 错误展示 / 结果渲染 | 收敛到 `Result.render` |
 | v2 | `Result` 化、JSON 传输 | 保留并重做 |
@@ -272,6 +273,7 @@ Parser → AST → Executor → Builtin
 | `Data/Engine*` | 数据库适配 | 可选依赖、只读默认、超时 |
 | `Data/Pager.rakumod` | 分页 | 非 TTY 返回文本 |
 | `DSL.rakumod` | 短 sub / cmd | 不引第二套语法 |
+| `REPL/Chrome.rakumod` | banner/prompt/颜色/耗时格式 | 纯展示，不求值、不解析输入 |
 | `REPL/Session.rakumod` | 输入分类/EVAL/渲染 | 不重放历史；动态 `$*RAKUISH-SYS` |
 | `REPL/Shell.rakumod` | shell 观感 | 只翻译成 Sys |
 | `Sandbox.rakumod` | 安全策略 | 默认拒绝 |
@@ -284,7 +286,7 @@ Parser → AST → Executor → Builtin
 - `t/01` FS、`t/02` Sys、`t/03` Proc、`t/04` DSL/Command；
 - `t/05` REPL、`t/06` Agent/Sandbox、`t/07` 入口；
 - `t/08` 渲染、`t/09` 展示、`t/10` Shell、`t/11` Table；
-- `t/12` DuckDB、`t/13` SQLite、`t/14` explore；
+- `t/12` DuckDB、`t/13` SQLite、`t/14` explore、`t/15` 界面与计时；
 - `t/51` provides/版本、`t/52` 全模块加载。
 
 ---

@@ -24,6 +24,7 @@ use Rakuish::Data::Table;
 use Rakuish::Data::Pager;
 use Rakuish::Data;
 use Rakuish::REPL::Shell;
+use Rakuish::REPL::Chrome;        # banner/prompt/耗时格式化（纯展示层）
 use Rakuish::Incomplete;          # 纯 Raku 多行续行，设计 §5.1 允许复用
 use JSON::Fast;
 
@@ -634,8 +635,8 @@ method !eval-raku(Str $src --> Result) {
         $!accum = $src;
         $!index = $!index + 1;
         @!history.push($src);
-        @!perf-hist.push([$!index, ((now - $t0) * 1000).Int, $src.substr(0, 40)])
-            if $!perf;
+        # 耗时由入口 note-timing() 统一记录（覆盖 shell / ! / Raku 三类格），
+        # 这里不再重复推入，否则 perf 报表会出现双倍条目。
     }
     my $res = Result.new(:ok($ok), :code($ok ?? 0 !! 1), :value($value),
                          :out($all), :err($err), :op<eval>,
@@ -669,6 +670,11 @@ method eval-line(Str $line --> Result) {
     if $t.trim eq 'history' {
         my Str $text = @!history.kv.map(-> $i, $v { "{$i + 1}  {$v}" }).join("\n");
         return Result.new(:ok, :op<history>, :value(@!history.List), :out($text));
+    }
+
+    # perf：查看每格耗时。不引入 %magic —— 耗时是会话数据，prompt 也读它。
+    if $t.trim eq 'perf' || $t.trim.starts-with('perf ') {
+        return self!cmd-perf($t);
     }
 
     # 配置 / alias：会话级命令，不交给 Shell 参数解析。
@@ -916,6 +922,46 @@ method render(Result $r --> Str) {
     }
     @lines.push('错误: ' ~ $r.err.trim) if $r.err.chars;
     @lines.join("\n")
+}
+
+# ── 计时：入口对每一格统一写入，perf 命令读 ─────────────────────────
+# 这是「%time 的 Raku 原生替代」的一半：不用文本魔法，耗时是会话数据，
+# 既能显示在 prompt 上，也能作为值查（repl.perf-hist）。
+method note-timing(Duration $d, Str $src, Bool $ok = True --> Nil) {
+    if $!perf {
+        @!perf-hist.push([$!index, ($d.Num * 1000).Int, $src.substr(0, 60), $ok]);
+    }
+}
+
+method perf-report(Int :$limit = 10 --> Str) {
+    return '还没有计时记录。' unless @!perf-hist.elems;
+    my @rows = @!perf-hist.tail($limit max 1);
+    my @lines;
+    for @rows -> $row {
+        my ($idx, $ms, $src, $ok) = @$row;
+        my Str $text = $src.subst(:g, "\n", ' ');
+        $text = $text.substr(0, 42) ~ '...' if $text.chars > 43;
+        my Str $flag = $ok ?? 'ok' !! 'ERR';
+        @lines.push(sprintf('#%-4d %8d ms  %-3s %s', $idx, $ms, $flag, $text));
+    }
+    my @all = @!perf-hist.map({ .[1] });
+    my Str $avg = @all.elems ?? sprintf('%.1f', @all.sum / @all.elems) !! '0';
+    my Int  $max = @all.elems ?? @all.max !! 0;
+    @lines.push("共 {@!perf-hist.elems} 格 · 平均 {$avg} ms · 最慢 {$max} ms");
+    @lines.join("\n")
+}
+
+method !cmd-perf(Str $raw --> Result) {
+    my @args = $raw.trim.split(/\s+/).skip(1);
+    if @args.grep({ .Str eq '--help' || .Str eq '-?' }).elems {
+        return Result.new(:ok, :op<help>, :value('perf'),
+                          :out($!shell.usage('perf')));
+    }
+    my Int $n = @args.elems ?? ((try { @args[0].Int }) // 10) !! 10;
+    $n = 1   if $n < 1;
+    $n = 200 if $n > 200;
+    Result.new(:ok, :op<perf>, :value(@!perf-hist.List),
+               :out(self.perf-report(:limit($n))))
 }
 
 method completions(Str $line, Int $pos --> List) {

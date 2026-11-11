@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.61.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.62.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -218,6 +218,23 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
 - 无参数时探索上一格 Table；带路径时加载 JSON/CSV/目录为 Table。
 - TTY 下按页输出（Enter 下一页、q 退出）；非 TTY 直接返回完整文本。
 - `RAKUISH_PAGER=never` 强制非交互；不引入分页器第二套数据解释。
+
+**V-150**：REPL 展示层与计时（0.62）：
+
+- `Rakuish::REPL::Chrome` 是**纯展示模块**：banner / prompt / 颜色能力 /
+  路径缩写 / 耗时格式化 / git 分支（只读 `.git/HEAD`，经 `Sys`）。
+  它不求值、不注册命令、不解析输入，可在非 TTY 下被直接断言。
+- TTY 下 banner 为极简字标 + 细分割线（**禁止字符拼字**）；prompt 显示时间、
+  cwd、git 分支、格号、上格状态与耗时；续行提示符为 `···`。
+  非 TTY 不打印 banner / prompt 与任何 ANSI（V-116）。
+- 颜色：`NO_COLOR` 强制关、`FORCE_COLOR=1` 强制开，否则按 TTY + `config color`；
+  `clock` / `timing` / `git` / `prompt-style` / `banner` 每格重读，`config set` 即时生效。
+- 计时数据是会话级 `repl.perf-hist`，由入口对**每一格**（shell / `!` / Raku）
+  统一调用 `note-timing` 写入，不重放历史、不引入第二套计时口径。
+  `perf [N]` 展示；`timed` / `bench` 是普通 Raku sub，返回 `Result`。
+- **不恢复 `%magic`**：不存在 `%time` 分流，`%` 始终是 Raku 哈希（V-122）。
+  计时需求由「每格自动计时 + 状态行 + 值 API」满足。
+- 测试：`t/15-repl-ui.t`（颜色、banner、prompt、格式、git 分支、timed/bench/perf）。
 
 **V-126**：REPL 对常见返回值做 shell 习惯的展示，而不是一律 `.raku`：
 

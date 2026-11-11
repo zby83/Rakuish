@@ -22,6 +22,9 @@ _probe_*
 .aider*
 raku-pm.lock
 
+# 本地助手工作日志 / 会话数据，不入库
+.workbuddy/
+
 # V 语言实验目录的编译产物（v/ 源码本身是跟踪的）
 v/rakuish
 v/v

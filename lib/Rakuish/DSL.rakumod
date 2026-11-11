@@ -120,11 +120,41 @@ our sub set-env($k, $v) is export { session().set-env($k, $v) }
 our sub unset-env($k)   is export { session().unset-env($k) }
 our sub try-op($op, &b) is export { session().try-op($op, &b) }
 
-# ── 替代 %time 的普通 Raku 函数：返回值与耗时都在 Result 里 ───────────
-our sub timed(&body --> Result) is export {
+# ── 计时：%time 的 Raku 原生替代（普通 sub，返回可组合的 Result）──────
+# 不是 magic、不是文本命令：返回值和耗时都是结构化值，能被赋值 / .grep /
+# .<mean> / 写进脚本。timed 保留原语义，:repeat(N) 连跑 N 次取总耗时。
+our sub timed(&body, Int :$repeat = 1 --> Result) is export {
+    my Int $n = $repeat max 1;
     my Instant $t0 = now;
-    my $v = body();
+    my $v;
+    $v = body() for ^$n;
     Result.new(:ok, :value($v), :op<timed>, :elapsed(now - $t0))
+}
+
+# bench 逐次计时，给 min / mean / max；value 是 Hash，可继续 .<mean>。
+our sub bench(&body, Int :$repeat = 5 --> Result) is export {
+    my Int $n = $repeat max 1;
+    my Instant $t0 = now;
+    my @secs;
+    my $v;
+    for ^$n {
+        my Instant $s = now;
+        $v = body();
+        @secs.push((now - $s).Num);
+    }
+    my $total = (now - $t0).Num;
+    my %stat = repeat => $n,
+               min    => @secs.min,
+               max    => @secs.max,
+               mean   => (@secs.sum / @secs.elems),
+               total  => $total,
+               value  => $v;
+    my Str $text = sprintf(
+        '%d 次 · min %.2f ms · mean %.2f ms · max %.2f ms · 总 %.2f ms',
+        $n, @secs.min * 1000, (@secs.sum / @secs.elems) * 1000,
+        @secs.max * 1000, $total * 1000);
+    Result.new(:ok, :value(%stat), :op<bench>, :out($text),
+               :elapsed(Duration.new($total)))
 }
 
 # ── 示范：用户自己加一个「常用命令」────────────────────────────────
