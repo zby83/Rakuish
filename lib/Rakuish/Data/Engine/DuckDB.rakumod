@@ -1,5 +1,6 @@
 use Rakuish::Data::Engine;
 use Rakuish::Data::Table;
+use Rakuish::Data::Cursor;
 use Rakuish::Result;
 
 unit class Rakuish::Data::Engine::DuckDB does Rakuish::Data::Engine;
@@ -66,6 +67,69 @@ method query(Str $sql, *@params, Int :$max-rows --> Rakuish::Data::Table) {
     my @columns = $res.keys.List;
     my @rows = $res.hashes.List;
     Rakuish::Data::Table.new(:columns(@columns), :rows(@rows));
+}
+
+# ── 流式游标（0.67 / ADR-0004 §3）───────────────────────────────────
+# :stream 让 DB::DuckDB 一次只持有一个 data chunk，chunks 是惰性 Seq；
+# 拉到哪一批，查询才走到哪一批。构造 Cursor 时绝不调用 .hashes 物化。
+method cursor(Str $sql, *@params, Int :$batch-size = 1000,
+              Int :$max-rows --> Rakuish::Data::Cursor) {
+    X::Rakuish::Unsupported.new(
+        :detail('只读 DuckDB 引擎只允许 SELECT/SHOW/DESCRIBE/EXPLAIN')
+    ).throw if $!read-only && !self!read-query($sql);
+
+    my Str $stmt = $sql;
+    my @args = @params;
+    if $max-rows.defined && $max-rows >= 0 {
+        $stmt = "select * from ($sql) as __rakuish_limited limit ?";
+        @args.push($max-rows);
+    }
+
+    my $res;
+    {
+        CATCH { default {
+            .throw if $_ ~~ X::Rakuish::V3;
+            X::Rakuish::Data.new(
+                :detail('DuckDB cursor 失败: ' ~ .message.chomp)
+            ).throw;
+        } }
+        $res = $!db.query($stmt, |@args, :stream);
+    }
+    my @columns = $res.keys.List;
+
+    # fetch 闭包：一次 pull-one 只推进一个驱动 chunk，转成 Hash 后立刻
+    # 放进缓冲（chunk 在下次 pull 时会失效，不能跨 chunk 持有视图）。
+    my $chunks = $res.chunks.iterator;
+    my @pending;
+    my &fetch = -> {
+        CATCH { default {
+            .throw if $_ ~~ X::Rakuish::V3;
+            X::Rakuish::Data.new(
+                :detail('DuckDB 游标读取失败: ' ~ .message.chomp)
+            ).throw;
+        } }
+        unless @pending.elems {
+            my $chunk = $chunks.pull-one;
+            # IterationEnd 是 Mu 实例（defined=True），且被 Scalar 容器包裹时
+            # `=:=` 会失效；实测 `~~ IterationEnd` 才是可靠判定。
+            unless $chunk ~~ IterationEnd {
+                for $chunk.to-rows -> $r {
+                    my @r = $r.List;
+                    my %row;
+                    for @columns.kv -> $j, $name { %row{$name} = @r[$j] }
+                    @pending.push(%row);
+                }
+            }
+        }
+        # pointy block 不是 Routine，不能用 return；末尾表达式即返回值。
+        @pending.elems ?? @pending.shift !! Nil
+    };
+
+    Rakuish::Data::Cursor.new(
+        :@columns, :fetch(&fetch), :$batch-size, :$max-rows,
+        :source<DuckDB>,
+        :on-close(-> { try { $res.finish }; try { $res.free } }),
+    );
 }
 
 method execute(Str $sql, *@params --> Int) {

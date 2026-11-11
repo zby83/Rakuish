@@ -120,6 +120,53 @@ method !assert-in-root(IO::Path $p) {
         unless $a eq $base || $a.starts-with($base ~ '/');
 }
 
+# Windows 上 IO::Path.resolve **不会跟随文件类型的符号链接**：symlink 指向
+# 目录时 .e=False / .l=True / .resolve 原样返回词法路径，但 OS 的 open/slurp
+# 会跟随。只靠 !canonical 会让 `escape-dir/secret.txt` 读到 root 外的内容。
+# 因此逐段 readlink 校验：任何一级链接的真实目标必须在 root 内。
+method !assert-links-in-root(IO::Path $p --> Nil) {
+    my Bool $win = so $*DISTRO.is-win;
+    my Str $base = self!norm(self!canonical($!root).Str);
+    my Str $root-word = self!norm($!root.Str);
+    $base      = $base.lc      if $win;
+    $root-word = $root-word.lc if $win;
+    $base      = $base.chop      if $base.ends-with('/')      && $base.chars > 1;
+    $root-word = $root-word.chop if $root-word.ends-with('/') && $root-word.chars > 1;
+
+    my IO::Path $cur = $p;
+    my @chain;
+    my Int $guard = 0;
+    loop {
+        my Str $cur-word = self!norm($cur.Str);
+        $cur-word = $cur-word.lc if $win;
+        $cur-word = $cur-word.chop if $cur-word.ends-with('/') && $cur-word.chars > 1;
+        last if $cur-word eq $root-word;   # root 自身允许是链接
+        @chain.unshift($cur);
+        X::Rakuish::Sandbox.new(:detail("路径层级过深: {$p.Str}")).throw
+            if ++$guard > 256;
+        my $parent = $cur.parent;
+        last if $parent.Str eq $cur.Str;
+        $cur = $parent;
+    }
+
+    for @chain -> $seg {
+        next unless $seg.l;
+        my $target = try { $seg.readlink };
+        X::Rakuish::Sandbox.new(
+            :detail("无法解析符号链接: {$seg.Str}")
+        ).throw unless $target ~~ IO::Path;
+        my IO::Path $real = $target.is-absolute
+            ?? $target
+            !! $seg.parent.add($target.Str);
+        my Str $t = self!norm(self!canonical($real).Str);
+        $t = $t.lc if $*DISTRO.is-win;
+        X::Rakuish::Sandbox.new(
+            :detail("符号链接指向 root 外: {$seg.Str} -> {$real.Str}")
+        ).throw unless $t eq $base || $t.starts-with($base ~ '/');
+    }
+    Nil
+}
+
 method resolve($p --> IO::Path) {
     my Str $raw = $p.Str;
     my IO::Path $io = IO::Path.new($raw);
@@ -127,6 +174,8 @@ method resolve($p --> IO::Path) {
     my IO::Path $norm = IO::Path.new(self!norm($abs));
 
     # 校验真实路径（含每一级中间 symlink），而不是只做字符串前缀比较。
+    # !assert-links-in-root 补上 Windows .resolve 不跟随文件符号链接的缺口。
+    self!assert-links-in-root($norm);
     self!assert-in-root($norm);
     $norm
 }

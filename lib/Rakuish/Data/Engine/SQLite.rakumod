@@ -1,5 +1,6 @@
 use Rakuish::Data::Engine;
 use Rakuish::Data::Table;
+use Rakuish::Data::Cursor;
 use Rakuish::Result;
 use NativeCall;
 
@@ -91,6 +92,68 @@ method query(Str $sql, *@params, Int :$max-rows --> Rakuish::Data::Table) {
     ).throw if $interrupted;
     $failure.throw if $failure.defined;
     Rakuish::Data::Table.new(:columns(@columns), :rows(@rows));
+}
+
+# ── 流式游标（0.67 / ADR-0004 §3）───────────────────────────────────
+# SQLite 的 Result.hash 是逐行 sqlite3_step；gather 不预取，
+# 只在 Cursor 拉下一批时才前进。超时检查挂在每批之前（before-batch）。
+method cursor(Str $sql, *@params, Int :$batch-size = 1000,
+              Int :$max-rows --> Rakuish::Data::Cursor) {
+    X::Rakuish::Unsupported.new(
+        :detail('只读 SQLite 引擎只允许 SELECT/WITH/EXPLAIN')
+    ).throw if $!read-only && !self!read-query($sql);
+
+    my Str $stmt = $sql;
+    my @args = @params;
+    if $max-rows.defined && $max-rows >= 0 {
+        $stmt = "select * from ($sql) as __rakuish_limited limit ?";
+        @args.push($max-rows);
+    }
+
+    my $res;
+    {
+        CATCH { default {
+            .throw if $_ ~~ X::Rakuish::V3;
+            X::Rakuish::Data.new(
+                :detail('SQLite cursor 失败: ' ~ .message.chomp)
+            ).throw;
+        } }
+        $res = @args.elems
+            ?? $!conn.prepare($stmt).execute(|@args)
+            !! $!conn.query($stmt);
+    }
+    my @columns = $res.keys.List;
+
+    my Instant $t0 = now;
+    my Int $limit-ms = $!max-execution-time-ms;
+    my &before-batch = -> {
+        if $limit-ms > 0 && ((now - $t0) * 1000) > $limit-ms {
+            try sqlite3_interrupt($!conn.conn);
+            X::Rakuish::Limit.new(
+                :detail("SQLite 游标超时: {$limit-ms}ms")
+            ).throw;
+        }
+    };
+
+    my &fetch = -> {
+        CATCH { default {
+            .throw if $_ ~~ X::Rakuish::V3;
+            X::Rakuish::Data.new(
+                :detail('SQLite 游标读取失败: ' ~ .message.chomp)
+            ).throw;
+        } }
+        my $h = $res.hash;
+        # pointy block 不是 Routine，不能用 return；用三元表达式收尾。
+        ($h ~~ IterationEnd || !$h.defined || !$h.elems)
+            ?? Nil
+            !! ($h<>).Hash
+    };
+
+    Rakuish::Data::Cursor.new(
+        :@columns, :fetch(&fetch), :$batch-size, :$max-rows,
+        :source<SQLite>, :before-batch(&before-batch),
+        :on-close(-> { try { $res.finish } }),
+    );
 }
 
 method execute(Str $sql, *@params --> Int) {

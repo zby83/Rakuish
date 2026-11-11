@@ -1,7 +1,7 @@
 # Rakuish 数据引擎设计（DuckDB / SQLite / Table）
 
 - **日期**：2026-11-11
-- **当前版本**：`0.66.0`
+- **当前版本**：`0.67.0`
 - **问题**：数据化 / 结构化层能否用 SQLite 或 DuckDB？以后想做成类似 IPython 的数据环境，应该怎么设计？
 - **结论**：**能，而且应该用；但 DuckDB 当分析引擎，SQLite 只在需要事务型应用状态时用；不要让 SQL 绕过 Sandbox。**
 - **参考**：
@@ -12,10 +12,12 @@
   - [Securing DuckDB](https://duckdb.org/docs/1.4/operations_manual/securing_duckdb/overview)
   - [DB::DuckDB](https://gitee.com/skyter10086/DB-DuckDB)、[Alien::Libduckdb](https://raku.land/zef:skyter10086/Alien::Libduckdb)
 
-> **0.40–0.64 已落地**：`Data::Engine` 角色 + DuckDB/SQLite 适配器；默认只读、
+> **0.40–0.67 已落地**：`Data::Engine` 角色 + DuckDB/SQLite 适配器；默认只读、
 > DuckDB 默认 `enable_external_access=false`；`open-db`、事务、查询超时、`_`/`Out`、
 > Agent `sql_query` 和 `explore` 均已实现；0.64 加了 Parquet 读写（显式授权）、
-> `LIMIT` 下推 / `batches` / 渲染上限与统一错误模型。
+> `LIMIT` 下推 / `batches` / 渲染上限与统一错误模型；0.67 加了真正的流式
+> `Engine.cursor()`（DuckDB `:stream` / SQLite 逐行）与连接级 worker 硬取消
+> （后者见 [ADR-0004](ADR-0004-cursor-worker.md)）。
 > 仍待做的是**真正的流式 Cursor**（Table 本身仍物化）和可取消 worker。
 
 ---
@@ -284,15 +286,21 @@ SQL
 - 0.64：`open-data` / `save-data` 的 `.parquet` / `.pq`（`:allow-external` +
   `Sys.resolve`，Agent 不开放）；Engine `read-parquet` / `write-parquet`；
 - 0.64：`query(:max-rows)` LIMIT 下推、`Table.batches` 惰性分批、
-  渲染 `:max-rows` 上限；SQL 驱动错误统一为 `X::Rakuish::Data`。
+  渲染 `:max-rows` 上限；SQL 驱动错误统一为 `X::Rakuish::Data`；
+- 0.67：`Data::Cursor` —— DuckDB `:stream` + `chunks`、SQLite `Result.hash`
+  逐行；`batches` / `rows` / `take` / `close`，只有被拉取才推进查询；
+  显式 Iterator 而非嵌套 `gather`（跨帧 continuation 会崩）。
 
 ### 下一步
 
-1. **真正的流式 Cursor**：`Table` 目前仍是物化值；`LIMIT` 下推与 `batches`
-   只是「别一次吃下整张表 / 别一次拼巨型字符串」，不是惰性查询执行。
-2. **可取消 worker**：把阻塞查询从 Agent 主线程隔离（见 ADR-0002 §2）。
-3. **表名/列名补全**：基于 Engine 元数据接入 Tab 补全。
-4. **CSV 的受控外部读取**：0.64 只放了 Parquet；CSV 仍走 `Sys.read`。
+1. ✅ ~~真正的流式 Cursor~~：0.67 已交付（见上）。`Table` 与 `query()`
+   仍保持物化，调用方按需改用 `cursor()`。
+2. ✅ ~~可取消 worker~~：0.67 的 `--worker` 连接级子进程已提供 OS 硬取消
+   （ADR-0004 §4）；默认关闭，非 worker 模式仍是 0.63 的「响应及时 + 结果丢弃」。
+3. **可恢复 / 事务一致性游标**：当前 Cursor 一次性单连接，不做 CHECKPOINT、
+   不保证并发修改下的稳定视图。
+4. **表名/列名补全**：基于 Engine 元数据接入 Tab 补全。
+5. **CSV 的受控外部读取**：0.64 只放了 Parquet；CSV 仍走 `Sys.read`。
 
 ---
 

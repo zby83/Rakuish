@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.66.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.67.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -216,7 +216,8 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
 - 0.63 起 dispatch 在独立任务中执行，deadline 到点**立即**返回 504，
   超时任务的结果丢弃，连接继续可用（ADR-0002）；不再是「等操作返回后再检查」。
 - Raku 线程无法强杀：不可取消的纯文件 I/O 仍会在后台跑完；exec / SQL 因底层
-  超时被压进参数会真的终止。不宣称 OS 级进程硬取消，边界见 ADR-0002 §2。
+  超时被压进参数会真的终止。默认模式不宣称 OS 级进程硬取消，边界见 ADR-0002 §2；
+  0.67 起 `--worker` 提供可选的进程级硬取消（V-159，默认关闭）。
 
 **V-149**：`explore` 结构化分页：
 - 无参数时探索上一格 Table；带路径时加载 JSON/CSV/目录为 Table。
@@ -253,7 +254,8 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
   DuckDB / SQLite 一致。`Table.batches(:size)` 返回惰性分批 `Seq`；
   `to-text` / `to-markdown` / `to-json(:$max-rows)` 是展示上限
   （`to-json` 只截行、不加文本，保持合法 JSON）。
-- **Table 本身仍是物化值**：真正的惰性查询 Cursor 仍属后续（ROADMAP P2）。
+- **Table 本身仍是物化值**：0.67 起真正的惰性查询由 `Engine.cursor()` 提供
+  （V-158）；`query()` 的物化语义不变。
 - SQL 驱动异常统一包装为 `X::Rakuish::Data`；只读 / 沙箱 / 超时等
   `X::Rakuish::V3` 子类原样抛，不泄漏驱动堆栈。
 - 测试：`t/17-data-parquet.t`（Parquet 往返、默认拒绝、root 校验、
@@ -316,6 +318,52 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
   `run($sys, ...)` 拿到会话 `Sys`，必须经它做文件 / 进程操作（V-129）。
 - 测试：`t/19-repl-experience.t`（89 断言：模态语义、预设合法性、行编辑器
   子类与回退、hints、插件默认拒绝 / 冲突 / 越界 / 卸载、Agent 白名单、管道）。
+
+**V-157**：符号链接逐段 root 校验（0.67，安全修复）：
+
+- `Sys.resolve` 在 `!canonical` 之外，对路径链上每一级 `.l` 做 `readlink`
+  并校验真实目标在 root 内；root 自身允许是链接。
+- 原因：Windows 上 `IO::Path.resolve` **不跟随文件类型的符号链接**（指向目录时
+  `.e=False` / `.l=True`，但 OS 的 open/slurp 会跟随），只靠 canonical 会让
+  `escape-dir/secret.txt` 读到 root 外内容。
+- dangling symlink / 无法 readlink 一律按 `X::Rakuish::Sandbox` 拒绝，不放行。
+- 测试：`t/01-sys-fs.t`（中间 symlink 读 / 写越界均被拒）。
+
+**V-158**：流式查询 Cursor（0.67，[ADR-0004](docs/ADR-0004-cursor-worker.md) §3）：
+
+- `Engine.cursor($sql, *@params, :$batch-size, :$max-rows)` 返回一次性
+  `Rakuish::Data::Cursor`；`next-batch` / `batches` / `rows` / `take` / `close`。
+  只有被拉取时才向驱动要下一批行，`close` 幂等、拉完或达上限自动释放。
+- DuckDB 用 `DB.query(:$stream)` + 惰性 `chunks`（驱动一次只持有一个 chunk）；
+  SQLite 用 `Result.hash` 逐行 `sqlite3_step`。**不复用 `.hashes` 物化**。
+- 不支持的引擎抛 `X::Rakuish::Unsupported`，**不静默退化成 `query()`**；
+  只读判据、LIMIT 下推、`X::Rakuish::Data` 错误包装与 `query()` 一致；
+  V3 异常族原样抛。`query()` 与 `Table.batches` 行为不变。
+- 刻意不用 `gather/take` 嵌套：两层惰性 continuation 跨调用帧会触发
+  `continuationreset` 错误，改用显式 `Iterator` + fetch 闭包。
+- **边界**：一次性单连接，不提供可恢复游标 / 事务一致性快照 / 并发修改下的
+  稳定视图；提前退出惰性 Seq 需显式 `close`（`DESTROY` 只作兜底）。
+- Agent 的 `sql_query` **不暴露** Cursor（流式对象无法安全序列化进 JSONL），
+  仍走 `query().limit(max-rows)`。
+- 测试：`t/20-data-cursor.t`（56 断言：惰性计数、分批、上限、close、错误包装、
+  DuckDB streaming / SQLite 逐行两后端、角色默认拒绝、Agent 白名单）。
+
+**V-159**：连接级 worker 与 OS 硬取消（0.67，ADR-0004 §4）：
+
+- `--worker` **默认关闭**，必须与 `--mode tcp --serve` 同用；不开时 `serve()`
+  与 V-151 完全一致。每连接启动一个常驻 worker 子进程（不是按请求 fork）。
+- 配置（含 token）走子进程 **stdin 第一行**，不进命令行参数；就绪握手行由
+  父进程消费，启动成本隔离在连接建立阶段。stdout 只有响应 JSONL，诊断走 stderr。
+- 子进程返回 504 或父进程 watchdog 到点 → `kill` 整个 worker 进程；卡在
+  不可取消文件 I/O 里的线程随进程消失。审计集中在父进程并脱敏，子进程
+  不写审计文件；每连接独立 session。
+- **边界**：硬取消后该连接随即关闭（客户端需重连），与 V-151「连接继续可用」
+  不同；不保证杀掉 worker 派生的孙进程（无 job object / 进程组）；
+  不提供跨连接会话状态或 Engine 缓存共享。
+- `--worker-hard-timeout-ms` 可显式设置监督者硬超时，默认
+  `request-timeout-ms + 1000`（无 deadline 时 30s）。
+- 测试：`t/21-agent-worker.t`（29 断言：真实子进程 + TCP、握手、非法配置、
+  kill 后进程退出、504 后连接关闭、新连接不受影响、审计脱敏、默认拒绝）。
 
 **V-126**：REPL 对常见返回值做 shell 习惯的展示，而不是一律 `.raku`：
 
@@ -451,6 +499,7 @@ exec 白名单的绝对路径必须 canonicalize 后精确匹配，不能只比 
   `$stop` Promise 优雅停止；每连接独立 idle timeout。
 - 安全契约不变：默认拒绝、`exec` / `sql_query` 默认关闭、token / root / 白名单 /
   env 安全键 / 审计脱敏 / 请求级参数只能调小。
+- 0.67 起 `--worker` 是可选的 OS 硬取消模式，见 V-159；默认路径不变。
 - 测试：`t/16-agent-serve.t`（504 即时、并发连接、session 隔离、engine-factory
   每连接调用、慢请求后连接仍可用、stop 收尾）。
 
@@ -477,6 +526,7 @@ exec 白名单的绝对路径必须 canonicalize 后精确匹配，不能只比 
 | V-902 | `%magic` 分流、auto-shell 回退、反引号 shellq | 已删除（Phase 3） |
 | V-903 | glob 转义、brace 嵌套等剩余完整语法 | 已实现（0.65，V-153）；Shell 薄层文件名参数仍只展开 `* ?` |
 | V-904 | `class` / `role` / `grammar` 的跨格持久 | 已实现（0.65，V-153）；类型对象身份不跨格 |
+| V-905 | worker 派生孙进程的强杀、跨连接状态共享、可恢复/事务一致性游标 | 不做（无 job object / 进程组；见 V-158、V-159 边界） |
 
 ---
 

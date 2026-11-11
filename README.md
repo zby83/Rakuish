@@ -9,12 +9,13 @@
 > 方向决策见 [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md)，
 > Agent 服务设计见 [`docs/ADR-0002-agent-serve.md`](docs/ADR-0002-agent-serve.md)，
 > REPL 交互体验设计见 [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md)，
+> Cursor / worker 设计见 [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md)，
 > 下一阶段路线见 [`docs/ROADMAP-2026-11-11.md`](docs/ROADMAP-2026-11-11.md)，
 > 数据引擎设计见 [`docs/DESIGN-DATA-ENGINE.md`](docs/DESIGN-DATA-ENGINE.md)，
 > 审计关闭状态见 [`docs/AUDIT-STATUS-2026-11-11.md`](docs/AUDIT-STATUS-2026-11-11.md)，
 > **完整使用手册见 [`docs/MANUAL.md`](docs/MANUAL.md)**。
 
-当前版本：**`0.66.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.67.0`**（以 `META6.json` 为准，`api = 3`）。
 
 ---
 
@@ -311,6 +312,22 @@ $db.schema('sales'); # Table
 $db.close;
 ```
 
+**0.67 流式 Cursor**（设计见 [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) §3）：
+`cursor()` 只在被拉取时向驱动要下一批行——DuckDB 走 `:stream` + 惰性 `chunks`，
+SQLite 走逐行 `hash`，都不预先物化整表。
+
+```raku
+my $c = $db.cursor('select * from big_table', :batch-size(500), :max-rows(5000));
+for $c.batches -> $batch { ... }   # 惰性 Seq of Table；提前退出不会读完
+$c.take(10).to-text;               # 只取前 10 行并立即释放
+$c.close;                          # 幂等；拉完 / 达到上限自动 close
+```
+
+`query()` 行为不变；`Table.batches` 仍是**已物化 Table** 的分批视图，两者不是一回事。
+不支持的引擎抛 `X::Rakuish::Unsupported`，不静默退化；Agent 的 `sql_query`
+不暴露 Cursor（流式对象无法安全序列化进 JSONL）。一次性单连接，不提供
+可恢复游标或事务一致性快照。
+
 默认只读、默认 `enable_external_access=false`；SQL 文件访问不能绕过 `Sys` root。
 Agent 的 `sql_query` 默认关闭；显式 `--allow-sql --db` 后才开放参数化只读查询。
 
@@ -402,6 +419,7 @@ $reg.register(BuiltinCommand.new(
 raku bin/rakuish-agent --root /work --token SECRET                 # JSONL over stdin/stdout
 raku bin/rakuish-agent --root /work --token SECRET --mode tcp      # 单连接 serve-once
 raku bin/rakuish-agent --root /work --token SECRET --mode tcp --serve --max-connections 16  # 常驻多客户端
+raku bin/rakuish-agent --root /work --token SECRET --mode tcp --serve --worker  # 每连接独立进程，超时可硬取消
 raku bin/rakuish-agent --root /work --token SECRET --allow-exec --allow git
 raku bin/rakuish-agent --root /work --token SECRET --allow-sql --db analytics.duckdb
 ```
@@ -441,7 +459,15 @@ raku bin/rakuish-agent --root /work --token SECRET --allow-sql --db analytics.du
 请求 deadline 现在是**即时返回**：dispatch 在独立任务里执行，超时立刻回 504
 并丢弃后台结果，连接继续可用；`exec` / SQL 的底层超时会真的终止。
 Raku 线程无法强杀，纯文件 I/O 这类不可取消操作仍会在后台跑完——
-这是明确记录的边界，不是 OS 级进程隔离。
+这是明确记录的边界，不是 OS 级进程隔离（此段只描述**非 worker 模式**；
+0.67 的 `--worker` 见下）。
+
+**0.67 连接级 worker 与 OS 硬取消**（设计见 [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) §4）：
+`--mode tcp --serve --worker` 为每个连接启动一个**常驻**子进程（不是按请求 fork），
+配置含 token 经 stdin 传入、不进命令行，审计由监督进程统一写。卡住的请求由
+父进程 watchdog `kill` 整个 worker，纯文件 I/O 也随进程消失；代价是该连接
+随即关闭、需重连（0.63 的「连接继续可用」只在非 worker 模式成立）。
+默认关闭，不开时与 0.63 行为完全一致；不保证杀掉 worker 派生的孙进程。
 
 **0.66 REPL 交互体验**（设计见 [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md)）：
 Vi/Helix 模态编辑（`Esc` / `i` / `h l w b 0 $ x dd u`）、`Alt-*` 键位预设、
@@ -464,7 +490,8 @@ lib/Rakuish/
   Result/Renderer.rakumod  多格式渲染（text/json/markdown）
   Data.rakumod         open/save + JSON/CSV/Parquet（显式 :allow-external）
   Data/Table.rakumod   Table（值方法/schema/types/渲染/batches）
-  Data/Engine.rakumod  引擎角色（query :max-rows / read-write-parquet）
+  Data/Cursor.rakumod  惰性查询游标（batches/rows/take/close）
+  Data/Engine.rakumod  引擎角色（query :max-rows / cursor / read-write-parquet）
   Data/Engine/DuckDB.rakumod / SQLite.rakumod  可选引擎
   Data/Pager.rakumod   explore 结构化分页
   DSL.rakumod          短 sub + 会话绑定 + cmd 桥
@@ -477,9 +504,10 @@ lib/Rakuish/
   REPL/Shell.rakumod   日常命令薄层（cd/ls/cat/rm/...，只翻译成 Sys 调用）
   Sandbox.rakumod      op 白名单 / token / exec 白名单 / 上限 / 审计
   Agent.rakumod        类型化 op 处理器（不碰网络）
-  Agent/Server.rakumod 传输层（JSONL / TCP / 常驻多客户端）
+  Agent/Server.rakumod 传输层（JSONL / TCP / 常驻多客户端 / worker 开关）
+  Agent/Worker.rakumod 连接级 worker（JSONL 转发 / OS 硬取消 / 监督审计）
   Incomplete.rakumod   纯 Raku 的多行续行判定
-t/01…19                语义、入口、shell 观感、数据层、分页、界面与计时、Agent、Parquet、类型持久/glob、模态/hints/插件（双平台）
+t/01…21                语义、入口、shell 观感、数据层、分页、界面与计时、Agent、Parquet、类型持久/glob、模态/hints/插件、Cursor、worker（双平台）
 t/51 / t/52            元数据护栏、全模块 require 冒烟
 ```
 

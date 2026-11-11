@@ -5,7 +5,7 @@
 #   raku bin/rakuish-agent --root /work --token SECRET
 #       < requests.jsonl                      # JSONL over stdin/stdout（默认）
 #   raku bin/rakuish-agent --root /work --mode tcp --port 0
-#   raku bin/rakuish-agent --root /work --allow-exec --allow git,rg --audit /work/audit.jsonl
+#   raku bin/rakuish-agent --root /work --mode tcp --serve --worker
 #
 # 每行一个结构化请求（不是 shell 字符串）：
 #   {"id":1,"token":"SECRET","op":"read_file","path":"a.txt"}
@@ -16,11 +16,13 @@
 # 读写 1 MiB、超时 30s、输出 1 MiB、审计 JSONL。见 docs/DESIGN-RAKU-NATIVE.md §6.3。
 
 use lib $?FILE.IO.parent.parent.add('lib');   # 不用 .dirname：Windows 上会丢盘符
+use JSON::Fast;
 use Rakuish::Sandbox;
 use Rakuish::Agent::Server;
+use Rakuish::Agent::Worker;
 use Rakuish::Sys;
 
-my constant VERSION = '0.66.0';   # 与 META6.json 同步
+my constant VERSION = '0.67.0';   # 与 META6.json 同步
 
 sub help-text(--> Str) {
     q:to/END/
@@ -47,12 +49,14 @@ sub help-text(--> Str) {
       --max-output N      输出上限（默认 1 MiB）
       --mode jsonl|tcp    传输模式（默认 jsonl）
       --serve             TCP 常驻多客户端（默认仍是 serve-once 单连接）
+      --worker            --serve 时每连接独立子进程；超时可 OS 级 kill
       --max-connections N 常驻模式最大同时连接数（默认 16）
       --port N            TCP 端口（0 = 系统分配）
       --idle-timeout-ms N 连接空闲超时（默认 30000）
       --session STR       会话 id（写入审计；常驻模式按连接加 -cN 后缀）
       --help / --version
       注意：TCP 固定只绑 127.0.0.1，刻意不提供 --host 覆盖（设计 §6.3）。
+      --worker 需与 --mode tcp --serve 同用；超时后该连接关闭，需重连。
 
     op（结构化参数，绝无 shell 字符串）
       read_file / read           path, max_bytes, encoding, binary, offset, limit
@@ -67,7 +71,57 @@ sub help-text(--> Str) {
       eval 不开放（任意代码会绕过沙箱）；exec 的 cwd 必须过 root 校验；
       请求级 env 不允许覆盖 PATH（防白名单命令被劫持）；
       审计只记 op / path / argv / 结果，不记 token 与文件内容。
+      worker 配置（含 token）走子进程 stdin，不进命令行；审计由监督进程统一写。
     END
+}
+
+# ── worker 子进程模式（0.67 / ADR-0004 §4）────────────────────────────
+# 第一行 stdin 是配置 JSON，之后是普通请求 JSONL。stdout 只有响应，
+# 任何诊断都走 stderr。不打印启动 banner、不写审计文件（父进程统一写）。
+if @*ARGS.elems == 1 && @*ARGS[0] eq '--worker-child' {
+    my $cfg-line = try { $*IN.get };
+    my %cfg = try { from-json($cfg-line // '') } // {};
+    unless %cfg<__rakuish_worker_config> && (%cfg<root> // '').chars {
+        $*ERR.say('rakuish-agent: worker 配置缺失或非法');
+        exit 2;
+    }
+    my %sb = :root(%cfg<root>),
+             :token(%cfg<token>),
+             :allow-exec(?%cfg<allow_exec>),
+             :allow-sql(?%cfg<allow_sql>),
+             :allowlist((%cfg<allowlist> // ()).map(*.Str).List),
+             :max-bytes((%cfg<max_bytes> // 1048576).Int),
+             :timeout-ms((%cfg<timeout_ms> // 30000).Int),
+             :max-output((%cfg<max_output> // 1048576).Int),
+             :max-rows((%cfg<max_rows> // 1000).Int),
+             :sql-timeout-ms((%cfg<sql_timeout_ms> // 30000).Int),
+             :request-timeout-ms((%cfg<request_timeout_ms> // 30000).Int);
+    my $child-sandbox = Rakuish::Sandbox.new(|%sb);
+
+    my $child-engine;
+    if (%cfg<db> // '').chars {
+        my Str $class = (%cfg<engine> // 'duckdb').lc eq 'sqlite'
+            ?? 'Rakuish::Data::Engine::SQLite'
+            !! 'Rakuish::Data::Engine::DuckDB';
+        require ::($class);
+        my $csys = Rakuish::Sys.new(:root($child-sandbox.root),
+                                    :cwd($child-sandbox.root));
+        my Str $dbp = $csys.resolve(%cfg<db>.Str).Str;
+        $child-engine = ::($class).new(
+            :path($dbp), :read-only, :safe,
+            :max-execution-time-ms((%cfg<sql_timeout_ms> // 30000).Int));
+    }
+
+    my $child-server = Rakuish::Agent::Server.new(
+        :sandbox($child-sandbox),
+        :session-id(%cfg<session> // 'default'),
+        :engine($child-engine));
+    # 握手：父进程消费这一行后才认为 worker 就绪，避免把 Rakudo 启动时间
+    # 算进第一个请求的 hard-timeout。客户端永远看不到它（父进程不转发）。
+    $*OUT.say(to-json({ __rakuish_worker_ready => True }, :!pretty));
+    $*OUT.flush;
+    $child-server.run-jsonl($*IN, $*OUT);
+    exit 0;
 }
 
 my @a = @*ARGS;
@@ -92,6 +146,11 @@ while $i < @a.elems {
         $i = $i + 1;
         next;
     }
+    if $k eq '--worker' {
+        %opt<worker> = True;
+        $i = $i + 1;
+        next;
+    }
     unless $k.starts-with('--') && @a[$i + 1].defined {
         $*ERR.say("参数错误: $k");
         exit 2;
@@ -103,6 +162,10 @@ while $i < @a.elems {
 unless %opt<root>.defined {
     $*ERR.say('必须指定 --root（文件根）');
     $*ERR.say('用法: raku bin/rakuish-agent --help');
+    exit 2;
+}
+if %opt<worker> && (!%opt<serve> || (%opt<mode> // 'jsonl') ne 'tcp') {
+    $*ERR.say('--worker 需要同时指定 --mode tcp --serve');
     exit 2;
 }
 
@@ -126,12 +189,14 @@ my %sum = $sandbox.summary;
 
 # 可选只读数据引擎：只有显式 --db 才创建；sql_query 仍需 --allow-sql。
 # 常驻多客户端模式每连接要独立连接，所以构造收成 factory 闭包，由
-# Server.serve 对每个连接调用一次（ADR-0002 §3.2）。
+# Server.serve 对每个连接调用一次（ADR-0002 §3.2）；worker 模式则由
+# 子进程按 stdin 配置自建，父进程不共享 Engine。
+my Str $db-path = '';
 my $engine;
 my &make-engine;
 if %opt<db>.defined {
     my $sys = Rakuish::Sys.new(:root($sandbox.root), :cwd($sandbox.root));
-    my Str $db-path = $sys.resolve(%opt<db>.Str).Str;
+    $db-path = $sys.resolve(%opt<db>.Str).Str;
     my Str $engine-name = (%opt<engine> // 'duckdb').lc;
     my Str $class = $engine-name eq 'sqlite'
         ?? 'Rakuish::Data::Engine::SQLite'
@@ -180,12 +245,24 @@ elsif $mode eq 'tcp' {
         # 常驻模式（ADR-0002）：不再一个连接就退出；Ctrl-C 收尾。
         my $stop = Promise.new;
         try { signal(SIGINT).tap({ $stop.keep unless $stop.status ~~ Kept }) };
-        $*ERR.say('  mode      = serve（常驻多客户端，Ctrl-C 停止）');
+        $*ERR.say('  mode      = serve（常驻多客户端，Ctrl-C 停止）',
+                  %opt<worker> ?? ' + worker（每连接独立进程）' !! '');
         my %args = :port($port), :idle-timeout-ms($idle),
                    :max-connections((%opt<max-connections> // 16).Int),
                    :stop($stop),
                    :on-ready(-> $p { $*ERR.say("  listening = {$sandbox.host}:$p") });
         %args<engine-factory> = &make-engine if &make-engine.defined;
+        if %opt<worker> {
+            my @cmd = $*EXECUTABLE.Str, $?FILE.Str, '--worker-child';
+            %args<worker> = True;
+            %args<worker-command> = @cmd;
+            %args<worker-config> = Rakuish::Agent::Worker::worker-config(
+                $sandbox,
+                :session-id(%opt<session> // 'default'),
+                :db($db-path),
+                :engine(%opt<engine> // 'duckdb'),
+            );
+        }
         my $info = $server.serve(|%args);
         unless $info<ok> {
             $*ERR.say('rakuish-agent: ', $info<err>);
@@ -193,7 +270,8 @@ elsif $mode eq 'tcp' {
         }
         $*ERR.say('  处理请求  = ', $info<lines>,
                   ' · 连接 ', $info<connections>,
-                  ' · 拒绝 ', $info<rejected>);
+                  ' · 拒绝 ', $info<rejected>,
+                  (%opt<worker> ?? " · worker kill {$info<worker_killed>}" !! ''));
     }
     else {
         my $info = $server.serve-once(

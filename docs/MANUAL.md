@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**0.66.0**（API v3）
+适用版本：**0.67.0**（API v3）
 
 本文是使用手册；规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
 [`HANDOFF.md`](../HANDOFF.md)。Rakuish 不是 bash 兼容层：**命令是 Raku，
@@ -510,8 +510,8 @@ $t.to-text(:max-rows(20));                             # 展示上限
 
 `:max-rows` 在 DuckDB / SQLite 里都把 `LIMIT` 下推进 SQL，物化前截断；
 `Table.batches` 是惰性分批 `Seq`，`to-text` / `to-markdown` / `to-json(:$max-rows)`
-是展示上限（`to-json` 只截行，保持合法 JSON）。**`Table` 本身仍是物化值**，
-真正的流式查询 Cursor 尚未实现。
+是展示上限（`to-json` 只截行，保持合法 JSON）。**`Table` 本身仍是物化值**；
+0.67 起真正的惰性查询由 `Engine.cursor()` 提供（见 §8「流式 Cursor」）。
 
 ---
 
@@ -538,6 +538,24 @@ $db.execute('insert into t values (?)', 1);
 $db.query('select * from t').to-text;
 $db.close;
 ```
+
+### 流式 Cursor（0.67）
+
+```raku
+my $c = $db.cursor('select * from big_table', :batch-size(500), :max-rows(5000));
+for $c.batches -> $batch { say $batch.elems }   # 惰性 Seq of Table
+$c.rows.head(3);            # 惰性逐行 Hash
+$c.take(10).to-text;        # 只取前 10 行并立即释放
+$c.close;                   # 幂等；拉完 / 达到上限自动 close
+```
+
+- DuckDB 用 `:stream` + 惰性 `chunks`，SQLite 用逐行 `hash`；**不预先物化整表**。
+- 消费到哪一批，查询就走到哪一批；提前退出时请显式 `close`（`DESTROY` 只兜底）。
+- 一次性、单连接；不提供可恢复游标、事务一致性快照或并发修改下的稳定视图。
+- 不支持的引擎抛 `X::Rakuish::Unsupported`，不静默退化成 `query()`；
+  `query()` 与 `Table.batches` 行为不变。
+- Agent `sql_query` 不暴露 Cursor，仍走 `query().limit(max-rows)`。
+- 设计取舍见 [ADR-0004](ADR-0004-cursor-worker.md) §3 / SPEC V-158。
 
 ### 只读与安全
 
@@ -678,6 +696,7 @@ op：
 - 请求级 env 只允许 `LANG/LANGUAGE/TZ/LC_*`
 - 审计 JSONL；SQL 只记指纹和参数个数
 - `serve-once` 单连接，支持 idle timeout
+- `--worker` 默认关闭；配置（含 token）经子进程 stdin 传入，不进命令行
 
 ### 超时
 
@@ -692,6 +711,8 @@ op：
 `exec` / SQL 会把实际执行超时压到 deadline 内，因此这两类操作会真的被终止；
 Raku 线程无法强杀，纯文件 I/O 这类不可取消操作仍会在后台跑完
 （[ADR-0002](ADR-0002-agent-serve.md) §2，不宣称 OS 级进程隔离）。
+这一段描述的是**默认（非 worker）模式**；0.67 的 `--worker` 提供真正的
+OS 硬取消，见下节。
 
 ### 常驻多客户端（0.63）
 
@@ -707,12 +728,29 @@ raku bin/rakuish-agent --root /work --token SECRET --mode tcp --serve \
 - `--max-connections` 默认 16，超限关闭新连接并计数；Ctrl-C 优雅停止。
 - 安全默认不变：token / root / 白名单 / 审计脱敏 / 参数只能调小。
 
+### 连接级 worker 与硬取消（0.67）
+
+```bash
+raku bin/rakuish-agent --root /work --token SECRET --mode tcp --serve --worker
+# 可选：--worker-hard-timeout-ms N（默认 request-timeout-ms + 1000）
+```
+
+- 每连接启动**一个常驻** worker 子进程（不是按请求 fork），请求经 stdin/stdout
+  JSONL 转发；一次连接只付一次 Rakudo 启动成本。
+- 子进程报 504 或父进程 watchdog 到点 → `kill` 整个 worker，卡住的纯文件 I/O
+  也随进程消失，而不只是「响应提前」。
+- 审计集中在父进程并脱敏（不含 token / 内容 / SQL 原文），子进程不写审计文件；
+  每连接独立 session。
+- **边界**：硬取消后该连接随即关闭，客户端需重连（非 worker 模式连接继续可用）；
+  不保证杀掉 worker 派生的孙进程；不是 daemon、不做开机自启。
+- 默认关闭；不开时与 0.63 行为完全一致。见 [ADR-0004](ADR-0004-cursor-worker.md) §4。
+
 ---
 
 ## 12. 错误、限制与安全边界
 
 - root 是同用户文件策略，不是 OS 级隔离
-- symlink 已做 canonical 校验；Windows 创建 symlink 需权限
+- symlink 逐段 `readlink` + canonical 双重校验（0.67 / V-157）；Windows 创建 symlink 需权限
 - `ls` 递归默认 `max-entries=100000`；`cp -r` 预检条目数
 - 读写默认 1 MiB；`exec` 输出上限 1 MiB
 - `serve-once` 只处理一个连接；常驻多客户端请用 `--serve`（0.63）
@@ -726,9 +764,10 @@ raku bin/rakuish-agent --root /work --token SECRET --mode tcp --serve \
   Agent 不开放 `plugin` op（ADR-0003 / SPEC V-156）
 - Table 类型按值推断；混合列可能降为 `any`
 - Parquet 读写是显式授权的外部访问例外（`:allow-external`），Agent 不开放
-- `Table` 仍以物化为主；`:max-rows` / `batches` 只防止大结果一次进内存，
-  真正的流式查询 Cursor 尚未实现
+- `query()` 仍返回物化 `Table`；惰性查询用 `Engine.cursor()`（0.67 / V-158），
+  游标一次性、单连接，无事务一致性快照
 - SQL 驱动错误统一为 `X::Rakuish::Data`；只读 / 沙箱 / 超时异常原样抛
+- `--worker` 默认关闭；开启后超时会 kill 整个连接进程并断连，不保证杀孙进程
 
 ---
 

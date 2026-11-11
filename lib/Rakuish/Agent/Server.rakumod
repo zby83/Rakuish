@@ -5,12 +5,14 @@ unit class Rakuish::Agent::Server;
 # 两种通道，共用同一个 Agent.handle-line：
 #   · run-jsonl：stdin/stdout 或任意 IO 句柄，逐行请求-响应（默认，CI 友好）；
 #   · serve-once：TCP 只绑 sandbox.host（默认 127.0.0.1），一个连接 = 一个会话。
+#   · serve：常驻多客户端；:worker 时每连接交给一个独立子进程（ADR-0004）。
 #
 # 传输层**不实现任何策略**：认证、白名单、上限、审计都在 Sandbox / Agent 里。
 # 这里也没有 shell 字符串解析 —— 每行必须是结构化 JSON。
 
 use JSON::Fast;
 use Rakuish::Agent;
+use Rakuish::Agent::Worker;
 use Rakuish::Sandbox;
 
 has Rakuish::Sandbox $.sandbox is required;
@@ -120,20 +122,30 @@ method serve-once(Int :$port = 0,
       timed_out => $timed-out }
 }
 
-# ── 常驻多客户端服务（ADR-0002 §3.1）────────────────────────────────
+# ── 常驻多客户端服务（ADR-0002 §3.1）──────────────────────────────────
 # 与 serve-once 的区别：accept loop 不 done；每连接独立 Agent（独立 Sys /
 # session-id / Engine）；每个连接在自己的任务里串行处理 JSONL，互不阻塞。
 # :$stop 是外部停止信号，keep 后不再接受新连接并结束 react。
+# :$worker（0.67 / ADR-0004）时每连接换成独立子进程，超时可 OS 级 kill；
+# 不开时下面这条路径与 0.63 完全一致，一字不改。
 method serve(Int :$port = 0,
              Int :$idle-timeout-ms = 30_000,
              Int :$max-connections = 16,
              Int :$max-lines = 1000,
              :&engine-factory,
              Promise :$stop,
+             Bool :$worker = False,
+             :@worker-command,
+             :%worker-config,
+             Int :$worker-hard-timeout-ms,
              :&on-ready --> Hash) {
     if $!engine.defined && !(&engine-factory.defined) {
         return { ok => False,
                  err => '常驻模式需要 engine-factory，不能共享 Engine 连接' };
+    }
+    if $worker && (!@worker-command.elems || !%worker-config.elems) {
+        return { ok => False,
+                 err => 'worker 模式需要 worker-command 与 worker-config' };
     }
 
     my Str $host = $!sandbox.host;
@@ -151,6 +163,8 @@ method serve(Int :$port = 0,
     my Int $lines    = 0;
     my Int $rejected = 0;
     my Int $total    = 0;
+    my Int $worker-killed = 0;
+    my Int $worker-timeouts = 0;
     my Bool $announced = False;
     my $stop-p = $stop // Promise.new;
     my $idle = $idle-timeout-ms > 0 ?? $idle-timeout-ms / 1000 !! 0;
@@ -180,40 +194,64 @@ method serve(Int :$port = 0,
             }
             else {
                 my Str $sid = "{$!session-id}-c{$cid}";
-                my $agent = self.new-agent(:session-id($sid), :&engine-factory);
-                # tap 必须在 accept 线程立刻建立，否则会丢掉连接后马上到达的数据。
-                my $channel = Channel.new;
-                my $tap = $conn.Supply.lines.tap(
-                    -> $l { $channel.send($l) },
-                    done => { $channel.close },
-                );
-                start {
-                    my Int $n = 0;
-                    loop {
-                        my $next = start { try { $channel.receive } };
-                        if $idle > 0 {
-                            await Promise.anyof($next, Promise.in($idle));
-                            last unless $next.status ~~ Kept;
-                        }
-                        else {
-                            try { await $next };
-                        }
-                        my $line = $next.status ~~ Kept ?? $next.result !! Nil;
-                        last unless $line.defined;
-                        next if $line.trim.chars == 0;
-                        last if $n >= $max-lines;
-                        if $line.chars > MAX-LINE {
-                            $conn.print(to-json({ id => 0, ok => False, code => 400,
-                                                  err => 'JSONL 行过长' }, :!pretty) ~ "\n");
-                            next;
-                        }
-                        $n++;
-                        $lock.protect({ $lines++ });
-                        $conn.print($agent.handle-line($line) ~ "\n");
+                if $worker {
+                    my %cfg = %worker-config.Hash;
+                    %cfg<session> = $sid;
+                    start {
+                        my %info = Rakuish::Agent::Worker::serve-connection(
+                            $conn,
+                            :command(@worker-command),
+                            :config(%cfg),
+                            :sandbox($!sandbox),
+                            :request-timeout-ms($!sandbox.request-timeout-ms),
+                            :idle-timeout-ms($idle-timeout-ms),
+                            :max-lines($max-lines),
+                            :hard-timeout-ms($worker-hard-timeout-ms),
+                        );
+                        $lock.protect({
+                            $lines += %info<lines>;
+                            $worker-killed += %info<killed>;
+                            $worker-timeouts += %info<timeouts>;
+                            $active--;
+                        });
                     }
-                    try $tap.close;
-                    try $conn.close;
-                    $lock.protect({ $active-- });
+                }
+                else {
+                    my $agent = self.new-agent(:session-id($sid), :&engine-factory);
+                    # tap 必须在 accept 线程立刻建立，否则会丢掉连接后马上到达的数据。
+                    my $channel = Channel.new;
+                    my $tap = $conn.Supply.lines.tap(
+                        -> $l { $channel.send($l) },
+                        done => { $channel.close },
+                    );
+                    start {
+                        my Int $n = 0;
+                        loop {
+                            my $next = start { try { $channel.receive } };
+                            if $idle > 0 {
+                                await Promise.anyof($next, Promise.in($idle));
+                                last unless $next.status ~~ Kept;
+                            }
+                            else {
+                                try { await $next };
+                            }
+                            my $line = $next.status ~~ Kept ?? $next.result !! Nil;
+                            last unless $line.defined;
+                            next if $line.trim.chars == 0;
+                            last if $n >= $max-lines;
+                            if $line.chars > MAX-LINE {
+                                $conn.print(to-json({ id => 0, ok => False, code => 400,
+                                                      err => 'JSONL 行过长' }, :!pretty) ~ "\n");
+                                next;
+                            }
+                            $n++;
+                            $lock.protect({ $lines++ });
+                            $conn.print($agent.handle-line($line) ~ "\n");
+                        }
+                        try $tap.close;
+                        try $conn.close;
+                        $lock.protect({ $active-- });
+                    }
                 }
             }
         }
@@ -221,5 +259,6 @@ method serve(Int :$port = 0,
 
     { ok => True, host => $host, port => $real-port,
       lines => $lines, connections => $total, rejected => $rejected,
-      timed_out => False }
+      timed_out => False, worker => $worker,
+      worker_killed => $worker-killed, worker_timeouts => $worker-timeouts }
 }

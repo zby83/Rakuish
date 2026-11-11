@@ -1,9 +1,9 @@
 # Rakuish 交接文档
 
-- **版本**：`0.66.0`（API v3）
+- **版本**：`0.67.0`（API v3）
 - **日期**：2026-11-11
 - **面向**：接手开发者 / 下一个 AI
-- **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → [`docs/ADR-0002-agent-serve.md`](docs/ADR-0002-agent-serve.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md)
+- **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → [`docs/ADR-0002-agent-serve.md`](docs/ADR-0002-agent-serve.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md)
 
 ---
 
@@ -21,7 +21,7 @@ Rakuish 是一个 **Raku 原生的命令、脚本与数据环境**：
 
 ---
 
-## 2. 当前基线（0.66.0）
+## 2. 当前基线（0.67.0）
 
 ```bash
 git clone <repo>
@@ -29,15 +29,15 @@ cd rakuish
 raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # 全套
 zef install . --force-install
-rakuish --version            # 0.66.0
+rakuish --version            # 0.67.0
 ```
 
 | 项 | 当前值 |
 |---|---|
-| Windows 测试 | 21 个文件 / 1119 条断言 |
+| Windows 测试 | 23 个文件 / 1208 条断言 |
 | Linux 测试 | `run-all.sh` 问题总数 0 |
 | `META6.api` | 3 |
-| 模块 provides | 23 |
+| 模块 provides | 25 |
 | 入口 | `bin/rakuish`、`bin/rakuish-agent` |
 | 可选依赖 | `DB::DuckDB`、`DB::SQLite` |
 | 核心依赖 | `JSON::Fast`、`Terminal::LineEditor` |
@@ -204,17 +204,21 @@ Parser → AST → Executor → Builtin
 2. **Shell 薄层是影子 API**
    - `ls/read/...` 在 `Sys` 之上又有一套参数解析；要持续防止两套语义漂移。
    - 新命令应先问：这是 `Sys` API，还是 Shell 观感？不要两边都加。
-3. **Agent 超时不是 OS 级硬取消**（0.63 已改进，仍有边界）
-   - 0.63 起 dispatch 在独立任务里执行，deadline 到点立即 504，连接继续可用；
-     `exec`/SQL 因底层超时会真的终止（ADR-0002 / SPEC V-148）。
-   - Raku 线程无法强杀：纯文件 I/O 被判超时后仍在后台跑完（结果丢弃）。
-     要进程级隔离需另开 worker 方案，别把「响应及时」当成「已 kill」。
+3. **Agent 取消的两条路径**（0.63 默认 / 0.67 可选 worker）
+   - 默认（0.63）：dispatch 在独立任务里执行，deadline 到点立即 504，连接继续
+     可用；`exec`/SQL 因底层超时会真的终止（ADR-0002 / SPEC V-148）。
+   - Raku 线程无法强杀：默认模式下纯文件 I/O 被判超时后仍在后台跑完
+     （结果丢弃）。别把「响应及时」当成「已 kill」。
+   - 0.67 起 `--worker`（默认 off）每连接一个常驻子进程，超时 `kill` 整个进程
+     （ADR-0004 / V-159）。代价是该连接关闭、需重连，且不保证杀掉孙进程。
 4. **Sandbox 是同用户文件策略，不是 OS 隔离**
    - canonical symlink 校验能挡路径逃逸，但挡不住同用户任意代码/内核级问题。
-5. **Table 仍以物化为主**（0.64 缓解，未根治）
+5. **Table / query() 仍以物化为主**（0.67 提供 Cursor 旁路）
    - `query(:max-rows)` 把 LIMIT 下推进 SQL、`batches` 惰性分批、
      渲染有 `:max-rows` 上限，大结果不再一次拼成巨型字符串 / JSON。
-   - 但 Table 本身仍是全量行 Hash；真正的流式 Cursor 需要惰性求值器，未做。
+   - `query()` 与 `Table` 仍是全量行 Hash；0.67 起需要惰性执行时改用
+     `Engine.cursor()`（DuckDB `:stream` / SQLite 逐行，V-158 / ADR-0004）。
+     两者并存，不要把 `Table.batches` 当成惰性查询。
    - Parquet 是显式授权的外部访问例外（V-152），Agent 不开放，别把它当默认能力。
 6. **常驻服务仍不是 daemon**
    - 0.63 起 `--mode tcp --serve` 支持多客户端，每连接独立 Sys / Engine / 审计；
@@ -224,8 +228,9 @@ Parser → AST → Executor → Builtin
 ### 5.3 建议的方向
 
 - **保留 v3 底座**，不要回退到 bash/parser；
-- 若继续投入，优先级是 **OS 级可取消 worker / 流式 Cursor（0.67 候选）**，
-  Vi/hints / 插件机制已于 0.66 交付；不是再加 shell flag；
+- 0.67 已交付 **流式 Cursor / 连接级 worker 硬取消**（ADR-0004），
+  0.66 已交付 Vi/hints / 插件；剩余方向是持久求值器、可恢复/事务一致性游标、
+  表名列名补全、CSV 受控外部读取，不是再加 shell flag；
 - REPL 若要彻底解决状态，做 **持久求值器**，而不是历史重放；
 - 不要为了“像 shell”恢复 `%magic` 或 auto-shell。
 
@@ -276,14 +281,15 @@ Parser → AST → Executor → Builtin
 |---|---|---|
 | `bin/rakuish` | 入口、REPL、`-e`、脚本、hooks | 版本常量与 META 同步 |
 | `bin/rakuish-agent` | Agent 入口、参数 | 默认安全值 |
-| `Sys.rakumod` | cwd/env/root/resolve/try-op/jobs | 任何路径操作过 resolve |
+| `Sys.rakumod` | cwd/env/root/resolve/try-op/jobs | 任何路径操作过 resolve；中间 symlink 逐段 readlink 校验（V-157） |
 | `Sys/FS.rakumod` | 文件 API | 读/写/stat 抛异常；rm/cp 返回 Result |
 | `Sys/Proc.rakumod` | argv 进程 | `Proc::Async.start(:cwd,:ENV)` |
 | `Result.rakumod` | 类型 + 异常 | 不破坏 render 契约 |
 | `Result/Renderer` | text/json/markdown | 稳定键序、路径 `/` |
 | `Data.rakumod` | JSON/CSV/Parquet open/save | 只经 Sys；Parquet 需显式 `:allow-external` |
 | `Data/Table.rakumod` | Table 值/schema/types/batches | 单行 Hash 归一化、类型保留 |
-| `Data/Engine*` | 数据库适配 | 可选依赖、只读默认、超时、`:max-rows` 下推 |
+| `Data/Cursor.rakumod` | 惰性游标（batches/rows/take/close） | 显式 Iterator + fetch；不嵌套 gather |
+| `Data/Engine*` | 数据库适配 | 可选依赖、只读默认、超时、`:max-rows` 下推、`cursor()` 流式 |
 | `Data/Pager.rakumod` | 分页 | 非 TTY 返回文本 |
 | `DSL.rakumod` | 短 sub / cmd | 不引第二套语法 |
 | `REPL/Chrome.rakumod` | banner/prompt/颜色/耗时格式 | 纯展示，不求值、不解析输入 |
@@ -294,7 +300,8 @@ Parser → AST → Executor → Builtin
 | `REPL/Shell.rakumod` | shell 观感 | 只翻译成 Sys；文件名参数只展开 `* ?` |
 | `Sandbox.rakumod` | 安全策略 | 默认拒绝 |
 | `Agent.rakumod` | op 分派 | 无 eval；审计 |
-| `Agent/Server.rakumod` | 传输（JSONL / serve-once / serve 常驻） | 只绑 127.0.0.1；idle timeout；每连接独立 Agent |
+| `Agent/Server.rakumod` | 传输（JSONL / serve-once / serve 常驻 / worker 开关） | 只绑 127.0.0.1；idle timeout；每连接独立 Agent |
+| `Agent/Worker.rakumod` | 连接级 worker 子进程 | 配置经 stdin、握手、watchdog kill、父进程审计 |
 | `Incomplete.rakumod` | 续行 | 纯逻辑 |
 
 测试：
@@ -305,7 +312,8 @@ Parser → AST → Executor → Builtin
 - `t/12` DuckDB、`t/13` SQLite、`t/14` explore、`t/15` 界面与计时、
   `t/16` 常驻多客户端 / 请求取消、`t/17` Parquet / 大结果、
   `t/18` 类型声明跨格 / glob 转义与嵌套 brace、
-  `t/19` Vi/Helix 模式 / hints / 插件；
+  `t/19` Vi/Helix 模式 / hints / 插件、
+  `t/20` 流式 Cursor、`t/21` 连接级 worker / 硬取消；
 - `t/51` provides/版本、`t/52` 全模块加载。
 
 ---
@@ -341,9 +349,10 @@ zef install . --force-install
 
 | 项 | 现状 | 风险 |
 |---|---|---|
-| Agent OS 级硬取消 | 0.63 起 deadline 即时 504，但 Raku 线程不可强杀 | 不可取消的文件 I/O 仍在后台跑完 |
+| Agent OS 级硬取消 | 0.67 `--worker` 每连接独立进程，超时真 kill（默认 off） | 硬取消后该连接关闭；不保证杀掉孙进程；非 worker 模式仍是 0.63 语义 |
 | 多客户端 daemon | `--serve` 常驻 + 连接数上限（0.63） | 无开机自启 / 速率限制 / 跨进程 Engine |
-| Table 大结果 | LIMIT 下推 / batches / 渲染上限，Table 仍物化 | 流式 Cursor 未实现 |
+| worker 模式 | 默认关闭；配置经 stdin、审计集中父进程（0.67） | 每连接付一次 Rakudo 启动；不是 daemon |
+| Table 大结果 | 0.67 `Engine.cursor()` 真惰性；`query()` 仍物化 | 游标一次性、无事务一致性快照 |
 | `class/role/grammar` 跨格 | 纯声明格可持久（0.65） | 混合格 / 类型对象身份仍受限 |
 | glob 转义/嵌套 brace | 已实现（0.65，`Sys.glob` / Raku `glob()`） | Shell 薄层文件名参数只展开 `* ?` |
 | Vi/Helix 模态 | 已实现（0.66，ADR-0003） | 真 TTY 光标行为未端到端验证；子类依赖 LineEditor 0.0.23 内部 |
