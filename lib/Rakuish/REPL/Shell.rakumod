@@ -299,6 +299,17 @@ method !cmd-cat(@args --> Result) {
     self!ok('cat', $text, :out($text));
 }
 
+method !cmd-read(@args --> Result) {
+    return self!err('read', '用法: read 文件...') unless @args.elems;
+    my Str $text = '';
+    for self!expand-globs(@args) -> $p {
+        my $v = try { $!sys.read($p) };
+        return self!err('read', $!.message) unless $v.defined;
+        $text ~= $v.Str;
+    }
+    self!ok('read', $text, :out($text));
+}
+
 method !cmd-cd(@args --> Result) {
     return self!err('cd', '用法: cd [目录|-]') if @args.elems > 1;
     my Str $target;
@@ -385,7 +396,7 @@ method usage(Str $cmd --> Str) {
         when 'glob' { "用法: glob 模式 [目录]\n  * 不跨目录；? 只匹配单个非分隔符" }
         when 'grep' { "用法: grep [-inv] [-F|-E] 模式 文件...\n  -i 忽略大小写\n  -n 行号\n  -v 反向匹配\n  -F 字面量，-E 正则（默认）" }
         when 'wc' { "用法: wc [-l] [-w] [-c] 文件...\n  -l 行数，-w 词数，-c 字符数" }
-        when 'read' { "用法: read 路径 [:bin] [:offset N] [:limit N]\n  读取文件；:bin 返回 Blob，offset/limit 按字符/字节切片" }
+        when 'read' { "用法: read 文件...\n  原样读取文本文件（与 cat 同源；二进制请用 sys.read :bin）" }
         when 'write' { "用法: write 路径 数据 [:append] [:mkdir] [:backup] [:atomic]\n  写入文件，默认原子替换" }
         when 'append' { "用法: append 路径 数据\n  追加写入；不宣称原子" }
         when 'exec' { "用法: exec 程序 [参数...]\n  argv-only，不经过 shell；返回 Result" }
@@ -800,6 +811,7 @@ method handle(Str $line --> Result) {
         when 'clear' { self!cmd-clear(@args) }
         when 'ls'    { self!cmd-ls(@args) }
         when 'cat'   { self!cmd-cat(@args) }
+        when 'read'  { self!cmd-read(@args) }
         when 'rm'    { self!cmd-rm(@args) }
         when 'mkdir' { self!cmd-mkdir(@args) }
         when 'cp'    { self!cmd-cp(@args) }

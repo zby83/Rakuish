@@ -21,6 +21,7 @@ $base.add('.hidden').spurt('h');
 $base.add('sub').mkdir;
 $base.add('sub/c.txt').spurt('c');
 $base.add('data.json').spurt('[{"name":"x","size":1}]');
+$base.add('ADR-0001.md').spurt('adr text');
 
 # ── cd / pwd / ls ────────────────────────────────────────────────────
 is out('pwd').subst('\\', '/', :g),
@@ -68,6 +69,7 @@ nok out('ls --help').contains('IO::Path'), '帮助不显示对象结构';
 
 # ── cat / head / tail / echo ─────────────────────────────────────────
 is out('cat a.txt'), "one\ntwo\nthree", 'cat 原样输出（显示层去掉末尾换行）';
+is out('read ADR-0001.md'), 'adr text', 'read 按 shell 路径读取（带连字符）';
 is out('head -n 2 a.txt'), "one\ntwo", 'head -n 输出前两行';
 is out('tail -n 1 a.txt'), 'three', 'tail -n 输出最后一行';
 is out('echo hello world'), 'hello world', 'echo 输出参数';

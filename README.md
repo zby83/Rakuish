@@ -10,7 +10,7 @@
 > 下一阶段路线见 [`docs/ROADMAP-2026-11-11.md`](docs/ROADMAP-2026-11-11.md)，
 > 数据引擎设计见 [`docs/DESIGN-DATA-ENGINE.md`](docs/DESIGN-DATA-ENGINE.md)。
 
-当前版本：**`0.52.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.52.1`**（以 `META6.json` 为准，`api = 3`）。
 
 ---
 
@@ -60,7 +60,7 @@ rakuish> read('a.txt')            # 直接显示内容
 `ls` / `glob` 给 basename 列表；不再显示 `IO::Path.new(...)` / `Stat.new(...)` 之类的对象结构。
 
 日常命令有 shell 习惯的薄层：`cd` / `cd -` / `pwd [-L|-P]` / `clear` / `history` /
-`ls [-a -l -h -F -R -t -S -r -d]` / `cat` / `head [-n N]` / `tail [-n N]` /
+`ls [-a -l -h -F -R -t -S -r -d]` / `cat` / `read` / `head [-n N]` / `tail [-n N]` /
 `echo [-n]` / `mkdir [-p]` / `touch` / `cp [-r]` / `mv` / `rm [-r] [-f]` /
 `stat` / `export` / `unset` / `glob` / `grep [-inv]` / `wc [-lwc]`。
 每个命令支持 `--help`（或 `-?`）查看自己的用法；也可以 `help ls`。

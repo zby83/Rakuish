@@ -162,6 +162,9 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
   `X::Rakuish::CommandFailed`，`cmd-result` 则返回完整 Result。
 - `cmd` 只在 REPL/绑定 Session 的上下文可用；不把 shell 文本变成第二套 Raku 语法。
 
+**V-141**：`read` 作为 REPL shell 命令支持 `read 文件...`，按字面路径读取
+（含 `-` 的文件名不再交给 Raku 当表达式解析）；与 `cat` 同源，输出文本。
+
 **V-126**：REPL 对常见返回值做 shell 习惯的展示，而不是一律 `.raku`：
 
 | 返回值 | 展示 |
