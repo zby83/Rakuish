@@ -65,6 +65,10 @@ is $pwd.subst('\\', '/', :g), $base.Str.subst('\\', '/', :g),
 my Str $g = rendered('glob("*.txt")');
 like $g, /'a.txt'/, 'glob 显示 basename';
 nok $g.contains('IO::Path'), 'glob 不显示 IO::Path 结构';
+$base.add('sub').mkdir;
+$base.add('sub/c.txt').spurt('c');
+ok rendered('ls -R sub').contains('sub/c.txt'),
+    '递归 ls 显示相对路径，保留目录上下文';
 
 my Str $rm = rendered('rm("a.txt")');
 like $rm, /'removed 1 项'/, 'rm 显示命令自己的 out';

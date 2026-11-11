@@ -142,6 +142,19 @@ ok $cfg2.eval-line('hook clear start').ok, '清除启动 hook';
 is $cfg2.run-hooks('start').elems, 0, '清除后无 hook';
 %*ENV<RAKUISH_CONFIG>:delete;
 
+# ── 多 Session：DSL 必须落到各自动态 Sys ────────────────────────────
+my $da = $*TMPDIR.IO.add("multi-a-{$*PID}"); $da.mkdir;
+my $db = $*TMPDIR.IO.add("multi-b-{$*PID}"); $db.mkdir;
+$da.add('which.txt').spurt('A');
+$db.add('which.txt').spurt('B');
+my $sa = Rakuish::REPL::Session.new(
+    sys => Rakuish::Sys.new(:root($da), :cwd($da)));
+my $sb = Rakuish::REPL::Session.new(
+    sys => Rakuish::Sys.new(:root($db), :cwd($db)));
+is $sa.eval-line('read("which.txt")').value, 'A', 'Session A DSL';
+is $sb.eval-line('read("which.txt")').value, 'B', 'Session B DSL';
+is $sa.eval-line('read("which.txt")').value, 'A', '再次调用 A 不串到 B';
+
 # ── shell 习惯的裸路径参数：cd .. / ls .. / stat . ─────────────────
 my $sd = $*TMPDIR.IO.add("rakuish-shellish-{$*PID}");
 my $sd-sub = $sd.add('sub'); mkdir $sd; mkdir $sd-sub;

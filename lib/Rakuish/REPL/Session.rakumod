@@ -746,6 +746,16 @@ method !fmt($v --> Str) {
 #   · TTY 下按 COLUMNS 排成多列（与 ls 默认视觉一致）。
 method !render-path-list(@paths --> Str) {
     my @names = @paths.map({ .basename }).sort({ .lc });
+    # 递归 ls 的条目来自不同目录时，只显示 basename 会丢上下文；
+    # 这种情况改用相对 cwd 的路径。单目录列表仍保持 shell ls 的 basename。
+    my @parents = @paths.map({ .parent.Str }).unique;
+    my Str $cwd = $!sys.cwd.Str;
+    if @parents.elems > 1 || @parents.first({ $_ ne $cwd }).defined {
+        @names = @paths.map({
+            my Str $rel = .relative($!sys.cwd).Str.subst(:g, '\\', '/');
+            $rel.starts-with('..') ?? .Str.subst(:g, '\\', '/') !! $rel;
+        }).sort({ .lc });
+    }
     return '' unless @names.elems;
 
     my Bool $tty = False;

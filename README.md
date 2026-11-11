@@ -8,9 +8,10 @@
 > 没有 `--v2` 兼容开关。规格真值见 [`SPEC.md`](SPEC.md)，
 > 方向决策见 [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md)，
 > 下一阶段路线见 [`docs/ROADMAP-2026-11-11.md`](docs/ROADMAP-2026-11-11.md)，
-> 数据引擎设计见 [`docs/DESIGN-DATA-ENGINE.md`](docs/DESIGN-DATA-ENGINE.md)。
+> 数据引擎设计见 [`docs/DESIGN-DATA-ENGINE.md`](docs/DESIGN-DATA-ENGINE.md)，
+> 审计关闭状态见 [`docs/AUDIT-STATUS-2026-11-11.md`](docs/AUDIT-STATUS-2026-11-11.md)。
 
-当前版本：**`0.59.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.60.0`**（以 `META6.json` 为准，`api = 3`）。
 
 ---
 
