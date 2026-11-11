@@ -1,6 +1,9 @@
 use Rakuish::Data::Engine;
 use Rakuish::Data::Table;
 use Rakuish::Result;
+use NativeCall;
+
+sub sqlite3_interrupt(Pointer) is native('sqlite3') {*}
 
 unit class Rakuish::Data::Engine::SQLite does Rakuish::Data::Engine;
 
@@ -11,6 +14,7 @@ has Str  $.path = ':memory:';
 has Bool $.read-only = True;
 has Bool $.safe = True;
 has Int  $.busy-timeout = 10_000;
+has Int  $.max-execution-time-ms = 0;
 has      $!db;
 has      $!conn;
 
@@ -35,11 +39,43 @@ method query(Str $sql, *@params --> Rakuish::Data::Table) {
     X::Rakuish::Unsupported.new(
         :detail('只读 SQLite 引擎只允许 SELECT/WITH/EXPLAIN')
     ).throw if $!read-only && !self!read-query($sql);
-    my $res = @params.elems
-        ?? $!conn.prepare($sql).execute(|@params)
-        !! $!conn.query($sql);
-    my @columns = $res.keys.List;
-    my @rows = $res.hashes.List;
+
+    my Bool $done = False;
+    my Bool $interrupted = False;
+    my $watchdog;
+    if $!max-execution-time-ms > 0 {
+        my Instant $started = now;
+        $watchdog = start {
+            while !$done {
+                sleep 0.005;
+                next if $done;
+                if (now - $started) > ($!max-execution-time-ms / 1000) {
+                    $interrupted = True;
+                    try sqlite3_interrupt($!conn.conn);
+                    last;
+                }
+            }
+        };
+    }
+
+    my $res;
+    my @columns;
+    my @rows;
+    my $failure;
+    {
+        CATCH { default { $failure = $_ } }
+        $res = @params.elems
+            ?? $!conn.prepare($sql).execute(|@params)
+            !! $!conn.query($sql);
+        @columns = $res.keys.List;
+        @rows = $res.hashes.List;
+    }
+    $done = True;
+
+    X::Rakuish::Limit.new(
+        :detail("SQLite 查询超时: {$!max-execution-time-ms}ms")
+    ).throw if $interrupted;
+    $failure.throw if $failure.defined;
     Rakuish::Data::Table.new(:columns(@columns), :rows(@rows));
 }
 

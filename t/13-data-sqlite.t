@@ -46,6 +46,15 @@ else {
         'SQLite commit';
     $db.close;
 
+    my $slow = Rakuish::Data::Engine::SQLite.new(
+        :max-execution-time-ms(20));
+    dies-ok {
+        $slow.query(q{WITH RECURSIVE cnt(x) AS (
+            SELECT 1 UNION ALL SELECT x+1 FROM cnt WHERE x<100000000
+        ) SELECT count(*) FROM cnt});
+    }, 'SQLite 查询超时可中断';
+    $slow.close;
+
     my $fac = open-db(':memory:', :engine<sqlite>, :!read-only);
     is $fac.query('select 7 as n').get('n').List, (7,), 'open-db engine 选择 sqlite';
     $fac.close;

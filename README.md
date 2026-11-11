@@ -10,7 +10,7 @@
 > 下一阶段路线见 [`docs/ROADMAP-2026-11-11.md`](docs/ROADMAP-2026-11-11.md)，
 > 数据引擎设计见 [`docs/DESIGN-DATA-ENGINE.md`](docs/DESIGN-DATA-ENGINE.md)。
 
-当前版本：**`0.57.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.58.0`**（以 `META6.json` 为准，`api = 3`）。
 
 ---
 
@@ -370,7 +370,7 @@ raku bin/rakuish-agent --root /work --token SECRET --allow-sql --db analytics.du
 | `sql_query` | **默认关闭**，需 `--allow-sql --db PATH`；只读、参数化、最多 `--max-rows` 行 |
 | `--allow` / argv | 裸命令名只匹配裸白名单项；argv 带绝对路径时，白名单也必须写同一绝对路径（canonicalize 后比较），不能只比 basename |
 | `serve-once` | `--idle-timeout-ms` 默认 30000；连接空闲超时返回 `timed_out` |
-| `sql_query` 超时 | DuckDB 用 `--sql-timeout-ms` 设置 `max_execution_time`（默认 30000；SQLite 暂无） |
+| `sql_query` 超时 | DuckDB 用 `--sql-timeout-ms` 设置 `max_execution_time`；SQLite 通过 `sqlite3_interrupt` 中断（默认 30000） |
 | 请求级 env | 只允许 `LANG` / `LANGUAGE` / `TZ` / `LC_*`；`PATH`、`LD_PRELOAD` 等危险键一律 403 |
 | 上限 | 读写 1 MiB、超时 30 s、输出 1 MiB；请求级参数**只能调小** |
 | 审计 | JSONL，只记 op / path / argv / 结果 / 时间戳；`sql_query` 只记 SQL 指纹与参数个数，**不含 token、文件内容或 SQL 原文** |

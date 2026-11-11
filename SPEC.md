@@ -193,6 +193,11 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
 - 只读引擎调用事务抛 `X::Rakuish::Unsupported`。
 - 事务属于引擎连接，不跨 Session/Agent 共享。
 
+**V-147**：SQLite 查询超时：
+- Engine `max-execution-time-ms` 通过看门狗调用 `sqlite3_interrupt` 中断。
+- 超时抛 `X::Rakuish::Limit`；Agent `--sql-timeout-ms` 对两种引擎一致生效。
+- 中断是连接级操作，不跨连接共享。
+
 **V-126**：REPL 对常见返回值做 shell 习惯的展示，而不是一律 `.raku`：
 
 | 返回值 | 展示 |
