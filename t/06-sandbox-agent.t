@@ -309,6 +309,27 @@ else {
     skip 'TCP 未在 5s 内就绪（平台限制）', 5;
 }
 
+# ── serve-once idle timeout：连接后不发请求，也必须收尾 ───────────────
+my $idle-srv = Rakuish::Agent::Server.new(:sandbox(sbx()));
+my $idle-ready = Promise.new;
+my $idle-task = start {
+    $idle-srv.serve-once(:idle-timeout-ms(300),
+                         :on-ready(-> $p { $idle-ready.keep($p) }));
+};
+await Promise.anyof($idle-ready, Promise.in(5));
+if $idle-ready.status ~~ Kept {
+    my $client = IO::Socket::INET.new(
+        :host<127.0.0.1>, :port($idle-ready.result));
+    await Promise.anyof($idle-task, Promise.in(3));
+    ok $idle-task.status ~~ Kept, 'idle timeout 后 server 收尾';
+    ok $idle-task.result<timed_out>, '结果标记 timed_out';
+    is $idle-task.result<lines>, 0, 'idle 超时没有处理请求';
+    $client.close;
+}
+else {
+    skip 'idle timeout 测试未就绪（平台限制）', 3;
+}
+
 # ── 清理 ─────────────────────────────────────────────────────────────
 for <a.txt big.txt pipe.txt in.jsonl out.jsonl audit.jsonl> -> $f {
     $base.add($f).unlink if $base.add($f).e;

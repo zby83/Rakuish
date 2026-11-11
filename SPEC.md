@@ -149,6 +149,13 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
 - 原子写仍用 `spurt(:exclusive)`；写入前拒绝覆盖 `.bak` 符号链接。
 - 失败路径保持原有回滚语义，不先删除目标。
 
+**V-139**：超时：
+- `serve-once` 使用 `IO::Socket::Async`，支持 `idle-timeout-ms`；超时后关闭连接并返回
+  `timed_out => True`。
+- DuckDB Engine 支持 `max-execution-time-ms`，映射到 DuckDB `max_execution_time`；
+  超时查询抛数据库中断错误。
+- Agent `--sql-timeout-ms` 配置 DuckDB 查询超时；SQLite 暂无等价能力。
+
 **V-126**：REPL 对常见返回值做 shell 习惯的展示，而不是一律 `.raku`：
 
 | 返回值 | 展示 |

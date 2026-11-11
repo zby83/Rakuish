@@ -53,31 +53,64 @@ method listen(Int :$port = 0) {
 method serve-once(Int :$port = 0,
                   Rakuish::Agent :$agent = self.new-agent,
                   Int :$max-lines = 1000,
+                  Int :$idle-timeout-ms = 30_000,
                   :&on-ready --> Hash) {
-    my $srv = self.listen(:$port);
-    my Str $host = $srv.localhost.Str;
-    my Int $real-port = $srv.localport.Int;
-    &on-ready.($real-port) if &on-ready.defined;
-
-    my $conn = $srv.accept;
-    my Int $n = 0;
-
-    try {
-        for $conn.lines -> $line {
-            last if $n >= $max-lines;
-            next if $line.trim.chars == 0;
-            if $line.chars > MAX-LINE {
-                $conn.say(to-json({ id => 0, ok => False, code => 400,
-                                    err => 'JSONL 行过长' }, :!pretty));
-                $conn.flush;
-                next;
-            }
-            $n = $n + 1;
-            $conn.say($agent.handle-line($line));
-            $conn.flush;
-        }
+    my Str $host = $!sandbox.host;
+    my Int $real-port = $port;
+    if $real-port == 0 {
+        # 异步 listen 不直接暴露 0 端口分配结果；先用同步 socket 探一个端口。
+        my $probe = IO::Socket::INET.new(
+            :listen, :localhost($host), :localport(0));
+        $real-port = $probe.localport.Int;
+        $probe.close;
     }
-    try $conn.close;
-    $srv.close;
-    { host => $host, port => $real-port, lines => $n }
+
+    my $server = IO::Socket::Async.listen($host, $real-port);
+    my Int $n = 0;
+    my Bool $timed-out = False;
+    my Bool $announced = False;
+    react {
+        # 等事件循环真正开始监听后再回调，避免 Linux 上 on-ready 后立刻
+        # connect 吃到 connection refused。
+        whenever Promise.in(0.05) {
+            unless $announced {
+                $announced = True;
+                &on-ready.($real-port) if &on-ready.defined;
+            }
+        }
+        whenever $server -> $conn {
+            my $done = Promise.new;
+            my $tap = $conn.Supply.lines.tap(
+                -> $line {
+                    return if $n >= $max-lines;
+                    return if $line.trim.chars == 0;
+                    if $line.chars > MAX-LINE {
+                        $conn.print(to-json({ id => 0, ok => False, code => 400,
+                                              err => 'JSONL 行过长' }, :!pretty) ~ "\n");
+                        return;
+                    }
+                    $n = $n + 1;
+                    $conn.print($agent.handle-line($line) ~ "\n");
+                },
+                done => { $done.keep('eof') },
+            );
+
+            if $idle-timeout-ms > 0 {
+                my $winner = await Promise.anyof(
+                    $done, Promise.in($idle-timeout-ms / 1000));
+                $timed-out = True unless $done.status ~~ Kept;
+            }
+            else {
+                await $done;
+            }
+
+            try $tap.close;
+            try $conn.close;
+            done;
+        }
+        whenever Promise.in(60) { done }   # accept 本身也有上限
+    }
+
+    { host => $host, port => $real-port, lines => $n,
+      timed_out => $timed-out }
 }

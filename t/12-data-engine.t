@@ -32,5 +32,12 @@ else {
     like $db.tables.to-text, /'t'/, 'tables 列出表';
     like $db.schema('t').to-text, /'x'/, 'schema 列出列';
     $db.close;
+
+    my $timed = Rakuish::Data::Engine::DuckDB.new(
+        :max-execution-time-ms(50));
+    dies-ok {
+        $timed.query('select sum(sqrt(i::DOUBLE)) from range(1000000000) t(i)')
+    }, 'DuckDB max_execution_time 中断慢查询';
+    $timed.close;
     done-testing;
 }

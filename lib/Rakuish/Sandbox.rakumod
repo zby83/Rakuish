@@ -30,6 +30,7 @@ has Int  $.max-bytes  = 1024 * 1024;
 has Int  $.timeout-ms = 30_000;
 has Int  $.max-output = 1024 * 1024;
 has Int  $.max-rows = 1000;
+has Int  $.sql-timeout-ms = 30_000;
 has Bool $.allow-sql = False;
 has Int  $.max-audit-entries = 10_000;
 has Int  $.max-audit-bytes   = 10 * 1024 * 1024;
@@ -224,7 +225,8 @@ method summary(--> Hash) {
     { host => $!host, root => $!root.Str, allow_exec => $!allow-exec,
       allowlist => @!allowlist.List, max_bytes => $!max-bytes,
       timeout_ms => $!timeout-ms, max_output => $!max-output,
-      max_rows => $!max-rows, allow_sql => $!allow-sql,
+      max_rows => $!max-rows, sql_timeout_ms => $!sql-timeout-ms,
+      allow_sql => $!allow-sql,
       max_audit_entries => $!max-audit-entries,
       max_audit_bytes => $!max-audit-bytes,
       # summary 是诊断/日志对象，绝不回显 token；启动器需要时直接读 .token。

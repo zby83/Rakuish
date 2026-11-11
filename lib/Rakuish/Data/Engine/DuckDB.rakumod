@@ -14,6 +14,7 @@ has Bool $.read-only = True;
 has Bool $.safe = True;
 has Int  $.threads;
 has Str  $.memory-limit;
+has Int  $.max-execution-time-ms = 0;
 has      $!db;
 
 submethod TWEAK() {
@@ -26,6 +27,8 @@ submethod TWEAK() {
     my %opts;
     # DuckDB 的外部访问是绕过 Sys root 的主要入口；默认关闭。
     %opts<enable_external_access> = 'false' if $!safe;
+    %opts<max_execution_time> = $!max-execution-time-ms
+        if $!max-execution-time-ms > 0;
 
     $!db = $mod.new(
         :$!path,
