@@ -135,8 +135,38 @@ method !stat-text(Rakuish::Result::Stat $st --> Str) {
     @lines.join("\n");
 }
 
-method !ls-text(@entries, Bool :$classify, Bool :$long --> Str) {
-    my @sorted = @entries.sort({ .basename.lc });
+method !human-size(Int $n --> Str) {
+    return $n.Str if $n < 1024;
+    my Str @units = <K M G T P>;
+    my Num $v = $n.Num;
+    my Int $i = -1;
+    while $v >= 1024 && $i < @units.elems - 1 {
+        $v /= 1024;
+        $i++;
+    }
+    my Str $num = $v < 10 ?? $v.fmt('%.1f') !! $v.fmt('%.0f');
+    $num ~ @units[$i];
+}
+
+method !ls-text(@entries, Bool :$classify, Bool :$long, Bool :$human,
+                Str :$sort = 'name', Bool :$reverse --> Str) {
+    my @sorted = @entries.sort(-> $a, $b {
+        given $sort {
+            when 'time' {
+                my $am = (try { $!sys.stat($a).modified }) // Instant.from-posix(0);
+                my $bm = (try { $!sys.stat($b).modified }) // Instant.from-posix(0);
+                $bm <=> $am;
+            }
+            when 'size' {
+                my $as = (try { $!sys.stat($a).size }) // 0;
+                my $bs = (try { $!sys.stat($b).size }) // 0;
+                $bs <=> $as;
+            }
+            default { $a.basename.lc cmp $b.basename.lc }
+        }
+    });
+    @sorted = @sorted.reverse if $reverse;
+
     if $long {
         my @rows;
         for @sorted -> $e {
@@ -144,6 +174,7 @@ method !ls-text(@entries, Bool :$classify, Bool :$long --> Str) {
             my Str $mode = $st.defined && $st.mode > 0
                 ?? '0' ~ $st.mode.fmt('%o') !! '----------';
             my Int $size = $st.defined ?? $st.size !! 0;
+            my Str $size-text = $human ?? self!human-size($size) !! $size.Str;
             my Str $date = '';
             if $st.defined && $st.modified.defined
                && $st.modified >= Instant.from-posix(946684800) {
@@ -152,7 +183,8 @@ method !ls-text(@entries, Bool :$classify, Bool :$long --> Str) {
             my Str $kind = $e.d ?? 'd' !! ($e.l ?? 'l' !! '-');
             my Str $name = $e.basename;
             $name ~= '/' if $classify && $e.d;
-            @rows.push($kind ~ ' ' ~ $mode ~ ' ' ~ $size.fmt('%8d') ~ ' ' ~ $date ~ ' ' ~ $name);
+            @rows.push($kind ~ ' ' ~ $mode ~ ' ' ~ $size-text.fmt('%8s')
+                       ~ ' ' ~ $date ~ ' ' ~ $name);
         }
         return @rows.join("\n");
     }
@@ -167,6 +199,10 @@ method !cmd-ls(@args --> Result) {
     my Bool $long = False;
     my Bool $recursive = False;
     my Bool $classify = False;
+    my Bool $human = False;
+    my Bool $reverse = False;
+    my Bool $dirs-as-files = False;
+    my Str $sort = 'name';
     my @paths;
 
     for @args -> $a {
@@ -174,11 +210,16 @@ method !cmd-ls(@args --> Result) {
         if $s.starts-with('-') && $s ne '-' {
             for $s.substr(1).comb -> $f {
                 given $f {
-                    when 'a' { $all = True }
+                    when 'a' | 'A' { $all = True }
                     when 'l' { $long = True }
                     when 'R' { $recursive = True }
-                    when 'F' { $classify = True }
-                    when '1' { } # 默认就是一行一个
+                    when 'F' | 'p' { $classify = True }
+                    when 'h' { $human = True }
+                    when 'r' { $reverse = True }
+                    when 't' { $sort = 'time' }
+                    when 'S' { $sort = 'size' }
+                    when 'd' { $dirs-as-files = True }
+                    when '1' | 'C' | 'x' { } # 默认列/一行；-C 不需要额外处理
                     default {
                         return self!err('ls', "不支持的 ls 选项: -{$f}");
                     }
@@ -193,7 +234,17 @@ method !cmd-ls(@args --> Result) {
 
     my Str $path = @paths.elems ?? @paths[0] !! '.';
     my @entries;
-    if self!is-glob($path) {
+    if $dirs-as-files {
+        if self!is-glob($path) {
+            @entries = try { $!sys.glob($path) } // ();
+        }
+        else {
+            my $p = try { $!sys.resolve($path) };
+            return self!err('ls', $!.message) unless $p.defined;
+            @entries = ($p,);
+        }
+    }
+    elsif self!is-glob($path) {
         @entries = try { $!sys.glob($path) } // ();
     }
     else {
@@ -201,8 +252,9 @@ method !cmd-ls(@args --> Result) {
         return self!err('ls', $!.message) unless $r.defined;
         @entries = $r.List;
     }
-    my Str $text = ($long || $classify)
-        ?? self!ls-text(@entries, :$classify, :$long) !! '';
+    my Str $text = ($long || $classify || $reverse || $sort ne 'name')
+        ?? self!ls-text(@entries, :$classify, :$long, :$human, :$sort, :$reverse)
+        !! '';
     self!ok('ls', @entries.List, :out($text));
 }
 
@@ -242,6 +294,14 @@ method !cmd-pwd(@args --> Result) {
     return self!err('pwd', 'pwd 不接受参数') if @args.elems;
     my Str $p = $!sys.cwd.Str;
     self!ok('pwd', $p, :out($p));
+}
+
+method !cmd-clear(@args --> Result) {
+    return self!err('clear', 'clear 不接受参数') if @args.elems;
+    # 只在真实 TTY 下发送 ANSI；管道/重定向时不污染输出。
+    my Bool $tty = False;
+    try { $tty = $*OUT.t };
+    self!ok('clear', '', :out($tty ?? "\e[2J\e[H" !! ''));
 }
 
 method !cmd-rm(@args --> Result) {
@@ -522,7 +582,8 @@ method handle(Str $line --> Result) {
     @args = self!expand-env(@args);
 
     my constant KNOWN = <
-        cd pwd ls cat rm mkdir cp mv stat echo head tail export unset touch glob grep wc
+        cd pwd clear history ls cat rm mkdir cp mv stat echo head tail export unset touch
+        glob grep wc
     >;
     return Nil unless $cmd (elem) KNOWN;
 
@@ -541,6 +602,7 @@ method handle(Str $line --> Result) {
     given $cmd {
         when 'cd'    { self!cmd-cd(@args) }
         when 'pwd'   { self!cmd-pwd(@args) }
+        when 'clear' { self!cmd-clear(@args) }
         when 'ls'    { self!cmd-ls(@args) }
         when 'cat'   { self!cmd-cat(@args) }
         when 'rm'    { self!cmd-rm(@args) }

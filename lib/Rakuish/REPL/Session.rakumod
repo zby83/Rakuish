@@ -525,7 +525,7 @@ method render(Result $r --> Str) {
     @lines.push($r.out.chomp) if $r.out.chars;
     # Shell 薄层的 Result 也按普通值展示；exec 的 value 是审计 Hash，不能套。
     my constant SHELL-OPS = <
-        ls cat cd pwd rm mkdir cp mv stat echo head tail export unset touch glob shell history
+        ls cat cd pwd clear rm mkdir cp mv stat echo head tail export unset touch glob shell history
     >;
     my Bool $value-op = $r.op eq 'eval' || $r.op (elem) SHELL-OPS;
     my Bool $shell-op = $r.op (elem) SHELL-OPS;

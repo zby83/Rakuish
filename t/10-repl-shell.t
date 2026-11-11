@@ -16,6 +16,7 @@ sub out(Str $line --> Str) { $s.render($s.eval-line($line)) }
 
 $base.add('a.txt').spurt("one\ntwo\nthree\n");
 $base.add('b.md').spurt('md');
+$base.add('big.txt').spurt('x' x 2048);
 $base.add('.hidden').spurt('h');
 $base.add('sub').mkdir;
 $base.add('sub/c.txt').spurt('c');
@@ -38,7 +39,10 @@ nok $ls.contains('Out['), 'ls 不套 Out[n]';
 like out('ls -a'), /'.hidden'/, 'ls -a 列出隐藏项';
 ok out('ls -F').contains('sub/'), 'ls -F 给目录加 /';
 like out('ls -l'), /'a.txt'/, 'ls -l 显示长格式';
+like out('ls -alh'), /'2.0K'/, 'ls -alh 支持人类可读大小';
+ok out('ls -d sub').contains('sub'), 'ls -d 只列目录本身';
 like out('ls *.md'), /'b.md'/, 'ls 展开 glob';
+is out('clear'), '', 'clear 在非 TTY 下不输出控制码';
 
 # ── cat / head / tail / echo ─────────────────────────────────────────
 is out('cat a.txt'), "one\ntwo\nthree", 'cat 原样输出（显示层去掉末尾换行）';
