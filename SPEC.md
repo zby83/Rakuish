@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.67.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.68.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -249,7 +249,8 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
   路径一律先经 `Sys.resolve` 做 root 校验；DuckDB 的 `read_parquet` / `COPY`
   由受控的 `:!safe` 引擎执行。**Agent 的 op 白名单不暴露该开关**，
   引擎默认 `enable_external_access=false` 不变。这是 V-129「只经 Sys」在
-  显式授权下的唯一例外，不扩大到 Agent、不开放任意 SQL 文件函数。
+  显式授权下的例外；0.68 起 CSV 纳入同一模型（V-160），Parquet / CSV 是
+  **全部**例外，不扩大到 Agent、不开放任意 SQL 文件函数。
 - `Engine.query(:$max-rows)` 把 `LIMIT` 下推进 SQL，在物化前截断；
   DuckDB / SQLite 一致。`Table.batches(:size)` 返回惰性分批 `Seq`；
   `to-text` / `to-markdown` / `to-json(:$max-rows)` 是展示上限
@@ -364,6 +365,40 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
   `request-timeout-ms + 1000`（无 deadline 时 30s）。
 - 测试：`t/21-agent-worker.t`（29 断言：真实子进程 + TCP、握手、非法配置、
   kill 后进程退出、504 后连接关闭、新连接不受影响、审计脱敏、默认拒绝）。
+
+**V-160**：CSV 受控外部读写（0.68，[ADR-0005](docs/ADR-0005-data-workbench.md) §2）：
+
+- `open-data` / `save-data` 的 `.csv` 在显式 `:allow-external` 时走 DuckDB
+  `read_csv_auto(?)` / `COPY (...) TO ... (FORMAT CSV, HEADER)`；与 Parquet
+  共用 V-152 的授权模型：路径经 `Sys.resolve`、受控 `:!safe` 引擎、
+  Agent 的 op 白名单不暴露该开关。
+- **默认行为不变**：不带开关的 `.csv` 仍走 `Sys.read` + `from-csv-data` /
+  `Sys.write` + `to-csv-data`（V-129 路径）。
+- `Engine.read-csv(:$max-rows)` 支持 LIMIT 下推；`write-csv` 拒绝含分号的
+  导出 SQL；驱动异常统一 `X::Rakuish::Data`，V3 异常族原样抛。
+- 导出流程与 Parquet 共用 `export-table`（建临时表 → 参数化 insert → COPY），
+  空值规则一致，不写 SQL NULL。
+- **不承诺**：CSV 方言全兼容（分隔符 / 编码 / 多行字段精细控制）、按 schema
+  强制类型、分区写出。
+- 测试：`t/22-data-csv.t`（33 断言：默认路径类型仍 str、外部路径推断
+  int/num、写入往返、root 越界、Agent 白名单、角色默认拒绝、错误统一、
+  Parquet 导出流程回归）。
+
+**V-161**：Engine 元数据驱动的 SQL 上下文补全（0.68，ADR-0005 §3）：
+
+- `Rakuish::REPL::SqlComplete` 是纯函数：仅当光标位于 `'...'` / `"..."`
+  字符串内、且该字符串是 `query/cursor/execute/sql(...)` 参数时激活；
+  否则返回空，`Shell.completions` 原路径一字不改。
+- `DSL.open-db` 通过 `$*RAKUISH-SESSION` 把新建 Engine 注册为当前会话
+  Engine（`repl.engine` 可读，最后一次 `open-db` 生效）。
+- 候选来自只读 `tables()` / `schema()` 元数据加固定 SQL 关键字；按「最近
+  关键字」启发式决定补表名还是列名；返回**完整替换行**（与 Shell 约定一致）。
+- 所有 Engine 调用包在 `try` 里：驱动缺失 / 库被锁 / 元数据查询失败都优雅
+  退化成空补全，不让 Tab 崩 REPL。非 TTY / 管道下不创建行编辑器，不触发。
+- **边界**：不识别 `q[...]` / heredoc；不解析 SQL AST；不引 `\d` / 裸 SQL
+  命令等第二套语法；SQL 仍是字符串参数。
+- 测试：`t/23-sql-complete.t`（30 断言：上下文识别、关键字/表名/列名、
+  完整替换行与 tail、异常退化、Session 联动、Shell 回退、open-db 注册链路）。
 
 **V-126**：REPL 对常见返回值做 shell 习惯的展示，而不是一律 `.raku`：
 
@@ -527,6 +562,8 @@ exec 白名单的绝对路径必须 canonicalize 后精确匹配，不能只比 
 | V-903 | glob 转义、brace 嵌套等剩余完整语法 | 已实现（0.65，V-153）；Shell 薄层文件名参数仍只展开 `* ?` |
 | V-904 | `class` / `role` / `grammar` 的跨格持久 | 已实现（0.65，V-153）；类型对象身份不跨格 |
 | V-905 | worker 派生孙进程的强杀、跨连接状态共享、可恢复/事务一致性游标 | 不做（无 job object / 进程组；见 V-158、V-159 边界） |
+| V-906 | 持久求值器 / 常驻编译单元 | 不做（现有声明缓存已覆盖主要场景；换底座须独立 ADR，且仍禁止历史重放） |
+| V-907 | CSV 方言参数、SQL AST 级补全 | 后续按需求排期；当前是启发式（ADR-0005 §4） |
 
 ---
 

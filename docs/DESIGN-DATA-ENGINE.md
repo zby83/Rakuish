@@ -1,7 +1,7 @@
 # Rakuish 数据引擎设计（DuckDB / SQLite / Table）
 
 - **日期**：2026-11-11
-- **当前版本**：`0.67.0`
+- **当前版本**：`0.68.0`
 - **问题**：数据化 / 结构化层能否用 SQLite 或 DuckDB？以后想做成类似 IPython 的数据环境，应该怎么设计？
 - **结论**：**能，而且应该用；但 DuckDB 当分析引擎，SQLite 只在需要事务型应用状态时用；不要让 SQL 绕过 Sandbox。**
 - **参考**：
@@ -12,12 +12,14 @@
   - [Securing DuckDB](https://duckdb.org/docs/1.4/operations_manual/securing_duckdb/overview)
   - [DB::DuckDB](https://gitee.com/skyter10086/DB-DuckDB)、[Alien::Libduckdb](https://raku.land/zef:skyter10086/Alien::Libduckdb)
 
-> **0.40–0.67 已落地**：`Data::Engine` 角色 + DuckDB/SQLite 适配器；默认只读、
+> **0.40–0.68 已落地**：`Data::Engine` 角色 + DuckDB/SQLite 适配器；默认只读、
 > DuckDB 默认 `enable_external_access=false`；`open-db`、事务、查询超时、`_`/`Out`、
 > Agent `sql_query` 和 `explore` 均已实现；0.64 加了 Parquet 读写（显式授权）、
 > `LIMIT` 下推 / `batches` / 渲染上限与统一错误模型；0.67 加了真正的流式
 > `Engine.cursor()`（DuckDB `:stream` / SQLite 逐行）与连接级 worker 硬取消
-> （后者见 [ADR-0004](ADR-0004-cursor-worker.md)）。
+> （后者见 [ADR-0004](ADR-0004-cursor-worker.md)）；0.68 把 CSV 纳入同一套
+> 显式外部访问模型，并接入 Engine 元数据驱动的 SQL 上下文补全
+> （[ADR-0005](ADR-0005-data-workbench.md)）。
 > 仍待做的是**真正的流式 Cursor**（Table 本身仍物化）和可取消 worker。
 
 ---
@@ -291,16 +293,22 @@ SQL
   逐行；`batches` / `rows` / `take` / `close`，只有被拉取才推进查询；
   显式 Iterator 而非嵌套 `gather`（跨帧 continuation 会崩）。
 
+- 0.68：`open-data` / `save-data` 的 `.csv` 在显式 `:allow-external` 时走
+  DuckDB `read_csv_auto` / `COPY FORMAT CSV`，与 Parquet 共用 `export-table`
+  导出流程；默认文本路径不变（V-160）。`REPL::SqlComplete` 读 `tables()` /
+  `schema()` 补关键字 / 表名 / 列名（V-161）。
+
 ### 下一步
 
 1. ✅ ~~真正的流式 Cursor~~：0.67 已交付（见上）。`Table` 与 `query()`
    仍保持物化，调用方按需改用 `cursor()`。
 2. ✅ ~~可取消 worker~~：0.67 的 `--worker` 连接级子进程已提供 OS 硬取消
    （ADR-0004 §4）；默认关闭，非 worker 模式仍是 0.63 的「响应及时 + 结果丢弃」。
-3. **可恢复 / 事务一致性游标**：当前 Cursor 一次性单连接，不做 CHECKPOINT、
-   不保证并发修改下的稳定视图。
-4. **表名/列名补全**：基于 Engine 元数据接入 Tab 补全。
-5. **CSV 的受控外部读取**：0.64 只放了 Parquet；CSV 仍走 `Sys.read`。
+3. ✅ ~~表名/列名补全~~：0.68 已交付（V-161），基于 Engine 元数据。
+4. ✅ ~~CSV 的受控外部读取~~：0.68 已交付（V-160），与 Parquet 共用授权。
+5. **可恢复 / 事务一致性游标**：**不做**（ADR-0005 §4）—— 驱动不暴露可滚动
+   游标或 CHECKPOINT，OFFSET 模拟会重复 / 漏行。
+6. **CSV 方言参数**：显式 `:delimiter` / 编码 / 多行字段控制，按需求排期。
 
 ---
 

@@ -180,6 +180,43 @@ method close(--> Nil) {
     $!db = Nil;
 }
 
+# ── CSV 外部读写（0.68 / ADR-0005 §2）─────────────────────────────────
+# 与 Parquet 共用授权模型：只有 :!safe 的受控引擎可以调用，路径由调用方
+# 经 Sys.resolve 校验过。read_csv_auto 让 DuckDB 做类型推断，不再由 Raku
+# 手写解析器把一切当字符串。
+method read-csv(Str $path, Int :$max-rows --> Rakuish::Data::Table) {
+    CATCH { default {
+        .throw if $_ ~~ X::Rakuish::V3;
+        X::Rakuish::Data.new(:detail('CSV 读取失败: ' ~ .message.chomp)).throw;
+    } }
+    X::Rakuish::Unsupported.new(
+        :detail('CSV 读取需要显式允许外部访问（:!safe / open-data :allow-external）')
+    ).throw if $!safe;
+    X::Rakuish::Sandbox.new(:detail('CSV 路径不能为空')).throw unless $path.chars;
+    return self.query('select * from read_csv_auto(?)', $path)
+        unless $max-rows.defined;
+    self.query('select * from read_csv_auto(?)', $path, :max-rows($max-rows))
+}
+
+method write-csv(Str $path, Str $sql --> Int) {
+    CATCH { default {
+        .throw if $_ ~~ X::Rakuish::V3;
+        X::Rakuish::Data.new(:detail('CSV 导出失败: ' ~ .message.chomp)).throw;
+    } }
+    X::Rakuish::Unsupported.new(
+        :detail('CSV 写入需要显式允许外部访问（:!safe）')
+    ).throw if $!safe;
+    X::Rakuish::Unsupported.new(
+        :detail('只读 DuckDB 引擎不允许写 CSV；请用 :!read-only')
+    ).throw if $!read-only;
+    X::Rakuish::Data.new(
+        :detail('CSV 导出 SQL 不允许包含分号')
+    ).throw if $sql.contains(';');
+    my Str $esc = $path.subst("'", "''", :g);
+    $!db.execute("COPY ($sql) TO '$esc' (FORMAT CSV, HEADER)");
+    0
+}
+
 # ── Parquet（0.64）───────────────────────────────────────────────────
 # 只有显式 :!safe 才允许 DuckDB 触碰文件；$path 必须是调用方经 Sys.resolve
 # 校验过的绝对路径（引擎自身不碰 Sys，也不替 Agent 开放外部访问）。

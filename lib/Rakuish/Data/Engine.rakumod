@@ -29,9 +29,9 @@ method cursor(Str $sql, *@params, Int :$batch-size = 1000,
     ).throw
 }
 
-# Parquet 只有 DuckDB 实现；其它引擎给出明确「不支持」而不是静默按文本处理。
+# 外部文件读写只有 DuckDB 实现；其它引擎给出明确「不支持」而不是静默按文本处理。
 # $path 必须是**调用方经 Sys.resolve 校验过的绝对路径**：引擎自身不碰 Sys，
-# 也不替 Agent 开放外部访问（V-130）。
+# 也不替 Agent 开放外部访问（V-130 / V-152 / V-160）。
 method read-parquet(Str $path, Int :$max-rows --> Rakuish::Data::Table) {
     X::Rakuish::Unsupported.new(
         :detail('当前引擎不支持 Parquet 读取；请用 DuckDB 引擎')
@@ -41,5 +41,17 @@ method read-parquet(Str $path, Int :$max-rows --> Rakuish::Data::Table) {
 method write-parquet(Str $path, Str $sql --> Int) {
     X::Rakuish::Unsupported.new(
         :detail('当前引擎不支持 Parquet 写入；请用 DuckDB 引擎')
+    ).throw
+}
+
+method read-csv(Str $path, Int :$max-rows --> Rakuish::Data::Table) {
+    X::Rakuish::Unsupported.new(
+        :detail('当前引擎不支持 CSV 外部读取；请用 DuckDB 引擎')
+    ).throw
+}
+
+method write-csv(Str $path, Str $sql --> Int) {
+    X::Rakuish::Unsupported.new(
+        :detail('当前引擎不支持 CSV 外部写入；请用 DuckDB 引擎')
     ).throw
 }

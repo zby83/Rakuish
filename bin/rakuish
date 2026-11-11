@@ -24,7 +24,7 @@ use Rakuish::REPL::Keymap;
 use Terminal::LineEditor;
 use Terminal::LineEditor::RawTerminalInput;
 
-my constant FALLBACK_VERSION = '0.67.0';   # 与 META6.json 同步（t/51 守护）
+my constant FALLBACK_VERSION = '0.68.0';   # 与 META6.json 同步（t/51 守护）
 
 # 注意：不要用 $?FILE.IO.dirname —— 它在 Windows 上返回 Str 且**丢掉盘符**
 # （C:/Users/... → /Users/...），从其它盘调用时会指到错误位置。
@@ -105,6 +105,12 @@ sub help-text(--> Str) {
       Esc 进 normal · i/a/A/I/o/O 进 insert · h/l/w/b/0/$/x/dd/u · j/k 翻历史
       hint [输入行] 查询提示 · plugin list|load PATH|unload NAME|info NAME
       插件 = 返回 Command 对象（或 List）的本地 .rakumod/.raku；加载即执行本地代码
+
+    数据工作台（0.67 / 0.68，ADR-0004 / ADR-0005）
+      my $c = $db.cursor('select ...')  惰性分批：batches / take / close
+      open-data('x.csv', :allow-external)  由 DuckDB 推断 int/num（默认仍走 Sys）
+      save-data('x.csv', $t, :allow-external)  COPY ... FORMAT CSV, HEADER
+      open-db(...) 注册当前会话 Engine；Tab 在 SQL 字符串里补表名 / 列名
 
     退出：Ctrl-D 或输入 exit / exit N；管道 EOF 自动结束。
     END

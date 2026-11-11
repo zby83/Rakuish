@@ -66,12 +66,13 @@ our sub open-db($path = ':memory:', Str :$engine = 'duckdb',
     my Str $p = $path eq ':memory:'
         ?? ':memory:'
         !! session().resolve($path.Str).Str;
+    my $e;
     given $engine.lc {
         when 'sqlite' {
-            Rakuish::Data::Engine::SQLite.new(:path($p), :$read-only, :$safe);
+            $e = Rakuish::Data::Engine::SQLite.new(:path($p), :$read-only, :$safe);
         }
         when 'duckdb' {
-            Rakuish::Data::Engine::DuckDB.new(:path($p), :$read-only, :$safe);
+            $e = Rakuish::Data::Engine::DuckDB.new(:path($p), :$read-only, :$safe);
         }
         default {
             X::Rakuish::Unsupported.new(
@@ -79,6 +80,10 @@ our sub open-db($path = ':memory:', Str :$engine = 'duckdb',
             ).throw;
         }
     }
+    # 注册为当前会话 Engine，供 SQL 上下文补全读取 tables()/schema() 元数据
+    # （ADR-0005 §3）。脚本 / 非 REPL 场景没有这个动态变量，try 安静跳过。
+    try { $*RAKUISH-SESSION.set-engine($e) };
+    $e
 }
 our sub peach(@items, &code, Int :$degree = 4) is export {
     @items.hyper(:degree(($degree max 1)), :batch(1)).map(&code).List;

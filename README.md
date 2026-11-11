@@ -10,12 +10,13 @@
 > Agent 服务设计见 [`docs/ADR-0002-agent-serve.md`](docs/ADR-0002-agent-serve.md)，
 > REPL 交互体验设计见 [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md)，
 > Cursor / worker 设计见 [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md)，
+> CSV / 补全设计见 [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md)，
 > 下一阶段路线见 [`docs/ROADMAP-2026-11-11.md`](docs/ROADMAP-2026-11-11.md)，
 > 数据引擎设计见 [`docs/DESIGN-DATA-ENGINE.md`](docs/DESIGN-DATA-ENGINE.md)，
 > 审计关闭状态见 [`docs/AUDIT-STATUS-2026-11-11.md`](docs/AUDIT-STATUS-2026-11-11.md)，
 > **完整使用手册见 [`docs/MANUAL.md`](docs/MANUAL.md)**。
 
-当前版本：**`0.67.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.68.0`**（以 `META6.json` 为准，`api = 3`）。
 
 ---
 
@@ -328,6 +329,22 @@ $c.close;                          # 幂等；拉完 / 达到上限自动 close
 不暴露 Cursor（流式对象无法安全序列化进 JSONL）。一次性单连接，不提供
 可恢复游标或事务一致性快照。
 
+**0.68 数据工作台**（设计见 [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md)）：
+
+- **CSV 受控外部读写**：`.csv` 加上 `:allow-external` 时走 DuckDB
+  `read_csv_auto` / `COPY ... FORMAT CSV`，由引擎做类型推断；不加开关时
+  仍走 `Sys.read` / `Sys.write`，行为与 0.64 完全一致。路径仍经 `Sys.resolve`，
+  Agent 不开放（V-160）。
+- **SQL 上下文补全**：`open-db` 会注册当前会话 Engine（可用 `repl.engine` 读），
+  在 `$db.query('select ...')` 这类引号字符串里按 Tab 会补关键字 / 表名 / 列名。
+  纯函数、只读 `tables()` / `schema()` 元数据，驱动异常时安静退化成不补全（V-161）。
+
+```raku
+my $t = open-data('sales.csv', :allow-external);   # int / num 由 DuckDB 推断
+save-data('out.csv', $t, :allow-external);          # COPY ... FORMAT CSV, HEADER
+$db.query('select * from sa|')                      # Tab → sales
+```
+
 默认只读、默认 `enable_external_access=false`；SQL 文件访问不能绕过 `Sys` root。
 Agent 的 `sql_query` 默认关闭；显式 `--allow-sql --db` 后才开放参数化只读查询。
 
@@ -491,7 +508,7 @@ lib/Rakuish/
   Data.rakumod         open/save + JSON/CSV/Parquet（显式 :allow-external）
   Data/Table.rakumod   Table（值方法/schema/types/渲染/batches）
   Data/Cursor.rakumod  惰性查询游标（batches/rows/take/close）
-  Data/Engine.rakumod  引擎角色（query :max-rows / cursor / read-write-parquet）
+  Data/Engine.rakumod  引擎角色（query :max-rows / cursor / read-write parquet·csv）
   Data/Engine/DuckDB.rakumod / SQLite.rakumod  可选引擎
   Data/Pager.rakumod   explore 结构化分页
   DSL.rakumod          短 sub + 会话绑定 + cmd 桥
@@ -500,6 +517,7 @@ lib/Rakuish/
   REPL/Keymap.rakumod  Vi/Helix 模态语义 + 行编辑器子类 + 键位预设
   REPL/Hints.rakumod   上下文提示（纯函数）
   REPL/Plugins.rakumod 显式本地 Raku 插件（默认 off）
+  REPL/SqlComplete.rakumod SQL 上下文补全（纯函数，读 Engine 元数据）
   REPL/Session.rakumod REPL 会话：求值、续行、渲染、`_`/`Out`、声明持久、配置/hooks
   REPL/Shell.rakumod   日常命令薄层（cd/ls/cat/rm/...，只翻译成 Sys 调用）
   Sandbox.rakumod      op 白名单 / token / exec 白名单 / 上限 / 审计
@@ -507,7 +525,7 @@ lib/Rakuish/
   Agent/Server.rakumod 传输层（JSONL / TCP / 常驻多客户端 / worker 开关）
   Agent/Worker.rakumod 连接级 worker（JSONL 转发 / OS 硬取消 / 监督审计）
   Incomplete.rakumod   纯 Raku 的多行续行判定
-t/01…21                语义、入口、shell 观感、数据层、分页、界面与计时、Agent、Parquet、类型持久/glob、模态/hints/插件、Cursor、worker（双平台）
+t/01…23                语义、入口、shell 观感、数据层、分页、界面与计时、Agent、Parquet、类型持久/glob、模态/hints/插件、Cursor、worker、CSV、SQL 补全（双平台）
 t/51 / t/52            元数据护栏、全模块 require 冒烟
 ```
 

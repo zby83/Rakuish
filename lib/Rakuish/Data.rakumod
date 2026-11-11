@@ -20,7 +20,7 @@ sub with-duckdb(&body) {
         Rakuish::Data::Engine::DuckDB.new(:safe(False), :!read-only)
     };
     X::Rakuish::Unsupported.new(
-        :detail('Parquet 需要 DuckDB 引擎；请先 zef install DB::DuckDB（依赖 Alien::Libduckdb）')
+        :detail('受控外部数据读写需要 DuckDB 引擎；请先 zef install DB::DuckDB（依赖 Alien::Libduckdb）')
     ).throw unless $db.defined;
     LEAVE { try { $db.close } }
     body($db)
@@ -45,6 +45,35 @@ sub parquet-value($v, Str $type) {
     return $v if $v ~~ Int | Num | Rat | Bool;
     return $v.Str if $v ~~ Str | DateTime | Instant | IO::Path;
     to-json($v, :!pretty);
+}
+
+# Parquet / CSV 共用的导出流程（0.68）：建临时表 → 参数化 insert → COPY。
+# 只有显式 :allow-external 才会调到这里；$abs 已由调用方经 Sys.resolve 校验。
+sub export-table($db, Rakuish::Data::Table $table, Str $abs, Str $format --> Nil) {
+    my @cols = $table.columns.map(*.Str);
+    X::Rakuish::Data.new(
+        :detail('外部格式导出需要至少一列')
+    ).throw unless @cols.elems;
+    my Str $ddl = 'create table __rakuish_export ('
+        ~ @cols.map({
+            '"' ~ .subst('"', '""', :g) ~ '" '
+                ~ sql-type($table.column-type($_))
+          }).join(', ')
+        ~ ')';
+    $db.execute($ddl);
+    my Str $ins = 'insert into __rakuish_export values ('
+        ~ @cols.map({ '?' }).join(', ') ~ ')';
+    for $table.rows -> $r {
+        my @vals = @cols.map({
+            parquet-value($r{$_}, $table.column-type($_))
+        });
+        $db.execute($ins, |@vals);
+    }
+    my Str $sql = 'select * from __rakuish_export';
+    $format eq 'csv'
+        ?? $db.write-csv($abs, $sql)
+        !! $db.write-parquet($abs, $sql);
+    Nil
 }
 
 our sub from-json-data(Str $text) is export {
@@ -155,13 +184,19 @@ our sub to-csv-data(Rakuish::Data::Table $table --> Str) is export {
 our sub open-data(Rakuish::Sys $sys, Str $path, Bool :$raw = False,
                   Bool :$allow-external = False) is export {
     my Str $ext = $path.IO.extension.lc;
-    # Parquet 是二进制，且 read_parquet 属于 DuckDB 外部访问：必须显式开启。
+    # 显式授权时 Parquet / CSV 走受控 DuckDB 外部访问（V-152 / V-160）。
+    # 路径一律先经 Sys.resolve；Agent 的 op 白名单不暴露这个开关。
+    if $allow-external && ($ext eq 'parquet' || $ext eq 'pq' || $ext eq 'csv') {
+        my Str $abs = $sys.resolve($path).Str;
+        return with-duckdb(-> $db {
+            $ext eq 'csv' ?? $db.read-csv($abs) !! $db.read-parquet($abs)
+        });
+    }
+    # 二进制 Parquet 没有「按文本读取」的退路，必须显式开启。
     if $ext eq 'parquet' || $ext eq 'pq' {
         X::Rakuish::Unsupported.new(
             :detail('读取 .parquet 需要显式 :allow-external（路径仍经 Sys root 校验；Agent 不开放）')
-        ).throw unless $allow-external;
-        my Str $abs = $sys.resolve($path).Str;
-        return with-duckdb(-> $db { $db.read-parquet($abs) });
+        ).throw;
     }
     my Str $text = $sys.read($path);
     return $text if $raw;
@@ -177,38 +212,24 @@ our sub save-data(Rakuish::Sys $sys, Str $path, $value,
                   Bool :$pretty = True,
                   Bool :$allow-external = False) is export {
     my Str $ext = $path.IO.extension.lc;
-    if $ext eq 'parquet' || $ext eq 'pq' {
-        X::Rakuish::Unsupported.new(
-            :detail('写入 .parquet 需要显式 :allow-external（路径仍经 Sys root 校验；Agent 不开放）')
-        ).throw unless $allow-external;
+    my Bool $external-format = $ext eq 'parquet' || $ext eq 'pq' || $ext eq 'csv';
+    if $external-format && $allow-external {
         my $table = $value ~~ Rakuish::Data::Table
             ?? $value
             !! Rakuish::Data::Table.from-rows($value);
         my Str $abs = $sys.resolve($path).Str;
         with-duckdb(-> $db {
-            my @cols = $table.columns.map(*.Str);
-            X::Rakuish::Data.new(
-                :detail('Parquet 导出需要至少一列')
-            ).throw unless @cols.elems;
-            my Str $ddl = 'create table __rakuish_export ('
-                ~ @cols.map({
-                    '"' ~ .subst('"', '""', :g) ~ '" '
-                        ~ sql-type($table.column-type($_))
-                  }).join(', ')
-                ~ ')';
-            $db.execute($ddl);
-            my Str $ins = 'insert into __rakuish_export values ('
-                ~ @cols.map({ '?' }).join(', ') ~ ')';
-            for $table.rows -> $r {
-                my @vals = @cols.map({
-                    parquet-value($r{$_}, $table.column-type($_))
-                });
-                $db.execute($ins, |@vals);
-            }
-            $db.write-parquet($abs, 'select * from __rakuish_export');
+            export-table($db, $table, $abs,
+                         $ext eq 'csv' ?? 'csv' !! 'parquet')
         });
         return True;
     }
+    if $ext eq 'parquet' || $ext eq 'pq' {
+        X::Rakuish::Unsupported.new(
+            :detail('写入 .parquet 需要显式 :allow-external（路径仍经 Sys root 校验；Agent 不开放）')
+        ).throw;
+    }
+    # 不带开关的 .csv 仍走 Sys.write（V-129 默认路径），行为与 0.64 一致。
     my Str $text;
     given $ext {
         when 'json' { $text = to-json-data($value, :$pretty) }

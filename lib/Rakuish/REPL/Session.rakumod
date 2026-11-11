@@ -28,6 +28,7 @@ use Rakuish::REPL::Chrome;        # banner/prompt/耗时格式化（纯展示层
 use Rakuish::REPL::Keymap;        # Vi/Helix 模态与键位预设（ADR-0003）
 use Rakuish::REPL::Hints;         # 上下文提示（纯函数）
 use Rakuish::REPL::Plugins;       # 显式本地 Raku 插件
+use Rakuish::REPL::SqlComplete;   # SQL 字符串上下文补全（ADR-0005，纯函数）
 use Rakuish::Incomplete;          # 纯 Raku 多行续行，设计 §5.1 允许复用
 use JSON::Fast;
 
@@ -45,6 +46,9 @@ has Rakuish::Sys $.sys;
 has CommandRegistry $.commands;
 has Rakuish::REPL::Shell $.shell;
 has PluginManager $.plugins;
+has $.engine is rw;               # 当前会话数据引擎（open-db 注册，SQL 补全用）
+
+method set-engine($e --> Nil) { $!engine = $e; Nil }
 
 # ── 原 %magic 的 REPL 运行时状态（会话级，可读写）────────────────────
 has @.history is rw;
@@ -1112,6 +1116,10 @@ method !cmd-plugin(Str $raw --> Result) {
 }
 
 method completions(Str $line, Int $pos --> List) {
+    # SQL 字符串上下文优先（纯函数、engine 缺失/异常时返回空），
+    # 否则原样交给 Shell；这样 0.68 之前的所有补全行为不变。
+    my @sql = sql-completions($line, $pos, :engine($!engine));
+    return @sql.List if @sql.elems;
     $!shell.completions($line, $pos);
 }
 

@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**0.67.0**（API v3）
+适用版本：**0.68.0**（API v3）
 
 本文是使用手册；规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
 [`HANDOFF.md`](../HANDOFF.md)。Rakuish 不是 bash 兼容层：**命令是 Raku，
@@ -140,6 +140,8 @@ TTY 下使用 `Terminal::LineEditor`：
 - Ctrl-A / Ctrl-E 行首 / 行尾
 - Ctrl-D 退出
 - Tab 补全命令、路径、`help <cmd>`
+- 0.68 起在 `$db.query('...')` / `$db.cursor('...')` 的 SQL 字符串里，
+  Tab 还会补关键字 / 表名 / 列名（见下「SQL 上下文补全」）
 - 历史文件 `~/.rakuish-history`
 
 ### 编辑模式与 hints（0.66 / ADR-0003）
@@ -557,6 +559,33 @@ $c.close;                   # 幂等；拉完 / 达到上限自动 close
 - Agent `sql_query` 不暴露 Cursor，仍走 `query().limit(max-rows)`。
 - 设计取舍见 [ADR-0004](ADR-0004-cursor-worker.md) §3 / SPEC V-158。
 
+### CSV 受控外部读写（0.68）
+
+```raku
+my $t = open-data('sales.csv', :allow-external);   # DuckDB 推断 int / num
+save-data('out.csv', $t, :allow-external);          # COPY ... FORMAT CSV, HEADER
+```
+
+- 不加 `:allow-external` 时 `.csv` 仍走 `Sys.read` / `Sys.write`，
+  列值都是 `Str`；加了开关才由 DuckDB 做类型推断与写出。
+- 路径经 `Sys.resolve` root 校验，Agent 的 op 白名单不开放；与 Parquet
+  共用同一套显式授权（V-152 / V-160）。
+- `Engine.read-csv(:max-rows)` 会下推 `LIMIT`；驱动错误统一为
+  `X::Rakuish::Data`。不做 CSV 方言参数、分区写出或按 schema 强制类型。
+- 设计取舍见 [ADR-0005](ADR-0005-data-workbench.md) §2。
+
+### SQL 上下文补全（0.68）
+
+`open-db` 会把新建引擎注册为当前会话 Engine（`repl.engine` 可读）。在
+`$db.query('select * from sa` 里按 Tab，`Session.completions` 会先识别 SQL
+字符串上下文，从 `tables()` / `schema()` 取元数据补表名 / 列名 / 关键字。
+
+- 只识别 `'...'` / `"..."` 字符串，且调用名是 `query/cursor/execute/sql(...)`
+  （不解析 `q[...]`、heredoc 或 SQL AST）。
+- 纯函数、只读元数据；驱动缺失 / 库被锁时安静退化，不让 Tab 崩 REPL。
+- 原 Shell 补全（命令名 / 路径 / help 参数）完全不变；非 TTY 不触发。
+- 见 [ADR-0005](ADR-0005-data-workbench.md) §3 / SPEC V-161。
+
 ### 只读与安全
 
 - 默认只读；`execute` / DDL / 事务会拒绝
@@ -768,6 +797,8 @@ raku bin/rakuish-agent --root /work --token SECRET --mode tcp --serve --worker
   游标一次性、单连接，无事务一致性快照
 - SQL 驱动错误统一为 `X::Rakuish::Data`；只读 / 沙箱 / 超时异常原样抛
 - `--worker` 默认关闭；开启后超时会 kill 整个连接进程并断连，不保证杀孙进程
+- Parquet / CSV 的 `:allow-external` 是 V-129 的两个显式例外，Agent 不开放
+- SQL 补全只识别引号字符串 + 元数据启发式；不做 SQL AST 级补全或方言参数
 
 ---
 
