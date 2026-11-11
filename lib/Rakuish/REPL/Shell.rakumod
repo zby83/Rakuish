@@ -16,7 +16,7 @@ has Rakuish::Sys $.sys is required;
 has IO::Path $.prev-cwd;
 
 my constant COMMANDS = <
-    cd pwd clear history set jobs which alias unalias config hook ls cat rm mkdir cp mv stat echo head tail export unset touch
+    cd pwd clear history set jobs which alias unalias config hook explore ls cat rm mkdir cp mv stat echo head tail export unset touch
     glob grep wc help read write append exec env open ls-table open-data save-data
 >;
 
@@ -338,7 +338,7 @@ method !native-path(Str $p --> Str) {
 method !help-index(--> Str) {
     q:to/HELP/
         Shell 日常命令:
-          cd pwd clear history set jobs which alias unalias config hook ls cat head tail echo
+          cd pwd clear history set jobs which alias unalias config hook explore ls cat head tail echo
           mkdir touch cp mv rm stat export unset glob grep wc help open
 
         Raku / 文件 API:
@@ -367,6 +367,7 @@ method usage(Str $cmd --> Str) {
         when 'unalias' { "用法: unalias name\n  删除别名" }
         when 'config' { "用法: config [get KEY|set KEY VALUE|unset KEY]\n  查看/修改会话配置" }
         when 'hook' { "用法: hook [add EVENT CODE|clear EVENT|run EVENT]\n  管理启动等事件 hook（写入配置）" }
+        when 'explore' { "用法: explore [路径]\n  分页查看上一格 Table，或从 JSON/CSV/目录加载" }
         when 'set' { "用法: set [-e|+e]\n  -e 失败时请求退出（errexit）；+e 关闭" }
         when 'jobs' { "用法: jobs\n  列出本会话通过 sys.spawn 启动的后台进程" }
         when 'ls' {

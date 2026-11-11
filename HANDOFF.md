@@ -1,4 +1,4 @@
-# Rakuish 交接文档（API v3，0.60.0）
+# Rakuish 交接文档（API v3，0.61.0）
 
 > 面向接手者。**想快速跑起来看 §2；想改代码看 §3–§5；提交前看 §6。**
 > 规格真值：[`SPEC.md`](SPEC.md) · 方向决策：[`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md)
@@ -53,6 +53,7 @@ lib/Rakuish/
   Data/Engine.rakumod    数据引擎角色（query/execute/tables/schema/close）
   Data/Engine/DuckDB.rakumod 可选 DuckDB 适配器（运行时 require DB::DuckDB）
   Data/Engine/SQLite.rakumod 可选 SQLite 适配器（运行时 require DB::SQLite）
+  Data/Pager.rakumod     结构化分页（explore 用；非 TTY 直接返回文本）
   DSL.rakumod            短 sub + bind-session + cmd/cmd-result 桥
   Command.rakumod        role Command / CommandSpec（→JSON Schema）/ 注册表
   REPL/Session.rakumod   REPL 会话：输入分类、配置/alias/hooks、`_`/`Out`、续行、渲染

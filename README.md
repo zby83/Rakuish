@@ -11,7 +11,7 @@
 > 数据引擎设计见 [`docs/DESIGN-DATA-ENGINE.md`](docs/DESIGN-DATA-ENGINE.md)，
 > 审计关闭状态见 [`docs/AUDIT-STATUS-2026-11-11.md`](docs/AUDIT-STATUS-2026-11-11.md)。
 
-当前版本：**`0.60.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.61.0`**（以 `META6.json` 为准，`api = 3`）。
 
 ---
 
@@ -239,6 +239,17 @@ ls **/*.rakumod
 类型由首行推断（`int` / `num` / `str` / `bool` / `datetime` / `list` / `map` / `any`），
 `select` / `where` / `join` 等操作会保留/合并类型；`$t.schema` 返回
 `name/type/nullable` 表。
+
+结构化分页：
+
+```text
+explore data.csv        # JSON/CSV → Table，按页查看
+explore docs/           # 目录 → ls-table
+ls --json .             # 产生 Table
+explore                 # 查看上一格
+```
+
+TTY 下用 `Enter` 翻页、`q` 退出；`RAKUISH_PAGER=never` 可关闭交互分页。
 
 ### `Rakuish::Data::Engine` —— DuckDB 分析引擎（0.40）
 

@@ -21,6 +21,8 @@ use Rakuish::Result;
 use Rakuish::Command;
 use Rakuish::DSL;
 use Rakuish::Data::Table;
+use Rakuish::Data::Pager;
+use Rakuish::Data;
 use Rakuish::REPL::Shell;
 use Rakuish::Incomplete;          # 纯 Raku 多行续行，设计 §5.1 允许复用
 use JSON::Fast;
@@ -259,6 +261,42 @@ method !cmd-hook(Str $raw --> Result) {
     }
     Result.new(:!ok, :code(2), :op<hook>,
                :err('用法: hook [add EVENT CODE|clear EVENT|run EVENT]'))
+}
+
+method !cmd-explore(Str $raw --> Result) {
+    my Str $arg = $raw.trim.substr(7).trim;
+    my $value;
+    if $arg.chars {
+        my $path = try { $!sys.resolve($arg) };
+        return Result.new(:!ok, :code(1), :op<explore>,
+                          :err("路径不存在: {$arg}")) unless $path.defined;
+        my $loaded = try {
+            $path.d
+                ?? $!sys.ls-table($arg)
+                !! Rakuish::Data::open-data($!sys, $arg)
+        };
+        return Result.new(:!ok, :code(1), :op<explore>,
+                          :err($!.message)) unless $loaded.defined;
+        $value = $loaded;
+    }
+    else {
+        $value = @!out.elems ?? @!out[*-1] !! Nil;
+        return Result.new(:!ok, :code(1), :op<explore>,
+                          :err('没有可探索的上一格结果')) unless $value.defined;
+    }
+
+    $value = Rakuish::Data::tableify($value)
+        if $value ~~ Hash | Positional && $value !~~ Rakuish::Data::Table;
+    return Result.new(:!ok, :code(1), :op<explore>,
+                      :err('explore 需要 Table / 可表格化的数据'))
+        unless $value ~~ Rakuish::Data::Table | Str;
+
+    my $pager = Rakuish::Data::Pager.new;
+    my Bool $tty = so try { $*IN.t };
+    $tty = False if (%*ENV<RAKUISH_PAGER> // '') eq 'never';
+    my Str $text = $pager.page($value, :interactive($tty));
+    Result.new(:ok, :op<explore>, :value($value),
+               :out($tty ?? '' !! $text));
 }
 
 # ── `!` 的 argv 分词：只处理空格与引号，元字符一律原样当参数 ──────────
@@ -645,6 +683,9 @@ method eval-line(Str $line --> Result) {
     }
     if $t.trim eq 'hook' || $t.trim.starts-with('hook ') {
         return self!cmd-hook($t);
+    }
+    if $t.trim eq 'explore' || $t.trim.starts-with('explore ') {
+        return self!cmd-explore($t);
     }
     # 历史替换只认整行 !! / !$ / !n；`!cmd` 仍是外部命令。
     if !$!expanding && $t.trim ~~ /^ '!' ('!' | '$' | '-'? \d+) $/ {

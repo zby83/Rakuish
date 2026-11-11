@@ -204,6 +204,11 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
 - deadline 在同步操作返回后检查；对不可取消的底层操作只能保证响应不晚于
   “操作结束 + 检查”，不伪造已中止。
 
+**V-149**：`explore` 结构化分页：
+- 无参数时探索上一格 Table；带路径时加载 JSON/CSV/目录为 Table。
+- TTY 下按页输出（Enter 下一页、q 退出）；非 TTY 直接返回完整文本。
+- `RAKUISH_PAGER=never` 强制非交互；不引入分页器第二套数据解释。
+
 **V-126**：REPL 对常见返回值做 shell 习惯的展示，而不是一律 `.raku`：
 
 | 返回值 | 展示 |
