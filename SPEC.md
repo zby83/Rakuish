@@ -128,10 +128,13 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
 - 不开放 `sql_exec` / DDL；未知 op 仍 404，策略拒绝是 403。
 
 **V-135**：资源与递归边界：
-- `ls` 递归结果超过 `Sys.max-entries`（默认 100000）抛 `X::Rakuish::Limit`。
+- `ls` 递归结果超过 `Sys.max-entries`（默认 100000）抛 `X::Rakuish::Limit`；
+  `cp -r` 在复制前预检源树条目数，超限直接拒绝。
 - `write` 的原子临时文件使用 `spurt(:exclusive)`，不再可预测地覆盖已有临时文件。
 - `!` 命令的未闭合引号直接返回 127，不把残片当 argv 执行。
 - `peach` 是 DSL 的并行 map，`:degree` 控制并发度，结果保序。
+- `glob` 支持 `*` / `?`（不跨 `/`）、`**/`、`foo/**/bar`、`foo/**`、
+  `[abc]` / `[a-z]` / `[!x]`、`{a,b}`。
 
 **V-136**：`Sys` 记录本会话 `spawn` 的后台任务：
 - `jobs` 返回 `Table`（id/status/exe/argv/started），REPL 有同名 shell 命令。

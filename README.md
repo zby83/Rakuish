@@ -10,7 +10,7 @@
 > 下一阶段路线见 [`docs/ROADMAP-2026-11-11.md`](docs/ROADMAP-2026-11-11.md)，
 > 数据引擎设计见 [`docs/DESIGN-DATA-ENGINE.md`](docs/DESIGN-DATA-ENGINE.md)。
 
-当前版本：**`0.47.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.48.0`**（以 `META6.json` 为准，`api = 3`）。
 
 ---
 
@@ -135,8 +135,8 @@ say $r.out if $r.ok;
 | 方法 | 说明 |
 |---|---|
 | `read` / `write` / `append` | 文本（`utf-8`）或 `:bin`；`write` 默认原子写 |
-| `ls` / `glob` / `stat` | 路径一律 `IO::Path`；`glob` 的 `*` 不跨目录分隔符 |
-| `rm` / `cp` / `mv` / `mkdir` | 返回 `Result`；`rm` 支持 `:recursive` / `:dry-run`，不跟随符号链接 |
+| `ls` / `glob` / `stat` | 路径一律 `IO::Path`；`glob` 支持 `*` / `?` / `**` / `foo/**/bar` / `[a-z]` / `{a,b}` |
+| `rm` / `cp` / `mv` / `mkdir` | 返回 `Result`；`rm` 支持 `:recursive` / `:dry-run`，不跟随符号链接；`cp -r` 有总条目上限 |
 | `exec` / `spawn` / `wait` / `cancel` | 只收 argv 数组；`Handle.stdout` / `.stderr` 是 `Channel.Supply` 真流式 |
 | `cd` / `get-env` / `set-env` / `env` | **会话级**：不 `chdir`、不改 `%*ENV` |
 | `resolve` | 词法归一化 + 中间 symlink canonical 校验，越界抛 `X::Rakuish::Sandbox` |

@@ -298,8 +298,23 @@ method cp($from, $to, Bool :$recursive = False,
         if $b.e && !$overwrite;
     X::Rakuish::Unsupported.new(:detail("Phase 1 不复制符号链接: {$a.Str}")).throw
         if $a.l;
+    if $recursive && $a.d {
+        my Int $entries = self!count-entries($a);
+        X::Rakuish::Limit.new(
+            :detail("复制条目超限: {$entries} > {$!max-entries} ({$a.Str})")
+        ).throw if $!max-entries > 0 && $entries > $!max-entries;
+    }
     my Int $n = self!copy-one($a, $b, :$recursive);
     Result.new(:ok, :op<cp>, :value($n))
+}
+
+method !count-entries(IO::Path $dir --> Int) {
+    my Int $n = 0;
+    for (try { $dir.dir } // ()) -> $c {
+        $n++;
+        $n += self!count-entries($c) if $c.d && !$c.l;
+    }
+    $n;
 }
 
 method !copy-one(IO::Path $a, IO::Path $b, Bool :$recursive --> Int) {
@@ -382,6 +397,25 @@ method !ensure-parent(IO::Path $d) {
 # 刻意不用动态正则：Raku 的 rx/<$rx-str>/ 会把插值文本当正则代码解析，
 # 模式里的 `/` 和 `.` 都会变成元字符（实测 `/` 直接编译失败）。
 # 这里用经典双指针回溯，行为确定、无注入面。
+method !class-match(Str $ch, Str $inside --> Bool) {
+    my Bool $neg = $inside.starts-with('!') || $inside.starts-with('^');
+    my Str $body = ($neg ?? $inside.substr(1) !! $inside);
+    my Bool $hit = False;
+    my @c = $body.comb;
+    my Int $i = 0;
+    while $i < @c.elems {
+        if $i + 2 < @c.elems && @c[$i + 1] eq '-' {
+            $hit = True if $ch.ord >= @c[$i].ord && $ch.ord <= @c[$i + 2].ord;
+            $i += 3;
+        }
+        else {
+            $hit = True if $ch eq @c[$i];
+            $i++;
+        }
+    }
+    $neg ?? !$hit !! $hit;
+}
+
 method !glob-match(Str $s, Str $pat --> Bool) {
     # globstar：**/ 匹配零个或多个目录段。
     if $pat eq '**' { return True }
@@ -397,6 +431,19 @@ method !glob-match(Str $s, Str $pat --> Bool) {
         }
         return False;
     }
+    # foo/**/bar：左侧按字面前缀匹配，剩余部分继续按 **/ 规则。
+    if $pat.contains('/**/') {
+        my Int $at = $pat.index('/**/');
+        my Str $left = $pat.substr(0, $at);
+        my Str $right = $pat.substr($at + 4);
+        return False unless $s.starts-with($left ~ '/');
+        return self!glob-match($s.substr($left.chars + 1), '**/' ~ $right);
+    }
+    # foo/**：匹配 foo 下任意深度。
+    if $pat.ends-with('/**') {
+        my Str $left = $pat.substr(0, $pat.chars - 3);
+        return $s.starts-with($left ~ '/');
+    }
 
     my @s = $s.comb;
     my @p = $pat.comb;
@@ -410,6 +457,15 @@ method !glob-match(Str $s, Str $pat --> Bool) {
             # 标准 glob：? 只匹配单个非分隔符字符
             return False if @s[$i] eq '/';
             $i++; $j++;
+        }
+        elsif $j < @p.elems && @p[$j] eq '[' {
+            my Int $end = $j + 1;
+            $end++ while $end < @p.elems && @p[$end] ne ']';
+            return False if $end >= @p.elems;
+            return False if @s[$i] eq '/';
+            my Str $inside = @p[($j + 1) ..^ $end].join('');
+            return False unless self!class-match(@s[$i], $inside);
+            $i++; $j = $end + 1;
         }
         elsif $j < @p.elems && @p[$j] eq @s[$i] {
             $i++; $j++;
@@ -434,15 +490,31 @@ method !glob-match(Str $s, Str $pat --> Bool) {
     $j == @p.elems
 }
 
+method !expand-braces(Str $pat --> List) {
+    my $open = $pat.index('{');
+    return ($pat,) unless $open.defined;
+    my $close = $pat.index('}', $open);
+    return ($pat,) unless $close.defined;
+    my Str $pre   = $pat.substr(0, $open);
+    my Str $inside = $pat.substr($open + 1, $close - $open - 1);
+    my Str $post  = $pat.substr($close + 1);
+    my @out;
+    for $inside.split(',') -> $alt {
+        @out.append(self!expand-braces($pre ~ $alt ~ $post));
+    }
+    @out.List;
+}
+
 method glob(Str $pattern, $root = '.', Bool :$all = False --> List) {
     my IO::Path $r = self!resolve($root);
     my Str $prefix = $r.Str.subst(:g, '\\', '/');
     $prefix ~= '/' unless $prefix.ends-with('/');
     my Str $pat = $pattern.subst(:g, '\\', '/');
+    my @patterns = self!expand-braces($pat);
 
     self.ls($root, :$all, :recursive).grep({
         my Str $s = .Str.subst(:g, '\\', '/');
         my Str $rel = $s.starts-with($prefix) ?? $s.substr($prefix.chars) !! $s;
-        self!glob-match($rel, $pat)
+        so @patterns.first({ self!glob-match($rel, $_) });
     }).List
 }

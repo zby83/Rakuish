@@ -117,6 +117,9 @@ throws-like { $sys.cp('a.txt', 'copy.txt') }, X::Rakuish::Exists,
 ok $sys.cp('a.txt', 'copy.txt', :overwrite).ok, 'cp :overwrite 成功';
 ok $sys.cp('sub', 'sub-copy', :recursive).ok, 'cp :recursive 复制目录树';
 ok $sys.read('sub-copy/deep/deep.txt') eq 'deep', '递归复制内容正确';
+my $tiny-cp = Rakuish::Sys::FS.new(:max-entries(1));
+throws-like { $tiny-cp.cp($base.add('sub'), $base.add('sub-copy2'), :recursive) },
+    X::Rakuish::Limit, 'cp -r 条目上限预检';
 
 ok $sys.mv('copy.txt', 'moved.txt').ok, 'mv 返回 ok';
 ok $base.add('moved.txt').e, 'mv 目标存在';
@@ -132,6 +135,11 @@ is $sys.glob('sub?deep.txt').elems, 0,
    'glob ? 不跨目录分隔符';
 ok $sys.glob('**/*.txt').grep(*.basename eq 'deep.txt').elems >= 1,
    'globstar **/ 匹配任意深度';
+ok $sys.glob('sub/**/deep.txt').elems >= 1, 'glob foo/**/bar';
+ok $sys.glob('**/*.{txt,md}').grep(*.basename eq 'deep.txt').elems >= 1,
+   'brace 展开';
+ok $sys.glob('sub/**/[d]eep.txt').grep(*.basename eq 'deep.txt').elems >= 1,
+   '字符集匹配';
 
 my $limited = Rakuish::Sys.new(:root($base), :cwd($base), :max-entries(2));
 throws-like { $limited.ls('.', :recursive) }, X::Rakuish::Limit,
