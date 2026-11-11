@@ -51,6 +51,7 @@ has Bool $.exit-requested is rw = False;
 has Int  $.exit-code      is rw = 0;
 has Bool $.interrupt-requested is rw = False;
 has Bool $.strict is rw = False;   # set -e 等价：失败格请求退出
+has Bool $!expanding = False;      # 防历史替换递归
 
 # ── 求值器内部状态 ───────────────────────────────────────────────────
 has Str $.accum is rw = '';      # 兼容旧字段；不再用于整份重 EVAL
@@ -446,6 +447,34 @@ method eval-line(Str $line --> Result) {
         return Result.new(:ok, :op<history>, :value(@!history.List), :out($text));
     }
 
+    # 历史替换只认整行 !! / !$ / !n；`!cmd` 仍是外部命令。
+    if !$!expanding && $t.trim ~~ /^ '!' ('!' | '$' | '-'? \d+) $/ {
+        return Result.new(:!ok, :code(127), :op<history>,
+                          :err('历史为空')) unless @!history.elems;
+        my Str $spec = $t.trim;
+        my Str $expanded;
+        if $spec eq '!!' {
+            $expanded = @!history[*-1];
+        }
+        elsif $spec eq '!$' {
+            $expanded = @!history[*-1].words.tail // '';
+        }
+        else {
+            my Int $n = $spec.substr(1).Int;
+            my Int $idx = $n < 0 ?? @!history.elems + $n !! $n - 1;
+            return Result.new(:!ok, :code(127), :op<history>,
+                              :err("没有历史项: {$spec}"))
+                unless $idx >= 0 && $idx < @!history.elems;
+            $expanded = @!history[$idx];
+        }
+        return Result.new(:!ok, :code(127), :op<history>,
+                          :err("历史项为空: {$spec}")) unless $expanded.chars;
+        $!expanding = True;
+        my $r = self.eval-line($expanded);
+        $!expanding = False;
+        return $r;
+    }
+
     # 1) `!` argv 便利入口。`!=` / `!~~` 是 Raku 运算符，仍按 Raku 求值。
     if $t.starts-with('!') {
         my Str $next = $t.chars > 1 ?? $t.substr(1, 1) !! '';
@@ -585,7 +614,7 @@ method render(Result $r --> Str) {
     @lines.push($r.out.chomp) if $r.out.chars;
     # Shell 薄层的 Result 也按普通值展示；exec 的 value 是审计 Hash，不能套。
     my constant SHELL-OPS = <
-        ls cat cd pwd clear rm mkdir cp mv stat echo head tail export unset touch glob shell history help jobs read
+        ls cat cd pwd clear rm mkdir cp mv stat echo head tail export unset touch glob shell history help jobs read which
     >;
     my Bool $value-op = $r.op eq 'eval' || $r.op (elem) SHELL-OPS;
     my Bool $shell-op = $r.op (elem) SHELL-OPS;

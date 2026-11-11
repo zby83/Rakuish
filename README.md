@@ -10,7 +10,7 @@
 > 下一阶段路线见 [`docs/ROADMAP-2026-11-11.md`](docs/ROADMAP-2026-11-11.md)，
 > 数据引擎设计见 [`docs/DESIGN-DATA-ENGINE.md`](docs/DESIGN-DATA-ENGINE.md)。
 
-当前版本：**`0.52.1`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.53.0`**（以 `META6.json` 为准，`api = 3`）。
 
 ---
 
@@ -62,7 +62,7 @@ rakuish> read('a.txt')            # 直接显示内容
 日常命令有 shell 习惯的薄层：`cd` / `cd -` / `pwd [-L|-P]` / `clear` / `history` /
 `ls [-a -l -h -F -R -t -S -r -d]` / `cat` / `read` / `head [-n N]` / `tail [-n N]` /
 `echo [-n]` / `mkdir [-p]` / `touch` / `cp [-r]` / `mv` / `rm [-r] [-f]` /
-`stat` / `export` / `unset` / `glob` / `grep [-inv]` / `wc [-lwc]`。
+`stat` / `export` / `unset` / `glob` / `grep [-inv]` / `wc [-lwc]` / `which`。
 每个命令支持 `--help`（或 `-?`）查看自己的用法；也可以 `help ls`。
 它只翻译这些命令，不是第二套 shell：管道、重定向、子 shell 不支持；
 参数里的 `$NAME` 按会话 env 展开，`~` 展开到家目录。
@@ -83,6 +83,19 @@ set +e     # 关闭
 
 `set -e` 对 shell 命令、`!` 外部命令和 Raku 求值失败同样生效；它在 REPL 里也是
 “下一个失败就退出”，不要和普通的交互式试错混用。
+
+历史替换与查找：
+
+```text
+!!        重跑上一条
+!3        重跑第 3 条
+!-1       重跑倒数第一条
+!$        重跑上一条的最后一个词
+help --find 读取
+which ls
+```
+
+`!cmd` 仍是外部命令；只有整行的 `!!` / `!$` / `!n` 才做历史替换。
 
 后台任务：
 

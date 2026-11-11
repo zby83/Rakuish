@@ -109,6 +109,16 @@ my $badcmd = $oo.eval-line('cmd("definitely-missing")');
 nok $badcmd.ok, 'cmd 失败不返回成功';
 like $badcmd.err, /'失败'/, 'cmd 失败有明确错误';
 
+# ── 历史替换 ─────────────────────────────────────────────────────────
+my $hs = Rakuish::REPL::Session.new(
+    sys => Rakuish::Sys.new(:root($side-dir), :cwd($side-dir)));
+is $hs.eval-line('3 + 4').value, 7, '历史替换前置';
+is $hs.eval-line('!!').value, 7, '!! 重跑上一条';
+is $hs.eval-line('5 + 6').value, 11, '历史替换第二条';
+is $hs.eval-line('!1').value, 7, '!1 取第 1 条';
+is $hs.eval-line('!$').value, 4, '!$ 取上一条最后参数';
+nok $hs.eval-line('!999').ok, '越界历史项报错';
+
 # ── shell 习惯的裸路径参数：cd .. / ls .. / stat . ─────────────────
 my $sd = $*TMPDIR.IO.add("rakuish-shellish-{$*PID}");
 my $sd-sub = $sd.add('sub'); mkdir $sd; mkdir $sd-sub;

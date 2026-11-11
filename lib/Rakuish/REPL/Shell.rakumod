@@ -16,7 +16,7 @@ has Rakuish::Sys $.sys is required;
 has IO::Path $.prev-cwd;
 
 my constant COMMANDS = <
-    cd pwd clear history set jobs ls cat rm mkdir cp mv stat echo head tail export unset touch
+    cd pwd clear history set jobs which ls cat rm mkdir cp mv stat echo head tail export unset touch
     glob grep wc help read write append exec env open ls-table open-data save-data
 >;
 
@@ -338,7 +338,7 @@ method !native-path(Str $p --> Str) {
 method !help-index(--> Str) {
     q:to/HELP/
         Shell 日常命令:
-          cd pwd clear history set jobs ls cat head tail echo
+          cd pwd clear history set jobs which ls cat head tail echo
           mkdir touch cp mv rm stat export unset glob grep wc help open
 
         Raku / 文件 API:
@@ -362,6 +362,7 @@ method usage(Str $cmd --> Str) {
         when 'pwd' { "用法: pwd [-L|-P]\n  显示当前会话目录（当前实现两种都等价）" }
         when 'clear' { "用法: clear\n  清屏；非 TTY 下不输出控制码" }
         when 'history' { "用法: history\n  显示本会话已执行的命令行（带编号）" }
+        when 'which' { "用法: which 命令\n  查 Shell 内置或 PATH 上的外部命令" }
         when 'set' { "用法: set [-e|+e]\n  -e 失败时请求退出（errexit）；+e 关闭" }
         when 'jobs' { "用法: jobs\n  列出本会话通过 sys.spawn 启动的后台进程" }
         when 'ls' {
@@ -714,7 +715,41 @@ method !cmd-open(@args --> Result) {
     self!ok('open', $data, :out($out));
 }
 
+method !cmd-which(@args --> Result) {
+    return self!err('which', '用法: which 命令') unless @args.elems == 1;
+    my Str $name = @args[0].Str;
+    if $name (elem) COMMANDS {
+        return self!ok('which', "shell: {$name}", :out("shell: {$name}"));
+    }
+    my Str $path = $!sys.env<PATH> // '';
+    my Str $sep = $*DISTRO.is-win ?? ';' !! ':';
+    my Str $suffix = $*DISTRO.is-win ?? '.exe' !! '';
+    for $path.split($sep) -> $dir {
+        next unless $dir.chars;
+        my $candidate = IO::Path.new($dir).add($name ~ $suffix);
+        if $candidate.e && ($candidate.x || $*DISTRO.is-win) {
+            return self!ok('which', $candidate.Str, :out($candidate.Str));
+        }
+    }
+    self!err('which', "未找到: {$name}");
+}
+
 method !cmd-help(@args --> Result) {
+    if @args.elems && @args[0].Str eq '--find' {
+        my Str $needle = @args.skip(1).map(*.Str).join(' ');
+        return self!err('help', '用法: help --find 文本') unless $needle.chars;
+        my @hits;
+        for COMMANDS.sort -> $c {
+            my Str $u = self.usage($c);
+            if $u.contains($needle) {
+                @hits.push($c);
+            }
+        }
+        my Str $out = @hits.elems
+            ?? @hits.map({ "{$_}\n" ~ self.usage($_) }).join("\n\n")
+            !! "没有匹配: {$needle}";
+        return self!ok('help', @hits.List, :out($out));
+    }
     return self!ok('help', '', :out(self!help-index)) unless @args.elems;
     my Str $cmd = @args[0].Str;
     my Str $usage = self.usage($cmd);
@@ -828,6 +863,7 @@ method handle(Str $line --> Result) {
         when 'wc'     { self!cmd-wc(@args) }
         when 'help'   { self!cmd-help(@args) }
         when 'jobs'   { self!cmd-jobs(@args) }
+        when 'which'  { self!cmd-which(@args) }
         when 'open'   { self!cmd-open(@args) }
         default       { Nil }
     }
