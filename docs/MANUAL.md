@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**0.64.0**（API v3）
+适用版本：**0.65.0**（API v3）
 
 本文是使用手册；规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
 [`HANDOFF.md`](../HANDOFF.md)。Rakuish 不是 bash 兼容层：**命令是 Raku，
@@ -108,10 +108,28 @@ _.where({ .<type> eq 'file' }).select('name').to-text
 Out[1]
 ```
 
-### 多行输入
+### 多行输入与声明持久
 
-括号 / 引号未闭合时进入续行；空行提交。`class` / `role` / `grammar` 的跨格持久
-仍是已知限制，纯 `sub` / `use` 会缓存。
+括号 / 引号未闭合时进入续行；空行提交。
+
+**纯声明格跨格持久**（0.65）：整格只写一个 `sub` / `use` / `class` / `role` /
+`grammar` 声明时，它会被缓存并在后续每格前置，下一格可直接使用：
+
+```raku
+class Box { has $.n; method twice { $!n * 2 } }
+Box.new(n => 21).twice            # 42
+role Tag { method tag { "T" } }
+class Tagged is Box does Tag { }
+Tagged.new(n => 5).twice          # 10
+grammar Digits { token TOP { \d+ } }
+Digits.parse('123').Bool          # True
+```
+
+机制是**只重放纯声明**，不重放任何执行语句；顶层类型声明统一改写成
+`my class` / `my role` / `my grammar`，避免装进 `GLOBAL` 后重放冲突。
+边界：混有其它语句的格、含 `BEGIN` / `INIT` 等 phaser 的格不缓存；
+持久的是**名字可见性，不是类型对象身份**（每格重放生成新 type object），
+`.^name` 会带外层包名。详见 SPEC V-124 / V-153。
 
 ### 行编辑
 
@@ -233,6 +251,29 @@ set +e     # 关闭
 - `~` 展开到 `$*HOME`
 - glob 由命令自己展开；不经过 shell
 - **不支持**：管道 `|`、重定向 `>`、子 shell、heredoc、`&&` 的 shell 语义
+
+#### glob 模式语法（0.65）
+
+`Sys.glob` / Raku `glob('...')` / `glob` 命令支持：
+
+| 写法 | 含义 |
+|---|---|
+| `*` / `?` | 不跨 `/` 的通配；`?` 只匹配一个非分隔符字符 |
+| `**/`、`foo/**/bar`、`foo/**` | 任意深度 |
+| `[abc]` / `[a-z]` / `[!x]` | 字符集（范围与取反） |
+| `{a,b}` / `{a,{b,c}}` | brace 展开，支持嵌套 |
+| `\` + `* ? [ ] { } , \` | 按字面匹配，不当元字符 |
+| 裸 `\` | 归一化为 `/`（Windows 路径兼容） |
+
+```raku
+glob('*.{txt,md}')        # txt / md 两类文件
+glob('{a,{b,c}}.txt')     # a.txt / b.txt / c.txt
+glob('\{a,b\}.txt')       # 名字就叫 {a,b}.txt 的文件
+```
+
+Shell 薄层（`ls` / `cat` / `rm` 等）的文件名参数**只展开 `* ?`**：含
+`{ } [ ]` 的参数会交回 Raku 求值（`glob` 命令除外），且 `!split` 会把 `\`
+当转义前缀吃掉。要用转义或嵌套 brace，请写 Raku `glob('...')`。
 
 ---
 
@@ -607,7 +648,9 @@ raku bin/rakuish-agent --root /work --token SECRET --mode tcp --serve \
 - 读写默认 1 MiB；`exec` 输出上限 1 MiB
 - `serve-once` 只处理一个连接；常驻多客户端请用 `--serve`（0.63）
 - 嵌套 `exit` 保持 Raku 进程语义；只有整行 `exit` / `exit N` 映射为会话退出
-- class/role/grammar 跨格持久未实现
+- 类型声明跨格只覆盖**纯声明格**：混合格、含 phaser 的格不缓存；
+  类型对象身份不跨格，`.^name` 带外层包名（SPEC V-153）
+- glob 完整语法在 `Sys.glob` / Raku `glob()` 层；Shell 薄层文件名参数只展开 `* ?`
 - Table 类型按值推断；混合列可能降为 `any`
 - Parquet 读写是显式授权的外部访问例外（`:allow-external`），Agent 不开放
 - `Table` 仍以物化为主；`:max-rows` / `batches` 只防止大结果一次进内存，

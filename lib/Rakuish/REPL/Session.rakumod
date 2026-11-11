@@ -430,6 +430,27 @@ method !scan-cell(Str $src --> Hash) {
                 $kw = $cand;
                 last;
             }
+            # 顶层类型声明必须留在词法作用域：裸 class/role/grammar 会被 EVAL
+            # 安装到 GLOBAL，跨格前置重放时触发 "Redeclaration of symbol"。
+            # 统一改写为 my；同时不能让下面的 %STATE 扫描把 my/our/state 剥掉
+            # （剥离只适用于带 sigil 的变量声明）。
+            if $kw.chars {
+                my Str $ahead = $rest.substr($kw.chars).trim-leading;
+                if $ahead ~~ /^ (class|role|grammar|subset|enum|constant) \s / {
+                    $out ~= 'my';
+                    $i += $kw.chars;
+                    $stmt-start = False;
+                    next;
+                }
+            }
+            my $tm = $kw.chars ?? Nil !! ($rest ~~ /^ (class|role|grammar) \s /);
+            if $tm {
+                my Str $tk = ~$tm[0];
+                $out ~= 'my ' ~ $tk;
+                $i += $tk.chars;
+                $stmt-start = False;
+                next;
+            }
             if $kw.chars {
                 my Int $j = $i + $kw.chars;
                 $j++ while $j < $n && @ch[$j] ~~ /\s/;
@@ -516,6 +537,8 @@ method !state-alias(Str $name --> Str) {
 
 # 只接受“纯声明格”：整个 cell 就是一个 sub/class/role/grammar 或 use。
 # 混有其它语句的 cell 不缓存，避免把副作用也带进后续格。
+# 编译期/运行期 phaser 也不缓存：prelude 每格前置重放一次，BEGIN/INIT/END
+# 之类的副作用会被反复执行；拒绝缓存后该格仍照常求值，只是不跨格持久。
 method !pure-decl(Str $src --> Hash) {
     my Str $t = $src.trim;
     return Nil unless $t.chars;
@@ -524,10 +547,15 @@ method !pure-decl(Str $src --> Hash) {
         return %( key => "use:$t", src => $t );
     }
 
-    my $m = $t ~~ /^ (multi\s+)? sub \s+ (\S+)/;
+    for <BEGIN INIT CHECK END START FIRST> -> $phaser {
+        return Nil if $t ~~ / << $phaser >> /;
+    }
+
+    my $m = $t ~~ /^ [multi \s+]? [my \s+]? (sub|class|role|grammar) \s+ (\S+) /;
     return Nil unless $m;
-    my Str $kind = 'sub';
-    my Str $name = ~$m[1];
+    my Str $kind = ~$m[0];
+    my Str $name = (~$m[1]).subst(/<[{;(]>.*$/, '');
+    return Nil unless $name.chars;
     my Int $open = $t.index('{');
     return Nil unless $open.defined;
 
@@ -560,9 +588,11 @@ method !pure-decl(Str $src --> Hash) {
         $i++;
     }
     return Nil if $close < 0;
-    return Nil if $t.substr($close + 1).trim.chars;
+    my Str $tail = $t.substr($close + 1).trim;
+    return Nil if $tail.chars && $tail ne ';';
 
-    %( key => "{$kind}:{$name}", src => $t );
+    %( key => "{$kind}:{$name}", src => $t, :name($name),
+       is-type => ($kind eq 'class' || $kind eq 'role' || $kind eq 'grammar') );
 }
 
 # ── Raku 求值：只执行当前格；顶层声明用 %STATE / @decls 持久化 ──────
@@ -577,10 +607,27 @@ method !remember(Result $r --> Nil) {
 method !eval-raku(Str $src --> Result) {
     my %scanned = self!scan-cell($src);
     my @new-names = %scanned<names>.List;
-    my %decl = self!pure-decl($src) // %();
+    my Str $cell-code = %scanned<code>;
+    my %decl = self!pure-decl($cell-code) // %();
+    my Bool $is-type = so %decl<is-type>;
 
-    # 同名声明：先移除旧版本，避免 prelude 与当前 cell 冲突。
-    @!decls = @!decls.grep({ .<key> ne %decl<key> }) if %decl<key>;
+    # 声明进入 prelude 的方式：
+    #   · sub / use：当前 cell 自己声明，成功后按原位插回缓存；
+    #   · class / role / grammar：直接原位替换缓存，当前 cell 只引用类型名。
+    #     否则重定义被继承的类型时，依赖它的声明会排在它前面（编译失败）。
+    my Int $slot = -1;
+    my @saved-decls = @!decls.List;
+    if %decl<key> {
+        $slot = @!decls.first({ .<key> eq %decl<key> }, :k) // -1;
+        if $is-type {
+            if $slot >= 0 { @!decls[$slot] = %decl }
+            else          { @!decls.push(%decl) }
+            $cell-code = %decl<name>;
+        }
+        elsif $slot >= 0 {
+            @!decls = @!decls.grep({ .<key> ne %decl<key> }).List;
+        }
+    }
 
     for @new-names -> $name {
         next if %!state{$name}:exists;
@@ -601,7 +648,7 @@ method !eval-raku(Str $src --> Result) {
     }
     my Str $code = @prelude.join("\n")
         ~ (@prelude.elems ?? "\n" !! '')
-        ~ %scanned<code>;
+        ~ $cell-code;
 
     my $cap  = CapturingOut.new;
     my $t0   = now;
@@ -612,7 +659,13 @@ method !eval-raku(Str $src --> Result) {
     my @out  = (Any, |@!out);
 
     {
-        CATCH { default { $ok = False; $err = .message } }
+        # 少数编译期异常的 .message 是未定义值；直接塞进 Str 容器会打印
+        # "Use of uninitialized value" 警告，污染 REPL 输出。
+        CATCH { default {
+            $ok = False;
+            my $msg = .message;
+            $err = ($msg.defined ?? $msg.Str !! (.gist // .^name // 'Raku 求值失败').Str);
+        } }
         # 无 sigil 词法绑定：EVAL 里可直接写 sys.read(...) / repl.history /
         # registry.names（实测 MoarVM 上 EVAL 能看到调用处的词法绑定）。
         my \sys      = $!sys;
@@ -631,12 +684,23 @@ method !eval-raku(Str $src --> Result) {
     $!shown = $all.chars;
 
     if $ok {
-        @!decls.push(%decl) if %decl<key>;
+        if %decl<key> && !$is-type {
+            if $slot >= 0 && $slot <= @!decls.elems {
+                @!decls.splice($slot, 0, %decl);
+            }
+            else {
+                @!decls.push(%decl);
+            }
+        }
         $!accum = $src;
         $!index = $!index + 1;
         @!history.push($src);
         # 耗时由入口 note-timing() 统一记录（覆盖 shell / ! / Raku 三类格），
         # 这里不再重复推入，否则 perf 报表会出现双倍条目。
+    }
+    else {
+        # 声明格求值失败时回滚，不能把上一格可用的旧声明弄丢。
+        @!decls = @saved-decls.List if %decl<key>;
     }
     my $res = Result.new(:ok($ok), :code($ok ?? 0 !! 1), :value($value),
                          :out($all), :err($err), :op<eval>,

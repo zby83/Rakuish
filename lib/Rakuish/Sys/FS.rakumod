@@ -399,26 +399,67 @@ method !ensure-parent(IO::Path $d) {
     for @chain.reverse -> $x { try $x.mkdir }
 }
 
-# ── glob（Phase 1 基础版：* 与 ?；** / 字符集 / brace 留给 Phase 2）────
+# ── glob（* ? **/ [a-z] {a,{b,c}} 与反斜杠转义）──────────────────────
 # 模式匹配的是**相对 root 的路径**，且 * 不跨目录分隔符（标准 glob 语义）。
 #
 # 刻意不用动态正则：Raku 的 rx/<$rx-str>/ 会把插值文本当正则代码解析，
 # 模式里的 `/` 和 `.` 都会变成元字符（实测 `/` 直接编译失败）。
 # 这里用经典双指针回溯，行为确定、无注入面。
+#
+# 转义：'\' + 元字符（* ? [ ] { } , \）按字面量匹配，先编码成 GLOB-ESC
+# 加该字符，避免后续 brace 展开 / 通配符匹配把它们当语法。裸 '\' 仍按
+# Windows 路径分隔符归一化为 '/'，保持既有兼容。
+my constant GLOB-ESC  = "\x[E000]";        # 私用区哨兵：其后一字符是字面量
+my constant GLOB-META = '*?[]{},\\';
+
+method !normalize-pattern(Str $pattern --> Str) {
+    my @c = $pattern.comb;
+    my Str $out = '';
+    my Int $i = 0;
+    while $i < @c.elems {
+        if @c[$i] eq '\\' {
+            if $i + 1 < @c.elems && GLOB-META.contains(@c[$i + 1]) {
+                # '\\' 归一化成 '/'（路径分隔符语义），其余保留被转义字符
+                $out ~= GLOB-ESC ~ (@c[$i + 1] eq '\\' ?? '/' !! @c[$i + 1]);
+                $i += 2;
+            }
+            else {
+                $out ~= '/';
+                $i++;
+            }
+        }
+        else {
+            $out ~= @c[$i];
+            $i++;
+        }
+    }
+    $out
+}
+
 method !class-match(Str $ch, Str $inside --> Bool) {
     my Bool $neg = $inside.starts-with('!') || $inside.starts-with('^');
     my Str $body = ($neg ?? $inside.substr(1) !! $inside);
     my Bool $hit = False;
     my @c = $body.comb;
+    my Int $n = @c.elems;
     my Int $i = 0;
-    while $i < @c.elems {
-        if $i + 2 < @c.elems && @c[$i + 1] eq '-' {
-            $hit = True if $ch.ord >= @c[$i].ord && $ch.ord <= @c[$i + 2].ord;
-            $i += 3;
+    while $i < $n {
+        my Bool $esc = @c[$i] eq GLOB-ESC;
+        my Str $lo = $esc ?? ($i + 1 < $n ?? @c[$i + 1] !! '') !! @c[$i];
+        my Int $step = $esc ?? 2 !! 1;
+        if $lo eq '' { $i += $step; next }
+        my Int $dash = $i + $step;
+        if $dash + 1 < $n && @c[$dash] eq '-' {
+            my Int $k = $dash + 1;
+            my Bool $hi-esc = @c[$k] eq GLOB-ESC;
+            my Str $hi = $hi-esc ?? ($k + 1 < $n ?? @c[$k + 1] !! '') !! @c[$k];
+            $hit = True if $hi.chars
+                && $ch.ord >= $lo.ord && $ch.ord <= $hi.ord;
+            $i = $k + ($hi-esc ?? 2 !! 1);
         }
         else {
-            $hit = True if $ch eq @c[$i];
-            $i++;
+            $hit = True if $ch eq $lo;
+            $i += $step;
         }
     }
     $neg ?? !$hit !! $hit;
@@ -461,14 +502,21 @@ method !glob-match(Str $s, Str $pat --> Bool) {
     my Int $mark = 0;
 
     while $i < @s.elems {
-        if $j < @p.elems && @p[$j] eq '?' {
+        if $j < @p.elems && @p[$j] eq GLOB-ESC {
+            # 转义过的元字符：按字面量匹配，不参与通配
+            return False if $j + 1 >= @p.elems || @s[$i] ne @p[$j + 1];
+            $i++; $j += 2;
+        }
+        elsif $j < @p.elems && @p[$j] eq '?' {
             # 标准 glob：? 只匹配单个非分隔符字符
             return False if @s[$i] eq '/';
             $i++; $j++;
         }
         elsif $j < @p.elems && @p[$j] eq '[' {
             my Int $end = $j + 1;
-            $end++ while $end < @p.elems && @p[$end] ne ']';
+            while $end < @p.elems && @p[$end] ne ']' {
+                $end += (@p[$end] eq GLOB-ESC ?? 2 !! 1);
+            }
             return False if $end >= @p.elems;
             return False if @s[$i] eq '/';
             my Str $inside = @p[($j + 1) ..^ $end].join('');
@@ -498,26 +546,54 @@ method !glob-match(Str $s, Str $pat --> Bool) {
     $j == @p.elems
 }
 
+# brace 展开：按字符扫描，支持嵌套 {a,{b,c}}、转义 \{ \} \, ，
+# 且只在最外层深度为 1 的逗号上切分。哨兵后的字符一律跳过。
 method !expand-braces(Str $pat --> List) {
-    my $open = $pat.index('{');
-    return ($pat,) unless $open.defined;
-    my $close = $pat.index('}', $open);
-    return ($pat,) unless $close.defined;
-    my Str $pre   = $pat.substr(0, $open);
-    my Str $inside = $pat.substr($open + 1, $close - $open - 1);
-    my Str $post  = $pat.substr($close + 1);
+    my @c = $pat.comb;
+    my Int $n = @c.elems;
+    my Int $open = -1;
+    my Int $i = 0;
+    while $i < $n {
+        if @c[$i] eq GLOB-ESC { $i += 2; next }
+        if @c[$i] eq '{' { $open = $i; last }
+        $i++;
+    }
+    return ($pat,) if $open < 0;
+
+    my Int $depth = 1;
+    my Int $j = $open + 1;
+    my Int $start = $j;
+    my @alts;
+    while $j < $n {
+        if @c[$j] eq GLOB-ESC { $j += 2; next }
+        if @c[$j] eq '{' { $depth++ }
+        elsif @c[$j] eq '}' {
+            $depth--;
+            last if $depth == 0;
+        }
+        elsif @c[$j] eq ',' && $depth == 1 {
+            @alts.push(@c[$start ..^ $j].join(''));
+            $start = $j + 1;
+        }
+        $j++;
+    }
+    return ($pat,) if $depth != 0;      # 未闭合 brace：整串按字面处理
+
+    @alts.push(@c[$start ..^ $j].join(''));
+    my Str $pre  = @c[0 ..^ $open].join('');
+    my Str $post = @c[$j + 1 ..^ $n].join('');
     my @out;
-    for $inside.split(',') -> $alt {
+    for @alts -> $alt {
         @out.append(self!expand-braces($pre ~ $alt ~ $post));
     }
-    @out.List;
+    @out.unique.List
 }
 
 method glob(Str $pattern, $root = '.', Bool :$all = False --> List) {
     my IO::Path $r = self!resolve($root);
     my Str $prefix = $r.Str.subst(:g, '\\', '/');
     $prefix ~= '/' unless $prefix.ends-with('/');
-    my Str $pat = $pattern.subst(:g, '\\', '/');
+    my Str $pat = self!normalize-pattern($pattern);
     my @patterns = self!expand-braces($pat);
 
     self.ls($root, :$all, :recursive).grep({

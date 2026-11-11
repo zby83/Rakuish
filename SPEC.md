@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.64.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.65.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -73,8 +73,8 @@ say $r.out.lines.grep(*.contains('.md'));
 
 **V-124**：多行续行用纯 Raku 的括号平衡判定；跨格顶层 `my` / `our` / `state`
 由只读扫描器转成 `%STATE` 别名，**每格只 EVAL 当前源码，不重放历史副作用**。
-嵌套块里的 `my` 仍是块内局部；纯 `sub` / `use` 声明格会缓存并在后续格前置，
-`class` / `role` / `grammar` 的跨格持久不在状态层内。stdout 直接回显当前格输出，
+嵌套块里的 `my` 仍是块内局部；纯 `sub` / `use` / `class` / `role` / `grammar`
+声明格会缓存并在后续格前置（机制与边界见 V-153）。stdout 直接回显当前格输出，
 不打印历史重复内容。
 
 > 历史实现（0.35.2 及以前）靠累积整份源码重 EVAL 保留 `my`，会把上一格的
@@ -145,7 +145,8 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
 - `!` 命令的未闭合引号直接返回 127，不把残片当 argv 执行。
 - `peach` 是 DSL 的并行 map，`:degree` 控制并发度，结果保序。
 - `glob` 支持 `*` / `?`（不跨 `/`）、`**/`、`foo/**/bar`、`foo/**`、
-  `[abc]` / `[a-z]` / `[!x]`、`{a,b}`。
+  `[abc]` / `[a-z]` / `[!x]`、`{a,b}` 与嵌套 `{a,{b,c}}`；`\` + 元字符
+  （`* ? [ ] { } , \`）按字面匹配，裸 `\` 归一化为 `/`（V-153）。
 
 **V-136**：`Sys` 记录本会话 `spawn` 的后台任务：
 - `jobs` 返回 `Table`（id/status/exe/argv/started），REPL 有同名 shell 命令。
@@ -257,6 +258,25 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
   `X::Rakuish::V3` 子类原样抛，不泄漏驱动堆栈。
 - 测试：`t/17-data-parquet.t`（Parquet 往返、默认拒绝、root 校验、
   LIMIT 下推、分批、渲染上限、错误统一、Agent 白名单）。
+
+**V-153**：类型声明跨格与 glob 完整语法（0.65）：
+
+- 纯声明格（`sub` / `use` / `class` / `role` / `grammar`）缓存进 `@decls`，
+  每格前置重放**只重放声明**，不重放任何执行语句（V-124 红线不变）。
+- 顶层类型声明统一改写为 `my class` / `my role` / `my grammar`：裸声明在
+  `EVAL` 里会装进 `GLOBAL`，跨格前置重放时触发 `Redeclaration of symbol`。
+  代价是 `.^name` 带外层包名（`Rakuish::REPL::Session::Foo`），短名仍可解析；
+  持久的是**名字可见性，不是类型对象身份**（每格重放生成新 type object）。
+- 类型声明在缓存中**原位替换**（不是移除后追加），保证 `role R` →
+  `class C does R` 的依赖顺序在重定义后仍成立；声明求值失败时回滚缓存。
+- 含 `BEGIN` / `INIT` / `CHECK` / `END` / `START` / `FIRST` 的声明格**不缓存**，
+  避免 phaser 副作用每格重放；该格仍照常求值。混有其它语句的格不缓存。
+- glob：`\` + 元字符按字面匹配；嵌套 brace 按最外层逗号切分；字符集支持
+  转义的 `]` / `-`；未闭合 brace 按字面处理；裸 `\` 仍归一化为 `/`。
+- Shell 薄层只展开 `* ?`：含 `{ } [ ]` 的参数交回 Raku（`glob` 命令除外），
+  且 `!split` 会把 `\` 当转义前缀吃掉；完整语法请用 Raku `glob('...')`。
+- 测试：`t/18-repl-types-glob.t`（50 断言：三类声明、重定义顺序、副作用不
+  重放、失败回滚、转义 / 嵌套 brace / 字符集 / Shell 入口）。
 
 **V-126**：REPL 对常见返回值做 shell 习惯的展示，而不是一律 `.raku`：
 
@@ -416,8 +436,8 @@ exec 白名单的绝对路径必须 canonicalize 后精确匹配，不能只比 
 |---|---|---|
 | V-901 | bash / POSIX 语法（管道、重定向、变量展开、glob、heredoc、`&&` 短路语义、`$?`） | 永不支持；用 Raku 表达 |
 | V-902 | `%magic` 分流、auto-shell 回退、反引号 shellq | 已删除（Phase 3） |
-| V-903 | glob 转义、brace 嵌套等剩余完整语法 | 后续；当前支持 V-135 列出的集合 |
-| V-904 | `class` / `role` / `grammar` 的跨格持久 | 后续；纯 `sub` / `use` 已缓存 |
+| V-903 | glob 转义、brace 嵌套等剩余完整语法 | 已实现（0.65，V-153）；Shell 薄层文件名参数仍只展开 `* ?` |
+| V-904 | `class` / `role` / `grammar` 的跨格持久 | 已实现（0.65，V-153）；类型对象身份不跨格 |
 
 ---
 

@@ -105,6 +105,9 @@ method !is-glob(Str $s --> Bool) {
 }
 
 # shell 的 glob 展开；没有匹配时保留原 token（与 shell 一致）。
+# 注意：这里只处理 * / ?。brace、字符集、反斜杠转义属于 Sys.glob 的
+# 模式语法（见 t/18），Shell 薄层不猜参数：含 { } [ ] 的参数会交回 Raku，
+# 且 !split 会把 '\' 当转义前缀吃掉。要用完整语法请写 Raku glob('...')。
 method !expand-globs(@args --> List) {
     my @out;
     for @args -> $a {
@@ -402,7 +405,11 @@ method usage(Str $cmd --> Str) {
         when 'stat' { "用法: stat 路径\n  显示 path/type/size/mode/modified" }
         when 'export' { "用法: export KEY=VALUE...\n  写入会话 env" }
         when 'unset' { "用法: unset KEY...\n  删除会话 env 变量" }
-        when 'glob' { "用法: glob 模式 [目录]\n  * 不跨目录；? 只匹配单个非分隔符" }
+        when 'glob' {
+            '用法: glob 模式 [目录]' ~ "\n"
+              ~ '  * 不跨目录；? 单字符；**/ 任意深度；[a-z] 字符集；{a,{b,c}} 嵌套 brace' ~ "\n"
+              ~ '  反斜杠转义请写 Raku glob(...)；Shell 薄层会把 \ 当转义前缀吃掉'
+        }
         when 'grep' { "用法: grep [-inv] [-F|-E] 模式 文件...\n  -i 忽略大小写\n  -n 行号\n  -v 反向匹配\n  -F 字面量，-E 正则（默认）" }
         when 'wc' { "用法: wc [-l] [-w] [-c] 文件...\n  -l 行数，-w 词数，-c 字符数" }
         when 'read' { "用法: read 文件...\n  原样读取文本文件（与 cat 同源；二进制请用 sys.read :bin）" }
@@ -847,11 +854,19 @@ method handle(Str $line --> Result) {
         return self!err('shell', '不支持管道/重定向；用 ! 交给外部 argv 程序');
     }
 
-    # 带 Raku 变量/表达式/元字符的参数不猜，交回 Raku。
+    # 带 Raku 变量/表达式的参数不猜，交回 Raku。
     # grep 的模式允许正则元字符，作为字面匹配传给 grep。
     if $cmd ne 'export' && $cmd ne 'grep'
        && @args.elems
-       && @args.grep({ .Str ~~ /<[$@%&()\[\]{};|<>]>/ }).elems {
+       && @args.grep({ .Str ~~ /<[$@%&();|<>]>/ }).elems {
+        return Nil;
+    }
+    # { } [ ] 对 glob 命令是模式语法（嵌套 brace / 字符集）；其它命令仍交回
+    # Raku，避免把 { ... } 当哈希或块误解析。反斜杠转义请写 Raku glob('...')，
+    # 因为 !split 会把 '\' 当转义前缀吃掉。
+    if $cmd ne 'glob' && $cmd ne 'export' && $cmd ne 'grep'
+       && @args.elems
+       && @args.grep({ .Str ~~ /<[\[\]{}]>/ }).elems {
         return Nil;
     }
 

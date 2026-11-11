@@ -13,7 +13,7 @@
 > 审计关闭状态见 [`docs/AUDIT-STATUS-2026-11-11.md`](docs/AUDIT-STATUS-2026-11-11.md)，
 > **完整使用手册见 [`docs/MANUAL.md`](docs/MANUAL.md)**。
 
-当前版本：**`0.64.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.65.0`**（以 `META6.json` 为准，`api = 3`）。
 
 ---
 
@@ -72,6 +72,10 @@ rakuish> read('a.txt')            # 直接显示内容
 
 **没有** auto-shell：裸打 `git status` 会得到 Raku 的「未声明例程」编译错误——
 这正是设计目标，输入落到哪一层永远明确。
+
+**纯声明格跨格持久**（0.65）：`class` / `role` / `grammar` / `sub` / `use`
+单独成格时，后续格可直接使用；混合语句格不缓存。glob 支持反斜杠转义与
+嵌套 brace：`glob('{a,{b,c}}.txt')`、`glob('\{a,b\}.txt')`。边界见 SPEC V-153。
 
 TTY 下使用 `Terminal::LineEditor`：Up/Down 翻历史、Ctrl-R 搜索、Ctrl-A/E 行首行尾、
 Ctrl-D 退出，Tab 补全命令名、路径和 `help <命令>`；历史保存在 `~/.rakuish-history`。
@@ -440,7 +444,7 @@ bin/rakuish            唯一入口：REPL / -e / 脚本 / --agent 转发
 bin/rakuish-agent      Agent 入口（JSONL / TCP）
 lib/Rakuish/
   Sys.rakumod          会话对象：cwd / env / root / resolve / try-op
-  Sys/FS.rakumod       文件 API（read/write/ls/stat/rm/cp/mv/mkdir/glob）
+  Sys/FS.rakumod       文件 API（read/write/ls/stat/rm/cp/mv/mkdir/glob：转义/嵌套 brace）
   Sys/Proc.rakumod     进程 API（exec/spawn/wait/cancel，argv-only）
   Result.rakumod       Result / Stat / WriteResult / 异常族
   Result/Renderer.rakumod  多格式渲染（text/json/markdown）
@@ -452,13 +456,13 @@ lib/Rakuish/
   DSL.rakumod          短 sub + 会话绑定 + cmd 桥
   Command.rakumod      Command 协议 / CommandSpec / 注册表
   REPL/Chrome.rakumod  banner/prompt/颜色/耗时格式化（纯展示层）
-  REPL/Session.rakumod REPL 会话：求值、续行、渲染、`_`/`Out`、配置/hooks
+  REPL/Session.rakumod REPL 会话：求值、续行、渲染、`_`/`Out`、声明持久、配置/hooks
   REPL/Shell.rakumod   日常命令薄层（cd/ls/cat/rm/...，只翻译成 Sys 调用）
   Sandbox.rakumod      op 白名单 / token / exec 白名单 / 上限 / 审计
   Agent.rakumod        类型化 op 处理器（不碰网络）
   Agent/Server.rakumod 传输层（JSONL / TCP / 常驻多客户端）
   Incomplete.rakumod   纯 Raku 的多行续行判定
-t/01…17                语义、入口、日常 shell 观感、数据层、分页、界面与计时、Agent、Parquet（双平台）
+t/01…18                语义、入口、shell 观感、数据层、分页、界面与计时、Agent、Parquet、类型持久/glob（双平台）
 t/51 / t/52            元数据护栏、全模块 require 冒烟
 ```
 

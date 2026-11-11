@@ -1,6 +1,6 @@
 # Rakuish 交接文档
 
-- **版本**：`0.64.0`（API v3）
+- **版本**：`0.65.0`（API v3）
 - **日期**：2026-11-11
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → [`docs/ADR-0002-agent-serve.md`](docs/ADR-0002-agent-serve.md)
@@ -21,7 +21,7 @@ Rakuish 是一个 **Raku 原生的命令、脚本与数据环境**：
 
 ---
 
-## 2. 当前基线（0.64.0）
+## 2. 当前基线（0.65.0）
 
 ```bash
 git clone <repo>
@@ -29,12 +29,12 @@ cd rakuish
 raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # 全套
 zef install . --force-install
-rakuish --version            # 0.64.0
+rakuish --version            # 0.65.0
 ```
 
 | 项 | 当前值 |
 |---|---|
-| Windows 测试 | 19 个文件 / 977 条断言 |
+| Windows 测试 | 20 个文件 / 1027 条断言 |
 | Linux 测试 | `run-all.sh` 问题总数 0 |
 | `META6.api` | 3 |
 | 模块 provides | 20 |
@@ -94,12 +94,16 @@ lib/Rakuish/
 REPL 不重放历史。每格：
 
 1. 扫描当前源码的顶层 `my/our/state`，转成 `%STATE` 别名；
-2. 缓存纯 `sub` / `use` 声明；
-3. 只 EVAL **当前格**；
-4. 成功值进入 `@!out`，供 `_` / `Out[n]`。
+2. 顶层 `class` / `role` / `grammar` 统一改写成 `my class` / `my role` /
+   `my grammar`，避免 `EVAL` 把包装进 `GLOBAL` 导致重放时 Redeclaration；
+3. 缓存纯 `sub` / `use` / `class` / `role` / `grammar` 声明格；类型声明
+   **原位替换**缓存以保持继承/组合的依赖顺序，失败时回滚；含 phaser 或
+   混有其它语句的格不缓存；
+4. 只 EVAL **当前格 + 纯声明 prelude**，绝不重放执行语句；
+5. 成功值进入 `@!out`，供 `_` / `Out[n]`。
 
-`class` / `role` / `grammar` 的跨格持久尚未实现；不要通过“重放整份历史”来修，
-会重新引入 P0-1 的副作用问题。
+不要通过“重放整份历史”来修任何状态问题，会重新引入 P0-1 的副作用问题。
+持久的是**名字可见性，不是类型对象身份**（SPEC V-153）。
 
 ---
 
@@ -193,8 +197,10 @@ Parser → AST → Executor → Builtin
 以下是下一任接手者应该知道的真实弱点：
 
 1. **REPL 状态扫描器是权宜方案**
-   - 只支持顶层 `my/our/state` 与纯 `sub/use`；`class/role/grammar` 不持久。
-   - 持久编译器/常驻 cell 服务是更彻底的方案，但工程量大；不要用“重放历史”补。
+   - 顶层 `my/our/state` 与纯声明格（含 `class/role/grammar`）可跨格；混合格、
+     嵌套块内声明、含 phaser 的声明仍不持久。
+   - 类型声明每格前置重放，生成**新** type object：对象身份不跨格，`.^name`
+     带外层包名。持久编译器/常驻 cell 服务是更彻底的方案，但工程量大。
 2. **Shell 薄层是影子 API**
    - `ls/read/...` 在 `Sys` 之上又有一套参数解析；要持续防止两套语义漂移。
    - 新命令应先问：这是 `Sys` API，还是 Shell 观感？不要两边都加。
@@ -218,8 +224,8 @@ Parser → AST → Executor → Builtin
 ### 5.3 建议的方向
 
 - **保留 v3 底座**，不要回退到 bash/parser；
-- 若继续投入，优先级是 **OS 级可取消 worker（0.67 候选）/ Parquet / 惰性 Cursor**，
-  不是再加 shell flag；
+- 若继续投入，优先级是 **OS 级可取消 worker（0.67 候选）/ 流式 Cursor /
+  Vi/hints 与插件机制**，不是再加 shell flag；
 - REPL 若要彻底解决状态，做 **持久求值器**，而不是历史重放；
 - 不要为了“像 shell”恢复 `%magic` 或 auto-shell。
 
@@ -281,8 +287,8 @@ Parser → AST → Executor → Builtin
 | `Data/Pager.rakumod` | 分页 | 非 TTY 返回文本 |
 | `DSL.rakumod` | 短 sub / cmd | 不引第二套语法 |
 | `REPL/Chrome.rakumod` | banner/prompt/颜色/耗时格式 | 纯展示，不求值、不解析输入 |
-| `REPL/Session.rakumod` | 输入分类/EVAL/渲染 | 不重放历史；动态 `$*RAKUISH-SYS` |
-| `REPL/Shell.rakumod` | shell 观感 | 只翻译成 Sys |
+| `REPL/Session.rakumod` | 输入分类/EVAL/渲染 | 不重放历史；顶层类型词法化；动态 `$*RAKUISH-SYS` |
+| `REPL/Shell.rakumod` | shell 观感 | 只翻译成 Sys；文件名参数只展开 `* ?` |
 | `Sandbox.rakumod` | 安全策略 | 默认拒绝 |
 | `Agent.rakumod` | op 分派 | 无 eval；审计 |
 | `Agent/Server.rakumod` | 传输（JSONL / serve-once / serve 常驻） | 只绑 127.0.0.1；idle timeout；每连接独立 Agent |
@@ -294,7 +300,8 @@ Parser → AST → Executor → Builtin
 - `t/05` REPL、`t/06` Agent/Sandbox、`t/07` 入口；
 - `t/08` 渲染、`t/09` 展示、`t/10` Shell、`t/11` Table；
 - `t/12` DuckDB、`t/13` SQLite、`t/14` explore、`t/15` 界面与计时、
-  `t/16` 常驻多客户端 / 请求取消、`t/17` Parquet / 大结果；
+  `t/16` 常驻多客户端 / 请求取消、`t/17` Parquet / 大结果、
+  `t/18` 类型声明跨格 / glob 转义与嵌套 brace；
 - `t/51` provides/版本、`t/52` 全模块加载。
 
 ---
@@ -333,8 +340,8 @@ zef install . --force-install
 | Agent OS 级硬取消 | 0.63 起 deadline 即时 504，但 Raku 线程不可强杀 | 不可取消的文件 I/O 仍在后台跑完 |
 | 多客户端 daemon | `--serve` 常驻 + 连接数上限（0.63） | 无开机自启 / 速率限制 / 跨进程 Engine |
 | Table 大结果 | LIMIT 下推 / batches / 渲染上限，Table 仍物化 | 流式 Cursor 未实现 |
-| `class/role/grammar` 跨格 | 不持久 | REPL 限制 |
-| glob 转义/嵌套 brace | 未实现 | 边界语法 |
+| `class/role/grammar` 跨格 | 纯声明格可持久（0.65） | 混合格 / 类型对象身份仍受限 |
+| glob 转义/嵌套 brace | 已实现（0.65，`Sys.glob` / Raku `glob()`） | Shell 薄层文件名参数只展开 `* ?` |
 | OS 隔离 | 同用户文件策略 | 不是容器级安全 |
 | Windows 时间戳 | 可能 1969 | 已如实降级 |
 | SQLite 连接并发 | 单连接 | 单写者 |
