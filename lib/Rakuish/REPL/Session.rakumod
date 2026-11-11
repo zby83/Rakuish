@@ -20,6 +20,7 @@ use Rakuish::Sys;
 use Rakuish::Result;
 use Rakuish::Command;
 use Rakuish::DSL;
+use Rakuish::Data::Table;
 use Rakuish::REPL::Shell;
 use Rakuish::Incomplete;          # 纯 Raku 多行续行，设计 §5.1 允许复用
 
@@ -534,6 +535,9 @@ method render(Result $r --> Str) {
         my $v = $r.value;
         if $v ~~ Result {
             @lines.push($v.display);
+        }
+        elsif $v ~~ Rakuish::Data::Table {
+            @lines.push($v.to-text);
         }
         elsif $r.op eq 'ls' && $v ~~ Positional && $v.elems == 0 {
             # 空目录：shell ls 不打印任何东西

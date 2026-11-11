@@ -157,6 +157,7 @@ method read(|c)   { $!fs.read(|c) }
 method write(|c)  { $!fs.write(|c) }
 method append(|c) { $!fs.append(|c) }
 method ls(|c)     { $!fs.ls(|c) }
+method ls-table(|c) { $!fs.ls-table(|c) }
 method stat(|c)   { $!fs.stat(|c) }
 method cp(|c)     { $!fs.cp(|c) }
 method mv(|c)     { $!fs.mv(|c) }

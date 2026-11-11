@@ -15,6 +15,7 @@ unit module Rakuish::DSL;
 use Rakuish::Sys;
 use Rakuish::Result;
 use Rakuish::Command;
+need Rakuish::Data;
 
 my $SESSION;
 my $REGISTRY;
@@ -42,9 +43,17 @@ our sub help(--> List) is export { commands().specs }
 
 # ── 文件 / 目录 ──────────────────────────────────────────────────────
 our sub ls(|c)     is export { session().ls(|c) }
+our sub ls-table(|c) is export { session().ls-table(|c) }
 our sub read(|c)   is export { session().read(|c) }
 our sub cat(|c)    is export { session().read(|c) }
 our sub echo(*@args) is export { @args.join(' ') }
+
+our sub open-data($path, Bool :$raw = False) is export {
+    Rakuish::Data::open-data(session(), $path.Str, :$raw);
+}
+our sub save-data($path, $value, Bool :$pretty = True) is export {
+    Rakuish::Data::save-data(session(), $path.Str, $value, :$pretty);
+}
 our sub write(|c)  is export { session().write(|c) }
 our sub append(|c) is export { session().append(|c) }
 our sub stat(|c)   is export { session().stat(|c) }

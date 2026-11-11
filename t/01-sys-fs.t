@@ -130,6 +130,8 @@ is $sys.glob('sub/deep/*.txt').grep(*.basename eq 'deep.txt').elems, 1,
    'glob 相对 root 的子目录模式命中';
 is $sys.glob('sub?deep.txt').elems, 0,
    'glob ? 不跨目录分隔符';
+ok $sys.glob('**/*.txt').grep(*.basename eq 'deep.txt').elems >= 1,
+   'globstar **/ 匹配任意深度';
 
 # ── rm：dry-run / 递归 / 护栏 ─────────────────────────────────────────
 my $dry = $sys.rm('sub', :recursive, :dry-run);

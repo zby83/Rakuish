@@ -9,6 +9,8 @@ unit class Rakuish::REPL::Shell;
 
 use Rakuish::Sys;
 use Rakuish::Result;
+use Rakuish::Data;
+use Rakuish::Data::Table;
 
 has Rakuish::Sys $.sys is required;
 has IO::Path $.prev-cwd;
@@ -202,11 +204,13 @@ method !cmd-ls(@args --> Result) {
     my Bool $human = False;
     my Bool $reverse = False;
     my Bool $dirs-as-files = False;
+    my Bool $json = False;
     my Str $sort = 'name';
     my @paths;
 
     for @args -> $a {
         my Str $s = $a.Str;
+        if $s eq '--json' { $json = True; next }
         if $s.starts-with('-') && $s ne '-' {
             for $s.substr(1).comb -> $f {
                 given $f {
@@ -219,6 +223,7 @@ method !cmd-ls(@args --> Result) {
                     when 't' { $sort = 'time' }
                     when 'S' { $sort = 'size' }
                     when 'd' { $dirs-as-files = True }
+                    when 'j' { $json = True }
                     when '1' | 'C' | 'x' { } # 默认列/一行；-C 不需要额外处理
                     default {
                         return self!err('ls', "不支持的 ls 选项: -{$f}");
@@ -252,6 +257,25 @@ method !cmd-ls(@args --> Result) {
             return self!err('ls', $!.message) unless $r.defined;
             @entries.append($r.List);
         }
+    }
+    if $json {
+        my @rows;
+        for @entries -> $e {
+            my $st = try { $!sys.stat($e) };
+            my Str $type = $e.l ?? 'symlink' !! ($e.d ?? 'dir' !! 'file');
+            my Str $modified = '';
+            if $st.defined && $st.modified.defined
+               && $st.modified >= Instant.from-posix(946684800) {
+                $modified = $st.modified.DateTime.Str;
+            }
+            @rows.push({
+                name => $e.basename, type => $type,
+                size => ($st.defined ?? $st.size !! 0),
+                modified => $modified, path => $e.Str,
+            });
+        }
+        my $table = Rakuish::Data::Table.from-rows(@rows);
+        return self!ok('ls', $table, :out($table.to-json(:pretty)));
     }
     my Str $text = ($long || $classify || $reverse || $sort ne 'name')
         ?? self!ls-text(@entries, :$classify, :$long, :$human, :$sort, :$reverse)
@@ -299,10 +323,11 @@ method !help-index(--> Str) {
     q:to/HELP/
         Shell 日常命令:
           cd pwd clear history ls cat head tail echo
-          mkdir touch cp mv rm stat export unset glob grep wc help
+          mkdir touch cp mv rm stat export unset glob grep wc help open
 
         Raku / 文件 API:
           read write append exec env
+          ls-table open-data save-data
 
         用 `help <命令>` 或 `<命令> --help` 查看具体参数。
         HELP
@@ -334,8 +359,10 @@ method usage(Str $cmd --> Str) {
           -r            反向排序
           -d            只列目录本身
           -1            一行一个
+          --json        输出结构化 JSON（name/type/size/modified/path）
         USAGE
         }
+        when 'open' { "用法: open [--raw] 文件\n  .json → Record/Table；.csv → Table；其它按文本" }
         when 'cat' { "用法: cat 文件...\n  原样输出文件内容" }
         when 'head' { "用法: head [-n N] 文件\n  输出前 N 行（默认 10）" }
         when 'tail' { "用法: tail [-n N] 文件\n  输出后 N 行（默认 10）" }
@@ -356,6 +383,9 @@ method usage(Str $cmd --> Str) {
         when 'append' { "用法: append 路径 数据\n  追加写入；不宣称原子" }
         when 'exec' { "用法: exec 程序 [参数...]\n  argv-only，不经过 shell；返回 Result" }
         when 'env' { "用法: env\n  显示会话环境变量（KEY=VALUE）" }
+        when 'ls-table' { "用法: ls-table [路径]\n  返回 Rakuish::Data::Table（name/type/size/modified/path）" }
+        when 'open-data' { "用法: open-data 文件 [--raw]\n  读取 JSON/CSV/文本为结构化值" }
+        when 'save-data' { "用法: save-data 文件 值\n  按扩展名写 JSON/CSV，其它写文本" }
         when 'help' { "用法: help [命令]\n  不带参数列出全部内置命令；带命令显示该命令帮助" }
         default { '' }
     }
@@ -645,6 +675,27 @@ method !cmd-wc(@args --> Result) {
     self!ok('wc', @rows.List, :out(@rows.join("\n")));
 }
 
+method !cmd-open(@args --> Result) {
+    my Bool $raw = False;
+    my @paths;
+    for @args -> $a {
+        if $a.Str eq '--raw' { $raw = True }
+        elsif $a.Str.starts-with('-') {
+            return self!err('open', "不支持的 open 选项: {$a.Str}");
+        }
+        else { @paths.push($a.Str) }
+    }
+    return self!err('open', '用法: open [--raw] 文件') unless @paths.elems == 1;
+    my $data = try { Rakuish::Data::open-data($!sys, @paths[0], :$raw) };
+    return self!err('open', $!.message) unless $data.defined;
+    my Str $out = $data ~~ Rakuish::Data::Table
+        ?? $data.to-text
+        !! $data ~~ Str
+            ?? $data
+            !! Rakuish::Data::to-json-data($data, :pretty);
+    self!ok('open', $data, :out($out));
+}
+
 method !cmd-help(@args --> Result) {
     return self!ok('help', '', :out(self!help-index)) unless @args.elems;
     my Str $cmd = @args[0].Str;
@@ -665,7 +716,7 @@ method handle(Str $line --> Result) {
 
     my constant KNOWN = <
         cd pwd clear history ls cat rm mkdir cp mv stat echo head tail export unset touch
-        glob grep wc help read write append exec env
+        glob grep wc help read write append exec env open ls-table open-data save-data
     >;
     return Nil unless $cmd (elem) KNOWN;
 
@@ -707,6 +758,7 @@ method handle(Str $line --> Result) {
         when 'grep'   { self!cmd-grep(@args) }
         when 'wc'     { self!cmd-wc(@args) }
         when 'help'   { self!cmd-help(@args) }
+        when 'open'   { self!cmd-open(@args) }
         default       { Nil }
     }
 }

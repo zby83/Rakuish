@@ -1,5 +1,7 @@
 unit module Rakuish::Result::Renderer;
 
+use Rakuish::Data::Table;
+
 # Rakuish::Result::Renderer —— Result 的多格式渲染层（text / json / markdown）。
 #
 # 设计约束：
@@ -43,6 +45,7 @@ our sub json-value($v) is export {
         when IO::Path              { return norm-path($v.Str) }
         when Blob                  { return $v.list.List }
         when Pair                  { return { $v.key.Str => json-value($v.value) } }
+        when Rakuish::Data::Table  { return $v.rows.List }
         when Positional            { return $v.map({ json-value($_) }).List }
         when Hash {
             my %out;
@@ -89,6 +92,7 @@ sub text-value($v, Int $indent = 0 --> Str) {
         when IO::Path              { return $v.Str }
         when Blob                  { return $v.list.join(' ') }
         when Pair                  { return $v.key.Str ~ ': ' ~ text-value($v.value, $indent + 2) }
+        when Rakuish::Data::Table  { return $v.to-text }
         when Positional            {
             # ls / glob 这类 List[IO::Path] 的 text 展示用 basename，
             # 与 REPL 的 shell 风格一致；JSON 仍保留完整路径。

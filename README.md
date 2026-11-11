@@ -9,7 +9,7 @@
 > 方向决策见 [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md)，
 > 下一阶段路线见 [`docs/ROADMAP-2026-11-11.md`](docs/ROADMAP-2026-11-11.md)。
 
-当前版本：**`0.38.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.39.0`**（以 `META6.json` 为准，`api = 3`）。
 
 ---
 
@@ -141,6 +141,35 @@ JSON 中 `IO::Path` 统一 `/` 分隔，`Blob` 为字节数组；markdown 围栏
 `ls` / `glob` / `recent` 返回的是 `List[IO::Path]`；REPL 展示时会按 shell `ls`
 风格输出 **basename**（TTY 下多列、管道下每行一个），而不是 `IO::Path.new(...)` 结构。
 值本身仍是 `List[IO::Path]`，可继续 `.grep` / `.map`。
+
+### `Rakuish::Data` —— 结构化数据层（0.39）
+
+```raku
+use Rakuish::Data;
+use Rakuish::Data::Table;
+
+my $t = ls-table('.');                       # name/type/size/modified/path
+$t.where({ .<type> eq 'file' })
+  .select('name', 'size')
+  .sort-by('size')
+  .to-text;
+
+my $json = open-data('data.json');           # .json → Record/Table
+my $csv  = open-data('data.csv');            # .csv → Table
+save-data('out.json', $json);                # 按扩展名写 JSON/CSV/文本
+```
+
+REPL 里也有 `open` 与 `ls --json`：
+
+```text
+open data.json
+open --raw README.md
+ls --json .
+ls **/*.rakumod
+```
+
+`Table` 支持 `where` / `get` / `select` / `sort-by` / `first` / `last` / `to-text` /
+`to-json` / `to-markdown`；它是真 Hash 行，不是文本表格。
 
 ### `Rakuish::DSL` —— 短命令（可扩展）
 

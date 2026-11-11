@@ -9,6 +9,7 @@ unit class Rakuish::Sys::FS;
 #   · 不接受任何 shell 字符串，不解析 flag，不 spawn 进程。
 
 use Rakuish::Result;
+use Rakuish::Data::Table;
 
 has Callable $.resolver = -> $p { $p ~~ IO::Path ?? $p !! $p.Str.IO };
 has Int $.max-bytes = 1024 * 1024;
@@ -178,6 +179,32 @@ method !walk(IO::Path $d, Int $depth, $limit,
         }
     }
     @out.List
+}
+
+# 结构化目录列表：给 Table 消费者 / ls --json / 数据管道用。
+method ls-table($p = '.', Bool :$all = False, Bool :$recursive = False,
+                Int :$max-depth, Bool :$follow-symlinks = False
+                --> Rakuish::Data::Table) {
+    my @entries = self.ls($p, :$all, :$recursive, :$max-depth,
+                          :$follow-symlinks);
+    my @rows;
+    for @entries -> $e {
+        my $st = try { self.stat($e) };
+        my Str $type = $e.l ?? 'symlink' !! ($e.d ?? 'dir' !! 'file');
+        my Str $modified = '';
+        if $st.defined && $st.modified.defined
+           && $st.modified >= Instant.from-posix(946684800) {
+            $modified = $st.modified.DateTime.Str;
+        }
+        @rows.push({
+            name     => $e.basename,
+            type     => $type,
+            size     => ($st.defined ?? $st.size !! 0),
+            modified => $modified,
+            path     => $e.Str,
+        });
+    }
+    Rakuish::Data::Table.from-rows(@rows, :columns<name type size modified path>);
 }
 
 method stat($p --> Stat) {
@@ -351,6 +378,21 @@ method !ensure-parent(IO::Path $d) {
 # 模式里的 `/` 和 `.` 都会变成元字符（实测 `/` 直接编译失败）。
 # 这里用经典双指针回溯，行为确定、无注入面。
 method !glob-match(Str $s, Str $pat --> Bool) {
+    # globstar：**/ 匹配零个或多个目录段。
+    if $pat eq '**' { return True }
+    if $pat.starts-with('**/') {
+        my Str $rest = $pat.substr(3);
+        return True if self!glob-match($s, $rest);
+        my Int $at = -1;
+        loop {
+            my $slash = $s.index('/', $at + 1);
+            last unless $slash.defined;
+            $at = $slash;
+            return True if self!glob-match($s.substr($at + 1), $rest);
+        }
+        return False;
+    }
+
     my @s = $s.comb;
     my @p = $pat.comb;
     my Int $i = 0;

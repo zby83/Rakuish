@@ -85,6 +85,16 @@ Up/Down 翻历史、Ctrl-R 搜索、Ctrl-D 退出；历史默认保存在
 `~/.rakuish-history`。管道 / 脚本输入仍走普通逐行读取，不输出提示符或
 终端控制序列。
 
+**V-129**：结构化数据层：
+- `Rakuish::Data::Table`：行是 Hash，列为字符串；支持 `where/get/select/sort-by/
+  first/last/to-text/to-json/to-markdown`。
+- `Rakuish::Data`：`open-data` / `save-data` / `from-json-data` / `to-json-data` /
+  `from-csv-data` / `to-csv-data`。
+- `Sys.ls-table` / `DSL.ls-table` 返回 `Table`，字段至少
+  `name/type/size/modified/path`。
+- REPL 支持 `open [--raw] 文件`、`ls --json`；`glob` 支持 `**/` 递归前缀。
+- 数据层只经 `Sys` 读写文件，不绕过 Sandbox。
+
 **V-126**：REPL 对常见返回值做 shell 习惯的展示，而不是一律 `.raku`：
 
 | 返回值 | 展示 |

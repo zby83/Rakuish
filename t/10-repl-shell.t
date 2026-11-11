@@ -20,6 +20,7 @@ $base.add('big.txt').spurt('x' x 2048);
 $base.add('.hidden').spurt('h');
 $base.add('sub').mkdir;
 $base.add('sub/c.txt').spurt('c');
+$base.add('data.json').spurt('[{"name":"x","size":1}]');
 
 # ── cd / pwd / ls ────────────────────────────────────────────────────
 is out('pwd').subst('\\', '/', :g),
@@ -43,9 +44,16 @@ like out('ls -l'), /'a.txt'/, 'ls -l 显示长格式';
 like out('ls -alh'), /'2.0K'/, 'ls -alh 支持人类可读大小';
 ok out('ls -d sub').contains('sub'), 'ls -d 只列目录本身';
 like out('ls *.md'), /'b.md'/, 'ls 展开 glob';
+like out('ls **/*.txt'), /'c.txt'/, 'ls 支持 globstar **/';
 like out('ls a.txt b.md'), /'a.txt'/, 'ls 支持多个路径（1）';
 like out('ls a.txt b.md'), /'b.md'/, 'ls 支持多个路径（2）';
 is out('clear'), '', 'clear 在非 TTY 下不输出控制码';
+
+# ── 结构化 open / ls --json ───────────────────────────────────────────
+like out('open data.json'), /'name'/ && /'x'/, 'open json 渲染为表格';
+like out('open --raw data.json'), /'"name"'/, 'open --raw 保留原始文本';
+like out('ls --json data.json'), /'"type": "file"'/, 'ls --json 输出结构化字段';
+like out('help open'), /^ '用法: open'/, 'open --help/help 有用法';
 
 # ── 内置命令帮助 ────────────────────────────────────────────────────
 like out('ls --help'), /^ '用法: ls'/, 'ls --help 显示用法';
