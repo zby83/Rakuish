@@ -28,6 +28,11 @@ method !bytes($data, Str $enc --> Blob) {
     $data.Str.encode($enc)
 }
 
+method !random-token(--> Str) {
+    my Str $t = (now * 1e9).Int.base(16) ~ '-' ~ (rand * 1e12).Int.base(16);
+    $t ~ '-' ~ $*PID;
+}
+
 # ── read ───────────────────────────────────────────────────────────────
 # Phase 1 用「大小上限 + 明确异常」兜住大文件，不做静默截断；
 # 流式 / :lines 留给 Phase 2（ADR-0001 §3）。
@@ -104,6 +109,9 @@ method write($p, $data, Bool :$append = False, Bool :$atomic = True,
             :detail("备份超限: {$old-size} > {$!max-bytes} 字节 ({$f.Str})")
         ).throw if $!max-bytes > 0 && $old-size > $!max-bytes;
         my IO::Path $bak = IO::Path.new($f.Str ~ '.bak');
+        X::Rakuish::Unsupported.new(
+            :detail("拒绝覆盖符号链接备份: {$bak.Str}")
+        ).throw if $bak.l;
         $bak.spurt($f.slurp(:bin), :bin);
         $backup-path = $bak.Str;
     }
@@ -112,7 +120,7 @@ method write($p, $data, Bool :$append = False, Bool :$atomic = True,
                            :backup($backup-path))
         unless $atomic;
 
-    my Str $tmp-name = $f.Str ~ ".rakuish-v3-{$*PID}-{(now * 1e6).Int}.tmp";
+    my Str $tmp-name = $f.Str ~ ".rakuish-v3-" ~ self!random-token ~ ".tmp";
     my IO::Path $tmp = IO::Path.new($tmp-name);
     LEAVE { try $tmp.unlink if $tmp.e }
 
@@ -125,7 +133,7 @@ method write($p, $data, Bool :$append = False, Bool :$atomic = True,
         unless $did-atomic {
             # 关键：不能先 unlink 目标。先把旧文件移到同目录备份，
             # 新文件 rename 成功后才删备份；失败则把备份移回，绝不丢数据。
-            my Str $old-name = $f.Str ~ ".rakuish-v3-old-{$*PID}-{(now * 1e6).Int}.tmp";
+            my Str $old-name = $f.Str ~ ".rakuish-v3-old-" ~ self!random-token ~ ".tmp";
             my IO::Path $old = IO::Path.new($old-name);
             my Bool $moved = so try { $f.rename($old); True };
             X::Rakuish::Path.new(
@@ -351,7 +359,7 @@ method mv($from, $to, Bool :$overwrite = False --> Result) {
         X::Rakuish::Unsupported.new(:detail("Phase 1 不支持覆盖目录: {$b.Str}")).throw
             if $b.d;
         # 先备份目标；rename 失败时能恢复，不能先 unlink 丢数据。
-        my Str $old-name = $b.Str ~ ".rakuish-v3-mv-{$*PID}-{(now * 1e6).Int}.tmp";
+        my Str $old-name = $b.Str ~ ".rakuish-v3-mv-" ~ self!random-token ~ ".tmp";
         $old = IO::Path.new($old-name);
         X::Rakuish::Path.new(:detail("无法备份目标: {$b.Str}")).throw
             unless so try { $b.rename($old); True };

@@ -195,6 +195,11 @@ if $can-link {
     throws-like { $sys.write('escape-dir/written.txt', 'x') },
         X::Rakuish::Sandbox, '中间 symlink 写 root 外被拒';
     nok $outside.add('written.txt').e, 'root 外没有被写入';
+
+    $base.add('bk.txt').spurt('old');
+    symlink($target.Str, $base.add('bk.txt.bak').Str);
+    throws-like { $sys.write('bk.txt', 'new', :backup) },
+        X::Rakuish::Unsupported, '拒绝覆盖符号链接备份';
 }
 else {
     skip '本机无法创建符号链接（Windows 需开发者模式）', 8;

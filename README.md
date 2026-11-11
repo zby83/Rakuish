@@ -10,7 +10,7 @@
 > 下一阶段路线见 [`docs/ROADMAP-2026-11-11.md`](docs/ROADMAP-2026-11-11.md)，
 > 数据引擎设计见 [`docs/DESIGN-DATA-ENGINE.md`](docs/DESIGN-DATA-ENGINE.md)。
 
-当前版本：**`0.49.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.50.0`**（以 `META6.json` 为准，`api = 3`）。
 
 ---
 
