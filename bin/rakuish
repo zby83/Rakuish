@@ -19,8 +19,10 @@
 
 use lib $?FILE.IO.parent.parent.add('lib');
 use Rakuish::REPL::Session;
+use Terminal::LineEditor;
+use Terminal::LineEditor::RawTerminalInput;
 
-my constant FALLBACK_VERSION = '0.37.6';   # 与 META6.json 同步（t/51 守护）
+my constant FALLBACK_VERSION = '0.38.0';   # 与 META6.json 同步（t/51 守护）
 
 # 注意：不要用 $?FILE.IO.dirname —— 它在 Windows 上返回 Str 且**丢掉盘符**
 # （C:/Users/... → /Users/...），从其它盘调用时会指到错误位置。
@@ -161,12 +163,46 @@ if $tty {
 }
 
 my $session = Rakuish::REPL::Session.new;
+
+# 交互式行编辑：上下翻历史、Ctrl-R 搜索、光标编辑、历史落盘。
+# 管道/脚本仍走 $*IN.get，避免把控制序列混进 stdout。
+my $cli;
+my $history-file;
+if $tty {
+    $cli = try { Terminal::LineEditor::CLIInput.new };
+    $history-file = try { $*HOME.add('.rakuish-history') };
+    if $cli.defined && $history-file.defined && $history-file.e {
+        try { $cli.load-history($history-file.Str) };
+    }
+}
+
 loop {
     my Str $cwd = $session.sys.cwd.Str;
     $cwd = $cwd.subst(:g, '/', '\\') if $*DISTRO.is-win;
-    print $cwd ~ '> ' if $tty;
-    my $line = $*IN.get;
+    my Str $prompt = $cwd ~ '> ';
+    my $line;
+    if $tty && $cli.defined {
+        my $in = try { $cli.prompt($prompt) };
+        if $! {
+            # 行编辑器在异常终端上不可用时退回普通行输入，不阻塞用户。
+            $cli = Nil;
+            print $prompt;
+            $line = $*IN.get;
+            $! = Nil;
+        }
+        elsif !$in.defined {
+            last;
+        }
+        else {
+            $line = $in;
+        }
+    }
+    else {
+        print $prompt if $tty;
+        $line = $*IN.get;
+    }
     last unless $line.defined;
+    $cli.add-history($line) if $cli.defined && $line.trim.chars;
     my $r = $session.eval-line($line);
     my $text = $session.render($r);
     if $text.chars {
@@ -179,5 +215,8 @@ loop {
           ~ '`rakuish --help`；提示符里输入一律按 Raku 求值，所以 `--help` 被当成 `--` 运算符。';
     }
     last if $session.exit-requested;
+}
+if $cli.defined && $history-file.defined {
+    try { $cli.save-history($history-file.Str) };
 }
 exit $session.exit-code;

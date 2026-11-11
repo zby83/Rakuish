@@ -1,4 +1,4 @@
-# Rakuish 交接文档（API v3，0.37.6）
+# Rakuish 交接文档（API v3，0.38.0）
 
 > 面向接手者。**想快速跑起来看 §2；想改代码看 §3–§5；提交前看 §6。**
 > 规格真值：[`SPEC.md`](SPEC.md) · 方向决策：[`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md)
@@ -136,10 +136,10 @@ SPEC.md                  唯一真值（V-xxx 条款）
 
 | 项 | 现状 |
 |---|---|
-| 完整 TTY 逐键行编辑 | `Session` 提供 `key-bindings()` / `handle-key()`，但入口目前只做 stdin 逐行驱动；↑ 历史、Tab 补全尚未接线 |
-| glob 完整语法 | 只有 `*` / `?`；`**`、字符集、brace 未实现 |
+| TTY 行编辑 | 已接 `Terminal::LineEditor`：↑/↓ 历史、Ctrl-R 搜索、历史落盘 `~/.rakuish-history`；Tab 补全尚未接线 |
+| glob 完整语法 | 只有 `*` / `?`（都不跨 `/`）；`**`、字符集、brace 未实现 |
 | Windows 时间戳 | `IO::Path.modified` 可能不可信，已如实降级，未做 Win32 API 兜底 |
-| Agent token | 默认是本机 PRNG 生成的 64 位 hex，**非密码学强度**；生产须显式 `--token` |
+| Agent token | 默认用 OS CSPRNG（Windows `RtlGenRandom` / POSIX `/dev/urandom`）生成 64 位 hex |
 | 性能 | 未做基准；`ls(:recursive)` 有 `max-depth` / 数量上限保护，但未压测大目录 |
 
 ## 8. 回头看历史

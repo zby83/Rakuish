@@ -80,6 +80,11 @@ say $r.out.lines.grep(*.contains('.md'));
 Ctrl-X Ctrl-E / Tab）。**repl 对象与快捷键禁止直接读写文件、启动进程**——
 所有系统操作必须过 `Sys`，否则 Agent 的 Sandbox 会被绕过。
 
+**V-128**：TTY 交互入口使用 `Terminal::LineEditor` 提供行编辑与历史：
+Up/Down 翻历史、Ctrl-R 搜索、Ctrl-D 退出；历史默认保存在
+`~/.rakuish-history`。管道 / 脚本输入仍走普通逐行读取，不输出提示符或
+终端控制序列。
+
 **V-126**：REPL 对常见返回值做 shell 习惯的展示，而不是一律 `.raku`：
 
 | 返回值 | 展示 |

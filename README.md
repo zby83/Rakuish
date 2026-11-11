@@ -8,7 +8,7 @@
 > 没有 `--v2` 兼容开关。规格真值见 [`SPEC.md`](SPEC.md)，
 > 方向决策见 [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md)。
 
-当前版本：**`0.37.6`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.38.0`**（以 `META6.json` 为准，`api = 3`）。
 
 ---
 
@@ -21,7 +21,7 @@ zef install .          # 或：bash tools/install.sh
 rakuish --version
 ```
 
-运行期依赖只有 `JSON::Fast`。测试用 `Test`（Rakudo 自带）。
+运行期依赖：`JSON::Fast`、`Terminal::LineEditor`（REPL 行编辑/历史）。测试用 `Test`（Rakudo 自带）。
 
 ## 快速开始
 
@@ -67,6 +67,9 @@ rakuish> read('a.txt')            # 直接显示内容
 
 **没有** auto-shell：裸打 `git status` 会得到 Raku 的「未声明例程」编译错误——
 这正是设计目标，输入落到哪一层永远明确。
+
+TTY 下使用 `Terminal::LineEditor`：Up/Down 翻历史、Ctrl-R 搜索、Ctrl-A/E 行首行尾、
+Ctrl-D 退出；历史保存在 `~/.rakuish-history`。管道下仍走普通逐行输入。
 
 `--help` / `--version` / `--agent` 是**启动参数**，要在 shell 里跟在 `rakuish` 后面；
 在提示符里敲 `--help` 会被当成 Raku 的 `--` 运算符（入口会给一句提示）。
