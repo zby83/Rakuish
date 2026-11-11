@@ -35,10 +35,24 @@ method !read-query(Str $sql --> Bool) {
     so $s ~~ /^ (select|with|show|explain|values)<?wb>/;
 }
 
-method query(Str $sql, *@params --> Rakuish::Data::Table) {
+method query(Str $sql, *@params, Int :$max-rows --> Rakuish::Data::Table) {
+    CATCH { default {
+        .throw if $_ ~~ X::Rakuish::V3;
+        X::Rakuish::Data.new(
+            :detail('SQLite query 失败: ' ~ .message.chomp)
+        ).throw;
+    } }
     X::Rakuish::Unsupported.new(
         :detail('只读 SQLite 引擎只允许 SELECT/WITH/EXPLAIN')
     ).throw if $!read-only && !self!read-query($sql);
+
+    # LIMIT 下推（0.64 大结果保护）；不传 :max-rows 时 SQL 与参数完全不变。
+    my Str $stmt = $sql;
+    my @args = @params;
+    if $max-rows.defined && $max-rows >= 0 {
+        $stmt = "select * from ($sql) as __rakuish_limited limit ?";
+        @args.push($max-rows);
+    }
 
     my Bool $done = False;
     my Bool $interrupted = False;
@@ -64,9 +78,9 @@ method query(Str $sql, *@params --> Rakuish::Data::Table) {
     my $failure;
     {
         CATCH { default { $failure = $_ } }
-        $res = @params.elems
-            ?? $!conn.prepare($sql).execute(|@params)
-            !! $!conn.query($sql);
+        $res = @args.elems
+            ?? $!conn.prepare($stmt).execute(|@args)
+            !! $!conn.query($stmt);
         @columns = $res.keys.List;
         @rows = $res.hashes.List;
     }
@@ -80,6 +94,12 @@ method query(Str $sql, *@params --> Rakuish::Data::Table) {
 }
 
 method execute(Str $sql, *@params --> Int) {
+    CATCH { default {
+        .throw if $_ ~~ X::Rakuish::V3;
+        X::Rakuish::Data.new(
+            :detail('SQLite execute 失败: ' ~ .message.chomp)
+        ).throw;
+    } }
     X::Rakuish::Unsupported.new(
         :detail('只读 SQLite 引擎不允许 execute；请用 :!read-only 新建引擎')
     ).throw if $!read-only;

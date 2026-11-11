@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.63.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.64.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -102,7 +102,8 @@ Up/Down 翻历史、Ctrl-R 搜索、Ctrl-D 退出；历史默认保存在
   `name/type/size/modified/path`。
 - REPL 支持 `open [--raw] 文件`、`ls --json`、`explore [路径]`；
   `glob` 支持 `**/` 递归前缀。
-- 数据层只经 `Sys` 读写文件，不绕过 Sandbox。
+- 数据层只经 `Sys` 读写文件，不绕过 Sandbox
+  （Parquet 的显式授权例外见 V-152）。
 
 **V-130**：数据引擎是可选能力：
 - `Rakuish::Data::Engine` 定义 `query/execute/tables/schema/close` 契约。
@@ -237,6 +238,25 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
 - **不恢复 `%magic`**：不存在 `%time` 分流，`%` 始终是 Raku 哈希（V-122）。
   计时需求由「每格自动计时 + 状态行 + 值 API」满足。
 - 测试：`t/15-repl-ui.t`（颜色、banner、prompt、格式、git 分支、timed/bench/perf）。
+
+**V-152**：Parquet / 大结果 / SQL 错误统一（0.64）：
+
+- `open-data` / `save-data` 支持 `.parquet` / `.pq`，返回 / 接受 `Table`；
+  DSL 的 `:allow-external` 与 Shell 的 `open --external` 暴露该能力。
+- **外部访问是显式例外**：读写 Parquet 必须给 `:allow-external`（人类 REPL），
+  路径一律先经 `Sys.resolve` 做 root 校验；DuckDB 的 `read_parquet` / `COPY`
+  由受控的 `:!safe` 引擎执行。**Agent 的 op 白名单不暴露该开关**，
+  引擎默认 `enable_external_access=false` 不变。这是 V-129「只经 Sys」在
+  显式授权下的唯一例外，不扩大到 Agent、不开放任意 SQL 文件函数。
+- `Engine.query(:$max-rows)` 把 `LIMIT` 下推进 SQL，在物化前截断；
+  DuckDB / SQLite 一致。`Table.batches(:size)` 返回惰性分批 `Seq`；
+  `to-text` / `to-markdown` / `to-json(:$max-rows)` 是展示上限
+  （`to-json` 只截行、不加文本，保持合法 JSON）。
+- **Table 本身仍是物化值**：真正的惰性查询 Cursor 仍属后续（ROADMAP P2）。
+- SQL 驱动异常统一包装为 `X::Rakuish::Data`；只读 / 沙箱 / 超时等
+  `X::Rakuish::V3` 子类原样抛，不泄漏驱动堆栈。
+- 测试：`t/17-data-parquet.t`（Parquet 往返、默认拒绝、root 校验、
+  LIMIT 下推、分批、渲染上限、错误统一、Agent 白名单）。
 
 **V-126**：REPL 对常见返回值做 shell 习惯的展示，而不是一律 `.raku`：
 

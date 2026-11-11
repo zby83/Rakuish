@@ -1,7 +1,7 @@
 # Rakuish 数据引擎设计（DuckDB / SQLite / Table）
 
 - **日期**：2026-11-11
-- **当前版本**：`0.63.0`
+- **当前版本**：`0.64.0`
 - **问题**：数据化 / 结构化层能否用 SQLite 或 DuckDB？以后想做成类似 IPython 的数据环境，应该怎么设计？
 - **结论**：**能，而且应该用；但 DuckDB 当分析引擎，SQLite 只在需要事务型应用状态时用；不要让 SQL 绕过 Sandbox。**
 - **参考**：
@@ -12,9 +12,11 @@
   - [Securing DuckDB](https://duckdb.org/docs/1.4/operations_manual/securing_duckdb/overview)
   - [DB::DuckDB](https://gitee.com/skyter10086/DB-DuckDB)、[Alien::Libduckdb](https://raku.land/zef:skyter10086/Alien::Libduckdb)
 
-> **0.40–0.61 已落地**：`Data::Engine` 角色 + DuckDB/SQLite 适配器；默认只读、
+> **0.40–0.64 已落地**：`Data::Engine` 角色 + DuckDB/SQLite 适配器；默认只读、
 > DuckDB 默认 `enable_external_access=false`；`open-db`、事务、查询超时、`_`/`Out`、
-> Agent `sql_query` 和 `explore` 均已实现。仍待做的是惰性 Cursor/Parquet 和可取消 worker。
+> Agent `sql_query` 和 `explore` 均已实现；0.64 加了 Parquet 读写（显式授权）、
+> `LIMIT` 下推 / `batches` / 渲染上限与统一错误模型。
+> 仍待做的是**真正的流式 Cursor**（Table 本身仍物化）和可取消 worker。
 
 ---
 
@@ -271,22 +273,26 @@ SQL
 
 ## 9. 实施状态与下一步
 
-### 已完成（0.40–0.61）
+### 已完成（0.40–0.64）
 
 - `Data::Engine` 角色 + DuckDB/SQLite 适配器；
 - 默认只读、SQLite 参数化、单连接、事务；
 - `open-db`、`query/execute/tables/schema/close`；
 - DuckDB `max_execution_time` 与 SQLite `sqlite3_interrupt` 查询超时；
 - `_` / `Out[n]`、Table schema/types、`explore` 分页；
-- Agent `sql_query`（只读、参数化、行数上限、审计指纹）。
+- Agent `sql_query`（只读、参数化、行数上限、审计指纹）；
+- 0.64：`open-data` / `save-data` 的 `.parquet` / `.pq`（`:allow-external` +
+  `Sys.resolve`，Agent 不开放）；Engine `read-parquet` / `write-parquet`；
+- 0.64：`query(:max-rows)` LIMIT 下推、`Table.batches` 惰性分批、
+  渲染 `:max-rows` 上限；SQL 驱动错误统一为 `X::Rakuish::Data`。
 
 ### 下一步
 
-1. **惰性 Cursor / 大结果**：不要一次性物化 `select *`。
-2. **Parquet 读写**：暴露 DuckDB 的 read/write-parquet。
-3. **可取消 worker**：把阻塞查询从 Agent 主线程隔离。
-4. **受控外部访问**：人类 REPL 显式允许 CSV/Parquet，Agent 保持禁用。
-5. **表名/列名补全**：基于 Engine 元数据接入 Tab 补全。
+1. **真正的流式 Cursor**：`Table` 目前仍是物化值；`LIMIT` 下推与 `batches`
+   只是「别一次吃下整张表 / 别一次拼巨型字符串」，不是惰性查询执行。
+2. **可取消 worker**：把阻塞查询从 Agent 主线程隔离（见 ADR-0002 §2）。
+3. **表名/列名补全**：基于 Engine 元数据接入 Tab 补全。
+4. **CSV 的受控外部读取**：0.64 只放了 Parquet；CSV 仍走 `Sys.read`。
 
 ---
 

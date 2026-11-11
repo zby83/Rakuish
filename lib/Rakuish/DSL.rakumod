@@ -50,11 +50,15 @@ our sub read(|c)   is export { session().read(|c) }
 our sub cat(|c)    is export { session().read(|c) }
 our sub echo(*@args) is export { @args.join(' ') }
 
-our sub open-data($path, Bool :$raw = False) is export {
-    Rakuish::Data::open-data(session(), $path.Str, :$raw);
+our sub open-data($path, Bool :$raw = False,
+                  Bool :$allow-external = False) is export {
+    Rakuish::Data::open-data(session(), $path.Str, :$raw,
+                             :$allow-external);
 }
-our sub save-data($path, $value, Bool :$pretty = True) is export {
-    Rakuish::Data::save-data(session(), $path.Str, $value, :$pretty);
+our sub save-data($path, $value, Bool :$pretty = True,
+                  Bool :$allow-external = False) is export {
+    Rakuish::Data::save-data(session(), $path.Str, $value, :$pretty,
+                             :$allow-external);
 }
 
 our sub open-db($path = ':memory:', Str :$engine = 'duckdb',

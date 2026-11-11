@@ -13,7 +13,7 @@
 > 审计关闭状态见 [`docs/AUDIT-STATUS-2026-11-11.md`](docs/AUDIT-STATUS-2026-11-11.md)，
 > **完整使用手册见 [`docs/MANUAL.md`](docs/MANUAL.md)**。
 
-当前版本：**`0.63.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.64.0`**（以 `META6.json` 为准，`api = 3`）。
 
 ---
 
@@ -269,6 +269,21 @@ explore                 # 查看上一格
 
 TTY 下用 `Enter` 翻页、`q` 退出；`RAKUISH_PAGER=never` 可关闭交互分页。
 
+**Parquet 与大结果（0.64）**：
+
+```raku
+my $t = open-data('sales.parquet', :allow-external);   # → Table
+save-data('out.parquet', $t, :allow-external);
+my $small = $db.query('select * from big', :max-rows(100));
+$t.batches(:size(1000)).map({ .to-text });             # 惰性分批
+$t.to-text(:max-rows(20));                             # 展示上限
+```
+
+`.parquet` / `.pq` 需要显式 `:allow-external`（Shell 里是 `open --external`），
+路径仍经 `Sys.resolve` 做 root 校验；**Agent 不开放这个开关**。
+`:max-rows` 在引擎里把 `LIMIT` 下推进 SQL，物化前就截断；`Table` 本身仍是物化值。
+SQL 驱动错误统一为 `X::Rakuish::Data`，不泄漏驱动堆栈（SPEC V-152）。
+
 ### `Rakuish::Data::Engine` —— DuckDB / SQLite 数据引擎
 
 `DB::DuckDB` 是可选依赖：没装时核心 rakuish 不受影响，`open-db` 会给出安装提示。
@@ -429,9 +444,9 @@ lib/Rakuish/
   Sys/Proc.rakumod     进程 API（exec/spawn/wait/cancel，argv-only）
   Result.rakumod       Result / Stat / WriteResult / 异常族
   Result/Renderer.rakumod  多格式渲染（text/json/markdown）
-  Data.rakumod         open/save + JSON/CSV 数据层
-  Data/Table.rakumod   Table（值方法/schema/types/渲染）
-  Data/Engine.rakumod  数据引擎角色
+  Data.rakumod         open/save + JSON/CSV/Parquet（显式 :allow-external）
+  Data/Table.rakumod   Table（值方法/schema/types/渲染/batches）
+  Data/Engine.rakumod  引擎角色（query :max-rows / read-write-parquet）
   Data/Engine/DuckDB.rakumod / SQLite.rakumod  可选引擎
   Data/Pager.rakumod   explore 结构化分页
   DSL.rakumod          短 sub + 会话绑定 + cmd 桥
@@ -443,7 +458,7 @@ lib/Rakuish/
   Agent.rakumod        类型化 op 处理器（不碰网络）
   Agent/Server.rakumod 传输层（JSONL / TCP / 常驻多客户端）
   Incomplete.rakumod   纯 Raku 的多行续行判定
-t/01…16                语义、入口、日常 shell 观感、数据层、分页、界面与计时、Agent 服务（双平台）
+t/01…17                语义、入口、日常 shell 观感、数据层、分页、界面与计时、Agent、Parquet（双平台）
 t/51 / t/52            元数据护栏、全模块 require 冒烟
 ```
 

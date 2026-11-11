@@ -24,6 +24,8 @@ class X::Rakuish::Limit   is X::Rakuish::V3 is export { }
 class X::Rakuish::Sandbox is X::Rakuish::V3 is export { }
 class X::Rakuish::Exists  is X::Rakuish::V3 is export { }
 class X::Rakuish::Unsupported is X::Rakuish::V3 is export { }
+# 数据引擎错误统一门面：不把驱动堆栈原样抛给 REPL / Agent（0.64）。
+class X::Rakuish::Data is X::Rakuish::V3 is export { }
 
 # ── 文件元数据 ────────────────────────────────────────────────────────
 class Stat is export {

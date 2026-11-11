@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**0.63.0**（API v3）
+适用版本：**0.64.0**（API v3）
 
 本文是使用手册；规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
 [`HANDOFF.md`](../HANDOFF.md)。Rakuish 不是 bash 兼容层：**命令是 Raku，
@@ -380,6 +380,29 @@ explore
 
 TTY 下 Enter 翻页、`q` 退出；`RAKUISH_PAGER=never` 强制非交互。
 
+### Parquet 与大结果（0.64）
+
+```raku
+my $t = open-data('sales.parquet', :allow-external);   # → Table
+save-data('out.parquet', $t, :allow-external);
+my $small = $db.query('select * from big', :max-rows(100));
+$t.batches(:size(1000)).map({ .to-text });             # 惰性分批 Seq
+$t.to-text(:max-rows(20));                             # 展示上限
+```
+
+| 项 | 规则 |
+|---|---|
+| 扩展名 | `.parquet` / `.pq` → `Table` |
+| 开关 | 必须显式 `:allow-external`；Shell 命令是 `open --external` |
+| 路径 | 先经 `Sys.resolve` 做 root 校验；越界抛 `X::Rakuish::Sandbox` |
+| Agent | op 白名单不暴露该开关；引擎默认 `enable_external_access=false` |
+| 空值 | 导出时按列类型写成 0 / 0.0 / False / 空串（不写 NULL） |
+
+`:max-rows` 在 DuckDB / SQLite 里都把 `LIMIT` 下推进 SQL，物化前截断；
+`Table.batches` 是惰性分批 `Seq`，`to-text` / `to-markdown` / `to-json(:$max-rows)`
+是展示上限（`to-json` 只截行，保持合法 JSON）。**`Table` 本身仍是物化值**，
+真正的流式查询 Cursor 尚未实现。
+
 ---
 
 ## 8. 数据引擎：DuckDB / SQLite
@@ -430,6 +453,10 @@ my $db = Rakuish::Data::Engine::DuckDB.new(
 
 SQLite 同样支持 `max-execution-time-ms`（通过 `sqlite3_interrupt`）。
 Agent 用 `--sql-timeout-ms` 统一配置。
+
+**错误模型（0.64）**：SQL 驱动抛出的异常统一包装成 `X::Rakuish::Data`，
+不把驱动堆栈直接暴露给 REPL / Agent；只读拒绝、沙箱越界、查询超时仍分别是
+`X::Rakuish::Unsupported` / `X::Rakuish::Sandbox` / `X::Rakuish::Limit`。
 
 ---
 
@@ -582,6 +609,10 @@ raku bin/rakuish-agent --root /work --token SECRET --mode tcp --serve \
 - 嵌套 `exit` 保持 Raku 进程语义；只有整行 `exit` / `exit N` 映射为会话退出
 - class/role/grammar 跨格持久未实现
 - Table 类型按值推断；混合列可能降为 `any`
+- Parquet 读写是显式授权的外部访问例外（`:allow-external`），Agent 不开放
+- `Table` 仍以物化为主；`:max-rows` / `batches` 只防止大结果一次进内存，
+  真正的流式查询 Cursor 尚未实现
+- SQL 驱动错误统一为 `X::Rakuish::Data`；只读 / 沙箱 / 超时异常原样抛
 
 ---
 

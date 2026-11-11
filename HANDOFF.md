@@ -1,6 +1,6 @@
 # Rakuish 交接文档
 
-- **版本**：`0.63.0`（API v3）
+- **版本**：`0.64.0`（API v3）
 - **日期**：2026-11-11
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → [`docs/ADR-0002-agent-serve.md`](docs/ADR-0002-agent-serve.md)
@@ -21,7 +21,7 @@ Rakuish 是一个 **Raku 原生的命令、脚本与数据环境**：
 
 ---
 
-## 2. 当前基线（0.63.0）
+## 2. 当前基线（0.64.0）
 
 ```bash
 git clone <repo>
@@ -29,12 +29,12 @@ cd rakuish
 raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # 全套
 zef install . --force-install
-rakuish --version            # 0.63.0
+rakuish --version            # 0.64.0
 ```
 
 | 项 | 当前值 |
 |---|---|
-| Windows 测试 | 18 个文件 / 950 条断言 |
+| Windows 测试 | 19 个文件 / 977 条断言 |
 | Linux 测试 | `run-all.sh` 问题总数 0 |
 | `META6.api` | 3 |
 | 模块 provides | 20 |
@@ -205,8 +205,11 @@ Parser → AST → Executor → Builtin
      要进程级隔离需另开 worker 方案，别把「响应及时」当成「已 kill」。
 4. **Sandbox 是同用户文件策略，不是 OS 隔离**
    - canonical symlink 校验能挡路径逃逸，但挡不住同用户任意代码/内核级问题。
-5. **Table 仍以物化为主**
-   - 大结果需 Cursor/流式；当前有 max-rows 保护但不是惰性执行。
+5. **Table 仍以物化为主**（0.64 缓解，未根治）
+   - `query(:max-rows)` 把 LIMIT 下推进 SQL、`batches` 惰性分批、
+     渲染有 `:max-rows` 上限，大结果不再一次拼成巨型字符串 / JSON。
+   - 但 Table 本身仍是全量行 Hash；真正的流式 Cursor 需要惰性求值器，未做。
+   - Parquet 是显式授权的外部访问例外（V-152），Agent 不开放，别把它当默认能力。
 6. **常驻服务仍不是 daemon**
    - 0.63 起 `--mode tcp --serve` 支持多客户端，每连接独立 Sys / Engine / 审计；
      `serve-once` 保留为单连接兼容入口（语义未改，t/06 守护）。
@@ -272,9 +275,9 @@ Parser → AST → Executor → Builtin
 | `Sys/Proc.rakumod` | argv 进程 | `Proc::Async.start(:cwd,:ENV)` |
 | `Result.rakumod` | 类型 + 异常 | 不破坏 render 契约 |
 | `Result/Renderer` | text/json/markdown | 稳定键序、路径 `/` |
-| `Data.rakumod` | JSON/CSV/open/save | 只经 Sys |
-| `Data/Table.rakumod` | Table 值/schema/types | 单行 Hash 归一化、类型保留 |
-| `Data/Engine*` | 数据库适配 | 可选依赖、只读默认、超时 |
+| `Data.rakumod` | JSON/CSV/Parquet open/save | 只经 Sys；Parquet 需显式 `:allow-external` |
+| `Data/Table.rakumod` | Table 值/schema/types/batches | 单行 Hash 归一化、类型保留 |
+| `Data/Engine*` | 数据库适配 | 可选依赖、只读默认、超时、`:max-rows` 下推 |
 | `Data/Pager.rakumod` | 分页 | 非 TTY 返回文本 |
 | `DSL.rakumod` | 短 sub / cmd | 不引第二套语法 |
 | `REPL/Chrome.rakumod` | banner/prompt/颜色/耗时格式 | 纯展示，不求值、不解析输入 |
@@ -291,7 +294,7 @@ Parser → AST → Executor → Builtin
 - `t/05` REPL、`t/06` Agent/Sandbox、`t/07` 入口；
 - `t/08` 渲染、`t/09` 展示、`t/10` Shell、`t/11` Table；
 - `t/12` DuckDB、`t/13` SQLite、`t/14` explore、`t/15` 界面与计时、
-  `t/16` 常驻多客户端 / 请求取消；
+  `t/16` 常驻多客户端 / 请求取消、`t/17` Parquet / 大结果；
 - `t/51` provides/版本、`t/52` 全模块加载。
 
 ---
@@ -329,7 +332,7 @@ zef install . --force-install
 |---|---|---|
 | Agent OS 级硬取消 | 0.63 起 deadline 即时 504，但 Raku 线程不可强杀 | 不可取消的文件 I/O 仍在后台跑完 |
 | 多客户端 daemon | `--serve` 常驻 + 连接数上限（0.63） | 无开机自启 / 速率限制 / 跨进程 Engine |
-| Table 大结果 | 物化 | 内存压力 |
+| Table 大结果 | LIMIT 下推 / batches / 渲染上限，Table 仍物化 | 流式 Cursor 未实现 |
 | `class/role/grammar` 跨格 | 不持久 | REPL 限制 |
 | glob 转义/嵌套 brace | 未实现 | 边界语法 |
 | OS 隔离 | 同用户文件策略 | 不是容器级安全 |

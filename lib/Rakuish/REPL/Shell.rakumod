@@ -389,7 +389,7 @@ method usage(Str $cmd --> Str) {
           --json        输出结构化 JSON（name/type/size/modified/path）
         USAGE
         }
-        when 'open' { "用法: open [--raw] 文件\n  .json → Record/Table；.csv → Table；其它按文本" }
+        when 'open' { "用法: open [--raw] [--external] 文件\n  .json → Record/Table；.csv → Table；.parquet/.pq → Table（必须 --external）；其它按文本" }
         when 'cat' { "用法: cat 文件...\n  原样输出文件内容" }
         when 'head' { "用法: head [-n N] 文件\n  输出前 N 行（默认 10）" }
         when 'tail' { "用法: tail [-n N] 文件\n  输出后 N 行（默认 10）" }
@@ -411,8 +411,8 @@ method usage(Str $cmd --> Str) {
         when 'exec' { "用法: exec 程序 [参数...]\n  argv-only，不经过 shell；返回 Result" }
         when 'env' { "用法: env\n  显示会话环境变量（KEY=VALUE）" }
         when 'ls-table' { "用法: ls-table [路径]\n  返回 Rakuish::Data::Table（name/type/size/modified/path）" }
-        when 'open-data' { "用法: open-data 文件 [--raw]\n  读取 JSON/CSV/文本为结构化值" }
-        when 'save-data' { "用法: save-data 文件 值\n  按扩展名写 JSON/CSV，其它写文本" }
+        when 'open-data' { "用法: open-data 文件 [--raw] [:allow-external]\n  .parquet/.pq 需 :allow-external（经 Sys root 校验，Agent 不开放）" }
+        when 'save-data' { "用法: save-data 文件 值 [:allow-external]\n  按扩展名写 JSON/CSV/Parquet，其它写文本" }
         when 'perf' { "用法: perf [N]\n  显示最近 N 格耗时（默认 10，上限 200）与平均/最慢；耗时由 prompt 同源数据记录" }
         when 'help' { "用法: help [命令]\n  不带参数列出全部内置命令；带命令显示该命令帮助" }
         default { '' }
@@ -705,16 +705,22 @@ method !cmd-wc(@args --> Result) {
 
 method !cmd-open(@args --> Result) {
     my Bool $raw = False;
+    my Bool $external = False;
     my @paths;
     for @args -> $a {
         if $a.Str eq '--raw' { $raw = True }
+        elsif $a.Str eq '--external' { $external = True }
         elsif $a.Str.starts-with('-') {
             return self!err('open', "不支持的 open 选项: {$a.Str}");
         }
         else { @paths.push($a.Str) }
     }
-    return self!err('open', '用法: open [--raw] 文件') unless @paths.elems == 1;
-    my $data = try { Rakuish::Data::open-data($!sys, @paths[0], :$raw) };
+    return self!err('open', '用法: open [--raw] [--external] 文件')
+        unless @paths.elems == 1;
+    my $data = try {
+        Rakuish::Data::open-data($!sys, @paths[0], :$raw,
+                                 :allow-external($external))
+    };
     return self!err('open', $!.message) unless $data.defined;
     my Str $out = $data ~~ Rakuish::Data::Table
         ?? $data.to-text

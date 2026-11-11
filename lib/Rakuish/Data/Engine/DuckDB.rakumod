@@ -44,17 +44,37 @@ method !read-query(Str $sql --> Bool) {
     so $s ~~ /^ (select|with|show|describe|pragma|explain|values)<?wb>/;
 }
 
-method query(Str $sql, *@params --> Rakuish::Data::Table) {
+method query(Str $sql, *@params, Int :$max-rows --> Rakuish::Data::Table) {
+    CATCH { default {
+        .throw if $_ ~~ X::Rakuish::V3;   # 自己的异常族原样抛（只读 / 沙箱 / 限制）
+        X::Rakuish::Data.new(
+            :detail('DuckDB query 失败: ' ~ .message.chomp)
+        ).throw;
+    } }
     X::Rakuish::Unsupported.new(
         :detail('只读 DuckDB 引擎只允许 SELECT/SHOW/DESCRIBE/EXPLAIN')
     ).throw if $!read-only && !self!read-query($sql);
-    my $res = $!db.query($sql, |@params);
+
+    # LIMIT 下推：在物化之前截断，不让大结果一次进内存。
+    my Str $stmt = $sql;
+    my @args = @params;
+    if $max-rows.defined && $max-rows >= 0 {
+        $stmt = "select * from ($sql) as __rakuish_limited limit ?";
+        @args.push($max-rows);
+    }
+    my $res = $!db.query($stmt, |@args);
     my @columns = $res.keys.List;
     my @rows = $res.hashes.List;
     Rakuish::Data::Table.new(:columns(@columns), :rows(@rows));
 }
 
 method execute(Str $sql, *@params --> Int) {
+    CATCH { default {
+        .throw if $_ ~~ X::Rakuish::V3;
+        X::Rakuish::Data.new(
+            :detail('DuckDB execute 失败: ' ~ .message.chomp)
+        ).throw;
+    } }
     X::Rakuish::Unsupported.new(
         :detail('只读 DuckDB 引擎不允许 execute；请用 :!read-only 新建引擎')
     ).throw if $!read-only;
@@ -94,4 +114,40 @@ method schema(Str $table --> Rakuish::Data::Table) {
 method close(--> Nil) {
     $!db.close if $!db.defined;
     $!db = Nil;
+}
+
+# ── Parquet（0.64）───────────────────────────────────────────────────
+# 只有显式 :!safe 才允许 DuckDB 触碰文件；$path 必须是调用方经 Sys.resolve
+# 校验过的绝对路径（引擎自身不碰 Sys，也不替 Agent 开放外部访问）。
+method read-parquet(Str $path, Int :$max-rows --> Rakuish::Data::Table) {
+    CATCH { default {
+        .throw if $_ ~~ X::Rakuish::V3;
+        X::Rakuish::Data.new(:detail('Parquet 读取失败: ' ~ .message.chomp)).throw;
+    } }
+    X::Rakuish::Unsupported.new(
+        :detail('Parquet 读取需要显式允许外部访问（:!safe / open-data :allow-external）')
+    ).throw if $!safe;
+    X::Rakuish::Sandbox.new(:detail('Parquet 路径不能为空')).throw unless $path.chars;
+    return self.query('select * from read_parquet(?)', $path)
+        unless $max-rows.defined;
+    self.query('select * from read_parquet(?)', $path, :max-rows($max-rows))
+}
+
+method write-parquet(Str $path, Str $sql --> Int) {
+    CATCH { default {
+        .throw if $_ ~~ X::Rakuish::V3;
+        X::Rakuish::Data.new(:detail('Parquet 导出失败: ' ~ .message.chomp)).throw;
+    } }
+    X::Rakuish::Unsupported.new(
+        :detail('Parquet 写入需要显式允许外部访问（:!safe）')
+    ).throw if $!safe;
+    X::Rakuish::Unsupported.new(
+        :detail('只读 DuckDB 引擎不允许写 Parquet；请用 :!read-only')
+    ).throw if $!read-only;
+    X::Rakuish::Data.new(
+        :detail('Parquet 导出 SQL 不允许包含分号')
+    ).throw if $sql.contains(';');
+    my Str $esc = $path.subst("'", "''", :g);
+    $!db.execute("COPY ($sql) TO '$esc' (FORMAT PARQUET)");
+    0
 }

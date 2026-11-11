@@ -89,6 +89,35 @@ method from-rows(@rows, :@columns, :$types --> Rakuish::Data::Table) {
 
 method elems(--> Int) { @!rows.elems }
 
+# ── 0.64 大结果保护 ─────────────────────────────────────────────────
+# batches 是惰性 Seq of Table：调用方可以逐批处理 / 提前退出，不必先把
+# 全部批次物化。渲染的 :max-rows 则是展示上限，避免一次拼出巨大字符串。
+method batches(Int :$size = 1000 --> Seq) {
+    my Int $n = $size max 1;
+    @!rows.rotor($n, :partial).map(-> @chunk {
+        Rakuish::Data::Table.new(:columns(@!columns), :rows(@chunk),
+                                 :types(%!types));
+    });
+}
+
+method !row-limit($max-rows) {
+    $max-rows.defined && $max-rows.Int >= 0 ?? $max-rows.Int !! Nil
+}
+
+method !display-rows(:$max-rows --> List) {
+    my $n = self!row-limit($max-rows);
+    return @!rows.List unless $n.defined;
+    return @!rows.List if @!rows.elems <= $n;
+    @!rows.head($n).List
+}
+
+method !truncation-note(:$max-rows --> Str) {
+    my $n = self!row-limit($max-rows);
+    ($n.defined && @!rows.elems > $n)
+        ?? "\n... 共 {@!rows.elems} 行，只显示前 $n 行"
+        !! ''
+}
+
 method schema(--> Rakuish::Data::Table) {
     my @rows;
     for @!columns -> $c {
@@ -255,10 +284,10 @@ method !cell($v --> Str) {
     }
 }
 
-method to-text(--> Str) {
+method to-text(:$max-rows --> Str) {
     my @headers = @!columns.map(*.Str);
     return '' unless @headers.elems;
-    my @matrix = @!rows.map(-> $row {
+    my @matrix = self!display-rows(:$max-rows).map(-> $row {
         @headers.map({ self!cell($row{$_}) });
     });
     my @widths = @headers.kv.map(-> $i, $h {
@@ -272,23 +301,24 @@ method to-text(--> Str) {
     for @matrix -> $r {
         @lines.push($r.kv.map(-> $i, $v { $v ~ (' ' x (@widths[$i] - $v.chars)) }).join('  '));
     }
-    @lines.join("\n");
+    @lines.join("\n") ~ self!truncation-note(:$max-rows);
 }
 
-method to-json(Bool :$pretty = False --> Str) {
-    JSON::Fast::to-json(@!rows, :$pretty);
+# JSON 里不能插入「省略」文本，否则不再是合法 JSON：这里只截断行数。
+method to-json(Bool :$pretty = False, :$max-rows --> Str) {
+    JSON::Fast::to-json(self!display-rows(:$max-rows).Array, :$pretty);
 }
 
-method to-markdown(--> Str) {
+method to-markdown(:$max-rows --> Str) {
     my @headers = @!columns.map(*.Str);
     return '' unless @headers.elems;
     my @lines;
     @lines.push('| ' ~ @headers.join(' | ') ~ ' |');
     @lines.push('| ' ~ @headers.map({ '---' }).join(' | ') ~ ' |');
-    for @!rows -> $row {
+    for self!display-rows(:$max-rows) -> $row {
         @lines.push('| ' ~ @headers.map({ self!cell($row{$_}) }).join(' | ') ~ ' |');
     }
-    @lines.join("\n");
+    @lines.join("\n") ~ self!truncation-note(:$max-rows);
 }
 
 method gist(--> Str) { self.to-text }
