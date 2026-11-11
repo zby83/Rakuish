@@ -672,12 +672,20 @@ method !eval-raku(Str $src --> Result) {
     my @out  = (Any, |@!out);
 
     {
-        # 少数编译期异常的 .message 是未定义值；直接塞进 Str 容器会打印
-        # "Use of uninitialized value" 警告，污染 REPL 输出。
+        # 部分编译期异常（典型：跨格引用未声明类型）的 .message / .gist
+        # 在**方法内部**字符串化未定义值并抛 CX::Warn，仅在外面判断
+        # .defined 拦不住（0.69.1 实测：警告行号就落在取消息这一行）。
+        # quietly 只包住「构造异常文本」这一小块，抑制驱动自身的警告；
+        # 结果仍显式收敛成 Str，最后用异常类名兜底，$err 绝不接收 Any。
         CATCH { default {
             $ok = False;
-            my $msg = .message;
-            $err = ($msg.defined ?? $msg.Str !! (.gist // .^name // 'Raku 求值失败').Str);
+            my $ex = $_;
+            my Str $text = (quietly {
+                my $m = try { $ex.message };
+                my Str $s = $m.defined ?? (try { ~$m } // '') !! '';
+                $s.chars ?? $s !! (try { ~$ex.gist } // '')
+            }) // '';
+            $err = $text.chars ?? $text !! $ex.^name;
         } }
         # 无 sigil 词法绑定：EVAL 里可直接写 sys.read(...) / repl.history /
         # registry.names（实测 MoarVM 上 EVAL 能看到调用处的词法绑定）。

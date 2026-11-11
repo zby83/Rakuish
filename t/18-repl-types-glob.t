@@ -143,4 +143,23 @@ like out('glob [a-c].txt'), /'c.txt'/, 'glob 命令支持字符集';
 is $sh.eval-line('ls {a,b}.txt').op, 'eval',
     '非 glob 命令的花括号参数仍交回 Raku';
 
+# ── 0.69.1 回归：失败格不得污染 stderr ──────────────────────────────
+# 混合格 / 带 phaser 的声明不缓存后，下一格引用未声明类型会走编译期异常。
+# 曾因异常对象内部字符串化未定义值，在 zef test / REPL 的 stderr 打出
+# "Use of uninitialized value of type Any in string context"。
+my $probe = q:to/PROBE/;
+    use Rakuish::REPL::Session;
+    my $s = Rakuish::REPL::Session.new;
+    $s.eval-line('class Mixed { has $.v }; Mixed.new(v=>1)');
+    $s.eval-line('Mixed.new(v=>2)');
+    $s.eval-line('class Ph { has $.x; BEGIN { } }');
+    $s.eval-line('Ph.new(x=>1)');
+    PROBE
+my $child = run($*EXECUTABLE.Str, '-Ilib', '-e', $probe, :out, :err);
+my $child-out = $child.out.slurp(:close);
+my $child-err = $child.err.slurp(:close);
+nok $child-err.contains('uninitialized value'),
+    '失败格不在 stderr 打印未初始化值警告';
+ok $child.exitcode == 0, '失败格子进程正常结束';
+
 done-testing;

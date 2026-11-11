@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.69.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.69.1）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -453,6 +453,18 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
 - 此后 REPL 中 `open-data('x.csv')` / `save-data('x.csv', $t)` 解析到 DSL 的
   会话级版本；`Rakuish::Data::open-data($sys, ...)` 仍可供脚本显式调用。
 - 测试：`t/24-csv-dialect.t` 的 V-165 回归段。
+
+**V-166**：失败格不污染 stderr（0.69.1，缺陷修复）：
+
+- 症状：`zef test` / REPL 中，混合格或含 phaser 的声明格之后引用未声明类型时，
+  stderr 出现两次 `Use of uninitialized value of type Any in string context`
+  （`REPL::Session` 的 `CATCH` 取异常消息处）。
+- 根因：部分编译期异常的 `.message` / `.gist` 在**方法内部**字符串化未定义值并
+  抛 `CX::Warn`；仅在调用侧判断 `.defined` 拦不住。
+- 修法：用 `quietly` 只包住「构造异常文本」这一小块，结果仍显式收敛成 `Str`，
+  最后以 `$ex.^name` 兜底；错误消息内容不变、不吞掉其它警告。
+- 测试：`t/18-repl-types-glob.t` 新增子进程断言——失败格 stderr 不含
+  `uninitialized value` 且子进程正常退出。
 
 **V-126**：REPL 对常见返回值做 shell 习惯的展示，而不是一律 `.raku`：
 

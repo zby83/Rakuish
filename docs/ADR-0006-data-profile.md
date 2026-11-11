@@ -1,6 +1,8 @@
 # ADR-0006：CSV 方言、describe 值 API 与补全启发式（0.69.0）
 
 - **状态**：已接受（2026-11-11）
+- **后续**：`0.69.1` 是 patch（修复失败格的 stderr 警告，SPEC V-166），
+  不改变本 ADR 的任何决策。
 - **前置**：[ADR-0005](ADR-0005-data-workbench.md)（CSV 受控外部读写 / SQL 上下文补全）、
   [ADR-0004](ADR-0004-cursor-worker.md)、[SPEC.md](../SPEC.md) V-152 / V-160 / V-161
 - **影响面**：`Rakuish::Data::CsvOptions`（新）、`Data`、`Data::Engine` 角色与
