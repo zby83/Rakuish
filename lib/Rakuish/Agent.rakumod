@@ -66,6 +66,9 @@ method handle(%req, Instant :$t0 = now --> Hash) {
     my $id = %req<id> // 0;
     my Str $op = (%req<op> // '').Str;
     my %base = (id => $id, op => $op);
+    my Instant $deadline = $!sandbox.request-timeout-ms > 0
+        ?? now + ($!sandbox.request-timeout-ms / 1000)
+        !! Instant;
 
     unless self!token-ok(%req<token>) {
         my %r = self!reply(%base, :!ok, :code(401),
@@ -83,6 +86,12 @@ method handle(%req, Instant :$t0 = now --> Hash) {
     }
 
     my %d = self!dispatch($op, %req);
+    if $deadline.defined && now > $deadline {
+        my %r = self!reply(%base, :!ok, :code(504),
+                           :err('request timeout'), :$t0);
+        self!audit($op, %req, %r, 'timeout');
+        return %r;
+    }
     my %r = self!reply(%base,
                        :ok(%d<ok>), :code(%d<code>),
                        :err(%d<err> // ''), :out(%d<out> // ''),
@@ -199,7 +208,12 @@ method !run-op(Str $op, %req) {
         }
         when 'exec' {
             my @argv = %req<argv>.map(*.Str);
-            my %o = :timeout-ms($!sandbox.clamp-timeout(%req<timeout_ms>)),
+            my Int $cap-ms = $!sandbox.clamp-timeout(%req<timeout_ms>);
+            if $!sandbox.request-timeout-ms > 0
+               && ($cap-ms == 0 || $!sandbox.request-timeout-ms < $cap-ms) {
+                $cap-ms = $!sandbox.request-timeout-ms;
+            }
+            my %o = :timeout-ms($cap-ms),
                     :max-bytes($!sandbox.clamp-output(%req<max_output>));
             if %req<cwd>.defined && %req<cwd>.Str.chars {
                 %o<cwd> = $sys.resolve(%req<cwd>.Str);   # 过 root 校验

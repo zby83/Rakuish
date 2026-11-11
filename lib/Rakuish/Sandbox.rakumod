@@ -31,6 +31,7 @@ has Int  $.timeout-ms = 30_000;
 has Int  $.max-output = 1024 * 1024;
 has Int  $.max-rows = 1000;
 has Int  $.sql-timeout-ms = 30_000;
+has Int  $.request-timeout-ms = 30_000;
 has Bool $.allow-sql = False;
 has Int  $.max-audit-entries = 10_000;
 has Int  $.max-audit-bytes   = 10 * 1024 * 1024;
@@ -226,6 +227,7 @@ method summary(--> Hash) {
       allowlist => @!allowlist.List, max_bytes => $!max-bytes,
       timeout_ms => $!timeout-ms, max_output => $!max-output,
       max_rows => $!max-rows, sql_timeout_ms => $!sql-timeout-ms,
+      request_timeout_ms => $!request-timeout-ms,
       allow_sql => $!allow-sql,
       max_audit_entries => $!max-audit-entries,
       max_audit_bytes => $!max-audit-bytes,

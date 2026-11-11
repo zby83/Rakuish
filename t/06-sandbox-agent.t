@@ -31,6 +31,13 @@ my class FakeEngine {
     }
 }
 
+my class SlowEngine {
+    method query(Str $sql, *@params --> Rakuish::Data::Table) {
+        sleep 0.15;
+        Rakuish::Data::Table.from-rows([{ n => 1 }]);
+    }
+}
+
 # ── Sandbox 默认值 ───────────────────────────────────────────────────
 my $s = sbx();
 is $s.host, '127.0.0.1', '默认只绑 127.0.0.1';
@@ -203,6 +210,13 @@ is %sqaudit<sql-params>, 0, '审计只记参数个数';
 my %sqno = call(ag(sbx(:allow-sql)), :id(37), :op<sql_query>, :sql('select 1'));
 nok %sqno<ok>, '没有 engine 时 sql_query 失败';
 is %sqno<code>, 500, '没有 engine 收敛为 500';
+
+my $slow-sbx = sbx(:allow-sql, :request-timeout-ms(20));
+my $slow-agent = ag($slow-sbx, :engine(SlowEngine.new));
+my %slow = call($slow-agent, :id(38), :op<sql_query>, :sql('select 1'));
+nok %slow<ok>, '超过 request deadline 不返回成功';
+is %slow<code>, 504, 'request timeout 返回 504';
+is $slow-sbx.entries[*-1]<stage>, 'timeout', '审计标记 timeout';
 
 my %to = call($a2, :id(34), :op<exec>,
               :argv([$EXE, '-e', 'sleep 20']), :timeout_ms(400));

@@ -198,6 +198,12 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
 - 超时抛 `X::Rakuish::Limit`；Agent `--sql-timeout-ms` 对两种引擎一致生效。
 - 中断是连接级操作，不跨连接共享。
 
+**V-148**：Agent 请求 deadline：
+- `--request-timeout-ms` 默认 30000；超时响应 504，审计 stage=timeout。
+- `exec` 和 SQL 会把实际执行超时压到不超过请求 deadline。
+- deadline 在同步操作返回后检查；对不可取消的底层操作只能保证响应不晚于
+  “操作结束 + 检查”，不伪造已中止。
+
 **V-126**：REPL 对常见返回值做 shell 习惯的展示，而不是一律 `.raku`：
 
 | 返回值 | 展示 |
