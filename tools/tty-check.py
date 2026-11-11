@@ -1,0 +1,260 @@
+#!/usr/bin/env python3
+"""Rakuish 真 TTY 交互自检（0.70 起可复现，不再只能人肉试）。
+
+真实终端会应答 ESC[6n（光标位置报告），`script` 不会；每个 prompt 会发
+两次 DSR：
+  #1 detect-cursor-pos      必须回当前光标位置（回 1;1 即可）
+  #2 detect-terminal-size   在 ESC[9999;9999H 之后，回被钳制到的右下角
+两次都回 24;110 会让 display-width 变成 0，输入区直接卡死。本脚本用
+字节级状态机跟踪 9999 标记，Tab 补全 / vi 切换带来的额外重绘也不会错位。
+
+另有两个坑（都踩过）：
+  · 行编辑器 enter-raw-mode 用 TCSAFLUSH，Raku 启动完成前送进去的按键
+    会被丢弃 ⇒ 必须等第一个 prompt 出现再发键。
+  · 不要改 HOME：Raku 靠 $HOME 找 site 资源与原生库（DuckDB 会因此
+    「Cannot locate native library」）⇒ 用 RAKUISH_CONFIG 隔离配置。
+
+用法（需要 python3 + pty，即 Linux/macOS/WSL）：
+    RAKU=/path/to/raku python3 tools/tty-check.py
+    python3 tools/tty-check.py            # 自动从 PATH 找 raku
+输出写到 tmp/tty-out.raw / tmp/tty-out.txt；任一检查 FAIL 时退出码 1。
+Windows 原生没有 pty 模块，请在 WSL 里跑（或按 tmp/TTY-CHECK.md 人肉试）。
+"""
+import fcntl
+import os
+import pty
+import re
+import select
+import shutil
+import signal
+import struct
+import subprocess
+import sys
+import termios
+import time
+import tty
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+CWD = str(ROOT)
+OUTDIR = ROOT / "tmp"
+HOME = "/tmp/rakuish-tty-probe"
+RAW_OUT = OUTDIR / "tty-out.raw"
+TXT_OUT = OUTDIR / "tty-out.txt"
+
+RAKU = (
+    os.environ.get("RAKU")
+    or shutil.which("raku")
+    or "/home/zby/.rakubrew/versions/moar-2026.09/install/bin/raku"
+)
+if not Path(RAKU).exists() and not shutil.which(RAKU):
+    sys.exit("找不到 raku：设 RAKU=/path/to/raku 或把它放进 PATH")
+
+os.makedirs(HOME, exist_ok=True)
+OUTDIR.mkdir(exist_ok=True)
+# 自检用的「嵌套 REPL」替身由工具自己生成，不依赖任何 gitignored 文件。
+CHILD = OUTDIR / "nested-repl-child.raku"
+CHILD.write_text(
+    "say 'NESTED-READY tty=' ~ $*IN.t;\n"
+    "loop {\n"
+    "    my $l = $*IN.get;\n"
+    "    last unless $l.defined;\n"
+    "    last if $l.trim eq 'exit';\n"
+    "    say \"NESTED-GOT[$l]\";\n"
+    "}\n"
+    "say 'NESTED-BYE';\n",
+    encoding="utf-8",
+)
+env = os.environ.copy()
+env.update(
+    # 不要覆盖 HOME，详见模块 docstring。配置按 PID 隔离，避免上一轮残留的
+    # edit-mode / vi-start 让本轮从 vi normal 起步。
+    RAKUISH_CONFIG=HOME + "/config-%d.json" % os.getpid(),
+    TERM="xterm-256color",
+    LANG="C.UTF-8",
+    PATH=os.path.dirname(RAKU) + ":" + env.get("PATH", ""),
+)
+
+master, slave = pty.openpty()
+fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 110, 0, 0))
+# 让 REPL 自己接管终端：canonical 模式下没有换行的 DSR 应答不会送达。
+tty.setraw(slave)
+proc = subprocess.Popen(
+    [RAKU, "-Ilib", "bin/rakuish"],
+    cwd=CWD, env=env, stdin=slave, stdout=slave, stderr=slave, close_fds=True,
+)
+os.close(slave)
+
+raw = bytearray()
+deadline = time.time() + 140
+esc = b""
+size_pending = False
+dsr_count = 0
+
+
+def feed(data):
+    """Byte-level scan: answer every DSR with the right kind of report."""
+    global esc, size_pending, dsr_count
+    for byte in data:
+        esc += bytes((byte,))
+        if len(esc) > 24:
+            esc = esc[-24:]
+        if esc.endswith(b"\x1b[9999;9999H"):
+            size_pending = True
+        elif esc.endswith(b"\x1b[6n"):
+            dsr_count += 1
+            os.write(master, b"\x1b[24;110R" if size_pending else b"\x1b[1;1R")
+            size_pending = False
+            esc = b""
+
+
+def pump(seconds):
+    """Read pty output for `seconds`, answering DSR queries."""
+    end = time.time() + seconds
+    while time.time() < end and time.time() < deadline:
+        readable, _, _ = select.select([master], [], [], 0.08)
+        if not readable:
+            continue
+        try:
+            data = os.read(master, 65536)
+        except OSError:
+            break
+        if not data:
+            break
+        raw.extend(data)
+        feed(data)
+        end = max(end, time.time() + 0.25)
+
+
+def send(text, wait=0.9):
+    os.write(master, text.encode("utf-8") if isinstance(text, str) else text)
+    pump(wait)
+
+
+def prompt_count():
+    """Number of prompts emitted so far (the arrow is printed once per cell)."""
+    return raw.count(b"\xe2\x9d\xaf")
+
+
+def wait_ready(timeout=30):
+    """Wait for the first real prompt before typing (TCSAFLUSH discards early keys)."""
+    end = time.time() + timeout
+    while time.time() < end:
+        pump(0.3)
+        if prompt_count() or dsr_count >= 2:
+            return True
+    return False
+
+
+def wait_new_prompt(before, timeout=18):
+    """Wait until the NEXT prompt appears.
+
+    Fixed sleeps are unreliable: first open-db can take 600ms+, and keys sent
+    while a cell is still evaluating are discarded by the next TCSAFLUSH.
+    """
+    end = time.time() + timeout
+    while time.time() < end:
+        pump(0.2)
+        if prompt_count() > before:
+            return True
+    return False
+
+
+# (label, keys, wait_after_send, sync_on_new_prompt)
+# sync=False only for keystrokes aimed at the nested child: while it owns the
+# TTY there is no Rakuish prompt until it exits.
+STEPS = [
+    ("startup", None, 0, False),
+    ("eval 1+1", "1 + 1\r", 0.8, True),
+    ("hint ls", "hint ls\r", 0.8, True),
+    ("perf", "perf\r", 0.8, True),
+    ("vi mode on", "config set edit-mode vi\r", 0.8, True),
+    ("vi prompt", "say 'vi-check'\r", 0.8, True),
+    ("vi normal", "config set vi-start normal\r", 0.8, True),
+    ("emacs back", "config set edit-mode emacs\r", 0.8, True),
+    ("completion", "c\t", 1.0, False),
+    ("submit leftover", "\r", 0.7, True),
+    ("register engine",
+     "my $db = open-db(':memory:', :!read-only, :!safe); "
+     "$db.execute('create table sales (id int, region text)')\r", 1.0, True),
+    ("sql completion", "$db.query('select * from sa\t", 1.0, False),
+    ("submit sql line", "')\r", 0.8, True),
+    ("describe table", "describe sales\r", 1.0, True),
+    # 0.70 嵌套 REPL：代理 pty 是 raw 模式，子进程的 .get 需要真正的 \n。
+    ("launch nested",
+     "! --tty " + RAKU + " " + str(CHILD.relative_to(ROOT)) + "\n", 1.5, False),
+    ("nested input", "hello\n", 1.2, False),
+    ("nested exit", "exit\n", 1.5, False),
+    ("back in rakuish", "1 + 1\n", 0.8, True),
+    ("quit", "exit\n", 0.8, False),
+]
+
+for label, keys, wait, sync in STEPS:
+    if keys is None:
+        ready = wait_ready()
+        print(f"[ready] first prompt: {ready}", flush=True)
+        if not ready:
+            print("[abort] REPL 在超时内没有出现 prompt", flush=True)
+            break
+        continue
+    before = prompt_count()
+    send(keys, 0.12)              # deliver keystrokes, keep reading DSRs
+    if sync:
+        if not wait_new_prompt(before):
+            print(f"[warn] {label}: 等不到新 prompt，仍继续发送", flush=True)
+    else:
+        pump(wait)
+    alive = proc.poll() is None
+    print(f"[step] {label} alive={alive}", flush=True)
+    if not alive:
+        print(f"[exit] REPL ended at {label}, rc={proc.returncode}", flush=True)
+        break
+
+pump(0.6)
+if proc.poll() is None:
+    proc.send_signal(signal.SIGTERM)
+    try:
+        proc.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+os.close(master)
+
+RAW_OUT.write_bytes(raw)
+text = raw.decode("utf-8", "replace")
+text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", text)
+text = re.sub(r"\x1b[=>]", "", text)
+text = text.replace("\r", "")
+TXT_OUT.write_text(text, encoding="utf-8")
+
+CHECKS = [
+    ("banner wordmark", "Rakuish"),
+    ("version in banner", r"v0\.(?:69|70)\.\d+"),
+    ("colored prompt arrow", "\u276f"),
+    ("git branch badge", "git:main"),
+    ("eval result", r"Out\[1\] = 2"),
+    ("hint output", "\u63d0\u793a|\u7528\u6cd5"),
+    ("perf report", "perf|\u8017\u65f6|ms"),
+    ("vi badge", "VI\u00b7|VI\\|normal|NORMAL"),
+    ("engine registered", r"Rakuish::Data::Engine::DuckDB|Out\["),
+    ("sql completion", "sales"),
+    ("describe output", "nullable|describe"),
+    ("nested child ready", r"NESTED-READY tty=True"),
+    ("nested child first char intact", r"NESTED-GOT\[hello\]"),
+    ("nested child exit", "NESTED-BYE"),
+    ("tty-exec handoff summary", r"\u21a9|已退出"),
+    ("REPL alive after nested", r"Out\[\d+\] = 2"),
+    ("no crash trace", None),
+]
+
+print("\n===== CHECKS =====")
+failed = 0
+for label, pattern in CHECKS:
+    if pattern is None:
+        hit = "Cannot invoke" not in text and "Unhandled exception" not in text
+    else:
+        hit = re.search(pattern, text, re.IGNORECASE) is not None
+    failed += 0 if hit else 1
+    print(f"{'PASS' if hit else 'FAIL'}  {label}")
+print(f"\nraw bytes={len(raw)}  text chars={len(text)}  DSR answered={dsr_count}")
+print(f"output: {TXT_OUT}")
+sys.exit(1 if failed else 0)

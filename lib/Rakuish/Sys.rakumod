@@ -235,6 +235,14 @@ method exec(Str $exe, *@args, *%opts --> Result) {
     $!proc.exec($exe, |@args, |%o)
 }
 
+# 0.70 / ADR-0007：交互式子进程（嵌套 REPL / 编辑器）走 TTY 直通。
+# 与 exec 同样过 !proc-opts：cwd 过 root 校验、env 用会话 Hash。
+# timeout-ms / max-bytes 等捕获式参数在这里没有意义，由 Proc 侧吞掉。
+method tty-exec(Str $exe, *@args, *%opts --> Result) {
+    my %o = self!proc-opts(%opts);
+    $!proc.tty-exec($exe, |@args, |%o)
+}
+
 method spawn(Str $exe, *@args, *%opts) {
     my %o = self!proc-opts(%opts);
     my $h = $!proc.spawn($exe, |@args, |%o);

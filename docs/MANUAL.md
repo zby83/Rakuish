@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**0.69.1**（API v3）
+适用版本：**0.70.0**（API v3）
 
 本文是使用手册；规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
 [`HANDOFF.md`](../HANDOFF.md)。Rakuish 不是 bash 兼容层：**命令是 Raku，
@@ -81,6 +81,7 @@ REPL 每行只有两类输入：
 | 输入 | 处理 |
 |---|---|
 | `! git status` | 去 `!`，只做 argv 分词，调用 `sys.exec`；`|`、`>`、`$`、`*`、`&&` 原样作为参数 |
+| `! --tty rakupp` | 显式 TTY 直通，跑嵌套 REPL / 编辑器（0.70 / V-167） |
 | 其它（含 `%`） | Raku 表达式；失败就是失败，不回退 shell |
 
 另外有**日常命令薄层**：`cd`、`ls`、`cat` 等，只把常见 shell 输入翻译成
@@ -178,8 +179,11 @@ config set plugins on|off             # 本地 Raku 插件（默认 off）
 `!` 的 argv 说明、失败格的下一步建议。同一首词只提示一次，`hint <输入行>`
 可手动查询。TTY 下在 prompt 前显示一行暗灰文字；管道 / 非 TTY 完全不输出。
 
-边界：真 TTY 光标行为未端到端验证；normal 模式下 bracketed paste 的字符会
-被当 vi 键吞掉，粘贴前先按 `i`；不做多行 buffer / 可视块 / `.` 重复。
+边界：`tools/tty-check.py` 已在 WSL 真 PTY 下自动验证 banner / 彩色 prompt /
+Vi 徽标 / Tab 补全 / SQL 补全 / describe / 嵌套 REPL；但**真实终端模拟器**
+（Windows Terminal、Konsole、tmux 等）的光标手感仍需人工确认。normal 模式下
+bracketed paste 的字符会被当 vi 键吞掉，粘贴前先按 `i`；不做多行 buffer /
+可视块 / `.` 重复。
 
 ### 界面与计时（0.62）
 
@@ -370,6 +374,32 @@ argv-only：
 - 参数原样传入，不解释 `$()`、反引号、`|`、`>`、`*`、`&&`
 - 启动失败 `127`、超时 `124`、取消 `137`
 - `Result` 永不抛，失败看 `ok/code/err`
+
+### 交互式子进程（0.70 / ADR-0007）
+
+默认 `!` 会捕获输出并在 30s 后超时，跑 `rakupp` / `python` / 编辑器这类
+「自己不结束」的程序会卡住并被杀成 `code=124`。显式请求 TTY 直通：
+
+```text
+! --tty rakupp                  # 也可写 ! -t rakupp
+! -- --tty foo                  # -- 之后 --tty 只是普通 argv
+```
+
+```raku
+tty-exec('rakupp');             # Raku 原生入口，表达式里可用
+```
+
+- stdin / stdout / stderr 直接绑定当前 TTY，子进程输出**实时可见**；
+- **没有超时**，由子进程的 `exit` / Ctrl-C 决定何时回来；父进程在等待期间
+  吞掉 SIGINT，不会跟着一起退出；
+- 结束后给一行交接摘要（`↩ exe 已退出 · code=N · 耗时`），然后回到 Rakuish；
+- 子进程输出**不进** `_` / `Out[n]`，`Result.value` 只有退出码 / 耗时 / exe / argv；
+- `cwd` 仍过 `Sys.resolve` root 校验，`env` 仍是会话属性；
+- 非 TTY（管道 / 脚本 / Agent）明确报错 `code=127`，提示改用 `exec(...)`；
+- 普通 `!` 超时（`code=124`）时 hints 会提示改用 `tty-exec(...)`。
+
+不做自动探测：只有你显式写了 `--tty` / `tty-exec` 才走直通。
+边界见 §12 与 [ADR-0007](ADR-0007-tty-passthrough.md)。
 
 ### 方法链
 
@@ -687,6 +717,7 @@ my $r = $sys.exec('git', 'status', '--short');
 | `ls / glob / stat` | `IO::Path` |
 | `rm / cp / mv / mkdir` | 返回 `Result` |
 | `exec / spawn / wait / cancel` | argv-only |
+| `tty-exec` | 交互式子进程：TTY 直通、无超时、不捕获输出（0.70 / V-167） |
 | `cd / get-env / set-env / env` | 会话级 |
 | `resolve` | canonical + root 校验 |
 | `jobs / job` | 后台任务 |
@@ -840,7 +871,8 @@ raku bin/rakuish-agent --root /work --token SECRET --mode tcp --serve --worker
   类型对象身份不跨格，`.^name` 带外层包名（SPEC V-153）
 - glob 完整语法在 `Sys.glob` / Raku `glob()` 层；Shell 薄层文件名参数只展开 `* ?`
 - Vi/Helix 模态依赖 `Terminal::LineEditor` 0.0.23 内部结构；构造失败自动回退
-  `emacs`；真 TTY 光标行为未端到端验证，normal 模式下粘贴前先按 `i`
+  `emacs`；`tools/tty-check.py` 已自动验到第一个 prompt 之后的交互，真实终端
+  光标手感仍需人工确认；normal 模式下粘贴前先按 `i`
 - 本地 Raku 插件**不是沙箱**：加载即执行本地代码，默认 `off`，只加载可信文件；
   Agent 不开放 `plugin` op（ADR-0003 / SPEC V-156）
 - Table 类型按值推断；混合列可能降为 `any`
@@ -858,10 +890,21 @@ raku bin/rakuish-agent --root /work --token SECRET --mode tcp --serve --worker
 - REPL 的 `open-data` / `save-data` 解析到 DSL 版本（V-165 修复）；脚本里
   显式调 `Rakuish::Data::open-data($sys, ...)` 仍可用
 - SQL 补全只识别引号字符串 + 元数据启发式；不做 SQL AST 级补全或方言参数
+- `tty-exec` / `! --tty` 的输出不可捕获、不进 `_` / `Out[n]`；没有超时保护，
+  必须自己结束子进程；不自动探测交互式程序，Agent 不开放该入口（V-167 / ADR-0007）
+- TTY 直通期间行编辑器的 `start-parser` 理论上仍有一次挂起读；PTY 集成测试
+  验证首字符不丢，若某平台确实吞键，退路是 `config set edit-mode emacs`
+- `! --tty` 在管道 / 脚本里返回 `code=127`，不会退化成 30s 捕获式执行
 
 ---
 
 ## 13. 故障排查
+
+### `!` 里的程序 30 秒后被杀（code=124）
+
+这通常是想跑交互式程序（REPL / 编辑器 / 分页器）。默认 `!` 会捕获输出并设
+30s 超时；改用 `! --tty <exe>` 或 `tty-exec('<exe>')`，输出会实时出现且不再
+超时，退出后回到 Rakuish。非 TTY 环境两者都会明确拒绝（V-167）。
 
 ### `zef install .` 报 precomp / exe locked
 
@@ -901,7 +944,7 @@ RAKUISH_PAGER=never
 ```raku
 # Sys
 $sys.read / write / append / ls / stat / rm / cp / mv / mkdir / glob
-$sys.exec / spawn / wait / cancel / jobs / job
+$sys.exec / tty-exec / spawn / wait / cancel / jobs / job
 $sys.cd / get-env / set-env / env / resolve / try-op
 
 # Data
@@ -918,6 +961,7 @@ query/execute/tables/schema/begin/commit/rollback/close
 _ / Out[n] / cmd / cmd-result / explore
 alias / unalias / config / hook / which / help --find
 perf [N] / timed { ... } / bench({ ... }) / repl.perf-hist
+tty-exec('rakupp') / ! --tty rakupp
 ```
 
 更完整的条款和测试对应关系见 [`SPEC.md`](../SPEC.md) 与 [`HANDOFF.md`](../HANDOFF.md)。

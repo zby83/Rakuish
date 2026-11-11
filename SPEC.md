@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.69.1）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.70.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -294,9 +294,11 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
   `input-class`：normal 模式把可打印字符映射成 `vi-<char>` 键名，只绑定依赖
   已有的 edit action 或少数自定义 `edit-vi-*`，**不复制 `read-input`**。构造 /
   绑定失败自动回退原生 `CLIInput` + `Alt-*` 预设。
-- **边界**：本机无真 TTY，模态输入的光标行为未端到端验证；normal 模式下
-  bracketed paste 会被当 vi 键吞掉（粘贴前按 `i`）；不做多行 buffer /
-  可视块 / `.` 重复。子类化依赖 `Terminal::LineEditor` 0.0.23 内部结构。
+- **边界**：0.70 `tools/tty-check.py` 已在 WSL 真 PTY 下自动验证 Vi 徽标、
+  Tab 补全、SQL 补全、describe 与嵌套 REPL 直通；真实终端模拟器的光标手感
+  仍需人工确认。normal 模式下 bracketed paste 会被当 vi 键吞掉（粘贴前按
+  `i`）；不做多行 buffer / 可视块 / `.` 重复。子类化依赖
+  `Terminal::LineEditor` 0.0.23 内部结构。
 
 **V-155**：上下文提示（0.66，ADR-0003 §3.2）：
 
@@ -466,7 +468,31 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
 - 测试：`t/18-repl-types-glob.t` 新增子进程断言——失败格 stderr 不含
   `uninitialized value` 且子进程正常退出。
 
-**V-126**：REPL 对常见返回值做 shell 习惯的展示，而不是一律 `.raku`：
+**V-167**：交互式子进程的 TTY 直通（0.70，[ADR-0007](docs/ADR-0007-tty-passthrough.md)）：
+
+- 症状：`! rakupp` 这类嵌套 REPL 的输出被 `Sys::Proc` 的 Channel 捕获，
+  30s 后被默认超时杀成 `code=124`，失败格不进 `_` / `Out[n]`。
+- 显式入口：`! --tty <exe> [args]` / `! -t <exe> [args]`，Raku 里是
+  `tty-exec(...)`；`! -- <exe> ...` 之后全部按字面 argv，不解析元选项。
+  元选项属于 `!` 分发层，子进程收到的仍只有 argv 数组。
+- `Sys::Proc.tty-exec`：`bind-stdin($*IN)` / `bind-stdout($*OUT)` /
+  `bind-stderr($*ERR)`，输出实时可见、**无超时**、不捕获、不进 `_`；
+  只返回退出码 / 耗时 / exe / argv 的结构化 `Result`（`op=tty-exec`）。
+- 守卫：`$*IN.t && $*OUT.t` 必须为真；非 TTY 抛
+  `X::Rakuish::Unsupported`，`Session` 收敛成 `code=127` 的失败 Result，
+  不污染 V-116 的管道纯净输出。`cwd` 仍经 `Sys.resolve` root 校验、
+  `env` 仍是会话 Hash。
+- 父进程在等待期间临时吞掉 SIGINT，Ctrl-C 归前台子进程；`LEAVE` 恢复默认。
+  行编辑器 `prompt()` 返回时已 `leave-raw-mode`，无需手工改终端模式。
+- 默认 `!` 的捕获 / 截断 / 30s 超时 / `Result.value` 语义**一字未改**；
+  `code=124` 的失败格提示改用 `tty-exec(...)`。
+- Agent op 白名单不暴露 `tty_exec`；不自动探测交互式程序、不捕获交互式输出、
+  不注册后台 job、不提供嵌套子进程的多路复用（ADR-0007 §4）。
+- 测试：`t/26-nested-repl.t`（32 断言；Windows 跳过 4 条真 PTY 集成，
+  WSL/Linux 用 Python `pty` 起真实子进程验证首字符不丢、退出码回传）；
+  `tools/tty-check.py` 是完整交互自检工具。
+
+**V-126**：REPL 对常见返回值做 shell 习惯的展示，而不是一律 `.raku`:
 
 | 返回值 | 展示 |
 |---|---|
@@ -631,6 +657,7 @@ exec 白名单的绝对路径必须 canonicalize 后精确匹配，不能只比 
 | V-906 | 持久求值器 / 常驻编译单元 | 不做（现有声明缓存已覆盖主要场景；换底座须独立 ADR，且仍禁止历史重放） |
 | V-907 | CSV 方言参数 | 已实现（0.69，V-162 / ADR-0006 §2）；不做编码 / 多行字段精细控制 |
 | V-908 | SQL AST 级补全 | 不做（ADR-0006 §4）：不引解析器依赖，启发式已覆盖主要场景 |
+| V-909 | 交互式子进程自动探测、Agent 的 tty op、捕获交互式输出 | 不做（ADR-0007 §4）；必须显式 `tty-exec` |
 
 ---
 
@@ -640,4 +667,6 @@ exec 白名单的绝对路径必须 canonicalize 后精确匹配，不能只比 
   `t/07` 专门守护入口契约（只有两个入口、无 v2 痕迹、转发继承 stdio、版本一致、`api = 3`）。
 - `bash tools/run-all.sh`：任意一条 `not ok` / 非零退出码 / 缺 TAP plan 都算问题，
   脚本退出码即 `问题总数 == 0`。
+- `python3 tools/tty-check.py`（Linux / WSL）：真 PTY 交互自检，覆盖 banner、
+  彩色 prompt、Vi 徽标、Tab / SQL 补全、describe，以及嵌套 REPL 的 TTY 直通。
 - 每个条款有对应断言；正向（必须含 Y）与反向（不得含 X）成对出现。

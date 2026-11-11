@@ -12,12 +12,13 @@
 > Cursor / worker 设计见 [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md)，
 > CSV / 补全设计见 [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md)，
 > CSV 方言 / describe / 补全增强见 [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md)，
+> 交互式子进程 TTY 直通见 [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)，
 > 下一阶段路线见 [`docs/ROADMAP-2026-11-11.md`](docs/ROADMAP-2026-11-11.md)，
 > 数据引擎设计见 [`docs/DESIGN-DATA-ENGINE.md`](docs/DESIGN-DATA-ENGINE.md)，
 > 审计关闭状态见 [`docs/AUDIT-STATUS-2026-11-11.md`](docs/AUDIT-STATUS-2026-11-11.md)，
 > **完整使用手册见 [`docs/MANUAL.md`](docs/MANUAL.md)**。
 
-当前版本：**`0.69.1`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.70.0`**（以 `META6.json` 为准，`api = 3`）。
 
 ---
 
@@ -76,6 +77,11 @@ rakuish> read('a.txt')            # 直接显示内容
 
 **没有** auto-shell：裸打 `git status` 会得到 Raku 的「未声明例程」编译错误——
 这正是设计目标，输入落到哪一层永远明确。
+
+**嵌套 REPL / 交互式子进程（0.70）**：`! --tty rakupp`（或 `-t`）把当前终端
+直接交给子进程——输出实时可见、无 30s 超时、退出后回到 Rakuish；Raku 里等价写
+`tty-exec('rakupp')`。`! -- --tty foo` 让 `--tty` 成为字面 argv。
+输出不进 `_` / `Out[n]`，非 TTY 明确拒绝，Agent 不开放。设计见 ADR-0007 / SPEC V-167。
 
 **纯声明格跨格持久**（0.65）：`class` / `role` / `grammar` / `sub` / `use`
 单独成格时，后续格可直接使用；混合语句格不缓存。glob 支持反斜杠转义与
@@ -346,6 +352,17 @@ save-data('out.csv', $t, :allow-external);          # COPY ... FORMAT CSV, HEADE
 $db.query('select * from sa|')                      # Tab → sales
 ```
 
+**0.70 交互式子进程**（设计见 [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)）：
+
+```text
+! --tty rakupp          # TTY 直通：实时输出、无超时、退出后回到 Rakuish
+tty-exec('python')      # Raku 原生入口
+! -- --tty foo          # -- 之后是字面 argv
+```
+
+普通 `!` 的输出捕获 / 30s 超时 / 结构化 `Result` 语义保持不变；超时会提示改用
+`tty-exec`。`bind-stdio` 前先过 `Sys` 的 cwd root 校验与会话 env（V-167）。
+
 **0.69 数据剖析与方言**（设计见 [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md)）：
 
 - **CSV 方言**：`:csv-options({ delimiter => ';' })` 等 7 个白名单选项；
@@ -510,7 +527,8 @@ Raku 线程无法强杀，纯文件 I/O 这类不可取消操作仍会在后台�
 **0.66 REPL 交互体验**（设计见 [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md)）：
 Vi/Helix 模态编辑（`Esc` / `i` / `h l w b 0 $ x dd u`）、`Alt-*` 键位预设、
 上下文 hints、显式本地 Raku 插件。默认全部不改变既有行为：`edit-mode=emacs`、
-`plugins=off`；行编辑器子类构造失败自动回退。真 TTY 光标行为未端到端验证，
+`plugins=off`；行编辑器子类构造失败自动回退。`tools/tty-check.py` 已在 WSL
+真 PTY 下自动验证主要交互，真实终端的光标手感仍需人工确认；
 插件加载即执行本地代码（不是沙箱），normal 模式下粘贴前先按 `i`。
 
 ---
@@ -523,7 +541,7 @@ bin/rakuish-agent      Agent 入口（JSONL / TCP）
 lib/Rakuish/
   Sys.rakumod          会话对象：cwd / env / root / resolve / try-op
   Sys/FS.rakumod       文件 API（read/write/ls/stat/rm/cp/mv/mkdir/glob：转义/嵌套 brace）
-  Sys/Proc.rakumod     进程 API（exec/spawn/wait/cancel，argv-only）
+  Sys/Proc.rakumod     进程 API（exec/spawn/wait/cancel/tty-exec，argv-only）
   Result.rakumod       Result / Stat / WriteResult / 异常族
   Result/Renderer.rakumod  多格式渲染（text/json/markdown）
   Data.rakumod         open/save + JSON/CSV/Parquet（显式 :allow-external）
@@ -547,8 +565,9 @@ lib/Rakuish/
   Agent/Server.rakumod 传输层（JSONL / TCP / 常驻多客户端 / worker 开关）
   Agent/Worker.rakumod 连接级 worker（JSONL 转发 / OS 硬取消 / 监督审计）
   Incomplete.rakumod   纯 Raku 的多行续行判定
-t/01…25                语义、入口、shell 观感、数据层、分页、界面与计时、Agent、Parquet、类型持久/glob、模态/hints/插件、Cursor、worker、CSV、SQL 补全、CSV 方言、describe/补全增强（双平台）
+t/01…26                语义、入口、shell 观感、数据层、分页、界面与计时、Agent、Parquet、类型持久/glob、模态/hints/插件、Cursor、worker、CSV、SQL 补全、CSV 方言、describe/补全增强、嵌套 REPL（双平台）
 t/51 / t/52            元数据护栏、全模块 require 冒烟
+tools/tty-check.py      真 TTY 交互自检（Linux/WSL；驱动 REPL + 嵌套子进程）
 ```
 
 ## 测试
@@ -556,6 +575,7 @@ t/51 / t/52            元数据护栏、全模块 require 冒烟
 ```bash
 raku -Ilib t/01-sys-fs.t            # 单文件
 bash tools/run-all.sh               # 全套（退出码 = 是否有问题）
+python3 tools/tty-check.py          # 真 TTY 交互自检（需 Linux/WSL + python3）
 ```
 
 Windows 与 Linux 都跑同一套断言。Windows 侧的部分差异是**如实反映**而非缺陷：

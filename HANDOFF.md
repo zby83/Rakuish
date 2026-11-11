@@ -1,9 +1,9 @@
 # Rakuish 交接文档
 
-- **版本**：`0.69.1`（API v3）
+- **版本**：`0.70.0`（API v3）
 - **日期**：2026-11-11
 - **面向**：接手开发者 / 下一个 AI
-- **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → [`docs/ADR-0002-agent-serve.md`](docs/ADR-0002-agent-serve.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md)
+- **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → [`docs/ADR-0002-agent-serve.md`](docs/ADR-0002-agent-serve.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
 
 ---
 
@@ -21,7 +21,7 @@ Rakuish 是一个 **Raku 原生的命令、脚本与数据环境**：
 
 ---
 
-## 2. 当前基线（0.69.1）
+## 2. 当前基线（0.70.0）
 
 ```bash
 git clone <repo>
@@ -29,12 +29,12 @@ cd rakuish
 raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # 全套
 zef install . --force-install
-rakuish --version            # 0.69.1
+rakuish --version            # 0.70.0
 ```
 
 | 项 | 当前值 |
 |---|---|
-| Windows 测试 | 27 个文件 / 1401 条断言 |
+| Windows 测试 | 28 个文件 / 1431 条断言 |
 | Linux 测试 | `run-all.sh` 问题总数 0 |
 | `META6.api` | 3 |
 | 模块 provides | 27 |
@@ -286,7 +286,7 @@ Parser → AST → Executor → Builtin
 | `bin/rakuish-agent` | Agent 入口、参数 | 默认安全值 |
 | `Sys.rakumod` | cwd/env/root/resolve/try-op/jobs | 任何路径操作过 resolve；中间 symlink 逐段 readlink 校验（V-157） |
 | `Sys/FS.rakumod` | 文件 API | 读/写/stat 抛异常；rm/cp 返回 Result |
-| `Sys/Proc.rakumod` | argv 进程 | `Proc::Async.start(:cwd,:ENV)` |
+| `Sys/Proc.rakumod` | argv 进程 / `tty-exec` 直通 | `Proc::Async.start(:cwd,:ENV)`；直通用 `bind-stdio`、无超时 |
 | `Result.rakumod` | 类型 + 异常 | 不破坏 render 契约 |
 | `Result/Renderer` | text/json/markdown | 稳定键序、路径 `/` |
 | `Data.rakumod` | JSON/CSV/Parquet open/save | 只经 Sys；Parquet/CSV 外部读写需显式 `:allow-external` |
@@ -320,7 +320,8 @@ Parser → AST → Executor → Builtin
   `t/19` Vi/Helix 模式 / hints / 插件、
   `t/20` 流式 Cursor、`t/21` 连接级 worker / 硬取消、
   `t/22` CSV 受控外部读写、`t/23` SQL 上下文补全、
-  `t/24` CSV 方言 / V-165 名字解析、`t/25` describe 值 API / 补全增强；`t/18` 另含 0.69.1 失败格 stderr 回归；
+  `t/24` CSV 方言 / V-165 名字解析、`t/25` describe 值 API / 补全增强、
+  `t/26` 交互式子进程 TTY 直通（非 TTY 守卫 / 元选项 / 真 PTY 集成）；`t/18` 另含 0.69.1 失败格 stderr 回归；
 - `t/51` provides/版本、`t/52` 全模块加载。
 
 ---
@@ -348,7 +349,8 @@ zef install . --force-install
 - 新能力必须有正向 + 反向断言。
 - `lib/` 改动后跑全模块 `require`（`t/52`）。
 - 版本常量与 `META6` 同步；`t/51` 守护。
-- Windows/Linux 都跑 `tools/run-all.sh`。
+- Windows/Linux 都跑 `tools/run-all.sh`；Linux/WSL 另跑
+  `python3 tools/tty-check.py` 做真 TTY 交互自检。
 
 ---
 
@@ -366,7 +368,8 @@ zef install . --force-install
 | Table 大结果 | 0.67 `Engine.cursor()` 真惰性；`query()` 仍物化 | 游标一次性、无事务一致性快照 |
 | `class/role/grammar` 跨格 | 纯声明格可持久（0.65） | 混合格 / 类型对象身份仍受限 |
 | glob 转义/嵌套 brace | 已实现（0.65，`Sys.glob` / Raku `glob()`） | Shell 薄层文件名参数只展开 `* ?` |
-| Vi/Helix 模态 | 已实现（0.66，ADR-0003） | 真 TTY 光标行为未端到端验证；子类依赖 LineEditor 0.0.23 内部 |
+| Vi/Helix 模态 | 已实现（0.66，ADR-0003）；0.70 `tools/tty-check.py` 自动验收 | 真实终端光标手感仍需人工确认；子类依赖 LineEditor 0.0.23 内部 |
+| 交互式子进程 | 0.70 `tty-exec` / `! --tty` 显式 TTY 直通（V-167 / ADR-0007） | 输出不进 `_`；无超时需自行结束；行编辑器挂起读理论上可能吞首字符（PTY 测试已验证未发生） |
 | 本地 Raku 插件 | 已实现（0.66，默认 off） | 加载即执行本地代码，不是沙箱；只加载可信文件 |
 | OS 隔离 | 同用户文件策略 | 不是容器级安全 |
 | Windows 时间戳 | 可能 1969 | 已如实降级 |
@@ -391,6 +394,7 @@ zef install . --force-install
 
 - [ ] `prove6 -Ilib t` 全绿
 - [ ] `tools/run-all.sh` 退出 0
+- [ ] `python3 tools/tty-check.py` 全 PASS（Linux/WSL）
 - [ ] `zef install . --force-install` 通过
 - [ ] 版本/`provides` 同步
 - [ ] README/MANUAL/SPEC/ROADMAP 同步

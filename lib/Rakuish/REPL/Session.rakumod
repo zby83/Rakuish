@@ -833,12 +833,38 @@ method eval-line(Str $line --> Result) {
                                :err('! 命令的引号未闭合')));
             }
             my @argv = self!split-argv($cmdline);
+            # 0.70 / ADR-0007：`! --tty` / `! -t` 是显式 TTY 直通的元选项，
+            # 只认首个 token；`! -- ...` 之后全部按字面 argv，不再解析元选项。
+            # 这不是第二套语法：`--tty` 属于 rakuish 的 ! 分发层，子进程
+            # 收到的仍然只有 argv 数组。
+            my Bool $tty-mode = False;
+            if @argv.elems && (@argv[0].Str eq '--tty' || @argv[0].Str eq '-t') {
+                $tty-mode = True;
+                @argv.shift;
+            }
+            elsif @argv.elems && @argv[0].Str eq '--' {
+                @argv.shift;
+            }
             return self!strict-result(Result.new(:!ok, :code(127), :op<exec>,
                               :err('! 后面没有命令'))) unless @argv.elems;
             my $exe = @argv.shift;
             $!index = $!index + 1;
             @!history.push($line);
-            my $r = $!sys.exec($exe, |@argv);
+            my $r;
+            if $tty-mode {
+                # 非 TTY 时 Sys 会抛 X::Rakuish::Unsupported；收敛成失败 Result，
+                # 不让异常穿透 eval-line（管道/脚本必须保持干净）。
+                my Str $start-err = '';
+                {
+                    CATCH { default { $start-err = .message } }
+                    $r = $!sys.tty-exec($exe, |@argv);
+                }
+                $r = Result.new(:!ok, :code(127), :op<tty-exec>,
+                                :err($start-err)) unless $r.defined;
+            }
+            else {
+                $r = $!sys.exec($exe, |@argv);
+            }
             self!remember($r);
             return self!strict-result($r);
         }

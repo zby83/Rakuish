@@ -30,6 +30,8 @@ sub hint-for(Str $line, :$shell, :$registry --> Str) is export {
 
     if $t.starts-with('!') {
         my Str $next = $t.chars > 1 ?? $t.substr(1, 1) !! '';
+        return '交互式子进程：TTY 直通、无超时、输出不捕获；退出后回到 Rakuish'
+            if $t.starts-with('! --tty') || $t.starts-with('! -t ');
         return '外部命令：argv-only，| > $ * && 原样当参数；不做 shell 解释'
             if $next ne '=' && $next ne '~';
     }
@@ -60,6 +62,9 @@ sub result-hint(Result $r, Str $line --> Str) is export {
 
     return '提示: 输入一律按 Raku 求值；查命令用 help() / registry.names，外部程序写 ! <exe>'
         if $err.contains('Undeclared') || $err.contains('未声明');
+    # 0.70：普通 ! 命令超时最常见的真实原因就是想跑交互式 REPL。
+    return '提示: 跑嵌套 REPL / 编辑器请用 tty-exec(\'<exe>\') 或 ! --tty <exe>（TTY 直通、无 30s 超时）'
+        if $r.code == 124 && $t.starts-with('!');
     return '提示: 找不到命令；用 which <name> 查 PATH，或写 ! <exe> <args...>'
         if $r.code == 127;
     return '提示: .parquet 读写需要显式 :allow-external（Agent 不开放）'

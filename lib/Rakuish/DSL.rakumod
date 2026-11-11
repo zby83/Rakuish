@@ -121,6 +121,8 @@ our sub glob(|c)   is export { session().glob(|c) }
 
 # ── 进程（argv-only）─────────────────────────────────────────────────
 our sub exec(|c)   is export { session().exec(|c) }
+# 0.70 / ADR-0007：显式 TTY 直通，用于嵌套 REPL / 编辑器。
+our sub tty-exec(|c) is export { session().tty-exec(|c) }
 
 # ── shell 文本 → 结构化值：给 `==>` / 方法链用的桥 ───────────────────
 our sub cmd-result(Str $line) is export {

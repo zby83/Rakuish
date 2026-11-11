@@ -227,5 +227,77 @@ method exec(Str $exe, *@args, *%opts --> Result) {
     $handle.wait
 }
 
+# ── 交互式子进程直通（0.70 / ADR-0007）──────────────────────────────
+# 与 exec() 的根本差别：不捕获输出、不设超时、把当前 TTY 的三条标准流
+# 直接交给子进程。适用于嵌套 REPL / 编辑器 / 分页器等「自己会结束」的程序。
+# 默认 exec() 一行未改；这里也不是后台 job（同步等待，结束即返回）。
+method tty-exec(Str $exe, *@args,
+                IO::Path :$cwd,
+                :%env,
+                Str :$op = 'tty-exec',
+                *%_ --> Result) {
+
+    # V-116：非 TTY 一律拒绝，绝不在管道里塞控制序列或无限等待 stdin。
+    X::Rakuish::Unsupported.new(
+        :detail('交互式命令需要 stdin 与 stdout 都是 TTY；管道/脚本请用 exec(...)（ADR-0007）')
+    ).throw unless (so try { $*IN.t }) && (so try { $*OUT.t });
+
+    X::Rakuish::Path.new(:detail('tty-exec: 可执行文件不能为空')).throw
+        unless $exe.chars;
+
+    my Str $child-cwd = $cwd.defined ?? $cwd.Str !! $*CWD.Str;
+    my %child-env = %env.elems ?? %env.Hash !! %*ENV.Hash;
+
+    # 先刷出 prompt / hint，再把终端交出去。
+    try { $*OUT.flush };
+    try { $*ERR.flush };
+
+    my $proc = Proc::Async.new($exe, |@args);
+    my Str $bind-err = '';
+    {
+        CATCH { default { $bind-err = .message } }
+        $proc.bind-stdin($*IN);
+        $proc.bind-stdout($*OUT);
+        $proc.bind-stderr($*ERR);
+    }
+    return Result.new(:!ok, :code(127), :op($op),
+                      :err('TTY 绑定失败: ' ~ $bind-err),
+                      :value({ exe => $exe, argv => @args.List, tty => False }))
+        if $bind-err.chars;
+
+    # 等待期间吞掉父进程的 SIGINT：Ctrl-C 属于前台子进程，不能把宿主
+    # REPL 一起带走。LEAVE 关闭 tap 后恢复默认行为。
+    my $sig-tap = try { signal(SIGINT).tap(-> $ { }) };
+    LEAVE { try { $sig-tap.close } if $sig-tap.defined }
+
+    my Instant $t0 = now;
+    my $p = Nil;
+    my Str $run-err = '';
+    {
+        CATCH { default { $run-err = '子进程启动失败: ' ~ .message } }
+        my $promise = $proc.start(:cwd($child-cwd), :ENV(%child-env));
+        $p = await $promise;     # 故意不设超时：交互时长由用户决定
+    }
+    my Duration $d = now - $t0;
+    my Int $code = $p.defined ?? ($p.exitcode // 1) !! 127;
+    my Bool $ok = $p.defined && $code == 0 && !$run-err.chars;
+
+    # 子进程输出不进 Result（无法捕获，也不该伪造）。只给一行交接摘要，
+    # 前导换行把光标从嵌套 REPL 的任意列拉回行首。
+    my Str $summary = sprintf("\n↩ %s 已退出 · code=%d · %.2fs",
+                              $exe, $code, $d.Num);
+    my %info = exe       => $exe,
+               argv      => @args.List,
+               tty       => True,
+               timed-out => False,
+               exit      => $code,
+               signal    => ($p.defined ?? ($p.signal // 0) !! 0),
+               elapsed   => ~$d;
+
+    Result.new(:$ok, :$code, :op($op),
+               :out($p.defined ?? $summary !! ''),
+               :err($run-err), :value(%info), :elapsed($d))
+}
+
 method wait(Handle $h --> Result)  { $h.wait }
 method cancel(Handle $h --> Bool) { $h.cancel }
