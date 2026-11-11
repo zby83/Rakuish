@@ -15,11 +15,13 @@ use Rakuish::Sandbox;
 
 has Rakuish::Sandbox $.sandbox is required;
 has Str $.session-id = 'default';
+has $.engine;
 
 my constant MAX-LINE = 1_048_576;
 
 method new-agent(--> Rakuish::Agent) {
-    Rakuish::Agent.new(:sandbox($!sandbox), :session-id($!session-id))
+    Rakuish::Agent.new(:sandbox($!sandbox), :session-id($!session-id),
+                       :engine($!engine))
 }
 
 # 逐行 JSONL；返回处理的请求数。

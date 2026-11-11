@@ -3,6 +3,7 @@ use JSON::Fast;
 use Rakuish::Sandbox;
 use Rakuish::Agent;
 use Rakuish::Agent::Server;
+use Rakuish::Data::Table;
 
 # Phase 4 · Sandbox / 类型化 Agent / JSONL + TCP（设计 §6、ADR 决策 5）
 # 重点都是反向断言：默认拒绝、越界拦截、上限不可调大、审计不泄密。
@@ -13,11 +14,21 @@ my Str $token = 'test-token-123';
 my Str $EXE   = $*EXECUTABLE.Str;
 
 sub sbx(*%o) { Rakuish::Sandbox.new(:root($base), :token($token), |%o) }
-sub ag($s, Str :$id = 's1') {
-    Rakuish::Agent.new(:sandbox($s), :session-id($id))
+sub ag($s, :$engine, Str :$id = 's1') {
+    Rakuish::Agent.new(:sandbox($s), :session-id($id), :$engine)
 }
 sub call($a, *%req) {
     from-json($a.handle-line(to-json({ token => $token, |%req }, :!pretty)))
+}
+
+my class FakeEngine {
+    method query(Str $sql, *@params --> Rakuish::Data::Table) {
+        Rakuish::Data::Table.from-rows([
+            { n => 1, sql => $sql },
+            { n => 2, sql => $sql },
+            { n => 3, sql => $sql },
+        ]);
+    }
 }
 
 # ── Sandbox 默认值 ───────────────────────────────────────────────────
@@ -32,6 +43,10 @@ is $s.timeout-ms, 30000, '超时默认 30s';
 is $s.max-output, 1048576, '输出默认 1 MiB';
 ok $s.op-allowed('read_file'), 'read_file 在白名单';
 ok $s.op-allowed('exec'), 'exec 是一个 op（但默认被策略拒绝）';
+ok $s.op-allowed('sql_query'), 'sql_query 是一个 op（但默认关闭）';
+nok $s.allow-sql, 'sql_query 默认关闭';
+is $s.authorize('sql_query', { sql => 'select 1' }).code, 403,
+    '未 --allow-sql 时 sql_query 403';
 nok $s.op-allowed('eval'), 'eval 不开放（任意代码会绕过沙箱）';
 nok $s.op-allowed('rm -rf'), '任意 op 不在白名单';
 
@@ -169,6 +184,21 @@ ok %inject<out>.contains('x y'), '带空格的参数原样保留';
 
 my %deny = call($a2, :id(33), :op<exec>, :argv(['definitely-not-allowed', 'x']));
 is %deny<code>, 403, '白名单外 exe 被拒';
+
+# ── sql_query：默认关闭 / 只读 / 行数上限 ───────────────────────────
+my %sqoff = call($a, :id(35), :op<sql_query>, :sql('select 1'));
+is %sqoff<code>, 403, '未 --allow-sql 时 sql_query 403';
+
+my $sql-sbx = sbx(:allow-sql, :max-rows(2));
+my $sql-agent = ag($sql-sbx, :engine(FakeEngine.new));
+my %sq = call($sql-agent, :id(36), :op<sql_query>, :sql('select n'), :params([]));
+ok %sq<ok>, 'allow-sql + engine 时 sql_query 成功';
+is %sq<value>.elems, 2, 'sql_query 结果受 max-rows 限制';
+is %sq<value>[0]<sql>, 'select n', 'sql 原样传给引擎';
+
+my %sqno = call(ag(sbx(:allow-sql)), :id(37), :op<sql_query>, :sql('select 1'));
+nok %sqno<ok>, '没有 engine 时 sql_query 失败';
+is %sqno<code>, 500, '没有 engine 收敛为 500';
 
 my %to = call($a2, :id(34), :op<exec>,
               :argv([$EXE, '-e', 'sleep 20']), :timeout_ms(400));

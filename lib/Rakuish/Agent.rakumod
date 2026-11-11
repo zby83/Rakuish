@@ -25,6 +25,7 @@ use Rakuish::Sandbox;
 has Rakuish::Sandbox $.sandbox is required;
 has Rakuish::Sys $.sys;
 has CommandRegistry $.commands;
+has $.engine;                    # 可选数据引擎（只读 SQL）
 has Str $.session-id = 'default';
 
 submethod TWEAK() {
@@ -226,6 +227,20 @@ method !run-op(Str $op, %req) {
             X::Rakuish::Unsupported.new(:detail('glob 需要 pattern')).throw
                 unless $pat.chars;
             $sys.glob($pat, $path.chars ?? $path !! '.');
+        }
+        when 'sql_query' {
+            X::Rakuish::Unsupported.new(
+                :detail('sql_query 未配置数据引擎')
+            ).throw unless $!engine.defined;
+            my Str $sql = (%req<sql> // '').Str;
+            X::Rakuish::Unsupported.new(:detail('sql_query 需要 sql')).throw
+                unless $sql.chars;
+            my $params = %req<params> // ();
+            X::Rakuish::Unsupported.new(
+                :detail('sql_query.params 必须是数组')
+            ).throw unless $params ~~ Positional;
+            my $table = $!engine.query($sql, |$params.List);
+            $table.limit($!sandbox.max-rows);
         }
         default {
             X::Rakuish::Unsupported.new(:detail("未实现 op: $op")).throw

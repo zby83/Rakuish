@@ -10,7 +10,7 @@
 > 下一阶段路线见 [`docs/ROADMAP-2026-11-11.md`](docs/ROADMAP-2026-11-11.md)，
 > 数据引擎设计见 [`docs/DESIGN-DATA-ENGINE.md`](docs/DESIGN-DATA-ENGINE.md)。
 
-当前版本：**`0.44.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.45.0`**（以 `META6.json` 为准，`api = 3`）。
 
 ---
 
@@ -266,12 +266,14 @@ $reg.register(BuiltinCommand.new(
 raku bin/rakuish-agent --root /work --token SECRET                 # JSONL over stdin/stdout
 raku bin/rakuish-agent --root /work --token SECRET --mode tcp      # 只绑 127.0.0.1
 raku bin/rakuish-agent --root /work --token SECRET --allow-exec --allow git
+raku bin/rakuish-agent --root /work --token SECRET --allow-sql --db analytics.duckdb
 ```
 
 ```text
 {"id":1,"token":"SECRET","op":"write_file","path":"a.txt","content":"hi"}
 {"id":2,"token":"SECRET","op":"read_file","path":"a.txt"}
 {"id":3,"token":"SECRET","op":"exec","argv":["git","status"]}      -> 默认 403
+{"id":4,"token":"SECRET","op":"sql_query","sql":"select * from t where id = ?","params":[7]}
 ```
 
 处理顺序固定：解析 → 认证 → 策略 → 分派 → 审计 → 结构化响应
@@ -286,6 +288,7 @@ raku bin/rakuish-agent --root /work --token SECRET --allow-exec --allow git
 | 监听 | 固定 `127.0.0.1`（入口刻意不暴露 `--host`） |
 | token | 未指定时用 OS CSPRNG 生成 64 位 hex；生产也可显式 `--token` 传入外部生成值 |
 | `exec` | **默认关闭**，需 `--allow-exec` + `--allow <命令>` 白名单 |
+| `sql_query` | **默认关闭**，需 `--allow-sql --db PATH`；只读、参数化、最多 `--max-rows` 行 |
 | `--allow` / argv | 裸命令名只匹配裸白名单项；argv 带绝对路径时，白名单也必须写同一绝对路径（canonicalize 后比较），不能只比 basename |
 | 请求级 env | 只允许 `LANG` / `LANGUAGE` / `TZ` / `LC_*`；`PATH`、`LD_PRELOAD` 等危险键一律 403 |
 | 上限 | 读写 1 MiB、超时 30 s、输出 1 MiB；请求级参数**只能调小** |
@@ -312,7 +315,7 @@ lib/Rakuish/
   Agent.rakumod        类型化 op 处理器（不碰网络）
   Agent/Server.rakumod 传输层（JSONL / TCP）
   Incomplete.rakumod   纯 Raku 的多行续行判定
-t/01…10                语义、入口与日常 shell 观感契约（双平台）
+t/01…13                语义、入口、日常 shell 观感与数据层契约（双平台）
 t/51 / t/52            元数据护栏、全模块 require 冒烟
 ```
 

@@ -122,6 +122,11 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
 - `set +e` 关闭 strict；失败只返回错误 `Result`，不退出。
 - strict 是会话级状态，不改变单个 `Result` 的 `ok/code/err`。
 
+**V-134**：Agent 可选 `sql_query`：
+- 默认关闭；需 `Sandbox.allow-sql` 和已配置只读 Engine。
+- `sql` 必须参数化 `params[]`；结果转 `Table`，再按 `max-rows` 截断。
+- 不开放 `sql_exec` / DDL；未知 op 仍 404，策略拒绝是 403。
+
 **V-126**：REPL 对常见返回值做 shell 习惯的展示，而不是一律 `.raku`：
 
 | 返回值 | 展示 |

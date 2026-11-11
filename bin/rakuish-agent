@@ -18,8 +18,9 @@
 use lib $?FILE.IO.parent.parent.add('lib');   # 不用 .dirname：Windows 上会丢盘符
 use Rakuish::Sandbox;
 use Rakuish::Agent::Server;
+use Rakuish::Sys;
 
-my constant VERSION = '0.44.0';   # 与 META6.json 同步
+my constant VERSION = '0.45.0';   # 与 META6.json 同步
 
 sub help-text(--> Str) {
     q:to/END/
@@ -34,6 +35,10 @@ sub help-text(--> Str) {
       --token STR         认证 token（不指定则启动时生成并打印到 stderr）
       --allow-exec        显式开启 exec（默认关闭）
       --allow LIST        逗号分隔的命令白名单，如 git,rg
+      --allow-sql         显式开启只读 sql_query（默认关闭）
+      --db PATH           只读数据库文件（配合 --allow-sql）
+      --engine NAME       duckdb（默认）或 sqlite
+      --max-rows N        sql_query 最大返回行数（默认 1000）
       --audit PATH        审计日志 JSONL 路径
       --max-bytes N       读写上限（默认 1 MiB）
       --timeout-ms N      exec 超时（默认 30s）
@@ -50,6 +55,7 @@ sub help-text(--> Str) {
       list_dir / list / ls       path, recursive, hidden, max_depth
       stat                       path
       exec                       argv[], cwd, env, timeout_ms, max_output
+      sql_query                  sql, params[]（只读，需 --allow-sql + --db）
       rm / mkdir / cp / mv / glob
 
     安全收紧
@@ -71,6 +77,11 @@ while $i < @a.elems {
         $i = $i + 1;
         next;
     }
+    if $k eq '--allow-sql' {
+        %opt<allow-sql> = True;
+        $i = $i + 1;
+        next;
+    }
     unless $k.starts-with('--') && @a[$i + 1].defined {
         $*ERR.say("参数错误: $k");
         exit 2;
@@ -87,17 +98,32 @@ unless %opt<root>.defined {
 
 my %sb = :root(%opt<root>),
          :allow-exec(?%opt<allow-exec>),
+         :allow-sql(?%opt<allow-sql>),
          :allowlist(%opt<allow>.defined
              ?? %opt<allow>.split(',').map(*.trim).grep(*.chars).List
              !! ()),
          :max-bytes((%opt<max-bytes>   // 1048576).Int),
          :timeout-ms((%opt<timeout-ms> // 30000).Int),
-         :max-output((%opt<max-output> // 1048576).Int);
+         :max-output((%opt<max-output> // 1048576).Int),
+         :max-rows((%opt<max-rows> // 1000).Int);
 %sb<token> = %opt<token> if %opt<token>.defined;
 %sb<audit-log> = %opt<audit> if %opt<audit>.defined;
 
 my $sandbox = Rakuish::Sandbox.new(|%sb);
 my %sum = $sandbox.summary;
+
+# 可选只读数据引擎：只有显式 --db 才创建；sql_query 仍需 --allow-sql。
+my $engine;
+if %opt<db>.defined {
+    my $sys = Rakuish::Sys.new(:root($sandbox.root), :cwd($sandbox.root));
+    my Str $db-path = $sys.resolve(%opt<db>.Str).Str;
+    my Str $engine-name = (%opt<engine> // 'duckdb').lc;
+    my Str $class = $engine-name eq 'sqlite'
+        ?? 'Rakuish::Data::Engine::SQLite'
+        !! 'Rakuish::Data::Engine::DuckDB';
+    require ::($class);
+    $engine = ::($class).new(:path($db-path), :read-only, :safe);
+}
 
 # 启动信息走 stderr，绝不污染 stdout 的 JSONL 协议；token 只在这里打印一次。
 $*ERR.say("Rakuish V3 Agent {VERSION}");
@@ -107,12 +133,16 @@ $*ERR.say("  token     = ", $sandbox.token);
 $*ERR.say("  exec      = ", %sum<allow_exec>
     ?? 'on (allowlist: ' ~ %sum<allowlist>.join(', ') ~ ')'
     !! 'off');
+$*ERR.say("  sql       = ", %sum<allow_sql>
+    ?? "on ({$engine.defined ?? %opt<engine> // 'duckdb' !! 'no engine'})"
+    !! 'off');
 $*ERR.say("  limits    = ", %sum<max_bytes>, 'B / ',
     %sum<timeout_ms>, 'ms / ', %sum<max_output>, 'B');
 $*ERR.say("  audit     = ", (%opt<audit> // '(memory only)'));
 
 my $server = Rakuish::Agent::Server.new(
-    :sandbox($sandbox), :session-id(%opt<session> // 'default'));
+    :sandbox($sandbox), :session-id(%opt<session> // 'default'),
+    :engine($engine));
 
 my Str $mode = %opt<mode> // 'jsonl';
 if $mode eq 'jsonl' {

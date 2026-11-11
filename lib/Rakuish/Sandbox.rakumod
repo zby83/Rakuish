@@ -29,6 +29,8 @@ has @.allowlist;
 has Int  $.max-bytes  = 1024 * 1024;
 has Int  $.timeout-ms = 30_000;
 has Int  $.max-output = 1024 * 1024;
+has Int  $.max-rows = 1000;
+has Bool $.allow-sql = False;
 has Int  $.max-audit-entries = 10_000;
 has Int  $.max-audit-bytes   = 10 * 1024 * 1024;
 has $.audit-log;
@@ -38,7 +40,7 @@ has @!entries;
 # 且开放后 root / allowlist / 审计全部可被绕过）。
 my constant OPS = <
     read_file read write_file write list_dir list ls stat exec
-    rm mkdir cp mv glob
+    rm mkdir cp mv glob sql_query
 >;
 
 submethod TWEAK() {
@@ -172,6 +174,12 @@ method authorize(Str $op, %req --> Result) {
             }
         }
     }
+    if $op eq 'sql_query' {
+        return Result.new(:!ok, :code(403), :op($op),
+                          :err('sql_query 未开启：需显式 --allow-sql'))
+            unless $!allow-sql;
+    }
+
     Result.new(:ok, :op($op))
 }
 
@@ -216,6 +224,7 @@ method summary(--> Hash) {
     { host => $!host, root => $!root.Str, allow_exec => $!allow-exec,
       allowlist => @!allowlist.List, max_bytes => $!max-bytes,
       timeout_ms => $!timeout-ms, max_output => $!max-output,
+      max_rows => $!max-rows, allow_sql => $!allow-sql,
       max_audit_entries => $!max-audit-entries,
       max_audit_bytes => $!max-audit-bytes,
       # summary 是诊断/日志对象，绝不回显 token；启动器需要时直接读 .token。

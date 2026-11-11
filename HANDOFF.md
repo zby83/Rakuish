@@ -1,4 +1,4 @@
-# Rakuish 交接文档（API v3，0.44.0）
+# Rakuish 交接文档（API v3，0.45.0）
 
 > 面向接手者。**想快速跑起来看 §2；想改代码看 §3–§5；提交前看 §6。**
 > 规格真值：[`SPEC.md`](SPEC.md) · 方向决策：[`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md)
@@ -57,8 +57,8 @@ lib/Rakuish/
   Command.rakumod        role Command / CommandSpec（→JSON Schema）/ 注册表
   REPL/Session.rakumod   REPL 会话：输入分类、顶层状态扫描、续行、渲染、repl 对象
   REPL/Shell.rakumod    日常命令薄层（cd/ls/cat/rm/...，翻译成直接 Sys 调用）
-  Sandbox.rakumod        op 白名单 / token / exec 白名单 / 上限 / JSONL 审计
-  Agent.rakumod          类型化 op 处理器（不碰网络）
+  Sandbox.rakumod        op 白名单 / token / exec 白名单 / sql_query 开关 / 上限 / JSONL 审计
+  Agent.rakumod          类型化 op 处理器（不碰网络；可选只读 sql_query）
   Agent/Server.rakumod   传输层（JSONL / TCP，serve-once 用 :on-ready 交端口）
   Incomplete.rakumod     纯 Raku 的多行续行判定（括号/引号平衡）
 t/01…13                 语义、渲染层、日常 shell 观感、数据层与入口契约（双平台同跑）
@@ -80,7 +80,8 @@ SPEC.md                  唯一真值（V-xxx 条款）
    `Proc::Async.start(:cwd, :ENV)`（注意是 `start`，不是 `new`）。
 4. **一条出口**：所有文件 / 进程操作都过 `Sys`。`repl` 对象与快捷键**禁止**直接读写文件
    或起进程，否则 Agent 的 Sandbox（root / 白名单 / 上限 / 审计）会被绕过。
-5. **Agent 只接结构化 op**：没有 `eval` op；`exec` 默认关闭；请求级参数只能调小上限。
+5. **Agent 只接结构化 op**：没有 `eval` op；`exec` 默认关闭；`sql_query` 默认关闭、
+   只读参数化；请求级参数只能调小上限。
 6. **内置命令带 text 渲染**：`BuiltinCommand.run` 返回的 `Result` 保留结构化
    `value/out`，同时缓存 `render('text')` 到 `rendered`；`say` / REPL 展示走 text。
 
