@@ -27,7 +27,8 @@ is out('pwd').subst('\\', '/', :g),
 is out('cd sub'), '', 'cd 成功且安静（shell 习惯）';
 is $s.sys.cwd.Str.subst('\\', '/', :g),
     $base.add('sub').Str.subst('\\', '/', :g), 'cd 真的切到 sub';
-is out('pwd'), $base.add('sub').Str.subst('\\', '/', :g), 'cd 后 pwd 正确';
+is out('pwd').subst('\\', '/', :g),
+    $base.add('sub').Str.subst('\\', '/', :g), 'cd 后 pwd 正确';
 is out('cd -'), '', 'cd - 成功且安静';
 is $s.sys.cwd.Str.subst('\\', '/', :g),
     $base.Str.subst('\\', '/', :g), 'cd - 回到上一个目录';
@@ -42,6 +43,8 @@ like out('ls -l'), /'a.txt'/, 'ls -l 显示长格式';
 like out('ls -alh'), /'2.0K'/, 'ls -alh 支持人类可读大小';
 ok out('ls -d sub').contains('sub'), 'ls -d 只列目录本身';
 like out('ls *.md'), /'b.md'/, 'ls 展开 glob';
+like out('ls a.txt b.md'), /'a.txt'/, 'ls 支持多个路径（1）';
+like out('ls a.txt b.md'), /'b.md'/, 'ls 支持多个路径（2）';
 is out('clear'), '', 'clear 在非 TTY 下不输出控制码';
 
 # ── cat / head / tail / echo ─────────────────────────────────────────

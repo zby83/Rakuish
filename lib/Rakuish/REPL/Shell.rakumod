@@ -125,7 +125,7 @@ method !ok(Str $op, $value, Str :$out = '' --> Result) {
 
 method !stat-text(Rakuish::Result::Stat $st --> Str) {
     my @lines;
-    @lines.push("path: {$st.path}");
+    @lines.push("path: {self!native-path($st.path.Str)}");
     @lines.push("type: {$st.type}");
     @lines.push("size: {$st.size}");
     @lines.push("mode: 0{$st.mode.fmt('%o')}") if $st.mode > 0;
@@ -230,27 +230,28 @@ method !cmd-ls(@args --> Result) {
             @paths.push($s);
         }
     }
-    return self!err('ls', 'ls 暂不支持多个路径') if @paths.elems > 1;
 
-    my Str $path = @paths.elems ?? @paths[0] !! '.';
+    my @input-paths = @paths.elems ?? @paths !! ('.');
     my @entries;
-    if $dirs-as-files {
-        if self!is-glob($path) {
-            @entries = try { $!sys.glob($path) } // ();
+    for @input-paths -> $path {
+        if $dirs-as-files {
+            if self!is-glob($path) {
+                @entries.append(try { $!sys.glob($path) } // ());
+            }
+            else {
+                my $p = try { $!sys.resolve($path) };
+                return self!err('ls', $!.message) unless $p.defined;
+                @entries.push($p);
+            }
+        }
+        elsif self!is-glob($path) {
+            @entries.append(try { $!sys.glob($path) } // ());
         }
         else {
-            my $p = try { $!sys.resolve($path) };
-            return self!err('ls', $!.message) unless $p.defined;
-            @entries = ($p,);
+            my $r = try { $!sys.ls($path, :$all, :$recursive) };
+            return self!err('ls', $!.message) unless $r.defined;
+            @entries.append($r.List);
         }
-    }
-    elsif self!is-glob($path) {
-        @entries = try { $!sys.glob($path) } // ();
-    }
-    else {
-        my $r = try { $!sys.ls($path, :$all, :$recursive) };
-        return self!err('ls', $!.message) unless $r.defined;
-        @entries = $r.List;
     }
     my Str $text = ($long || $classify || $reverse || $sort ne 'name')
         ?? self!ls-text(@entries, :$classify, :$long, :$human, :$sort, :$reverse)
@@ -290,9 +291,13 @@ method !cmd-cd(@args --> Result) {
     self!ok('cd', $p, :out(''));
 }
 
+method !native-path(Str $p --> Str) {
+    $*DISTRO.is-win ?? $p.subst(:g, '/', '\\') !! $p;
+}
+
 method !cmd-pwd(@args --> Result) {
     return self!err('pwd', 'pwd 不接受参数') if @args.elems;
-    my Str $p = $!sys.cwd.Str;
+    my Str $p = self!native-path($!sys.cwd.Str);
     self!ok('pwd', $p, :out($p));
 }
 
