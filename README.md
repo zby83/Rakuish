@@ -10,7 +10,7 @@
 > 下一阶段路线见 [`docs/ROADMAP-2026-11-11.md`](docs/ROADMAP-2026-11-11.md)，
 > 数据引擎设计见 [`docs/DESIGN-DATA-ENGINE.md`](docs/DESIGN-DATA-ENGINE.md)。
 
-当前版本：**`0.51.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.52.0`**（以 `META6.json` 为准，`api = 3`）。
 
 ---
 
@@ -247,9 +247,23 @@ my @sizes = peach(ls('docs'), { .s });
 sub todo-files { ls('.', :recursive).grep({ read($_) ~~ /'TODO'/ }) }
 ```
 
+REPL 里的 shell 文本 → Raku 值桥：
+
+```raku
+my $t = cmd('ls --json .');        # Table
+$t.where({ .<type> eq 'file' }).elems;
+
+# _ 指向上一格，Out[1] 起是成功结果历史
+_
+Out[1]
+```
+
+`cmd` 只在这种“有 REPL Session”的上下文可用；裸脚本请直接用 `sys` / DSL。
+`==>` 可以接单参数/目标在最后的例程；Table 的多参数操作继续用方法链。
+
 导出：`ls / read / cat / write / append / stat / rm / cp / mv / mkdir / glob / exec /
-cd / pwd / cwd / resolve / env / get-env / set-env / unset-env / echo / try-op /
-timed / peach / help / recent`。
+cmd / cmd-result / cd / pwd / cwd / resolve / env / get-env / set-env / unset-env /
+echo / try-op / timed / peach / help / recent`。
 
 ### `Rakuish::Command` —— 命令注册表
 

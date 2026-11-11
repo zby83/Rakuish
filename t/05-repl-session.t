@@ -90,6 +90,25 @@ nok $bang.ok, '! 未闭合引号不执行';
 is $bang.code, 127, '! 未闭合引号返回 127';
 like $bang.err, /'引号'/, '! 未闭合引号有明确错误';
 
+# ── _ / Out[n] / cmd 桥 ─────────────────────────────────────────────
+my $oo = Rakuish::REPL::Session.new(
+    sys => Rakuish::Sys.new(:root($side-dir), :cwd($side-dir)));
+is $oo.eval-line('1 + 1').value, 2, '第一格值';
+is $oo.eval-line('_ + 1').value, 3, '_ 指向上一格';
+is $oo.eval-line('Out[1]').value, 2, 'Out[1] 是第一格';
+is $oo.eval-line('Out[2]').value, 3, 'Out[2] 是第二格';
+
+my $ls-out = $oo.eval-line('ls --json .');
+isa-ok $ls-out.value, Rakuish::Data::Table, 'ls --json 值是 Table';
+is $oo.eval-line('_.elems').value, $ls-out.value.elems,
+    '_ 可接上一格 shell 结果';
+is $oo.eval-line('cmd("ls --json .").elems').value,
+    $ls-out.value.elems, 'cmd 桥返回结构化 Table';
+
+my $badcmd = $oo.eval-line('cmd("definitely-missing")');
+nok $badcmd.ok, 'cmd 失败不返回成功';
+like $badcmd.err, /'失败'/, 'cmd 失败有明确错误';
+
 # ── shell 习惯的裸路径参数：cd .. / ls .. / stat . ─────────────────
 my $sd = $*TMPDIR.IO.add("rakuish-shellish-{$*PID}");
 my $sd-sub = $sd.add('sub'); mkdir $sd; mkdir $sd-sub;

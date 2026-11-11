@@ -92,6 +92,23 @@ our sub glob(|c)   is export { session().glob(|c) }
 # ── 进程（argv-only）─────────────────────────────────────────────────
 our sub exec(|c)   is export { session().exec(|c) }
 
+# ── shell 文本 → 结构化值：给 `==>` / 方法链用的桥 ───────────────────
+our sub cmd-result(Str $line) is export {
+    my $repl = $*RAKUISH-SESSION;
+    X::Rakuish::Unsupported.new(
+        :detail('cmd 只在 Rakuish REPL/绑定了 REPL Session 的脚本里可用')
+    ).throw unless $repl.defined;
+    $repl.eval-line($line);
+}
+
+our sub cmd(Str $line) is export {
+    my $r = cmd-result($line);
+    X::Rakuish::CommandFailed.new(
+        :result($r), :detail("cmd 失败: {$r.err.chomp}")
+    ).throw unless $r.ok;
+    $r.value;
+}
+
 # ── 会话状态 ─────────────────────────────────────────────────────────
 our sub cd(|c)          is export { session().cd(|c) }
 our sub pwd(--> Str)    is export { session().cwd.Str }

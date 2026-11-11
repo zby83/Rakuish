@@ -156,6 +156,12 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
   超时查询抛数据库中断错误。
 - Agent `--sql-timeout-ms` 配置 DuckDB 查询超时；SQLite 暂无等价能力。
 
+**V-140**：REPL 值历史：
+- `_` 是上一成功格的值；`Out[1]` 起是成功格结果历史（首个元素为占位）。
+- `cmd('shell 文本')` 执行 shell 薄层并返回结构化值；失败抛
+  `X::Rakuish::CommandFailed`，`cmd-result` 则返回完整 Result。
+- `cmd` 只在 REPL/绑定 Session 的上下文可用；不把 shell 文本变成第二套 Raku 语法。
+
 **V-126**：REPL 对常见返回值做 shell 习惯的展示，而不是一律 `.raku`：
 
 | 返回值 | 展示 |

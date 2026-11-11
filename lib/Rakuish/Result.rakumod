@@ -144,3 +144,11 @@ class Result is export {
         self.text;
     }
 }
+
+class X::Rakuish::CommandFailed is X::Rakuish::V3 is export {
+    has Result $.result is required;
+    method message(--> Str) {
+        my Str $op = $!result.op.chars ?? $!result.op !! 'command';
+        "{$op} 失败" ~ ($!result.err.chars ?? ": {$!result.err.chomp}" !! '');
+    }
+}

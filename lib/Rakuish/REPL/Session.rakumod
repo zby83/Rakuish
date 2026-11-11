@@ -58,6 +58,7 @@ has Int $.shown is rw = 0;       # 已展示过的 stdout 长度（当前格）
 has %.state;                    # 跨格持久化的顶层 my/our/state 变量
 has @!decls;                    # 跨格持久化的纯 sub/class/use 声明
 has @!pending;                  # 多行续行缓冲
+has @!out;                      # 成功结果历史；Out[1] 是第一个成功格
 
 submethod TWEAK() {
     unless $!sys.defined {
@@ -339,6 +340,14 @@ method !pure-decl(Str $src --> Hash) {
 }
 
 # ── Raku 求值：只执行当前格；顶层声明用 %STATE / @decls 持久化 ──────
+method !remember(Result $r --> Nil) {
+    return unless $r.ok;
+    return if $r.op eq 'more' || $r.op eq 'exit' || $r.op eq 'skip';
+    @!out.push($r.value);
+    @!out.shift while @!out.elems > 1000;
+    Nil
+}
+
 method !eval-raku(Str $src --> Result) {
     my %scanned = self!scan-cell($src);
     my @new-names = %scanned<names>.List;
@@ -373,6 +382,8 @@ method !eval-raku(Str $src --> Result) {
     my $value;
     my Str $err = '';
     my Bool $ok = True;
+    my $last = @!out.elems ?? @!out[*-1] !! Any;
+    my @out  = (Any, |@!out);
 
     {
         CATCH { default { $ok = False; $err = .message } }
@@ -381,6 +392,9 @@ method !eval-raku(Str $src --> Result) {
         my \sys      = $!sys;
         my \repl     = self;
         my \registry = $!commands;
+        my \_        = $last;
+        my \Out      = @out;
+        my $*RAKUISH-SESSION = self;
         my $*RAKUISH-SYS = $!sys;
         my %STATE := %!state;
         temp $*OUT = $cap;
@@ -398,8 +412,11 @@ method !eval-raku(Str $src --> Result) {
         @!perf-hist.push([$!index, ((now - $t0) * 1000).Int, $src.substr(0, 40)])
             if $!perf;
     }
-    Result.new(:ok($ok), :code($ok ?? 0 !! 1), :value($value),
-               :out($all), :err($err), :op<eval>, :elapsed(now - $t0))
+    my $res = Result.new(:ok($ok), :code($ok ?? 0 !! 1), :value($value),
+                         :out($all), :err($err), :op<eval>,
+                         :elapsed(now - $t0));
+    self!remember($res);
+    $res;
 }
 
 # ── 主入口 ────────────────────────────────────────────────────────────
@@ -445,7 +462,9 @@ method eval-line(Str $line --> Result) {
             my $exe = @argv.shift;
             $!index = $!index + 1;
             @!history.push($line);
-            return self!strict-result($!sys.exec($exe, |@argv));
+            my $r = $!sys.exec($exe, |@argv);
+            self!remember($r);
+            return self!strict-result($r);
         }
     }
 
@@ -456,6 +475,7 @@ method eval-line(Str $line --> Result) {
         if $shell-result.defined {
             $!index = $!index + 1;
             @!history.push($line);
+            self!remember($shell-result);
             return self!strict-result($shell-result);
         }
     }
