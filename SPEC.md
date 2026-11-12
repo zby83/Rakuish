@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.72.2）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.72.3）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -490,12 +490,14 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
   `env` 仍是会话 Hash。
 - 父进程在等待期间临时吞掉 SIGINT，Ctrl-C 归前台子进程；`LEAVE` 恢复默认。
   行编辑器 `prompt()` 返回时已 `leave-raw-mode`，无需手工改终端模式。
+  中断期间的完整契约与真 PTY 回归见 **V-173 / ADR-0009**（0.72.3）。
 - 默认 `!` 的捕获 / 截断 / 30s 超时 / `Result.value` 语义**一字未改**；
   `code=124` 的失败格提示改用 `tty-exec(...)`。
 - Agent op 白名单不暴露 `tty_exec`；不自动探测交互式程序、不捕获交互式输出、
   不注册后台 job、不提供嵌套子进程的多路复用（ADR-0007 §4）。
 - 测试：`t/26-nested-repl.t`（32 断言；Windows 跳过 4 条真 PTY 集成，
-  WSL/Linux 用 Python `pty` 起真实子进程验证首字符不丢、退出码回传）；
+  WSL/Linux 用 Python `pty` 起真实子进程验证首字符不丢、退出码回传）、
+  `t/30-tty-exec-sigint.t`（中断归属契约，V-173）；
   `tools/tty-check.py` 是完整交互自检工具。
 
 **V-168**：Ctrl-C 中断输入而非退出 REPL（0.71，[ADR-0008](docs/ADR-0008-input-interrupt-sql-forms.md) §3.1）：
@@ -589,6 +591,26 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
   `value<stdin-unavailable>` 标记；超时只 kill 直接子进程，不承诺杀孙进程。
 - 测试：`t/28-pty-exec.t`（18 断言）+ `t/29-pty-capability.t`（36 断言：
   能力探测、注入失败、结果标记、截断无 CSI 残片、`:!strip-ansi`、大输出）。
+
+**V-173**：`tty-exec` 期间 Ctrl-C 的归属契约（0.72.3，[ADR-0009](docs/ADR-0009-tty-exec-sigint-contract.md)）：
+
+- `! --tty` / `tty-exec(...)` 期间，前台进程组收到 SIGINT（真终端的 Ctrl-C）
+  时，子进程按自身 SIGINT 语义退出，`tty-exec` 返回交接摘要与
+  `Result.value<exit>`；**父进程存活**，之后重画 prompt，下一格可正常
+  输入并求值；`LEAVE` 关闭临时 tap 后，普通 Ctrl-C 仍是 V-168 的输入中断。
+- 实现不变：`Sys::Proc.tty-exec` 的 `signal(SIGINT).tap(-> $ { })` +
+  `LEAVE` 这一对行为已满足契约（0.72.2 实测）。本版只把契约钉成断言，
+  **不改产品代码**。
+- 回归用「`start_new_session` + `killpg(pgrp, SIGINT)`」模拟真实终端的
+  前台进程组信号；**不**往 PTY 里写 `\x03` 字节——`pty.openpty()` 的
+  slave 不是 controlling terminal 且 raw 模式关了 `ISIG`，字节不会变成
+  SIGINT，测出来的失败是驱动假象（ADR-0009 §3）。
+- **边界**：不做 `setpgid` / `tcsetpgrp` / job control（ADR-0007 §3.3）；
+  不做 termios 快照恢复（本驱动基线为 raw，不可观测）；子进程忽略 SIGINT
+  时 `tty-exec` 仍按无超时边界一直等；不承诺求值中 SIGINT 的 Rakudo 默认
+  行为；Windows 无 pty 时整段跳过。
+- 测试：`t/30-tty-exec-sigint.t`（Linux/WSL 真 PTY，5 条契约断言；
+  Windows skip）、`tools/tty-check.py` 增 2 项。
 
 **V-126**：REPL 对常见返回值做 shell 习惯的展示，而不是一律 `.raku`:
 
@@ -766,8 +788,10 @@ exec 白名单的绝对路径必须 canonicalize 后精确匹配，不能只比 
 - `bash tools/run-all.sh`：任意一条 `not ok` / 非零退出码 / 缺 TAP plan 都算问题，
   脚本退出码即 `问题总数 == 0`。
 - `python3 tools/tty-check.py`（Linux / WSL）：真 PTY 交互自检，覆盖 banner、
-  彩色 prompt、Vi 徽标、Tab / SQL 补全、describe、Ctrl-C 中断后继续求值，
-  以及嵌套 REPL 的 TTY 直通；`t/27-interrupt.t` 在 Linux/WSL 也跑真 PTY 断言。
+  彩色 prompt、Vi 徽标、Tab / SQL 补全、describe、Ctrl-C 中断后继续求值、
+  嵌套 REPL 的 TTY 直通，以及 `tty-exec` 期间前台进程组 SIGINT 的归属
+  （ADR-0009，22 项）；`t/27-interrupt.t` / `t/30-tty-exec-sigint.t` 在
+  Linux/WSL 也跑真 PTY 断言。
 - `t/28` / `t/29`：PTY 捕获与能力探测双平台回归；`t/29` 用子类注入
   「不支持 PTY」的失败路径，不需要真的安装旧 Rakudo。
 - 每个条款有对应断言；正向（必须含 Y）与反向（不得含 X）成对出现。

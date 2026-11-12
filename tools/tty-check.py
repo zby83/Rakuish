@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Rakuish 真 TTY 交互自检（0.70 起可复现，0.71 加 Ctrl-C 中断验收）。
+"""Rakuish 真 TTY 交互自检（0.70 起可复现，0.71 加 Ctrl-C 中断验收），
+0.72.3 加 `tty-exec` 期间前台进程组 SIGINT 的归属回归（ADR-0009）。
 
 真实终端会应答 ESC[6n（光标位置报告），`script` 不会；每个 prompt 会发
 两次 DSR：
@@ -56,6 +57,8 @@ OUTDIR.mkdir(exist_ok=True)
 CHILD = OUTDIR / "nested-repl-child.raku"
 CHILD.write_text(
     "say 'NESTED-READY tty=' ~ $*IN.t;\n"
+    # 0.72.3：让第二轮嵌套 REPL 能被 SIGINT 中断，并留下可断言的标记。
+    "signal(SIGINT).tap(-> $ { say 'NESTED-SIGINT'; exit 130 });\n"
     "loop {\n"
     "    my $l = $*IN.get;\n"
     "    last unless $l.defined;\n"
@@ -82,6 +85,9 @@ tty.setraw(slave)
 proc = subprocess.Popen(
     [RAKU, "-Ilib", "bin/rakuish"],
     cwd=CWD, env=env, stdin=slave, stdout=slave, stderr=slave, close_fds=True,
+    # 0.72.3：REPL 独占进程组，才能用 killpg 模拟真终端发给前台进程组的
+    # SIGINT；否则信号会连本驱动一起打到。
+    start_new_session=True,
 )
 os.close(slave)
 
@@ -127,7 +133,12 @@ def pump(seconds):
 
 
 def send(text, wait=0.9):
-    os.write(master, text.encode("utf-8") if isinstance(text, str) else text)
+    # A callable step performs an out-of-band action (e.g. SIGINT) instead
+    # of writing bytes into the pty.
+    if callable(text):
+        text()
+    else:
+        os.write(master, text.encode("utf-8") if isinstance(text, str) else text)
     pump(wait)
 
 
@@ -191,6 +202,15 @@ STEPS = [
     ("nested input", "hello\n", 1.2, False),
     ("nested exit", "exit\n", 1.5, False),
     ("back in rakuish", "1 + 1\n", 0.8, True),
+    # 0.72.3 / ADR-0009：`tty-exec` 期间 Ctrl-C 的归属。openpty 的 slave
+    # 不是 controlling terminal 且 ISIG 关闭，写 \x03 只是普通字节；
+    # 显式 killpg 才等价于真终端发给前台进程组的 SIGINT。
+    ("launch nested for sigint",
+     "! --tty " + RAKU + " " + str(CHILD.relative_to(ROOT)) + "\n", 1.5, False),
+    ("sigint foreground group",
+     lambda: os.killpg(os.getpgid(proc.pid), signal.SIGINT)
+     if proc.poll() is None else None, 1.8, False),
+    ("back after tty sigint", "7 * 7\n", 0.8, True),
     ("quit", "exit\n", 0.8, False),
 ]
 
@@ -250,6 +270,9 @@ CHECKS = [
     ("nested child exit", "NESTED-BYE"),
     ("tty-exec handoff summary", r"\u21a9|已退出"),
     ("REPL alive after nested", r"Out\[\d+\] = 2"),
+    ("tty-exec sigint child", "NESTED-SIGINT"),
+    ("tty-exec sigint exit code", r"code=130"),
+    ("REPL alive after tty sigint", r"Out\[\d+\] = 49"),
     ("no crash trace", None),
 ]
 

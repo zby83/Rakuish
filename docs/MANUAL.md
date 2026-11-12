@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**0.72.2**（API v3）
+适用版本：**0.72.3**（API v3）
 
 本文是使用手册；规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
 [`HANDOFF.md`](../HANDOFF.md)。Rakuish 不是 bash 兼容层：**命令是 Raku，
@@ -186,9 +186,9 @@ config set plugins on|off             # 本地 Raku 插件（默认 off）
 `!` 的 argv 说明、失败格的下一步建议。同一首词只提示一次，`hint <输入行>`
 可手动查询。TTY 下在 prompt 前显示一行暗灰文字；管道 / 非 TTY 完全不输出。
 
-边界：`tools/tty-check.py` 已在 WSL 真 PTY 下自动验证 banner / 彩色 prompt /
-Vi 徽标 / Tab 补全 / SQL 补全 / Ctrl-C 中断 / describe / 嵌套 REPL；
-但**真实终端模拟器**
+边界：`tools/tty-check.py`（0.72.3 起 22 项）已在 WSL 真 PTY 下自动验证
+banner / 彩色 prompt / Vi 徽标 / Tab 补全 / SQL 补全 / Ctrl-C 中断 /
+describe / 嵌套 REPL / `tty-exec` 期间 SIGINT 归属；但**真实终端模拟器**
 （Windows Terminal、Konsole、tmux 等）的光标手感仍需人工确认。normal 模式下
 bracketed paste 的字符会被当 vi 键吞掉，粘贴前先按 `i`；不做多行 buffer /
 可视块 / `.` 重复。
@@ -401,7 +401,9 @@ tty-exec('rakupp');             # Raku 原生入口，表达式里可用
 
 - stdin / stdout / stderr 直接绑定当前 TTY，子进程输出**实时可见**；
 - **没有超时**，由子进程的 `exit` / Ctrl-C 决定何时回来；父进程在等待期间
-  吞掉 SIGINT，不会跟着一起退出；
+  吞掉 SIGINT，不会跟着一起退出。0.72.3 用真 PTY 回归钉住了这条契约：
+  子进程退出、宿主存活、下一格仍可输入求值、之后 Ctrl-C 仍是输入中断
+  （V-173 / [ADR-0009](ADR-0009-tty-exec-sigint-contract.md)）；
 - 结束后给一行交接摘要（`↩ exe 已退出 · code=N · 耗时`），然后回到 Rakuish；
 - 子进程输出**不进** `_` / `Out[n]`，`Result.value` 只有退出码 / 耗时 / exe / argv；
 - `cwd` 仍过 `Sys.resolve` root 校验，`env` 仍是会话属性；
@@ -947,6 +949,9 @@ raku bin/rakuish-agent --root /work --token SECRET --mode tcp --serve --worker
   回退到原生 `CLIInput`，此时 Ctrl-C 退回「abort == EOF」的 0.70 行为
 - `tty-exec` / `! --tty` 的输出不可捕获、不进 `_` / `Out[n]`；没有超时保护，
   必须自己结束子进程；不自动探测交互式程序，Agent 不开放该入口（V-167 / ADR-0007）
+- `tty-exec` 期间 Ctrl-C 的归属契约见 V-173 / ADR-0009：不做进程组切换、
+  不做 termios 快照；自动化 PTY 驱动基线是 raw，**真终端里的 termios 恢复
+  仍需人工确认**（`tmp/TTY-CHECK.md` §7.1）；子进程忽略 SIGINT 时仍会一直等
 - TTY 直通期间行编辑器的 `start-parser` 理论上仍有一次挂起读；PTY 集成测试
   验证首字符不丢，若某平台确实吞键，退路是 `config set edit-mode emacs`
 - `! --tty` 在管道 / 脚本里返回 `code=127`，不会退化成 30s 捕获式执行
