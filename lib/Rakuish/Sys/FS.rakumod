@@ -617,7 +617,20 @@ method glob(Str $pattern, $root = '.', Bool :$all = False --> List) {
     my Str $pat = self!normalize-pattern($pattern);
     my @patterns = self!expand-braces($pat);
 
-    self.ls($root, :$all, :recursive).grep({
+    # 只有 ** 才需要无界递归；普通 *.jpg 只扫当前目录。按模式段数设置
+    # max-depth，sub/*.jpg 仍能匹配，但不会把整棵子树都走一遍。
+    my Bool $deep = so @patterns.first({ .contains('**') });
+    my Int $depth = 1;
+    for @patterns -> $p {
+        my Int $n = $p.split('/').grep({ .chars }).elems;
+        $depth = $n if $n > $depth;
+    }
+
+    my @entries = $deep
+        ?? self.ls($root, :$all, :recursive)
+        !! self.ls($root, :$all, :max-depth($depth));
+
+    @entries.grep({
         my Str $s = .Str.subst(:g, '\\', '/');
         my Str $rel = $s.starts-with($prefix) ?? $s.substr($prefix.chars) !! $s;
         so @patterns.first({ self!glob-match($rel, $_) });

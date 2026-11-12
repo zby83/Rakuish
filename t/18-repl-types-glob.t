@@ -143,6 +143,24 @@ like out('glob [a-c].txt'), /'c.txt'/, 'glob 命令支持字符集';
 is $sh.eval-line('ls {a,b}.txt').op, 'eval',
     '非 glob 命令的花括号参数仍交回 Raku';
 
+# 0.71.5 回归：*.jpg 只扫当前目录，不把子树也走一遍。
+my $glob-fast = $base.add('glob-fast');
+$glob-fast.mkdir;
+$glob-fast.add('a.jpg').spurt('x');
+my $glob-deep = $glob-fast.add('deep');
+$glob-deep.mkdir;
+for ^5 -> $i { $glob-deep.add("f{$i}.jpg").spurt('x') }
+LEAVE {
+    try { $glob-deep.dir>>.unlink; $glob-deep.rmdir }
+    try { $glob-fast.add('a.jpg').unlink; $glob-fast.rmdir }
+}
+my $fast-sys = Rakuish::Sys.new(
+    :root($glob-fast), :cwd($glob-fast), :max-entries(2));
+my $fast-hits = try { $fast-sys.glob('*.jpg') };
+ok $fast-hits.defined, '普通 glob 不因深层子目录超限';
+is $fast-hits.elems, 1, '*.jpg 只命中当前目录';
+is $fast-hits[0].basename, 'a.jpg', '当前目录的 jpg 正确返回';
+
 # ── 0.69.1 回归：失败格不得污染 stderr ──────────────────────────────
 # 混合格 / 带 phaser 的声明不缓存后，下一格引用未声明类型会走编译期异常。
 # 曾因异常对象内部字符串化未定义值，在 zef test / REPL 的 stderr 打出

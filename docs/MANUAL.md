@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**0.71.4**（API v3）
+适用版本：**0.71.5**（API v3）
 
 本文是使用手册；规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
 [`HANDOFF.md`](../HANDOFF.md)。Rakuish 不是 bash 兼容层：**命令是 Raku，
