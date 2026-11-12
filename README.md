@@ -19,7 +19,7 @@
 > 审计关闭状态见 [`docs/AUDIT-STATUS-2026-11-11.md`](docs/AUDIT-STATUS-2026-11-11.md)，
 > **完整使用手册见 [`docs/MANUAL.md`](docs/MANUAL.md)**。
 
-当前版本：**`0.72.3`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.72.4`**（以 `META6.json` 为准，`api = 3`）。
 
 ---
 
@@ -32,7 +32,9 @@ zef install .          # 或：bash tools/install.sh
 rakuish --version
 ```
 
-运行期依赖：`JSON::Fast`、`Terminal::LineEditor`（REPL 行编辑/历史）。测试用 `Test`（Rakudo 自带）。
+运行期依赖：`JSON::Fast`、`Terminal::LineEditor`（REPL 行编辑/历史）、
+`Terminal::API`（0.72.4 起的宿主 termios 快照；原本是 LineEditor 的传递依赖，
+现在显式声明）。测试用 `Test`（Rakudo 自带）。
 
 ## 快速开始
 
@@ -396,8 +398,15 @@ Agent 的 `pty_exec` 默认关闭，需同时 `--allow-exec --allow-pty`，并�
 
 **0.72.3 契约回归**（见 [`docs/ADR-0009-tty-exec-sigint-contract.md`](docs/ADR-0009-tty-exec-sigint-contract.md)）：
 `tty-exec` 期间按 Ctrl-C 的行为已用真 PTY 钉住——子进程退出、宿主存活、
-下一格仍可求值、之后 Ctrl-C 回到输入中断语义。实现未改；不做进程组切换
-与 termios 快照。
+下一格仍可求值、之后 Ctrl-C 回到输入中断语义。实现未改；不做进程组切换。
+
+**0.72.4 termios 快照恢复**（见 [ADR-0009 §0](docs/ADR-0009-tty-exec-sigint-contract.md)）：
+0.72.3 把「不做 termios 快照」当成边界，前提是错的——`Terminal::API`
+（`Terminal::LineEditor` 的传递依赖）早已封装好 Linux/macOS/BSD 与 Windows
+的实现，而 canonical 基线能直接测出污染：子进程 `stty raw -echo` 会把宿主
+`c_lflag` 从 35387 改成 35376（关掉 `ICANON+ECHO+ISIG`），行编辑器下一轮
+prompt 会把污染态当基准固化。现在 `tty-exec` 在交接前存快照、正常路径与
+`LEAVE` 幂等恢复，`Result.value<termios-restored>` 标记成败；回归见 `t/31`。
 
 普通 `!` 的输出捕获 / 30s 超时 / 结构化 `Result` 语义保持不变；超时会提示改用
 `tty-exec`。`bind-stdio` 前先过 `Sys` 的 cwd root 校验与会话 env（V-167）。
@@ -607,7 +616,7 @@ lib/Rakuish/
   Agent/Server.rakumod 传输层（JSONL / TCP / 常驻多客户端 / worker 开关）
   Agent/Worker.rakumod 连接级 worker（JSONL 转发 / OS 硬取消 / 监督审计）
   Incomplete.rakumod   纯 Raku 的多行续行判定
-t/01…30                语义、入口、shell 观感、数据层、分页、界面与计时、Agent、Parquet、类型持久/glob、模态/hints/插件、Cursor、worker、CSV、SQL 补全、CSV 方言、describe/补全增强、嵌套 REPL、Ctrl-C、PTY 捕获与能力探测、`tty-exec` 期间 SIGINT 归属（双平台）
+t/01…31                语义、入口、shell 观感、数据层、分页、界面与计时、Agent、Parquet、类型持久/glob、模态/hints/插件、Cursor、worker、CSV、SQL 补全、CSV 方言、describe/补全增强、嵌套 REPL、Ctrl-C、PTY 捕获与能力探测、`tty-exec` 期间 SIGINT 归属与 termios 快照（双平台）
 t/51 / t/52            元数据护栏、全模块 require 冒烟
 tools/tty-check.py      真 TTY 交互自检（Linux/WSL；驱动 REPL + 嵌套子进程）
 ```

@@ -14,6 +14,29 @@ unit class Rakuish::Sys::Proc;
 #   write 返回 Promise（要 await），close-stdin 返回 Bool（不能 await）。
 
 use Rakuish::Result;
+use Terminal::API;
+
+# ── 宿主 termios 快照（0.72.4 / ADR-0009 修订）────────────────────────
+# `tty-exec` 把宿主 TTY 的三条 fd 直接 bind 给子进程。子进程（vim / less /
+# stty …）把它改成 raw / 关掉 ISIG 后不还原时，行编辑器下一轮 prompt 会把
+# 污染态当成新基准「保存并恢复」，污染就此固化（实测 lflag 35387→35376）。
+# 这里在交接前多存一份，方法返回时无条件恢复。
+# Terminal::API 已封装 Linux / macOS / BSD 三套 CStruct 与 Windows console
+# API，不在 Rakuish 里重写 NativeCall。public 且可被子类覆盖，便于回归
+# 注入「快照不可用」的对照场景。
+method termios-snapshot($fd) {
+    return Nil if !$fd.defined || $fd < 0;
+    (try { Terminal::API::get-config($fd) }) // Nil
+}
+
+method termios-restore($saved, $fd --> Bool) {
+    return False unless $saved.defined;
+    so (try {
+        Terminal::API::restore-config($saved, $fd,
+                                      :when(Terminal::API::DRAIN));
+        True
+    })
+}
 
 # 去掉 PTY 输出里的终端控制序列；保留换行/Tab。ConPTY 会额外塞入
 # `ESC[?9001h` 这类模式序列，Agent 不应把它们当业务输出。
@@ -259,6 +282,25 @@ method tty-exec(Str $exe, *@args,
     my Str $child-cwd = $cwd.defined ?? $cwd.Str !! $*CWD.Str;
     my %child-env = %env.elems ?? %env.Hash !! %*ENV.Hash;
 
+    # 0.72.4：交接前保存宿主 termios。此刻 prompt() 已 leave-raw-mode，
+    # 取到的是规范态；必须在 bind-stdin 之前，否则存的是子进程污染态。
+    # 正常路径显式恢复一次（让 Result 拿到准确标记），LEAVE 幂等兜底
+    # 异常 / 早退路径；全部走 try，快照失败绝不毁掉直通本身。
+    my $tty-fd = (try { $*IN.native-descriptor } // -1);
+    my $term-saved = self.termios-snapshot($tty-fd);
+    my Bool $term-restored = False;
+    my $sig-tap;
+    # LEAVE 是块级 phaser：非 TTY 守卫在方法开头抛异常时同样会触发，
+    # 此时 $term-saved 还是类型对象。先判 .defined 短路、再整体包 try，
+    # 绝不让恢复动作覆盖原本的 X::Rakuish::Unsupported 异常消息。
+    LEAVE {
+        try { $sig-tap.close } if $sig-tap.defined;
+        try {
+            $term-restored = self.termios-restore($term-saved, $tty-fd)
+                if $term-saved.defined && !$term-restored;
+        }
+    }
+
     # 先刷出 prompt / hint，再把终端交出去。
     try { $*OUT.flush };
     try { $*ERR.flush };
@@ -271,15 +313,18 @@ method tty-exec(Str $exe, *@args,
         $proc.bind-stdout($*OUT);
         $proc.bind-stderr($*ERR);
     }
-    return Result.new(:!ok, :code(127), :op($op),
-                      :err('TTY 绑定失败: ' ~ $bind-err),
-                      :value({ exe => $exe, argv => @args.List, tty => False }))
-        if $bind-err.chars;
+    if $bind-err.chars {
+        $term-restored = self.termios-restore($term-saved, $tty-fd)
+            if $term-saved.defined;
+        return Result.new(:!ok, :code(127), :op($op),
+                          :err('TTY 绑定失败: ' ~ $bind-err),
+                          :value({ exe => $exe, argv => @args.List, tty => False,
+                                   termios-restored => $term-restored }));
+    }
 
     # 等待期间吞掉父进程的 SIGINT：Ctrl-C 属于前台子进程，不能把宿主
     # REPL 一起带走。LEAVE 关闭 tap 后恢复默认行为。
-    my $sig-tap = try { signal(SIGINT).tap(-> $ { }) };
-    LEAVE { try { $sig-tap.close } if $sig-tap.defined }
+    $sig-tap = try { signal(SIGINT).tap(-> $ { }) };
 
     my Instant $t0 = now;
     my $p = Nil;
@@ -289,6 +334,8 @@ method tty-exec(Str $exe, *@args,
         my $promise = $proc.start(:cwd($child-cwd), :ENV(%child-env));
         $p = await $promise;     # 故意不设超时：交互时长由用户决定
     }
+    $term-restored = self.termios-restore($term-saved, $tty-fd)
+        if $term-saved.defined;
     my Duration $d = now - $t0;
     my Int $code = $p.defined ?? ($p.exitcode // 1) !! 127;
     my Bool $ok = $p.defined && $code == 0 && !$run-err.chars;
@@ -303,7 +350,8 @@ method tty-exec(Str $exe, *@args,
                timed-out => False,
                exit      => $code,
                signal    => ($p.defined ?? ($p.signal // 0) !! 0),
-               elapsed   => ~$d;
+               elapsed   => ~$d,
+               termios-restored => $term-restored;
 
     Result.new(:$ok, :$code, :op($op),
                :out($p.defined ?? $summary !! ''),

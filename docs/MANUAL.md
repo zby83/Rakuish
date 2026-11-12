@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**0.72.3**（API v3）
+适用版本：**0.72.4**（API v3）
 
 本文是使用手册；规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
 [`HANDOFF.md`](../HANDOFF.md)。Rakuish 不是 bash 兼容层：**命令是 Raku，
@@ -404,6 +404,9 @@ tty-exec('rakupp');             # Raku 原生入口，表达式里可用
   吞掉 SIGINT，不会跟着一起退出。0.72.3 用真 PTY 回归钉住了这条契约：
   子进程退出、宿主存活、下一格仍可输入求值、之后 Ctrl-C 仍是输入中断
   （V-173 / [ADR-0009](ADR-0009-tty-exec-sigint-contract.md)）；
+- 0.72.4 起，交接前保存宿主 termios，子进程退出（含非零 / 被信号打断）后
+  自动恢复，子进程留下的 raw mode 不会固化到下一轮 prompt；
+  `Result.value<termios-restored>` 标记成败（V-174 / ADR-0009 §0）；
 - 结束后给一行交接摘要（`↩ exe 已退出 · code=N · 耗时`），然后回到 Rakuish；
 - 子进程输出**不进** `_` / `Out[n]`，`Result.value` 只有退出码 / 耗时 / exe / argv；
 - `cwd` 仍过 `Sys.resolve` root 校验，`env` 仍是会话属性；
@@ -949,9 +952,10 @@ raku bin/rakuish-agent --root /work --token SECRET --mode tcp --serve --worker
   回退到原生 `CLIInput`，此时 Ctrl-C 退回「abort == EOF」的 0.70 行为
 - `tty-exec` / `! --tty` 的输出不可捕获、不进 `_` / `Out[n]`；没有超时保护，
   必须自己结束子进程；不自动探测交互式程序，Agent 不开放该入口（V-167 / ADR-0007）
-- `tty-exec` 期间 Ctrl-C 的归属契约见 V-173 / ADR-0009：不做进程组切换、
-  不做 termios 快照；自动化 PTY 驱动基线是 raw，**真终端里的 termios 恢复
-  仍需人工确认**（`tmp/TTY-CHECK.md` §7.1）；子进程忽略 SIGINT 时仍会一直等
+- `tty-exec` 期间 Ctrl-C 的归属契约见 V-173 / ADR-0009：不做进程组切换；
+  termios 快照 0.72.4 起已实现（V-174），canonical 基线的位图回归见 `t/31`；
+  真终端模拟器里的手感仍建议人工确认（`tmp/TTY-CHECK.md` §7.1）；
+  子进程忽略 SIGINT 时仍会一直等
 - TTY 直通期间行编辑器的 `start-parser` 理论上仍有一次挂起读；PTY 集成测试
   验证首字符不丢，若某平台确实吞键，退路是 `config set edit-mode emacs`
 - `! --tty` 在管道 / 脚本里返回 `code=127`，不会退化成 30s 捕获式执行

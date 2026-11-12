@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.72.3）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.72.4）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -606,11 +606,34 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
   slave 不是 controlling terminal 且 raw 模式关了 `ISIG`，字节不会变成
   SIGINT，测出来的失败是驱动假象（ADR-0009 §3）。
 - **边界**：不做 `setpgid` / `tcsetpgrp` / job control（ADR-0007 §3.3）；
-  不做 termios 快照恢复（本驱动基线为 raw，不可观测）；子进程忽略 SIGINT
-  时 `tty-exec` 仍按无超时边界一直等；不承诺求值中 SIGINT 的 Rakudo 默认
-  行为；Windows 无 pty 时整段跳过。
+  子进程忽略 SIGINT 时 `tty-exec` 仍按无超时边界一直等；不承诺求值中
+  SIGINT 的 Rakudo 默认行为；Windows 无 pty 时整段跳过。终端状态恢复
+  0.72.4 起单独由 V-174 覆盖（0.72.3 曾误判为「本驱动不可观测」）。
 - 测试：`t/30-tty-exec-sigint.t`（Linux/WSL 真 PTY，5 条契约断言；
   Windows skip）、`tools/tty-check.py` 增 2 项。
+
+**V-174**：`tty-exec` 交接期的宿主 termios 快照恢复（0.72.4，
+[ADR-0009 §0](docs/ADR-0009-tty-exec-sigint-contract.md)）：
+
+- 背景：`tty-exec` 将宿主 TTY 三条 fd 直接 bind 给子进程；子进程
+  （vim / less / `stty raw -echo`）改动 termios 后不还原时，行编辑器
+  下一轮 prompt 会把污染态当成新基准「保存并恢复」，污染固化（实测
+  `c_lflag` 35387 → 35376，关掉 `ICANON + ECHO + ISIG`）。
+- `Sys::Proc.tty-exec` 在 `bind-stdin` **之前**调用
+  `termios-snapshot($fd)` 保存宿主配置，正常路径与 `LEAVE` 幂等恢复
+  （`Terminal::API::restore-config(..., :when(DRAIN))`）。`LEAVE` 是块级
+  phaser，非 TTY 守卫抛异常时也会触发，故恢复前必须判 `$saved.defined`
+  并整体包 `try`，不得覆盖原异常。
+- 复用 `Terminal::API`（`Terminal::LineEditor` 的传递依赖，0.72.4 起在
+  `META6.depends` 显式声明）：Linux / macOS / BSD 三套 CStruct 与
+  Windows `GetConsoleMode` / `SetConsoleMode` 均已封装，不重写 NativeCall。
+- `Result.value<termios-restored>` 如实标记恢复成败；快照不可用
+  （非 TTY / API 失败 / 子类注入）时**不阻断直通**，只标 `False`。
+- **边界**：不猜测子进程改了哪些位，整份配置恢复；不做进程组切换；
+  Windows 的 ConPTY 分支由 `Terminal::API` 处理，但真终端验收仍需人工。
+- 测试：`t/31-tty-termios.t`（canonical 基线 PTY，13 断言：正常恢复 /
+  注入禁用快照的对照证明污染真实发生 / 非零退出路径 LEAVE 兜底；
+  Windows 只跑 2 条非 TTY 退化断言）。
 
 **V-126**：REPL 对常见返回值做 shell 习惯的展示，而不是一律 `.raku`:
 

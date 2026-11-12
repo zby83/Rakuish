@@ -80,7 +80,8 @@ tty-exec('rakupp')                  # Raku 原生（DSL）
   **父进程**被默认处理器带走；Ctrl-C 由前台子进程自己处理；
   `LEAVE` 关闭 tap 恢复默认行为。0.72.3 用真 PTY 回归把这条契约钉住
   （[ADR-0009](ADR-0009-tty-exec-sigint-contract.md) / SPEC V-173），
-  实测 `LEAVE` 后默认处理器确实恢复；本实现未改。
+  实测 `LEAVE` 后默认处理器确实恢复；0.72.4 在同一 `LEAVE` 里加了宿主
+  termios 快照恢复（V-174），SIGINT 归属逻辑本身未改。
 - 不做 `tcsetpgrp` / 进程组切换：Raku 没有跨平台稳定的 job control，
   且本地单连接 REPL 不需要。
 

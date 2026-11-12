@@ -2,10 +2,32 @@
 
 - **日期**：2026-11-13
 - **对象**：`main` @ 0.72.2 → 0.72.3
-- **状态**：已接受（决策 + 回归，**不改产品代码**）
+- **状态**：已接受（0.72.3 决策 + 回归，未改产品代码）；0.72.4 订正了
+  termios 相关边界并实现快照恢复，见 §0
 - **输入**：《Rakuish 终端层（TTY / PTY）补齐方案》§2「仍未做」/ §5 阶段 3 /
   §5 测试清单末项；《Rakuish 0.72.1 剩余问题与改进任务书》L3；
   [ADR-0007](ADR-0007-tty-passthrough.md) §3.3、[ADR-0008](ADR-0008-input-interrupt-sql-forms.md) §3.1
+
+## 0. 修订记录（0.72.4，2026-11-13）
+
+本文 §2 D3 / §3 / §5 / §6 原本把「不做 termios 快照」写成已接受的边界，
+理由是「PTY 驱动基线是 raw，不可观测；要自己写 NativeCall，跨平台成本高」。
+**复核后这两个前提都不成立**：
+
+- `META6.json` 依赖的 `Terminal::LineEditor` 传递依赖 `Terminal::API`，
+  后者已封装 Linux / macOS / BSD 三套 `struct termios` CStruct 与 Windows
+  `GetConsoleMode` / `SetConsoleMode`，`get-config` / `restore-config` 现成可用；
+- 行编辑器 `enter-raw-mode` 是「进 prompt 时保存**当前**状态 → 切 raw →
+  退出时恢复」，不是覆盖式设置。子进程把终端改坏后，下一轮 prompt 会把
+  **污染态当成新基准**存下来再恢复，污染被固化；
+- 「不可观测」只针对 `tools/tty-check.py` 的 raw 基线。改用 canonical 基线
+  （显式开 `ICANON|ECHO|ISIG`）的 PTY 驱动即可直接测位图：实测子进程
+  `stty raw -echo` 让 `c_lflag` 从 `35387` 掉到 `35376`（关掉
+  `ICANON+ECHO+ISIG`），且下一轮 prompt 后仍是 `35376`。
+
+0.72.4 因此**实现**了交接期快照恢复，并新增 `t/31-tty-termios.t` 自动化回归。
+本 ADR 保留 0.72.3 的 Ctrl-C 归属契约（V-173）与实测证据，只订正上述错误
+结论；新条款见 SPEC **V-174**。
 
 ## 1. 背景
 
@@ -51,12 +73,13 @@ controlling terminal，`tty.setraw(slave)` 又会关掉 `ISIG`。在这套 harne
 SIGINT 发给前台进程组。这不是绕过产品逻辑：产品侧被验证的仍是
 `signal(SIGINT).tap` + `LEAVE` 这一对行为。
 
-### D3：把验收标准落成 5 条可观测断言，不承诺 termios 字节级快照
+### D3：把验收标准落成 5 条可观测断言（0.72.4 修订）
 
-「终端回到可输入状态」在本 harness 里只能取**可观测代理**：子进程退出后
-宿主重画 prompt、下一格能输入并求值、且之后的普通 Ctrl-C 仍是输入中断
-语义。termios 快照恢复（`tcgetattr` / `tcsetattr`）属于补齐方案 §5 另一个
-独立项，本版不做、也不假装测过，详见 §5。
+「终端回到可输入状态」在 0.72.3 的 raw 驱动里只能取**可观测代理**：子进程
+退出后宿主重画 prompt、下一格能输入并求值、且之后的普通 Ctrl-C 仍是输入
+中断语义。当时把 termios 字节级快照列为后续项，理由不成立（见 §0）。
+0.72.4 起由 SPEC V-174 / `t/31` 单独覆盖：canonical 基线直接比对位图，
+不再只依赖代理。
 
 ## 3. 实测证据（WSL Ubuntu / Rakudo 2026.09，真 PTY）
 
@@ -72,9 +95,12 @@ SIGINT 发给前台进程组。这不是绕过产品逻辑：产品侧被验证�
 该行为依赖 Rakudo 默认 SIGINT 语义（SPEC V-168 明确「不承诺」），
 因此**只作实证记录，不钉成产品断言**。
 
-termios 观测：`ICANON / ECHO / ISIG` 在 prompt、tty-exec 期间、tty-exec
-之后三处均为 0——驱动基线就是 raw，行编辑器自己也用 raw，所以「快照是否
-恢复」在这里**不可观测**，不据此下结论。
+termios 观测（0.72.4 修订）：`ICANON / ECHO / ISIG` 在上述 raw 驱动里三处
+均为 0，只能说明**该驱动**分不出污染前后，不能推出「快照不可观测」。
+换成 canonical 基线（不 `setraw`，显式开三位）后实测：子进程
+`stty raw -echo` 把 `c_lflag` 从 `35387` 改成 `35376`，模拟的下一轮 prompt
+之后仍是 `35376`；在交接前存快照、返回时恢复则回到 `35387`。该探针已转正
+为 `t/31-tty-termios.t`。
 
 ## 4. 契约：SPEC V-173
 
@@ -88,13 +114,16 @@ termios 观测：`ICANON / ECHO / ISIG` 在 prompt、tty-exec 期间、tty-exec
 5. 未中断的普通求值 / `exit` 路径一字未改。
 
 回归落点：`t/30-tty-exec-sigint.t`（Linux/WSL 真 PTY，Windows 整段 skip）
-与 `tools/tty-check.py` 的检查项。
+与 `tools/tty-check.py` 的检查项。终端状态恢复另见 0.72.4 的
+`t/31-tty-termios.t` / SPEC V-174。
 
 ## 5. 边界 / 明确不做
 
 - **不做** job control（`setpgid` / `tcsetpgrp` / `fg` / `bg`）：D1。
-- **不做** termios 快照恢复：本 harness 不可观测；子进程把终端留在 raw
-  mode 的风险仍在，列为后续项，需真终端人工确认（见 `tmp/TTY-CHECK.md`）。
+- **0.72.4 起做** termios 快照恢复（订正 0.72.3 的错误边界）：`tty-exec`
+  在 `bind-stdin` 之前存一份宿主配置，正常路径与 `LEAVE` 幂等恢复；
+  `Result.value<termios-restored>` 如实标记成败，快照不可用不阻断直通。
+  仍**不**由父进程猜测子进程改了哪些位，也不做进程组切换。见 SPEC V-174。
 - **不做** SIGINT 归属的精确化：父子同组意味着信号同时到达；若子进程忽略
   SIGINT，`tty-exec` 仍会一直等（ADR-0007 §3.4 的无超时边界不变），由用户
   自行结束。
@@ -102,14 +131,15 @@ termios 观测：`ICANON / ECHO / ISIG` 在 prompt、tty-exec 期间、tty-exec
   Rakudo 默认行为（V-168）。
 - Windows 原生无 `pty` 模块，真 PTY 回归只在 Linux/macOS/WSL 跑；
   Windows 侧继续由 `prove6` 的非 TTY 守卫覆盖。
-- 本版**没有改动 `Sys::Proc.tty-exec` 的实现**：0.72.2 的代码已满足契约，
-  缺的是断言。版本号按 patch 递增（0.72.3）。
+- 0.72.3 **没有改动 `Sys::Proc.tty-exec` 的实现**：0.72.2 的代码已满足
+  Ctrl-C 归属契约，缺的是断言。0.72.4 为补 termios 快照才首次改动该方法，
+  两个版本号都按 patch 递增。
 
-## 6. 后续项（不在 0.72.3）
+## 6. 后续项（0.72.4 修订后的剩余清单）
 
-| 项 | 出处 | 为什么没一起做 |
+| 项 | 出处 | 状态 / 为什么没一起做 |
 |---|---|---|
-| termios 快照 / `LEAVE` 恢复 | 补齐方案 §5 阶段 3 | 需要 NativeCall `tcgetattr`/`tcsetattr` + 真终端人工验收，跨平台成本高 |
+| termios 快照 / `LEAVE` 恢复 | 补齐方案 §5 阶段 3 | ✅ **已实现（0.72.4 / SPEC V-174）**：复用 `Terminal::API` 封装，canonical 基线回归见 `t/31`；原「需自己写 NativeCall、跨平台成本高」的理由不成立 |
 | REPL `! --pty` 元选项 | 补齐方案 §2 | 与 V-909 / ADR-0007 §2 的显式入口契约冲突，需独立决策 |
 | `tty-exec` 期间 Ctrl-C 的**真实终端模拟器**人工确认 | `tmp/TTY-CHECK.md` §7 | 自动化只能验证信号语义，不能验证 vim/less 这类程序自己的终端恢复 |
 | B / V-905 孙进程回收 | 0.72.1 任务书 | 进程组 / Job Object，独立设计 |

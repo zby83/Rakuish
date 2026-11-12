@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Rakuish 真 TTY 交互自检（0.70 起可复现，0.71 加 Ctrl-C 中断验收），
-0.72.3 加 `tty-exec` 期间前台进程组 SIGINT 的归属回归（ADR-0009）。
+0.72.3 加 `tty-exec` 期间前台进程组 SIGINT 的归属回归（ADR-0009）；
+0.72.4 的 termios 快照恢复由 t/31 用 canonical 基线单独覆盖（本驱动是 raw）。
 
 真实终端会应答 ESC[6n（光标位置报告），`script` 不会；每个 prompt 会发
 两次 DSR：
