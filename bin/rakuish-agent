@@ -22,7 +22,13 @@ use Rakuish::Agent::Server;
 use Rakuish::Agent::Worker;
 use Rakuish::Sys;
 
-my constant VERSION = '0.71.3';   # 与 META6.json 同步
+my constant VERSION = '0.71.4';   # 与 META6.json 同步
+
+my constant AGENT-OPTIONS = <
+    root token allow db engine max-rows sql-timeout-ms request-timeout-ms
+    audit max-bytes timeout-ms max-output mode max-connections port
+    idle-timeout-ms session
+>;
 
 sub help-text(--> Str) {
     q:to/END/
@@ -155,7 +161,12 @@ while $i < @a.elems {
         $*ERR.say("参数错误: $k");
         exit 2;
     }
-    %opt{$k.substr(2)} = @a[$i + 1];
+    my Str $opt-name = $k.substr(2);
+    unless $opt-name (elem) AGENT-OPTIONS {
+        $*ERR.say("未知选项: {$k}（用 --help 查看）");
+        exit 2;
+    }
+    %opt{$opt-name} = @a[$i + 1];
     $i = $i + 2;
 }
 

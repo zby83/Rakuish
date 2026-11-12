@@ -77,6 +77,8 @@ is out('head -n 2 a.txt'), "one\ntwo", 'head -n 输出前两行';
 is out('tail -n 1 a.txt'), 'three', 'tail -n 输出最后一行';
 is out('echo hello world'), 'hello world', 'echo 输出参数';
 is out('echo -n hi'), 'hi', 'echo -n 不追加换行';
+is out('echo "a;b"'), 'a;b', '引号内标点作为字面参数';
+is out('echo "file(1).txt"'), 'file(1).txt', '引号内括号作为字面参数';
 
 # ── mkdir / touch / cp / mv / rm ────────────────────────────────────
 is out('mkdir -p d/e'), '', 'mkdir 成功且安静';

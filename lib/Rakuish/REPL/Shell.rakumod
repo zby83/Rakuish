@@ -20,6 +20,12 @@ my constant COMMANDS = <
     glob grep wc help perf read write append exec env open ls-table open-data save-data describe
 >;
 
+# 真正由 Shell 分发的命令；COMMANDS 还包含仅用于 help/补全的 Raku API 名。
+my constant SHELL-COMMANDS = <
+    cd pwd clear ls cat read rm mkdir cp mv stat echo head tail export unset
+    touch glob grep wc help jobs which open
+>;
+
 # ── 分词：空格 + 单/双引号 + 反斜杠转义 ─────────────────────────────
 method !split(Str $s --> List) {
     my @out;
@@ -836,6 +842,24 @@ method !cmd-jobs(@args --> Result) {
     self!ok('jobs', $t, :$out);
 }
 
+method !has-unquoted-meta(Str $s, Bool :$braces = False --> Bool) {
+    my Str $quote = '';
+    my Bool $esc = False;
+    for $s.comb -> $c {
+        if $esc { $esc = False; next }
+        if $quote ne '' {
+            if $quote eq '"' && $c eq '\\' { $esc = True }
+            elsif $c eq $quote { $quote = '' }
+            next;
+        }
+        if $c eq q{'} || $c eq q{"} { $quote = $c; next }
+        if $c eq '\\' { $esc = True; next }
+        return True if $c ~~ /<[%@&();|<>]>/;
+        return True if $braces && $c ~~ /<[\[\]{}]>/;
+    }
+    False;
+}
+
 method handle(Str $line --> Result) {
     my Str $trim = $line.trim;
     return Nil unless $trim.chars;
@@ -848,28 +872,30 @@ method handle(Str $line --> Result) {
 
     return Nil unless $cmd (elem) COMMANDS;
 
+    # 未展开的 $NAME 仍是 Raku 变量，交回 Raku；已由会话 env 展开的没有 $。
+    return Nil if @args.elems && @args.grep({ .Str.contains('$') }).elems;
+
     if @args.grep({ .Str eq '--help' || .Str eq '-?' }).elems {
         my Str $usage = self.usage($cmd);
         return self!ok('help', $cmd, :out($usage)) if $usage.chars;
     }
 
+    # 只处理真正实现的 Shell 命令；其余（write/append/exec/...）是 Raku API，
+    # 保留 help/补全条目，但执行时交回 Raku。
+    return Nil unless $cmd (elem) SHELL-COMMANDS;
+
     if @args.grep({ $_ eq '|' || $_ eq '>' || $_ eq '>>' || $_ eq '<' }).elems {
         return self!err('shell', '不支持管道/重定向；用 ! 交给外部 argv 程序');
     }
 
-    # 带 Raku 变量/表达式的参数不猜，交回 Raku。
-    # grep 的模式允许正则元字符，作为字面匹配传给 grep。
+    # 只看引号外的元字符。`echo "a;b"`、`cat "file(1).txt"` 是字面参数，
+    # 不应因为引号内的标点被误交给 Raku。
     if $cmd ne 'export' && $cmd ne 'grep'
-       && @args.elems
-       && @args.grep({ .Str ~~ /<[$@%&();|<>]>/ }).elems {
+       && self!has-unquoted-meta($line) {
         return Nil;
     }
-    # { } [ ] 对 glob 命令是模式语法（嵌套 brace / 字符集）；其它命令仍交回
-    # Raku，避免把 { ... } 当哈希或块误解析。反斜杠转义请写 Raku glob('...')，
-    # 因为 !split 会把 '\' 当转义前缀吃掉。
     if $cmd ne 'glob' && $cmd ne 'export' && $cmd ne 'grep'
-       && @args.elems
-       && @args.grep({ .Str ~~ /<[\[\]{}]>/ }).elems {
+       && self!has-unquoted-meta($line, :braces) {
         return Nil;
     }
 

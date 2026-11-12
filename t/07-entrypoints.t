@@ -191,4 +191,8 @@ is %resp<id>, 1,  'Agent 响应带回请求 id（stdin 被正确继承）';
 ok %resp<ok>,     'Agent 结构化 op 执行成功';
 ok $tmp.add('agent.txt').e, 'Agent 写入落在 --root 沙箱内';
 
+my %bad-opt = invoke($BINA, '--root', $tmp.Str, '--allowlist', 'git');
+is %bad-opt<rc>, 2, '未知 --allowlist 选项拒绝启动';
+ok %bad-opt<err>.contains('未知选项'), '未知选项有明确错误';
+
 done-testing;
