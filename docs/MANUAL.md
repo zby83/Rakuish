@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**0.72.0**（API v3）
+适用版本：**0.72.1**（API v3）
 
 本文是使用手册；规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
 [`HANDOFF.md`](../HANDOFF.md)。Rakuish 不是 bash 兼容层：**命令是 Raku，
@@ -303,6 +303,8 @@ set +e     # 关闭
 
 - 参数里的 `$NAME` 按会话 env 展开
 - `~` 展开到 `$*HOME`
+- **Windows**：REPL/脚本默认允许访问其他盘符（`D:/`、`F:/`）；
+  Agent 的显式 `--root` 仍只允许该 root 内，跨盘会报 `X::Rakuish::Sandbox`
 - glob 由命令自己展开；不经过 shell
 - **不支持**：管道 `|`、重定向 `>`、子 shell、heredoc、`&&` 的 shell 语义
 

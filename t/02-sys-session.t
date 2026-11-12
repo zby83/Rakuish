@@ -102,4 +102,19 @@ my $default = Rakuish::Sys.new;
 is $default.root.Str, $default.cwd.Str, '未指定 root 时默认等于 cwd';
 ok $default.env.elems > 0, 'env 默认从 %*ENV 拷贝';
 
+# ── Windows 跨盘：REPL 默认 all-drives，Agent 默认仍受 root 约束 ──────
+if $*DISTRO.is-win && 'F:/'.IO.d {
+    my $cross = Rakuish::Sys.new(
+        :root(IO::Path.new('C:\\')), :cwd($*CWD.IO), :all-drives);
+    ok $cross.resolve('F:/').defined, 'all-drives 允许访问其他盘符';
+
+    my $guarded = Rakuish::Sys.new(
+        :root(IO::Path.new('C:\\')), :cwd($*CWD.IO));
+    throws-like { $guarded.resolve('F:/') }, X::Rakuish::Sandbox,
+        '未打开 all-drives 时跨盘仍被拒绝';
+}
+else {
+    skip '跨盘测试需要 Windows 且存在 F: 盘', 2;
+}
+
 done-testing;

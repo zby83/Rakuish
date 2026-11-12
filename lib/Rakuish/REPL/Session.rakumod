@@ -84,7 +84,12 @@ submethod TWEAK() {
         my IO::Path $root = $*DISTRO.is-win
             ?? IO::Path.new($*CWD.volume ~ '\\')
             !! IO::Path.new('/');
-        $!sys = Rakuish::Sys.new(:root($root), :cwd($*CWD.IO));
+        # Windows 的 C:\ 只是当前盘根，不是“文件系统根”；REPL 应像 POSIX
+        # root=/ 一样允许用户访问 D:/F: 等其他盘。Agent 走自己的 root，不受影响。
+        $!sys = Rakuish::Sys.new(
+            :root($root), :cwd($*CWD.IO),
+            :all-drives($*DISTRO.is-win),
+        );
     }
     $!commands = default-registry()  unless $!commands.defined;
     $!shell = Rakuish::REPL::Shell.new(:sys($!sys)) unless $!shell.defined;

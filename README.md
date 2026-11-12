@@ -19,7 +19,7 @@
 > 审计关闭状态见 [`docs/AUDIT-STATUS-2026-11-11.md`](docs/AUDIT-STATUS-2026-11-11.md)，
 > **完整使用手册见 [`docs/MANUAL.md`](docs/MANUAL.md)**。
 
-当前版本：**`0.72.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.72.1`**（以 `META6.json` 为准，`api = 3`）。
 
 ---
 
@@ -622,7 +622,8 @@ bash / POSIX 语法本身：管道、重定向、变量展开、glob、heredoc�
 ## 平台
 
 **Linux 是正式目标平台；Windows 11 可用**：文件 API 与 argv 外部命令两平台都验证过，
-不承诺任何 POSIX shell 语义。
+不承诺任何 POSIX shell 语义。Windows REPL/脚本默认允许访问所有盘符（`D:/`、`F:/`）；
+Agent 的 `--root` 仍只允许该 root 内。
 
 ## 许可
 

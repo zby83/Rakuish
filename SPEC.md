@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.72.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.72.1）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -548,6 +548,16 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
   请求参数只能调小 timeout / output / 尺寸。
 - 测试：`t/28-pty-exec.t`（PTY 捕获、TTY 可见、控制序列剥离、超时 124、
   max-bytes、Agent 默认 403、显式开关成功）。
+
+**V-171**：Windows 的“文件系统根”（0.72.1）：
+
+- POSIX 的 `root=/` 表示整个文件系统；Windows 的 `C:\` 只是当前盘根。
+- REPL / 脚本默认构造 `Sys.new(:all-drives)`，允许 `D:/`、`F:/` 等其他盘；
+  root 仍记录启动盘，用于默认 cwd / 显示。
+- Agent / 显式 `Sys.new` 默认 `all-drives=False`，跨盘目标仍按 root 拒绝。
+- `all-drives` 时跳过逐段 symlink root 校验（语义等同 POSIX root=/）；
+  不是 OS 隔离，Agent 不应打开。
+- 测试：`t/02-sys-session.t` 在 Windows 有 F: 时验证跨盘允许/默认拒绝。
 
 **V-126**：REPL 对常见返回值做 shell 习惯的展示，而不是一律 `.raku`:
 

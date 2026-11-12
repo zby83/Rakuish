@@ -15,6 +15,9 @@ use Rakuish::Data::Table;
 
 has IO::Path $.cwd  = $*CWD.IO;
 has IO::Path $.root;
+# Windows 没有 POSIX 的单一 `/`；REPL/脚本默认允许所有盘符。
+# Agent 显式 root 不打开，仍按给定目录做文件级约束。
+has Bool $.all-drives = False;
 has %.env    = %*ENV.Hash;
 has Int  $.max-bytes = 1024 * 1024;
 has Int  $.max-entries = 100_000;
@@ -178,8 +181,12 @@ method resolve($p --> IO::Path) {
 
     # 校验真实路径（含每一级中间 symlink），而不是只做字符串前缀比较。
     # !assert-links-in-root 补上 Windows .resolve 不跟随文件符号链接的缺口。
-    self!assert-links-in-root($norm);
-    self!assert-in-root($norm);
+    # all-drives 是“Windows 文件系统根”的 REPL 语义，直接跳过 root 约束；
+    # Agent 不会打开它。
+    unless $!all-drives {
+        self!assert-links-in-root($norm);
+        self!assert-in-root($norm);
+    }
     $norm
 }
 
