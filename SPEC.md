@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.72.1）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.72.2）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -538,9 +538,14 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
 - `Sys.pty-exec` / `DSL.pty-exec` 用 `Proc::Async.new(:pty(:cols,:rows))`
   给子进程分配伪终端；stdout 由父进程捕获，stderr 合流（PTY 语义）。
 - 默认 `strip-ansi=True`，去掉 CSI / OSC / 非换行控制字符；`Result.out`
-  是干净文本，`value` 标记 `pty/tty/timed-out/truncated/cols/rows`。
+  是干净文本，`value` 标记 `pty/tty/timed-out/truncated/cols/rows`，
+  0.72.2 增 `pty-capable/stderr-merged/stdin-unavailable/strip-ansi`。
 - `timeout-ms` 到点 kill 子进程，返回 `code=124`、`err='PTY 请求超时'`；
-  `max-bytes` 在捕获过程中按 UTF-8 安全截断。
+  `max-bytes` 限制的是**剥离后文本**的字节数：0.72.2 起先对完整输出剥离
+  控制序列、再做 UTF-8 安全截断（控制序列不占配额，也不会被截成半截残留）；
+  tap 内只按 chunk 计数，累积上限 `4 × max-bytes`。
+- **能力探测（V-172）**：`pty-exec` 先过版本 + isatty 双检，失败返回
+  `code=127` 且 `value<pty>/<tty>` 为 `False`，绝不静默当 PTY 用。
 - **不提供 stdin 写入**：当前 Rakudo 的 `Proc::Async :pty` 没有可靠的
   stdin 通道；不要把它伪装成完整交互会话。
 - Agent `pty_exec` 默认关闭；必须同时显式 `--allow-exec --allow-pty`，
@@ -558,6 +563,32 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
 - `all-drives` 时跳过逐段 symlink root 校验（语义等同 POSIX root=/）；
   不是 OS 隔离，Agent 不应打开。
 - 测试：`t/02-sys-session.t` 在 Windows 有 F: 时验证跨盘允许/默认拒绝。
+
+**V-172**：PTY 能力探测与捕获层收尾（0.72.2，[AUDIT-FIXES-0.72.2](docs/AUDIT-FIXES-0.72.2.md)）：
+
+- 起因：`Proc::Async.new` 用 `*%_` 吞掉未知命名参数，旧 Rakudo 传 `:pty`
+  不报错、不生效；0.72.0/0.72.1 的 `Result.value<pty>/<tty>` 却硬编码
+  `True`，等于结果撒谎（任务书 R-1，`[确证]`）。
+- `Rakuish::Sys::Proc.pty-capability()` 做「`$*RAKU.compiler.version >=
+  v2025.12` + 用 `:pty` 起 `raku -e 'print $*OUT.t …'` 真探针」双检，
+  结果 `Lock` + 进程级缓存（一次/进程），失败带 `reason`。
+  `META6.json` 的 `raku` 字段是语言版本，不能当 Rakudo 下限用；
+  最低 Rakudo 版本写进 MANUAL / AUDIT-FIXES，不塞未识别元数据键。
+- 探测失败时 `pty-exec` 返回 `Result.new(:!ok, :code(127))`，`err` 写明
+  原因、`value<pty>/<tty>` 为 `False`；**不降级成普通 exec、不抛穿 Agent**。
+  方法为 public，可被子类覆盖以注入失败路径（`t/29`，无需装旧 Rakudo）。
+- 捕获层（任务书 R-3，`[需复核]` → 已实证）：tap 内改「数组追加 + 仅对
+  新 chunk 计 UTF-8 字节」，结束一次 `join`；先 `strip-terminal-controls`
+  再 `clip-bytes`；超过 `4 × max-bytes` 停止累积但继续消费并标 `truncated`；
+  drain 改为等 stdout Supply 的 `done/quit`（0.5s 兜底、超时标 `truncated`）
+  而非固定 `sleep 0.02`；Windows ConPTY 大输出仍可能在驱动层丢尾部 chunk
+  （裸 `Proc::Async` 同样复现，非本版回归，见 AUDIT-FIXES-0.72.2 §3）。
+- **边界不变**：`:!strip-ansi` 仍按原始字节截断（半截序列是该模式已知边界）；
+  stderr 合流、`err` 恒空（超时除外），用 `value<stderr-merged>` 标记；
+  不提供 stdin 写入（交互式 REPL 请用 `tty-exec`），用
+  `value<stdin-unavailable>` 标记；超时只 kill 直接子进程，不承诺杀孙进程。
+- 测试：`t/28-pty-exec.t`（18 断言）+ `t/29-pty-capability.t`（36 断言：
+  能力探测、注入失败、结果标记、截断无 CSI 残片、`:!strip-ansi`、大输出）。
 
 **V-126**：REPL 对常见返回值做 shell 习惯的展示，而不是一律 `.raku`:
 
@@ -737,4 +768,6 @@ exec 白名单的绝对路径必须 canonicalize 后精确匹配，不能只比 
 - `python3 tools/tty-check.py`（Linux / WSL）：真 PTY 交互自检，覆盖 banner、
   彩色 prompt、Vi 徽标、Tab / SQL 补全、describe、Ctrl-C 中断后继续求值，
   以及嵌套 REPL 的 TTY 直通；`t/27-interrupt.t` 在 Linux/WSL 也跑真 PTY 断言。
+- `t/28` / `t/29`：PTY 捕获与能力探测双平台回归；`t/29` 用子类注入
+  「不支持 PTY」的失败路径，不需要真的安装旧 Rakudo。
 - 每个条款有对应断言；正向（必须含 Y）与反向（不得含 X）成对出现。

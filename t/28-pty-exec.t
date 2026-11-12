@@ -6,6 +6,7 @@ use Rakuish::Agent;
 use Rakuish::Result;
 
 # 0.72.0：PTY 捕获层（Sys.pty-exec / Agent pty_exec）
+# 0.72.2：能力探测与「先剥离后截断」的细节回归在 t/29，本文件保持入口契约。
 # 重点：看到终端、捕获输出、超时杀掉、默认 Agent 不开放。
 
 my $base = $*TMPDIR.IO.add("rakuish-pty-{$*PID}");

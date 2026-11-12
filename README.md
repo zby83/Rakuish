@@ -19,7 +19,7 @@
 > 审计关闭状态见 [`docs/AUDIT-STATUS-2026-11-11.md`](docs/AUDIT-STATUS-2026-11-11.md)，
 > **完整使用手册见 [`docs/MANUAL.md`](docs/MANUAL.md)**。
 
-当前版本：**`0.72.1`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.72.2`**（以 `META6.json` 为准，`api = 3`）。
 
 ---
 
@@ -388,6 +388,12 @@ $r.code;    # 124 = 超时
 Agent 的 `pty_exec` 默认关闭，需同时 `--allow-exec --allow-pty`，并过命令白名单。
 当前不提供 PTY stdin 写入，见 SPEC V-170 / MANUAL §5。
 
+**0.72.2 加固**（见 [`docs/AUDIT-FIXES-0.72.2.md`](docs/AUDIT-FIXES-0.72.2.md)）：
+`pty-exec` 先做 Rakudo 版本 + `isatty` 双检，旧编译器上明确返回 `code=127` 而
+不再把 `value<pty>` 硬编码成 `True`；`max-bytes` 改为「先剥离控制序列、再截断
+干净文本」，消除半截 `ESC[` 残片并让大输出捕获从超线性降到近线性。
+需要 Rakudo ≥ 2025.12；交互式 REPL 仍请用 `tty-exec`。
+
 普通 `!` 的输出捕获 / 30s 超时 / 结构化 `Result` 语义保持不变；超时会提示改用
 `tty-exec`。`bind-stdio` 前先过 `Sys` 的 cwd root 校验与会话 env（V-167）。
 
@@ -596,7 +602,7 @@ lib/Rakuish/
   Agent/Server.rakumod 传输层（JSONL / TCP / 常驻多客户端 / worker 开关）
   Agent/Worker.rakumod 连接级 worker（JSONL 转发 / OS 硬取消 / 监督审计）
   Incomplete.rakumod   纯 Raku 的多行续行判定
-t/01…28                语义、入口、shell 观感、数据层、分页、界面与计时、Agent、Parquet、类型持久/glob、模态/hints/插件、Cursor、worker、CSV、SQL 补全、CSV 方言、describe/补全增强、嵌套 REPL、PTY（双平台）
+t/01…29                语义、入口、shell 观感、数据层、分页、界面与计时、Agent、Parquet、类型持久/glob、模态/hints/插件、Cursor、worker、CSV、SQL 补全、CSV 方言、describe/补全增强、嵌套 REPL、Ctrl-C、PTY 捕获与能力探测（双平台）
 t/51 / t/52            元数据护栏、全模块 require 冒烟
 tools/tty-check.py      真 TTY 交互自检（Linux/WSL；驱动 REPL + 嵌套子进程）
 ```

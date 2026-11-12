@@ -310,6 +310,67 @@ method tty-exec(Str $exe, *@args,
                :err($run-err), :value(%info), :elapsed($d))
 }
 
+# ── PTY 能力探测（0.72.2 / R-1）──────────────────────────────────────
+# `Proc::Async.new` 用 `*%_` 吞掉未知命名参数：旧 Rakudo 传 :pty 不报错、
+# 不生效。只靠 META6 拦不住（zef 没有可靠的 Rakudo 下限字段），所以做
+# 「版本 + 真 isatty 探针」双检，结果按进程缓存一次。
+# 该方法是 public 且可被子例覆盖，便于在测试里注入「不支持」而无需装旧版。
+my $PTY-CAPABILITY;
+my Lock $PTY-LOCK .= new;
+
+method pty-capability(--> Hash) {
+    $PTY-LOCK.protect({
+        $PTY-CAPABILITY //= self!probe-pty-capability();
+        $PTY-CAPABILITY
+    })
+}
+
+method !probe-pty-capability(--> Hash) {
+    my $ver = try { $*RAKU.compiler.version };
+    return %(
+        capable => False,
+        version => ($ver.defined ?? ~$ver !! 'unknown'),
+        reason  => 'Rakudo 版本未知或低于 2025.12（:pty 从 2025.12 起提供）',
+    ) unless $ver.defined && $ver >= v2025.12;
+
+    # 真探针：让子进程自己报告 $*OUT.t。:pty 被吞掉时会打印 PTY-NO。
+    my Bool $probe-ok = False;
+    my Str  $probe-reason = 'isatty 探针失败';
+    my $probe-tap;
+    {
+        CATCH { default { $probe-reason = .message } }
+        my $probe = Proc::Async.new(
+            $*EXECUTABLE.Str, '-e',
+            'print $*OUT.t ?? "RAKUISH-PTY-OK" !! "RAKUISH-PTY-NO"',
+            :pty(:cols(80), :rows(24)),
+        );
+        my Str $probe-out = '';
+        my $probe-done = Promise.new;
+        $probe-tap = $probe.stdout.tap(
+            -> $c { $probe-out ~= $c.Str },
+            done => { try { $probe-done.keep(True) } },
+            quit => -> $ex { try { $probe-done.keep(True) } },
+        );
+        my $started = $probe.start;
+        await Promise.anyof($started, Promise.in(3));
+        if $started.status ~~ Planned {
+            try { $probe.kill('SIGKILL') };
+            try { await $started };
+        }
+        await Promise.anyof($probe-done, Promise.in(0.5));
+        $probe-ok = $probe-out.contains('RAKUISH-PTY-OK')
+                    && !$probe-out.contains('RAKUISH-PTY-NO');
+        $probe-reason = ':pty 未生效，子进程没有看到 TTY' unless $probe-ok;
+    }
+    try { $probe-tap.close } if $probe-tap.defined;
+
+    %(
+        capable => $probe-ok,
+        version => ~$ver,
+        reason  => ($probe-ok ?? '' !! $probe-reason),
+    )
+}
+
 # PTY 捕获：子进程看到一个真正的终端，但 stdout 由父进程捕获。
 # 适用于 Agent 的“跑一个交互式程序并拿回输出”，不提供实时 stdin。
 method pty-exec(Str $exe, *@args,
@@ -325,6 +386,18 @@ method pty-exec(Str $exe, *@args,
     X::Rakuish::Path.new(:detail('pty-exec: 可执行文件不能为空')).throw
         unless $exe.chars;
 
+    # 0.72.2 / R-1：绝不把「可能是 PTY」写成「一定是 PTY」。
+    my %cap = self.pty-capability();
+    unless %cap<capable> {
+        return Result.new(:!ok, :code(127), :op($op),
+            :err("PTY 不可用: {%cap<reason>}；需要 Rakudo ≥ 2025.12 且 :pty 生效"),
+            :value({
+                exe => $exe, argv => @args.List,
+                pty => False, tty => False,
+                pty-capable => False, reason => %cap<reason>,
+            }));
+    }
+
     my Str $child-cwd = $cwd.defined ?? $cwd.Str !! $*CWD.Str;
     my %child-env = %env.elems ?? %env.Hash !! %*ENV.Hash;
 
@@ -332,19 +405,28 @@ method pty-exec(Str $exe, *@args,
         $exe, |@args,
         :pty(:cols($cols), :rows($rows)),
     );
-    my Str $raw = '';
-    my Bool $truncated = False;
-    my $tap = $p.stdout.tap(-> $chunk {
-        my Str $piece = $chunk.Str;
-        my Str $combined = $raw ~ $piece;
-        if $max-bytes > 0 && $combined.encode('utf-8').elems > $max-bytes {
-            $truncated = True;
-            $raw = clip-bytes($combined, $max-bytes, $truncated);
-        }
-        else {
-            $raw = $combined;
-        }
-    });
+
+    # 0.72.2 / R-3：tap 内只做 O(chunk) 的追加与计数，不再反复拼接全量
+    # 字符串；超过硬上限后停止累积但继续消费，内存有界。
+    my @chunks;
+    my Int  $raw-bytes = 0;
+    my Bool $overflow = False;
+    my Int  $hard-cap = $max-bytes > 0 ?? ($max-bytes * 4) !! (4 * 1024 * 1024);
+    my $stdout-done = Promise.new;
+    my $tap = $p.stdout.tap(
+        -> $chunk {
+            my Str $piece = $chunk.Str;
+            $raw-bytes += $piece.encode('utf-8').elems;
+            if $max-bytes > 0 && $raw-bytes > $hard-cap {
+                $overflow = True;
+            }
+            else {
+                @chunks.push($piece);
+            }
+        },
+        done => { try { $stdout-done.keep(True) } },
+        quit => -> $ex { try { $stdout-done.keep(True) } },
+    );
 
     my $started;
     my Str $start-err = '';
@@ -353,7 +435,7 @@ method pty-exec(Str $exe, *@args,
         $started = $p.start(:cwd($child-cwd), :ENV(%child-env));
     }
     unless $started.defined {
-        try $tap.close;
+        try { $tap.close };
         return Result.new(:!ok, :code(127), :op($op),
                           :err("PTY 启动失败: {$start-err}"));
     }
@@ -371,17 +453,28 @@ method pty-exec(Str $exe, *@args,
         my $settled = try { await $started; True };
     }
 
-    # 让 PTY 的最后一个 chunk 有时间进入 tap，再取结果。
-    try { sleep 0.02 };
+    # 0.72.2：等 stdout Supply 真正 done/quit（所有 chunk 已交付），
+    # 0.5s 只是异常兜底；不再靠固定 sleep 赌最后一块。全量回归下
+    # 400KB 输出曾因时间窗不足而少收，这里从机制上消除竞态。
+    await Promise.anyof($stdout-done, Promise.in(0.5));
+    $overflow = True unless $stdout-done.status ~~ Kept;
 
     my $proc = Nil;
     $proc = try { $started.result } if $started.status ~~ Kept;
     my Int $code = $timed-out ?? 124
         !! ($proc.defined ?? ($proc.exitcode // 1) !! 127);
     my Bool $ok = !$timed-out && $code == 0;
-    my Str $out = $strip-ansi ?? strip-terminal-controls($raw) !! $raw;
+
+    # 先对完整输出剥离控制序列，再按 UTF-8 安全截断：控制序列既不占
+    # max-bytes 配额，也不会被截成半截残留（Linux 实测 0.72.1 会留 `[31`）。
+    my Str $raw   = @chunks.join;
+    my Str $clean = $strip-ansi ?? strip-terminal-controls($raw) !! $raw;
+    my Bool $truncated = $overflow;
+    my Str $out = $max-bytes > 0
+        ?? clip-bytes($clean, $max-bytes, $truncated)
+        !! $clean;
     my Str $err = $timed-out ?? 'PTY 请求超时' !! '';
-    try $tap.close;
+    try { $tap.close };
 
     Result.new(:$ok, :$code, :$op, :$out, :$err,
         :value({
@@ -389,6 +482,10 @@ method pty-exec(Str $exe, *@args,
             argv => @args.List,
             tty => True,
             pty => True,
+            pty-capable => True,
+            'stderr-merged' => True,
+            'stdin-unavailable' => True,
+            'strip-ansi' => $strip-ansi,
             timed-out => $timed-out,
             truncated => $truncated,
             cols => $cols,

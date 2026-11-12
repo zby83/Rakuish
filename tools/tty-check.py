@@ -233,7 +233,7 @@ TXT_OUT.write_text(text, encoding="utf-8")
 
 CHECKS = [
     ("banner wordmark", "Rakuish"),
-    ("version in banner", r"v0\.(?:69|70|71)\.\d+"),
+    ("version in banner", r"v0\.(?:69|70|71|72)\.\d+"),
     ("colored prompt arrow", "\u276f"),
     ("git branch badge", "git:main"),
     ("eval result", r"Out\[1\] = 2"),

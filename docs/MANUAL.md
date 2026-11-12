@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**0.72.1**（API v3）
+适用版本：**0.72.2**（API v3）
 
 本文是使用手册；规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
 [`HANDOFF.md`](../HANDOFF.md)。Rakuish 不是 bash 兼容层：**命令是 Raku，
@@ -411,7 +411,7 @@ tty-exec('rakupp');             # Raku 原生入口，表达式里可用
 不做自动探测：只有你显式写了 `--tty` / `tty-exec` 才走直通。
 边界见 §12 与 [ADR-0007](ADR-0007-tty-passthrough.md)。
 
-### PTY 捕获（0.72 / SPEC V-170）
+### PTY 捕获（0.72 / 0.72.2，SPEC V-170 / V-172）
 
 `tty-exec` 是“把当前终端借给子进程”，不捕获输出。需要“子进程看到 TTY，
 但父进程拿回输出、超时、取消”时用 PTY：
@@ -428,12 +428,21 @@ $r.value<pty>; # True
 pty-exec('cmd', '/c', 'echo hi')   # DSL / 表达式里可用
 ```
 
-- 分配 `Proc::Async` 的 `:pty(:cols,:rows)`；
+- 分配 `Proc::Async` 的 `:pty(:cols,:rows)`；**需要 Rakudo ≥ 2025.12**。
+  0.72.2 起先用版本 + isatty 探针双检，不支持时直接返回 `code=127`
+  （`value<pty>/<tty>` 为 `False`），不会静默把普通管道当 PTY 用；
 - 默认剥离 ANSI / OSC / 非换行控制字符，保留文本与换行；
+  `max-bytes` 限制的是**剥离后文本**的字节数（0.72.2 起先剥离再截断，
+  控制序列不占配额、不会留半截 `ESC[` 残片）；
 - `timeout-ms` 到点 kill，`code=124`；
-- `max-bytes` 在捕获过程中截断；
+- `Result.value` 带 `pty-capable` / `stderr-merged` / `stdin-unavailable` /
+  `strip-ansi`：PTY 下 stderr 与 stdout 合流，`err` 恒为空不是遗漏；
 - **当前不提供 stdin 写入**：Rakudo 的 `Proc::Async :pty` 没有可靠 stdin
-  通道；不要把它当成完整交互会话；
+  通道；拿它跑 `rakupp` 这类需要键盘的 REPL 会一直等到超时（`code=124`），
+  那种场景请用 `tty-exec` / `! --tty`；
+- **Windows ConPTY 大输出可能丢尾部 chunk**（驱动层行为，Linux 未复现）；
+  需要逐字节完整输出时让子进程写文件再读，见
+  [AUDIT-FIXES-0.72.2](AUDIT-FIXES-0.72.2.md) §3；
 - Agent 的 `pty_exec` 是显式双开关 op，见 §11。
 
 ### 方法链

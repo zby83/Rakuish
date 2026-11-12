@@ -191,8 +191,10 @@ is %resp<id>, 1,  'Agent 响应带回请求 id（stdin 被正确继承）';
 ok %resp<ok>,     'Agent 结构化 op 执行成功';
 ok $tmp.add('agent.txt').e, 'Agent 写入落在 --root 沙箱内';
 
-my %bad-opt = invoke($BINA, '--root', $tmp.Str, '--allowlist', 'git');
-is %bad-opt<rc>, 2, '未知 --allowlist 选项拒绝启动';
-ok %bad-opt<err>.contains('未知选项'), '未知选项有明确错误';
+# 不复用 %bad-opt：同一词法作用域重复 my 声明会让 zef 的 Testing 阶段
+# 报 "Redeclaration of symbol" 编译警告（0.72.2 顺手清理）。
+my %bad-allow = invoke($BINA, '--root', $tmp.Str, '--allowlist', 'git');
+is %bad-allow<rc>, 2, '未知 --allowlist 选项拒绝启动';
+ok %bad-allow<err>.contains('未知选项'), '未知选项有明确错误';
 
 done-testing;
