@@ -40,8 +40,50 @@ submethod TWEAK() {
     );
 }
 
+method !sql-code(Str $sql --> Str) {
+    my Str $s = $sql;
+    my Str $out = '';
+    my Str $quote = '';
+    my Int $i = 0;
+    while $i < $s.chars {
+        my Str $c = $s.substr($i, 1);
+        my Str $next = $i + 1 < $s.chars ?? $s.substr($i + 1, 1) !! '';
+        if $quote ne '' {
+            if $c eq $quote {
+                if $next eq $quote { $i += 2; next }
+                $quote = '';
+            }
+            $i++;
+            next;
+        }
+        if $c eq "'" || $c eq '"' || $c eq '`' {
+            $quote = $c;
+            $out ~= ' ';
+            $i++;
+            next;
+        }
+        if $c eq '-' && $next eq '-' {
+            $i += 2;
+            $i++ while $i < $s.chars && $s.substr($i, 1) ne "\n";
+            next;
+        }
+        if $c eq '/' && $next eq '*' {
+            $i += 2;
+            while $i + 1 < $s.chars
+                  && !($s.substr($i, 1) eq '*' && $s.substr($i + 1, 1) eq '/') {
+                $i++;
+            }
+            $i += 2;
+            next;
+        }
+        $out ~= $c;
+        $i++;
+    }
+    $out;
+}
+
 method !read-query(Str $sql --> Bool) {
-    my Str $s = $sql.trim.lc;
+    my Str $s = self!sql-code($sql).trim.lc;
     return False if $s ~~ /<?wb>(insert|update|delete|copy|create|drop|alter|attach|detach|install|load)<?wb>/;
     so $s ~~ /^ (select|with|show|describe|pragma|explain|values)<?wb>/;
 }
@@ -61,7 +103,9 @@ method query(Str $sql, *@params, Int :$max-rows --> Rakuish::Data::Table) {
     my Str $stmt = $sql;
     my @args = @params;
     if $max-rows.defined && $max-rows >= 0 {
-        $stmt = "select * from ($sql) as __rakuish_limited limit ?";
+        # 用户 SQL 常带尾分号；包成子查询前必须去掉，否则 Parser Error。
+        my Str $inner = $sql.trim.subst(/ ';' \s* $ /, '');
+        $stmt = "select * from ($inner) as __rakuish_limited limit ?";
         @args.push($max-rows);
     }
     my $res = $!db.query($stmt, |@args);
@@ -82,7 +126,9 @@ method cursor(Str $sql, *@params, Int :$batch-size = 1000,
     my Str $stmt = $sql;
     my @args = @params;
     if $max-rows.defined && $max-rows >= 0 {
-        $stmt = "select * from ($sql) as __rakuish_limited limit ?";
+        # 用户 SQL 常带尾分号；包成子查询前必须去掉，否则 Parser Error。
+        my Str $inner = $sql.trim.subst(/ ';' \s* $ /, '');
+        $stmt = "select * from ($inner) as __rakuish_limited limit ?";
         @args.push($max-rows);
     }
 

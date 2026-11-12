@@ -205,6 +205,17 @@ else {
     skip '本机无法创建符号链接（Windows 需开发者模式）', 8;
 }
 
+# ── root=/ 的根路径边界：不能把 '/' 判成 '//' ─────────────────────
+if $*DISTRO.is-win {
+    skip 'Windows 没有 /bin 这类 usrmerge 符号链接', 1;
+}
+else {
+    my $root-sys = Rakuish::Sys.new(
+        :root(IO::Path.new('/')), :cwd(IO::Path.new('/')));
+    my $st = try { $root-sys.stat('/bin/ls') };
+    ok $st.defined, 'root=/ 时含中间 symlink 的 /bin/ls 可通过';
+}
+
 # ── Result / FS 独立使用 ──────────────────────────────────────────────
 my $r = Result.new(:ok, :out("a\nb"), :op<exec>);
 ok $r.Bool, 'Result.Bool 跟随 .ok';

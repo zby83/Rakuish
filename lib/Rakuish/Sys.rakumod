@@ -114,10 +114,12 @@ method !assert-in-root(IO::Path $p) {
     my Bool $win = so $*DISTRO.is-win;
     $r = $r.lc if $win;
     $a = $a.lc if $win;
-    my Str $base = $r.ends-with('/') ?? $r.chop !! $r;
+    # 根路径 '/' 不能 chop 成空串；前缀也必须保持 '/' 而不是 '//'。
+    my Str $base = ($r.ends-with('/') && $r.chars > 1) ?? $r.chop !! $r;
+    my Str $prefix = $base eq '/' ?? '/' !! $base ~ '/';
     X::Rakuish::Sandbox.new(
         :detail("路径越出 root: {$p.Str} (root={$!root.Str})")).throw
-        unless $a eq $base || $a.starts-with($base ~ '/');
+        unless $a eq $base || $a.starts-with($prefix);
 }
 
 # Windows 上 IO::Path.resolve **不会跟随文件类型的符号链接**：symlink 指向
@@ -132,6 +134,7 @@ method !assert-links-in-root(IO::Path $p --> Nil) {
     $root-word = $root-word.lc if $win;
     $base      = $base.chop      if $base.ends-with('/')      && $base.chars > 1;
     $root-word = $root-word.chop if $root-word.ends-with('/') && $root-word.chars > 1;
+    my Str $prefix = $base eq '/' ?? '/' !! $base ~ '/';
 
     my IO::Path $cur = $p;
     my @chain;
@@ -162,7 +165,7 @@ method !assert-links-in-root(IO::Path $p --> Nil) {
         $t = $t.lc if $*DISTRO.is-win;
         X::Rakuish::Sandbox.new(
             :detail("符号链接指向 root 外: {$seg.Str} -> {$real.Str}")
-        ).throw unless $t eq $base || $t.starts-with($base ~ '/');
+        ).throw unless $t eq $base || $t.starts-with($prefix);
     }
     Nil
 }

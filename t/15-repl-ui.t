@@ -10,6 +10,16 @@ use Rakuish::REPL::Session;
 use Rakuish::DSL;
 use Rakuish::Sys;
 
+# 颜色测试必须独立于宿主环境；CI / 终端可能预置 NO_COLOR=1。
+my $saved-no-color = %*ENV<NO_COLOR>;
+my $saved-force-color = %*ENV<FORCE_COLOR>;
+%*ENV<NO_COLOR>:delete;
+%*ENV<FORCE_COLOR>:delete;
+LEAVE {
+    %*ENV<NO_COLOR> = $saved-no-color if $saved-no-color.defined;
+    %*ENV<FORCE_COLOR> = $saved-force-color if $saved-force-color.defined;
+}
+
 # ── 颜色能力 ────────────────────────────────────────────────────────
 nok color-mode('auto', :tty(False)), '非 TTY 自动关闭颜色';
 ok  color-mode('auto', :tty(True)),  'TTY 下 auto 开启颜色';

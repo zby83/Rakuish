@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.71.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.71.1）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -348,7 +348,7 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
 - **边界**：一次性单连接，不提供可恢复游标 / 事务一致性快照 / 并发修改下的
   稳定视图；提前退出惰性 Seq 需显式 `close`（`DESTROY` 只作兜底）。
 - Agent 的 `sql_query` **不暴露** Cursor（流式对象无法安全序列化进 JSONL），
-  仍走 `query().limit(max-rows)`。
+  `query(:max-rows)` 的 LIMIT 下推保证物化前截断。
 - 测试：`t/20-data-cursor.t`（56 断言：惰性计数、分批、上限、close、错误包装、
   DuckDB streaming / SQLite 逐行两后端、角色默认拒绝、Agent 白名单）。
 

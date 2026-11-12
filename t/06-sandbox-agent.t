@@ -22,17 +22,19 @@ sub call($a, *%req) {
 }
 
 my class FakeEngine {
-    method query(Str $sql, *@params --> Rakuish::Data::Table) {
-        Rakuish::Data::Table.from-rows([
+    method query(Str $sql, *@params, Int :$max-rows --> Rakuish::Data::Table) {
+        my @rows = [
             { n => 1, sql => $sql },
             { n => 2, sql => $sql },
             { n => 3, sql => $sql },
-        ]);
+        ];
+        Rakuish::Data::Table.from-rows(
+            $max-rows.defined ?? @rows.head($max-rows).List !! @rows);
     }
 }
 
 my class SlowEngine {
-    method query(Str $sql, *@params --> Rakuish::Data::Table) {
+    method query(Str $sql, *@params, Int :$max-rows --> Rakuish::Data::Table) {
         sleep 0.15;
         Rakuish::Data::Table.from-rows([{ n => 1 }]);
     }

@@ -13,12 +13,16 @@ my $mod = try { require ::('DB::SQLite') };
 my Bool $have = try { $mod.^name eq 'DB::SQLite' } // False;
 
 if !$have {
-    skip 'DB::SQLite 未安装，跳过 SQLite 引擎测试', 10;
+    skip 'DB::SQLite 未安装，跳过 SQLite 引擎测试', 17;
     done-testing;
 }
 else {
     my $ro = Rakuish::Data::Engine::SQLite.new;
     is $ro.query('select 1 as n').get('n').List, (1,), '只读查询';
+    is $ro.query(q{select 'copy' as x}).get('x').List, ('copy',),
+        '字符串里的 write 关键字不误拒';
+    is $ro.query('select 1 /* drop */ as x').get('x').List, (1,),
+        '注释里的 write 关键字不误拒';
     throws-like { $ro.execute('create table t (x int)') },
         X::Rakuish::Unsupported, '只读拒绝 execute';
     throws-like { $ro.query('create table t (x int)') },
@@ -58,5 +62,17 @@ else {
     my $fac = open-db(':memory:', :engine<sqlite>, :!read-only);
     is $fac.query('select 7 as n').get('n').List, (7,), 'open-db engine 选择 sqlite';
     $fac.close;
+
+    my $ro-path = $*TMPDIR.add("rakuish-ro-{$*PID}.db");
+    my $rw = Rakuish::Data::Engine::SQLite.new(:path($ro-path.Str), :!read-only);
+    $rw.execute('create table meta (id int, name text)');
+    $rw.close;
+    my $readonly = Rakuish::Data::Engine::SQLite.new(:path($ro-path.Str));
+    is $readonly.schema('meta').elems, 2,
+        '默认只读 SQLite 可读 schema（pragma table_info）';
+    is $readonly.describe('meta').elems, 2,
+        '默认只读 SQLite 可 describe 表名';
+    $readonly.close;
+    try { $ro-path.unlink };
     done-testing;
 }

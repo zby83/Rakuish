@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**0.71.0**（API v3）
+适用版本：**0.71.1**（API v3）
 
 本文是使用手册；规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
 [`HANDOFF.md`](../HANDOFF.md)。Rakuish 不是 bash 兼容层：**命令是 Raku，
@@ -597,7 +597,7 @@ $c.close;                   # 幂等；拉完 / 达到上限自动 close
 - 一次性、单连接；不提供可恢复游标、事务一致性快照或并发修改下的稳定视图。
 - 不支持的引擎抛 `X::Rakuish::Unsupported`，不静默退化成 `query()`；
   `query()` 与 `Table.batches` 行为不变。
-- Agent `sql_query` 不暴露 Cursor，仍走 `query().limit(max-rows)`。
+- Agent `sql_query` 不暴露 Cursor，但 `query(:max-rows)` 会在物化前下推 LIMIT。
 - 设计取舍见 [ADR-0004](ADR-0004-cursor-worker.md) §3 / SPEC V-158。
 
 ### CSV 受控外部读写（0.68）

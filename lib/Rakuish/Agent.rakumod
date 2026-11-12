@@ -288,8 +288,10 @@ method !run-op(Str $op, %req) {
             X::Rakuish::Unsupported.new(
                 :detail('sql_query.params 必须是数组')
             ).throw unless $params ~~ Positional;
-            my $table = $!engine.query($sql, |$params.List);
-            $table.limit($!sandbox.max-rows);
+            my $table = $!engine.query(
+                $sql, |$params.List,
+                :max-rows($!sandbox.max-rows));
+            $table
         }
         default {
             X::Rakuish::Unsupported.new(:detail("未实现 op: $op")).throw
