@@ -19,7 +19,7 @@
 > 审计关闭状态见 [`docs/AUDIT-STATUS-2026-11-11.md`](docs/AUDIT-STATUS-2026-11-11.md)，
 > **完整使用手册见 [`docs/MANUAL.md`](docs/MANUAL.md)**。
 
-当前版本：**`0.71.6`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.72.0`**（以 `META6.json` 为准，`api = 3`）。
 
 ---
 
@@ -82,7 +82,7 @@ rakuish> read('a.txt')            # 直接显示内容
 **嵌套 REPL / 交互式子进程（0.70）**：`! --tty rakupp`（或 `-t`）把当前终端
 直接交给子进程——输出实时可见、无 30s 超时、退出后回到 Rakuish；Raku 里等价写
 `tty-exec('rakupp')`。`! -- --tty foo` 让 `--tty` 成为字面 argv。
-输出不进 `_` / `Out[n]`，非 TTY 明确拒绝，Agent 不开放。设计见 ADR-0007 / SPEC V-167。
+输出不进 `_` / `Out[n]`，非 TTY 明确拒绝，Agent 不开放 `tty_exec`（PTY 捕获是另一个双开关 op，见下）。设计见 ADR-0007 / SPEC V-167。
 
 **纯声明格跨格持久**（0.65）：`class` / `role` / `grammar` / `sub` / `use`
 单独成格时，后续格可直接使用；混合语句格不缓存。glob 支持反斜杠转义与
@@ -374,6 +374,20 @@ tty-exec('python')      # Raku 原生入口
 ! -- --tty foo          # -- 之后是字面 argv
 ```
 
+`tty-exec` 是“把当前终端借给子进程”，不捕获输出。
+
+**0.72 PTY 捕获**：子进程看到 TTY，但父进程拿回输出、超时、取消：
+
+```raku
+my $r = pty-exec('python', '-c', 'print("hi")',
+                 :timeout-ms(5_000), :cols(100), :rows(30));
+$r.out;     # 干净文本（默认剥离 ANSI / OSC）
+$r.code;    # 124 = 超时
+```
+
+Agent 的 `pty_exec` 默认关闭，需同时 `--allow-exec --allow-pty`，并过命令白名单。
+当前不提供 PTY stdin 写入，见 SPEC V-170 / MANUAL §5。
+
 普通 `!` 的输出捕获 / 30s 超时 / 结构化 `Result` 语义保持不变；超时会提示改用
 `tty-exec`。`bind-stdio` 前先过 `Sys` 的 cwd root 校验与会话 env（V-167）。
 
@@ -457,8 +471,8 @@ Out[1]
 `==>` 可以接单参数/目标在最后的例程；Table 的多参数操作继续用方法链。
 
 导出：`ls / read / cat / write / append / stat / rm / cp / mv / mkdir / glob / exec /
-cmd / cmd-result / cd / pwd / cwd / resolve / env / get-env / set-env / unset-env /
-echo / try-op / timed / peach / help / recent`。
+tty-exec / pty-exec / cmd / cmd-result / cd / pwd / cwd / resolve / env / get-env /
+set-env / unset-env / echo / try-op / timed / peach / help / recent`。
 
 ### `Rakuish::Command` —— 命令注册表
 
@@ -490,6 +504,7 @@ raku bin/rakuish-agent --root /work --token SECRET --mode tcp      # 单连接 s
 raku bin/rakuish-agent --root /work --token SECRET --mode tcp --serve --max-connections 16  # 常驻多客户端
 raku bin/rakuish-agent --root /work --token SECRET --mode tcp --serve --worker  # 每连接独立进程，超时可硬取消
 raku bin/rakuish-agent --root /work --token SECRET --allow-exec --allow git
+raku bin/rakuish-agent --root /work --token SECRET --allow-exec --allow-pty --allow git
 raku bin/rakuish-agent --root /work --token SECRET --allow-sql --db analytics.duckdb
 ```
 
@@ -498,6 +513,7 @@ raku bin/rakuish-agent --root /work --token SECRET --allow-sql --db analytics.du
 {"id":2,"token":"SECRET","op":"read_file","path":"a.txt"}
 {"id":3,"token":"SECRET","op":"exec","argv":["git","status"]}      -> 默认 403
 {"id":4,"token":"SECRET","op":"sql_query","sql":"select * from t where id = ?","params":[7]}
+{"id":5,"token":"SECRET","op":"pty_exec","argv":["python","-c","print('hi')"],"timeout_ms":5000}
 ```
 
 处理顺序固定：解析 → 认证 → 策略 → 分派 → 审计 → 结构化响应
@@ -512,6 +528,7 @@ raku bin/rakuish-agent --root /work --token SECRET --allow-sql --db analytics.du
 | 监听 | 固定 `127.0.0.1`（入口刻意不暴露 `--host`） |
 | token | 未指定时用 OS CSPRNG 生成 64 位 hex；生产也可显式 `--token` 传入外部生成值 |
 | `exec` | **默认关闭**，需 `--allow-exec` + `--allow <命令>` 白名单 |
+| `pty_exec` | **默认关闭**，需同时 `--allow-exec --allow-pty` + 同一命令白名单；捕获 stdout（stderr 合流）、可超时/截断 |
 | `sql_query` | **默认关闭**，需 `--allow-sql --db PATH`；只读、参数化、最多 `--max-rows` 行 |
 | `--allow` / argv | 裸命令名只匹配裸白名单项；argv 带绝对路径时，白名单也必须写同一绝对路径（canonicalize 后比较），不能只比 basename |
 | `serve-once` | `--idle-timeout-ms` 默认 30000；连接空闲超时返回 `timed_out` |
@@ -555,7 +572,7 @@ bin/rakuish-agent      Agent 入口（JSONL / TCP）
 lib/Rakuish/
   Sys.rakumod          会话对象：cwd / env / root / resolve / try-op
   Sys/FS.rakumod       文件 API（read/write/ls/stat/rm/cp/mv/mkdir/glob：转义/嵌套 brace）
-  Sys/Proc.rakumod     进程 API（exec/spawn/wait/cancel/tty-exec，argv-only）
+  Sys/Proc.rakumod     进程 API（exec/spawn/wait/cancel/tty-exec/pty-exec，argv-only）
   Result.rakumod       Result / Stat / WriteResult / 异常族
   Result/Renderer.rakumod  多格式渲染（text/json/markdown）
   Data.rakumod         open/save + JSON/CSV/Parquet（显式 :allow-external）
@@ -579,7 +596,7 @@ lib/Rakuish/
   Agent/Server.rakumod 传输层（JSONL / TCP / 常驻多客户端 / worker 开关）
   Agent/Worker.rakumod 连接级 worker（JSONL 转发 / OS 硬取消 / 监督审计）
   Incomplete.rakumod   纯 Raku 的多行续行判定
-t/01…26                语义、入口、shell 观感、数据层、分页、界面与计时、Agent、Parquet、类型持久/glob、模态/hints/插件、Cursor、worker、CSV、SQL 补全、CSV 方言、describe/补全增强、嵌套 REPL（双平台）
+t/01…28                语义、入口、shell 观感、数据层、分页、界面与计时、Agent、Parquet、类型持久/glob、模态/hints/插件、Cursor、worker、CSV、SQL 补全、CSV 方言、describe/补全增强、嵌套 REPL、PTY（双平台）
 t/51 / t/52            元数据护栏、全模块 require 冒烟
 tools/tty-check.py      真 TTY 交互自检（Linux/WSL；驱动 REPL + 嵌套子进程）
 ```

@@ -98,6 +98,23 @@ tty-exec('rakupp')                  # Raku 原生（DSL）
 - `!` 命令超时（`code=124`）时入口补一条提示，把用户引到
   `tty-exec(...)`，而不是让他反复撞 30s 墙。
 
+### 3.5 0.72：PTY 捕获（与 tty-exec 并存）
+
+`tty-exec` 解决“把终端借出去”，不解决“子进程看到 TTY、父进程还要输出”。
+0.72 增加 `Sys.pty-exec`，用 `Proc::Async.new(:pty(:cols,:rows))`：
+
+- stdout 捕获；PTY 的 stderr 与 stdout 合流；
+- 默认剥离 ANSI/OSC/C0（保留换行/Tab）；
+- `timeout-ms` 到点 kill，`code=124`；
+- `max-bytes` 流式截断；
+- Agent `pty_exec` 默认关闭，必须 `--allow-exec --allow-pty` +
+  命令白名单，且 cwd/root/env 继续过 Sandbox。
+
+**边界**：Rakudo 的 `Proc::Async :pty` 没有可靠 stdin 写入通道，所以
+`pty-exec` 不是完整交互会话，不能替代 `tty-exec` 的实时键盘。它的目的
+是“程序以为自己有终端 + 父进程拿到可截断输出 + 可超时/杀”。不要把它
+宣传成 Agent 的 `tty_exec`：Agent 仍不开放 `tty_exec`。
+
 ## 4. 明确不做
 
 | 不做 | 理由 |

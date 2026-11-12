@@ -25,6 +25,7 @@ has $.root is required;
 has Str  $.host       = '127.0.0.1';
 has Str  $.token;
 has Bool $.allow-exec = False;
+has Bool $.allow-pty = False;
 has @.allowlist;
 has Int  $.max-bytes  = 1024 * 1024;
 has Int  $.timeout-ms = 30_000;
@@ -44,7 +45,7 @@ my Lock $AUDIT-LOCK .= new;
 # eval 刻意不开放：Agent 边界不执行任意 Raku 代码（设计把它标为「可选」，
 # 且开放后 root / allowlist / 审计全部可被绕过）。
 my constant OPS = <
-    read_file read write_file write list_dir list ls stat exec
+    read_file read write_file write list_dir list ls stat exec pty_exec
     rm mkdir cp mv glob sql_query
 >;
 
@@ -153,16 +154,20 @@ method authorize(Str $op, %req --> Result) {
     return Result.new(:!ok, :code(403), :op($op), :err("op 不允许: $op"))
         unless self.op-allowed($op);
 
-    if $op eq 'exec' {
+    if $op eq 'exec' || $op eq 'pty_exec' {
         my $a = %req<argv>;
         return Result.new(:!ok, :code(400), :op($op),
-                          :err('exec 需要 argv 数组'))
+                          :err("{$op} 需要 argv 数组"))
             unless $a ~~ Positional && $a.elems > 0;
         my Str $exe = $a[0].Str;
         # ADR 决策 5：默认不允许 exec，必须显式开启。
         return Result.new(:!ok, :code(403), :op($op),
-                          :err('exec 未开启：需显式 --allow-exec'))
+                          :err("{$op} 未开启：需显式 --allow-exec"))
             unless $!allow-exec;
+        if $op eq 'pty_exec' && !$!allow-pty {
+            return Result.new(:!ok, :code(403), :op($op),
+                :err('pty_exec 未开启：需显式 --allow-pty'));
+        }
         return Result.new(:!ok, :code(403), :op($op),
                           :err("命令不在白名单: $exe"))
             unless self.exe-allowed($exe);
@@ -170,7 +175,7 @@ method authorize(Str $op, %req --> Result) {
         # 请求级 env：只允许安全键；危险变量会让白名单程序执行任意代码。
         with %req<env> {
             return Result.new(:!ok, :code(400), :op($op),
-                              :err('exec.env 必须是对象'))
+                              :err("{$op}.env 必须是对象"))
                 unless $_ ~~ Associative;
             for $_.kv -> $k, $v {
                 return Result.new(:!ok, :code(403), :op($op),
@@ -229,6 +234,7 @@ method entries(--> List) { @!entries.List }
 
 method summary(--> Hash) {
     { host => $!host, root => $!root.Str, allow_exec => $!allow-exec,
+      allow_pty => $!allow-pty,
       allowlist => @!allowlist.List, max_bytes => $!max-bytes,
       timeout_ms => $!timeout-ms, max_output => $!max-output,
       max_rows => $!max-rows, sql_timeout_ms => $!sql-timeout-ms,

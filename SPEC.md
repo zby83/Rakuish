@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.71.6）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.72.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -533,6 +533,22 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
 - 测试：`t/23-sql-complete.t` 新增 q 四种分隔符 / 两种具名形态 / 内嵌单引号 /
   tail 保留 / 双引号回归 / `qq` 与非白名单负向。
 
+**V-170**：PTY 捕获层（0.72）：
+
+- `Sys.pty-exec` / `DSL.pty-exec` 用 `Proc::Async.new(:pty(:cols,:rows))`
+  给子进程分配伪终端；stdout 由父进程捕获，stderr 合流（PTY 语义）。
+- 默认 `strip-ansi=True`，去掉 CSI / OSC / 非换行控制字符；`Result.out`
+  是干净文本，`value` 标记 `pty/tty/timed-out/truncated/cols/rows`。
+- `timeout-ms` 到点 kill 子进程，返回 `code=124`、`err='PTY 请求超时'`；
+  `max-bytes` 在捕获过程中按 UTF-8 安全截断。
+- **不提供 stdin 写入**：当前 Rakudo 的 `Proc::Async :pty` 没有可靠的
+  stdin 通道；不要把它伪装成完整交互会话。
+- Agent `pty_exec` 默认关闭；必须同时显式 `--allow-exec --allow-pty`，
+  argv[0] 过 canonical 白名单，cwd 过 root，env 只允许安全键；
+  请求参数只能调小 timeout / output / 尺寸。
+- 测试：`t/28-pty-exec.t`（PTY 捕获、TTY 可见、控制序列剥离、超时 124、
+  max-bytes、Agent 默认 403、显式开关成功）。
+
 **V-126**：REPL 对常见返回值做 shell 习惯的展示，而不是一律 `.raku`:
 
 | 返回值 | 展示 |
@@ -698,7 +714,7 @@ exec 白名单的绝对路径必须 canonicalize 后精确匹配，不能只比 
 | V-906 | 持久求值器 / 常驻编译单元 | 不做（现有声明缓存已覆盖主要场景；换底座须独立 ADR，且仍禁止历史重放） |
 | V-907 | CSV 方言参数 | 已实现（0.69，V-162 / ADR-0006 §2）；不做编码 / 多行字段精细控制 |
 | V-908 | SQL AST 级补全 | 不做（ADR-0006 §4）：不引解析器依赖，启发式已覆盖主要场景 |
-| V-909 | 交互式子进程自动探测、Agent 的 tty op、捕获交互式输出 | 不做（ADR-0007 §4）；必须显式 `tty-exec` |
+| V-909 | 交互式子进程自动探测、Agent 的 `tty_exec`、无开关的交互式捕获 | 不做（ADR-0007 §4）；`pty_exec` 是 0.72 的显式、双开关、带超时捕获入口，不等同于 `tty_exec` |
 
 ---
 

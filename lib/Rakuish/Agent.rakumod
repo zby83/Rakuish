@@ -254,6 +254,33 @@ method !run-op(Str $op, %req) {
             %o<env> = %env;
             $sys.exec(@argv[0], |@argv[1..*], |%o);
         }
+        when 'pty_exec' {
+            my @argv = %req<argv>.map(*.Str);
+            my Int $cap-ms = $!sandbox.clamp-timeout(%req<timeout_ms>);
+            if $!sandbox.request-timeout-ms > 0
+               && ($cap-ms == 0 || $!sandbox.request-timeout-ms < $cap-ms) {
+                $cap-ms = $!sandbox.request-timeout-ms;
+            }
+            my Int $cols = min(300, max(20, (%req<cols> // 80).Int));
+            my Int $rows = min(120, max(5, (%req<rows> // 24).Int));
+            my %o = :timeout-ms($cap-ms),
+                    :max-bytes($!sandbox.clamp-output(%req<max_output>)),
+                    :$cols, :$rows;
+            if %req<cwd>.defined && %req<cwd>.Str.chars {
+                %o<cwd> = $sys.resolve(%req<cwd>.Str);
+            }
+            my %env = $sys.env.Hash;
+            if %req<env> ~~ Hash {
+                for %req<env>.kv -> $k, $val {
+                    X::Rakuish::Sandbox.new(
+                        :detail("pty_exec 不允许请求级 env: {$k.Str}")).throw
+                        unless $!sandbox.env-allowed($k.Str);
+                    %env{$k} = $val.Str;
+                }
+            }
+            %o<env> = %env;
+            $sys.pty-exec(@argv[0], |@argv[1..*], |%o);
+        }
         when 'rm' {
             X::Rakuish::Unsupported.new(:detail('rm 需要 path')).throw
                 unless $path.chars;

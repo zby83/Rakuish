@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**0.71.6**（API v3）
+适用版本：**0.72.0**（API v3）
 
 本文是使用手册；规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
 [`HANDOFF.md`](../HANDOFF.md)。Rakuish 不是 bash 兼容层：**命令是 Raku，
@@ -409,6 +409,31 @@ tty-exec('rakupp');             # Raku 原生入口，表达式里可用
 不做自动探测：只有你显式写了 `--tty` / `tty-exec` 才走直通。
 边界见 §12 与 [ADR-0007](ADR-0007-tty-passthrough.md)。
 
+### PTY 捕获（0.72 / SPEC V-170）
+
+`tty-exec` 是“把当前终端借给子进程”，不捕获输出。需要“子进程看到 TTY，
+但父进程拿回输出、超时、取消”时用 PTY：
+
+```raku
+my $r = pty-exec('python', '-c', 'print("hello")',
+                 :timeout-ms(5_000), :cols(100), :rows(30));
+$r.out;       # 捕获的 stdout（stderr 已按 PTY 语义合流）
+$r.code;      # 124 = 超时；0 = 正常
+$r.value<pty>; # True
+```
+
+```text
+pty-exec('cmd', '/c', 'echo hi')   # DSL / 表达式里可用
+```
+
+- 分配 `Proc::Async` 的 `:pty(:cols,:rows)`；
+- 默认剥离 ANSI / OSC / 非换行控制字符，保留文本与换行；
+- `timeout-ms` 到点 kill，`code=124`；
+- `max-bytes` 在捕获过程中截断；
+- **当前不提供 stdin 写入**：Rakudo 的 `Proc::Async :pty` 没有可靠 stdin
+  通道；不要把它当成完整交互会话；
+- Agent 的 `pty_exec` 是显式双开关 op，见 §11。
+
 ### 方法链
 
 ```raku
@@ -788,6 +813,7 @@ Agent 不是 shell 字符串服务；请求是 JSON 对象，每行一个。
 raku bin/rakuish-agent --root /work --token SECRET
 raku bin/rakuish-agent --root /work --token SECRET --mode tcp
 raku bin/rakuish-agent --root /work --token SECRET --allow-exec --allow git
+raku bin/rakuish-agent --root /work --token SECRET --allow-exec --allow-pty --allow git
 raku bin/rakuish-agent --root /work --token SECRET \
   --allow-sql --db analytics.duckdb --engine duckdb
 ```
@@ -799,12 +825,13 @@ raku bin/rakuish-agent --root /work --token SECRET \
 {"id":2,"token":"SECRET","op":"write_file","path":"b.txt","content":"hi"}
 {"id":3,"token":"SECRET","op":"exec","argv":["git","status"]}
 {"id":4,"token":"SECRET","op":"sql_query","sql":"select * from t where id = ?","params":[7]}
+{"id":5,"token":"SECRET","op":"pty_exec","argv":["python","-c","print('hi')"],"timeout_ms":5000,"cols":100,"rows":30}
 ```
 
 op：
 
 `read_file/read`、`write_file/write`、`list_dir/list/ls`、`stat`、`exec`、
-`rm`、`mkdir`、`cp`、`mv`、`glob`、`sql_query`
+`pty_exec`、`rm`、`mkdir`、`cp`、`mv`、`glob`、`sql_query`
 
 码：
 
@@ -817,6 +844,7 @@ op：
 - 只绑 `127.0.0.1`
 - OS CSPRNG token；不指定时生成并打印到 stderr
 - `exec` 默认关闭；白名单绝对路径 canonical 匹配
+- `pty_exec` 默认关闭；需同时 `--allow-exec --allow-pty`，并过同一命令白名单
 - `sql_query` 默认关闭；只读、参数化、行数上限
 - 请求级 env 只允许 `LANG/LANGUAGE/TZ/LC_*`
 - 审计 JSONL；SQL 只记指纹和参数个数

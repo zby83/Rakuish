@@ -15,6 +15,17 @@ unit class Rakuish::Sys::Proc;
 
 use Rakuish::Result;
 
+# 去掉 PTY 输出里的终端控制序列；保留换行/Tab。ConPTY 会额外塞入
+# `ESC[?9001h` 这类模式序列，Agent 不应把它们当业务输出。
+sub strip-terminal-controls(Str $s --> Str) {
+    my Str $t = $s;
+    $t = $t.subst(:g, /\e\[ .*? <[A..Z a..z]>/, '');
+    $t = $t.subst(:g, /\e\] .*? \x07/, '');
+    $t = $t.subst(:g, /<[ \x00..\x08 \x0B \x0C \x0E..\x1F \x7F ]>/, '');
+    $t = $t.subst("\r\n", "\n", :g);
+    $t.subst(:g, "\r", "\n");
+}
+
 # 按 UTF-8 字节上限截断，但不切坏多字节字符（二分找最大安全前缀）。
 sub clip-bytes(Str $s, Int $cap, Bool $trunc is rw --> Str) {
     return $s if $cap <= 0 || $s.encode('utf-8').elems <= $cap;
@@ -297,6 +308,93 @@ method tty-exec(Str $exe, *@args,
     Result.new(:$ok, :$code, :op($op),
                :out($p.defined ?? $summary !! ''),
                :err($run-err), :value(%info), :elapsed($d))
+}
+
+# PTY 捕获：子进程看到一个真正的终端，但 stdout 由父进程捕获。
+# 适用于 Agent 的“跑一个交互式程序并拿回输出”，不提供实时 stdin。
+method pty-exec(Str $exe, *@args,
+                IO::Path :$cwd,
+                :%env,
+                Int :$timeout-ms = 30_000,
+                Int :$max-bytes = 1024 * 1024,
+                Int :$cols = 80,
+                Int :$rows = 24,
+                Bool :$strip-ansi = True,
+                Str :$op = 'pty-exec' --> Result) {
+
+    X::Rakuish::Path.new(:detail('pty-exec: 可执行文件不能为空')).throw
+        unless $exe.chars;
+
+    my Str $child-cwd = $cwd.defined ?? $cwd.Str !! $*CWD.Str;
+    my %child-env = %env.elems ?? %env.Hash !! %*ENV.Hash;
+
+    my $p = Proc::Async.new(
+        $exe, |@args,
+        :pty(:cols($cols), :rows($rows)),
+    );
+    my Str $raw = '';
+    my Bool $truncated = False;
+    my $tap = $p.stdout.tap(-> $chunk {
+        my Str $piece = $chunk.Str;
+        my Str $combined = $raw ~ $piece;
+        if $max-bytes > 0 && $combined.encode('utf-8').elems > $max-bytes {
+            $truncated = True;
+            $raw = clip-bytes($combined, $max-bytes, $truncated);
+        }
+        else {
+            $raw = $combined;
+        }
+    });
+
+    my $started;
+    my Str $start-err = '';
+    {
+        CATCH { default { $start-err = .message } }
+        $started = $p.start(:cwd($child-cwd), :ENV(%child-env));
+    }
+    unless $started.defined {
+        try $tap.close;
+        return Result.new(:!ok, :code(127), :op($op),
+                          :err("PTY 启动失败: {$start-err}"));
+    }
+
+    my Bool $timed-out = False;
+    if $timeout-ms > 0 {
+        await Promise.anyof($started, Promise.in($timeout-ms / 1000));
+        if $started.status ~~ Planned {
+            $timed-out = True;
+            try { $p.kill('SIGKILL') };
+            my $settled = try { await $started; True };
+        }
+    }
+    else {
+        my $settled = try { await $started; True };
+    }
+
+    # 让 PTY 的最后一个 chunk 有时间进入 tap，再取结果。
+    try { sleep 0.02 };
+
+    my $proc = Nil;
+    $proc = try { $started.result } if $started.status ~~ Kept;
+    my Int $code = $timed-out ?? 124
+        !! ($proc.defined ?? ($proc.exitcode // 1) !! 127);
+    my Bool $ok = !$timed-out && $code == 0;
+    my Str $out = $strip-ansi ?? strip-terminal-controls($raw) !! $raw;
+    my Str $err = $timed-out ?? 'PTY 请求超时' !! '';
+    try $tap.close;
+
+    Result.new(:$ok, :$code, :$op, :$out, :$err,
+        :value({
+            exe => $exe,
+            argv => @args.List,
+            tty => True,
+            pty => True,
+            timed-out => $timed-out,
+            truncated => $truncated,
+            cols => $cols,
+            rows => $rows,
+        }),
+    );
 }
 
 method wait(Handle $h --> Result)  { $h.wait }

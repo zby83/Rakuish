@@ -246,6 +246,12 @@ method tty-exec(Str $exe, *@args, *%opts --> Result) {
     $!proc.tty-exec($exe, |@args, |%o)
 }
 
+# PTY 捕获：子进程看到终端，父进程拿回 stdout；Agent 只在显式开关下使用。
+method pty-exec(Str $exe, *@args, *%opts --> Result) {
+    my %o = self!proc-opts(%opts);
+    $!proc.pty-exec($exe, |@args, |%o)
+}
+
 method spawn(Str $exe, *@args, *%opts) {
     my %o = self!proc-opts(%opts);
     my $h = $!proc.spawn($exe, |@args, |%o);

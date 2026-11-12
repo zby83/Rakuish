@@ -123,6 +123,8 @@ our sub glob(|c)   is export { session().glob(|c) }
 our sub exec(|c)   is export { session().exec(|c) }
 # 0.70 / ADR-0007：显式 TTY 直通，用于嵌套 REPL / 编辑器。
 our sub tty-exec(|c) is export { session().tty-exec(|c) }
+# PTY 捕获：子进程看到终端，调用方拿回输出；与 tty-exec 的“直通”不同。
+our sub pty-exec(|c) is export { session().pty-exec(|c) }
 
 # ── shell 文本 → 结构化值：给 `==>` / 方法链用的桥 ───────────────────
 our sub cmd-result(Str $line) is export {

@@ -1,6 +1,6 @@
 # Rakuish 交接文档
 
-- **版本**：`0.71.6`（API v3）
+- **版本**：`0.72.0`（API v3）
 - **日期**：2026-11-11
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → [`docs/ADR-0002-agent-serve.md`](docs/ADR-0002-agent-serve.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
@@ -21,7 +21,7 @@ Rakuish 是一个 **Raku 原生的命令、脚本与数据环境**：
 
 ---
 
-## 2. 当前基线（0.71.6）
+## 2. 当前基线（0.72.0）
 
 ```bash
 git clone <repo>
@@ -29,7 +29,7 @@ cd rakuish
 raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # 全套
 zef install . --force-install
-rakuish --version            # 0.71.6
+rakuish --version            # 0.72.0
 ```
 
 | 项 | 当前值 |
@@ -87,7 +87,7 @@ lib/Rakuish/
 1. **所有文件/进程操作必须过 `Sys`**。REPL 对象、快捷键、Shell 薄层都不能
    绕过 `Sys` 直接 `spurt` / `Proc::Async`，否则 Agent 的 Sandbox 失效。
 2. **外部命令只接 argv**，永不拼 shell 字符串。
-3. **Agent 只接结构化 op**，没有 `eval`，`exec`/`sql_query` 默认关闭。
+3. **Agent 只接结构化 op**，没有 `eval`，`exec`/`sql_query`/`pty_exec` 默认关闭。
 
 ### 3.2 求值模型（重要）
 
@@ -269,7 +269,8 @@ Parser → AST → Executor → Builtin
 2. **argv-only**：外部命令不经过 shell。
 3. **会话级 cwd/env**：不 `chdir`、不改 `%*ENV`。
 4. **一条出口**：所有文件/进程操作过 `Sys`。
-5. **Agent 无 eval**：`exec`/`sql_query` 默认关闭；请求参数只能调小上限。
+5. **Agent 无 eval**：`exec`/`pty_exec`/`sql_query` 默认关闭；`pty_exec` 还需
+   `--allow-pty`；请求参数只能调小上限。
 6. **Result 双形态**：结构化 `value/out` + text 渲染缓存。
 7. **不重放历史副作用**。
 8. **Shell 薄层不绕过 Sandbox**。
@@ -286,7 +287,7 @@ Parser → AST → Executor → Builtin
 | `bin/rakuish-agent` | Agent 入口、参数 | 默认安全值 |
 | `Sys.rakumod` | cwd/env/root/resolve/try-op/jobs | 任何路径操作过 resolve；中间 symlink 逐段 readlink 校验（V-157） |
 | `Sys/FS.rakumod` | 文件 API | 读/写/stat 抛异常；rm/cp 返回 Result |
-| `Sys/Proc.rakumod` | argv 进程 / `tty-exec` 直通 | `Proc::Async.start(:cwd,:ENV)`；直通用 `bind-stdio`、无超时 |
+| `Sys/Proc.rakumod` | argv 进程 / `tty-exec` 直通 / `pty-exec` 捕获 | `Proc::Async.start(:cwd,:ENV)`；直通用 `bind-stdio`、无超时；PTY 用 `:pty`、可超时/截断 |
 | `Result.rakumod` | 类型 + 异常 | 不破坏 render 契约 |
 | `Result/Renderer` | text/json/markdown | 稳定键序、路径 `/` |
 | `Data.rakumod` | JSON/CSV/Parquet open/save | 只经 Sys；Parquet/CSV 外部读写需显式 `:allow-external` |
@@ -304,7 +305,7 @@ Parser → AST → Executor → Builtin
 | `REPL/Session.rakumod` | 输入分类/EVAL/渲染 | 不重放历史；顶层类型词法化；`need Rakuish::Data` 避免同名导出覆盖（V-165） |
 | `REPL/Shell.rakumod` | shell 观感 | 只翻译成 Sys；文件名参数只展开 `* ?` |
 | `Sandbox.rakumod` | 安全策略 | 默认拒绝 |
-| `Agent.rakumod` | op 分派 | 无 eval；审计 |
+| `Agent.rakumod` | op 分派 | 无 eval；`pty_exec` 需双开关；审计 |
 | `Agent/Server.rakumod` | 传输（JSONL / serve-once / serve 常驻 / worker 开关） | 只绑 127.0.0.1；idle timeout；每连接独立 Agent |
 | `Agent/Worker.rakumod` | 连接级 worker 子进程 | 配置经 stdin、握手、watchdog kill、父进程审计 |
 | `Incomplete.rakumod` | 续行 | 纯逻辑 |
@@ -321,7 +322,9 @@ Parser → AST → Executor → Builtin
   `t/20` 流式 Cursor、`t/21` 连接级 worker / 硬取消、
   `t/22` CSV 受控外部读写、`t/23` SQL 上下文补全、
   `t/24` CSV 方言 / V-165 名字解析、`t/25` describe 值 API / 补全增强、
-  `t/26` 交互式子进程 TTY 直通（非 TTY 守卫 / 元选项 / 真 PTY 集成）；`t/18` 另含 0.69.1 失败格 stderr 回归；
+  `t/26` 交互式子进程 TTY 直通（非 TTY 守卫 / 元选项 / 真 PTY 集成）、
+  `t/28` PTY 捕获 / 超时 / Agent 双开关；
+  `t/18` 另含 0.69.1 失败格 stderr 回归；
 - `t/51` provides/版本、`t/52` 全模块加载。
 
 ---
@@ -370,6 +373,7 @@ zef install . --force-install
 | glob 转义/嵌套 brace | 已实现（0.65，`Sys.glob` / Raku `glob()`） | Shell 薄层文件名参数只展开 `* ?` |
 | Vi/Helix 模态 | 已实现（0.66，ADR-0003）；0.70 `tools/tty-check.py` 自动验收 | 真实终端光标手感仍需人工确认；子类依赖 LineEditor 0.0.23 内部 |
 | 交互式子进程 | 0.70 `tty-exec` / `! --tty` 显式 TTY 直通（V-167 / ADR-0007） | 输出不进 `_`；无超时需自行结束；行编辑器挂起读理论上可能吞首字符（PTY 测试已验证未发生） |
+| PTY 捕获 | 0.72 `pty-exec` / Agent `pty_exec`（V-170） | 只捕获 stdout，stderr 合流；**没有 stdin 写入**；超时 kill 直接子进程；Agent 默认双开关关闭 |
 | Ctrl-C 中断 | 0.71 `InterruptCLIInput` + `take-interrupt`，Ctrl-C 只清输入 / 续行缓冲（V-168 / ADR-0008） | 只作用于输入阶段；求值中的 SIGINT 仍按 Rakudo 默认；子类构造失败回退原生 `CLIInput` 时是 0.70 行为 |
 | SQL 补全形态 | 0.71 `q[...]` 与 `sql =>` / `:sql(`（V-169 / ADR-0008） | 不识别 `qq` / `Q` / heredoc / 嵌套 `q[]`；仍无 SQL AST；别名是词法启发式 |
 | 本地 Raku 插件 | 已实现（0.66，默认 off） | 加载即执行本地代码，不是沙箱；只加载可信文件 |
