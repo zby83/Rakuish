@@ -19,7 +19,7 @@
 > 审计关闭状态见 [`docs/AUDIT-STATUS-2026-11-11.md`](docs/AUDIT-STATUS-2026-11-11.md)，
 > **完整使用手册见 [`docs/MANUAL.md`](docs/MANUAL.md)**。
 
-当前版本：**`0.71.2`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.71.3`**（以 `META6.json` 为准，`api = 3`）。
 
 ---
 

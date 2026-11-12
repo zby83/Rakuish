@@ -144,6 +144,8 @@ ok $sys.glob('sub/**/[d]eep.txt').grep(*.basename eq 'deep.txt').elems >= 1,
 my $limited = Rakuish::Sys.new(:root($base), :cwd($base), :max-entries(2));
 throws-like { $limited.ls('.', :recursive) }, X::Rakuish::Limit,
     '递归目录条目上限';
+throws-like { $limited.rm('sub', :recursive) }, X::Rakuish::Limit,
+    'rm -r 遍历时提前中止';
 
 # ── rm：dry-run / 递归 / 护栏 ─────────────────────────────────────────
 my $dry = $sys.rm('sub', :recursive, :dry-run);

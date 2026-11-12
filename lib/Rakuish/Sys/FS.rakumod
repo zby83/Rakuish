@@ -173,22 +173,28 @@ method ls($p = '.', Bool :$all = False, Bool :$recursive = False,
     # shell `ls file` 会打印文件本身；这里保持同样习惯。
     return ($d,) unless $d.d;
     my $limit = $max-depth // ($recursive ?? Inf !! 1);
-    my @entries = self!walk($d, 1, $limit, :$all, :$follow-symlinks);
-    X::Rakuish::Limit.new(
-        :detail("目录条目超限: {@entries.elems} > {$!max-entries} ({$d.Str})")
-    ).throw if $!max-entries > 0 && @entries.elems > $!max-entries;
+    my @counter = [0];
+    my @entries = self!walk($d, 1, $limit, @counter,
+                            :$all, :$follow-symlinks,
+                            :max-entries($!max-entries));
     @entries.List
 }
 
-method !walk(IO::Path $d, Int $depth, $limit,
-             Bool :$all, Bool :$follow-symlinks --> List) {
+method !walk(IO::Path $d, Int $depth, $limit, $counter,
+             Bool :$all, Bool :$follow-symlinks,
+             Int :$max-entries --> List) {
     my @out;
     for (try { $d.dir } // ()) -> $child {
         next if !$all && $child.basename.starts-with('.');
+        $counter[0]++;
+        X::Rakuish::Limit.new(
+            :detail("目录条目超限: {$counter[0]} > {$max-entries} ({$d.Str})")
+        ).throw if $max-entries > 0 && $counter[0] > $max-entries;
         @out.push($child);
         if $depth < $limit && $child.d && (!$child.l || $follow-symlinks) {
-            @out.append(self!walk($child, $depth + 1, $limit,
-                                  :$all, :$follow-symlinks));
+            @out.append(self!walk($child, $depth + 1, $limit, $counter,
+                                  :$all, :$follow-symlinks,
+                                  :$max-entries));
         }
     }
     @out.List
@@ -252,7 +258,8 @@ method rm($p, Bool :$recursive = False, Bool :$force = False,
         X::Rakuish::NotFound.new(:detail("不存在: {$f.Str}")).throw;
     }
 
-    my @plan = self!rm-plan($f, :$recursive);
+    my @plan = self!rm-plan($f, [0], :$recursive,
+                            :max-entries($!max-entries));
     return Result.new(:ok, :op<rm>, :value(@plan.map(*.[1].Str).List),
                       :out("dry-run: {@plan.elems} 项")) if $dry-run;
 
@@ -277,8 +284,13 @@ method rm($p, Bool :$recursive = False, Bool :$force = False,
                :err(@errs.join('; ')))
 }
 
-method !rm-plan(IO::Path $f, Bool :$recursive --> List) {
+method !rm-plan(IO::Path $f, $counter, Bool :$recursive,
+                Int :$max-entries --> List) {
     my @out;
+    $counter[0]++;
+    X::Rakuish::Limit.new(
+        :detail("删除条目超限: {$counter[0]} > {$max-entries} ({$f.Str})")
+    ).throw if $max-entries > 0 && $counter[0] > $max-entries;
     if $f.l {
         @out.push(['link', $f]);                    # 关键：只看链接本身
     }
@@ -286,7 +298,8 @@ method !rm-plan(IO::Path $f, Bool :$recursive --> List) {
         X::Rakuish::Path.new(:detail("目录需要 :recursive: {$f.Str}")).throw
             unless $recursive;
         for (try { $f.dir } // ()) -> $c {
-            @out.append(self!rm-plan($c, :recursive));
+            @out.append(self!rm-plan($c, $counter, :recursive,
+                                     :$max-entries));
         }
         @out.push(['dir', $f]);                     # 子项在前，父目录在后
     }
@@ -372,8 +385,16 @@ method mv($from, $to, Bool :$overwrite = False --> Result) {
     else {
         # 恢复目标后再走跨设备 cp/rm 回退。
         try $old.rename($b) if $had-old;
-        self.cp($from, $to, :recursive($a.d), :overwrite);
-        self.rm($from, :recursive($a.d), :force);
+        my $cp = self.cp($from, $to, :recursive($a.d), :overwrite);
+        unless $cp.ok {
+            return Result.new(:!ok, :op<mv>,
+                              :err("跨设备复制失败: {$cp.err}"));
+        }
+        my $rm = self.rm($from, :recursive($a.d), :force);
+        unless $rm.ok {
+            return Result.new(:!ok, :op<mv>,
+                              :err("复制成功但删除源失败: {$rm.err}"));
+        }
     }
     Result.new(:ok, :op<mv>, :value($b.Str))
 }
