@@ -38,6 +38,9 @@ has Int  $.max-audit-bytes   = 10 * 1024 * 1024;
 has $.audit-log;
 has @!entries;
 
+# 审计是安全控制；多客户端共享 Sandbox 时 entries / JSONL append 必须串行。
+my Lock $AUDIT-LOCK .= new;
+
 # eval 刻意不开放：Agent 边界不执行任意 Raku 代码（设计把它标为「可选」，
 # 且开放后 root / allowlist / 审计全部可被绕过）。
 my constant OPS = <
@@ -200,23 +203,25 @@ method clamp-output($n --> Int) {
 }
 
 method audit(%entry --> Nil) {
-    my %e = %entry;
-    %e<ts> = DateTime.now.Str;
-    @!entries.push(%e);
-    if $!max-audit-entries > 0 && @!entries.elems > $!max-audit-entries {
-        @!entries.splice(0, @!entries.elems - $!max-audit-entries);
-    }
-    if $!audit-log.defined {
-        # 单行 JSONL：必须 :!pretty，默认 pretty 会把一条记录拆成多行。
-        if $!max-audit-bytes > 0
-           && $!audit-log.e
-           && $!audit-log.s > $!max-audit-bytes {
-            my IO::Path $bak = IO::Path.new($!audit-log.Str ~ '.1');
-            try $bak.unlink;
-            try $!audit-log.rename($bak);
+    $AUDIT-LOCK.protect({
+        my %e = %entry;
+        %e<ts> = DateTime.now.Str;
+        @!entries.push(%e);
+        if $!max-audit-entries > 0 && @!entries.elems > $!max-audit-entries {
+            @!entries.splice(0, @!entries.elems - $!max-audit-entries);
         }
-        try { $!audit-log.spurt(to-json(%e, :!pretty) ~ "\n", :append) }
-    }
+        if $!audit-log.defined {
+            # 单行 JSONL：必须 :!pretty，默认 pretty 会把一条记录拆成多行。
+            if $!max-audit-bytes > 0
+               && $!audit-log.e
+               && $!audit-log.s > $!max-audit-bytes {
+                my IO::Path $bak = IO::Path.new($!audit-log.Str ~ '.1');
+                try $bak.unlink;
+                try $!audit-log.rename($bak);
+            }
+            try { $!audit-log.spurt(to-json(%e, :!pretty) ~ "\n", :append) }
+        }
+    });
     Nil
 }
 

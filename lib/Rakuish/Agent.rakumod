@@ -243,9 +243,11 @@ method !run-op(Str $op, %req) {
             my %env = $sys.env.Hash;
             if %req<env> ~~ Hash {
                 for %req<env>.kv -> $k, $val {
+                    # 复用 Sandbox 的唯一安全 env 白名单，避免这里再维护一套
+                    # 只挡 PATH 的旧逻辑。
                     X::Rakuish::Sandbox.new(
-                        :detail('exec 不允许请求级覆盖 PATH')).throw
-                        if $k.lc eq 'path';
+                        :detail("exec 不允许请求级 env: {$k.Str}")).throw
+                        unless $!sandbox.env-allowed($k.Str);
                     %env{$k} = $val.Str;
                 }
             }

@@ -198,6 +198,11 @@ method serve(Int :$port = 0,
                     my %cfg = %worker-config.Hash;
                     %cfg<session> = $sid;
                     start {
+                        # 无论 serve-connection 正常返回还是抛异常，都必须归还
+                        # 连接计数；否则累计到 max-connections 后永久拒绝。
+                        LEAVE {
+                            $lock.protect({ $active-- });
+                        }
                         my %info = Rakuish::Agent::Worker::serve-connection(
                             $conn,
                             :command(@worker-command),
@@ -212,7 +217,6 @@ method serve(Int :$port = 0,
                             $lines += %info<lines>;
                             $worker-killed += %info<killed>;
                             $worker-timeouts += %info<timeouts>;
-                            $active--;
                         });
                     }
                 }

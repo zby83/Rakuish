@@ -116,6 +116,14 @@ is %a0<op>, 'read_file', 'JSONL 可解析且 op 正确';
 my %a1 = from-json(@audit-lines[1]);
 is %a1<argv>[0], 'git', 'JSONL 记录 argv';
 
+# 并发审计：共享 Sandbox 时 entries 不能丢行/写坏结构。
+my $concurrent-audit = sbx();
+my @audit-jobs = (^50).map: -> $i {
+    start { $concurrent-audit.audit({ op => "c{$i}" }) }
+};
+await @audit-jobs;
+is $concurrent-audit.entries.elems, 50, '并发审计条目数正确';
+
 # ── Agent：认证 / op 白名单 / 坏 JSON ────────────────────────────────
 my $a = ag($s);
 my %no-token = from-json($a.handle-line(to-json({ id => 1, op => 'ls' }, :!pretty)));
