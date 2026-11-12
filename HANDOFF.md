@@ -1,6 +1,6 @@
 # Rakuish 交接文档
 
-- **版本**：`0.71.5`（API v3）
+- **版本**：`0.71.6`（API v3）
 - **日期**：2026-11-11
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → [`docs/ADR-0002-agent-serve.md`](docs/ADR-0002-agent-serve.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
@@ -21,7 +21,7 @@ Rakuish 是一个 **Raku 原生的命令、脚本与数据环境**：
 
 ---
 
-## 2. 当前基线（0.71.5）
+## 2. 当前基线（0.71.6）
 
 ```bash
 git clone <repo>
@@ -29,7 +29,7 @@ cd rakuish
 raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # 全套
 zef install . --force-install
-rakuish --version            # 0.71.5
+rakuish --version            # 0.71.6
 ```
 
 | 项 | 当前值 |

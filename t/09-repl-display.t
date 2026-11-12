@@ -69,6 +69,8 @@ $base.add('sub').mkdir;
 $base.add('sub/c.txt').spurt('c');
 ok rendered('ls -R sub').contains('sub/c.txt'),
     '递归 ls 显示相对路径，保留目录上下文';
+ok rendered('ls -R sub').contains('sub:'),
+    '递归 ls 显示目录头';
 
 my Str $rm = rendered('rm("a.txt")');
 like $rm, /'removed 1 项'/, 'rm 显示命令自己的 out';

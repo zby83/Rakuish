@@ -165,7 +165,8 @@ method !human-size(Int $n --> Str) {
 }
 
 method !ls-text(@entries, Bool :$classify, Bool :$long, Bool :$human,
-                Str :$sort = 'name', Bool :$reverse --> Str) {
+                Str :$sort = 'name', Bool :$reverse,
+                Bool :$full-paths = False --> Str) {
     my @sorted = @entries.sort(-> $a, $b {
         given $sort {
             when 'time' {
@@ -197,7 +198,9 @@ method !ls-text(@entries, Bool :$classify, Bool :$long, Bool :$human,
                 $date = $st.modified.DateTime.Str.substr(0, 10);
             }
             my Str $kind = $e.d ?? 'd' !! ($e.l ?? 'l' !! '-');
-            my Str $name = $e.basename;
+            my Str $name = $full-paths
+                ?? $e.relative($!sys.cwd).Str.subst(:g, '\\', '/')
+                !! $e.basename;
             $name ~= '/' if $classify && $e.d;
             @rows.push($kind ~ ' ' ~ $mode ~ ' ' ~ $size-text.fmt('%8s')
                        ~ ' ' ~ $date ~ ' ' ~ $name);
@@ -205,9 +208,52 @@ method !ls-text(@entries, Bool :$classify, Bool :$long, Bool :$human,
         return @rows.join("\n");
     }
     my @names = @sorted.map({
-        .basename ~ ($classify && .d ?? '/' !! '')
+        my Str $name = $full-paths
+            ?? .relative($!sys.cwd).Str.subst(:g, '\\', '/')
+            !! .basename;
+        $name ~ ($classify && .d ?? '/' !! '')
     });
     @names.join("\n");
+}
+
+method !ls-tree(@paths, Bool :$all, Bool :$classify, Bool :$long,
+                 Bool :$human, Str :$sort = 'name', Bool :$reverse,
+                 Bool :$full-paths = False,
+                 :&emit --> Hash) {
+    my @blocks;
+    my @all;
+    my sub block(Str $s) {
+        if &emit.defined { emit($s) } else { @blocks.push($s) }
+    }
+    my sub walk(IO::Path $d) {
+        my @entries = try { $!sys.ls($d, :$all, :!recursive) } // ();
+        @all.append(@entries) unless &emit.defined;
+        my Str $label = $d.relative($!sys.cwd).Str;
+        $label = '.' unless $label.chars;
+        block("{$label}:");
+        my Str $body = self!ls-text(@entries, :$classify, :$long,
+                                     :$human, :$sort, :$reverse,
+                                     :$full-paths);
+        block($body) if $body.chars;
+        for @entries.grep({ $_.d && !$_.l }).sort({ .basename.lc }) -> $child {
+            walk($child);
+        }
+    }
+    for @paths -> $path {
+        my $p = try { $!sys.resolve($path) };
+        next unless $p.defined;
+        if $p.d && !$p.l {
+            walk($p);
+        }
+        else {
+            @all.push($p) unless &emit.defined;
+            my Str $body = self!ls-text(($p,), :$classify, :$long,
+                                        :$human, :$sort, :$reverse,
+                                        :$full-paths);
+            block($body) if $body.chars;
+        }
+    }
+    { blocks => @blocks.List, entries => @all.List };
 }
 
 method !cmd-ls(@args --> Result) {
@@ -251,6 +297,23 @@ method !cmd-ls(@args --> Result) {
     }
 
     my @input-paths = @paths.elems ?? @paths !! ('.');
+    if $recursive && !$json {
+        my %tree;
+        my Bool $tty = False;
+        try { $tty = $*OUT.t };
+        if $tty {
+            # 终端模式：每找到一个目录就输出并 flush，不再等整棵树。
+            %tree = self!ls-tree(@input-paths, :$all, :$classify,
+                :$long, :$human, :$sort, :$reverse,
+                :emit(-> Str $s { $*OUT.print($s ~ "\n"); $*OUT.flush }));
+            return self!ok('ls', (), :out(''));
+        }
+        %tree = self!ls-tree(@input-paths, :$all, :$classify,
+            :$long, :$human, :$sort, :$reverse, :full-paths);
+        return self!ok('ls', %tree<entries>,
+                       :out(%tree<blocks>.join("\n\n")));
+    }
+
     my @entries;
     for @input-paths -> $path {
         if $dirs-as-files {
