@@ -110,6 +110,15 @@ else {
     is path-color($file), $exec-color, 'POSIX：置上执行位 → 粗绿';
 }
 
+# 不存在的路径：无色且**不留 unhandled Failure**（0.79.0 修）。
+# `.l` / `.d` 对不存在的路径返回 Failure 而不是抛异常，只写 `try { $p.l }`
+# 什么也挡不住 —— Failure 是 defined 的，最后在 DESTROY 时往 stderr 吐
+# "unhandled Failure detected in DESTROY"。这里至少守住「结果正确」；
+# stderr 的清白由 `prove6` 的输出与 zef install 的测试日志人工核对。
+my $ghost = $tmp.add('does-not-exist-' ~ $*PID);
+is path-color($ghost), '', '不存在的路径 → 无色';
+nok $ghost.e, '夹具确实不存在';
+
 # ── 五、Session：非 TTY 下即使 color=True 也不输出 ANSI ───────────
 # 这一条守的是 SPEC V-116：管道里的 stdout 只能是求值结果。
 my $cs = Rakuish::REPL::Session.new(:color(True));

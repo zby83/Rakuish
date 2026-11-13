@@ -287,7 +287,9 @@ TXT_OUT.write_text(text, encoding="utf-8")
 
 CHECKS = [
     ("banner wordmark", "Rakuish"),
-    ("version in banner", r"v0\.(?:69|70|71|72|73|74|75|76|77|78)\.\d+"),
+    # 不列举具体次版本：每次发版都要改这行，忘改就假红（0.79 踩过）。
+    # 只断言「banner 里有形如 v0.x.y 的版本」，版本号的真值由 t/51 守护。
+    ("version in banner", r"v0\.\d+\.\d+"),
     ("colored prompt arrow", "\u276f"),
     ("git branch badge", "git:main"),
     ("eval result", r"Out\[1\] = 2"),

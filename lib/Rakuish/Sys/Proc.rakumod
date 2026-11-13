@@ -93,7 +93,9 @@ class Handle is export {
         so try { $!proc.kill; True }
     }
 
-    method wait(--> Result) {
+    # 0.79.0：`&on-out` / `&on-err` 让调用方在进程还在跑时逐块消费输出
+    # （Agent 的 stream 帧）。回调里抛异常只会让该路停止转发，不影响收结果。
+    method wait(:&on-out, :&on-err --> Result) {
         # 先并发消费 stdout/stderr，再等进程。否则子进程输出超过管道缓冲时
         # 会阻塞，`max-bytes` 也只能在进程结束后才生效（无限输出会先吃内存）。
         my Str $raw-out = '';
@@ -101,11 +103,15 @@ class Handle is export {
         my Bool $truncated = False;
 
         my $out-task = start {
+            my Bool $emit-ok = True;
             loop {
                 my $chunk;
                 my Bool $got = so try { $chunk = $!out-ch.receive; True };
                 last unless $got && $chunk.defined;
                 my Str $piece = $chunk.Str;
+                if $emit-ok && &on-out.defined {
+                    $emit-ok = (try { on-out($piece); True }) // False;
+                }
                 if $!max-bytes > 0 {
                     my Str $combined = $raw-out ~ $piece;
                     if $combined.encode('utf-8').elems > $!max-bytes {
@@ -122,11 +128,15 @@ class Handle is export {
             }
         };
         my $err-task = start {
+            my Bool $emit-ok = True;
             loop {
                 my $chunk;
                 my Bool $got = so try { $chunk = $!err-ch.receive; True };
                 last unless $got && $chunk.defined;
                 my Str $piece = $chunk.Str;
+                if $emit-ok && &on-err.defined {
+                    $emit-ok = (try { on-err($piece); True }) // False;
+                }
                 if $!max-bytes > 0 {
                     my Str $combined = $raw-err ~ $piece;
                     if $combined.encode('utf-8').elems > $!max-bytes {
@@ -663,5 +673,5 @@ method pty-exec(Str $exe, *@args,
     );
 }
 
-method wait(Handle $h --> Result)  { $h.wait }
+method wait(Handle $h, :&on-out, :&on-err --> Result) { $h.wait(:&on-out, :&on-err) }
 method cancel(Handle $h --> Bool) { $h.cancel }

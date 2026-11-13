@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**0.78.0**（API v3）
+适用版本：**0.79.0**（API v3）
 
 本文是使用手册；规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
 [`HANDOFF.md`](../HANDOFF.md)。Rakuish 不是 bash 兼容层：**命令是 Raku，
@@ -968,12 +968,14 @@ raku bin/rakuish-agent --root /work --token SECRET \
 op：
 
 `read_file/read`、`write_file/write`、`list_dir/list/ls`、`stat`、`exec`、
-`pty_exec`、`rm`、`mkdir`、`cp`、`mv`、`glob`、`sql_query`、`capabilities`
+`pty_exec`、`rm`、`mkdir`、`cp`、`mv`、`glob`、`sql_query`、`capabilities`、
+`cancel`
 
 码：
 
-`400` 坏 JSON、`401` token、`403` 策略、`404` 未知 op、`500` 执行异常、
-`504` 请求 deadline。
+`400` 坏 JSON、`401` token、`403` 策略、`404` 未知 op、`409` 取消不了
+（目标不存在 / op 不可中断）、`500` 执行异常、`504` 请求 deadline、
+`137` 进程被取消。
 
 ### 展示包（0.78 / ADR-0016）
 
@@ -999,7 +1001,40 @@ op：
 - 表格类内容（`sql_query` 的行、记录集）原生支持 markdown，直接能贴进文档。
 - 失败回复（`401`/`403`/`504`）也带 `display`，`kind` 为 `error`，
   `content` 就是错误信息。
-- `capabilities` op 返回这个 Agent 支持什么：格式、op、限额、开关。
+- `capabilities` op 返回这个 Agent 支持什么：格式、op、限额、开关，
+  以及 0.79 起新增的 `protocol`（=2）/ `stream_ops` / `cancel`。
+
+### 流式与取消（0.79 / ADR-0017）
+
+给请求加 `"stream": true`，`exec` 就会**边跑边回**。帧只分两种，
+靠有没有 `event` 键区分：
+
+```text
+{"id":7,"event":"start","op":"exec"}
+{"id":7,"event":"chunk","seq":0,"fd":"stdout","data":"Building...\n"}
+{"id":7,"event":"chunk","seq":1,"fd":"stderr","data":"warning\n"}
+{"id":7,"ok":true,"code":0,"op":"exec","out":"…全量…","streamed":true,"chunks":2,…}
+```
+
+- **最后一行没有 `event`**，它就是一个普通的响应：`out` 仍是全量输出。
+  只读一行的老客户端照旧能用（不带 `stream` 时压根不会有多余的帧）。
+- `seq` 在**同一次请求内**跨 stdout/stderr 递增，用来还原到达顺序。
+- 超出 `max_output` 就停止发块，响应带 `truncated: true`。
+- `capabilities.stream_ops` 是唯一的能力声明，本版只有 `exec`；
+  对别的 op 发 `stream` 不会报错，但**一帧也不会发**（不假装流式）。
+
+取消：
+
+```json
+{"id":8,"token":"SECRET","op":"cancel","target":7}
+{"id":8,"ok":true,"code":0,"cancelled":true,"target":7}
+```
+
+- 只有 `exec` 能真停（被取消的请求以 `code=137`、`cancelled: true` 收场）。
+- 目标不存在，或目标 op 不可中断（读文件、SQL 等）→ `409 cancelled:false`
+  并说明原因；**不会**回「成功」让你以为停了。
+- `cancel` 不排队：长请求还在跑的时候它也能被读到并立刻生效。
+- 取消来得比 `spawn` 还早时回 `deferred: true`，进程一启动就补杀。
 
 ### 默认安全
 

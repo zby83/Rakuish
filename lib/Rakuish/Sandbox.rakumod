@@ -44,10 +44,11 @@ my Lock $AUDIT-LOCK .= new;
 
 # eval 刻意不开放：Agent 边界不执行任意 Raku 代码（设计把它标为「可选」，
 # 且开放后 root / allowlist / 审计全部可被绕过）。
+# `cancel` 只作用于**已经通过本表**的请求，不新增任何文件/进程能力。
 my constant OPS = <
     read_file read write_file write list_dir list ls stat exec pty_exec
     rm mkdir cp mv glob sql_query
-    capabilities
+    capabilities cancel
 >;
 
 submethod TWEAK() {

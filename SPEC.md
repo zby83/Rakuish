@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.78.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.79.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -925,9 +925,12 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
 **V-185**：`capabilities()` 只列**真的能用**的能力。
 
 - `Kernel.capabilities` 报 `formats` / `kinds` / `request-kinds` / `ops` /
-  `profiles` / `policy-fields`；Agent 的 `capabilities` op 另报限额与开关。
-- **不写进清单的东西**：`html`（没有任何渲染路径能产出）、`stream`/`cancel`
-  （协议未实现）、`execute` op（V-503 不变）。声明做不到的格式比不声明更糟。
+  `profiles` / `policy-fields`；Agent 的 `capabilities` op 另报限额与开关，
+  0.79.0 起再报 `protocol`（=2）/ `stream_ops` / `cancel`。
+- **不写进清单的东西**：`html`（没有任何渲染路径能产出）、`execute` op
+  （V-503 不变）。声明做不到的格式比不声明更糟。
+- `stream_ops` 必须**只列真的会发帧的 op**（0.79.0 只有 `exec`）；
+  请求里带 `stream` 但 op 不在清单内时不得发任何帧（V-192）。
 
 **V-186**：op 通道与协议向后兼容。
 
@@ -945,6 +948,45 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
 
 ---
 
+## 3.9 流式分帧与请求取消（V-190…V-193，0.79.0 / ADR-0017）
+
+**V-190**：**帧有且只有两种**，客户端靠 `event` 键区分。
+
+| 行 | 形状 | 含义 |
+|---|---|---|
+| 中间帧 | `{"id":N,"event":"start"\|"chunk",...}` | 只在流式请求期间出现 |
+| 响应行 | 与 0.78 完全相同的响应（**没有 `event` 键**） | 每个请求恰好一行 |
+
+- `start` 帧：`id` / `op`。每个流式请求**恰好一帧**，且在第一个 `chunk` 之前。
+- `chunk` 帧：`id` / `seq`（本次请求内从 0 递增、跨 fd 共用、不重号）/
+  `fd`（`stdout` \| `stderr`）/ `data`（字符串）。
+- 响应行附加 `streamed: true`、`chunks: N`；被取消时 `cancelled: true`；
+  因超限停止发块时 `truncated: true`。**这些键只在真的发过帧时出现**。
+- **不发半套帧**：`stream` 为假、op 不支持、或传输层给不出 emit 通道时，
+  一律退回单帧，且不得声称 `streamed`。
+
+**V-191**：**流式不改结果语义**。响应行里的 `out` / `value` / `code` 仍是
+完整结果（与不带 `stream` 时同一个 `Handle.wait`）；流只是**多给了中间过程**。
+超限时以 `max-output` 为界停止发块（不无限灌连接），已发内容不再收回。
+
+**V-192**：`capabilities.stream_ops` 是**唯一**的流式能力声明。
+0.79.0 只含 `exec`。新增可流式 op 必须先改这张表，再改实现 ——
+顺序反过来就会出现「客户端发 stream 却收不到帧」。
+
+**V-193**：`cancel` 是 op，语义边界必须如实：
+
+- 载荷 `target`（被取消请求的 `id`）。目标不存在/已结束 → `409 cancelled=false`。
+- **只有 `exec` 可取消**；其余 op 在跑时取消 → `409 cancelled=false` + 原因
+  （不假装成功，也不谎称已停）。
+- `exec` 已 spawn → 立即 `kill`，被取消请求以 `code=137`（128+SIGKILL）、
+  `ok=false`、`cancelled=true` 收场，与 `Sys.cancel` 同一套码。
+- `exec` 尚未 spawn 完（取消来得太早）→ 记 `cancel-requested`，spawn 后补杀，
+  回 `cancelled=true` + `deferred=true`。
+- `cancel` **不进串行执行队列**：读循环就地处理，否则它只能排在长请求后面，
+  等于没取消。取消本身进审计（`stage=cancel`）。
+
+---
+
 ## 4. Sys API（V-20x）
 
 **V-201**：路径一律 `IO::Path`，不自建 `Platform::Path`。
@@ -959,6 +1001,8 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
 
 **V-203**：进程 API（`Sys::Proc`）：`exec` / `spawn` / `wait` / `cancel`；
 `Handle.stdout` / `.stderr` 是 `Channel.Supply` 真流式输出。
+`wait(:&on-out, :&on-err)` 可在进程还在跑时逐块回调（0.79.0，Agent 的
+`chunk` 帧就建立在它上面）；回调抛异常只让该路停止转发，不影响最终结果。
 `cwd` / `env` 经 `Proc::Async.start(:cwd, :ENV)` 显式下传，宿主 `$*CWD` / `%*ENV` 不变。
 
 **V-204**：`exec` 永不抛：正常 `0`、启动失败 `127`、超时 `124`、取消 `137`；

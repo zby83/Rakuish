@@ -274,8 +274,8 @@ method spawn(Str $exe, *@args, *%opts) {
     $h
 }
 
-method wait($handle --> Result) {
-    my $r = $!proc.wait($handle);
+method wait($handle, :&on-out, :&on-err --> Result) {
+    my $r = $!proc.wait($handle, :&on-out, :&on-err);
     self!drop-job($handle);
     $r
 }

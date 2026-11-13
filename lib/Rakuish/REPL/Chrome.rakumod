@@ -64,12 +64,17 @@ our sub is-executable(IO::Path $p --> Bool) is export {
         # 与 `--> Bool` 冲突；先化成 Bool。
         return $ext.chars > 0 && WIN-EXEC-EXT.first({ $_ eq $ext }).defined;
     }
-    (try { $p.x }) // False;
+    (try { $p.x.so }) // False;
 }
 
+# ⚠ `.l` / `.d` 在路径不存在时返回的是 **Failure**（不抛异常）。只写
+#   `try { $p.l }` 什么也挡不住：Failure 是 defined 的，`// False` 不触发，
+#   最后它在 DESTROY 时吐 "unhandled Failure detected in DESTROY" 到 stderr
+#   （0.79.0 由 zef install 的测试输出暴露）。必须 `.so` 显式消费掉它 ——
+#   `.so` 会抛出被包的异常（`try` 接住）并标记已处理。
 our sub path-color(IO::Path $p --> Str) is export {
-    return %CLR<cyan>    if (try { $p.l }) // False;
-    return %CLR<b-blue>  if (try { $p.d }) // False;
+    return %CLR<cyan>    if (try { $p.l.so }) // False;
+    return %CLR<b-blue>  if (try { $p.d.so }) // False;
     return %CLR<b-green> if is-executable($p);
     '';
 }

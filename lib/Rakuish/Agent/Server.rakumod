@@ -21,6 +21,47 @@ has $.engine;
 
 my constant MAX-LINE = 1_048_576;
 
+# ── 一条连接上的串行执行器（0.79.0 / ADR-0017）──────────────────────
+# 为什么要有它：cancel 必须能在**长请求还在跑**的时候被读到。0.78 的读循环
+# 直接 `handle-line`，cancel 只能排在长请求后面 —— 等于没取消。现在：
+#   · 读循环只做「超长判定 / 认 op 名 / 入队」，cancel 就地处理；
+#   · 其余请求进 Channel，由**单个**执行器任务串行跑 → 非 cancel 请求的
+#     应答顺序与 0.78 完全一致（t/06 的「输出 2 行」靠这条）；
+#   · 写回统一走一个 sink：start/chunk/end 多帧不会互相撕开，
+#     cancel 的应答也不会插进别人的帧序列中间。
+my class Pipeline {
+    has $.agent is required;
+    has &.sink is required;
+    has Channel $!queue .= new;
+    has $!runner;
+
+    method start(--> Nil) {
+        my $agent = $!agent;
+        my $write = self.sink;
+        $!runner = start {
+            for $!queue.list -> $line {
+                my &emit = -> %f { $write(to-json(%f, :!pretty)) };
+                $write($agent.handle-line($line, :&emit));
+            }
+        };
+        Nil
+    }
+    method feed(Str $line --> Nil) { $!queue.send($line); Nil }
+    method close(--> Nil) { $!queue.close; Nil }
+    method await(--> Nil) { try { await $!runner }; Nil }
+}
+
+# 读循环只需要知道「这一行是不是 cancel」，不需要完整解析 —— 解析失败
+# 就交给 Agent 去回 400（错误消息只有一处实现）。
+my sub is-cancel(Str $line --> Bool) {
+    my %peek;
+    {
+        CATCH { default { return False } }
+        %peek = from-json($line);
+    }
+    (%peek<op> // '').Str eq 'cancel';
+}
+
 # 多客户端模式下每连接必须拿到独立 Sys / Engine：:&engine-factory 由入口
 # 提供，每次调用新建一个只读连接；单会话路径仍用共享 $!engine。
 method new-agent(Str :$session-id = $!session-id,
@@ -31,22 +72,35 @@ method new-agent(Str :$session-id = $!session-id,
                        :engine($e))
 }
 
+# 每条连接一个 Pipeline + 一把写锁；sink 负责「一帧一行」的落地。
+method !pipeline(Rakuish::Agent $agent, &sink --> Pipeline) {
+    my $p = Pipeline.new(:$agent, :sink(&sink));
+    $p.start;
+    $p
+}
+
 # 逐行 JSONL；返回处理的请求数。
 method run-jsonl($in = $*IN, $out = $*OUT,
                  Rakuish::Agent :$agent = self.new-agent --> Int) {
     my Int $n = 0;
+    my Lock $wlock .= new;
+    my &write = -> Str $line {
+        $wlock.protect({ $out.say($line); $out.flush });
+    };
+    my $pipe = self!pipeline($agent, &write);
     for $in.lines -> $line {
         next if $line.trim.chars == 0;
         if $line.chars > MAX-LINE {
-            $out.say(to-json({ id => 0, ok => False, code => 400,
-                               err => 'JSONL 行过长' }, :!pretty));
-            $out.flush;
+            write(to-json({ id => 0, ok => False, code => 400,
+                            err => 'JSONL 行过长' }, :!pretty));
             next;
         }
-        $out.say($agent.handle-line($line));
-        $out.flush;
         $n = $n + 1;
+        if is-cancel($line) { write($agent.handle-line($line)); next }
+        $pipe.feed($line);
     }
+    $pipe.close;
+    $pipe.await;
     $n
 }
 
@@ -87,17 +141,23 @@ method serve-once(Int :$port = 0,
         }
         whenever $server -> $conn {
             my $done = Promise.new;
+            my Lock $wlock .= new;
+            my &write = -> Str $line {
+                $wlock.protect({ try $conn.print($line ~ "\n") });
+            };
+            my $pipe = self!pipeline($agent, &write);
             my $tap = $conn.Supply.lines.tap(
                 -> $line {
-                    return if $n >= $max-lines;
                     return if $line.trim.chars == 0;
+                    return if $n >= $max-lines;
                     if $line.chars > MAX-LINE {
-                        $conn.print(to-json({ id => 0, ok => False, code => 400,
-                                              err => 'JSONL 行过长' }, :!pretty) ~ "\n");
+                        write(to-json({ id => 0, ok => False, code => 400,
+                                        err => 'JSONL 行过长' }, :!pretty));
                         return;
                     }
                     $n = $n + 1;
-                    $conn.print($agent.handle-line($line) ~ "\n");
+                    if is-cancel($line) { write($agent.handle-line($line)); return }
+                    $pipe.feed($line);
                 },
                 done => { $done.keep('eof') },
             );
@@ -111,6 +171,9 @@ method serve-once(Int :$port = 0,
                 await $done;
             }
 
+            # 先让在跑的请求把帧写完，再关连接 —— 否则最后一帧会被丢掉。
+            $pipe.close;
+            $pipe.await;
             try $tap.close;
             try $conn.close;
             done;
@@ -230,6 +293,11 @@ method serve(Int :$port = 0,
                     );
                     start {
                         my Int $n = 0;
+                        my Lock $wlock .= new;
+                        my &write = -> Str $line {
+                            $wlock.protect({ try $conn.print($line ~ "\n") });
+                        };
+                        my $pipe = self!pipeline($agent, &write);
                         loop {
                             my $next = start { try { $channel.receive } };
                             if $idle > 0 {
@@ -244,14 +312,18 @@ method serve(Int :$port = 0,
                             next if $line.trim.chars == 0;
                             last if $n >= $max-lines;
                             if $line.chars > MAX-LINE {
-                                $conn.print(to-json({ id => 0, ok => False, code => 400,
-                                                      err => 'JSONL 行过长' }, :!pretty) ~ "\n");
+                                write(to-json({ id => 0, ok => False, code => 400,
+                                                err => 'JSONL 行过长' }, :!pretty));
                                 next;
                             }
                             $n++;
                             $lock.protect({ $lines++ });
-                            $conn.print($agent.handle-line($line) ~ "\n");
+                            if is-cancel($line) { write($agent.handle-line($line)); next }
+                            $pipe.feed($line);
                         }
+                        # 收尾顺序：停止入队 → 等在跑的请求写完 → 关 socket。
+                        $pipe.close;
+                        $pipe.await;
                         try $tap.close;
                         try $conn.close;
                         $lock.protect({ $active-- });

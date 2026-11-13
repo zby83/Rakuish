@@ -1,6 +1,6 @@
 # Rakuish 交接文档
 
-- **版本**：`0.78.0`（API v3）
+- **版本**：`0.79.0`（API v3）
 - **日期**：2026-11-11
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → [`docs/ADR-0002-agent-serve.md`](docs/ADR-0002-agent-serve.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
@@ -21,7 +21,7 @@ Rakuish 是一个 **Raku 原生的命令、脚本与数据环境**：
 
 ---
 
-## 2. 当前基线（0.78.0）
+## 2. 当前基线（0.79.0）
 
 ```bash
 git clone <repo>
@@ -29,13 +29,13 @@ cd rakuish
 raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # 全套
 zef install . --force-install
-rakuish --version            # 0.78.0
+rakuish --version            # 0.79.0
 ```
 
 | 项 | 当前值 |
 |---|---|
-| Windows 测试 | 40 个文件 / 1951 条断言 |
-| Linux 测试 | `run-all.sh` 40 文件、问题总数 0 |
+| Windows 测试 | 41 个文件 / 2015 条断言 |
+| Linux 测试 | `run-all.sh` 41 文件、问题总数 0 |
 | `META6.api` | 3 |
 | 模块 provides | 33 |
 | 入口 | `bin/rakuish`、`bin/rakuish-agent` |
@@ -80,7 +80,7 @@ lib/Rakuish/
   REPL::Shell           日常命令薄层
   Sandbox               op 白名单/token/限制/审计
   Agent                 结构化 op 处理
-  Agent::Server         JSONL/TCP 传输
+  Agent::Server         JSONL/TCP + 每连接串行执行器（0.79，ADR-0017）
   Incomplete            多行续行
 ```
 
@@ -91,8 +91,9 @@ lib/Rakuish/
    0.76 起再加一层：**前端只能调 `Kernel.execute(Request)`**，不直接调
    `Session.eval-line`（V-182）；`Policy` 由内核强制执行、前端只能收窄（V-183）。
    0.78 起 `op` 通道只开 `capabilities`（不碰文件/进程/源码），其余仍 501；
-   Agent 前端**仍走自己的 `!dispatch`** —— 不要以为 `Kernel` 已经是 Agent 的
-   入口，两者合并留给后续版本（ADR-0016 §6）。
+   0.79 起 Agent 协议补上 `stream` / `cancel`（ADR-0017），但它们仍是**传输层**
+   能力，语义走的还是同一条 `!dispatch`。Agent 前端**仍走自己的 `!dispatch`** ——
+   不要以为 `Kernel` 已经是 Agent 的入口，两者合并留给后续版本（ADR-0016 §6）。
 2. **外部命令只接 argv**，永不拼 shell 字符串。
 3. **Agent 只接结构化 op**，没有 `eval`，`exec`/`sql_query`/`pty_exec` 默认关闭。
 4. **显示分两层，不要混**（0.78）：`Display::Bundle` 管**内容**
@@ -335,7 +336,7 @@ Parser → AST → Executor → Builtin
 | `REPL/Shell.rakumod` | shell 观感 | 只翻译成 Sys；文件名参数只展开 `* ?` |
 | `Sandbox.rakumod` | 安全策略 | 默认拒绝 |
 | `Agent.rakumod` | op 分派 | 无 eval；`pty_exec` 需双开关；审计 |
-| `Agent/Server.rakumod` | 传输（JSONL / serve-once / serve 常驻 / worker 开关） | 只绑 127.0.0.1；idle timeout；每连接独立 Agent |
+| `Agent/Server.rakumod` | 传输（JSONL / serve-once / serve 常驻 / worker 开关）+ 每连接 `Pipeline` | 只绑 127.0.0.1；idle timeout；每连接独立 Agent；**非 cancel 请求必须串行**（顺序契约），多帧经同一把写锁落地 |
 | `Agent/Worker.rakumod` | 连接级 worker 子进程 | 配置经 stdin、握手、watchdog kill、父进程审计 |
 | `Incomplete.rakumod` | 续行 | 纯逻辑 |
 
@@ -364,6 +365,7 @@ Parser → AST → Executor → Builtin
   `t/36` Windows 控制台码页（非交互不改 / 还原幂等 / 管道中文）、
   `t/37` 命令名单一数据源与输入序/格号分离（双向一致 / `!!` 语义）、
   `t/38` 展示包与 op 通道（格式协商 / 降级如实 / Agent display）、
+  `t/39` 流式分帧与取消（帧顺序 / 超限 / cancel 三条边界 / 传输层）、
   `t/31` `tty-exec` 交接期 termios 快照恢复（canonical 基线 PTY，
   Windows 只跑 2 条退化断言）；
   `t/18` 另含 0.69.1 失败格 stderr 回归；
@@ -421,10 +423,11 @@ zef install . --force-install
 | Ctrl-C 中断 | 0.71 `InterruptCLIInput` + `take-interrupt`，Ctrl-C 只清输入 / 续行缓冲（V-168 / ADR-0008） | 只作用于输入阶段；求值中的 SIGINT 仍按 Rakudo 默认；子类构造失败回退原生 `CLIInput` 时是 0.70 行为 |
 | `tty-exec` 期间 Ctrl-C | 0.72.3 真 PTY 契约（V-173 / ADR-0009）；0.73.0 起由进程组交接实现，Ctrl-C 由终端驱动直接投给前台子进程组 | SIGINT tap 只剩交接窗口；Windows 与降级路径仍是同组 + tap；子进程忽略 SIGINT 时按无超时边界一直等 |
 | job control / 进程组切换 | **0.73.0 已实施**（V-175 / ADR-0010 §6）：`posix_spawnp` + `SETPGROUP` + `tcsetpgrp` + 自建 `waitpid`，真 PTY 11 断言（`t/32`） | 只做前台交接：**不做 `&` / `jobs` / `fg` / `bg` / Ctrl-Z 作业管理**，Ctrl-Z 会把子进程停住而 REPL 等在那儿；不做 SIGWINCH 转发与孙进程树回收（V-905）；Windows 无对应语义（`CTRL_C_EVENT` 不能投递给进程组）；`cwd` 依赖 `posix_spawn_file_actions_addchdir_np`，缺失时降级并标 `job-control=False` |
-| 结果着色 | 0.74.0：`Session` 按入口的颜色能力着色路径列表 / `ls -l` / `Out[n]` / 错误行 / `help()` / `env()` / `stat` / 写入结果（V-176 / ADR-0011） | 列宽按纯文本算，颜色只插零宽转义；`Result.render-result(text)` 与 Table 仍不掺 ANSI；Agent 输出不着色。**0.77.0 修**：`IO::Path.x` 在本版 Rakudo 的 Win32 上会抛、被 `try` 吞成 False，Windows 因此从未把 exe 标绿；现改为 POSIX 看执行位、Windows 看扩展名 |
+| 结果着色 | 0.74.0：`Session` 按入口的颜色能力着色路径列表 / `ls -l` / `Out[n]` / 错误行 / `help()` / `env()` / `stat` / 写入结果（V-176 / ADR-0011） | 列宽按纯文本算，颜色只插零宽转义；`Result.render-result(text)` 与 Table 仍不掺 ANSI；Agent 输出不着色。**0.77.0 修**：`IO::Path.x` 在本版 Rakudo 的 Win32 上会抛、被 `try` 吞成 False，Windows 因此从未把 exe 标绿；现改为 POSIX 看执行位、Windows 看扩展名。**0.79.0 修**：`.l`/`.d` 对不存在的路径返回的是 Failure（不抛），`try` 挡不住，最后在 DESTROY 往 stderr 吐 unhandled Failure；改用 `.so` 显式消费 |
 | 输入行高亮 | 0.74.0：覆盖 `visible-input-field-string`（`HlField`），emacs / vi / helix 共用（V-177 / ADR-0011 §4） | 只做单行词法，不碰 `q[...]` / heredoc / 多行字符串；**依赖 LineEditor 内部**（scroll-cursor / available-width）；回退到原生 `CLIInput` 时无高亮 |
 | 展示包 | 0.78.0：`Display::Bundle`（text 必有 + markdown/json 可选 + 协商），`Kernel.bundle` / `present`，Agent 每条回复带 `display`（V-184 / ADR-0016） | **不提供 `html`**（没有任何渲染路径能产出）；markdown 只对表格类内容（table / records）原生，其余降级为 text 并在 `format` 里如实标注；`Result.render('markdown')` 渲染的仍是 Result 外壳，与 bundle 不是一回事 |
-| op 通道 | 0.78.0：`kind=op` 只开 `capabilities`（V-186 / ADR-0016 §6） | 文件/进程类 op 仍 501；**Agent 前端仍走自己的 `!dispatch`**，两者未合并；`stream` / `cancel` 未实现（要改 JSONL 分帧）；Sandbox 内部的 root 越界仍报 500 而不是 403（`try-op` 统一兜底，属既有语义，未在本版改动） |
+| op 通道 | 0.78.0：`kind=op` 只开 `capabilities`（V-186 / ADR-0016 §6）；0.79.0 起 Agent 侧另有 `cancel` | 文件/进程类 op 仍 501；**Agent 前端仍走自己的 `!dispatch`**，两者未合并；Sandbox 内部的 root 越界仍报 500 而不是 403（`try-op` 统一兜底，属既有语义，未在本版改动） |
+| 流式 / 取消 | 0.79.0：`stream` 只对 `exec` 生效（V-190…V-193 / ADR-0017），帧 `start`→`chunk`*→`end`；`cancel` 只停 `exec`（137），其余 op 明确 409 | **非 cancel 请求仍串行执行**（顺序契约优先，没做请求并发）；`sql_query` / `pty_exec` 不流式；`max-output` 是帧预算，超限只停发不收回；取消只杀直接子进程（与 V-159 同边界，不承诺孙进程） |
 | `tty-exec` 的 termios | 0.72.4 交接前快照、正常路径与 `LEAVE` 幂等恢复（V-174 / ADR-0009 §0） | 整份配置恢复、不猜测子进程改了哪些位；Windows 的 `GetConsoleMode` 分支 0.72.5 已在真 ConPTY 与 conhost 下实测（`tools/tty-termios-win.py`），vim / less 自身的恢复时序仍需人工 |
 | SQL 补全形态 | 0.71 `q[...]` 与 `sql =>` / `:sql(`（V-169 / ADR-0008） | 不识别 `qq` / `Q` / heredoc / 嵌套 `q[]`；仍无 SQL AST；别名是词法启发式 |
 | 本地 Raku 插件 | 已实现（0.66，默认 off） | 加载即执行本地代码，不是沙箱；只加载可信文件 |

@@ -29,6 +29,17 @@ has CommandRegistry $.commands;
 has $.engine;                    # 可选数据引擎（只读 SQL）
 has Str $.session-id = 'default';
 
+# 0.79.0 / ADR-0017：本版真正能「边跑边回」的 op 只有 exec。
+# 其余 op 要么原子（读/写/stat），要么返回结构值（sql_query 走 Table），
+# 不假装支持流式 —— 请求里带 stream 也只回一帧 end（streamed=false）。
+my constant STREAM-OPS = <exec>;
+
+# 请求登记表：id → 这条请求的取消入口。cancel 必须能在**别的请求还在跑**
+# 的时候被读到并立刻生效，所以它不排队执行，而是在读循环就地处理。
+has Lock $!inflight-lock .= new;
+has %!inflight;
+
+
 submethod TWEAK() {
     $!sys = Rakuish::Sys.new(
         :root($!sandbox.root), :cwd($!sandbox.root),
@@ -44,7 +55,9 @@ method !token-ok($t --> Bool) {
 }
 
 # ── 单行 JSONL 协议（纯逻辑，便于测试与 stdin/stdout 复用）────────────
-method handle-line(Str $line --> Str) {
+# `&emit` 只在需要流式时被调用：每帧一次（start / chunk）。返回的仍是
+# 「最后一行」—— 非流式请求因此与 0.78 逐字节相同（ADR-0017 §2）。
+method handle-line(Str $line, :&emit --> Str) {
     my $id = 0;
     my Str $op = '';
     my Instant $t0 = now;
@@ -57,13 +70,13 @@ method handle-line(Str $line --> Str) {
         my %req = from-json($line);
         $id = %req<id> // 0;
         $op = (%req<op> // '').Str;
-        %r = self.handle(%req, :$t0);
+        %r = self.handle(%req, :$t0, :&emit);
     }
     to-json(%r, :!pretty)
 }
 
 # ── 主流程：认证 → 策略 → 分派 → 审计 → 响应 ─────────────────────────
-method handle(%req, Instant :$t0 = now --> Hash) {
+method handle(%req, Instant :$t0 = now, :&emit --> Hash) {
     my $id = %req<id> // 0;
     my Str $op = (%req<op> // '').Str;
     my %base = (id => $id, op => $op);
@@ -89,11 +102,29 @@ method handle(%req, Instant :$t0 = now --> Hash) {
         return %r;
     }
 
+    # cancel 走同步路径：它不能被排在长请求后面（那就等于没取消）。
+    if $op eq 'cancel' {
+        my %r = self!do-cancel(%req, %base, $t0, $fmt);
+        self!audit($op, %req, %r, 'cancel');
+        return %r;
+    }
+
+    # 只有「客户端要流式 ∧ op 支持 ∧ 传输层给得出 emit」三条同时成立才流式。
+    # 缺任何一条都退回单帧，绝不发半套帧让客户端猜。
+    my Bool $stream = so (%req<stream>) && ($op (elem) STREAM-OPS.List)
+                      && &emit.defined;
+
+    self!inflight-add($id, $op);
     # 请求执行搬到独立任务（ADR-0002 §3.3）：deadline 到点立即回 504，
     # 连接不再被一个卡住的 op 占住。exec / SQL 的底层超时仍按 V-148 压进
     # 参数，它们会真的被终止；纯文件 I/O 这类不可取消操作跑完后结果直接丢弃
     # （Raku 线程无法强杀，这个边界写在 ADR-0002 §2，不假装解决）。
-    my $job = start { self!dispatch($op, %req) };
+    my $job = start {
+        LEAVE { self!inflight-drop($id) }
+        $stream
+            ?? self!dispatch-stream($op, %req, $id.Int, &emit)
+            !! self!dispatch($op, %req);
+    };
     if $deadline.defined {
         my $remaining = ($deadline - now).Num;
         $remaining = 0e0 if $remaining < 0;
@@ -122,6 +153,13 @@ method handle(%req, Instant :$t0 = now --> Hash) {
                        :ok(%d<ok>), :code(%d<code>),
                        :err(%d<err> // ''), :out(%d<out> // ''),
                        :value(%d<value>), :$t0, :$fmt);
+    # 流式元信息只在真的发过帧时出现，且是**附加字段**，不改既有键。
+    if %d<streamed> {
+        %r<streamed> = True;
+        %r<chunks>   = (%d<chunks> // 0).Int;
+        %r<cancelled> = True if %d<cancelled>;
+        %r<truncated> = True if %d<stream-truncated>;
+    }
     self!audit($op, %req, %r, 'op');
     %r
 }
@@ -186,18 +224,23 @@ method !json-value($v) {
 }
 
 method !dispatch(Str $op, %req --> Hash) {
-    my $r = $!sys.try-op($op, { self!run-op($op, %req) });
+    self!unpack($!sys.try-op($op, { self!run-op($op, %req) }))
+}
+
+# Result → 响应字段。exec / rm / cp / mv / mkdir 本身返回 Result 时要透传
+# 子进程的失败，不能让外层 try-op 把失败伪装成成功（Phase 3 同类坑）。
+method !unpack(Result $r --> Hash) {
     my %d = ok => $r.ok, code => $r.ok ?? 0 !! 500, err => $r.err;
     if $r.ok {
         my $v = $r.value;
         if ($v ~~ Result) {
-            # exec / rm / cp / mv / mkdir 本身返回 Result：透传 ok/code/out/err，
-            # 不能让外层 try-op 把子进程的失败伪装成成功（Phase 3 同类坑）。
             %d<ok>   = $v.ok;
             %d<code> = $v.ok ?? 0 !! ($v.code || 500);
             %d<err>  = $v.err;
             %d<out>  = $v.out if $v.out.chars;
             %d<value> = self!json-value($v.value) if $v.value.defined;
+            # 取消/超时标记要冒泡到响应层，前端才能区分「失败了」与「被叫停」。
+            %d<cancelled> = True if $v.value ~~ Hash && ($v.value<cancelled> // False);
         }
         else {
             %d<value> = self!json-value($v) if $v.defined;
@@ -205,6 +248,185 @@ method !dispatch(Str $op, %req --> Hash) {
         }
     }
     %d
+}
+
+# ── 流式：边跑边发（0.79.0 / ADR-0017）───────────────────────────────
+# 帧序列固定为 start → chunk* → end；`end` 就是 v1 的那一行响应（附加
+# streamed/chunks 字段）。客户端按 id 关联，seq 在本次请求内递增且跨 fd 共用。
+method !dispatch-stream(Str $op, %req, Int $id, &emit --> Hash) {
+    my %st = streamed => False, chunks => 0, 'stream-truncated' => False;
+    my Bool $over  = False;
+    my Int  $seq   = 0;
+    my Int  $sent  = 0;
+    my Int  $cap   = $!sandbox.max-output;
+    my Lock $emit-lock .= new;
+
+    # 回调来自两个并发任务（stdout / stderr），序号与写帧必须串行，
+    # 否则同一请求的两路 chunk 会乱序、seq 会重号。
+    # ⚠ 这里**不能用 `return` 早退**：回调是跨线程调用的，`return` 会产生
+    #   控制异常，被下游 `try` 捕获后 MoarVM 会 panic（实测 "Did not find
+    #   expected unwind target frame"）。一律用 if/else + 局部标志。
+    my &on-chunk = -> Str $fd, Str $piece {
+        $emit-lock.protect({
+            unless $over {
+                my Int $n = $piece.encode('utf-8').elems;
+                if $cap > 0 && $sent + $n > $cap {
+                    # 超限：不再发块（避免无限输出灌爆连接），最终响应标 truncated。
+                    $over = True;
+                    %st<stream-truncated> = True;
+                }
+                else {
+                    $sent += $n;
+                    emit(%(id => $id, event => 'chunk', seq => $seq, fd => $fd,
+                           data => $piece));
+                    $seq++;
+                    %st<chunks> = %st<chunks> + 1;
+                }
+            }
+        });
+    };
+
+    emit(%(id => $id, event => 'start', op => $op));
+    %st<streamed> = True;
+
+    my %d = self!unpack($!sys.try-op($op, { self!exec-run(%req, &on-chunk) }));
+    %d<streamed> = True;
+    %d<chunks>   = %st<chunks>;
+    %d<stream-truncated> = True if %st<stream-truncated>;
+    %d
+}
+
+# ── 请求登记：cancel 的落点（0.79.0 / ADR-0017 §3）────────────────────
+method !inflight-add($id, Str $op --> Nil) {
+    $!inflight-lock.protect({
+        %!inflight{$id.Int} = %( op => $op, started => now,
+                                 cancel => Any, 'cancel-requested' => False );
+    });
+    Nil
+}
+
+method !inflight-drop($id --> Nil) {
+    $!inflight-lock.protect({ %!inflight{$id.Int}:delete });
+    Nil
+}
+
+# exec 拿到 handle 后立刻登记取消入口。若 cancel 先到（进程还没 spawn 完），
+# 这里补一刀 —— 否则「取消得太早」会变成静默失效。
+method !inflight-cancel-fn(Int $id, &fn --> Nil) {
+    my Bool $fire = False;
+    my Bool $exists = $!inflight-lock.protect({
+        if %!inflight{$id}:exists {
+            %!inflight{$id}<cancel> = &fn;
+            True
+        }
+        else { False }   # 请求已结束（或 id 冲突），不需要登记
+    });
+    unless $exists {
+        Nil;
+        return;
+    }
+    $fire = $!inflight-lock.protect({
+        (%!inflight{$id}:exists && %!inflight{$id}<cancel-requested>) ?? True !! False
+    });
+    try { fn() } if $fire;
+    Nil
+}
+
+# cancel 的语义边界（不假装能停一切）：
+#   · 目标不存在 / 已结束      → 409 cancelled=false
+#   · 目标存在但不可中断       → 409 cancelled=false + reason
+#   · exec 已 spawn            → 立刻 kill，202? 不，回 0 + cancelled=true
+#   · exec 还没 spawn 完       → 记 deferred，spawn 后自动补杀
+method !do-cancel(%req, %base, Instant $t0, Str $fmt --> Hash) {
+    my Int $target = (%req<target> // 0).Int;
+    my %e;
+    $!inflight-lock.protect({ %e = %!inflight{$target}.Hash if %!inflight{$target}:exists });
+
+    unless %e.elems {
+        my %r = self!reply(%base, :!ok, :code(409),
+                           :err("没有在执行中的请求: $target"), :$t0, :$fmt);
+        %r<cancelled> = False;
+        %r<target> = $target;
+        return %r;
+    }
+
+    unless %e<cancel>.defined {
+        if %e<op> eq 'exec' {
+            # 还在 spawn 窗口里：先记下，等 handle 一到就杀。
+            $!inflight-lock.protect({ %!inflight{$target}<cancel-requested> = True });
+            my %r = self!reply(%base, :ok, :code(0), :$t0, :$fmt);
+            %r<cancelled> = True;
+            %r<deferred>  = True;
+            %r<target>    = $target;
+            return %r;
+        }
+        my %r = self!reply(%base, :!ok, :code(409),
+                           :err(%e<op> ~ ' 不可中断（只有 exec 能取消）'),
+                           :$t0, :$fmt);
+        %r<cancelled> = False;
+        %r<target>    = $target;
+        return %r;
+    }
+
+    my $cancel-fn = %e<cancel>;
+    my Bool $ok = False;
+    my Str $why = '';
+    {
+        CATCH { default { $why = .message } }
+        $ok = $cancel-fn.() ?? True !! False;
+    }
+    my %r = $ok
+        ?? self!reply(%base, :ok, :code(0), :$t0, :$fmt)
+        !! self!reply(%base, :!ok, :code(409),
+                      :err($why.chars ?? "无法终止: $why" !! '进程已结束或无法终止'),
+                      :$t0, :$fmt);
+    %r<cancelled> = $ok;
+    %r<target>    = $target;
+    %r
+}
+
+# ── 进程参数：一次算好，exec / pty_exec / 流式共用（不写三遍）──────────
+# cwd 必须过 Sys.resolve 的 root 校验；env 只允许 Sandbox 白名单里的安全键
+# —— 否则白名单里的 `git` 会被 PATH / LD_PRELOAD 指向任意程序。
+method !exec-opts(%req, Str $op --> Hash) {
+    my Int $cap-ms = $!sandbox.clamp-timeout(%req<timeout_ms>);
+    if $!sandbox.request-timeout-ms > 0
+       && ($cap-ms == 0 || $!sandbox.request-timeout-ms < $cap-ms) {
+        $cap-ms = $!sandbox.request-timeout-ms;
+    }
+    my %o = :timeout-ms($cap-ms),
+            :max-bytes($!sandbox.clamp-output(%req<max_output>));
+    if %req<cwd>.defined && %req<cwd>.Str.chars {
+        %o<cwd> = $!sys.resolve(%req<cwd>.Str);
+    }
+    my %env = $!sys.env.Hash;
+    if %req<env> ~~ Hash {
+        for %req<env>.kv -> $k, $val {
+            X::Rakuish::Sandbox.new(
+                :detail("{$op} 不允许请求级 env: {$k.Str}")).throw
+                unless $!sandbox.env-allowed($k.Str);
+            %env{$k} = $val.Str;
+        }
+    }
+    %o<env> = %env;
+    %o
+}
+
+# exec 的唯一实现：spawn（登记取消）→ wait（可选逐块回调）。
+# `&on-chunk` 未定义时就是 0.78 的 exec 行为，一字不差。
+method !exec-run(%req, &on-chunk? --> Result) {
+    my @argv = %req<argv>.map(*.Str);
+    X::Rakuish::Unsupported.new(:detail('exec 需要 argv 数组')).throw
+        unless @argv.elems;
+    my %o = self!exec-opts(%req, 'exec');
+    my $sys = $!sys;
+    my $h = $sys.spawn(@argv[0], |@argv[1..*], |%o);
+    self!inflight-cancel-fn((%req<id> // 0).Int, -> { $sys.cancel($h) });
+    &on-chunk.defined
+        ?? $sys.wait($h,
+                     :on-out(-> Str $p { on-chunk('stdout', $p) }),
+                     :on-err(-> Str $p { on-chunk('stderr', $p) }))
+        !! $sys.wait($h)
 }
 
 # ── 结构化 op → Sys 方法（唯一映射处）────────────────────────────────
@@ -251,56 +473,20 @@ method !run-op(Str $op, %req) {
             $sys.stat($path);
         }
         when 'exec' {
-            my @argv = %req<argv>.map(*.Str);
-            my Int $cap-ms = $!sandbox.clamp-timeout(%req<timeout_ms>);
-            if $!sandbox.request-timeout-ms > 0
-               && ($cap-ms == 0 || $!sandbox.request-timeout-ms < $cap-ms) {
-                $cap-ms = $!sandbox.request-timeout-ms;
-            }
-            my %o = :timeout-ms($cap-ms),
-                    :max-bytes($!sandbox.clamp-output(%req<max_output>));
-            if %req<cwd>.defined && %req<cwd>.Str.chars {
-                %o<cwd> = $sys.resolve(%req<cwd>.Str);   # 过 root 校验
-            }
-            my %env = $sys.env.Hash;
-            if %req<env> ~~ Hash {
-                for %req<env>.kv -> $k, $val {
-                    # 复用 Sandbox 的唯一安全 env 白名单，避免这里再维护一套
-                    # 只挡 PATH 的旧逻辑。
-                    X::Rakuish::Sandbox.new(
-                        :detail("exec 不允许请求级 env: {$k.Str}")).throw
-                        unless $!sandbox.env-allowed($k.Str);
-                    %env{$k} = $val.Str;
-                }
-            }
-            %o<env> = %env;
-            $sys.exec(@argv[0], |@argv[1..*], |%o);
+            # 0.79.0：改走 spawn + wait（而不是 sys.exec 的一步到位），
+            # 因为只有拿到 handle 才能把「取消」登记到 inflight 表里。
+            # 结果语义与原来完全一致（同一个 Handle.wait）。
+            self!exec-run(%req);
         }
         when 'pty_exec' {
             my @argv = %req<argv>.map(*.Str);
-            my Int $cap-ms = $!sandbox.clamp-timeout(%req<timeout_ms>);
-            if $!sandbox.request-timeout-ms > 0
-               && ($cap-ms == 0 || $!sandbox.request-timeout-ms < $cap-ms) {
-                $cap-ms = $!sandbox.request-timeout-ms;
-            }
+            X::Rakuish::Unsupported.new(:detail('pty_exec 需要 argv 数组')).throw
+                unless @argv.elems;
             my Int $cols = min(300, max(20, (%req<cols> // 80).Int));
             my Int $rows = min(120, max(5, (%req<rows> // 24).Int));
-            my %o = :timeout-ms($cap-ms),
-                    :max-bytes($!sandbox.clamp-output(%req<max_output>)),
-                    :$cols, :$rows;
-            if %req<cwd>.defined && %req<cwd>.Str.chars {
-                %o<cwd> = $sys.resolve(%req<cwd>.Str);
-            }
-            my %env = $sys.env.Hash;
-            if %req<env> ~~ Hash {
-                for %req<env>.kv -> $k, $val {
-                    X::Rakuish::Sandbox.new(
-                        :detail("pty_exec 不允许请求级 env: {$k.Str}")).throw
-                        unless $!sandbox.env-allowed($k.Str);
-                    %env{$k} = $val.Str;
-                }
-            }
-            %o<env> = %env;
+            my %o = self!exec-opts(%req, 'pty_exec');
+            %o<cols> = $cols;
+            %o<rows> = $rows;
             $sys.pty-exec(@argv[0], |@argv[1..*], |%o);
         }
         when 'rm' {
@@ -347,8 +533,11 @@ method !run-op(Str $op, %req) {
         when 'capabilities' {
             # 不需要 Sys：只回报「这个 Agent 能做什么」。0.78 的协议发现入口。
             %(
+                protocol => 2,
                 ops      => $!sandbox.allowed-ops.List,
                 formats  => <text markdown json>.List,
+                stream_ops => STREAM-OPS.List,
+                cancel   => True,
                 limits   => %(
                     max-bytes   => $!sandbox.max-bytes,
                     max-rows    => $!sandbox.max-rows,
