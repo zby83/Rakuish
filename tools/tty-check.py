@@ -3,7 +3,8 @@
 0.72.3 加 `tty-exec` 期间前台进程组 SIGINT 的归属回归（ADR-0009）；
 0.72.4 的 termios 快照恢复由 t/31 用 canonical 基线单独覆盖（本驱动是 raw）；
 0.73.0 起 `tty-exec` 会切进程组，本驱动改为读 /proc 的 tpgid 取**真实前台组**
-（原来 killpg(父进程组) 的模拟写法已失效，见 ADR-0010 §6.3）。
+（原来 killpg(父进程组) 的模拟写法已失效，见 ADR-0010 §6.3）；
+0.74.0 增结果着色 / 输入行高亮三项（在 raw 字节上断言，ADR-0011）。
 
 真实终端会应答 ESC[6n（光标位置报告），`script` 不会；每个 prompt 会发
 两次 DSR：
@@ -240,6 +241,10 @@ STEPS = [
      lambda: os.killpg(foreground_group(proc.pid), signal.SIGINT)
      if proc.poll() is None else None, 1.8, False),
     ("back after tty sigint", "7 * 7\n", 0.8, True),
+    # 0.74.0 / ADR-0011：结果着色与输入行高亮。ls 会走 Session 的路径列表
+    # 渲染（目录粗蓝），输入行走行编辑器的 HlField（字符串绿 / 关键字粗蓝）。
+    ("ls colored", "ls\n", 1.0, False),
+    ("type highlighted", 'say "hi"\n', 1.2, True),
     ("quit", "exit\n", 0.8, False),
 ]
 
@@ -282,7 +287,7 @@ TXT_OUT.write_text(text, encoding="utf-8")
 
 CHECKS = [
     ("banner wordmark", "Rakuish"),
-    ("version in banner", r"v0\.(?:69|70|71|72|73)\.\d+"),
+    ("version in banner", r"v0\.(?:69|70|71|72|73|74)\.\d+"),
     ("colored prompt arrow", "\u276f"),
     ("git branch badge", "git:main"),
     ("eval result", r"Out\[1\] = 2"),
@@ -302,14 +307,23 @@ CHECKS = [
     ("tty-exec sigint child", "NESTED-SIGINT"),
     ("tty-exec sigint exit code", r"code=130"),
     ("REPL alive after tty sigint", r"Out\[\d+\] = 49"),
+    # 着色（在 raw 上匹配；text 已经 strip 过 ANSI）
+    ("ls dir colored", r"\x1b\[1m\x1b\[34m", True),
+    ("input string colored", r"\x1b\[32m\"hi\"", True),
+    ("input keyword colored", r"\x1b\[1m\x1b\[34msay", True),
     ("no crash trace", None),
 ]
 
 print("\n===== CHECKS =====")
 failed = 0
-for label, pattern in CHECKS:
+for entry in CHECKS:
+    label, pattern = entry[0], entry[1]
+    # 第三元素为 True 表示「在 raw 字节里找」——着色是 ANSI，去色后看不见。
+    on_raw = len(entry) > 2 and entry[2]
     if pattern is None:
         hit = "Cannot invoke" not in text and "Unhandled exception" not in text
+    elif on_raw:
+        hit = re.search(pattern.encode(), bytes(raw), re.IGNORECASE) is not None
     else:
         hit = re.search(pattern, text, re.IGNORECASE) is not None
     failed += 0 if hit else 1

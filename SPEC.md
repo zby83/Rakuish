@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.73.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.74.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -681,6 +681,50 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
   宿主 / Ctrl-C 只投给前台组 / 前台收回；Windows skip）。
   `t/30` 的驱动同步改用真终端路径（`pty.fork` + 写 `\x03`）。
 
+**V-176**：内置命令结果的着色（0.74.0，
+[ADR-0011](docs/ADR-0011-highlight-colors.md) §2–§3）：
+
+- 开关链唯一：`config color` / `NO_COLOR` / `FORCE_COLOR` / `$*OUT.t`
+  → `Chrome::color-mode()` → `Session.new(:color)` 与 `make-cli` 的高亮开关。
+  `Session` 的默认值是 `False`（忘记传参的调用点一律纯文本）。
+- 着色点与样式：路径列表与 `ls -l` 的名字列（目录粗蓝 / 可执行粗绿 /
+  符号链接青）、`Out[n] =` 标签（dim）、`错误:` 整行（红）、`help()`
+  的命令名（粗青）与摘要（dim）、`env()` 的 KEY（青）、`stat` 的字段名
+  （dim）、写入结果的 `wrote`（绿）与 `[non-atomic]`（黄）。
+- **不变式**：颜色只插入零宽转义。列宽、列数、padding 一律按**纯文本**算，
+  否则多列 `ls` 会错位；`strip-ansi(着色结果)` 必须与不着色时逐字符相同。
+- **渲染层必须同时判 TTY**：只问 `color` 开关会让 `rakuish -e 'ls' | cat`
+  混进 ANSI，违反 V-116。统一走 `Session!color-on`（开关 ∧ `$*OUT.t`）。
+- **不做**：`Result` 的 `render-result(format => 'text')` 仍不掺 ANSI
+  （SPEC 747 不变）；`Table.to-text`（describe / `ls --json`）不着色；
+  Agent 输出不着色（JSONL 没有终端语义）。
+- 测试：`t/33-colors.t`（非 TTY 零 ANSI、色表、路径分类）；
+  `tools/tty-check.py` 在 raw 字节上断言真 PTY 下 `ls` 目录确实着色。
+
+**V-177**：REPL 输入行的语法高亮（0.74.0，
+[ADR-0011](docs/ADR-0011-highlight-colors.md) §4）：
+
+- 实现方式：行编辑器不提供高亮钩子，覆盖
+  `ScrollingSingleLineInput::ANSI.visible-input-field-string` —— 它是
+  「左滚动标记 + 内容 + padding + 右标记」那一层，只给中间的内容段上色。
+  新增 `Rakuish::REPL::Keymap::HlField` 作为基类，`ViField` 继承它，
+  `InterruptCLIInput` 覆盖 `input-class` 让 emacs 模式也走同一个字段类。
+- **硬不变式**：着色串的**纯文本部分**必须与不染色时逐字符相同。父类用
+  `display-width`（对 buffer 内容算出的显示宽度）定位光标与清屏，多一个
+  可见字符就会让输入区错位。`$.mask.defined`（掩码输入）时直接短路。
+- 词法范围（`Rakuish::REPL::Highlight`，纯函数）：注释 `#…`、单双引号
+  字符串（含 `\` 转义、未闭合染到行尾）、数字、`$ @ % &` 变量（含 twigil）、
+  关键字表。**不做** `q[...]` / `qq[...]` / heredoc / 正则字面量 /
+  多行字符串 / pod —— 它们需要跨行状态或真正的 Raku 词法器。
+- 回退：`make-cli` 在子类构造失败时回退到原生 `CLIInput`，那条路径
+  **没有高亮**（与 Ctrl-C 的回退同理，如实标注，不假装）。
+- 开关与 V-176 同源，`config set color off` 当格生效；非 TTY 与
+  `NO_COLOR` 下不进入着色分支。
+- 测试：`t/33-colors.t`（27 个样本的纯文本等价、`:!color` 逐字节相同、
+  各 token 命中）；`tools/tty-check.py` 在 raw 上断言真 PTY 输入
+  `say "hi"` 时字符串与关键字确实着色。
+
+
 **V-126**：REPL 对常见返回值做 shell 习惯的展示，而不是一律 `.raku`:
 
 | 返回值 | 展示 |
@@ -859,7 +903,7 @@ exec 白名单的绝对路径必须 canonicalize 后精确匹配，不能只比 
 - `python3 tools/tty-check.py`（Linux / WSL）：真 PTY 交互自检，覆盖 banner、
   彩色 prompt、Vi 徽标、Tab / SQL 补全、describe、Ctrl-C 中断后继续求值、
   嵌套 REPL 的 TTY 直通，以及 `tty-exec` 期间前台进程组 SIGINT 的归属
-  （ADR-0009，22 项）；`t/27-interrupt.t` / `t/30-tty-exec-sigint.t` /
+  （ADR-0009 / ADR-0011，25 项）；`t/27-interrupt.t` / `t/30-tty-exec-sigint.t` /
   `t/32-job-control.t` 在 Linux/WSL 也跑真 PTY 断言。
 - `t/28` / `t/29`：PTY 捕获与能力探测双平台回归；`t/29` 用子类注入
   「不支持 PTY」的失败路径，不需要真的安装旧 Rakudo。

@@ -19,7 +19,7 @@
 > 审计关闭状态见 [`docs/AUDIT-STATUS-2026-11-11.md`](docs/AUDIT-STATUS-2026-11-11.md)，
 > **完整使用手册见 [`docs/MANUAL.md`](docs/MANUAL.md)**。
 
-当前版本：**`0.73.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.74.0`**（以 `META6.json` 为准，`api = 3`）。
 
 ---
 
@@ -429,6 +429,23 @@ Windows 无 POSIX 前台进程组，走老路径并标 `job-control=False`。
 **不做** `&` / `jobs` / `fg` / `bg` / Ctrl-Z 作业管理（那是 shell 语法）。
 回归见 `t/32`（真 controlling terminal，11 断言）。
 
+**0.74.0 结果着色与输入行高亮**（见 [`docs/ADR-0011-highlight-colors.md`](docs/ADR-0011-highlight-colors.md)）：
+颜色以前只在 banner / prompt / hint 上，结果本身是纯文本。现在渲染层也接上了
+同一条开关链（`config color` / `NO_COLOR` / `FORCE_COLOR` / TTY）：
+
+- `ls` / `glob` 的路径列表与 `ls -l`：目录**粗蓝**、可执行**粗绿**、符号链接**青**；
+- `Out[n] =` 标签 dim、`错误:` 红、`help()` 命令名粗青 + 摘要 dim、
+  `env()` 的 KEY 青、`stat` 字段名 dim、写入结果 `wrote` 绿 + `[non-atomic]` 黄；
+- 输入行：字符串绿、注释灰、数字黄、变量青、关键字粗蓝。
+
+两条硬约束：颜色只插入**零宽**转义——列宽仍按纯文本算，`strip-ansi` 后
+必须逐字符相同；渲染层同时判 TTY，`rakuish -e 'ls' | cat` 绝不混进 ANSI（V-116）。
+输入行高亮通过覆盖行编辑器的 `visible-input-field-string` 实现（它不提供钩子），
+`emacs` / `vi` / `helix` 三种模式共用同一个字段类；词法只做单行的字符串 /
+注释 / 数字 / 变量 / 关键字，不碰 `q[...]` / heredoc / 多行。
+`Result.render-result(format => 'text')` 与 Table 表格**仍然不掺 ANSI**。
+回归见 `t/33`（77 断言）与 `tools/tty-check.py` 的三项真 PTY 检查。
+
 普通 `!` 的输出捕获 / 30s 超时 / 结构化 `Result` 语义保持不变；超时会提示改用
 `tty-exec`。`bind-stdio` 前先过 `Sys` 的 cwd root 校验与会话 env（V-167）。
 
@@ -631,6 +648,7 @@ lib/Rakuish/
   REPL/Hints.rakumod   上下文提示（纯函数）
   REPL/Plugins.rakumod 显式本地 Raku 插件（默认 off）
   REPL/SqlComplete.rakumod SQL 上下文补全（纯函数，别名/前缀列/大小写风格）
+  REPL/Highlight.rakumod    输入行语法着色（纯函数，0.74 / ADR-0011）
   REPL/Session.rakumod REPL 会话：求值、续行、渲染、`_`/`Out`、声明持久、配置/hooks
   REPL/Shell.rakumod   日常命令薄层（cd/ls/cat/rm/...，只翻译成 Sys 调用）
   Sandbox.rakumod      op 白名单 / token / exec 白名单 / 上限 / 审计
@@ -638,7 +656,7 @@ lib/Rakuish/
   Agent/Server.rakumod 传输层（JSONL / TCP / 常驻多客户端 / worker 开关）
   Agent/Worker.rakumod 连接级 worker（JSONL 转发 / OS 硬取消 / 监督审计）
   Incomplete.rakumod   纯 Raku 的多行续行判定
-t/01…32                语义、入口、shell 观感、数据层、分页、界面与计时、Agent、Parquet、类型持久/glob、模态/hints/插件、Cursor、worker、CSV、SQL 补全、CSV 方言、describe/补全增强、嵌套 REPL、Ctrl-C、PTY 捕获与能力探测、`tty-exec` 期间 SIGINT 归属与 termios 快照、进程组交接（双平台）
+t/01…33                语义、入口、shell 观感、数据层、分页、界面与计时、Agent、Parquet、类型持久/glob、模态/hints/插件、Cursor、worker、CSV、SQL 补全、CSV 方言、describe/补全增强、嵌套 REPL、Ctrl-C、PTY 捕获与能力探测、`tty-exec` 期间 SIGINT 归属与 termios 快照、进程组交接、结果着色与输入行高亮（双平台）
 t/51 / t/52            元数据护栏、全模块 require 冒烟
 tools/tty-check.py      真 TTY 交互自检（Linux/WSL；驱动 REPL + 嵌套子进程）
 tools/tty-termios-win.py Windows 控制台模式快照/恢复自查（真 ConPTY；无控制台时自动经 winpty 重启）

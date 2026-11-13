@@ -9,10 +9,13 @@ unit class Rakuish::REPL::Shell;
 
 use Rakuish::Sys;
 use Rakuish::Result;
+use Rakuish::REPL::Chrome;   # 色表与 paint（0.74.0 / ADR-0011）
 use Rakuish::Data;
 use Rakuish::Data::Table;
 
 has Rakuish::Sys $.sys is required;
+# 0.74.0 / ADR-0011：结果着色开关，由 Session 按入口的颜色能力注入。
+has Bool $.color is rw = False;
 has IO::Path $.prev-cwd;
 
 my constant COMMANDS = <
@@ -167,6 +170,12 @@ method !human-size(Int $n --> Str) {
 method !ls-text(@entries, Bool :$classify, Bool :$long, Bool :$human,
                 Str :$sort = 'name', Bool :$reverse,
                 Bool :$full-paths = False --> Str) {
+    # 0.74.0 / ADR-0011：只有 TTY 且入口开了色才上色。着色只作用于名字列
+    # （行尾），前面的 size / date 用 fmt 对齐，不受影响。
+    my Bool $tty = False;
+    try { $tty = $*OUT.t };
+    my Bool $color = $tty && $!color;
+
     my @sorted = @entries.sort(-> $a, $b {
         given $sort {
             when 'time' {
@@ -203,7 +212,7 @@ method !ls-text(@entries, Bool :$classify, Bool :$long, Bool :$human,
                 !! $e.basename;
             $name ~= '/' if $classify && $e.d;
             @rows.push($kind ~ ' ' ~ $mode ~ ' ' ~ $size-text.fmt('%8s')
-                       ~ ' ' ~ $date ~ ' ' ~ $name);
+                       ~ ' ' ~ $date ~ ' ' ~ paint($name, path-color($e), $color));
         }
         return @rows.join("\n");
     }
@@ -211,7 +220,8 @@ method !ls-text(@entries, Bool :$classify, Bool :$long, Bool :$human,
         my Str $name = $full-paths
             ?? .relative($!sys.cwd).Str.subst(:g, '\\', '/')
             !! .basename;
-        $name ~ ($classify && .d ?? '/' !! '')
+        $name ~= '/' if $classify && .d;
+        paint($name, path-color($_), $color)
     });
     @names.join("\n");
 }

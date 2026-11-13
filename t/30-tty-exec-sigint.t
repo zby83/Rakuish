@@ -130,6 +130,11 @@ if $pty-ok && $py eq 'ok' {
         def has(marker):
             return (marker.encode() if isinstance(marker, str) else marker) in raw
 
+        def clean():
+            # 0.74.0 起 `Out[n] =` 标签会着色（ADR-0011），raw 字节里标签与值
+            # 之间夹着 \e[0m。文本断言必须先去掉转义序列，否则会误判失败。
+            return re.sub(rb'\x1b\[[0-9;?]*[A-Za-z]', b'', bytes(raw))
+
         def wait_for(marker, timeout=20):
             end = time.time() + timeout
             while time.time() < end:
@@ -152,7 +157,7 @@ if $pty-ok && $py eq 'ok' {
             before = prompts()
             send('1 + 1\r', 0.7)
             wait_new_prompt(before)
-            probe['first_eval'] = 1 if has('Out[1] = 2') else 0
+            probe['first_eval'] = 1 if b'Out[1] = 2' in clean() else 0
 
             cmd = '! --tty %s %s\n' % (raku, child_rel)
             send(cmd, 1.0)
@@ -172,7 +177,7 @@ if $pty-ok && $py eq 'ok' {
             before = prompts()
             send('40 + 2\n', 1.2)
             wait_new_prompt(before, 8)
-            probe['next_eval'] = 1 if re.search(rb'Out\[\d+\] = 42', raw) else 0
+            probe['next_eval'] = 1 if re.search(rb'Out\[\d+\] = 42', clean()) else 0
 
             send("say 'leftover", 0.3)
             send('\x03', 0.7)

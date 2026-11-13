@@ -16,6 +16,11 @@ unit module Rakuish::REPL::Keymap;
 # 行为，HANDOFF §10 如实记录）。
 
 use Terminal::LineEditor;
+use Rakuish::REPL::Highlight;   # 输入行着色（0.74.0 / ADR-0011 §4）
+
+# 高亮开关：入口按颜色能力每格刷新。默认开，但非 TTY 时入口会关掉。
+my Bool $HL-ON = True;
+our sub set-highlight(Bool $on --> Nil) is export { $HL-ON = $on }
 use Terminal::LineEditor::RawTerminalInput;
 
 # ── 会话级模态状态（单例；一个 REPL 进程只有一个行编辑器）─────────────
@@ -201,6 +206,45 @@ sub vi-state(--> ViState) is export { $VI }
 # 会当 EOF 退出。这里不碰 read-input：只在解码层记下这次 abort 是 Ctrl-C，
 # 在 prompt 层把它收敛成「定义的空行 + 一次性可查询标志」。
 # 真 EOF 与 Ctrl-D 依旧返回未定义 Str，退出语义一字未改。
+# 带语法着色的输入字段（0.74.0 / ADR-0011 §4）。
+#
+# 为什么覆盖 visible-input-field-string 而不是 render：
+#   render 还负责 recompute-widths / scroll-to-insert-pos，覆盖它风险更大；
+#   visible-input-field-string 恰好是「左标记 + 内容 + padding + 右标记」的
+#   那一层，只有中间那段该上色。
+#
+# 为什么要复制父类的截取逻辑：要着色就必须知道内容段在 buffer 里的边界，
+# 而父类不把这个位置暴露出来。这里用的 scroll-cursor / available-width /
+# substring-width 都是公开访问器，复制的是**同一个算法**。代价是依赖
+# LineEditor 内部（HANDOFF 已记录的已知缺口），升级依赖时要回头看这里。
+#
+# 不变式：着色串的**纯文本部分**必须与不染色时逐字符相同。父类用
+# display-width（对 buffer 内容算出的显示宽度）定位光标与清屏，多一个可见
+# 字符就会错位。
+my class HlField is Terminal::LineEditor::ScrollingSingleLineInput::ANSI {
+    method visible-input-field-string() {
+        # 关掉高亮、或这是掩码输入（密码）时，原样交给父类。
+        return callsame() unless $HL-ON && !$.mask.defined;
+
+        my Int $sp    = $.scroll-cursor.pos;
+        my Str $buf   = $.buffer.contents;
+        my Int $avail = self.available-width;
+
+        my Int $last = $.insert-cursor.pos;
+        my Int $end  = $.insert-cursor.end;
+        ++$last while $last < $end && self.substring-width($sp, $last) < $avail;
+        --$last if self.substring-width($sp, $last) > $avail;
+
+        my Str $shown = highlight-line(substr($buf, $sp, $last - $sp));
+
+        my Str $string = $sp ?? $.left-scroll-mark !! $.left-no-scroll-mark;
+        $string ~= $shown;
+        $string ~= ' ' x ($avail - self.substring-width($sp, $last));
+        $string ~= $last < $end ?? $.right-scroll-mark !! $.right-no-scroll-mark;
+        $string;
+    }
+}
+
 my class InterruptCLIInput is Terminal::LineEditor::CLIInput {
     has Bool $!interrupted = False;
 
@@ -222,10 +266,14 @@ my class InterruptCLIInput is Terminal::LineEditor::CLIInput {
         my $in = callsame();
         $in.defined ?? $in !! ($!interrupted ?? '' !! Str)
     }
+
+    # 0.74.0：CLIInput 的 input-class 是个属性（默认原生字段类），这里用方法
+    # 覆盖掉，让 emacs 模式也走带高亮的字段类。三种 edit-mode 表现一致。
+    method input-class() { HlField }
 }
 
 # ── 真实行编辑器接线 ─────────────────────────────────────────────────
-my class ViField is Terminal::LineEditor::ScrollingSingleLineInput::ANSI {
+my class ViField is HlField {
     method edit-vi-normal()       { vi-state().set-mode('normal'); False }
     method edit-vi-insert()       { vi-state().set-mode('insert'); False }
     method edit-vi-select()       { vi-state().set-mode('select'); False }

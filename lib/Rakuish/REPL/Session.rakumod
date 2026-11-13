@@ -59,6 +59,10 @@ has %.config  is rw;
 has Bool $.trace is rw = False;
 has Bool $.watch is rw = False;
 has Bool $.perf  is rw = True;
+# 0.74.0 / ADR-0011：结果渲染层的颜色开关，由入口按 Chrome::color-mode 传入。
+# 默认 False 是刻意的 —— 忘记传参的调用点（测试、库内构造）一律退回纯文本，
+# 绝不因为「代码路径没覆盖到」就给数据管道塞 ANSI。
+has Bool $.color is rw = False;
 has Bool $.bt    is rw = False;
 has @.perf-hist is rw;
 has Int  $.index is rw = 0;
@@ -92,7 +96,7 @@ submethod TWEAK() {
         );
     }
     $!commands = default-registry()  unless $!commands.defined;
-    $!shell = Rakuish::REPL::Shell.new(:sys($!sys)) unless $!shell.defined;
+    $!shell = Rakuish::REPL::Shell.new(:sys($!sys), :color($!color)) unless $!shell.defined;
     $!plugins = PluginManager.new unless $!plugins.defined;
     self!load-config;
     bind-session($!sys);
@@ -924,38 +928,52 @@ method !fmt($v --> Str) {
 #   · 非 TTY / 管道下每行一个（与 ls 管道行为一致）；
 #   · TTY 下按 COLUMNS 排成多列（与 ls 默认视觉一致）。
 method !render-path-list(@paths --> Str) {
-    my @names = @paths.map({ .basename }).sort({ .lc });
     # 递归 ls 的条目来自不同目录时，只显示 basename 会丢上下文；
     # 这种情况改用相对 cwd 的路径。单目录列表仍保持 shell ls 的 basename。
     my @parents = @paths.map({ .parent.Str }).unique;
     my Str $cwd = $!sys.cwd.Str;
-    if @parents.elems > 1 || @parents.first({ $_ ne $cwd }).defined {
-        @names = @paths.map({
-            my Str $rel = .relative($!sys.cwd).Str.subst(:g, '\\', '/');
-            $rel.starts-with('..') ?? .Str.subst(:g, '\\', '/') !! $rel;
-        }).sort({ .lc });
-    }
-    return '' unless @names.elems;
+    my Bool $multi = @parents.elems > 1 || @parents.first({ $_ ne $cwd }).defined;
+
+    # 0.74.0 / ADR-0011：每个条目同时保留「纯文本」与「路径」。
+    # 列宽、列数、padding 一律按纯文本算 —— 着色只插入零宽转义，
+    # 一旦把它算进宽度，多列就会错位。
+    my @items = @paths.map(-> $p {
+        my Str $plain = $multi
+            ?? do {
+                my Str $rel = $p.relative($!sys.cwd).Str.subst(:g, '\\', '/');
+                $rel.starts-with('..') ?? $p.Str.subst(:g, '\\', '/') !! $rel;
+            }
+            !! $p.basename;
+        %( plain => $plain, path => $p );
+    }).sort({ .<plain>.lc });
+
+    return '' unless @items.elems;
 
     my Bool $tty = False;
     try { $tty = $*OUT.t };
-    return @names.join("\n") unless $tty && @names.elems > 1;
+    my Bool $color = $tty && self!color-on;
+
+    my &shown = -> $it { paint($it<plain>, path-color($it<path>), $color) };
+
+    return @items.map(&shown).join("\n") unless $tty && @items.elems > 1;
 
     my Int $width = (%*ENV<COLUMNS> // 0).Int;
     $width = 80 if $width <= 0;
-    my Int $max = @names.map(*.chars).max;
+    my Int $max = @items.map({ .<plain>.chars }).max;
     my Int $cols = (($width + 2) div ($max + 2)) max 1;
-    return @names.join("\n") if $cols <= 1;
+    return @items.map(&shown).join("\n") if $cols <= 1;
 
-    my Int $rows = (@names.elems + $cols - 1) div $cols;
+    my Int $rows = (@items.elems + $cols - 1) div $cols;
     my @lines;
     for ^$rows -> $r {
         my @cells;
         for ^$cols -> $c {
             my $i = $r * $cols + $c;
-            last if $i >= @names.elems;
-            @cells.push(@names[$i] ~ (' ' x ($max - @names[$i].chars)));
+            last if $i >= @items.elems;
+            my Str $plain = @items[$i]<plain>;
+            @cells.push(shown(@items[$i]) ~ (' ' x ($max - $plain.chars)));
         }
+        # 尾部填充是纯空格，替换不会碰到中间的转义序列。
         @lines.push(@cells.join('  ').subst(/\s+$/, ''));
     }
     @lines.join("\n");
@@ -964,37 +982,67 @@ method !render-path-list(@paths --> Str) {
 # help() / registry.names：命令列表给人看，不要显示成 $("...")。
 method !render-command-help(@specs --> Str) {
     my Int $w = @specs.map(*.name.chars).max // 0;
+    my Bool $c = self!color-on;
+    # padding 按纯文本名字长度算；着色不参与对齐。
     @specs.sort({ .name }).map({
-        .name ~ (' ' x ($w - .name.chars + 2)) ~ .summary
+        paint(.name, %CLR{'b-cyan'}, $c)
+        ~ (' ' x ($w - .name.chars + 2))
+        ~ paint(.summary, %CLR<dim>, $c)
     }).join("\n");
 }
 
 # env()：按 shell `env` 的习惯输出 KEY=VALUE，而不是 Raku Hash 的 raku 结构。
 method !render-env-hash(%h --> Str) {
+    my Bool $c = self!color-on;
     %h.keys.sort({ .Str }).map({
-        "{$_}={%h{$_}}"
+        paint($_.Str, %CLR<cyan>, $c) ~ '=' ~ %h{$_}.Str
     }).join("\n");
 }
 
 method !render-stat(Stat $s --> Str) {
+    my Bool $c = self!color-on;
+    # $value 可能是 IO::Path / Int / Bool，统一在这里 stringify —— 原来用
+    # 字符串插值自动转了，包成函数后必须显式做。
+    my sub k(Str $name, $value --> Str) {
+        paint($name, %CLR<dim>, $c) ~ ': ' ~ $value.Str
+    }
     my @lines;
-    @lines.push("path: {$s.path}");
-    @lines.push("type: {$s.type}");
-    @lines.push("size: {$s.size}");
-    @lines.push("mode: 0{$s.mode.fmt('%o')}") if $s.mode > 0;
+    @lines.push(k('path', $s.path));
+    @lines.push(k('type', $s.type));
+    @lines.push(k('size', $s.size.Str));
+    @lines.push(k('mode', '0' ~ $s.mode.fmt('%o'))) if $s.mode > 0;
     # Windows 的 modified 可能是 1969 年假值；不可信就不显示，别给用户看 -0.15。
     my $y2k = Instant.from-posix(946684800);
-    @lines.push("modified: {$s.modified.DateTime.Str}")
+    @lines.push(k('modified', $s.modified.DateTime.Str))
         if $s.modified.defined && $s.modified >= $y2k;
-    @lines.push("readable: {$s.readable}  writable: {$s.writable}  executable: {$s.executable}");
+    @lines.push(k('readable', $s.readable.Str)
+                ~ '  ' ~ k('writable', $s.writable.Str)
+                ~ '  ' ~ k('executable', $s.executable.Str));
     @lines.join("\n");
 }
 
 method !render-write(WriteResult $w --> Str) {
-    my Str $text = "wrote {$w.bytes} bytes to {$w.path}";
+    my Bool $c = self!color-on;
+    my Str $text = paint('wrote', %CLR<green>, $c) ~ " {$w.bytes} bytes to {$w.path}";
     $text ~= ' (backup: ' ~ $w.backup ~ ')' if $w.backup.chars;
-    $text ~= ' [non-atomic]' unless $w.atomic;
+    $text ~= ' ' ~ paint('[non-atomic]', %CLR<yellow>, $c) unless $w.atomic;
     $text;
+}
+
+# 0.74.0 / ADR-0011：入口每格按 config 重算颜色能力后调它。
+# 必须同时同步 Shell —— ls 的长格式 / 普通列表在 Shell 里渲染，
+# 只改 Session 会出现「路径列表彩色、ls -l 无色」的半截状态。
+# 渲染层唯一该问的一句话：开关开着**且**当前 stdout 是终端。
+# 只问 $!color 会漏掉管道：`rakuish -e 'ls' | cat` 的 stdout 不是 TTY，
+# 混进 ANSI 就违反了 SPEC V-116（管道输出只能是求值结果）。
+method !color-on(--> Bool) {
+    return False unless $!color;
+    (so try { $*OUT.t });
+}
+
+method set-color(Bool $on --> Nil) {
+    $!color = $on;
+    $!shell.color = $on if $!shell.defined;
 }
 
 method render(Result $r --> Str) {
@@ -1049,10 +1097,11 @@ method render(Result $r --> Str) {
             @lines.push($v.Str);
         }
         else {
-            @lines.push("Out[{$!index}] = " ~ self!fmt($v));
+            @lines.push(paint("Out[{$!index}] =", %CLR<dim>, self!color-on)
+                        ~ ' ' ~ self!fmt($v));
         }
     }
-    @lines.push('错误: ' ~ $r.err.trim) if $r.err.chars;
+    @lines.push(paint('错误: ' ~ $r.err.trim, %CLR<red>, self!color-on)) if $r.err.chars;
     @lines.join("\n")
 }
 

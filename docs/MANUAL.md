@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**0.73.0**（API v3）
+适用版本：**0.74.0**（API v3）
 
 本文是使用手册；规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
 [`HANDOFF.md`](../HANDOFF.md)。Rakuish 不是 bash 兼容层：**命令是 Raku，
@@ -186,7 +186,7 @@ config set plugins on|off             # 本地 Raku 插件（默认 off）
 `!` 的 argv 说明、失败格的下一步建议。同一首词只提示一次，`hint <输入行>`
 可手动查询。TTY 下在 prompt 前显示一行暗灰文字；管道 / 非 TTY 完全不输出。
 
-边界：`tools/tty-check.py`（0.72.3 起 22 项）已在 WSL 真 PTY 下自动验证
+边界：`tools/tty-check.py`（0.74.0 起 25 项）已在 WSL 真 PTY 下自动验证
 banner / 彩色 prompt / Vi 徽标 / Tab 补全 / SQL 补全 / Ctrl-C 中断 /
 describe / 嵌套 REPL / `tty-exec` 期间 SIGINT 归属；但**真实终端模拟器**
 （Windows Terminal、Konsole、tmux 等）的光标手感仍需人工确认。normal 模式下
@@ -228,6 +228,38 @@ TTY 下的 banner 是**极简字标**（`  Rakuish` + 细分割线，不用字�
 
 `NO_COLOR`（任意值）强制关色，`FORCE_COLOR=1` 强制开；`compact` 只留路径，
 `plain` 去掉 ANSI 与 `❯`。git 分支只读 `.git/HEAD`，经 `Sys`，不启动进程。
+
+### 颜色与高亮（0.74 / ADR-0011）
+
+`config set color off`（或 `NO_COLOR`、管道）会让**所有**着色同时失效；
+开关是同一个，不区分「结果」和「输入」。
+
+结果侧的着色点：
+
+| 内容 | 样式 |
+|---|---|
+| `ls` / `glob` 的路径列表、`ls -l` 的名字列 | 目录粗蓝 · 可执行粗绿 · 符号链接青 |
+| `Out[n] =` 标签 | dim |
+| `错误:` 整行 | 红 |
+| `help()` | 命令名粗青 · 摘要 dim |
+| `env()` | `KEY` 青，`=` 与值保持默认 |
+| `stat` | 字段名 dim |
+| 写入结果 | `wrote` 绿 · `[non-atomic]` 黄 |
+
+输入行（`emacs` / `vi` / `helix` 一致）：字符串绿、注释灰、数字黄、
+变量青（含 `$*CWD` / `$!attr` 这类 twigil）、关键字粗蓝。
+
+两条边界要知道：
+
+- **列宽永远按纯文本算**。着色只插入零宽转义，`strip-ansi` 后与不染色时
+  逐字符相同 —— 否则多列 `ls` 会错位、输入区光标会漂。
+- 词法只覆盖**单行**的字符串 / 注释 / 数字 / 变量 / 关键字。
+  `q[...]` / `qq[...]` / heredoc / 正则字面量 / 多行字符串**不会**被着色，
+  这是刻意的（半截输入染错色比不染更烦人）。
+- `Result` 的 `render-result(format => 'text')` 与 Table 表格**不掺 ANSI**：
+  那是给脚本和 Agent 消费的数据格式。
+- 行编辑器子类构造失败回退到原生 `CLIInput` 时**没有高亮**，与 Ctrl-C 的
+  回退路径同理。
 
 ### strict
 

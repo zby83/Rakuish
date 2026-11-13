@@ -141,7 +141,7 @@ tty-exec('rakupp')                  # Raku 原生（DSL）
   Python PTY 代理）首字符不丢、输出实时、退出码回传。
 - 双平台全量回归 + `zef install` 冒烟。
 - `tools/tty-check.py`（Linux / WSL）：字节级 DSR 应答的真 PTY 自检，
-  22 项检查覆盖 banner / 彩色 prompt / Vi 徽标 / Tab 与 SQL 补全 /
+  25 项检查覆盖 banner / 彩色 prompt / Vi 徽标 / Tab 与 SQL 补全 /
   Ctrl-C 中断 / describe / 嵌套 REPL 直通，以及 0.72.3 新增的
   `tty-exec` 期间前台进程组 SIGINT 归属（子进程退出、宿主存活、下一格
   仍可求值，见 ADR-0009）；退出码 1 表示有 FAIL。

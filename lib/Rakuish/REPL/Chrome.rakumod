@@ -23,8 +23,37 @@ my constant YELLOW    = "\e[33m";
 
 my %BRANCH-CACHE;
 
-sub paint(Str $s, Str $code, Bool $color --> Str) {
-    $color && $code.chars ?? $code ~ $s ~ RESET !! $s
+# 0.74.0 / ADR-0011：结果渲染与输入行高亮共用的一张色表。
+# 导出的是色表而不是我的私有常量，让「哪种东西该是什么颜色」只有一份定义；
+# 渲染层只做 `paint($s, %CLR<dir>, $color)`，不自己拼转义序列。
+our constant %CLR is export =
+    reset    => RESET,
+    dim      => DIM,
+    gray     => GRAY,
+    red      => RED,
+    green    => GREEN,
+    yellow   => YELLOW,
+    blue     => "\e[34m",
+    cyan     => "\e[36m",
+    'b-cyan'  => BOLD-CYAN,
+    'b-blue'  => "\e[1m\e[34m",
+    'b-green' => "\e[1m\e[32m";
+
+our sub paint(Str $s, $code, Bool $color --> Str) is export {
+    # $code 允许是 Any：渲染层常从色表按条件取值，取不到就该原样输出，
+    # 而不是在这里抛类型错误（那会把「不着色」变成「渲染崩掉」）。
+    my Str $c = $code.defined ?? $code.Str !! '';
+    $color && $c.chars ?? $c ~ $s ~ RESET !! $s
+}
+
+# 路径按类型取色（0.74.0 / ADR-0011）。顺序必须是 链接 → 目录 → 可执行：
+# 目录通常也带执行位，先判可执行会把目录染成绿色。不存在的路径（glob 之后
+# 被删）退化为无色，不抛异常 —— 列个目录不该因为一个失效条目而失败。
+our sub path-color(IO::Path $p --> Str) is export {
+    return %CLR<cyan>    if (try { $p.l });
+    return %CLR<b-blue>  if (try { $p.d });
+    return %CLR<b-green> if (try { $p.x });
+    '';
 }
 
 # 颜色能力：NO_COLOR 强制关，FORCE_COLOR 非 0 强制开，否则看 TTY + 偏好。
