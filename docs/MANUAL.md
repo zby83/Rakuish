@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**0.77.0**（API v3）
+适用版本：**0.78.0**（API v3）
 
 本文是使用手册；规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
 [`HANDOFF.md`](../HANDOFF.md)。Rakuish 不是 bash 兼容层：**命令是 Raku，
@@ -968,12 +968,38 @@ raku bin/rakuish-agent --root /work --token SECRET \
 op：
 
 `read_file/read`、`write_file/write`、`list_dir/list/ls`、`stat`、`exec`、
-`pty_exec`、`rm`、`mkdir`、`cp`、`mv`、`glob`、`sql_query`
+`pty_exec`、`rm`、`mkdir`、`cp`、`mv`、`glob`、`sql_query`、`capabilities`
 
 码：
 
 `400` 坏 JSON、`401` token、`403` 策略、`404` 未知 op、`500` 执行异常、
 `504` 请求 deadline。
+
+### 展示包（0.78 / ADR-0016）
+
+每条回复除了 `ok`/`code`/`value` 之外，还带一个 `display`：
+同一份内容的**多种格式**，客户端按需取用。
+
+```json
+{"id":3,"token":"SECRET","op":"list_dir","path":".","format":"markdown"}
+```
+
+```json
+"display": {
+  "content": "- ./a.txt\n- ./b.txt",
+  "format": "markdown",
+  "formats": ["text", "markdown", "json"],
+  "meta": {"kind": "rows", "ok": true, "code": 0, "op": "list_dir"}
+}
+```
+
+- `format` 是**实际**给到的格式。请求了 `markdown` 但内容不支持时，会给
+  `text` 并把 `format` 如实写成 `"text"` —— 不会把纯文本标成 markdown。
+- `formats` 告诉你能要哪些，先看它再决定请求什么。
+- 表格类内容（`sql_query` 的行、记录集）原生支持 markdown，直接能贴进文档。
+- 失败回复（`401`/`403`/`504`）也带 `display`，`kind` 为 `error`，
+  `content` 就是错误信息。
+- `capabilities` op 返回这个 Agent 支持什么：格式、op、限额、开关。
 
 ### 默认安全
 

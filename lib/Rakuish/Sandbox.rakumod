@@ -47,6 +47,7 @@ my Lock $AUDIT-LOCK .= new;
 my constant OPS = <
     read_file read write_file write list_dir list ls stat exec pty_exec
     rm mkdir cp mv glob sql_query
+    capabilities
 >;
 
 submethod TWEAK() {

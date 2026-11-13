@@ -15,6 +15,7 @@
 #   3. 所有系统操作仍过 `Sys`（V-125 不变），本层不新增旁路。
 
 use Rakuish::Result;
+use Rakuish::Display;   # 0.78.0：内容级展示包（ADR-0016）
 
 # ── 异常族：策略拒绝不抛给前端，统一收敛成 Result ───────────────────
 # 名字不带 Policy：`is export` 默认导出短名，X::...::Policy 会撞上 Policy。
@@ -166,10 +167,28 @@ class Rakuish::Kernel is export {
                 }
             }
             when 'op' {
-                # 0.78：与 Agent 协议一起接。现在明确报「未实现」，
-                # 而不是悄悄走 source 通道或返回空成功。
-                Result.new(:!ok, :code(501), :op<kernel>,
-                           :err('op 通道尚未接入（0.78 / ADR-0013 §7）'));
+                # 0.78.0 / V-186：op 通道开工，但**只开不需要系统能力的 op**。
+                # 形态固定为 `payload => %(op => 'name', ...参数)`，与 source 的
+                # 「payload 是文本」并列；非 Hash 一律 400/2，不做隐式转换。
+                if !($req.payload ~~ Hash) {
+                    Result.new(:!ok, :code(2), :op<kernel>,
+                               :err('op 请求的 payload 必须是 Hash，如 { op => "capabilities" }'));
+                }
+                elsif !($req.payload<op> // '').Str.chars {
+                    Result.new(:!ok, :code(2), :op<kernel>,
+                               :err('op 请求缺少 payload<op>'));
+                }
+                else {
+                    my Str $name = $req.payload<op>.Str;
+                    # allow-ops 为空 = 不按名字限制（与 Policy.narrow 的交集语义一致）。
+                    my @allowed = @($eff.allow-ops);
+                    if @allowed.elems && !@allowed.first({ $_.Str eq $name }).defined {
+                        self!deny("该策略不允许 op: $name", $req);
+                    }
+                    else {
+                        self!run-op($name, $req.payload);
+                    }
+                }
             }
             default {
                 Result.new(:!ok, :code(2), :op<kernel>,
@@ -179,6 +198,46 @@ class Rakuish::Kernel is export {
 
         self!record($req, $eff // $!policy, $r);
         $r;
+    }
+
+    # ── op 分发（0.78.0）─────────────────────────────────────────────
+    # 目前只开 `capabilities`：它不碰文件、不起进程、不执行源码，
+    # 因此不需要 Sys 与 Sandbox 参与。其余 op 明确 501，并把「为什么不给」
+    # 写进错误里 —— 0.79 的受限执行落地前，不要有第二个含糊的「空成功」。
+    method !run-op(Str $name, Hash $payload --> Result) {
+        given $name {
+            when 'capabilities' {
+                Result.new(:ok, :op<capabilities>, :value(self.capabilities));
+            }
+            default {
+                Result.new(:!ok, :code(501), :op<kernel>,
+                           :err("op 未接入: $name（0.78 只开 capabilities；"
+                                ~ "文件/进程类 op 随 0.79 的受限执行一起接）"));
+            }
+        }
+    }
+
+    # 能力矩阵：**只列真的能用**的。前端据此决定怎么请求，别把计划写进来。
+    method capabilities(--> Hash) {
+        my %c = Rakuish::Display::capabilities();
+        %c<request-kinds> = <source op>.List;
+        %c<ops>           = <capabilities>.List;
+        %c<profiles>      = <local agent analyst>.List;
+        %c<policy-fields> = <profile allow-source allow-exec read-only root
+                             allow-ops limits>.List;
+        %c
+    }
+
+    # ── 展示包（0.78.0 / V-184）──────────────────────────────────────
+    # 内容级：text 必有、markdown/json 可选。终端装饰（颜色 / Out[n] / 分页）
+    # 不在这里 —— 那是前端 `Session.render` 的事。
+    method bundle(Result $r, Int :$max-rows = 200 --> Rakuish::Display::Bundle) {
+        bundle-from($r, :$max-rows);
+    }
+
+    # 线上表示：只带实际选中的那一种格式（`format` 字段说明降级与否）。
+    method present(Result $r, Str :$format = 'text', Int :$max-rows = 200 --> Hash) {
+        self.bundle($r, :$max-rows).to-hash(:$format);
     }
 
     # 只造 Result，不记录：记录统一在 execute 末尾做一次，

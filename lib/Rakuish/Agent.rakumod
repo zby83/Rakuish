@@ -18,6 +18,7 @@ unit class Rakuish::Agent;
 use JSON::Fast;
 use Rakuish::Sys;
 use Rakuish::Result;
+use Rakuish::Display;   # 0.78.0：display 包（ADR-0016）
 use Rakuish::Result::Renderer;
 use Rakuish::Command;
 use Rakuish::Sandbox;
@@ -66,13 +67,16 @@ method handle(%req, Instant :$t0 = now --> Hash) {
     my $id = %req<id> // 0;
     my Str $op = (%req<op> // '').Str;
     my %base = (id => $id, op => $op);
+    # 客户端可以要 markdown（给文档 / LLM 用）；不支持就降级到 text，
+    # 并在 display.format 里如实写明给的是哪一种（ADR-0016 §4）。
+    my Str $fmt = (%req<format> // 'text').Str;
     my Instant $deadline = $!sandbox.request-timeout-ms > 0
         ?? now + ($!sandbox.request-timeout-ms / 1000)
         !! Instant;
 
     unless self!token-ok(%req<token>) {
         my %r = self!reply(%base, :!ok, :code(401),
-                           :err('token 缺失或无效'), :$t0);
+                           :err('token 缺失或无效'), :$t0, :$fmt);
         self!audit($op, %req, %r, 'auth');
         return %r;
     }
@@ -80,7 +84,7 @@ method handle(%req, Instant :$t0 = now --> Hash) {
     my $policy = $!sandbox.authorize($op, %req);
     unless $policy.ok {
         my %r = self!reply(%base, :!ok, :code($policy.code),
-                           :err($policy.err), :$t0);
+                           :err($policy.err), :$t0, :$fmt);
         self!audit($op, %req, %r, 'policy');
         return %r;
     }
@@ -102,13 +106,13 @@ method handle(%req, Instant :$t0 = now --> Hash) {
     if $job.status ~~ Broken {
         my Str $msg = (try { $job.cause.message } // 'unknown').Str;
         my %r = self!reply(%base, :!ok, :code(500),
-                           :err("请求执行异常: $msg"), :$t0);
+                           :err("请求执行异常: $msg"), :$t0, :$fmt);
         self!audit($op, %req, %r, 'op');
         return %r;
     }
     if $job.status !~~ Kept {
         my %r = self!reply(%base, :!ok, :code(504),
-                           :err('request timeout'), :$t0);
+                           :err('request timeout'), :$t0, :$fmt);
         self!audit($op, %req, %r, 'timeout');
         return %r;
     }
@@ -117,13 +121,14 @@ method handle(%req, Instant :$t0 = now --> Hash) {
     my %r = self!reply(%base,
                        :ok(%d<ok>), :code(%d<code>),
                        :err(%d<err> // ''), :out(%d<out> // ''),
-                       :value(%d<value>), :$t0);
+                       :value(%d<value>), :$t0, :$fmt);
     self!audit($op, %req, %r, 'op');
     %r
 }
 
 method !reply(%base, Bool :$ok, Int :$code, Str :$err = '',
-              Str :$out = '', :$value, Instant :$t0 --> Hash) {
+              Str :$out = '', :$value, Instant :$t0,
+              Str :$fmt = 'text' --> Hash) {
     my %r = %base;
     %r<ok>   = $ok;
     %r<code> = $code;
@@ -131,7 +136,24 @@ method !reply(%base, Bool :$ok, Int :$code, Str :$err = '',
     %r<out>  = $out if $out.chars;
     %r<value> = $value if $value.defined;
     %r<elapsed_ms> = ((now - $t0) * 1000).Int;
+    # 0.78.0 / V-184：每条回复都带 display。附加字段，不改既有键的语义 ——
+    # 老客户端忽略它即可；新客户端拿它直接显示（表格类内容能给 markdown）。
+    %r<display> = self!display-for(%r, $fmt);
     %r
+}
+
+# 把回复的既有字段重新包成 Result 再走同一个 bundle 构造器 —— 不写第二套
+# 「值 → 展示」的判断逻辑，否则 Agent 和 REPL 会各自漂移。
+method !display-for(%r, Str $fmt --> Hash) {
+    my $res = Result.new(
+        :ok(so %r<ok>),
+        :code((%r<code> // 0).Int),
+        :err((%r<err> // '').Str),
+        :out((%r<out> // '').Str),
+        :value(%r<value>),
+        :op((%r<op> // '').Str),
+    );
+    bundle-from($res, :max-rows($!sandbox.max-rows)).to-hash(:format($fmt));
 }
 
 method !audit(Str $op, %req, %r, Str $stage --> Nil) {
@@ -321,6 +343,24 @@ method !run-op(Str $op, %req) {
                 $sql, |$params.List,
                 :max-rows($!sandbox.max-rows));
             $table
+        }
+        when 'capabilities' {
+            # 不需要 Sys：只回报「这个 Agent 能做什么」。0.78 的协议发现入口。
+            %(
+                ops      => $!sandbox.allowed-ops.List,
+                formats  => <text markdown json>.List,
+                limits   => %(
+                    max-bytes   => $!sandbox.max-bytes,
+                    max-rows    => $!sandbox.max-rows,
+                    max-output  => $!sandbox.max-output,
+                    timeout-ms  => $!sandbox.request-timeout-ms,
+                ),
+                flags    => %(
+                    allow-exec => $!sandbox.allow-exec,
+                    allow-pty  => $!sandbox.allow-pty,
+                    allow-sql  => $!sandbox.allow-sql,
+                ),
+            );
         }
         default {
             X::Rakuish::Unsupported.new(:detail("未实现 op: $op")).throw

@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.77.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.78.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -905,6 +905,46 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
 
 ---
 
+## 3.8 展示包与 op 通道（V-184…V-186，0.78.0 / ADR-0016）
+
+**V-184**：`Rakuish::Display::Bundle` 是结果的**内容级**展示包。
+
+- 字段：`text`（必有，**零 ANSI**）、`markdown`（`''` = 不提供）、
+  `json`（空 = 不提供；内容是**值本身**，不含 `ok`/`code`/`op` 外壳）、
+  `meta`（`kind`/`ok`/`code`/`op`/`rows`/`truncated`）。
+- 能力：`available` / `pick(@accepts)` / `render($fmt)`。`render` 遇到不可用
+  格式**回退 `text` 而不抛** —— 展示层不该让调用方崩。
+- **分工不可混**：Bundle 只管内容；颜色、`Out[n]` 标签、`COLUMNS` 分列属于
+  `Session.render`（前端装饰）。把装饰塞进 Bundle 会让它退化成 TTY 专用。
+- **不复制渲染逻辑**：`records`（`Positional of Hash`）先 `Table.from-rows`
+  再取 `to-text` / `to-markdown`；表格对齐、单元格转义、截断提示只有一份实现。
+- `kind` 取值固定为
+  `error` / `text` / `table` / `records` / `paths` / `rows` / `record` /
+  `scalar` / `empty`（V-185 的 `kinds` 必须与之一致）。
+
+**V-185**：`capabilities()` 只列**真的能用**的能力。
+
+- `Kernel.capabilities` 报 `formats` / `kinds` / `request-kinds` / `ops` /
+  `profiles` / `policy-fields`；Agent 的 `capabilities` op 另报限额与开关。
+- **不写进清单的东西**：`html`（没有任何渲染路径能产出）、`stream`/`cancel`
+  （协议未实现）、`execute` op（V-503 不变）。声明做不到的格式比不声明更糟。
+
+**V-186**：op 通道与协议向后兼容。
+
+- `kind => 'op'` 的载荷固定为 `payload => %(op => 'name', ...)`；
+  非 Hash → `2`，缺 `op` → `2`，不做隐式转换。
+- 0.78 只开 `capabilities`（不碰文件、不起进程、不执行源码）；其余 `501`
+  且错误信息写明原因与计划版本。**不允许出现第二个含糊的空成功**。
+- `Policy.allow-ops` **先于** 501 判定：不在名单里 → `403`。
+- Agent 的每条回复附加 `display`（同 V-184 形状）；请求可选 `format`。
+  **附加字段不得改变既有键语义**：`ok`/`code`/`value`/`out`/`err` 一字未改，
+  老客户端忽略 `display` 即可。失败回复（401/403/504/400）同样带 `display`，
+  `kind` 为 `error`。
+- **降级必须如实**：请求 `markdown` 而内容不支持时，`format` 必须回填
+  `text` 而不是请求值，否则客户端会把纯文本当 markdown 渲染且无从查错。
+
+---
+
 ## 4. Sys API（V-20x）
 
 **V-201**：路径一律 `IO::Path`，不自建 `Platform::Path`。
@@ -1073,4 +1113,9 @@ exec 白名单的绝对路径必须 canonicalize 后精确匹配，不能只比 
 - `t/37`：命令名单一数据源（V-188）与输入序/格号分离（V-189）：名单三视图
   一致、`hint`/`plugin` 可补全、分发表双向一致、`OPTIONS` 键合法；会话命令与
   失败格进 `history` 但不占格号、多行格记完整源码、`!!` 不重复记。
+- `t/38`：展示包与 op 通道（V-184…V-186）：9 种 kind 的格式可用性、text 零
+  ANSI、协商顺序、未知格式回退、**降级时 `format` 如实回填 `text`**、
+  `max-rows` 截断标记、`Kernel.bundle`/`present`、op 通道
+  （capabilities / 501 / 2 / 403）、Agent 回复带 `display`（成功/失败/401）、
+  `format=markdown` 生效且不改动既有键。
 - 每个条款有对应断言；正向（必须含 Y）与反向（不得含 X）成对出现。

@@ -1,6 +1,6 @@
 # Rakuish 交接文档
 
-- **版本**：`0.77.0`（API v3）
+- **版本**：`0.78.0`（API v3）
 - **日期**：2026-11-11
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → [`docs/ADR-0002-agent-serve.md`](docs/ADR-0002-agent-serve.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
@@ -21,7 +21,7 @@ Rakuish 是一个 **Raku 原生的命令、脚本与数据环境**：
 
 ---
 
-## 2. 当前基线（0.77.0）
+## 2. 当前基线（0.78.0）
 
 ```bash
 git clone <repo>
@@ -29,15 +29,15 @@ cd rakuish
 raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # 全套
 zef install . --force-install
-rakuish --version            # 0.77.0
+rakuish --version            # 0.78.0
 ```
 
 | 项 | 当前值 |
 |---|---|
-| Windows 测试 | 39 个文件 / 1859 条断言 |
-| Linux 测试 | `run-all.sh` 39 文件、问题总数 0 |
+| Windows 测试 | 40 个文件 / 1951 条断言 |
+| Linux 测试 | `run-all.sh` 40 文件、问题总数 0 |
 | `META6.api` | 3 |
-| 模块 provides | 32 |
+| 模块 provides | 33 |
 | 入口 | `bin/rakuish`、`bin/rakuish-agent` |
 | 可选依赖 | `DB::DuckDB`、`DB::SQLite` |
 | 核心依赖 | `JSON::Fast`、`Terminal::LineEditor` |
@@ -74,6 +74,7 @@ lib/Rakuish/
   DSL                   普通 sub + bind-session + cmd 桥
   Command               Command/CommandSpec/Registry
    Kernel                前端唯一入口：Request / Policy / execute（0.76，ADR-0013）
+   Display               内容级展示包：text/markdown/json + 协商（0.78，ADR-0016）
   REPL::Chrome          banner/prompt/颜色/耗时格式（纯展示，0.62）
   REPL::Session         会话、扫描器、渲染、配置、_ / Out
   REPL::Shell           日常命令薄层
@@ -83,16 +84,21 @@ lib/Rakuish/
   Incomplete            多行续行
 ```
 
-### 3.1 三条边界
+### 3.1 四条边界
 
 1. **所有文件/进程操作必须过 `Sys`**。REPL 对象、快捷键、Shell 薄层都不能
    绕过 `Sys` 直接 `spurt` / `Proc::Async`，否则 Agent 的 Sandbox 失效。
    0.76 起再加一层：**前端只能调 `Kernel.execute(Request)`**，不直接调
    `Session.eval-line`（V-182）；`Policy` 由内核强制执行、前端只能收窄（V-183）。
-   注意 0.76 的 `op` 通道还是 501，Agent 前端仍走自己的 `!dispatch` ——
-   合并留给 0.78。
+   0.78 起 `op` 通道只开 `capabilities`（不碰文件/进程/源码），其余仍 501；
+   Agent 前端**仍走自己的 `!dispatch`** —— 不要以为 `Kernel` 已经是 Agent 的
+   入口，两者合并留给后续版本（ADR-0016 §6）。
 2. **外部命令只接 argv**，永不拼 shell 字符串。
 3. **Agent 只接结构化 op**，没有 `eval`，`exec`/`sql_query`/`pty_exec` 默认关闭。
+4. **显示分两层，不要混**（0.78）：`Display::Bundle` 管**内容**
+   （text 必有 + 可选 markdown/json），`Session.render` 管**装饰**
+   （颜色、`Out[n]`、`COLUMNS` 分列）。颜色塞进 bundle 会让它退化成 TTY 专用；
+   `Out[n]` 塞进去会让 Agent 收到终端标签。
 
 ### 3.2 求值模型（重要）
 
@@ -357,6 +363,7 @@ Parser → AST → Executor → Builtin
   `t/35` 内核入口与策略（双路径逐字段对账 / 拒绝不推进 `Out[n]`）、
   `t/36` Windows 控制台码页（非交互不改 / 还原幂等 / 管道中文）、
   `t/37` 命令名单一数据源与输入序/格号分离（双向一致 / `!!` 语义）、
+  `t/38` 展示包与 op 通道（格式协商 / 降级如实 / Agent display）、
   `t/31` `tty-exec` 交接期 termios 快照恢复（canonical 基线 PTY，
   Windows 只跑 2 条退化断言）；
   `t/18` 另含 0.69.1 失败格 stderr 回归；
@@ -416,6 +423,8 @@ zef install . --force-install
 | job control / 进程组切换 | **0.73.0 已实施**（V-175 / ADR-0010 §6）：`posix_spawnp` + `SETPGROUP` + `tcsetpgrp` + 自建 `waitpid`，真 PTY 11 断言（`t/32`） | 只做前台交接：**不做 `&` / `jobs` / `fg` / `bg` / Ctrl-Z 作业管理**，Ctrl-Z 会把子进程停住而 REPL 等在那儿；不做 SIGWINCH 转发与孙进程树回收（V-905）；Windows 无对应语义（`CTRL_C_EVENT` 不能投递给进程组）；`cwd` 依赖 `posix_spawn_file_actions_addchdir_np`，缺失时降级并标 `job-control=False` |
 | 结果着色 | 0.74.0：`Session` 按入口的颜色能力着色路径列表 / `ls -l` / `Out[n]` / 错误行 / `help()` / `env()` / `stat` / 写入结果（V-176 / ADR-0011） | 列宽按纯文本算，颜色只插零宽转义；`Result.render-result(text)` 与 Table 仍不掺 ANSI；Agent 输出不着色。**0.77.0 修**：`IO::Path.x` 在本版 Rakudo 的 Win32 上会抛、被 `try` 吞成 False，Windows 因此从未把 exe 标绿；现改为 POSIX 看执行位、Windows 看扩展名 |
 | 输入行高亮 | 0.74.0：覆盖 `visible-input-field-string`（`HlField`），emacs / vi / helix 共用（V-177 / ADR-0011 §4） | 只做单行词法，不碰 `q[...]` / heredoc / 多行字符串；**依赖 LineEditor 内部**（scroll-cursor / available-width）；回退到原生 `CLIInput` 时无高亮 |
+| 展示包 | 0.78.0：`Display::Bundle`（text 必有 + markdown/json 可选 + 协商），`Kernel.bundle` / `present`，Agent 每条回复带 `display`（V-184 / ADR-0016） | **不提供 `html`**（没有任何渲染路径能产出）；markdown 只对表格类内容（table / records）原生，其余降级为 text 并在 `format` 里如实标注；`Result.render('markdown')` 渲染的仍是 Result 外壳，与 bundle 不是一回事 |
+| op 通道 | 0.78.0：`kind=op` 只开 `capabilities`（V-186 / ADR-0016 §6） | 文件/进程类 op 仍 501；**Agent 前端仍走自己的 `!dispatch`**，两者未合并；`stream` / `cancel` 未实现（要改 JSONL 分帧）；Sandbox 内部的 root 越界仍报 500 而不是 403（`try-op` 统一兜底，属既有语义，未在本版改动） |
 | `tty-exec` 的 termios | 0.72.4 交接前快照、正常路径与 `LEAVE` 幂等恢复（V-174 / ADR-0009 §0） | 整份配置恢复、不猜测子进程改了哪些位；Windows 的 `GetConsoleMode` 分支 0.72.5 已在真 ConPTY 与 conhost 下实测（`tools/tty-termios-win.py`），vim / less 自身的恢复时序仍需人工 |
 | SQL 补全形态 | 0.71 `q[...]` 与 `sql =>` / `:sql(`（V-169 / ADR-0008） | 不识别 `qq` / `Q` / heredoc / 嵌套 `q[]`；仍无 SQL AST；别名是词法启发式 |
 | 本地 Raku 插件 | 已实现（0.66，默认 off） | 加载即执行本地代码，不是沙箱；只加载可信文件 |
