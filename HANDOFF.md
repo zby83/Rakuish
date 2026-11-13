@@ -1,6 +1,6 @@
 # Rakuish 交接文档
 
-- **版本**：`0.75.0`（API v3）
+- **版本**：`0.76.0`（API v3）
 - **日期**：2026-11-11
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → [`docs/ADR-0002-agent-serve.md`](docs/ADR-0002-agent-serve.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
@@ -21,7 +21,7 @@ Rakuish 是一个 **Raku 原生的命令、脚本与数据环境**：
 
 ---
 
-## 2. 当前基线（0.75.0）
+## 2. 当前基线（0.76.0）
 
 ```bash
 git clone <repo>
@@ -29,15 +29,15 @@ cd rakuish
 raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # 全套
 zef install . --force-install
-rakuish --version            # 0.75.0
+rakuish --version            # 0.76.0
 ```
 
 | 项 | 当前值 |
 |---|---|
-| Windows 测试 | 36 个文件 / 1734 条断言 |
-| Linux 测试 | `run-all.sh` 36 文件、问题总数 0 |
+| Windows 测试 | 37 个文件 / 1785 条断言 |
+| Linux 测试 | `run-all.sh` 37 文件、问题总数 0 |
 | `META6.api` | 3 |
-| 模块 provides | 30 |
+| 模块 provides | 31 |
 | 入口 | `bin/rakuish`、`bin/rakuish-agent` |
 | 可选依赖 | `DB::DuckDB`、`DB::SQLite` |
 | 核心依赖 | `JSON::Fast`、`Terminal::LineEditor` |
@@ -73,6 +73,7 @@ lib/Rakuish/
   Data::Pager           explore 分页
   DSL                   普通 sub + bind-session + cmd 桥
   Command               Command/CommandSpec/Registry
+   Kernel                前端唯一入口：Request / Policy / execute（0.76，ADR-0013）
   REPL::Chrome          banner/prompt/颜色/耗时格式（纯展示，0.62）
   REPL::Session         会话、扫描器、渲染、配置、_ / Out
   REPL::Shell           日常命令薄层
@@ -86,6 +87,10 @@ lib/Rakuish/
 
 1. **所有文件/进程操作必须过 `Sys`**。REPL 对象、快捷键、Shell 薄层都不能
    绕过 `Sys` 直接 `spurt` / `Proc::Async`，否则 Agent 的 Sandbox 失效。
+   0.76 起再加一层：**前端只能调 `Kernel.execute(Request)`**，不直接调
+   `Session.eval-line`（V-182）；`Policy` 由内核强制执行、前端只能收窄（V-183）。
+   注意 0.76 的 `op` 通道还是 501，Agent 前端仍走自己的 `!dispatch` ——
+   合并留给 0.78。
 2. **外部命令只接 argv**，永不拼 shell 字符串。
 3. **Agent 只接结构化 op**，没有 `eval`，`exec`/`sql_query`/`pty_exec` 默认关闭。
 
@@ -208,13 +213,14 @@ Parser → AST → Executor → Builtin
      `usage()` / `help-index` / `given` 分发 / `OPTIONS` / 补全 / 文档）。
      漏一处就是「能跑但不补全」或「补全了但没帮助」的半截状态；
      `hint` / `plugin` 至今不在 `COMMANDS`，`grep` / `wc` / `open` 不在
-     `SHELL-OPS`。0.76 的 `Kernel` 收口时把 `COMMANDS` 做成单一数据源，
-     其余表由它生成（见 `docs/ARCH-REVIEW-2026-11-13.md` §4.1）。
+     `SHELL-OPS`。0.76 的 `Kernel` 只搬了执行入口，**没有**动命令表；收口排到 0.77
+     （见 `docs/ARCH-REVIEW-2026-11-13.md` §4.1 / ADR-0013 §7）。
 3. **会话级命令不进 history / `@!out`**
    - `eval-line` 的会话级早返回分支（`config` / `alias` / `log` / `doc`）
      不做 `index++` / `history.push` / `!remember`，所以 `Out[n]` 编号会跳。
    - 0.75 的日志只能挂在入口主循环（那是唯一同时拿到输入/结果/渲染文本的地方）；
-     0.76 抽 `Kernel` 时一并收口成 `!finish($line, $r)`。
+     0.77 在 `DisplayBundle` 落地时一并收口成 `!finish($line, $r)`
+     （0.76 是纯搬运，刻意没动这个分支）。
 3. **Agent 取消的两条路径**（0.63 默认 / 0.67 可选 worker）
    - 默认（0.63）：dispatch 在独立任务里执行，deadline 到点立即 504，连接继续
      可用；`exec`/SQL 因底层超时会真的终止（ADR-0002 / SPEC V-148）。
@@ -342,6 +348,7 @@ Parser → AST → Executor → Builtin
   `t/32` 进程组交接（`posix_spawnp` SETPGROUP，Windows skip）、
   `t/33` 结果着色与输入行高亮的纯文本等价 / 非 TTY 零 ANSI、
   `t/34` 用户层命令（选项补全 / doc 内省 / 目录栈 / 会话日志）与 P0 订正、
+  `t/35` 内核入口与策略（双路径逐字段对账 / 拒绝不推进 `Out[n]`）、
   `t/31` `tty-exec` 交接期 termios 快照恢复（canonical 基线 PTY，
   Windows 只跑 2 条退化断言）；
   `t/18` 另含 0.69.1 失败格 stderr 回归；

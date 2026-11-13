@@ -755,6 +755,11 @@ method !strict-result(Result $r --> Result) {
     $r;
 }
 
+# 0.76.0 / ADR-0013：这是 `Kernel` 的 `source` 通道实现，**不是前端入口**。
+# 前端（bin/rakuish、将来的 Agent/Notebook）必须调 `Kernel.execute(Request)`，
+# 让 Policy 在进入这里之前就被执行；`t/35` 有静态断言守着这条。
+# 保留 public 是因为：进程内的 `repl` 对象 API（DSL）已经处在 Kernel 的执行
+# 上下文里，再套一层只会绕回来。
 method eval-line(Str $line --> Result) {
     return Result.new(:ok, :op<skip>) if $line.trim.chars == 0;
 

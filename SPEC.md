@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.75.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.76.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -813,6 +813,40 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
 
 ---
 
+## 3.5 内核与前端（V-18x，0.76 / ADR-0013）
+
+**V-182**：`Rakuish::Kernel` 是前端与执行之间的**唯一入口**（0.76.0）：
+
+- 前端（TTY / 将来的 Agent、Notebook）只构造 `Request`：
+  `kind`（`source` / `op`）、`payload`、`origin`（human / agent / notebook /
+  script）、可选的 `policy`；执行一律走 `Kernel.execute`。
+- **前端不得直接调 `Session.eval-line` / `Sys.*` / `Agent.!dispatch`**；
+  `t/35-kernel.t` 对 `bin/rakuish` 做静态断言（不得出现 `.eval-line(`、
+  必须出现 `kernel.execute`）。
+- 0.76 只接 `source` 通道；`op` 返回 `501`（明确未实现，不伪装成空成功）。
+- 拒绝也是结构化结果：`Result(:!ok, :code(403), :op<kernel>)`，
+  不把策略异常穿透给前端（前端只认 `ok/code/err`）。
+- **行为不变**是这一版的硬门槛：同一批样本在「直连 Session」与
+  「经 Kernel」两条路径上 `ok/code/op/out/err/value` 必须逐字段相同，
+  `Out[n]` 编号也必须同步（`t/35` 十个样本对账）。
+
+**V-183**：`Policy` 由内核强制执行，**前端只能收窄**（0.76.0）：
+
+- 字段：`allow-source` / `allow-exec`（内外**与**）、`read-only`（内外**或**）、
+  `root`（更窄者胜；越界直接 403）、`allow-ops`（都非空取交集）、
+  `limits`（内层同名键覆盖）。
+- `profile` 只是**日志标签**（`local` / `agent` / `analyst`），不参与判定 ——
+  加新 profile 不该在 Kernel 里加 `when` 分支。
+- `root` 的包含判断是**词法**的（绝对化 + 分隔符边界 + Windows 小写化），
+  不用 `IO::Path.contains`（它按真实路径解析，路径不存在即返回 False，
+  策略判定不该依赖目录存在）；符号链接逃逸仍由 `Sys.resolve` 负责（V-201）。
+- 拒绝路径**不推进** `Out[n]`、不写 `@!out`（`t/35` 断言 `index` 不变）。
+
+> `DisplayBundle`（V-184）、人机能力矩阵（V-185）、Agent 协议 v2（V-186）
+> 分别随 0.77 / 0.78 落地，本版不写进验收。
+
+---
+
 ## 4. Sys API（V-20x）
 
 **V-201**：路径一律 `IO::Path`，不自建 `Platform::Path`。
@@ -971,4 +1005,7 @@ exec 白名单的绝对路径必须 canonicalize 后精确匹配，不能只比 
 - `t/34`：用户层命令（V-178…V-181）与 P0 三处订正：选项补全、`doc` 零 EVAL、
   目录栈、会话日志；反向断言覆盖「日志不含 ANSI」「未绑定键必须失败」
   「`doc 1+1` / `doc a;rm -rf` 必须失败」。
+- `t/35`：内核与前端（V-182 / V-183）：双路径逐字段对账、策略拒绝不推进
+  `Out[n]`、前端不能放宽策略、root 越界 403、`op` 通道 501、
+  以及 `bin/rakuish` 的静态断言（不得直连 `eval-line`）。
 - 每个条款有对应断言；正向（必须含 Y）与反向（不得含 X）成对出现。
