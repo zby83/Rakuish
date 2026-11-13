@@ -81,9 +81,14 @@ tty-exec('rakupp')                  # Raku 原生（DSL）
   `LEAVE` 关闭 tap 恢复默认行为。0.72.3 用真 PTY 回归把这条契约钉住
   （[ADR-0009](ADR-0009-tty-exec-sigint-contract.md) / SPEC V-173），
   实测 `LEAVE` 后默认处理器确实恢复；0.72.4 在同一 `LEAVE` 里加了宿主
-  termios 快照恢复（V-174），SIGINT 归属逻辑本身未改。
-- 不做 `tcsetpgrp` / 进程组切换：Raku 没有跨平台稳定的 job control，
-  且本地单连接 REPL 不需要。
+  termios 快照恢复（V-174）。
+- **0.73.0 起 POSIX 上改为进程组交接**（[ADR-0010](ADR-0010-job-control-feasibility.md) §6 /
+  SPEC V-175）：`posix_spawnp(SETPGROUP)` + `tcsetpgrp` 让子进程成为终端
+  前台，Ctrl-C 由终端驱动直接投给它，父进程收不到；上面的 SIGINT tap 只
+  保留在 spawn 与切前台之间的微秒级窗口。Windows 与降级路径仍走本节原方案。
+- 仍然**不做**完整的 job control：没有 `&` / `jobs` / `fg` / `bg` / Ctrl-Z
+  作业管理。Raku 没有跨平台稳定的 job control，本地单连接 REPL 也不需要
+  shell 语法（与 V-90x 一致）。
 
 已知边界：`CLIInput` 的 `start-parser` 在 `leave-raw-mode` 后可能仍有
 一次挂起的 `$*IN.read(1)`。理论上它会与子进程争抢第一个按键；0.70 的

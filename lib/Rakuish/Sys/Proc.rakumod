@@ -15,6 +15,10 @@ unit class Rakuish::Sys::Proc;
 
 use Rakuish::Result;
 use Terminal::API;
+# 0.73.0：`tty-exec` 的进程组交接（NativeCall / ADR-0010）。
+# native 符号是**调用时**解析的，Windows 上加载本模块不会碰 libc ——
+# 那条路径由 `$*DISTRO.is-win` 挡在所有调用之前。
+use Rakuish::Sys::PosixSpawn;
 
 # ── 宿主 termios 快照（0.72.4 / ADR-0009 修订）────────────────────────
 # `tty-exec` 把宿主 TTY 的三条 fd 直接 bind 给子进程。子进程（vim / less /
@@ -283,18 +287,43 @@ method tty-exec(Str $exe, *@args,
     my %child-env = %env.elems ?? %env.Hash !! %*ENV.Hash;
 
     # 0.72.4：交接前保存宿主 termios。此刻 prompt() 已 leave-raw-mode，
-    # 取到的是规范态；必须在 bind-stdin 之前，否则存的是子进程污染态。
+    # 取到的是规范态；必须在把终端交出去之前取，否则存的是子进程污染态。
     # 正常路径显式恢复一次（让 Result 拿到准确标记），LEAVE 幂等兜底
     # 异常 / 早退路径；全部走 try，快照失败绝不毁掉直通本身。
     my $tty-fd = (try { $*IN.native-descriptor } // -1);
     my $term-saved = self.termios-snapshot($tty-fd);
     my Bool $term-restored = False;
     my $sig-tap;
-    # LEAVE 是块级 phaser：非 TTY 守卫在方法开头抛异常时同样会触发，
-    # 此时 $term-saved 还是类型对象。先判 .defined 短路、再整体包 try，
-    # 绝不让恢复动作覆盖原本的 X::Rakuish::Unsupported 异常消息。
+
+    # 0.73.0：进程组交接状态（V-175 / ADR-0010）。
+    # $jc-active 的含义是「本次真的把子进程放进独立进程组**并且**切了前台」，
+    # 任何一步失败都置 False 并把原因写进 $jc-reason —— 不假装成功。
+    my Bool $jc-active   = False;
+    my Bool $fg-restored = False;
+    my Int  $my-pgid     = 0;
+    my Int  $child-pgid  = 0;
+    my Any  $ttou-old    = Nil;
+    my Str  $jc-reason   = '';
+    my Bool $need-chdir  = False;
+    my Bool $spawned     = False;
+
+    my Str $run-err = '';
+    my Int $code = 127;
+    my Int $sig  = 0;
+
+    # LEAVE 是块级 phaser：非 TTY 守卫在方法开头抛异常时同样会触发，此时
+    # 各状态还是类型对象。所有恢复动作都用 .defined / 布尔短路兜住，绝不
+    # 让恢复动作覆盖原本的 X::Rakuish::Unsupported 异常消息。
+    # 顺序有讲究：前台还给宿主 → 还原 SIGTTOU → 恢复 termios。termios 用
+    # DRAIN 会丢弃排队输入，在后台做既无意义又容易踩 SIGTTOU。
     LEAVE {
         try { $sig-tap.close } if $sig-tap.defined;
+        try {
+            if $jc-active && !$fg-restored {
+                $fg-restored = Rakuish::Sys::PosixSpawn::set-foreground($tty-fd, $my-pgid);
+            }
+        }
+        try { Rakuish::Sys::PosixSpawn::restore-sigttou($ttou-old) };
         try {
             $term-restored = self.termios-restore($term-saved, $tty-fd)
                 if $term-saved.defined && !$term-restored;
@@ -305,40 +334,128 @@ method tty-exec(Str $exe, *@args,
     try { $*OUT.flush };
     try { $*ERR.flush };
 
-    my $proc = Proc::Async.new($exe, |@args);
-    my Str $bind-err = '';
-    {
-        CATCH { default { $bind-err = .message } }
-        $proc.bind-stdin($*IN);
-        $proc.bind-stdout($*OUT);
-        $proc.bind-stderr($*ERR);
-    }
-    if $bind-err.chars {
-        $term-restored = self.termios-restore($term-saved, $tty-fd)
-            if $term-saved.defined;
-        return Result.new(:!ok, :code(127), :op($op),
-                          :err('TTY 绑定失败: ' ~ $bind-err),
-                          :value({ exe => $exe, argv => @args.List, tty => False,
-                                   termios-restored => $term-restored }));
-    }
-
-    # 等待期间吞掉父进程的 SIGINT：Ctrl-C 属于前台子进程，不能把宿主
-    # REPL 一起带走。LEAVE 关闭 tap 后恢复默认行为。
-    $sig-tap = try { signal(SIGINT).tap(-> $ { }) };
-
     my Instant $t0 = now;
-    my $p = Nil;
-    my Str $run-err = '';
-    {
-        CATCH { default { $run-err = '子进程启动失败: ' ~ .message } }
-        my $promise = $proc.start(:cwd($child-cwd), :ENV(%child-env));
-        $p = await $promise;     # 故意不设超时：交互时长由用户决定
+
+    # ── 路径选择（V-175）────────────────────────────────────────────
+    # POSIX 上优先用 posix_spawnp 做进程组交接；只有「能力确实缺失」才降级
+    # 回 Proc::Async（父子同组 + SIGINT tap），并在 value 里如实标记原因。
+    if !$*DISTRO.is-win {
+        $need-chdir = $child-cwd ne $*CWD.Str;
+        if $need-chdir {
+            # 相对路径 / 冗余分隔符不该触发 chdir 动作，先做一次绝对化比较。
+            my Str $abs-want = (try { $child-cwd.IO.absolute.Str }) // $child-cwd;
+            my Str $abs-now  = (try { $*CWD.absolute.Str }) // $*CWD.Str;
+            $need-chdir = $abs-want ne $abs-now;
+        }
+        if $need-chdir
+           && !(try { Rakuish::Sys::PosixSpawn::addchdir-available } // False) {
+            $jc-reason = 'posix_spawn_file_actions_addchdir_np 不可用'
+                       ~ '（glibc < 2.29 / macOS < 10.15），无法在 spawn 时切换 cwd';
+        }
+        else {
+            $jc-active = True;
+        }
+    }
+    else {
+        $jc-reason = 'Windows 没有 POSIX 前台进程组，Ctrl-C 由 SIGINT tap 兜住';
+    }
+
+    # ── POSIX：进程组交接 ───────────────────────────────────────────
+    if $jc-active {
+        # 交接后父进程就是后台进程，tcsetpgrp 会吃 SIGTTOU —— 必须**真**
+        # SIG_IGN。用 Raku 的 signal().tap 是捕获语义，会让恢复那次调用
+        # 返回 ENOTTY（ADR-0010 §2.3）。
+        $ttou-old = Rakuish::Sys::PosixSpawn::ignore-sigttou();
+        $my-pgid  = Rakuish::Sys::PosixSpawn::group-of(0);
+
+        # 交接窗口（spawn 之后、切前台之前）前台仍是父进程组，用户此刻按
+        # Ctrl-C 会打到宿主。先挂 tap 兜住，切前台成功后立刻摘掉 —— 正常
+        # 运行期间**不依赖** tap，那只是这个微秒级窗口的保险。
+        $sig-tap = try { signal(SIGINT).tap(-> $ { }) };
+
+        my $sp = try {
+            Rakuish::Sys::PosixSpawn::spawn-in-group(
+                $exe, @args.List, %child-env, $child-cwd, $need-chdir)
+        };
+
+        if !$sp.defined {
+            # NativeCall 完全不可用（异常）：退回原路径，行为等同 0.72.x。
+            $jc-active = False;
+            $jc-reason = 'posix_spawn 不可用，已回退到 Proc::Async（同组语义）';
+        }
+        elsif $sp<rc> == 0 {
+            $spawned    = True;
+            $child-pgid = Rakuish::Sys::PosixSpawn::group-of($sp<pid>.Int);
+            if $child-pgid > 0
+               && Rakuish::Sys::PosixSpawn::set-foreground($tty-fd, $child-pgid) {
+                try { $sig-tap.close };
+                $sig-tap = Nil;
+            }
+            else {
+                # 切前台失败：保留 SIGINT tap 兜住宿主，如实退回同组语义。
+                $jc-active = False;
+                $jc-reason = 'tcsetpgrp 失败，Ctrl-C 仍会打到整个进程组';
+            }
+            my %w = Rakuish::Sys::PosixSpawn::wait-exit($sp<pid>.Int);
+            $sig  = %w<sig>.Int;
+            $code = %w<signaled> ?? (128 + $sig) !! (%w<reaped> ?? %w<exit>.Int !! 1);
+        }
+        else {
+            $spawned = True;              # 已尝试启动，不再回退重跑
+            $code = 127;
+            my Int $rc = $sp<rc>.Int;
+            $run-err = $rc == 2
+                ?? "子进程启动失败: 找不到可执行文件 $exe"
+                !! "子进程启动失败: posix_spawnp rc=$rc（阶段 $sp<stage>）";
+        }
+    }
+
+    # ── 老路径：Proc::Async（Windows / 降级）────────────────────────
+    if !$spawned {
+        my $proc = Proc::Async.new($exe, |@args);
+        my Str $bind-err = '';
+        {
+            CATCH { default { $bind-err = .message } }
+            $proc.bind-stdin($*IN);
+            $proc.bind-stdout($*OUT);
+            $proc.bind-stderr($*ERR);
+        }
+        if $bind-err.chars {
+            $term-restored = self.termios-restore($term-saved, $tty-fd)
+                if $term-saved.defined;
+            return Result.new(:!ok, :code(127), :op($op),
+                              :err('TTY 绑定失败: ' ~ $bind-err),
+                              :value({ exe => $exe, argv => @args.List, tty => False,
+                                       termios-restored => $term-restored,
+                                       job-control => False,
+                                       'job-control-reason' => $jc-reason,
+                                       'fg-restored' => False, pgid => 0 }));
+        }
+
+        # 等待期间吞掉父进程的 SIGINT：Ctrl-C 属于前台子进程，不能把宿主
+        # REPL 一起带走。LEAVE 关闭 tap 后恢复默认行为。
+        $sig-tap = try { signal(SIGINT).tap(-> $ { }) };
+
+        my $p = Nil;
+        {
+            CATCH { default { $run-err = '子进程启动失败: ' ~ .message } }
+            my $promise = $proc.start(:cwd($child-cwd), :ENV(%child-env));
+            $p = await $promise;         # 故意不设超时：交互时长由用户决定
+        }
+        $code = $p.defined ?? ($p.exitcode // 1) !! 127;
+        $sig  = $p.defined ?? ($p.signal // 0) !! 0;
+    }
+
+    # 前台还给宿主（POSIX 分支）。放在 termios 恢复之前：DRAIN 会丢弃排队
+    # 输入，而且后台进程改终端属性会踩 SIGTTOU。
+    if $jc-active && !$fg-restored {
+        $fg-restored = Rakuish::Sys::PosixSpawn::set-foreground($tty-fd, $my-pgid);
     }
     $term-restored = self.termios-restore($term-saved, $tty-fd)
         if $term-saved.defined;
+
     my Duration $d = now - $t0;
-    my Int $code = $p.defined ?? ($p.exitcode // 1) !! 127;
-    my Bool $ok = $p.defined && $code == 0 && !$run-err.chars;
+    my Bool $ok = $code == 0 && !$run-err.chars;
 
     # 子进程输出不进 Result（无法捕获，也不该伪造）。只给一行交接摘要，
     # 前导换行把光标从嵌套 REPL 的任意列拉回行首。
@@ -349,12 +466,16 @@ method tty-exec(Str $exe, *@args,
                tty       => True,
                timed-out => False,
                exit      => $code,
-               signal    => ($p.defined ?? ($p.signal // 0) !! 0),
+               signal    => $sig,
                elapsed   => ~$d,
-               termios-restored => $term-restored;
+               termios-restored => $term-restored,
+               job-control      => so $jc-active,
+               fg-restored      => $fg-restored,
+               pgid             => $child-pgid;
+    %info<job-control-reason> = $jc-reason if $jc-reason.chars;
 
     Result.new(:$ok, :$code, :op($op),
-               :out($p.defined ?? $summary !! ''),
+               :out($run-err.chars ?? '' !! $summary),
                :err($run-err), :value(%info), :elapsed($d))
 }
 

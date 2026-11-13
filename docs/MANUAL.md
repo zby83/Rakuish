@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**0.72.6**（API v3）
+适用版本：**0.73.0**（API v3）
 
 本文是使用手册；规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
 [`HANDOFF.md`](../HANDOFF.md)。Rakuish 不是 bash 兼容层：**命令是 Raku，
@@ -400,10 +400,19 @@ tty-exec('rakupp');             # Raku 原生入口，表达式里可用
 ```
 
 - stdin / stdout / stderr 直接绑定当前 TTY，子进程输出**实时可见**；
-- **没有超时**，由子进程的 `exit` / Ctrl-C 决定何时回来；父进程在等待期间
-  吞掉 SIGINT，不会跟着一起退出。0.72.3 用真 PTY 回归钉住了这条契约：
+- **没有超时**，由子进程的 `exit` / Ctrl-C 决定何时回来。0.73.0 起在 POSIX
+  上做**进程组交接**：子进程自成一组并成为终端前台，Ctrl-C 由终端驱动直接
+  投给它，父进程根本收不到（V-175 / [ADR-0010](ADR-0010-job-control-feasibility.md)）。
+  之前的「父进程临时吞 SIGINT」只保留在 spawn 与切前台之间的微秒级窗口，
+  Windows 与降级路径仍走那套。0.72.3 用真 PTY 回归钉住的契约不变：
   子进程退出、宿主存活、下一格仍可输入求值、之后 Ctrl-C 仍是输入中断
   （V-173 / [ADR-0009](ADR-0009-tty-exec-sigint-contract.md)）；
+- 进程组交接带来的实际差别：子进程执行 `kill(0, SIGTERM)`（对自己所在
+  进程组发信号，现实中清理进程组的工具会这么做）**不再打死宿主 REPL**；
+  `Result.value<job-control>` / `<fg-restored>` / `<pgid>` 可查。
+  `cwd` 与当前目录不同时依赖 `posix_spawn_file_actions_addchdir_np`
+  （glibc ≥ 2.29 / macOS 10.15+），缺失则降级回同组语义并标
+  `job-control=False` + `job-control-reason`；
 - 0.72.4 起，交接前保存宿主 termios，子进程退出（含非零 / 被信号打断）后
   自动恢复，子进程留下的 raw mode 不会固化到下一轮 prompt；
   `Result.value<termios-restored>` 标记成败（V-174 / ADR-0009 §0）；
@@ -954,7 +963,10 @@ raku bin/rakuish-agent --root /work --token SECRET --mode tcp --serve --worker
   回退到原生 `CLIInput`，此时 Ctrl-C 退回「abort == EOF」的 0.70 行为
 - `tty-exec` / `! --tty` 的输出不可捕获、不进 `_` / `Out[n]`；没有超时保护，
   必须自己结束子进程；不自动探测交互式程序，Agent 不开放该入口（V-167 / ADR-0007）
-- `tty-exec` 期间 Ctrl-C 的归属契约见 V-173 / ADR-0009：不做进程组切换；
+- `tty-exec` 期间 Ctrl-C 的归属契约见 V-173 / ADR-0009：0.73.0 起 POSIX 上
+  已做进程组交接（V-175），不再依赖「父进程吞 SIGINT」；终止符仍是窗口内
+  的 tap 与 Windows 老路径。**不做** `&` / `jobs` / `fg` / `bg` / Ctrl-Z
+  作业管理 —— Ctrl-Z 会把子进程停住而 REPL 等在那儿，这是明确划出范围外的；
   termios 快照 0.72.4 起已实现（V-174），canonical 基线的位图回归见 `t/31`，
   Windows 控制台模式在 ConPTY / conhost 下由 `tools/tty-termios-win.py` 自查
   （0.72.5，`503 → 1008 → 503`）；

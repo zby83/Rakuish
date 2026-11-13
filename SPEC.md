@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.72.6）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.73.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -488,9 +488,13 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
   `X::Rakuish::Unsupported`，`Session` 收敛成 `code=127` 的失败 Result，
   不污染 V-116 的管道纯净输出。`cwd` 仍经 `Sys.resolve` root 校验、
   `env` 仍是会话 Hash。
-- 父进程在等待期间临时吞掉 SIGINT，Ctrl-C 归前台子进程；`LEAVE` 恢复默认。
-  行编辑器 `prompt()` 返回时已 `leave-raw-mode`，无需手工改终端模式。
-  中断期间的完整契约与真 PTY 回归见 **V-173 / ADR-0009**（0.72.3）。
+- Ctrl-C 归属：0.73.0 起 POSIX 上用**进程组交接**（`posix_spawnp`
+  `SETPGROUP` + `tcsetpgrp`）让子进程成为终端前台，Ctrl-C 由终端驱动直接
+  投给它，父进程收不到；`SIGINT tap` 只保留在 spawn 与切前台之间的
+  微秒级窗口。Windows 与降级路径仍是「父进程临时吞 SIGINT」（见
+  **V-175 / ADR-0010**）。行编辑器 `prompt()` 返回时已 `leave-raw-mode`，
+  无需手工改终端模式。中断期间的完整契约与真 PTY 回归见
+  **V-173 / ADR-0009**（0.72.3）。
 - 默认 `!` 的捕获 / 截断 / 30s 超时 / `Result.value` 语义**一字未改**；
   `code=124` 的失败格提示改用 `tty-exec(...)`。
 - Agent op 白名单不暴露 `tty_exec`；不自动探测交互式程序、不捕获交互式输出、
@@ -601,14 +605,14 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
 - 实现不变：`Sys::Proc.tty-exec` 的 `signal(SIGINT).tap(-> $ { })` +
   `LEAVE` 这一对行为已满足契约（0.72.2 实测）。本版只把契约钉成断言，
   **不改产品代码**。
-- 回归用「`start_new_session` + `killpg(pgrp, SIGINT)`」模拟真实终端的
-  前台进程组信号；**不**往 PTY 里写 `\x03` 字节——`pty.openpty()` 的
-  slave 不是 controlling terminal 且 raw 模式关了 `ISIG`，字节不会变成
-  SIGINT，测出来的失败是驱动假象（ADR-0009 §3）。
-- **边界**：不做 `setpgid` / `tcsetpgrp` / job control（ADR-0007 §3.3）；
-  子进程忽略 SIGINT 时 `tty-exec` 仍按无超时边界一直等；不承诺求值中
-  SIGINT 的 Rakudo 默认行为；Windows 无 pty 时整段跳过。终端状态恢复
-  0.72.4 起单独由 V-174 覆盖（0.72.3 曾误判为「本驱动不可观测」）。
+- 回归用「`start_new_session` + `killpg(pgrp, SIGINT)`」模拟前台进程组。
+  **0.73.0 起改为真终端路径**（`pty.fork` + 写 `\x03`）：进程组交接落地后，
+  那个模拟写法不再成立 —— 切组后信号打不到子进程（见 V-175）。
+- **边界**：0.72.3 当时不做 `setpgid` / `tcsetpgrp`；**该边界已由 V-175
+  在 0.73.0 解除**（POSIX-only）。仍不做 `&` / `jobs` / `fg` / `bg` /
+  Ctrl-Z 作业管理。子进程忽略 SIGINT 时 `tty-exec` 仍按无超时边界一直等；
+  不承诺求值中 SIGINT 的 Rakudo 默认行为；Windows 无 pty 时整段跳过。
+  终端状态恢复 0.72.4 起单独由 V-174 覆盖（0.72.3 曾误判为「本驱动不可观测」）。
 - 测试：`t/30-tty-exec-sigint.t`（Linux/WSL 真 PTY，5 条契约断言；
   Windows skip）、`tools/tty-check.py` 增 2 项。
 
@@ -629,7 +633,7 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
   Windows `GetConsoleMode` / `SetConsoleMode` 均已封装，不重写 NativeCall。
 - `Result.value<termios-restored>` 如实标记恢复成败；快照不可用
   （非 TTY / API 失败 / 子类注入）时**不阻断直通**，只标 `False`。
-- **边界**：不猜测子进程改了哪些位，整份配置恢复；不做进程组切换。
+- **边界**：不猜测子进程改了哪些位，整份配置恢复。
 - Windows 无 POSIX termios，走 `GetConsoleMode` / `SetConsoleMode`。
   0.72.5 用真 ConPTY 实测通过：输入模式 `503` → 子进程 `make-raw` 后
   `1008` → 返回后 `503`（`termios-restored=True`），关掉快照的对照保持
@@ -638,6 +642,44 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
 - 测试：`t/31-tty-termios.t`（canonical 基线 PTY，13 断言：正常恢复 /
   注入禁用快照的对照证明污染真实发生 / 非零退出路径 LEAVE 兜底；
   Windows 只跑 2 条非 TTY 退化断言）。
+
+**V-175**：`tty-exec` 的 POSIX 进程组交接（0.73.0，
+[ADR-0010](docs/ADR-0010-job-control-feasibility.md) §6）：
+
+- 背景：0.72.x 用 `Proc::Async` 起子进程，父子**同属一个进程组**，
+  靠父进程临时吞 SIGINT 保命。后果是子进程一句 `kill(0, SIGTERM)`
+  （现实中清理进程组的工具会这么做）会把宿主 REPL 一起打死 —— 真 PTY
+  实测 `alive=False`。而 POSIX 只允许父进程对**尚未 exec** 的子进程
+  `setpgid`，`Proc::Async` 交出 pid 时子进程早已 exec（实测 60/60 失败、
+  `EACCES`），所以只能在 spawn 时定组。
+- 实现：POSIX 上改用 `posix_spawnp` + `POSIX_SPAWN_SETPGROUP(0)`
+  （新模块 `Rakuish::Sys::PosixSpawn`），spawn 后 `tcsetpgrp(0, child-pgid)`
+  把终端前台交给子进程；`waitpid` 自己回收并解出 `exit` / `sig`。
+  返回时把前台还给宿主，再恢复 termios。
+- **SIGTTOU 必须真 `SIG_IGN`**（`signal(2)` + handler `(void*)1`），并在
+  `LEAVE` 还原旧 handler。用 Raku 的 `signal(SIGTTOU).tap` 是捕获语义，
+  会让恢复那次 `tcsetpgrp` 返回 `ENOTTY`（ADR-0010 §2.3 实测）。
+- SIGINT tap 缩到**交接窗口**（spawn 后、切前台前）：那段时间前台仍是父组，
+  不兜住会被 Ctrl-C 带走；切前台成功立即关闭。正常运行**不依赖**该 tap。
+- `cwd`：`posix_spawn` 无 cwd 参数，用
+  `posix_spawn_file_actions_addchdir_np`；与当前目录相同的请求直接跳过该动作。
+  符号不可用（glibc < 2.29 / macOS < 10.15）时**降级**回 `Proc::Async`，
+  `value<job-control>=False` 且写 `value<job-control-reason>`，
+  **绝不改父进程 `chdir`**。
+- 状态映射：`WIFSIGNALED` → `code = 128 + sig`；`posix_spawnp` 返回
+  `ENOENT(2)` → `code=127`；`waitpid` 拿不到状态 → `code=1`（不谎报成功）。
+- `Result.value` 新增 `job-control` / `job-control-reason` / `fg-restored` /
+  `pgid`；原有 `exit` / `signal` / `elapsed` / `termios-restored` 语义不变。
+- **边界**：只做进程组交接。不做 `&` 后台、`jobs` / `fg` / `bg`、Ctrl-Z
+  作业管理（那是 shell 语法，需另立议题，且与 V-90x「不引 bash 语法」冲突）；
+  不做信号转发（SIGWINCH 由子进程组自己处理）；不做孙进程树回收（V-905）。
+  Ctrl-Z 会把子进程停住而 REPL 等在那儿 —— 这是明确划出去的已知行为。
+- Windows 无 POSIX 前台进程组（`CTRL_C_EVENT` 不能投递给进程组，属 MSDN
+  明确语义），走老路径，`value<job-control>=False` 并带原因。
+- 测试：`t/32-job-control.t`（真 `pty.fork` controlling terminal，11 断言：
+  自成一组 / 拿到前台 / 退出码与信号码映射 / cwd 动作 / `kill(0)` 不波及
+  宿主 / Ctrl-C 只投给前台组 / 前台收回；Windows skip）。
+  `t/30` 的驱动同步改用真终端路径（`pty.fork` + 写 `\x03`）。
 
 **V-126**：REPL 对常见返回值做 shell 习惯的展示，而不是一律 `.raku`:
 
@@ -800,7 +842,7 @@ exec 白名单的绝对路径必须 canonicalize 后精确匹配，不能只比 
 | V-902 | `%magic` 分流、auto-shell 回退、反引号 shellq | 已删除（Phase 3） |
 | V-903 | glob 转义、brace 嵌套等剩余完整语法 | 已实现（0.65，V-153）；Shell 薄层文件名参数仍只展开 `* ?` |
 | V-904 | `class` / `role` / `grammar` 的跨格持久 | 已实现（0.65，V-153）；类型对象身份不跨格 |
-| V-905 | worker 派生孙进程的强杀、跨连接状态共享、可恢复/事务一致性游标 | 不做（无 job object / 进程组；见 V-158、V-159 边界） |
+| V-905 | worker 派生孙进程的强杀、跨连接状态共享、可恢复/事务一致性游标 | 不做（worker 仍不引入 job object / 进程树跟踪；`tty-exec` 的进程组交接只覆盖前台交接，见 V-175） |
 | V-906 | 持久求值器 / 常驻编译单元 | 不做（现有声明缓存已覆盖主要场景；换底座须独立 ADR，且仍禁止历史重放） |
 | V-907 | CSV 方言参数 | 已实现（0.69，V-162 / ADR-0006 §2）；不做编码 / 多行字段精细控制 |
 | V-908 | SQL AST 级补全 | 不做（ADR-0006 §4）：不引解析器依赖，启发式已覆盖主要场景 |
@@ -817,8 +859,10 @@ exec 白名单的绝对路径必须 canonicalize 后精确匹配，不能只比 
 - `python3 tools/tty-check.py`（Linux / WSL）：真 PTY 交互自检，覆盖 banner、
   彩色 prompt、Vi 徽标、Tab / SQL 补全、describe、Ctrl-C 中断后继续求值、
   嵌套 REPL 的 TTY 直通，以及 `tty-exec` 期间前台进程组 SIGINT 的归属
-  （ADR-0009，22 项）；`t/27-interrupt.t` / `t/30-tty-exec-sigint.t` 在
-  Linux/WSL 也跑真 PTY 断言。
+  （ADR-0009，22 项）；`t/27-interrupt.t` / `t/30-tty-exec-sigint.t` /
+  `t/32-job-control.t` 在 Linux/WSL 也跑真 PTY 断言。
 - `t/28` / `t/29`：PTY 捕获与能力探测双平台回归；`t/29` 用子类注入
   「不支持 PTY」的失败路径，不需要真的安装旧 Rakudo。
+- `t/32`：进程组交接（V-175）的真 controlling terminal 回归，Windows
+  整段 skip（POSIX-only）。
 - 每个条款有对应断言；正向（必须含 Y）与反向（不得含 X）成对出现。

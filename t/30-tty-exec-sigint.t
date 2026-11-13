@@ -5,12 +5,13 @@ use Test;
 # 30-tty-exec-sigint.t —— `tty-exec` 期间 Ctrl-C 的归属契约
 # （0.72.3 / ADR-0009 / SPEC V-173）。
 #
-# 为什么不是往 PTY 里写 \x03：
-#   pty.openpty() 的 slave 不是 controlling terminal，tty.setraw() 又关掉
-#   ISIG；\x03 只是普通字节，子进程不会收到 SIGINT（只开 ISIG 也没用，
-#   没有前台进程组可投递）。所以驱动给 rakuish 设 start_new_session，
-#   再用 killpg(pgrp, SIGINT) 精确模拟真终端发给前台进程组的信号。
-#   产品侧被验证的仍是 Sys::Proc.tty-exec 的 signal(SIGINT).tap + LEAVE。
+# 0.73.0 起这里改用 `pty.fork()` + 写 `\x03`：它是**真的 controlling
+# terminal**（setsid + TIOCSCTTY），行规程会把 `\x03` 解释成 SIGINT 并投递给
+# **前台进程组** —— 也就是 tty-exec 期间那个独立子进程组（V-175 / ADR-0010）。
+# 之前的写法是 openpty + Popen + killpg(父进程组) 的**模拟**：父子同组时凑巧
+# 等价，切组后信号就打不到子进程了，所以必须换成真实路径。
+# 实测依据：tty-exec 期间子进程读到的是 canonical（ISIG=1 ICANON=1 ECHO=1），
+# 行编辑器在 prompt() 返回时已经 leave-raw-mode，所以 `\x03` 有效。
 #
 # Windows 无 pty 模块，整段 skip（非 TTY 守卫由 t/26 覆盖）。
 
@@ -47,7 +48,7 @@ if $pty-ok && $py eq 'ok' {
     # 驱动只往 stdout 打 PROBE 行；PTY 的原始字节留在内存里判定。
     $driver.spurt(q:to/PYTHON/);
         import fcntl, os, pty, re, select, signal, struct
-        import subprocess, sys, termios, time, tty
+        import sys, termios, time
 
         root, raku, child_rel = sys.argv[1], sys.argv[2], sys.argv[3]
         home = '/tmp/rakuish-sigint-%d' % os.getpid()
@@ -60,15 +61,27 @@ if $pty-ok && $py eq 'ok' {
             PATH=os.path.dirname(raku) + ':' + env.get('PATH', ''),
         )
 
-        master, slave = pty.openpty()
-        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 24, 110, 0, 0))
-        tty.setraw(slave)
-        proc = subprocess.Popen(
-            [raku, '-Ilib', 'bin/rakuish'], cwd=root, env=env,
-            stdin=slave, stdout=slave, stderr=slave, close_fds=True,
-            start_new_session=True,
-        )
-        os.close(slave)
+        # pty.fork 让子进程成为 session leader 并持有 controlling terminal；
+        # 这是 tcsetpgrp / 前台进程组语义成立的前提，也是 \x03 能变成信号的前提。
+        os.chdir(root)
+        pid, master = pty.fork()
+        if pid == 0:
+            os.execve(raku, [raku, '-Ilib', 'bin/rakuish'], env)
+        fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack('HHHH', 24, 110, 0, 0))
+
+        exit_state = {'code': None}
+
+        def poll():
+            if exit_state['code'] is not None:
+                return exit_state['code']
+            wpid, status = os.waitpid(pid, os.WNOHANG)
+            if wpid == 0:
+                return None
+            try:
+                exit_state['code'] = os.waitstatus_to_exitcode(status)
+            except ValueError:
+                exit_state['code'] = -1
+            return exit_state['code']
 
         raw = bytearray()
         esc = b''
@@ -145,16 +158,16 @@ if $pty-ok && $py eq 'ok' {
             send(cmd, 1.0)
             probe['nested_ready'] = 1 if wait_for('NESTED-READY tty=True', 20) else 0
 
-            # The real terminal would send SIGINT to the foreground pgrp.
+            # 真终端路径：写 \x03，行规程把它变成 SIGINT 投给前台进程组。
             try:
-                os.killpg(os.getpgid(proc.pid), signal.SIGINT)
+                os.write(master, b'\x03')
                 probe['signal_sent'] = 1
-            except ProcessLookupError:
+            except OSError:
                 probe['signal_sent'] = 0
-            pump(1.8)
+            pump(2.0)
             probe['child_sigint'] = 1 if has('NESTED-SIGINT') else 0
             probe['handoff'] = 1 if (has('\u21a9') or has('已退出')) else 0
-            probe['host_alive'] = 1 if proc.poll() is None else 0
+            probe['host_alive'] = 1 if poll() is None else 0
 
             before = prompts()
             send('40 + 2\n', 1.2)
@@ -167,13 +180,19 @@ if $pty-ok && $py eq 'ok' {
 
             send('exit\n', 1.0)
         pump(0.5)
-        if proc.poll() is None:
-            proc.send_signal(signal.SIGTERM)
+        if poll() is None:
             try:
-                proc.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-        probe['clean_exit'] = 1 if proc.returncode == 0 else 0
+                os.kill(pid, signal.SIGTERM)
+                pump(0.6)
+            except ProcessLookupError:
+                pass
+            if poll() is None:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                poll()
+        probe['clean_exit'] = 1 if poll() == 0 else 0
         os.close(master)
         for k, v in probe.items():
             print('PROBE %s=%s' % (k, v))

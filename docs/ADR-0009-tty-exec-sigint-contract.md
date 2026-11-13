@@ -3,7 +3,9 @@
 - **日期**：2026-11-13
 - **对象**：`main` @ 0.72.2 → 0.72.3
 - **状态**：已接受（0.72.3 决策 + 回归，未改产品代码）；0.72.4 订正了
-  termios 相关边界并实现快照恢复，见 §0
+  termios 相关边界并实现快照恢复，见 §0；**§2 D1「不做进程组切换」已于
+  0.73.0 被 [ADR-0010](ADR-0010-job-control-feasibility.md) §6 取代**
+  （POSIX-only，选项 A 实施），本文其余契约不变
 - **输入**：《Rakuish 终端层（TTY / PTY）补齐方案》§2「仍未做」/ §5 阶段 3 /
   §5 测试清单末项；《Rakuish 0.72.1 剩余问题与改进任务书》L3；
   [ADR-0007](ADR-0007-tty-passthrough.md) §3.3、[ADR-0008](ADR-0008-input-interrupt-sql-forms.md) §3.1
@@ -50,6 +52,11 @@
 ## 2. 决策
 
 ### D1：维持「不做进程组切换」的否决
+
+> **⚠ 0.73.0 起本决策已失效。** 可行性评估（ADR-0010）证明可以只换
+> `tty-exec` 的 spawn 路径（`posix_spawnp` + `SETPGROUP` + `tcsetpgrp`）
+> 而不碰 shell 语法，用户选了选项 A 并实施（V-175）。下文保留为当时的
+> 决策记录；D2 的「用 `\x03` 模拟」也被 0.73.0 的真终端路径取代。
 
 不引入 `setpgid` / `tcsetpgrp` / `fg` / `bg`。理由沿用 ADR-0007 §3.3 与
 补齐方案 §0：Raku 没有跨平台稳定的 job control，本地单连接 REPL 不需要，
@@ -123,10 +130,11 @@ termios 观测（0.72.4 修订）：`ICANON / ECHO / ISIG` 在上述 raw 驱动�
 - **0.72.4 起做** termios 快照恢复（订正 0.72.3 的错误边界）：`tty-exec`
   在 `bind-stdin` 之前存一份宿主配置，正常路径与 `LEAVE` 幂等恢复；
   `Result.value<termios-restored>` 如实标记成败，快照不可用不阻断直通。
-  仍**不**由父进程猜测子进程改了哪些位，也不做进程组切换。见 SPEC V-174。
-- **不做** SIGINT 归属的精确化：父子同组意味着信号同时到达；若子进程忽略
-  SIGINT，`tty-exec` 仍会一直等（ADR-0007 §3.4 的无超时边界不变），由用户
-  自行结束。
+  仍**不**由父进程猜测子进程改了哪些位。见 SPEC V-174。进程组切换自
+  0.73.0 起由 ADR-0010 §6 / SPEC V-175 另行实施。
+- **不做** SIGINT 归属的精确化：0.72.3 时父子同组意味着信号同时到达（0.73.0
+  的进程组交接已改变这一点，见 V-175）；但子进程忽略 SIGINT 时 `tty-exec`
+  仍会一直等（ADR-0007 §3.4 的无超时边界不变），由用户自行结束。
 - **不承诺** kill 孙进程（B / V-905 仍是后续项）、不承诺求值中 SIGINT 的
   Rakudo 默认行为（V-168）。
 - Windows 原生无 `pty` 模块，真 PTY 回归只在 Linux/macOS/WSL 跑；
@@ -179,5 +187,5 @@ Windows 分支逐位吻合。REPL 层端到端同样通过：ConPTY 里跑 `bin/
    文件回传；它还会往 stderr 打一行无害的 `Assertion failed: ... cols > 0`。
 
 结论：V-174 的 Windows 分支在 conhost 与 ConPTY 两种控制台上都实测通过。
-仍不做进程组切换与 job control；vim / less 这类程序自己的终端恢复时序
-不属自动化范围（§6 的人工项保留）。
+Windows 仍无进程组交接（POSIX-only，见 V-175）；vim / less 这类程序自己的
+终端恢复时序不属自动化范围（§6 的人工项保留）。

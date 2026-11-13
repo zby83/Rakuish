@@ -2,7 +2,7 @@
 
 - **日期**：2026-11-13
 - **对象**：`main` @ 0.72.5
-- **状态**：**评估完成，待决策**（本版未改产品代码）
+- **状态**：**选项 A 已实施**（0.73.0，见 §6）；评估与实测证据保留在 §1–§4
 - **输入**：[ADR-0007](ADR-0007-tty-passthrough.md) §3.3「不做 tcsetpgrp / 进程组切换」、
   [ADR-0009](ADR-0009-tty-exec-sigint-contract.md) §5/§6、SPEC V-167；
   用户提问「进程组切换 / job control 看看能不能做」
@@ -117,3 +117,65 @@
 **倾向 A**：机制已被实测证明可行、改动局限在一个方法内、Windows 不受影响；
 且它顺带去掉 SIGINT tap 这个权宜之计。若选 A，建议单独开 0.73.0，
 先写 `t/32` 的失败断言再动实现。
+
+**决策**：用户选 **A**，于 0.73.0 实施，范围严格按 §4 —— 只做 `tty-exec`
+的进程组交接，不做 `&` / `jobs` / `fg` / `bg` / Ctrl-Z 作业管理。
+
+## 6. 实施记录（0.73.0）
+
+### 6.1 新增模块
+
+`lib/Rakuish/Sys/PosixSpawn.rakumod`（provides 27 → 28）：NativeCall 薄封装，
+把 spawn / 等待 / 前台切换 / SIGTTOU 全部收在一处，`Sys::Proc` 只调用不实现。
+符号都是**调用时**解析，Windows 上加载该模块不会碰 libc（已实测）。
+
+| 导出 | 作用 |
+|---|---|
+| `spawn-in-group` | `posix_spawnp` + `POSIX_SPAWN_SETPGROUP(0)`；可选 `addchdir_np` |
+| `wait-exit` | 自己 `waitpid`，EINTR 重试（上限 ≈2s），解出 `exit` / `sig` |
+| `set-foreground` / `foreground-of` / `group-of` | `tcsetpgrp` / `tcgetpgrp` / `getpgid` |
+| `ignore-sigttou` / `restore-sigttou` | 真 `SIG_IGN` 并保存旧 handler |
+| `addchdir-available` | 能力探测，`state` 缓存一次 |
+
+### 6.2 `tty-exec` 的变化
+
+1. **路径选择**：POSIX 且（cwd 相同 **或** `addchdir_np` 可用）→ 进程组交接；
+   否则走原 `Proc::Async`，`value<job-control> = False` 并给
+   `value<job-control-reason>`。降级绝不改父进程 `chdir`。
+2. **SIGINT tap 缩到交接窗口**：`spawn` 后、`tcsetpgrp` 前前台仍是父进程组，
+   这个微秒级窗口保留 tap；切前台成功立刻 `close`。正常运行期间**不依赖**它。
+3. **`LEAVE` 恢复顺序**：前台还给宿主 → 还原 SIGTTOU → 恢复 termios。
+   termios 用 `DRAIN` 会丢弃排队输入，在后台做既无意义又容易踩 SIGTTOU。
+4. **状态映射**：`WIFSIGNALED` → `code = 128 + sig`；`posix_spawnp` 返回
+   `ENOENT(2)` → `code=127`；`waitpid` 拿不到 → `code=1` 而非 0（不谎报成功）。
+5. **新增 `value` 字段**：`job-control` / `job-control-reason` / `fg-restored` / `pgid`。
+
+### 6.3 回归
+
+`t/32-job-control.t`（真 PTY，Windows skip 11 条）11 条断言，连跑 3 次稳定：
+
+| 断言 | 实测 |
+|---|---|
+| 子进程自成一组 | `pgid == pid` |
+| 子进程拿到前台 | `tpgid == pgid` |
+| 返回后前台收回 | `tcgetpgrp(0) == 宿主组`，`fg-restored=1` |
+| `exit 7` | `code=7 sig=0` |
+| `kill -TERM $$` | `code=143 sig=15` |
+| cwd 动作 | 子进程 `pwd` = `/tmp` |
+| `kill -TERM 0` | 打死自己（143/15），**宿主存活** |
+| Ctrl-C | 只投给前台子进程组（130/2），宿主存活 |
+
+**`t/30` 的驱动被迫改判据**：它原来用 `killpg(父进程组, SIGINT)` 模拟真终端，
+切组后这个信号根本到不了子进程（那是模拟写法，不是真实路径）。改成
+`pty.fork()` + 写 `\\x03` —— 真 controlling terminal 由行规程投递给前台组，
+既更真实也不再依赖「父子同组」这个被推翻的前提。0.72.3 的契约断言全部保留。
+
+### 6.4 已知边界
+
+- **Windows 无对应能力**（§3）：走老路径，`value<job-control>=False` 且带原因。
+- **Ctrl-Z 仍无作业管理**：切组后子进程会被 SIGTSTP 停住，但没有 `fg`/`bg`
+  能把它捞回来（REPL 会等在那儿）。这是 §4 明确划出去的范围。
+- **只切前台，不做信号转发**：`tty-exec` 期间终端 resize（SIGWINCH）由子进程
+  组自己处理，父进程不转发。
+- **子进程 fork 出的孙进程**仍归子进程组，随组一起收信号 —— 这正是期望行为，
+  但仍不做进程树回收（B / V-905 依旧是后续项）。

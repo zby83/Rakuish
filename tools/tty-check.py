@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Rakuish 真 TTY 交互自检（0.70 起可复现，0.71 加 Ctrl-C 中断验收），
 0.72.3 加 `tty-exec` 期间前台进程组 SIGINT 的归属回归（ADR-0009）；
-0.72.4 的 termios 快照恢复由 t/31 用 canonical 基线单独覆盖（本驱动是 raw）。
+0.72.4 的 termios 快照恢复由 t/31 用 canonical 基线单独覆盖（本驱动是 raw）；
+0.73.0 起 `tty-exec` 会切进程组，本驱动改为读 /proc 的 tpgid 取**真实前台组**
+（原来 killpg(父进程组) 的模拟写法已失效，见 ADR-0010 §6.3）。
 
 真实终端会应答 ESC[6n（光标位置报告），`script` 不会；每个 prompt 会发
 两次 DSR：
@@ -83,14 +85,39 @@ master, slave = pty.openpty()
 fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 110, 0, 0))
 # 让 REPL 自己接管终端：canonical 模式下没有换行的 DSR 应答不会送达。
 tty.setraw(slave)
+
+
+def _own_session():
+    """让 REPL 成为 session leader 并**把 slave 设成控制终端**。
+
+    只 setsid 不够：继承来的 fd 不会自动变成 controlling terminal，
+    那样 /proc/<pid>/stat 的 tpgid 是 -1，读不到真实前台组。
+    """
+    os.setsid()
+    fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
+
 proc = subprocess.Popen(
     [RAKU, "-Ilib", "bin/rakuish"],
     cwd=CWD, env=env, stdin=slave, stdout=slave, stderr=slave, close_fds=True,
-    # 0.72.3：REPL 独占进程组，才能用 killpg 模拟真终端发给前台进程组的
-    # SIGINT；否则信号会连本驱动一起打到。
-    start_new_session=True,
+    preexec_fn=_own_session,
 )
 os.close(slave)
+
+
+def foreground_group(pid):
+    """读 /proc/<pid>/stat 的 tpgid —— 该 tty 当前的**真实前台进程组**。
+
+    `tty-exec` 切组后，前台组会是子进程自己的组；继续用
+    `killpg(os.getpgid(pid))` 只会打到宿主那一组（ADR-0010 §6.3）。
+    字段布局：state ppid pgrp session tty_nr tpgid ...
+    """
+    try:
+        with open("/proc/%d/stat" % pid) as f:
+            fields = f.read().rsplit(") ", 1)[1].split()
+        return int(fields[5])
+    except (OSError, IndexError, ValueError):
+        return os.getpgid(pid)
 
 raw = bytearray()
 deadline = time.time() + 140
@@ -203,13 +230,14 @@ STEPS = [
     ("nested input", "hello\n", 1.2, False),
     ("nested exit", "exit\n", 1.5, False),
     ("back in rakuish", "1 + 1\n", 0.8, True),
-    # 0.72.3 / ADR-0009：`tty-exec` 期间 Ctrl-C 的归属。openpty 的 slave
-    # 不是 controlling terminal 且 ISIG 关闭，写 \x03 只是普通字节；
-    # 显式 killpg 才等价于真终端发给前台进程组的 SIGINT。
+    # 0.72.3 / ADR-0009：`tty-exec` 期间 Ctrl-C 的归属。本驱动是 raw 模式
+    # （ISIG 关），写 \x03 不会变成信号；改成显式 killpg —— 但目标必须是
+    # **终端前台进程组**（/proc tpgid），不能是宿主自己的组：0.73.0 起
+    # tty-exec 会把子进程放进独立进程组并抢走前台（ADR-0010 §6.3）。
     ("launch nested for sigint",
      "! --tty " + RAKU + " " + str(CHILD.relative_to(ROOT)) + "\n", 1.5, False),
     ("sigint foreground group",
-     lambda: os.killpg(os.getpgid(proc.pid), signal.SIGINT)
+     lambda: os.killpg(foreground_group(proc.pid), signal.SIGINT)
      if proc.poll() is None else None, 1.8, False),
     ("back after tty sigint", "7 * 7\n", 0.8, True),
     ("quit", "exit\n", 0.8, False),
@@ -254,7 +282,7 @@ TXT_OUT.write_text(text, encoding="utf-8")
 
 CHECKS = [
     ("banner wordmark", "Rakuish"),
-    ("version in banner", r"v0\.(?:69|70|71|72)\.\d+"),
+    ("version in banner", r"v0\.(?:69|70|71|72|73)\.\d+"),
     ("colored prompt arrow", "\u276f"),
     ("git branch badge", "git:main"),
     ("eval result", r"Out\[1\] = 2"),

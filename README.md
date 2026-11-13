@@ -19,7 +19,7 @@
 > 审计关闭状态见 [`docs/AUDIT-STATUS-2026-11-11.md`](docs/AUDIT-STATUS-2026-11-11.md)，
 > **完整使用手册见 [`docs/MANUAL.md`](docs/MANUAL.md)**。
 
-当前版本：**`0.72.6`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.73.0`**（以 `META6.json` 为准，`api = 3`）。
 
 ---
 
@@ -398,7 +398,7 @@ Agent 的 `pty_exec` 默认关闭，需同时 `--allow-exec --allow-pty`，并�
 
 **0.72.3 契约回归**（见 [`docs/ADR-0009-tty-exec-sigint-contract.md`](docs/ADR-0009-tty-exec-sigint-contract.md)）：
 `tty-exec` 期间按 Ctrl-C 的行为已用真 PTY 钉住——子进程退出、宿主存活、
-下一格仍可求值、之后 Ctrl-C 回到输入中断语义。实现未改；不做进程组切换。
+下一格仍可求值、之后 Ctrl-C 回到输入中断语义。
 
 **0.72.4 termios 快照恢复**（见 [ADR-0009 §0](docs/ADR-0009-tty-exec-sigint-contract.md)）：
 0.72.3 把「不做 termios 快照」当成边界，前提是错的——`Terminal::API`
@@ -416,6 +416,18 @@ Windows 没有 POSIX termios，走的是 `GetConsoleMode` / `SetConsoleMode`。
 停在 `1008`，说明断言确实敏感。同一探针在 conhost（`winpty`）下数值一致。
 `prove6` 环境没有控制台，所以这块不进 `t/`，入口是
 `python3 tools/tty-termios-win.py`（0 通过 / 1 失败 / 2 环境不具备）。
+
+**0.73.0 进程组交接**（见 [`docs/ADR-0010-job-control-feasibility.md`](docs/ADR-0010-job-control-feasibility.md)）：
+以前 `tty-exec` 的父子进程同属一个组，靠父进程临时吞 SIGINT 保命——所以
+子进程一句 `kill(0, SIGTERM)` 就能把宿主 REPL 一起打死。现在 POSIX 上改用
+`posix_spawnp` + `POSIX_SPAWN_SETPGROUP(0)`（`Proc::Async` 交 pid 时子进程已
+exec，父侧 `setpgid` 100% 失败），spawn 后 `tcsetpgrp` 把终端前台交给它，
+`waitpid` 自己回收。Ctrl-C 由终端驱动直接投给前台组，父进程收不到；SIGINT
+tap 只保留在 spawn 与切前台之间的微秒级窗口。`Result.value` 新增
+`job-control` / `job-control-reason` / `fg-restored` / `pgid`。
+Windows 无 POSIX 前台进程组，走老路径并标 `job-control=False`。
+**不做** `&` / `jobs` / `fg` / `bg` / Ctrl-Z 作业管理（那是 shell 语法）。
+回归见 `t/32`（真 controlling terminal，11 断言）。
 
 普通 `!` 的输出捕获 / 30s 超时 / 结构化 `Result` 语义保持不变；超时会提示改用
 `tty-exec`。`bind-stdio` 前先过 `Sys` 的 cwd root 校验与会话 env（V-167）。
@@ -602,6 +614,7 @@ lib/Rakuish/
   Sys.rakumod          会话对象：cwd / env / root / resolve / try-op
   Sys/FS.rakumod       文件 API（read/write/ls/stat/rm/cp/mv/mkdir/glob：转义/嵌套 brace）
   Sys/Proc.rakumod     进程 API（exec/spawn/wait/cancel/tty-exec/pty-exec，argv-only）
+  Sys/PosixSpawn.rakumod  进程组交接：posix_spawnp(SETPGROUP)+tcsetpgrp+waitpid（0.73，ADR-0010）
   Result.rakumod       Result / Stat / WriteResult / 异常族
   Result/Renderer.rakumod  多格式渲染（text/json/markdown）
   Data.rakumod         open/save + JSON/CSV/Parquet（显式 :allow-external）
@@ -625,7 +638,7 @@ lib/Rakuish/
   Agent/Server.rakumod 传输层（JSONL / TCP / 常驻多客户端 / worker 开关）
   Agent/Worker.rakumod 连接级 worker（JSONL 转发 / OS 硬取消 / 监督审计）
   Incomplete.rakumod   纯 Raku 的多行续行判定
-t/01…31                语义、入口、shell 观感、数据层、分页、界面与计时、Agent、Parquet、类型持久/glob、模态/hints/插件、Cursor、worker、CSV、SQL 补全、CSV 方言、describe/补全增强、嵌套 REPL、Ctrl-C、PTY 捕获与能力探测、`tty-exec` 期间 SIGINT 归属与 termios 快照（双平台）
+t/01…32                语义、入口、shell 观感、数据层、分页、界面与计时、Agent、Parquet、类型持久/glob、模态/hints/插件、Cursor、worker、CSV、SQL 补全、CSV 方言、describe/补全增强、嵌套 REPL、Ctrl-C、PTY 捕获与能力探测、`tty-exec` 期间 SIGINT 归属与 termios 快照、进程组交接（双平台）
 t/51 / t/52            元数据护栏、全模块 require 冒烟
 tools/tty-check.py      真 TTY 交互自检（Linux/WSL；驱动 REPL + 嵌套子进程）
 tools/tty-termios-win.py Windows 控制台模式快照/恢复自查（真 ConPTY；无控制台时自动经 winpty 重启）
