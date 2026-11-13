@@ -72,6 +72,13 @@ has Bool $.interrupt-requested is rw = False;
 has Bool $.strict is rw = False;   # set -e 等价：失败格请求退出
 has Bool $!expanding = False;      # 防历史替换递归
 
+# 0.75.0 / ADR-0012 §5：会话日志。状态只在内存，落盘一律经 Sys（V-125），
+# 不能照抄 !save-config 的裸 .spurt —— 那是配置文件的既有例外。
+has Bool $!log-on = False;
+has Str  $!log-path = '';
+has Int  $!log-seq = 0;
+has @!log-lines;
+
 # ── 求值器内部状态 ───────────────────────────────────────────────────
 has Str $.accum is rw = '';      # 兼容旧字段；不再用于整份重 EVAL
 has Int $.shown is rw = 0;       # 已展示过的 stdout 长度（当前格）
@@ -771,6 +778,11 @@ method eval-line(Str $line --> Result) {
         return self!cmd-perf($t);
     }
 
+    # 0.75.0 / ADR-0012 §5：会话日志（与 config/alias 同级的普通会话命令）。
+    if $t.trim eq 'log' || $t.trim.starts-with('log ') {
+        return self!cmd-log($t);
+    }
+
     # 0.66：hints（会话数据查询）与 plugin（显式本地 Raku 插件）。
     # 仍然不是 %magic：它们是普通会话命令，与 config/alias/hook 同级。
     if $t.trim eq 'hint' || $t.trim.starts-with('hint ') {
@@ -1145,6 +1157,94 @@ method !cmd-perf(Str $raw --> Result) {
                :out(self.perf-report(:limit($n))))
 }
 
+# ── 0.75.0 / ADR-0012 §5：会话日志 ─────────────────────────────────
+method log-active(--> Bool) { $!log-on }
+method log-path(--> Str)    { $!log-path }
+method log-lines(--> List)  { @!log-lines.List }
+
+# 入口主循环每格调一次：那是唯一同时拿得到「输入行 + Result + 渲染文本」的地方。
+# Session.render 在 TTY 下会加 ANSI，日志必须纯文本，所以先剥掉 SGR 序列。
+method log-line(Str $line, Result $r, Str $rendered --> Nil) {
+    return unless $!log-on;
+    my Str $plain = $rendered.subst(/ \e \[ <[0..9;]>* m /, :g, '');
+    ++$!log-seq;
+    my Str $mark = $r.ok ?? '=' !! '!';
+    my Str $entry = "[{$!log-seq}] > $line\n[{$!log-seq}] $mark $plain";
+    @!log-lines.push($entry);
+    if $!log-path.chars {
+        try { $!sys.append($!log-path, $entry ~ "\n") };
+    }
+}
+
+method !cmd-log(Str $raw --> Result) {
+    my @args = $raw.trim.split(/\s+/).skip(1);
+    if @args.grep({ .Str eq '--help' || .Str eq '-?' }).elems {
+        return Result.new(:ok, :op<help>, :value('log'),
+                          :out($!shell.usage('log')));
+    }
+    my Str $sub = @args.elems ?? @args[0].Str !! 'status';
+    given $sub {
+        when 'start' {
+            if @args.elems > 2 {
+                return Result.new(:!ok, :code(2), :op<log>,
+                                  :err('用法: log start [路径]'));
+            }
+            my Str $path = @args.elems == 2
+                ?? @args[1].Str
+                !! ((try { $*HOME.add('.rakuish-session.log').Str })
+                    // '.rakuish-session.log');
+            my $resolved = try { $!sys.resolve($path) };
+            unless $resolved.defined {
+                return Result.new(:!ok, :code(1), :op<log>,
+                                  :err("路径不可用: $path"));
+            }
+            my Str $header = '# Rakuish 会话日志 · ' ~ DateTime.now.Str ~ "\n";
+            my $w = try { $!sys.write($path, $header, :mkdir) };
+            unless $w.defined {
+                return Result.new(:!ok, :code(1), :op<log>,
+                                  :err("无法写日志: $path"));
+            }
+            $!log-on = True;
+            $!log-path = $path;
+            $!log-seq = 0;
+            @!log-lines = ();
+            return Result.new(:ok, :op<log>, :value($path),
+                              :out("日志已开启: $path"));
+        }
+        when 'stop' {
+            if @args.elems > 1 {
+                return Result.new(:!ok, :code(2), :op<log>,
+                                  :err('用法: log stop'));
+            }
+            $!log-on = False;
+            my Int $n = @!log-lines.elems;
+            my Str $where = $!log-path.chars ?? "（$!log-path）" !! '';
+            return Result.new(:ok, :op<log>, :value($n),
+                              :out("日志已关闭；共 $n 格$where"));
+        }
+        when 'show' {
+            if @args.elems > 1 {
+                return Result.new(:!ok, :code(2), :op<log>,
+                                  :err('用法: log show'));
+            }
+            my Str $text = @!log-lines.elems
+                ?? @!log-lines.join("\n") !! '（没有记录）';
+            return Result.new(:ok, :op<log>, :value(@!log-lines.List),
+                              :out($text));
+        }
+        when 'status' {
+            my Str $state = $!log-on
+                ?? "日志开启：$!log-path（" ~ @!log-lines.elems ~ ' 格）'
+                !! '日志未开启（log start [路径]）';
+            return Result.new(:ok, :op<log>, :value($!log-on), :out($state));
+        }
+        default {
+            return Result.new(:!ok, :code(2), :op<log>,
+                              :err('用法: log [start [路径]|stop|show]'));
+        }
+    }
+}
+
 # ── 0.66：Vi/Helix 状态、hints、插件（ADR-0003）─────────────────────
 method vi(--> ViState)   { vi-state() }
 method vi-keys(--> Hash) { vi-actions() }
@@ -1256,6 +1356,9 @@ method completions(Str $line, Int $pos --> List) {
 }
 
 # ── 快捷键：纯交互动作不占文本命令 ────────────────────────────────────
+# 0.75.0 订正：这里只列**真正绑定**的键。曾有 `Ctrl-X Ctrl-E / edit-request`
+# 值 API，但 Keymap 从未绑定、入口也不消费；补实现又会撞上 V-125 的
+# 「快捷键禁止读写文件、启动进程」硬边界（会绕过 Agent Sandbox），故删除。
 method key-bindings(--> Hash) {
     {
         'Up'          => '历史上一格',
@@ -1263,7 +1366,6 @@ method key-bindings(--> Hash) {
         'Ctrl-R'      => '搜索历史（带 :query）',
         'Ctrl-C'      => '中断当前输入 / 清空续行缓冲（不退出）',
         'Ctrl-D'      => '退出会话（EOF）',
-        'Ctrl-X Ctrl-E' => '用外部编辑器编辑当前输入',
         'Tab'         => '补全（Raku 名字 / 路径 / 命令 spec）',
     }
 }
@@ -1292,9 +1394,6 @@ method handle-key(Str $key, Str :$query = '', Int :$at --> Result) {
             $i = @!history.elems - 1 if $i >= @!history.elems;
             Result.new(:ok, :op<key>,
                        :value(@!history.elems ?? @!history[$i] !! ''))
-        }
-        when 'Ctrl-X Ctrl-E' {
-            Result.new(:ok, :op<key>, :value<edit-request>)
         }
         default {
             Result.new(:!ok, :code(1), :op<key>,

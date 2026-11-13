@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.74.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.75.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -81,9 +81,12 @@ say $r.out.lines.grep(*.contains('.md'));
 > `append` / `write` / `exec` 重跑一遍；V-124 已禁止这种做法。
 
 **V-125**：REPL 元能力不是文本命令：`repl.history` / `repl.config<k>` / `repl.trace`
-是对象 API，纯交互动作走快捷键（Up / Down / Ctrl-R / Ctrl-C / Ctrl-D /
-Ctrl-X Ctrl-E / Tab）。**repl 对象与快捷键禁止直接读写文件、启动进程**——
-所有系统操作必须过 `Sys`，否则 Agent 的 Sandbox 会被绕过。
+是对象 API，纯交互动作走快捷键（Up / Down / Ctrl-R / Ctrl-C / Ctrl-D / Tab）。
+**repl 对象与快捷键禁止直接读写文件、启动进程**——所有系统操作必须过 `Sys`，
+否则 Agent 的 Sandbox 会被绕过。**0.75.0 订正**：`Ctrl-X Ctrl-E / edit-request`
+曾只在 `handle-key` 返回值、`Keymap` 从未绑定、入口也不消费；补实现又会撞上
+本条硬边界（外部编辑器要起进程 + 读写临时文件），故从快捷键表、入口 help 与
+ADR-0001 设计表中一并删除（ADR-0012 §1）。
 
 **V-128**：TTY 交互入口使用 `Terminal::LineEditor` 提供行编辑与历史：
 Up/Down 翻历史、Ctrl-R 搜索、Ctrl-D 退出；历史默认保存在
@@ -724,6 +727,58 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
   各 token 命中）；`tools/tty-check.py` 在 raw 上断言真 PTY 输入
   `say "hi"` 时字符串与关键字确实着色。
 
+**V-178**：命令选项的 Tab 补全（0.75.0，
+[ADR-0012](docs/ADR-0012-userland-commands.md) §2）：
+
+- 选项信息来自 `Shell` 的模块级常量 `OPTIONS`（`命令名 => 选项列表`），
+  **不解析 `usage()` 的自由文本** —— 帮助文案随时会调，反推 flag 太脆。
+- 触发条件：光标前的片段以 `-` 开头。此时**不进入路径补全分支**
+  （否则 `ls --j` + Tab 会去当前目录找名为 `--j` 的文件），直接返回
+  「完整替换行」候选，前缀匹配、排序、去重。
+- `--help` / `-?` 对所有命令通用，补全时统一追加。
+- **不做**：选项值补全（`--color=` 之后的枚举）、子命令补全、候选菜单。
+
+**V-179**：`doc` 命令的对象内省（0.75.0，ADR-0012 §3）：
+
+- `doc <内置命令>` 走 `Shell.usage()`，权威帮助优先于元对象；
+  `doc <Raku 名字>` 走 `Rakuish::REPL::Introspect`（纯函数），输出类型名 /
+  `WHY` / 例程签名 / 局部方法列表。
+- **零 EVAL**：只用 `::($name)` 查符号表，绝不把参数当代码求值。
+  因此**看不到跨格 `my` / `our`**（它们在 `Session` 的 `LexState` 里，
+  不在全局符号表）—— 这是能力边界，不是缺陷。
+- 名字校验：只放行标识符与 `&例程名`（`valid-name`）；`doc 1+1`、
+  `doc a;rm -rf` 必须失败。
+- 符号查找必须同时收口两条路：抛出 `X::NoSuchSymbol`，或返回**延迟
+  Failure**。**不能用 `try`** —— `try` 会把块值（Failure）留在返回位置，
+  之后在 GC 里 DESTROY 时吐 `unhandled Failure detected in DESTROY`；
+  用裸块 + `CATCH`，并对返回值再做一次 `~~ Failure` 兜底。
+  **也不能用 `.defined` 判断**（异常对象的 `.defined` 是 False，
+  `Str` 这类类型对象的 `.defined` 同样是 False，两头都会误判）。
+- `doc &say` 这类带 sigil 的参数要加入 Shell「未加引号元字符」闸门的白名单
+  （与 `export` / `grep` / `glob` 同处），否则会被交回 Raku 求值。
+- 测试：`t/34-userland.t`（合法/非法名字、类型与例程内省、`doc 1+1` 失败、
+  `doc --help`）。
+
+**V-180**：目录栈与书签（0.75.0，ADR-0012 §4）：
+
+- `pushd DIR` / `popd` / `dirs` 维护 `Shell` 上的 `@!dir-stack`；
+  `bookmark add NAME [DIR] | list | go NAME | del NAME` 维护 `%!bookmarks`。
+- **所有改当前目录的入口收口到 `Shell!change-dir`**（`cd` / `pushd` / `popd` /
+  `bookmark go`），`prev-cwd` 只在这一处更新 —— 否则 `cd -` 与目录栈会各说各话。
+- 书签是**会话内**状态，不落盘；名字限 `[A-Za-z0-9_]`。
+- 失败语义：栈空 `popd`、未知书签名、非法书签名都给错误 `Result`，不静默。
+
+**V-181**：会话日志（0.75.0，ADR-0012 §5）：
+
+- `log [start [路径]|stop|show|status]`，状态在 `Session`
+  （`log-on` / `log-path` / `log-seq` / `log-lines`）。
+- **写入点只有一个**：入口主循环里同时拿到「输入行 + Result + 渲染文本」的那一处。
+  `log-line` 内部剥掉 SGR，**日志恒为纯文本**（TTY 渲染带颜色，直写文件会污染）。
+- **落盘一律经 `Sys.write` / `Sys.append`**（V-125）；不复制 `!save-config`
+  的裸 `.spurt` —— 那是配置文件的历史例外，不扩散到新能力。
+- 默认路径 `~/.rakuish-session.log`。内存里同时保留记录，`log show` 不依赖文件。
+- **不做**：日志重放、多会话合并、JSONL 结构化格式（等 `DisplayBundle`）。
+
 
 **V-126**：REPL 对常见返回值做 shell 习惯的展示，而不是一律 `.raku`:
 
@@ -747,7 +802,9 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
 `jobs` / `which` / `alias` / `unalias` / `config` / `hook` / `explore` /
 `ls [-a -l -h -F -R -t -S -r -d]` / `cat` / `read` / `head|tail [-n N]` /
 `echo [-n]` / `mkdir [-p]` / `touch` / `cp [-r]` / `mv` / `rm [-r] [-f]` /
-`stat` / `export` / `unset` / `glob` / `grep [-inv]` / `wc [-lwc]`。
+`stat` / `export` / `unset` / `glob` / `grep [-inv]` / `wc [-lwc]`；
+0.75.0 补 `doc` / `pushd` / `popd` / `dirs` / `bookmark` / `log`
+（ADR-0012；`log` 是会话级命令，其余在 `Shell` 薄层）。
 命令只翻译成直接 `Sys` 调用；每个命令支持 `--help` / `-?`
 查看自己的用法，也支持 `help <命令>`。不支持管道、重定向、子 shell。
 参数中的 `$NAME` 按会话 env 展开，`~` 展开到 `$*HOME`；带 Raku 表达式或
@@ -909,4 +966,9 @@ exec 白名单的绝对路径必须 canonicalize 后精确匹配，不能只比 
   「不支持 PTY」的失败路径，不需要真的安装旧 Rakudo。
 - `t/32`：进程组交接（V-175）的真 controlling terminal 回归，Windows
   整段 skip（POSIX-only）。
+- `t/33`：结果着色与输入行高亮（V-176 / V-177）：着色纯文本等价、
+  `:!color` 逐字节相同、非 TTY 零 ANSI。
+- `t/34`：用户层命令（V-178…V-181）与 P0 三处订正：选项补全、`doc` 零 EVAL、
+  目录栈、会话日志；反向断言覆盖「日志不含 ANSI」「未绑定键必须失败」
+  「`doc 1+1` / `doc a;rm -rf` 必须失败」。
 - 每个条款有对应断言；正向（必须含 Y）与反向（不得含 X）成对出现。

@@ -19,7 +19,7 @@
 > 审计关闭状态见 [`docs/AUDIT-STATUS-2026-11-11.md`](docs/AUDIT-STATUS-2026-11-11.md)，
 > **完整使用手册见 [`docs/MANUAL.md`](docs/MANUAL.md)**。
 
-当前版本：**`0.74.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.75.0`**（以 `META6.json` 为准，`api = 3`）。
 
 ---
 
@@ -131,13 +131,16 @@ alias ll=ls -alh
 alias
 unalias ll
 
-config set theme dark
-config get theme
+config set color off
+config get color
 config
 ```
 
 配置默认写入 `~/.rakuish-config.json`；可用 `RAKUISH_CONFIG` 覆盖路径。
 alias 只展开 Shell 命令行的第一个词，不会改变 Raku 表达式。
+`config` 是通用 KV 存取：**只有入口真正读取的键才生效**（`color` / `clock` /
+`timing` / `git` / `prompt-style` / `banner` / `hints` / `plugins` / `edit-mode` /
+`vi-start`）；0.75.0 前文档拿 `theme` 当示例，但它从未被读取，已订正。
 
 启动 hook：
 
@@ -648,7 +651,8 @@ lib/Rakuish/
   REPL/Hints.rakumod   上下文提示（纯函数）
   REPL/Plugins.rakumod 显式本地 Raku 插件（默认 off）
   REPL/SqlComplete.rakumod SQL 上下文补全（纯函数，别名/前缀列/大小写风格）
-  REPL/Highlight.rakumod    输入行语法着色（纯函数，0.74 / ADR-0011）
+  REPL/Highlight.rakumod    输入行语法着色（纯函数，0.74 / ADR-0011)
+  REPL/Introspect.rakumod   doc 的对象内省（纯函数、零 EVAL，0.75 / ADR-0012)
   REPL/Session.rakumod REPL 会话：求值、续行、渲染、`_`/`Out`、声明持久、配置/hooks
   REPL/Shell.rakumod   日常命令薄层（cd/ls/cat/rm/...，只翻译成 Sys 调用）
   Sandbox.rakumod      op 白名单 / token / exec 白名单 / 上限 / 审计
@@ -656,7 +660,7 @@ lib/Rakuish/
   Agent/Server.rakumod 传输层（JSONL / TCP / 常驻多客户端 / worker 开关）
   Agent/Worker.rakumod 连接级 worker（JSONL 转发 / OS 硬取消 / 监督审计）
   Incomplete.rakumod   纯 Raku 的多行续行判定
-t/01…33                语义、入口、shell 观感、数据层、分页、界面与计时、Agent、Parquet、类型持久/glob、模态/hints/插件、Cursor、worker、CSV、SQL 补全、CSV 方言、describe/补全增强、嵌套 REPL、Ctrl-C、PTY 捕获与能力探测、`tty-exec` 期间 SIGINT 归属与 termios 快照、进程组交接、结果着色与输入行高亮（双平台）
+t/01…34                语义、入口、shell 观感、数据层、分页、界面与计时、Agent、Parquet、类型持久/glob、模态/hints/插件、Cursor、worker、CSV、SQL 补全、CSV 方言、describe/补全增强、嵌套 REPL、Ctrl-C、PTY 捕获与能力探测、`tty-exec` 期间 SIGINT 归属与 termios 快照、进程组交接、结果着色与输入行高亮、选项补全与 doc/目录栈/日志（双平台）
 t/51 / t/52            元数据护栏、全模块 require 冒烟
 tools/tty-check.py      真 TTY 交互自检（Linux/WSL；驱动 REPL + 嵌套子进程）
 tools/tty-termios-win.py Windows 控制台模式快照/恢复自查（真 ConPTY；无控制台时自动经 winpty 重启）

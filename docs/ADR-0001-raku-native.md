@@ -119,7 +119,7 @@ v2 兼容入口、v2 的 44 个 `.t` 都还在仓库里且可运行；写 `api =
 | DSL / Sys / Raku 原生（8） | `help` `time` `load` `run` `quit` `exit` `repl` `cd` | 短 sub / `EVALFILE` / `exit` / `sys.cd` / 启动配置 |
 | V3 架构变化后消失（3） | `shell` `engine` `eval-engine` | 只有一个后端，没有引擎可切 |
 | REPL 运行时状态 → `repl` 对象（6） | `config` `inspect` `trace` `watch` `perf` `bt` | `repl.config<...>` / `repl.trace` / `repl.history` |
-| 纯交互动作 → 快捷键（4） | `hist` `edit` `commit` `cancel` | ↑ / Ctrl-R、Ctrl-X Ctrl-E、Ctrl-C |
+| 纯交互动作 → 快捷键（3） | `hist` `commit` `cancel`；`edit` 不提供（0.75.0 订正，见 V-125 / ADR-0012 §1） | ↑ / Ctrl-R、Ctrl-C |
 
 **硬边界**：`repl` 对象与快捷键只操作 REPL 自身状态，**不允许直接读文件或启动进程**；
 所有文件 / 进程操作必须经 `Sys`，否则 Phase 4 的 `Sandbox`（root / allowlist / 审计）

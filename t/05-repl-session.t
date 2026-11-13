@@ -126,14 +126,16 @@ my $cfg = Rakuish::REPL::Session.new(
     sys => Rakuish::Sys.new(:root($side-dir), :cwd($side-dir)));
 ok $cfg.eval-line('alias e=echo hi').ok, '设置 alias';
 is $cfg.eval-line('e').out.trim, 'hi', 'alias 展开后执行';
-ok $cfg.eval-line('config set theme dark').ok, '设置 config';
-is $cfg.eval-line('config get theme').out.trim, 'dark', '读取 config';
+# config 是通用 KV 存取；用中性键测持久化，别拿一个入口根本不读的键
+# （旧示例 `theme`）当特性示例 —— 那样只会制造「能存 = 生效」的假绿。
+ok $cfg.eval-line('config set probe-key dark').ok, '设置 config';
+is $cfg.eval-line('config get probe-key').out.trim, 'dark', '读取 config';
 ok $cfg.eval-line('unalias e').ok, '删除 alias';
 ok $cfg.eval-line('alias check=echo ok').ok, 'alias 写入后仍可设置';
 ok $cfg-path.e, 'config 文件已落盘';
 my $cfg2 = Rakuish::REPL::Session.new(
     sys => Rakuish::Sys.new(:root($side-dir), :cwd($side-dir)));
-is $cfg2.eval-line('config get theme').out.trim, 'dark', '新会话加载 config';
+is $cfg2.eval-line('config get probe-key').out.trim, 'dark', '新会话加载 config';
 ok $cfg2.eval-line('hook add start echo hook-ok').ok, '添加启动 hook';
 is $cfg2.run-hooks('start').map(*.out).join('|').trim, 'hook-ok',
     'run-hooks 执行 start';
@@ -257,7 +259,7 @@ ok $tr.ok, 'repl 状态可在 EVAL 内赋值';
 ok $s4.trace, 'repl.trace 真的被改了';
 
 # ── 快捷键：纯交互动作不占文本命令 ─────────────────────────────────
-is $s4.key-bindings.elems, 7, '按键绑定表 7 项';
+is $s4.key-bindings.elems, 6, '按键绑定表 6 项（0.75 删掉未接线的 Ctrl-X Ctrl-E）';
 is $s4.handle-key('Ctrl-C').value, 'interrupted', 'Ctrl-C 中断';
 ok $s4.interrupt-requested, '中断标记置位';
 is $s4.handle-key('Ctrl-D').value, 'exit', 'Ctrl-D 退出';
@@ -265,7 +267,7 @@ ok $s4.exit-requested, '退出标记置位';
 my $sr = $s4.handle-key('Ctrl-R', :query('1'));
 ok $sr.value.elems >= 1, 'Ctrl-R 搜到含 1 的历史';
 ok $s4.handle-key('Up').value.chars > 0, 'Up 取回历史';
-is $s4.handle-key('Ctrl-X Ctrl-E').value, 'edit-request', '外部编辑请求';
+nok $s4.handle-key('Ctrl-X Ctrl-E').ok, '外部编辑器按键未绑定（V-125 硬边界）';
 nok $s4.handle-key('F99').ok, '未绑定按键失败';
 
 # ── exit 与渲染 ─────────────────────────────────────────────────────

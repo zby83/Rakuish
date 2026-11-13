@@ -24,7 +24,7 @@ use Rakuish::REPL::Keymap;
 use Terminal::LineEditor;
 use Terminal::LineEditor::RawTerminalInput;
 
-my constant FALLBACK_VERSION = '0.74.0';   # 与 META6.json 同步（t/51 守护）
+my constant FALLBACK_VERSION = '0.75.0';   # 与 META6.json 同步（t/51 守护）
 
 # 注意：不要用 $?FILE.IO.dirname —— 它在 Windows 上返回 Str 且**丢掉盘符**
 # （C:/Users/... → /Users/...），从其它盘调用时会指到错误位置。
@@ -82,7 +82,7 @@ sub help-text(--> Str) {
 
     快捷键（TTY 宿主）
       Up / Down 历史 · Ctrl-R 搜索 · Ctrl-C 中断输入（不退出） · Ctrl-D 退出
-      Ctrl-X Ctrl-E 外部编辑器 · Tab 补全
+      Tab 补全命令名 / 路径 / 命令选项
 
     界面与计时（0.62）
       banner / prompt 显示时间、cwd、git 分支、格号与上格耗时
@@ -90,6 +90,11 @@ sub help-text(--> Str) {
       config set color auto|on|off · clock on|off · timing on|off
       config set git on|off · prompt-style full|compact|plain · banner on|off
       NO_COLOR 强制关色；FORCE_COLOR=1 强制开；管道下自动纯文本
+
+    会话工具（0.75）
+      doc <命令名|Raku 名字>   命令用法或类型内省（零 EVAL，不执行参数里的代码）
+      log [start [路径]|stop|show]   会话日志，逐格记录输入与结果（纯文本）
+      pushd / popd / dirs 目录栈 · bookmark add|list|go|del 目录书签
 
     声明与 glob（0.65）
       class Box { ... } 单独成格后，后续格可直接用 Box.new(...)
@@ -370,6 +375,9 @@ loop {
     $hint-text    = $session.next-hint($line, $r);
 
     my $text = $session.render($r);
+    # 0.75.0 / ADR-0012 §5：唯一同时拿到「输入行 + Result + 渲染文本」的位置。
+    # log-line 内部会剥掉 SGR，日志恒为纯文本。
+    $session.log-line($line, $r, $text);
     if $text.chars {
         $r.no-newline ?? print($text) !! say($text);
     }

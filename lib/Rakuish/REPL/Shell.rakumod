@@ -12,22 +12,44 @@ use Rakuish::Result;
 use Rakuish::REPL::Chrome;   # 色表与 paint（0.74.0 / ADR-0011）
 use Rakuish::Data;
 use Rakuish::Data::Table;
+use Rakuish::REPL::Introspect;   # 对象内省（0.75.0 / ADR-0012 §3）
 
 has Rakuish::Sys $.sys is required;
 # 0.74.0 / ADR-0011：结果着色开关，由 Session 按入口的颜色能力注入。
 has Bool $.color is rw = False;
 has IO::Path $.prev-cwd;
+# 0.75.0 / ADR-0012 §4：目录栈与书签。和 cd 放一起，避免 Session/Shell 两处状态漂移。
+has @!dir-stack;
+has %!bookmarks;
 
 my constant COMMANDS = <
     cd pwd clear history set jobs which alias unalias config hook explore ls cat rm mkdir cp mv stat echo head tail export unset touch
     glob grep wc help perf read write append exec env open ls-table open-data save-data describe
+    doc pushd popd dirs bookmark log
 >;
 
 # 真正由 Shell 分发的命令；COMMANDS 还包含仅用于 help/补全的 Raku API 名。
 my constant SHELL-COMMANDS = <
     cd pwd clear ls cat read rm mkdir cp mv stat echo head tail export unset
-    touch glob grep wc help jobs which open
+    touch glob grep wc help jobs which open doc pushd popd dirs bookmark
 >;
+
+# 0.75.0 / ADR-0012 §2：命令选项的结构化清单（Tab 补全用）。
+# usage() 只是人读文本，解析它反推 flag 太脆弱，所以这里单独留一份。
+# 只列 Shell 薄层真正会解析的选项；--help / -? 对所有命令通用，补全时补上。
+my constant OPTIONS = %(
+    'ls'    => [< -a -A -l -h -F -p -R -t -S -r -d -1 --json >],
+    'head'  => [< -n >],
+    'tail'  => [< -n >],
+    'echo'  => [< -n >],
+    'mkdir' => [< -p >],
+    'cp'    => [< -r -R >],
+    'rm'    => [< -r -R -f -n >],
+    'grep'  => [< -i -n -v -F -E >],
+    'wc'    => [< -l -w -c >],
+    'pwd'   => [< -L -P >],
+    'open'  => [< --raw --external >],
+);
 
 # ── 分词：空格 + 单/双引号 + 反斜杠转义 ─────────────────────────────
 method !split(Str $s --> List) {
@@ -392,6 +414,16 @@ method !cmd-read(@args --> Result) {
     self!ok('read', $text, :out($text));
 }
 
+# 所有「改当前目录」的入口都过这里：cd / pushd / popd / bookmark go。
+# 只此一处更新 prev-cwd，cd - 才不会和目录栈各说各话。
+method !change-dir(Str $target, Str $op = 'cd' --> Result) {
+    my $old = $!sys.cwd;
+    my $p = try { $!sys.cd($target) };
+    return self!err($op, $!.message) unless $p.defined;
+    $!prev-cwd = $old;
+    self!ok($op, $p, :out(''));
+}
+
 method !cmd-cd(@args --> Result) {
     return self!err('cd', '用法: cd [目录|-]') if @args.elems > 1;
     my Str $target;
@@ -406,11 +438,93 @@ method !cmd-cd(@args --> Result) {
     else {
         $target = self!expand-home(@args[0].Str);
     }
+    self!change-dir($target, 'cd');
+}
+
+# ── 0.75.0 / ADR-0012 §3：doc 内省 ─────────────────────────────────
+method !cmd-doc(@args --> Result) {
+    return self!err('doc', '用法: doc <命令名|Raku 名字>') unless @args.elems == 1;
+    my Str $name = @args[0].Str;
+    # 内置命令优先：usage() 是权威帮助，比元对象自省有用得多。
+    my Str $usage = self.usage($name);
+    return self!ok('doc', $name, :out($usage.trim-trailing)) if $usage.chars;
+    my %info = introspect($name);
+    return self!err('doc', %info<reason>) unless %info<ok>;
+    self!ok('doc', $name, :out(%info<text>));
+}
+
+# ── 0.75.0 / ADR-0012 §4：目录栈与书签 ─────────────────────────────
+method !cmd-pushd(@args --> Result) {
+    return self!err('pushd', '用法: pushd 目录') unless @args.elems == 1;
     my $old = $!sys.cwd;
-    my $p = try { $!sys.cd($target) };
-    return self!err('cd', $!.message) unless $p.defined;
-    $!prev-cwd = $old;
-    self!ok('cd', $p, :out(''));
+    my $r = self!change-dir(self!expand-home(@args[0].Str), 'pushd');
+    return $r unless $r.ok;
+    @!dir-stack.push($old);
+    self!ok('pushd', $!sys.cwd, :out("入栈 $old（" ~ @!dir-stack.elems ~ ' 层）'));
+}
+
+method !cmd-popd(@args --> Result) {
+    return self!err('popd', '用法: popd') if @args.elems;
+    return self!err('popd', '目录栈为空') unless @!dir-stack.elems;
+    my Str $target = @!dir-stack.pop.Str;
+    my $r = self!change-dir($target, 'popd');
+    return $r unless $r.ok;
+    self!ok('popd', $!sys.cwd, :out("返回 $target"));
+}
+
+method !cmd-dirs(@args --> Result) {
+    return self!err('dirs', '用法: dirs') if @args.elems;
+    my @lines = @!dir-stack.kv.map(-> $i, $path { "$i: {$path.Str}" });
+    @lines.push(@!dir-stack.elems ~ ': ' ~ $!sys.cwd.Str ~ '  (当前)');
+    self!ok('dirs', @lines.List, :out(@lines.join("\n")));
+}
+
+method !cmd-bookmark(@args --> Result) {
+    my Str $help = '用法: bookmark add NAME [DIR] | list | go NAME | del NAME';
+    return self!err('bookmark', $help) unless @args.elems >= 1;
+    my Str $sub = @args[0].Str;
+    given $sub {
+        when 'add' {
+            return self!err('bookmark', $help)
+                unless @args.elems == 2 || @args.elems == 3;
+            my Str $name = @args[1].Str;
+            return self!err('bookmark', '书签名字只能是字母/数字/下划线')
+                unless $name ~~ /^ <[A..Z a..z _]> <[A..Z a..z 0..9 _]>* $/;
+            my Str $dir = @args.elems == 3
+                ?? self!expand-home(@args[2].Str) !! $!sys.cwd.Str;
+            %!bookmarks{$name} = $dir;
+            return self!ok('bookmark', $dir, :out("书签 $name → $dir"));
+        }
+        when 'list' {
+            return self!err('bookmark', $help) if @args.elems > 1;
+            my @lines = %!bookmarks.keys.sort.map({
+                $_ ~ ' → ' ~ %!bookmarks{$_}.Str
+            });
+            return self!ok('bookmark', @lines.List,
+                           :out(@lines.elems ?? @lines.join("\n") !! '（没有书签）'));
+        }
+        when 'go' {
+            return self!err('bookmark', $help) unless @args.elems == 2;
+            my Str $name = @args[1].Str;
+            return self!err('bookmark', "没有书签: $name")
+                unless %!bookmarks{$name}:exists;
+            my Str $dir = %!bookmarks{$name}.Str;
+            my $r = self!change-dir($dir, 'bookmark');
+            return $r unless $r.ok;
+            return self!ok('bookmark', $!sys.cwd, :out("→ $dir"));
+        }
+        when 'del' {
+            return self!err('bookmark', $help) unless @args.elems == 2;
+            my Str $name = @args[1].Str;
+            return self!err('bookmark', "没有书签: $name")
+                unless %!bookmarks{$name}:exists;
+            %!bookmarks{$name}:delete;
+            return self!ok('bookmark', $name, :out("已删除书签 $name"));
+        }
+        default {
+            return self!err('bookmark', $help ~ "；未知子命令: $sub");
+        }
+    }
 }
 
 method !native-path(Str $p --> Str) {
@@ -422,6 +536,7 @@ method !help-index(--> Str) {
         Shell 日常命令:
           cd pwd clear history set jobs which alias unalias config hook explore ls cat head tail echo
           mkdir touch cp mv rm stat export unset glob grep wc help perf open hint plugin
+          doc pushd popd dirs bookmark log
 
         Raku / 文件 API:
           read write append exec env
@@ -504,6 +619,12 @@ method usage(Str $cmd --> Str) {
         when 'describe' { "用法: describe [表名]\n  返回结构化 Table（name/type/nullable/non_null/distinct/total/sample）\n  无参数摘要上一格 Table；有参数需先 open-db(...)" }
         when 'perf' { "用法: perf [N]\n  显示最近 N 格耗时（默认 10，上限 200）与平均/最慢；耗时由 prompt 同源数据记录" }
         when 'help' { "用法: help [命令]\n  不带参数列出全部内置命令；带命令显示该命令帮助" }
+        when 'doc' { "用法: doc <命令名|Raku 名字>\n  命令名显示 usage()；Raku 名字显示类型/WHY/签名/方法（零 EVAL，看不到跨格 my/our）" }
+        when 'pushd' { "用法: pushd 目录\n  把当前目录压栈后切换；popd 返回" }
+        when 'popd' { "用法: popd\n  弹栈顶并切回；栈空时报错" }
+        when 'dirs' { "用法: dirs\n  列出目录栈与当前目录" }
+        when 'bookmark' { "用法: bookmark add NAME [DIR] | list | go NAME | del NAME\n  会话内目录书签，不落盘" }
+        when 'log' { "用法: log [start [路径]|stop|show]\n  会话日志：记录每格输入与结果（纯文本，写文件经 Sys）；默认 ~/.rakuish-session.log" }
         default { '' }
     }
 }
@@ -890,6 +1011,15 @@ method completions(Str $line, Int $pos --> List) {
     my Str $frag = $prefix.substr($start);
     return () if $frag.contains('$');
 
+    # 0.75.0 / ADR-0012 §2：`-` / `--` 前缀补该命令的选项，别拿去当文件名找。
+    # 返回「完整替换行」，与路径补全的约定一致。
+    if $frag.starts-with('-') {
+        my @opts = (OPTIONS{$cmd} // []).list;
+        @opts.push('--help', '-?');
+        return @opts.grep({ .Str.starts-with($frag) }).map(*.Str).sort.unique
+                   .map({ $before ~ $_ ~ ' ' }).List;
+    }
+
     my Str $dir = '';
     my Str $base = $frag;
     if $frag.contains('/') || $frag.contains('\\') {
@@ -963,11 +1093,11 @@ method handle(Str $line --> Result) {
 
     # 只看引号外的元字符。`echo "a;b"`、`cat "file(1).txt"` 是字面参数，
     # 不应因为引号内的标点被误交给 Raku。
-    if $cmd ne 'export' && $cmd ne 'grep'
+    if $cmd ne 'export' && $cmd ne 'grep' && $cmd ne 'doc'
        && self!has-unquoted-meta($line) {
         return Nil;
     }
-    if $cmd ne 'glob' && $cmd ne 'export' && $cmd ne 'grep'
+    if $cmd ne 'glob' && $cmd ne 'export' && $cmd ne 'grep' && $cmd ne 'doc'
        && self!has-unquoted-meta($line, :braces) {
         return Nil;
     }
@@ -997,6 +1127,11 @@ method handle(Str $line --> Result) {
         when 'jobs'   { self!cmd-jobs(@args) }
         when 'which'  { self!cmd-which(@args) }
         when 'open'   { self!cmd-open(@args) }
+        when 'doc'      { self!cmd-doc(@args) }
+        when 'pushd'    { self!cmd-pushd(@args) }
+        when 'popd'     { self!cmd-popd(@args) }
+        when 'dirs'     { self!cmd-dirs(@args) }
+        when 'bookmark' { self!cmd-bookmark(@args) }
         default       { Nil }
     }
 }

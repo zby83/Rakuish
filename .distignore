@@ -1,0 +1,11 @@
+# raku-pm dist/publish 的打包排除清单。
+# 注意：dist 是【按目录扫描】，不读 .gitignore —— 被 git 忽略的本地文件照样会被打进发布包。
+# 每行一条相对路径；目录条目自动覆盖整棵子树；不支持通配符。
+
+# ls -r 等压力测试留下的临时目录树（数千文件，未被 git 跟踪）。
+# 不排除时 tar 的命令行参数约 140KB，超过 Windows CreateProcess 的 32767 字节上限，
+# Raku run() 返回 -16，会被误报成「tar 命令未找到」。
+tmp/
+
+# 临时探针脚本（.gitignore 里的 _probe_* 同理）
+_probe_drive.raku

@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**0.74.0**（API v3）
+适用版本：**0.75.0**（API v3）
 
 本文是使用手册；规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
 [`HANDOFF.md`](../HANDOFF.md)。Rakuish 不是 bash 兼容层：**命令是 Raku，
@@ -309,6 +309,8 @@ set +e     # 关闭
 | `grep [-inv] [-F|-E] 模式 文件...` | 行匹配 |
 | `wc [-lwc] 文件...` | 行/词/字符数 |
 | `which 命令` | Shell 内置或 PATH 外部命令 |
+| `pushd 目录` / `popd` / `dirs` | 目录栈（`pushd` 压的是切换**前**的目录） |
+| `bookmark add NAME [DIR]` / `list` / `go NAME` / `del NAME` | 会话内目录书签，不落盘 |
 
 `ls` 的 `-h` 需要配合 `-l`；`-F` 给目录加 `/`；`-R` 在 TTY 下按目录流式输出
 （找到一层显示一层，带 `目录:` 头），非 TTY 仍返回完整分组文本。
@@ -322,6 +324,8 @@ set +e     # 关闭
 | `export KEY=VALUE...` | 写会话 env |
 | `unset KEY...` | 删会话 env |
 | `help [cmd]` / `help --find TEXT` | 帮助 / 搜索 usage |
+| `doc <命令名\|Raku 名字>` | 命令用法，或类型/例程内省（`WHY` / 签名 / 方法）；零 EVAL |
+| `log [start [路径]\|stop\|show]` | 会话日志：逐格记录输入与结果，纯文本 |
 | `jobs` | 后台任务表 |
 | `open [--raw] [--external] 文件` | JSON/CSV → Table；Parquet 需 `--external` |
 | `explore [路径]` | 结构化分页；无参数看上一格 |
@@ -338,6 +342,45 @@ set +e     # 关闭
 - **Windows**：REPL/脚本默认允许访问其他盘符（`D:/`、`F:/`）；
   Agent 的显式 `--root` 仍只允许该 root 内，跨盘会报 `X::Rakuish::Sandbox`
 - glob 由命令自己展开；不经过 shell
+
+### 内省、目录栈与日志（0.75 / ADR-0012）
+
+`doc` 是「看一眼」的命令，不是求值：
+
+```
+doc ls                  # 内置命令 → 直接给 usage()
+doc Str                 # Raku 类型 → 类型名 / WHY / 方法列表
+doc &say                # 例程 → 签名 / WHY
+doc 1+1                 # 拒绝：不是标识符
+```
+
+它用 `::($name)` 查全局符号表，**不做 EVAL**，所以看不到跨格的 `my` / `our`
+（那些在会话的 `LexState` 里）。这是刻意的能力边界：内省不该有执行副作用。
+
+目录栈：
+
+```
+pushd src               # 压当前目录，切到 src
+dirs                    # 0: /之前/目录 1: /当前/目录  (当前)
+popd                    # 弹栈并切回
+bookmark add proj       # 把当前目录存成书签 proj
+bookmark go proj        # 跳过去（同样更新 cd - 的上一目录）
+bookmark list / del proj
+```
+
+书签只活在本次会话；`cd -` 与目录栈共用同一个 `prev-cwd`，不会互相覆盖。
+
+会话日志：
+
+```
+log start               # 默认写 ~/.rakuish-session.log
+log start ./debug.log   # 指定路径
+log show                # 看本次会话已记录的内容（不依赖文件）
+log stop
+```
+
+日志**恒为纯文本**：TTY 下渲染结果带颜色，写文件前会剥掉 SGR；落盘经 `Sys`，
+所以 Agent 的 Sandbox root 同样约束它。
 - **不支持**：管道 `|`、重定向 `>`、子 shell、heredoc、`&&` 的 shell 语义
 
 #### glob 模式语法（0.65）
@@ -841,15 +884,19 @@ $r.to-json;
 ## 10. 配置、alias、hook
 
 配置文件默认 `~/.rakuish-config.json`，`RAKUISH_CONFIG` 可覆盖。
+`config` 是扁平 KV 存取，**不是**「配置即特性」：只有入口真正读取的键才生效
+（`color` / `clock` / `timing` / `git` / `prompt-style` / `banner` / `hints` /
+`plugins` / `edit-mode` / `vi-start`），其它键只是存下来，不会凭空产生行为。
+0.75.0 订正：旧版文档用 `theme` 做示例，该键全库无人读取，已换成 `color`。
 
 ```text
 alias ll=ls -alh
 alias
 unalias ll
 
-config set theme dark
-config get theme
-config unset theme
+config set color off
+config get color
+config unset color
 config
 
 hook add start echo "hello"

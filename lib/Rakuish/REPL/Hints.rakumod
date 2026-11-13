@@ -19,6 +19,7 @@ my constant SESSION-HINTS = %(
     'history' => 'history 显示本会话输入；!! / !N / !$ 重跑历史',
     'describe' => 'describe [表名] 返回列摘要 Table；无参数摘要上一格 Table，表名需先 open-db(...)',
     'open-data' => 'open-data 文件 :allow-external :csv-options({ delimiter => ";" })；方言只在 Raku 层',
+    'log' => 'log [start [路径]|stop|show] 会话日志；默认 ~/.rakuish-session.log',
 );
 
 sub hint-for(Str $line, :$shell, :$registry --> Str) is export {
