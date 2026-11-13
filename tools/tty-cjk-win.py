@@ -124,7 +124,14 @@ def check():
 
     fails = []
     passes = 0
-    p = Session('"%s" -Ilib bin/rakuish' % RAKU, cwd=ROOT, cols=100, rows=30)
+    # 在临时目录里跑：中文目录建在 work 下，REPL 的 cwd 也必须是 work。
+    # 0.77.0 修正 —— 原来 `cwd=ROOT` 而目录建在 work，`ls 中文目录` 只有在
+    # 仓库根**恰好**也有同名目录时才会通过（0.76.1 就是靠一个手工遗留的
+    # 目录骗过了自检）。这类「被测对象和夹具不在同一个目录」的假绿最难发现：
+    # 失败信息看起来像功能坏了，实际是夹具没生效。
+    cmd = '"%s" -I"%s" "%s"' % (
+        RAKU, os.path.join(ROOT, "lib"), os.path.join(ROOT, "bin", "rakuish"))
+    p = Session(cmd, cwd=work, cols=100, rows=30)
     try:
         if not p.wait_raw("Rakuish", 60):
             print("FAIL  banner 没出来（ConPTY 没挂上？）")

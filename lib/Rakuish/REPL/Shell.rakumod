@@ -22,17 +22,40 @@ has IO::Path $.prev-cwd;
 has @!dir-stack;
 has %!bookmarks;
 
-my constant COMMANDS = <
-    cd pwd clear history set jobs which alias unalias config hook explore ls cat rm mkdir cp mv stat echo head tail export unset touch
-    glob grep wc help perf read write append exec env open ls-table open-data save-data describe
-    doc pushd popd dirs bookmark log
->;
+# 0.77.0 / ADR-0015 §2：命令名的**单一数据源**。
+#
+# 此前一个新命令要登记 ~9 处（COMMANDS / SHELL-COMMANDS / usage() / help-index /
+# `given` 分发 / OPTIONS / 补全 / 文档），漏一处就是半截状态：`hint` / `plugin`
+# 就是这样一直不在 COMMANDS 里，有完整用法、`help hint` 能查，但 Tab 补不出来
+# （0.77.0 修的就是这个）。
+#
+# 现在只在这里声明「名字属于哪一组」，下面全部派生：
+#   · COMMANDS / SHELL-COMMANDS；
+#   · help-index 的三段分类；
+#   · Tab 补全的命令名候选。
+# 仍然需要人工维护的只有三处，且各有测试守着：
+#   · usage() 的文案（太长，放进表里会淹没结构；t/37 断言每个名字都有用法）
+#   · `given $cmd` 的分发体（要调私有方法，无法从数据生成；t/37 双向断言）
+#   · OPTIONS 的 flag 清单（只对真解析选项的命令有；t/37 断言键都是已知命令）
+my constant COMMAND-GROUPS = %(
+    # Shell 薄层真正分发的外部/文件命令（`given $cmd` 里必须有分支）
+    shell => <
+        cd pwd clear ls cat read rm mkdir cp mv stat echo head tail
+        export unset touch glob grep wc help jobs which open
+        doc pushd popd dirs bookmark
+    >,
+    # 会话级命令：在 Session.eval-line 的早返回分支里处理，不经过 Shell 分发
+    session => <
+        history set alias unalias config hook explore perf hint plugin log describe
+    >,
+    # 只有 Raku 侧 API、没有同名文本命令的名字；列进 help 供发现
+    api => < write append exec env ls-table open-data save-data >,
+);
 
-# 真正由 Shell 分发的命令；COMMANDS 还包含仅用于 help/补全的 Raku API 名。
-my constant SHELL-COMMANDS = <
-    cd pwd clear ls cat read rm mkdir cp mv stat echo head tail export unset
-    touch glob grep wc help jobs which open doc pushd popd dirs bookmark
->;
+my constant COMMANDS = (|COMMAND-GROUPS<shell>, |COMMAND-GROUPS<session>, |COMMAND-GROUPS<api>);
+
+# 真正由 Shell 分发的命令；COMMANDS 还包含会话级与仅 Raku API 的名字。
+my constant SHELL-COMMANDS = COMMAND-GROUPS<shell>;
 
 # 0.75.0 / ADR-0012 §2：命令选项的结构化清单（Tab 补全用）。
 # usage() 只是人读文本，解析它反推 flag 太脆弱，所以这里单独留一份。
@@ -531,22 +554,44 @@ method !native-path(Str $p --> Str) {
     $*DISTRO.is-win ?? $p.subst(:g, '/', '\\') !! $p;
 }
 
+# 0.77.0：索引由 COMMAND-GROUPS 生成，不再手写名单 —— 手写名单正是
+# `hint` / `plugin` 被漏掉的地方（它们有 usage，却不在任何一张表里）。
+# 命令名清单的对外视图（0.77.0 / ADR-0015 §2）。
+# 渲染层要判「这个 op 是不是 Shell 薄层的」，以前在 Session 里另抄一份名单，
+# 0.75 新增的 doc / pushd / popd / dirs / bookmark 因此一直没跟上。
+# 从这里取，抄写点归零。
+method command-names(--> List)       { COMMANDS.List }
+method shell-command-names(--> List) { SHELL-COMMANDS.List }
+
 method !help-index(--> Str) {
-    q:to/HELP/
-        Shell 日常命令:
-          cd pwd clear history set jobs which alias unalias config hook explore ls cat head tail echo
-          mkdir touch cp mv rm stat export unset glob grep wc help perf open hint plugin
-          doc pushd popd dirs bookmark log
+    my sub block(Str $title, @names --> Str) {
+        my @lines;
+        my @cur;
+        my Int $width = 0;
+        for @names -> $n {
+            # 按累计宽度折行，保持和手写版一致的 4 空格缩进观感。
+            if @cur && $width + $n.chars + 1 > 62 {
+                @lines.push('  ' ~ @cur.join(' '));
+                @cur = ();
+                $width = 0;
+            }
+            @cur.push($n);
+            $width += $n.chars + 1;
+        }
+        @lines.push('  ' ~ @cur.join(' ')) if @cur;
+        $title ~ ":\n" ~ @lines.join("\n");
+    }
 
-        Raku / 文件 API:
-          read write append exec env
-          ls-table open-data save-data
+    my Str $shell   = block('Shell 日常命令', COMMAND-GROUPS<shell>);
+    my Str $session = block('会话级命令', COMMAND-GROUPS<session>);
+    my Str $api     = block('Raku / 文件 API', COMMAND-GROUPS<api>);
 
-        计时（Raku 原生，不是 magic）:
-          timed { ... } / bench({ ... }, :repeat(5)) / perf
-
-        用 `help <命令>` 或 `<命令> --help` 查看具体参数。
-        HELP
+    # 注意 `{ ... }` 不能写进双引号串：Raku 会把 `{...}` 当代码块求值，
+    # 而 `...` 是 stub 操作符 —— 直接抛 "Stub code executed"。用 q[] 保住字面量。
+    $shell ~ "\n\n" ~ $session ~ "\n\n" ~ $api ~ "\n\n"
+    ~ "计时（Raku 原生，不是 magic）:\n"
+    ~ q[  timed { ... } / bench({ ... }, :repeat(5)) / perf] ~ "\n\n"
+    ~ "用 `help <命令>` 或 `<命令> --help` 查看具体参数。";
 }
 
 method usage(Str $cmd --> Str) {

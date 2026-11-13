@@ -71,6 +71,14 @@ has Int  $.exit-code      is rw = 0;
 has Bool $.interrupt-requested is rw = False;
 has Bool $.strict is rw = False;   # set -e 等价：失败格请求退出
 has Bool $!expanding = False;      # 防历史替换递归
+# 0.77.0 / ADR-0015 §3：输入序与格号分离。
+#   · $!index  = 格号（成功求值/执行的格），`Out[n]` 与 perf 用它；
+#   · @!history = 输入序，`history` 显示与 `!n` / `!!` 的编号用它。
+# 以前两者绑在同一句 `$!index++; @!history.push(...)` 里，于是会话级命令
+# （config / alias / log …）两个都不进 —— 用户敲过的那行凭空消失，
+# `!!` 重放的是上一格。
+has Str  $!cell-source = '';       # 本格的完整源码（多行拼接后），供 !finish 记账
+has Bool $!skip-record = False;    # `!!` 的外层不重复记（内层已记展开结果）
 
 # 0.75.0 / ADR-0012 §5：会话日志。状态只在内存，落盘一律经 Sys（V-125），
 # 不能照抄 !save-config 的裸 .spurt —— 那是配置文件的既有例外。
@@ -731,7 +739,6 @@ method !eval-raku(Str $src --> Result) {
         }
         $!accum = $src;
         $!index = $!index + 1;
-        @!history.push($src);
         # 耗时由入口 note-timing() 统一记录（覆盖 shell / ! / Raku 三类格），
         # 这里不再重复推入，否则 perf 报表会出现双倍条目。
     }
@@ -760,7 +767,34 @@ method !strict-result(Result $r --> Result) {
 # 让 Policy 在进入这里之前就被执行；`t/35` 有静态断言守着这条。
 # 保留 public 是因为：进程内的 `repl` 对象 API（DSL）已经处在 Kernel 的执行
 # 上下文里，再套一层只会绕回来。
+#
+# 0.77.0：拆成「执行 + 记账」两段。记账必须每行都走到，可 `!eval-line-body`
+# 里有十几处 return（会话命令、`!` 前缀、shell 薄层、Raku 求值…）；
+# 逐个补 `@!history.push` 正是以前漏掉一半的原因。包一层，让记账只有一处。
 method eval-line(Str $line --> Result) {
+    my Result $r = self!eval-line-body($line);
+    self!finish($line, $r);
+    $r;
+}
+
+# 唯一记账点：输入序（history）在这里增长，与格号（index）彻底解耦。
+# 刻意**不**在这里碰 $!index —— 「失败的 Raku 格不占 Out 编号」是既定契约
+# （t/07 有断言），shell 失败格占不占号是 0.77 之前的行为，不动它。
+method !finish(Str $line, Result $r --> Nil) {
+    if $!skip-record {          # `!!`：内层已经记过展开后的真实命令
+        $!skip-record = False;
+        return;
+    }
+    my Str $src = $!cell-source;
+    $!cell-source = '';
+    # 空行、续行中间态（`for ... {` 只敲了一半）都不是「用户提交的一行」。
+    return unless $line.trim.chars;
+    return if $r.op eq 'more';
+    # 多行格记完整源码，不记最后一行 —— 否则 history 里只剩半个 for。
+    @!history.push($r.op eq 'eval' && $src.chars ?? $src !! $line);
+}
+
+method !eval-line-body(Str $line --> Result) {
     return Result.new(:ok, :op<skip>) if $line.trim.chars == 0;
 
     my Str $t = $line.trim-leading;
@@ -845,6 +879,9 @@ method eval-line(Str $line --> Result) {
         $!expanding = True;
         my $r = self.eval-line($expanded);
         $!expanding = False;
+        # 内层已经把**展开后的真实命令**记进 history；`!!` 这一行本身不再记，
+        # 否则用户敲一次 `!!`，history 里会多出一条不存在的命令。
+        $!skip-record = True;
         return $r;
     }
 
@@ -875,7 +912,6 @@ method eval-line(Str $line --> Result) {
                               :err('! 后面没有命令'))) unless @argv.elems;
             my $exe = @argv.shift;
             $!index = $!index + 1;
-            @!history.push($line);
             my $r;
             if $tty-mode {
                 # 非 TTY 时 Sys 会抛 X::Rakuish::Unsupported；收敛成失败 Result，
@@ -902,7 +938,6 @@ method eval-line(Str $line --> Result) {
         my $shell-result = $!shell.handle(self!expand-alias($line));
         if $shell-result.defined {
             $!index = $!index + 1;
-            @!history.push($line);
             self!remember($shell-result);
             return self!strict-result($shell-result);
         }
@@ -930,6 +965,7 @@ method eval-line(Str $line --> Result) {
         return Result.new(:ok, :op<more>, :value(@parts.elems));
     }
     @!pending = ();
+    $!cell-source = $src;      # 供 !finish 记完整多行源码
     self!strict-result(self!eval-raku($src))
 }
 
@@ -1066,11 +1102,12 @@ method render(Result $r --> Str) {
     my @lines;
     @lines.push($r.out.chomp) if $r.out.chars;
     # Shell 薄层的 Result 也按普通值展示；exec 的 value 是审计 Hash，不能套。
-    my constant SHELL-OPS = <
-        ls cat cd pwd clear rm mkdir cp mv stat echo head tail export unset touch glob shell history help jobs read which
-    >;
-    my Bool $value-op = $r.op eq 'eval' || $r.op (elem) SHELL-OPS;
-    my Bool $shell-op = $r.op (elem) SHELL-OPS;
+    # 0.77.0：op 名单从 Shell 的命令表取，不再在这里另抄一份 —— 抄写版漏过
+    # doc / pushd / popd / dirs / bookmark（它们的 out 已经自带文本，所以之前
+    # 没暴露；但下一次新增命令就会踩）。
+    my List $shell-ops = $!shell.shell-command-names;
+    my Bool $value-op = $r.op eq 'eval' || ($r.op (elem) $shell-ops);
+    my Bool $shell-op = ($r.op (elem) $shell-ops);
     my Bool $shell-value = $r.op eq 'ls' && $r.out.chars == 0;
     if $r.ok && $r.value.defined && $value-op && (!$shell-op || $shell-value) {
         my $v = $r.value;

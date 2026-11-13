@@ -1,6 +1,6 @@
 # Rakuish 交接文档
 
-- **版本**：`0.76.1`（API v3）
+- **版本**：`0.77.0`（API v3）
 - **日期**：2026-11-11
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → [`docs/ADR-0002-agent-serve.md`](docs/ADR-0002-agent-serve.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
@@ -21,7 +21,7 @@ Rakuish 是一个 **Raku 原生的命令、脚本与数据环境**：
 
 ---
 
-## 2. 当前基线（0.76.1）
+## 2. 当前基线（0.77.0）
 
 ```bash
 git clone <repo>
@@ -29,13 +29,13 @@ cd rakuish
 raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # 全套
 zef install . --force-install
-rakuish --version            # 0.76.1
+rakuish --version            # 0.77.0
 ```
 
 | 项 | 当前值 |
 |---|---|
-| Windows 测试 | 38 个文件 / 1808 条断言 |
-| Linux 测试 | `run-all.sh` 38 文件、问题总数 0 |
+| Windows 测试 | 39 个文件 / 1857 条断言 |
+| Linux 测试 | `run-all.sh` 39 文件、问题总数 0 |
 | `META6.api` | 3 |
 | 模块 provides | 32 |
 | 入口 | `bin/rakuish`、`bin/rakuish-agent` |
@@ -209,35 +209,41 @@ Parser → AST → Executor → Builtin
 2. **Shell 薄层是影子 API**
    - `ls/read/...` 在 `Sys` 之上又有一套参数解析；要持续防止两套语义漂移。
    - 新命令应先问：这是 `Sys` API，还是 Shell 观感？不要两边都加。
-   - **命令名要登记 ~9 处**（`COMMANDS` / `SHELL-COMMANDS` / `SHELL-OPS` /
-     `usage()` / `help-index` / `given` 分发 / `OPTIONS` / 补全 / 文档）。
-     漏一处就是「能跑但不补全」或「补全了但没帮助」的半截状态；
-     `hint` / `plugin` 至今不在 `COMMANDS`，`grep` / `wc` / `open` 不在
-     `SHELL-OPS`。0.76 的 `Kernel` 只搬了执行入口，**没有**动命令表；收口排到 0.77
-     （见 `docs/ARCH-REVIEW-2026-11-13.md` §4.1 / ADR-0013 §7）。
-3. **会话级命令不进 history / `@!out`**
-   - `eval-line` 的会话级早返回分支（`config` / `alias` / `log` / `doc`）
-     不做 `index++` / `history.push` / `!remember`，所以 `Out[n]` 编号会跳。
-   - 0.75 的日志只能挂在入口主循环（那是唯一同时拿到输入/结果/渲染文本的地方）；
-     0.77 在 `DisplayBundle` 落地时一并收口成 `!finish($line, $r)`
-     （0.76 是纯搬运，刻意没动这个分支）。
-3. **Agent 取消的两条路径**（0.63 默认 / 0.67 可选 worker）
+   - **命令名登记已收口**（0.77.0 / V-188 / ADR-0015 §2）：`COMMAND-GROUPS`
+     是唯一声明处，`COMMANDS` / `SHELL-COMMANDS` / 帮助索引 / 补全 / 渲染层的
+     op 名单都由它生成。新增命令从 ~9 处降到 4 处（组声明 / `usage()` 文案 /
+     `OPTIONS`（仅当真有 flag）/ `given` 分发体）。
+   - 仍手写的两处由 `t/37` 双向守着：`usage()` 每个名字都要有文案，
+     `given` 分发表里不许有表外分支、表里每个名字都要有分支。
+   - 历史教训（别再犯）：`hint` / `plugin` 有完整用法、`help hint` 可查，
+     却从不在 `COMMANDS` 里 —— Tab 一直补不出来。任何「新命令要手工登记 N 处」
+     的设计都会重演这个错误。
+3. **记账已收口，但只到 history 这一层**（0.77.0 / V-189 / ADR-0015 §3）
+   - `eval-line` 已拆成 `!eval-line-body`（执行）+ `!finish`（记账），会话级命令
+     与失败的 Raku 格都进 `history`，`!!` / `!n` 与 `history` 编号同源。
+   - **`@!out` / `$!index` 仍留在原来的三处**（`!eval-raku` / `!` 执行 /
+     Shell 薄层）：格号语义与「失败格不占 `Out[n]`」的既有契约绑在一起，
+     动它会让编号全面漂移。想让「记账」也覆盖 `@!out` 时，必须同时改
+     `t/07` 的契约断言，而不是悄悄挪写点。
+   - 0.75 的会话日志仍挂在入口主循环（唯一同时拿到输入/结果/渲染文本的位置），
+     等 `DisplayBundle` 落地再决定是否并入 `!finish`。
+4. **Agent 取消的两条路径**（0.63 默认 / 0.67 可选 worker）
    - 默认（0.63）：dispatch 在独立任务里执行，deadline 到点立即 504，连接继续
      可用；`exec`/SQL 因底层超时会真的终止（ADR-0002 / SPEC V-148）。
    - Raku 线程无法强杀：默认模式下纯文件 I/O 被判超时后仍在后台跑完
      （结果丢弃）。别把「响应及时」当成「已 kill」。
    - 0.67 起 `--worker`（默认 off）每连接一个常驻子进程，超时 `kill` 整个进程
      （ADR-0004 / V-159）。代价是该连接关闭、需重连，且不保证杀掉孙进程。
-4. **Sandbox 是同用户文件策略，不是 OS 隔离**
+5. **Sandbox 是同用户文件策略，不是 OS 隔离**
    - canonical symlink 校验能挡路径逃逸，但挡不住同用户任意代码/内核级问题。
-5. **Table / query() 仍以物化为主**（0.67 提供 Cursor 旁路）
+6. **Table / query() 仍以物化为主**（0.67 提供 Cursor 旁路）
    - `query(:max-rows)` 把 LIMIT 下推进 SQL、`batches` 惰性分批、
      渲染有 `:max-rows` 上限，大结果不再一次拼成巨型字符串 / JSON。
    - `query()` 与 `Table` 仍是全量行 Hash；0.67 起需要惰性执行时改用
      `Engine.cursor()`（DuckDB `:stream` / SQLite 逐行，V-158 / ADR-0004）。
      两者并存，不要把 `Table.batches` 当成惰性查询。
    - Parquet 是显式授权的外部访问例外（V-152），Agent 不开放，别把它当默认能力。
-6. **常驻服务仍不是 daemon**
+7. **常驻服务仍不是 daemon**
    - 0.63 起 `--mode tcp --serve` 支持多客户端，每连接独立 Sys / Engine / 审计；
      `serve-once` 保留为单连接兼容入口（语义未改，t/06 守护）。
    - 仍是本地可信服务：无开机自启、无跨进程 Engine 共享、无速率限制。
@@ -350,6 +356,7 @@ Parser → AST → Executor → Builtin
   `t/34` 用户层命令（选项补全 / doc 内省 / 目录栈 / 会话日志）与 P0 订正、
   `t/35` 内核入口与策略（双路径逐字段对账 / 拒绝不推进 `Out[n]`）、
   `t/36` Windows 控制台码页（非交互不改 / 还原幂等 / 管道中文）、
+  `t/37` 命令名单一数据源与输入序/格号分离（双向一致 / `!!` 语义）、
   `t/31` `tty-exec` 交接期 termios 快照恢复（canonical 基线 PTY，
   Windows 只跑 2 条退化断言）；
   `t/18` 另含 0.69.1 失败格 stderr 回归；
