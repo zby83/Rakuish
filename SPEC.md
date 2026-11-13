@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.76.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.76.1）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -847,6 +847,26 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
 
 ---
 
+## 3.6 Windows 控制台编码（V-187，0.76.1 / ADR-0014）
+
+**V-187**：Windows 上进入交互前把**控制台码页**切到 UTF-8（65001），退出还原。
+
+- **问题**：中文环境的控制台默认 936（GBK），而 Rakudo 的控制台 I/O 按 UTF-8
+  解析。输入中文抛 `Malformed UTF-8`；`Terminal::LineEditor` 的字节循环
+  「读到解码成功为止」，于是**一直等**（字不显示、回车不生效）。输出同样乱码。
+- 实现：`Rakuish::Sys::Console`（`ensure-utf8-console` / `restore-console` /
+  `console-cp` / `describe`），走 `SetConsoleCP` / `SetConsoleOutputCP`。
+- **必须放在所有入口分发之前**（`-e` / 脚本 / REPL 全部覆盖），并用 `END`
+  兜底还原 —— 曾经的错法是放进 `if @*ARGS { given ... }`，无参数启动（正常
+  REPL）根本不进那个分支，修复等于没生效。
+- **硬闸门**：只有「stdin 是终端」才切换。码页是控制台全局状态，父 shell 也
+  看得见；管道 / 脚本不该改用户的终端。
+- **不用 `chcp`**：那要起外部进程（与 V-604 / 沙箱边界冲突），且无法可靠还原。
+- 非 Windows 一律 no-op。回归：`t/36-console-utf8.t`（平台闸门 / 无副作用 /
+  入口顺序 / 管道中文）；真控制台由 `tools/tty-cjk-win.py` 自检（4 项）。
+
+---
+
 ## 4. Sys API（V-20x）
 
 **V-201**：路径一律 `IO::Path`，不自建 `Platform::Path`。
@@ -1008,4 +1028,8 @@ exec 白名单的绝对路径必须 canonicalize 后精确匹配，不能只比 
 - `t/35`：内核与前端（V-182 / V-183）：双路径逐字段对账、策略拒绝不推进
   `Out[n]`、前端不能放宽策略、root 越界 403、`op` 通道 501、
   以及 `bin/rakuish` 的静态断言（不得直连 `eval-line`）。
+- `t/36`：Windows 控制台编码（V-187）：非交互不许改码页、`restore` 幂等、
+  切换调用必须在参数分发之前、管道下中文输入输出完好。
+- `python3 tools/tty-cjk-win.py`（Windows 真控制台）：中文回显、`ls 中文目录`、
+  `say "中文"`、无 crash 四项；无控制台时自动经 winpty 重启。
 - 每个条款有对应断言；正向（必须含 Y）与反向（不得含 X）成对出现。

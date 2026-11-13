@@ -22,10 +22,11 @@ use Rakuish::REPL::Session;
 use Rakuish::REPL::Chrome;
 use Rakuish::REPL::Keymap;
 use Rakuish::Kernel;   # 0.76：前端只构造 Request，执行全走 Kernel
+use Rakuish::Sys::Console;   # 0.77：Windows 控制台码页（中文输入/输出）
 use Terminal::LineEditor;
 use Terminal::LineEditor::RawTerminalInput;
 
-my constant FALLBACK_VERSION = '0.76.0';   # 与 META6.json 同步（t/51 守护）
+my constant FALLBACK_VERSION = '0.76.1';   # 与 META6.json 同步（t/51 守护）
 
 # 注意：不要用 $?FILE.IO.dirname —— 它在 Windows 上返回 Str 且**丢掉盘符**
 # （C:/Users/... → /Users/...），从其它盘调用时会指到错误位置。
@@ -157,6 +158,15 @@ sub run-start-hooks($session --> Nil) {
 }
 
 my @a = @*ARGS;
+
+# ── Windows 控制台码页（0.77 / ADR-0014）─────────────────────────────
+# 中文环境的控制台默认 936（GBK），而 Rakudo 的控制台 I/O 按 UTF-8 解析：
+# 输入中文抛 Malformed UTF-8，行编辑器随后一直等字节 → 表现是「敲了没反应」。
+# 必须在**所有入口之前**做（-e / 脚本 / REPL 都要），且只在交互场景动它；
+# END 里还原 —— 码页是控制台全局状态，父 shell 也看得见，不能留手尾。
+my Bool $console-fixed = False;
+try { $console-fixed = ensure-utf8-console(:interactive(so $*IN.t)) };
+END { restore-console() if $console-fixed }
 
 if @a.elems {
     given @a[0] {

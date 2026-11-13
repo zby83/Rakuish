@@ -1,6 +1,6 @@
 # Rakuish 交接文档
 
-- **版本**：`0.76.0`（API v3）
+- **版本**：`0.76.1`（API v3）
 - **日期**：2026-11-11
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → [`docs/ADR-0002-agent-serve.md`](docs/ADR-0002-agent-serve.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
@@ -21,7 +21,7 @@ Rakuish 是一个 **Raku 原生的命令、脚本与数据环境**：
 
 ---
 
-## 2. 当前基线（0.76.0）
+## 2. 当前基线（0.76.1）
 
 ```bash
 git clone <repo>
@@ -29,15 +29,15 @@ cd rakuish
 raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # 全套
 zef install . --force-install
-rakuish --version            # 0.76.0
+rakuish --version            # 0.76.1
 ```
 
 | 项 | 当前值 |
 |---|---|
-| Windows 测试 | 37 个文件 / 1785 条断言 |
-| Linux 测试 | `run-all.sh` 37 文件、问题总数 0 |
+| Windows 测试 | 38 个文件 / 1808 条断言 |
+| Linux 测试 | `run-all.sh` 38 文件、问题总数 0 |
 | `META6.api` | 3 |
-| 模块 provides | 31 |
+| 模块 provides | 32 |
 | 入口 | `bin/rakuish`、`bin/rakuish-agent` |
 | 可选依赖 | `DB::DuckDB`、`DB::SQLite` |
 | 核心依赖 | `JSON::Fast`、`Terminal::LineEditor` |
@@ -349,6 +349,7 @@ Parser → AST → Executor → Builtin
   `t/33` 结果着色与输入行高亮的纯文本等价 / 非 TTY 零 ANSI、
   `t/34` 用户层命令（选项补全 / doc 内省 / 目录栈 / 会话日志）与 P0 订正、
   `t/35` 内核入口与策略（双路径逐字段对账 / 拒绝不推进 `Out[n]`）、
+  `t/36` Windows 控制台码页（非交互不改 / 还原幂等 / 管道中文）、
   `t/31` `tty-exec` 交接期 termios 快照恢复（canonical 基线 PTY，
   Windows 只跑 2 条退化断言）；
   `t/18` 另含 0.69.1 失败格 stderr 回归；
@@ -412,6 +413,7 @@ zef install . --force-install
 | SQL 补全形态 | 0.71 `q[...]` 与 `sql =>` / `:sql(`（V-169 / ADR-0008） | 不识别 `qq` / `Q` / heredoc / 嵌套 `q[]`；仍无 SQL AST；别名是词法启发式 |
 | 本地 Raku 插件 | 已实现（0.66，默认 off） | 加载即执行本地代码，不是沙箱；只加载可信文件 |
 | OS 隔离 | 同用户文件策略 | 不是容器级安全 |
+| Windows 控制台码页 | 0.76.1 起交互前自动切 UTF-8 并还原 | 只处理「stdin 是终端」；非法字节仍会让 `LineEditor` 一直等（依赖内部循环，未私有化） |
 | Windows 时间戳 | 可能 1969 | 已如实降级 |
 | SQLite 连接并发 | 单连接 | 单写者 |
 | `cmd` 递归 | 仅 REPL | 不用于脚本 |
