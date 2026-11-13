@@ -694,6 +694,10 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
   符号链接青）、`Out[n] =` 标签（dim）、`错误:` 整行（红）、`help()`
   的命令名（粗青）与摘要（dim）、`env()` 的 KEY（青）、`stat` 的字段名
   （dim）、写入结果的 `wrote`（绿）与 `[non-atomic]`（黄）。
+- **「可执行」分平台判定**（0.77.0 订正）：POSIX 看执行位；Windows 看扩展名
+  （`exe/bat/cmd/com/ps1/msi`）。依据是 `IO::Path.x` 在本版 Rakudo 的 Win32 上
+  会抛（`rindex ... got null`），旧实现把它包在 `try` 里 —— 异常被吞成「不是
+  可执行」，于是 **Windows 上从未把 exe 标绿过**，且不报错、看不出来。
 - **不变式**：颜色只插入零宽转义。列宽、列数、padding 一律按**纯文本**算，
   否则多列 `ls` 会错位；`strip-ansi(着色结果)` 必须与不着色时逐字符相同。
 - **渲染层必须同时判 TTY**：只问 `color` 开关会让 `rakuish -e 'ls' | cat`
@@ -701,7 +705,8 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
 - **不做**：`Result` 的 `render-result(format => 'text')` 仍不掺 ANSI
   （SPEC 747 不变）；`Table.to-text`（describe / `ls --json`）不着色；
   Agent 输出不着色（JSONL 没有终端语义）。
-- 测试：`t/33-colors.t`（非 TTY 零 ANSI、色表、路径分类）；
+- 测试：`t/33-colors.t`（非 TTY 零 ANSI、色表、路径分类；普通文件用**自建
+  夹具**而非仓库文件 —— 文件模式取决于检出方式，从 drvfs 拷来的树满是 `+x`）；
   `tools/tty-check.py` 在 raw 字节上断言真 PTY 下 `ls` 目录确实着色。
 
 **V-177**：REPL 输入行的语法高亮（0.74.0，

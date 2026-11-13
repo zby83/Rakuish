@@ -81,8 +81,34 @@ is paint('x', Nil, True), 'x', 'paint 遇到空色码不抛异常';
 
 my $dir = $*CWD.add('lib');
 is path-color($dir), %CLR{'b-blue'}, '目录 → 粗蓝';
-my $file = $*CWD.add('META6.json');
+
+# 普通文件用**自建夹具**，不拿仓库里的文件：文件模式取决于检出方式。
+# 从 drvfs（/mnt/c）或 windows 侧拷进来的树，每个文件都是 777，`.x` 为真，
+# 于是 META6.json 被判成「可执行」、着色成粗绿 —— 那会被读成产品回归，
+# 实际是夹具问题（WSL 验收时真的撞上过）。
+my $tmp = $*TMPDIR.add("rakuish-color-{$*PID}");
+$tmp.mkdir;
+my $file = $tmp.add('plain.txt');
+$file.spurt("x\n");
+chmod 0o644, $file;               # 显式去掉执行位（Windows 上是 no-op）
+LEAVE { try { $file.unlink }; try { $tmp.rmdir } }
 is path-color($file), '', '普通文件 → 无色';
+
+# 可执行的判定分平台：POSIX 看执行位，Windows 看扩展名。
+# `.x` 在本版 Rakudo 的 Win32 上会抛（rindex ... got null），并且原来被
+# `try` 吞掉 —— Windows 上从来没有把 exe 标绿过（0.77.0 修）。
+my $exec-color = %CLR<b-green>;
+if $*DISTRO.is-win {
+    my $exe = $tmp.add('tool.exe');
+    $exe.spurt('');
+    LEAVE { try { $exe.unlink } }
+    is path-color($exe), $exec-color, 'Windows：.exe → 粗绿（按扩展名）';
+    is path-color($tmp.add('notes.md')), '', 'Windows：.md 不是可执行';
+}
+else {
+    chmod 0o755, $file;
+    is path-color($file), $exec-color, 'POSIX：置上执行位 → 粗绿';
+}
 
 # ── 五、Session：非 TTY 下即使 color=True 也不输出 ANSI ───────────
 # 这一条守的是 SPEC V-116：管道里的 stdout 只能是求值结果。

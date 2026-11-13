@@ -211,3 +211,23 @@ history = ["40 + 2", "config set clock on", "config set clock on"]
 个目录。已改成「临时目录建夹具 + REPL 也在该目录运行，`-I` 与脚本走绝对路径」，
 并重跑确认 4/4。**教训**：任何「建临时目录」的自检，都要确认被测进程的 cwd
 真的落在那儿，否则那个目录只是摆设。
+
+### 5.2 顺带查实 V-176 的一个静默降级
+
+把 `t/33` 的「普通文件 → 无色」改成自建夹具后，WSL 侧仍挂了一条，继续挖出两件事：
+
+1. **从 drvfs（`/mnt/c`）同步过来的树，每个文件都是 `777`**，于是
+   `META6.json` 被判成可执行、着成粗绿。这是夹具问题，不是产品回归 ——
+   但它说明「拿仓库文件当夹具」本身就是错的，`t/33` 已改成自建临时文件。
+2. **产品真有 bug**：`path-color` 里写的是 `try { $p.x }`，而 `.x` 在本版
+   Rakudo 的 Win32 上直接抛 `rindex search target requires a concrete
+   string, but got null`。异常被 `try` 吞成 `False`，结果是
+   **Windows 上从来没有把 exe 标绿过**，而且不报错、没有任何迹象。
+
+已修：新增 `Chrome::is-executable`，POSIX 看执行位、Windows 看扩展名
+（`exe/bat/cmd/com/ps1/msi`）；`path-color` 的两个 `try` 也补了 `// False`
+兜底。`t/33` 增两条分平台断言（Windows：`.exe` 粗绿、`.md` 无色；
+POSIX：置执行位后粗绿）。
+
+教训和第二件同源：**`try` 吞掉的异常不会消失，只是变成了「功能静默不生效」**。
+着色这类「缺失也不报错」的能力尤其危险，必须有断言盯住正例。

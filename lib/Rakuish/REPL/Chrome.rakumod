@@ -49,10 +49,28 @@ our sub paint(Str $s, $code, Bool $color --> Str) is export {
 # 路径按类型取色（0.74.0 / ADR-0011）。顺序必须是 链接 → 目录 → 可执行：
 # 目录通常也带执行位，先判可执行会把目录染成绿色。不存在的路径（glob 之后
 # 被删）退化为无色，不抛异常 —— 列个目录不该因为一个失效条目而失败。
+# 0.77.0：`.x` 在本版 Rakudo 的 Win32 上会抛
+# 「rindex search target requires a concrete string, but got null」，
+# 而原来写的是 `try { $p.x }` —— 异常被吞成「不是可执行」。后果是
+# **Windows 上从来没有把 exe 标绿过**，而且没人看得出来（颜色缺失不报错）。
+# 现在分两路：POSIX 看执行位，Windows 看扩展名（NTFS 没有对应的执行位语义，
+# Rakudo 给的 mode 是合成的 666）。
+my constant WIN-EXEC-EXT = <exe bat cmd com ps1 msi>;
+
+our sub is-executable(IO::Path $p --> Bool) is export {
+    if $*DISTRO.is-win {
+        my Str $ext = try { $p.extension.lc } // '';
+        # 写成 `$ext.chars && ...` 会在 chars 为 0 时返回 Int 0（`&&` 返回左值），
+        # 与 `--> Bool` 冲突；先化成 Bool。
+        return $ext.chars > 0 && WIN-EXEC-EXT.first({ $_ eq $ext }).defined;
+    }
+    (try { $p.x }) // False;
+}
+
 our sub path-color(IO::Path $p --> Str) is export {
-    return %CLR<cyan>    if (try { $p.l });
-    return %CLR<b-blue>  if (try { $p.d });
-    return %CLR<b-green> if (try { $p.x });
+    return %CLR<cyan>    if (try { $p.l }) // False;
+    return %CLR<b-blue>  if (try { $p.d }) // False;
+    return %CLR<b-green> if is-executable($p);
     '';
 }
 
