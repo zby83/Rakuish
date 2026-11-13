@@ -1,6 +1,6 @@
 # Rakuish 交接文档
 
-- **版本**：`0.72.5`（API v3）
+- **版本**：`0.72.6`（API v3）
 - **日期**：2026-11-11
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → [`docs/ADR-0002-agent-serve.md`](docs/ADR-0002-agent-serve.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
@@ -21,7 +21,7 @@ Rakuish 是一个 **Raku 原生的命令、脚本与数据环境**：
 
 ---
 
-## 2. 当前基线（0.72.5）
+## 2. 当前基线（0.72.6）
 
 ```bash
 git clone <repo>
@@ -29,7 +29,7 @@ cd rakuish
 raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # 全套
 zef install . --force-install
-rakuish --version            # 0.72.5
+rakuish --version            # 0.72.6
 ```
 
 | 项 | 当前值 |
@@ -382,7 +382,8 @@ zef install . --force-install
 | 交互式子进程 | 0.70 `tty-exec` / `! --tty` 显式 TTY 直通（V-167 / ADR-0007） | 输出不进 `_`；无超时需自行结束；行编辑器挂起读理论上可能吞首字符（PTY 测试已验证未发生） |
 | PTY 捕获 | 0.72 `pty-exec` / Agent `pty_exec`；0.72.2 版本+isatty 双检、先剥离后截断（V-170 / V-172） | 只捕获 stdout，stderr 合流（`value<stderr-merged>`）；**没有 stdin 写入**，跑交互式 REPL 会挂到超时；超时 kill 直接子进程、不承诺杀孙进程；需 Rakudo ≥ 2025.12，旧版返回 `code=127` 而非静默降级；Agent 默认双开关关闭 |
 | Ctrl-C 中断 | 0.71 `InterruptCLIInput` + `take-interrupt`，Ctrl-C 只清输入 / 续行缓冲（V-168 / ADR-0008） | 只作用于输入阶段；求值中的 SIGINT 仍按 Rakudo 默认；子类构造失败回退原生 `CLIInput` 时是 0.70 行为 |
-| `tty-exec` 期间 Ctrl-C | 0.72.3 真 PTY 回归钉住归属契约（V-173 / ADR-0009），SIGINT 逻辑未改 | 父子同进程组，父进程靠临时 SIGINT tap 存活；不做 `setpgid` / `tcsetpgrp`；子进程忽略 SIGINT 时按无超时边界一直等 |
+| `tty-exec` 期间 Ctrl-C | 0.72.3 真 PTY 回归钉住归属契约（V-173 / ADR-0009），SIGINT 逻辑未改 | 父子同进程组，父进程靠临时 SIGINT tap 存活；**子进程 `kill(0, SIG)` 会把 REPL 一起打死**（已实证）；不做 `setpgid` / `tcsetpgrp`；子进程忽略 SIGINT 时按无超时边界一直等 |
+| job control / 进程组切换 | **0.72.6 完成可行性评估**（ADR-0010）：`posix_spawn(SETPGROUP)` + `tcsetpgrp` 在真 PTY 下 5/5 通过，可替换 `Proc::Async` 摆脱 SIGINT tap | 未实施，待决策；Windows 无对应语义（`CTRL_C_EVENT` 不能投递给进程组，属 API 文档结论）；`cwd` 依赖 `posix_spawn_file_actions_addchdir_np` |
 | `tty-exec` 的 termios | 0.72.4 交接前快照、正常路径与 `LEAVE` 幂等恢复（V-174 / ADR-0009 §0） | 整份配置恢复、不猜测子进程改了哪些位；Windows 的 `GetConsoleMode` 分支 0.72.5 已在真 ConPTY 与 conhost 下实测（`tools/tty-termios-win.py`），vim / less 自身的恢复时序仍需人工 |
 | SQL 补全形态 | 0.71 `q[...]` 与 `sql =>` / `:sql(`（V-169 / ADR-0008） | 不识别 `qq` / `Q` / heredoc / 嵌套 `q[]`；仍无 SQL AST；别名是词法启发式 |
 | 本地 Raku 插件 | 已实现（0.66，默认 off） | 加载即执行本地代码，不是沙箱；只加载可信文件 |
