@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.72.4）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.72.5）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -629,8 +629,12 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
   Windows `GetConsoleMode` / `SetConsoleMode` 均已封装，不重写 NativeCall。
 - `Result.value<termios-restored>` 如实标记恢复成败；快照不可用
   （非 TTY / API 失败 / 子类注入）时**不阻断直通**，只标 `False`。
-- **边界**：不猜测子进程改了哪些位，整份配置恢复；不做进程组切换；
-  Windows 的 ConPTY 分支由 `Terminal::API` 处理，但真终端验收仍需人工。
+- **边界**：不猜测子进程改了哪些位，整份配置恢复；不做进程组切换。
+- Windows 无 POSIX termios，走 `GetConsoleMode` / `SetConsoleMode`。
+  0.72.5 用真 ConPTY 实测通过：输入模式 `503` → 子进程 `make-raw` 后
+  `1008` → 返回后 `503`（`termios-restored=True`），关掉快照的对照保持
+  `1008`；conhost（winpty）下数值一致。`prove6` 环境无控制台，该分支不进
+  `t/`，由 `tools/tty-termios-win.py` 自查（ADR-0009 §7）。
 - 测试：`t/31-tty-termios.t`（canonical 基线 PTY，13 断言：正常恢复 /
   注入禁用快照的对照证明污染真实发生 / 非零退出路径 LEAVE 兜底；
   Windows 只跑 2 条非 TTY 退化断言）。

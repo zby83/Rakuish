@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**0.72.4**（API v3）
+适用版本：**0.72.5**（API v3）
 
 本文是使用手册；规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
 [`HANDOFF.md`](../HANDOFF.md)。Rakuish 不是 bash 兼容层：**命令是 Raku，
@@ -407,6 +407,8 @@ tty-exec('rakupp');             # Raku 原生入口，表达式里可用
 - 0.72.4 起，交接前保存宿主 termios，子进程退出（含非零 / 被信号打断）后
   自动恢复，子进程留下的 raw mode 不会固化到下一轮 prompt；
   `Result.value<termios-restored>` 标记成败（V-174 / ADR-0009 §0）；
+  Windows 用 `GetConsoleMode` / `SetConsoleMode`，0.72.5 已在真 ConPTY 与
+  conhost 下实测（`503 → 1008 → 503`），见 `tools/tty-termios-win.py`；
 - 结束后给一行交接摘要（`↩ exe 已退出 · code=N · 耗时`），然后回到 Rakuish；
 - 子进程输出**不进** `_` / `Out[n]`，`Result.value` 只有退出码 / 耗时 / exe / argv；
 - `cwd` 仍过 `Sys.resolve` root 校验，`env` 仍是会话属性；
@@ -953,7 +955,9 @@ raku bin/rakuish-agent --root /work --token SECRET --mode tcp --serve --worker
 - `tty-exec` / `! --tty` 的输出不可捕获、不进 `_` / `Out[n]`；没有超时保护，
   必须自己结束子进程；不自动探测交互式程序，Agent 不开放该入口（V-167 / ADR-0007）
 - `tty-exec` 期间 Ctrl-C 的归属契约见 V-173 / ADR-0009：不做进程组切换；
-  termios 快照 0.72.4 起已实现（V-174），canonical 基线的位图回归见 `t/31`；
+  termios 快照 0.72.4 起已实现（V-174），canonical 基线的位图回归见 `t/31`，
+  Windows 控制台模式在 ConPTY / conhost 下由 `tools/tty-termios-win.py` 自查
+  （0.72.5，`503 → 1008 → 503`）；
   真终端模拟器里的手感仍建议人工确认（`tmp/TTY-CHECK.md` §7.1）；
   子进程忽略 SIGINT 时仍会一直等
 - TTY 直通期间行编辑器的 `start-parser` 理论上仍有一次挂起读；PTY 集成测试

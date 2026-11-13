@@ -130,7 +130,7 @@ termios 观测（0.72.4 修订）：`ICANON / ECHO / ISIG` 在上述 raw 驱动�
 - **不承诺** kill 孙进程（B / V-905 仍是后续项）、不承诺求值中 SIGINT 的
   Rakudo 默认行为（V-168）。
 - Windows 原生无 `pty` 模块，真 PTY 回归只在 Linux/macOS/WSL 跑；
-  Windows 侧继续由 `prove6` 的非 TTY 守卫覆盖。
+  Windows 的**控制台模式**分支另见 §7（0.72.5 用真 ConPTY 补测）。
 - 0.72.3 **没有改动 `Sys::Proc.tty-exec` 的实现**：0.72.2 的代码已满足
   Ctrl-C 归属契约，缺的是断言。0.72.4 为补 termios 快照才首次改动该方法，
   两个版本号都按 patch 递增。
@@ -143,3 +143,41 @@ termios 观测（0.72.4 修订）：`ICANON / ECHO / ISIG` 在上述 raw 驱动�
 | REPL `! --pty` 元选项 | 补齐方案 §2 | 与 V-909 / ADR-0007 §2 的显式入口契约冲突，需独立决策 |
 | `tty-exec` 期间 Ctrl-C 的**真实终端模拟器**人工确认 | `tmp/TTY-CHECK.md` §7 | 自动化只能验证信号语义，不能验证 vim/less 这类程序自己的终端恢复 |
 | B / V-905 孙进程回收 | 0.72.1 任务书 | 进程组 / Job Object，独立设计 |
+
+## 7. Windows 控制台模式实测（0.72.5，真 ConPTY）
+
+0.72.4 交付时把 Windows 的 `GetConsoleMode` / `SetConsoleMode` 分支写成
+「由 `Terminal::API` 处理、真机未验证」。0.72.5 用 ctypes 直接调
+`CreatePseudoConsole` 造出真伪控制台，把这块补上；可重复运行的入口是
+`tools/tty-termios-win.py`（探针 `tools/tty-termios-probe.raku` +
+污染者 `tools/tty-polluter.raku`）。
+
+测量环境：Windows 11 26300 / Rakudo 2026.09，ConPTY 110×30。
+
+| 时点 | 输入模式 | 说明 |
+|---|---|---|
+| BEFORE | `503` (0x1F7) | `PROCESSED_INPUT + LINE_INPUT + ECHO_INPUT` 等 |
+| 子进程 `make-raw` 后 | `1008` (0x3F0) | 清掉 `0x007`，置上 `ENABLE_VIRTUAL_TERMINAL_INPUT`(0x200) |
+| `tty-exec` 返回 | `503` (0x1F7) | `termios-restored=True` |
+| 对照（关掉快照） | `1008` 保持 | `termios-restored=False` —— 证明断言敏感，不是假绿 |
+
+`503 −(清位)→ 496 →(置 VT input)→ 1008`，与 `Terminal::API::make-raw` 的
+Windows 分支逐位吻合。REPL 层端到端同样通过：ConPTY 里跑 `bin/rakuish`，
+`! --tty <polluter>` 之后读回 `503`，下一格 `40 + 2` → `Out[5] = 42`。
+同一份探针在 conhost（`winpty` 提供）下数值完全一致。
+
+三个驱动层坑（都已写进工具文件头，避免下次重踩）：
+
+1. **ConPTY 属性只在驱动进程自己已有控制台时生效**。没有控制台时
+   `CreateProcess` 会给子进程新建一个隐式控制台：返回值成功、`isatty` 为真，
+   但输出不进伪控制台管道——表现为「静默不生效」。工具因此先检测控制台，
+   没有就用 `winpty` 把自己重新拉起来。
+2. `UpdateProcThreadAttribute` 的 `lpValue` 要传 HPCON **句柄值本身**
+   （MS EchoCon 样例写法）；传 `byref(hPC)` 同样静默不生效，且
+   `CreatePseudoConsole` 依然返回 `S_OK`。
+3. `winpty` 不透传子进程退出码（实测把 `exit 5` 变成 `0`），所以工具用裁决
+   文件回传；它还会往 stderr 打一行无害的 `Assertion failed: ... cols > 0`。
+
+结论：V-174 的 Windows 分支在 conhost 与 ConPTY 两种控制台上都实测通过。
+仍不做进程组切换与 job control；vim / less 这类程序自己的终端恢复时序
+不属自动化范围（§6 的人工项保留）。
