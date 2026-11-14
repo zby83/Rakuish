@@ -110,14 +110,27 @@ else {
     is path-color($file), $exec-color, 'POSIX：置上执行位 → 粗绿';
 }
 
-# 不存在的路径：无色且**不留 unhandled Failure**（0.79.0 修）。
-# `.l` / `.d` 对不存在的路径返回 Failure 而不是抛异常，只写 `try { $p.l }`
-# 什么也挡不住 —— Failure 是 defined 的，最后在 DESTROY 时往 stderr 吐
-# "unhandled Failure detected in DESTROY"。这里至少守住「结果正确」；
-# stderr 的清白由 `prove6` 的输出与 zef install 的测试日志人工核对。
+# 不存在的路径：无色，且**不留 unhandled Failure**（0.79.1 真修）。
+# `.l` / `.d` 对不存在的路径返回 Failure 而不是抛异常，`try` 和链式 `.so`
+# 都挡不住（详见 Chrome.rakumod 的注释）。单次调用看不到警告、纯粹看 GC
+# 时机 —— 所以这里用循环把 GC 逼出来，并把 `$*ERR` 重定向到文件核对。
+# 0.79.0 只靠「本地跑没看到」验收，结果是假绿，zef install 里照样炸。
 my $ghost = $tmp.add('does-not-exist-' ~ $*PID);
 is path-color($ghost), '', '不存在的路径 → 无色';
 nok $ghost.e, '夹具确实不存在';
+my $err-cap = $tmp.add("stderr-{$*PID}.txt");
+my $efh = $err-cap.open(:w);
+{
+    my $*ERR = $efh;
+    for ^300 {
+        path-color($ghost);
+        path-color($tmp.add('notes.md'));
+    }
+}
+$efh.close;
+nok $err-cap.slurp.contains('unhandled'),
+    '压力循环下不产生 unhandled Failure';
+$err-cap.unlink;
 
 # ── 五、Session：非 TTY 下即使 color=True 也不输出 ANSI ───────────
 # 这一条守的是 SPEC V-116：管道里的 stdout 只能是求值结果。

@@ -1,6 +1,6 @@
 # Rakuish 交接文档
 
-- **版本**：`0.79.0`（API v3）
+- **版本**：`0.79.1`（API v3）
 - **日期**：2026-11-11
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → [`docs/ADR-0002-agent-serve.md`](docs/ADR-0002-agent-serve.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
@@ -21,7 +21,7 @@ Rakuish 是一个 **Raku 原生的命令、脚本与数据环境**：
 
 ---
 
-## 2. 当前基线（0.79.0）
+## 2. 当前基线（0.79.1）
 
 ```bash
 git clone <repo>
@@ -29,12 +29,12 @@ cd rakuish
 raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # 全套
 zef install . --force-install
-rakuish --version            # 0.79.0
+rakuish --version            # 0.79.1
 ```
 
 | 项 | 当前值 |
 |---|---|
-| Windows 测试 | 41 个文件 / 2015 条断言 |
+| Windows 测试 | 41 个文件 / 2016 条断言 |
 | Linux 测试 | `run-all.sh` 41 文件、问题总数 0 |
 | `META6.api` | 3 |
 | 模块 provides | 33 |
@@ -396,6 +396,12 @@ zef install . --force-install
 - 新能力必须有正向 + 反向断言。
 - `lib/` 改动后跑全模块 `require`（`t/52`）。
 - 版本常量与 `META6` 同步；`t/51` 守护。
+- **临时夹具必须在测试开头清理**（0.79.1）：`$*PID` 会复用、上次测试中断时
+  结尾清理根本不执行；`Sandbox.audit` 是 `:append`，残留两行就能让「2 行」
+  变成 4 行（只在 `zef install` 里暴露，`prove6` 反而全绿）。
+- **涉及 Failure 的修复要用压力循环 + `$*ERR` 重定向验收**（0.79.1）：
+  unhandled Failure 在 DESTROY（GC 时）才吐，单次调用看不到是运气，
+  不是修好了。`t/33` 的做法可直接抄。
 - Windows/Linux 都跑 `tools/run-all.sh`；Linux/WSL 另跑
   `python3 tools/tty-check.py` 做真 TTY 交互自检；Windows 的**控制台模式**
   （termios 对应物）不在 `prove6` 覆盖范围内，跑
@@ -423,7 +429,7 @@ zef install . --force-install
 | Ctrl-C 中断 | 0.71 `InterruptCLIInput` + `take-interrupt`，Ctrl-C 只清输入 / 续行缓冲（V-168 / ADR-0008） | 只作用于输入阶段；求值中的 SIGINT 仍按 Rakudo 默认；子类构造失败回退原生 `CLIInput` 时是 0.70 行为 |
 | `tty-exec` 期间 Ctrl-C | 0.72.3 真 PTY 契约（V-173 / ADR-0009）；0.73.0 起由进程组交接实现，Ctrl-C 由终端驱动直接投给前台子进程组 | SIGINT tap 只剩交接窗口；Windows 与降级路径仍是同组 + tap；子进程忽略 SIGINT 时按无超时边界一直等 |
 | job control / 进程组切换 | **0.73.0 已实施**（V-175 / ADR-0010 §6）：`posix_spawnp` + `SETPGROUP` + `tcsetpgrp` + 自建 `waitpid`，真 PTY 11 断言（`t/32`） | 只做前台交接：**不做 `&` / `jobs` / `fg` / `bg` / Ctrl-Z 作业管理**，Ctrl-Z 会把子进程停住而 REPL 等在那儿；不做 SIGWINCH 转发与孙进程树回收（V-905）；Windows 无对应语义（`CTRL_C_EVENT` 不能投递给进程组）；`cwd` 依赖 `posix_spawn_file_actions_addchdir_np`，缺失时降级并标 `job-control=False` |
-| 结果着色 | 0.74.0：`Session` 按入口的颜色能力着色路径列表 / `ls -l` / `Out[n]` / 错误行 / `help()` / `env()` / `stat` / 写入结果（V-176 / ADR-0011） | 列宽按纯文本算，颜色只插零宽转义；`Result.render-result(text)` 与 Table 仍不掺 ANSI；Agent 输出不着色。**0.77.0 修**：`IO::Path.x` 在本版 Rakudo 的 Win32 上会抛、被 `try` 吞成 False，Windows 因此从未把 exe 标绿；现改为 POSIX 看执行位、Windows 看扩展名。**0.79.0 修**：`.l`/`.d` 对不存在的路径返回的是 Failure（不抛），`try` 挡不住，最后在 DESTROY 往 stderr 吐 unhandled Failure；改用 `.so` 显式消费 |
+| 结果着色 | 0.74.0：`Session` 按入口的颜色能力着色路径列表 / `ls -l` / `Out[n]` / 错误行 / `help()` / `env()` / `stat` / 写入结果（V-176 / ADR-0011） | 列宽按纯文本算，颜色只插零宽转义；`Result.render-result(text)` 与 Table 仍不掺 ANSI；Agent 输出不着色。**0.77.0 修**：`IO::Path.x` 在本版 Rakudo 的 Win32 上会抛、被 `try` 吞成 False，Windows 因此从未把 exe 标绿；现改为 POSIX 看执行位、Windows 看扩展名。**0.79.0 修**：`.l`/`.d` 对不存在的路径返回的是 Failure（不抛），`try` 挡不住，最后在 DESTROY 往 stderr 吐 unhandled Failure；**0.79.1 真修**：链式 `.so` 里的 Failure 仍是临时值、GC 时照样吐；改为先落到标量再 `.defined` 消费 |
 | 输入行高亮 | 0.74.0：覆盖 `visible-input-field-string`（`HlField`），emacs / vi / helix 共用（V-177 / ADR-0011 §4） | 只做单行词法，不碰 `q[...]` / heredoc / 多行字符串；**依赖 LineEditor 内部**（scroll-cursor / available-width）；回退到原生 `CLIInput` 时无高亮 |
 | 展示包 | 0.78.0：`Display::Bundle`（text 必有 + markdown/json 可选 + 协商），`Kernel.bundle` / `present`，Agent 每条回复带 `display`（V-184 / ADR-0016） | **不提供 `html`**（没有任何渲染路径能产出）；markdown 只对表格类内容（table / records）原生，其余降级为 text 并在 `format` 里如实标注；`Result.render('markdown')` 渲染的仍是 Result 外壳，与 bundle 不是一回事 |
 | op 通道 | 0.78.0：`kind=op` 只开 `capabilities`（V-186 / ADR-0016 §6）；0.79.0 起 Agent 侧另有 `cancel` | 文件/进程类 op 仍 501；**Agent 前端仍走自己的 `!dispatch`**，两者未合并；Sandbox 内部的 root 越界仍报 500 而不是 403（`try-op` 统一兜底，属既有语义，未在本版改动） |

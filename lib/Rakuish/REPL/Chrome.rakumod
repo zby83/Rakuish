@@ -55,26 +55,42 @@ our sub paint(Str $s, $code, Bool $color --> Str) is export {
 # **Windows 上从来没有把 exe 标绿过**，而且没人看得出来（颜色缺失不报错）。
 # 现在分两路：POSIX 看执行位，Windows 看扩展名（NTFS 没有对应的执行位语义，
 # Rakudo 给的 mode 是合成的 666）。
+# ⚠ `IO::Path` 的 `.l` / `.d` / `.x` 在路径不存在时返回的是 **Failure**（不抛异常）。
+#   两个写法都试过、都不行：
+#     · `try { $p.l }` —— Failure 是 defined 的，`// False` 不触发；
+#     · `try { $p.l.so }` —— 链式调用里 Failure 是**临时值**，`.so` 抛异常被
+#       try 接住后，这个临时值仍未被标记 handled，GC 时在 DESTROY 吐
+#       "unhandled Failure detected in DESTROY"（0.79.0 的 zef 日志实测；
+#       循环 2000 次能稳定复现约 7900 条，单次调用却看不到 —— 纯 GC 时机）。
+#   可靠做法：先把返回值落到**标量**，判 `~~ Failure` 后显式调 `.defined`
+#   （文档推荐的 mark-handled 方法之一，且不会抛），再返回。`t/33` 用压力
+#   循环 + 重定向 `$*ERR` 守住这条，不再靠「本地跑没看到」当验收。
+my sub stat-bool(IO::Path $p, Str $which --> Bool) {
+    my $v = $which eq 'l' ?? $p.l
+          !! $which eq 'd' ?? $p.d
+          !!                $p.x;
+    if $v ~~ Failure {
+        $v.defined;
+        return False;
+    }
+    so $v;
+}
+
 my constant WIN-EXEC-EXT = <exe bat cmd com ps1 msi>;
 
 our sub is-executable(IO::Path $p --> Bool) is export {
     if $*DISTRO.is-win {
-        my Str $ext = try { $p.extension.lc } // '';
+        my Str $ext = $p.extension.lc;
         # 写成 `$ext.chars && ...` 会在 chars 为 0 时返回 Int 0（`&&` 返回左值），
         # 与 `--> Bool` 冲突；先化成 Bool。
         return $ext.chars > 0 && WIN-EXEC-EXT.first({ $_ eq $ext }).defined;
     }
-    (try { $p.x.so }) // False;
+    stat-bool($p, 'x');
 }
 
-# ⚠ `.l` / `.d` 在路径不存在时返回的是 **Failure**（不抛异常）。只写
-#   `try { $p.l }` 什么也挡不住：Failure 是 defined 的，`// False` 不触发，
-#   最后它在 DESTROY 时吐 "unhandled Failure detected in DESTROY" 到 stderr
-#   （0.79.0 由 zef install 的测试输出暴露）。必须 `.so` 显式消费掉它 ——
-#   `.so` 会抛出被包的异常（`try` 接住）并标记已处理。
 our sub path-color(IO::Path $p --> Str) is export {
-    return %CLR<cyan>    if (try { $p.l.so }) // False;
-    return %CLR<b-blue>  if (try { $p.d.so }) // False;
+    return %CLR<cyan>    if stat-bool($p, 'l');
+    return %CLR<b-blue>  if stat-bool($p, 'd');
     return %CLR<b-green> if is-executable($p);
     '';
 }

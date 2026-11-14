@@ -103,6 +103,10 @@ nok $abs-only.exe-allowed($EXE.IO.basename.Str), '绝对路径白名单不接受
 
 # ── 审计：内存 + JSONL 单行 ──────────────────────────────────────────
 my $audit-file = $base.add('audit.jsonl');
+# 0.79.1：审计日志是 :append，PID 复用或上次测试中断留下的同名文件会让
+# 「2 行」变 4 行（zef install 实测）。夹具必须自己保证干净，不能只靠
+# 结尾清理 —— 结尾清理在上一次失败时根本不会执行。
+$audit-file.unlink if $audit-file.e;
 my $as = Rakuish::Sandbox.new(:root($base), :token($token),
                                   :audit-log($audit-file));
 $as.audit({ op => 'read_file', path => 'a.txt', ok => True, code => 0 });
