@@ -16,6 +16,7 @@ unit class Rakuish::Sandbox;
 use JSON::Fast;
 use NativeCall;
 use Rakuish::Result;
+use Rakuish::Audit;   # 0.80.0：统一审计账本
 
 # Windows CSPRNG（advapi32!SystemFunction036）；POSIX 走 /dev/urandom。
 sub RtlGenRandom(Buf, uint32 --> int32)
@@ -46,10 +47,8 @@ has Bool $.allow-sql = False;
 has Int  $.max-audit-entries = 10_000;
 has Int  $.max-audit-bytes   = 10 * 1024 * 1024;
 has $.audit-log;
-has @!entries;
+has $.audit;       # 0.80.0：可注入的共享 Rakuish::Audit 实例
 
-# 审计是安全控制；多客户端共享 Sandbox 时 entries / JSONL append 必须串行。
-my Lock $AUDIT-LOCK .= new;
 
 # eval 刻意不开放：Agent 边界不执行任意 Raku 代码（设计把它标为「可选」，
 # 且开放后 root / allowlist / 审计全部可被绕过）。
@@ -66,6 +65,14 @@ submethod TWEAK() {
     if $!audit-log.defined {
         $!audit-log = $!audit-log.Str.IO unless ($!audit-log ~~ IO::Path);
     }
+    # 0.80.0：写入统一走 Rakuish::Audit。入口可注入共享实例（人 / Agent
+    # 同一本账）；没注入时按 :audit-log 自建一个，t/06 的 JSONL 契约不变。
+    $!audit = Rakuish::Audit.new(
+        :path($!audit-log.defined ?? $!audit-log.Str !! ''),
+        :max-entries($!max-audit-entries),
+        :max-bytes($!max-audit-bytes),
+        :default-origin<agent>,
+    ) unless $!audit.defined;
 }
 
 method !fresh-token(--> Str) {
@@ -224,30 +231,15 @@ method clamp-output($n --> Int) {
     $v > 0 && $v <= $!max-output ?? $v !! $!max-output
 }
 
+# 唯一的写入点：字段白名单、seq / ts、内存上限、JSONL 追加与轮转
+# 全在 Audit 里，这里不再维护第二套。
 method audit(%entry --> Nil) {
-    $AUDIT-LOCK.protect({
-        my %e = %entry;
-        %e<ts> = DateTime.now.Str;
-        @!entries.push(%e);
-        if $!max-audit-entries > 0 && @!entries.elems > $!max-audit-entries {
-            @!entries.splice(0, @!entries.elems - $!max-audit-entries);
-        }
-        if $!audit-log.defined {
-            # 单行 JSONL：必须 :!pretty，默认 pretty 会把一条记录拆成多行。
-            if $!max-audit-bytes > 0
-               && $!audit-log.e
-               && $!audit-log.s > $!max-audit-bytes {
-                my IO::Path $bak = IO::Path.new($!audit-log.Str ~ '.1');
-                try $bak.unlink;
-                try $!audit-log.rename($bak);
-            }
-            try { $!audit-log.spurt(to-json(%e, :!pretty) ~ "\n", :append) }
-        }
-    });
+    $!audit.record(%entry);
     Nil
 }
 
-method entries(--> List) { @!entries.List }
+method entries(--> List) { $!audit.entries }
+method audit-summary(--> Hash) { $!audit.summary }
 
 method summary(--> Hash) {
     { host => $!host, root => $!root.Str, allow_exec => $!allow-exec,

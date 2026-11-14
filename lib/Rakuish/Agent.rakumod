@@ -19,6 +19,7 @@ use JSON::Fast;
 use Rakuish::Sys;
 use Rakuish::Result;
 use Rakuish::Display;   # 0.78.0：display 包（ADR-0016）
+use Rakuish::Audit;     # 0.80.0：统一审计指纹与账本
 use Rakuish::Result::Renderer;
 use Rakuish::Command;
 use Rakuish::Sandbox;
@@ -195,8 +196,8 @@ method !display-for(%r, Str $fmt --> Hash) {
 }
 
 method !audit(Str $op, %req, %r, Str $stage --> Nil) {
-    my %e = session => $!session-id, op => $op, stage => $stage,
-            ok => %r<ok>, code => %r<code>;
+    my %e = origin => 'agent', session => $!session-id, op => $op,
+            stage => $stage, ok => %r<ok>, code => %r<code>;
     %e<path> = %req<path>.Str if %req<path>.defined;
     %e<argv> = %req<argv>.map(*.Str).List
         if $op eq 'exec' && %req<argv>.defined;
@@ -210,12 +211,8 @@ method !audit(Str $op, %req, %r, Str $stage --> Nil) {
 }
 
 method !sql-fingerprint(Str $sql --> Str) {
-    # FNV-1a：审计只需稳定指纹，不引入额外加密依赖。
-    my uint64 $h = 1469598103934665603;
-    for $sql.encode('utf-8').list -> uint8 $b {
-        $h = (($h +^ $b) * 1099511628211) +& 0xFFFFFFFFFFFFFFFF;
-    }
-    $h.base(16);
+    # 0.80.0：FNV-1a 的唯一实现在 Rakuish::Audit，Agent 不再自带一份。
+    Rakuish::Audit::fingerprint($sql);
 }
 
 # ── 值转成纯 JSON：复用 Result::Renderer，避免两套路径/嵌套规则漂移 ──
@@ -538,6 +535,7 @@ method !run-op(Str $op, %req) {
                 formats  => <text markdown json>.List,
                 stream_ops => STREAM-OPS.List,
                 cancel   => True,
+                audit    => $!sandbox.audit-summary,
                 limits   => %(
                     max-bytes   => $!sandbox.max-bytes,
                     max-rows    => $!sandbox.max-rows,

@@ -23,10 +23,31 @@ use Rakuish::REPL::Chrome;
 use Rakuish::REPL::Keymap;
 use Rakuish::Kernel;   # 0.76：前端只构造 Request，执行全走 Kernel
 use Rakuish::Sys::Console;   # 0.77：Windows 控制台码页（中文输入/输出）
+use Rakuish::Audit;          # 0.80：每次操作一条的统一审计
 use Terminal::LineEditor;
 use Terminal::LineEditor::RawTerminalInput;
 
-my constant FALLBACK_VERSION = '0.79.2';   # 与 META6.json 同步（t/51 守护）
+my constant FALLBACK_VERSION = '0.80.0';   # 与 META6.json 同步（t/51 守护）
+
+# 0.80.0：**默认开启**的统一审计。落盘路径按
+#   RAKUISH_AUDIT 环境变量 → $*HOME/.rakuish/audit.jsonl → 纯内存（都不可用时）
+# 取；RAKUISH_NO_AUDIT 可整体关闭。落盘失败只退化为内存，绝不弄崩 REPL。
+# 懒初始化：--help / --version 不该为了打印说明就去建目录。
+my $audit;
+sub default-audit(--> Rakuish::Audit) {
+    my Str $p = (%*ENV<RAKUISH_AUDIT> // '').Str;
+    unless $p.chars {
+        my $home = try { $*HOME };
+        if $home.defined {
+            my $d = $home.add('.rakuish');
+            try { $d.mkdir unless $d.e };
+            $p = $d.add('audit.jsonl').Str;
+        }
+    }
+    Rakuish::Audit.new(:path($p), :default-origin<human>,
+        :enabled(!(%*ENV<RAKUISH_NO_AUDIT> // '').Str.chars));
+}
+sub shared-audit(--> Rakuish::Audit) { $audit //= default-audit() }
 
 # 注意：不要用 $?FILE.IO.dirname —— 它在 Windows 上返回 Str 且**丢掉盘符**
 # （C:/Users/... → /Users/...），从其它盘调用时会指到错误位置。
@@ -81,6 +102,14 @@ sub help-text(--> Str) {
       ls / read / write / append / stat / rm / cp / mv / mkdir / glob
       exec / cd / pwd / env / timed { ... } / bench({ ... }) / recent(7, 'md') / help()
       perf [N] 查看每格耗时（Shell 薄层命令，数据来自会话而非文本魔法）
+
+    审计（0.80）
+      每次操作一条结构化记录：origin / kind / action / ok / code / 耗时
+      源码只记指纹与字节数，不记源码文本、token、文件内容、SQL 全文
+      默认落盘 $*HOME/.rakuish/audit.jsonl（10k 条 / 10MB 轮转）
+      覆盖 REPL、-e、脚本、失败格、被策略拒绝的请求
+      RAKUISH_AUDIT=PATH 改路径 · RAKUISH_NO_AUDIT=1 关闭
+      `log` 命令是人类可读的会话抄本，与这份审计互不影响
 
     快捷键（TTY 宿主）
       Up / Down 历史 · Ctrl-R 搜索 · Ctrl-C 中断输入（不退出） · Ctrl-D 退出
@@ -282,6 +311,7 @@ sub make-kernel($session --> Rakuish::Kernel) {
     Rakuish::Kernel.new(
         :$session,
         :policy(Policy.new(:profile<local>, :allow-source, :allow-exec)),
+        :audit(shared-audit()),
     );
 }
 

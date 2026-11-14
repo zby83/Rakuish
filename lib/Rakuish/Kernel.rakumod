@@ -16,6 +16,7 @@
 
 use Rakuish::Result;
 use Rakuish::Display;   # 0.78.0：内容级展示包（ADR-0016）
+use Rakuish::Audit;     # 0.80.0：统一审计账本
 
 # ── 异常族：策略拒绝不抛给前端，统一收敛成 Result ───────────────────
 # 名字不带 Policy：`is export` 默认导出短名，X::...::Policy 会撞上 Policy。
@@ -120,8 +121,15 @@ class Request is export {
 class Rakuish::Kernel is export {
     has $.session is required;
     has Policy $.policy = Policy.new;
+    has $.audit;   # 0.80.0：可注入的共享 Rakuish::Audit 实例
 
-    # 最近若干次请求的摘要，供测试与将来的审计复用（0.78 会接进审计流）。
+    submethod TWEAK() {
+        # 不注入时只建纯内存账本：Kernel 常被测试直接 new，不该往用户目录写。
+        $!audit = Rakuish::Audit.new(:default-origin<human>)
+            unless $!audit.defined;
+    }
+
+    # 调试视图（t/35 的契约）；真正的账本在 $!audit。
     has @!trail;
     has Int $!seq = 0;
 
@@ -129,12 +137,23 @@ class Rakuish::Kernel is export {
 
     # 唯一的执行入口。
     method execute(Request $req --> Result) {
-        my Policy $eff;
-        # 策略构造阶段的拒绝（root 越界）在这里收口：不 return，而是置标志后
-        # 跳过执行体。**不能在这里直接 return** —— 那会绕过最后的 !record，
-        # 让「被拒绝的请求」在 trail 里消失（安全事件最该留痕的一条）。
+        my Policy $eff = $!policy;
         my Result $r;
+        my Instant $t0 = now;
         my Bool $denied = False;
+        # 0.80.0：**唯一记账点**。0.76 的写法在末尾显式 !record，而策略越界
+        # 分支 `return $r if $denied` 偏偏绕过它（注释说不 return，代码却
+        # return 了）—— 安全事件最该留痕的一条反而漏了。改成 LEAVE：正常 /
+        # 拒绝 / 早返回 / 异常都恰好一条；审计自身出错也不能弄崩求值。
+        LEAVE {
+            try {
+                my $final = $r.defined
+                    ?? $r
+                    !! Result.new(:!ok, :code(500), :op<kernel>,
+                                  :err('内核异常，未完成求值'));
+                self!record($req, $eff, $final, $t0);
+            }
+        }
         {
             CATCH {
                 default {
@@ -196,14 +215,13 @@ class Rakuish::Kernel is export {
             }
         };
 
-        self!record($req, $eff // $!policy, $r);
         $r;
     }
 
     # ── op 分发（0.78.0）─────────────────────────────────────────────
     # 目前只开 `capabilities`：它不碰文件、不起进程、不执行源码，
     # 因此不需要 Sys 与 Sandbox 参与。其余 op 明确 501，并把「为什么不给」
-    # 写进错误里 —— 0.79 的受限执行落地前，不要有第二个含糊的「空成功」。
+    # 写进错误里 —— 0.80 起 `execute` 明确不做（ADR-0018），不要有第二个含糊的「空成功」。
     method !run-op(Str $name, Hash $payload --> Result) {
         given $name {
             when 'capabilities' {
@@ -212,7 +230,7 @@ class Rakuish::Kernel is export {
             default {
                 Result.new(:!ok, :code(501), :op<kernel>,
                            :err("op 未接入: $name（0.78 只开 capabilities；"
-                                ~ "文件/进程类 op 随 0.79 的受限执行一起接）"));
+                                ~ "Agent 的文件/进程能力走自己的结构化 op 通道）"));
             }
         }
     }
@@ -240,16 +258,40 @@ class Rakuish::Kernel is export {
         self.bundle($r, :$max-rows).to-hash(:$format);
     }
 
-    # 只造 Result，不记录：记录统一在 execute 末尾做一次，
+    # 只造 Result，不记录：记录统一在 execute 的 LEAVE 里做一次，
     # 否则「拒绝」会记两条（0.76 开发中踩过，靠 t/35 的 trail 计数发现）。
     method !deny(Str $why, Request $req --> Result) {
         Result.new(:!ok, :code(403), :op<kernel>, :err($why));
     }
 
-    method !record(Request $req, Policy $eff, Result $r --> Nil) {
+    method !record(Request $req, Policy $eff, Result $r, Instant $t0 --> Nil) {
+        my %src = $req.kind eq 'source' && $req.payload ~~ Str
+            ?? %( 'source-hash'  => Rakuish::Audit::fingerprint($req.payload),
+                  'source-bytes' => $req.payload.encode('utf-8').elems )
+            !! %();
+        # 源码**只记指纹与字节数，不记任何源码文本**（V-606）：
+        # 首行也可能含凭据，不给自己留这个口子。
+        my %c = $!audit.record(%(
+            origin     => $req.origin,
+            kind       => $req.kind,
+            action     => $req.kind eq 'source'
+                          ?? 'source'
+                          !! (($req.payload ~~ Hash ?? ($req.payload<op> // '') !! '').Str),
+            session    => 'local',
+            policy     => $eff.profile,
+            root       => ($eff.root.defined ?? $eff.root.Str !! ''),
+            ok         => $r.ok,
+            code       => $r.code,
+            elapsed-ms => ((now - $t0) * 1000).Int,
+            # source 失败不记 err：Rakudo 的编译错误常把源码片段带进消息，
+            # 那样「只记指纹」就成了空话。
+            detail     => ($r.ok || $req.kind eq 'source'
+                            ?? '' !! ($r.err // '').Str.substr(0, 200)),
+            |%src,
+        ));
         ++$!seq;
         @!trail.push({
-            seq    => $!seq,
+            seq    => (%c<seq> // $!seq),
             kind   => $req.kind,
             origin => $req.origin,
             profile => $eff.profile,
@@ -257,5 +299,6 @@ class Rakuish::Kernel is export {
             code   => $r.code,
         });
         @!trail.shift while @!trail.elems > 200;
+        Nil
     }
 }

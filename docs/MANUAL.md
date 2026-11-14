@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**0.79.2**（API v3）
+适用版本：**0.80.0**（API v3）
 
 本文是使用手册；规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
 [`HANDOFF.md`](../HANDOFF.md)。Rakuish 不是 bash 兼容层：**命令是 Raku，
@@ -1054,6 +1054,28 @@ op：
 - 审计 JSONL；SQL 只记指纹和参数个数
 - `serve-once` 单连接，支持 idle timeout
 - `--worker` 默认关闭；配置（含 token）经子进程 stdin 传入，不进命令行
+
+### 统一审计（0.80 / ADR-0018）
+
+**每次操作一条结构化记录**，人和 Agent 可以共享同一本账。默认开启、
+默认落盘 `$*HOME/.rakuish/audit.jsonl`（10k 条 / 10MB 轮转）：
+
+```json
+{"seq":1,"ts":"2026-11-15T...","origin":"agent","kind":"op",
+ "action":"read_file","stage":"op","session":"default",
+ "ok":true,"code":0,"path":"a.txt"}
+```
+
+- 覆盖：REPL 每一格、`-e`、脚本模式、失败格、被策略拒绝的请求、
+  Agent 的认证/策略/取消/超时分支。**不存在「没记上」的成功路径**。
+- 源码只记 FNV-1a 指纹 + 字节数；token、文件内容、SQL 全文、源码文本
+  （含编译错误消息里的源码片段）都进不来 —— 靠字段白名单，不靠自觉。
+- `RAKUISH_AUDIT=PATH` 改路径，`RAKUISH_NO_AUDIT=1` 关闭；
+  Agent 也可用 `--audit PATH`。
+- `log` 命令是人类可读的**会话抄本**（含渲染文本），与这份审计互不影响。
+
+**不承诺**：日志是事后可查、不是事前阻止；本地 REPL 是同用户环境，
+日志文件同用户可写，本版**不防篡改**。
 
 ### 超时
 

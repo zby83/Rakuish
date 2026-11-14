@@ -1,6 +1,6 @@
 # Rakuish 交接文档
 
-- **版本**：`0.79.2`（API v3）
+- **版本**：`0.80.0`（API v3）
 - **日期**：2026-11-11
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → [`docs/ADR-0002-agent-serve.md`](docs/ADR-0002-agent-serve.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
@@ -21,7 +21,7 @@ Rakuish 是一个 **Raku 原生的命令、脚本与数据环境**：
 
 ---
 
-## 2. 当前基线（0.79.2）
+## 2. 当前基线（0.80.0）
 
 ```bash
 git clone <repo>
@@ -29,15 +29,15 @@ cd rakuish
 raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # 全套
 zef install . --force-install
-rakuish --version            # 0.79.2
+rakuish --version            # 0.80.0
 ```
 
 | 项 | 当前值 |
 |---|---|
-| Windows 测试 | 41 个文件 / 2023 条断言 |
-| Linux 测试 | `run-all.sh` 41 文件、问题总数 0 |
+| Windows 测试 | 42 个文件 / 2075 条断言 |
+| Linux 测试 | `run-all.sh` 42 文件、问题总数 0 |
 | `META6.api` | 3 |
-| 模块 provides | 33 |
+| 模块 provides | 34 |
 | 入口 | `bin/rakuish`、`bin/rakuish-agent` |
 | 可选依赖 | `DB::DuckDB`、`DB::SQLite` |
 | 核心依赖 | `JSON::Fast`、`Terminal::LineEditor` |
@@ -75,6 +75,7 @@ lib/Rakuish/
   Command               Command/CommandSpec/Registry
    Kernel                前端唯一入口：Request / Policy / execute（0.76，ADR-0013）
    Display               内容级展示包：text/markdown/json + 协商（0.78，ADR-0016）
+   Audit                 统一审计：字段白名单 / seq / 落盘 / 轮转（0.80，ADR-0018）
   REPL::Chrome          banner/prompt/颜色/耗时格式（纯展示，0.62）
   REPL::Session         会话、扫描器、渲染、配置、_ / Out
   REPL::Shell           日常命令薄层
@@ -102,6 +103,10 @@ lib/Rakuish/
    （text 必有 + 可选 markdown/json），`Session.render` 管**装饰**
    （颜色、`Out[n]`、`COLUMNS` 分列）。颜色塞进 bundle 会让它退化成 TTY 专用；
    `Out[n]` 塞进去会让 Agent 收到终端标签。
+5. **审计只有一个写入函数**（0.80）：`Rakuish::Audit.record`。Kernel 走
+   `LEAVE`（正常/拒绝/异常都记），Sandbox 委托给它；注入同一实例即可
+   双前端对账。`Audit`（安全）/ `log-line`（人读抄本）/ `trail`（调试）/
+   `display`（内容）四者**不合并**（V-196）。
 
 ### 3.2 求值模型（重要）
 
@@ -336,7 +341,8 @@ Parser → AST → Executor → Builtin
 | `REPL/SqlComplete.rakumod` | SQL 上下文补全 | 纯函数；别名/前缀列/大小写；异常退化成空补全 |
 | `REPL/Session.rakumod` | 输入分类/EVAL/渲染 | 不重放历史；顶层类型词法化；`need Rakuish::Data` 避免同名导出覆盖（V-165） |
 | `REPL/Shell.rakumod` | shell 观感 | 只翻译成 Sys；文件名参数只展开 `* ?` |
-| `Sandbox.rakumod` | 安全策略 | 默认拒绝 |
+| `Audit.rakumod` | 统一审计账本 | 字段白名单；源码只记指纹 + 字节数；落盘失败不能弄崩业务 |
+| `Sandbox.rakumod` | 安全策略；审计委托 Audit | 默认拒绝；`allow-code-exec` 默认 False（V-607） |
 | `Agent.rakumod` | op 分派 | 无 eval；`pty_exec` 需双开关；审计 |
 | `Agent/Server.rakumod` | 传输（JSONL / serve-once / serve 常驻 / worker 开关）+ 每连接 `Pipeline` | 只绑 127.0.0.1；idle timeout；每连接独立 Agent；**非 cancel 请求必须串行**（顺序契约），多帧经同一把写锁落地 |
 | `Agent/Worker.rakumod` | 连接级 worker 子进程 | 配置经 stdin、握手、watchdog kill、父进程审计 |
@@ -368,6 +374,7 @@ Parser → AST → Executor → Builtin
   `t/37` 命令名单一数据源与输入序/格号分离（双向一致 / `!!` 语义）、
   `t/38` 展示包与 op 通道（格式协商 / 降级如实 / Agent display）、
   `t/39` 流式分帧与取消（帧顺序 / 超限 / cancel 三条边界 / 传输层）、
+  `t/40` 统一审计（字段白名单 / 每次操作一条 / 早返回回归 / 双前端对账 / 落盘）、
   `t/31` `tty-exec` 交接期 termios 快照恢复（canonical 基线 PTY，
   Windows 只跑 2 条退化断言）；
   `t/18` 另含 0.69.1 失败格 stderr 回归；
@@ -435,6 +442,7 @@ zef install . --force-install
 | 输入行高亮 | 0.74.0：覆盖 `visible-input-field-string`（`HlField`），emacs / vi / helix 共用（V-177 / ADR-0011 §4） | 只做单行词法，不碰 `q[...]` / heredoc / 多行字符串；**依赖 LineEditor 内部**（scroll-cursor / available-width）；回退到原生 `CLIInput` 时无高亮 |
 | 展示包 | 0.78.0：`Display::Bundle`（text 必有 + markdown/json 可选 + 协商），`Kernel.bundle` / `present`，Agent 每条回复带 `display`（V-184 / ADR-0016） | **不提供 `html`**（没有任何渲染路径能产出）；markdown 只对表格类内容（table / records）原生，其余降级为 text 并在 `format` 里如实标注；`Result.render('markdown')` 渲染的仍是 Result 外壳，与 bundle 不是一回事 |
 | op 通道 | 0.78.0：`kind=op` 只开 `capabilities`（V-186 / ADR-0016 §6）；0.79.0 起 Agent 侧另有 `cancel` | 文件/进程类 op 仍 501；**Agent 前端仍走自己的 `!dispatch`**，两者未合并；Sandbox 内部的 root 越界仍报 500 而不是 403（`try-op` 统一兜底，属既有语义，未在本版改动） |
+| 统一审计 | 0.80.0：`Rakuish::Audit` 唯一写入函数（V-194…V-196 / ADR-0018），默认落盘、`RAKUISH_AUDIT` 覆盖、`RAKUISH_NO_AUDIT` 关闭；`t/40` | **不防篡改**（同用户可写日志文件）、**不是事前阻止**；`Audit` / `log-line` / `trail` / `display` 四者刻意不合并 |
 | 流式 / 取消 | 0.79.0：`stream` 只对 `exec` 生效（V-190…V-193 / ADR-0017），帧 `start`→`chunk`*→`end`；`cancel` 只停 `exec`（137），其余 op 明确 409 | **非 cancel 请求仍串行执行**（顺序契约优先，没做请求并发）；`sql_query` / `pty_exec` 不流式；`max-output` 是帧预算，超限只停发不收回；取消只杀直接子进程（与 V-159 同边界，不承诺孙进程） |
 | `tty-exec` 的 termios | 0.72.4 交接前快照、正常路径与 `LEAVE` 幂等恢复（V-174 / ADR-0009 §0） | 整份配置恢复、不猜测子进程改了哪些位；Windows 的 `GetConsoleMode` 分支 0.72.5 已在真 ConPTY 与 conhost 下实测（`tools/tty-termios-win.py`），vim / less 自身的恢复时序仍需人工 |
 | SQL 补全形态 | 0.71 `q[...]` 与 `sql =>` / `:sql(`（V-169 / ADR-0008） | 不识别 `qq` / `Q` / heredoc / 嵌套 `q[]`；仍无 SQL AST；别名是词法启发式 |

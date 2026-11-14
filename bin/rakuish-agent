@@ -20,9 +20,10 @@ use JSON::Fast;
 use Rakuish::Sandbox;
 use Rakuish::Agent::Server;
 use Rakuish::Agent::Worker;
+use Rakuish::Audit;
 use Rakuish::Sys;
 
-my constant VERSION = '0.79.2';   # 与 META6.json 同步
+my constant VERSION = '0.80.0';   # 与 META6.json 同步
 
 my constant AGENT-OPTIONS = <
     root token allow db engine max-rows sql-timeout-ms request-timeout-ms
@@ -52,7 +53,8 @@ sub help-text(--> Str) {
       --max-rows N        sql_query 最大返回行数（默认 1000）
       --sql-timeout-ms N  DuckDB/SQLite 单次查询超时（默认 30000；0 = 不限制）
       --request-timeout-ms N  单个请求 deadline（默认 30000；0 = 不限制）
-      --audit PATH        审计日志 JSONL 路径
+      --audit PATH        审计日志 JSONL 路径（默认 $*HOME/.rakuish/audit.jsonl）
+                          RAKUISH_AUDIT 可覆盖；RAKUISH_NO_AUDIT=1 关闭
       --max-bytes N       读写上限（默认 1 MiB）
       --timeout-ms N      exec 超时（默认 30s）
       --max-output N      输出上限（默认 1 MiB）
@@ -213,7 +215,24 @@ my %sb = :root(%opt<root>),
          :sql-timeout-ms((%opt<sql-timeout-ms> // 30000).Int),
          :request-timeout-ms((%opt<request-timeout-ms> // 30000).Int);
 %sb<token> = %opt<token> if %opt<token>.defined;
-%sb<audit-log> = %opt<audit> if %opt<audit>.defined;
+
+# 0.80.0：统一审计实例注入 Sandbox，人 / Agent 可共享同一本账。
+# 路径优先级：--audit > RAKUISH_AUDIT > $*HOME/.rakuish/audit.jsonl。
+my Str $audit-path = (%opt<audit> // '').Str;
+unless $audit-path.chars {
+    $audit-path = (%*ENV<RAKUISH_AUDIT> // '').Str;
+    unless $audit-path.chars {
+        my $home = try { $*HOME };
+        if $home.defined {
+            my $d = $home.add('.rakuish');
+            try { $d.mkdir unless $d.e };
+            $audit-path = $d.add('audit.jsonl').Str;
+        }
+    }
+}
+my $audit = Rakuish::Audit.new(:path($audit-path), :default-origin<agent>,
+    :enabled(!(%*ENV<RAKUISH_NO_AUDIT> // '').Str.chars));
+%sb<audit> = $audit;
 
 my $sandbox = Rakuish::Sandbox.new(|%sb);
 my %sum = $sandbox.summary;
@@ -265,7 +284,9 @@ $*ERR.say("  sql       = ", %sum<allow_sql>
     !! 'off');
 $*ERR.say("  limits    = ", %sum<max_bytes>, 'B / ',
     %sum<timeout_ms>, 'ms / ', %sum<max_output>, 'B');
-$*ERR.say("  audit     = ", (%opt<audit> // '(memory only)'));
+$*ERR.say("  audit     = ", $audit.summary<path>.chars
+    ?? $audit.summary<path> !! '(memory only)',
+    ($audit.enabled ?? '' !! ' [disabled]'));
 
 my $server = Rakuish::Agent::Server.new(
     :sandbox($sandbox), :session-id(%opt<session> // 'default'),
