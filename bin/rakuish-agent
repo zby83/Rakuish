@@ -22,7 +22,7 @@ use Rakuish::Agent::Server;
 use Rakuish::Agent::Worker;
 use Rakuish::Sys;
 
-my constant VERSION = '0.79.1';   # 与 META6.json 同步
+my constant VERSION = '0.79.2';   # 与 META6.json 同步
 
 my constant AGENT-OPTIONS = <
     root token allow db engine max-rows sql-timeout-ms request-timeout-ms
@@ -41,7 +41,9 @@ sub help-text(--> Str) {
     选项
       --root DIR          文件根（必填，所有路径必须在其内）
       --token STR         认证 token（不指定则启动时生成并打印到 stderr）
-      --allow-exec        显式开启 exec（默认关闭）
+      --allow-exec        显式开启 exec（默认关闭；不开 --allow-code-exec 仍会 403）
+      --allow-code-exec   显式开启「执行任意代码」profile（默认关闭）
+                          需同时给 --allow-exec；开启后 root/白名单不构成脚本边界
       --allow-pty         显式开启 pty_exec（还需 --allow-exec；默认关闭）
       --allow LIST        逗号分隔的命令白名单，如 git,rg
       --allow-sql         显式开启只读 sql_query（默认关闭）
@@ -76,7 +78,9 @@ sub help-text(--> Str) {
       rm / mkdir / cp / mv / glob
 
     安全收紧
-      eval 不开放（任意代码会绕过沙箱）；exec 的 cwd 必须过 root 校验；
+      eval 不开放（任意代码会绕过沙箱）；默认连 exec / pty_exec 也关闭 ——
+      只要能起外部进程，白名单就挡不住 raku -e / sh -c 这类代码即参数；
+      exec 的 cwd 必须过 root 校验；
       请求级 env 不允许覆盖 PATH（防白名单命令被劫持）；
       审计只记 op / path / argv / 结果，不记 token 与文件内容。
       worker 配置（含 token）走子进程 stdin，不进命令行；审计由监督进程统一写。
@@ -96,6 +100,7 @@ if @*ARGS.elems == 1 && @*ARGS[0] eq '--worker-child' {
     my %sb = :root(%cfg<root>),
              :token(%cfg<token>),
              :allow-exec(?%cfg<allow_exec>),
+             :allow-code-exec(?%cfg<allow_code_exec>),
              :allow-pty(?%cfg<allow_pty>),
              :allow-sql(?%cfg<allow_sql>),
              :allowlist((%cfg<allowlist> // ()).map(*.Str).List),
@@ -145,6 +150,11 @@ while $i < @a.elems {
         $i = $i + 1;
         next;
     }
+    if $k eq '--allow-code-exec' {
+        %opt<allow-code-exec> = True;
+        $i = $i + 1;
+        next;
+    }
     if $k eq '--allow-sql' {
         %opt<allow-sql> = True;
         $i = $i + 1;
@@ -191,6 +201,7 @@ if %opt<worker> && (!%opt<serve> || (%opt<mode> // 'jsonl') ne 'tcp') {
 my %sb = :root(%opt<root>),
          :allow-exec(?%opt<allow-exec>),
          :allow-pty(?%opt<allow-pty>),
+         :allow-code-exec(?%opt<allow-code-exec>),
          :allow-sql(?%opt<allow-sql>),
          :allowlist(%opt<allow>.defined
              ?? %opt<allow>.split(',').map(*.trim).grep(*.chars).List
@@ -240,6 +251,11 @@ $*ERR.say("Rakuish V3 Agent {VERSION}");
 $*ERR.say("  root      = ", %sum<root>);
 $*ERR.say("  host      = ", %sum<host>);
 $*ERR.say("  token     = ", $sandbox.token);
+$*ERR.say("  code-exec = ", %sum<allow_code_exec> ?? 'ON  (!! 任意代码可执行)' !! 'off');
+if %sum<allow_code_exec> {
+    $*ERR.say('  WARNING  = 已允许 Agent 执行任意代码；root / --allow 白名单');
+    $*ERR.say('             不构成脚本边界（raku -e / sh -c / git -c 等）');
+}
 $*ERR.say("  exec      = ", %sum<allow_exec>
     ?? 'on (allowlist: ' ~ %sum<allowlist>.join(', ') ~ ')'
     !! 'off');

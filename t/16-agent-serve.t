@@ -17,7 +17,10 @@ my $dir = $*CWD.add('tmp').add('agent-serve-test');
 $dir.mkdir unless $dir.e;
 $dir.add('a.txt').spurt('hello 中文');
 
-sub sbx(*%o) { Rakuish::Sandbox.new(:root($dir), :token('TOKEN'), |%o) }
+# 0.79.2：测试要跑 exec，显式进入「不安全 profile」；Sandbox 本身默认
+# allow-code-exec=False。调用方可 :!allow-code-exec 覆盖来测拒绝路径。
+sub sbx(*%o) { Rakuish::Sandbox.new(:root($dir), :token('TOKEN'),
+                                   :allow-code-exec, |%o) }
 sub req(Int $id, Str $op = 'read_file', *%o) {
     to-json({ id => $id, token => 'TOKEN', op => $op,
               path => 'a.txt', |%o }, :!pretty)

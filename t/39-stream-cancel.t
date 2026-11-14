@@ -20,7 +20,10 @@ $dir.add('a.txt').spurt('hello 中文');
 
 my Str $RAKU = $*EXECUTABLE.Str;
 
-sub sbx(*%o) { Rakuish::Sandbox.new(:root($dir), :token('TOKEN'), |%o) }
+# 0.79.2：测试要跑 exec，显式进入「不安全 profile」；Sandbox 本身默认
+# allow-code-exec=False。调用方可 :!allow-code-exec 覆盖来测拒绝路径。
+sub sbx(*%o) { Rakuish::Sandbox.new(:root($dir), :token('TOKEN'),
+                                   :allow-code-exec, |%o) }
 sub j(%req) { to-json({ token => 'TOKEN', |%req }, :!pretty) }
 
 # ── 1. 非流式：一个字节都不变 ────────────────────────────────────────

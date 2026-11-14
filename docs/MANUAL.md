@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**0.79.1**（API v3）
+适用版本：**0.79.2**（API v3）
 
 本文是使用手册；规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
 [`HANDOFF.md`](../HANDOFF.md)。Rakuish 不是 bash 兼容层：**命令是 Raku，
@@ -1042,6 +1042,12 @@ op：
 - 只绑 `127.0.0.1`
 - OS CSPRNG token；不指定时生成并打印到 stderr
 - `exec` 默认关闭；白名单绝对路径 canonical 匹配
+- **默认不允许执行任意代码**：`exec` / `pty_exec` 还有一道 `allow-code-exec`
+  闸门（0.79.2 / V-607）。只给 `--allow-exec` 仍会 403，必须再显式给
+  `--allow-code-exec`（两个独立开关），启动时会在 stderr 打醒目警告。
+  原因是只要能起外部进程，`raku -e '...'` / `sh -c` 就能跑代码，白名单挡不住；
+  按程序名拉黑名单也只是块牌子（把二进制改名就绕过去了）。
+  Raku 源码只有本机 REPL / `-e` / 脚本模式能执行，Agent 入口没有这条路径。
 - `pty_exec` 默认关闭；需同时 `--allow-exec --allow-pty`，并过同一命令白名单
 - `sql_query` 默认关闭；只读、参数化、行数上限
 - 请求级 env 只允许 `LANG/LANGUAGE/TZ/LC_*`

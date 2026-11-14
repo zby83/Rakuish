@@ -46,7 +46,7 @@ ok $big.out.chars <= 80, '输出被截断';
 
 # Agent：默认拒绝；显式 allow-exec + allow-pty 才开放。
 my $no = Rakuish::Sandbox.new(:root($base), :token('tk'),
-    :allow-exec, :allowlist($EXE));
+    :allow-exec, :allow-code-exec, :allowlist($EXE));
 my $no-agent = Rakuish::Agent.new(:sandbox($no));
 my %denied = from-json($no-agent.handle-line(to-json({
     id => 1, token => 'tk', op => 'pty_exec',
@@ -56,7 +56,7 @@ nok %denied<ok>, '默认 pty_exec 被拒绝';
 is %denied<code>, 403, '默认 pty_exec 403';
 
 my $sb = Rakuish::Sandbox.new(:root($base), :token('tk'),
-    :allow-exec, :allow-pty, :allowlist($EXE));
+    :allow-exec, :allow-pty, :allow-code-exec, :allowlist($EXE));
 my $agent = Rakuish::Agent.new(:sandbox($sb));
 my %res = from-json($agent.handle-line(to-json({
     id => 2, token => 'tk', op => 'pty_exec',

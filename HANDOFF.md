@@ -1,6 +1,6 @@
 # Rakuish 交接文档
 
-- **版本**：`0.79.1`（API v3）
+- **版本**：`0.79.2`（API v3）
 - **日期**：2026-11-11
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → [`docs/ADR-0002-agent-serve.md`](docs/ADR-0002-agent-serve.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
@@ -21,7 +21,7 @@ Rakuish 是一个 **Raku 原生的命令、脚本与数据环境**：
 
 ---
 
-## 2. 当前基线（0.79.1）
+## 2. 当前基线（0.79.2）
 
 ```bash
 git clone <repo>
@@ -29,12 +29,12 @@ cd rakuish
 raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # 全套
 zef install . --force-install
-rakuish --version            # 0.79.1
+rakuish --version            # 0.79.2
 ```
 
 | 项 | 当前值 |
 |---|---|
-| Windows 测试 | 41 个文件 / 2016 条断言 |
+| Windows 测试 | 41 个文件 / 2023 条断言 |
 | Linux 测试 | `run-all.sh` 41 文件、问题总数 0 |
 | `META6.api` | 3 |
 | 模块 provides | 33 |
@@ -95,7 +95,9 @@ lib/Rakuish/
    能力，语义走的还是同一条 `!dispatch`。Agent 前端**仍走自己的 `!dispatch`** ——
    不要以为 `Kernel` 已经是 Agent 的入口，两者合并留给后续版本（ADR-0016 §6）。
 2. **外部命令只接 argv**，永不拼 shell 字符串。
-3. **Agent 只接结构化 op**，没有 `eval`，`exec`/`sql_query`/`pty_exec` 默认关闭。
+3. **Agent 只接结构化 op**，没有 `eval`；0.79.2 起 `exec` / `pty_exec`
+   另受 `allow-code-exec` 闸门（默认 False、**启动期**、请求打不开），见 V-607。
+   只有本机 REPL / `-e` / 脚本模式能执行 Raku 源码。
 4. **显示分两层，不要混**（0.78）：`Display::Bundle` 管**内容**
    （text 必有 + 可选 markdown/json），`Session.render` 管**装饰**
    （颜色、`Out[n]`、`COLUMNS` 分列）。颜色塞进 bundle 会让它退化成 TTY 专用；

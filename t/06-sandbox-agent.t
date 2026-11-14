@@ -13,7 +13,10 @@ $base.mkdir;
 my Str $token = 'test-token-123';
 my Str $EXE   = $*EXECUTABLE.Str;
 
-sub sbx(*%o) { Rakuish::Sandbox.new(:root($base), :token($token), |%o) }
+# 0.79.2：测试要跑 exec，显式进入「不安全 profile」；Sandbox 本身默认
+# allow-code-exec=False。调用方可 :!allow-code-exec 覆盖来测拒绝路径。
+sub sbx(*%o) { Rakuish::Sandbox.new(:root($base), :token($token),
+                                   :allow-code-exec, |%o) }
 sub ag($s, :$engine, Str :$id = 's1') {
     Rakuish::Agent.new(:sandbox($s), :session-id($id), :$engine)
 }
@@ -57,6 +60,26 @@ nok $s.allow-sql, 'sql_query 默认关闭';
 is $s.authorize('sql_query', { sql => 'select 1' }).code, 403,
     '未 --allow-sql 时 sql_query 403';
 nok $s.op-allowed('eval'), 'eval 不开放（任意代码会绕过沙箱）';
+
+# ── 0.79.2：Agent 默认连「执行代码」这条路都没有 ──────────────────
+# 实测过的漏洞：只要 --allow-exec --allow raku，Agent 就能
+# exec raku -e '任意源码'；按程序名拉黑名单又是块牌子（改名就绕）。
+# 所以做成启动期闸门：默认 403，请求里没有任何字段能打开它。
+my $no-code = Rakuish::Sandbox.new(:root($base), :token($token),
+    :allow-exec, :allowlist($EXE));
+nok $no-code.allow-code-exec, '代码执行闸门默认关闭';
+my $nc = $no-code.authorize('exec', { argv => [$EXE, '-e', 'say 1'] });
+is $nc.code, 403, '只给 allow-exec 仍拒绝 exec';
+like $nc.err, /'--allow-code-exec'/, '拒绝原因点明启动开关';
+is $no-code.authorize('pty_exec', { argv => [$EXE] }).code, 403,
+    'pty_exec 同样被闸门挡住';
+nok $no-code.authorize('exec',
+        { argv => [$EXE, '-e', 'say 1'], allow_code_exec => True }).ok,
+    '请求级字段打不开代码执行闸门（不是配置牌子）';
+my $code-on = Rakuish::Sandbox.new(:root($base), :token($token),
+    :allow-exec, :allow-code-exec, :allowlist($EXE));
+ok $code-on.authorize('exec', { argv => [$EXE, '-e', 'say 1'] }).ok,
+    '两个独立开关齐备才放行 exec';
 nok $s.op-allowed('rm -rf'), '任意 op 不在白名单';
 
 my $auto = Rakuish::Sandbox.new(:root($base));

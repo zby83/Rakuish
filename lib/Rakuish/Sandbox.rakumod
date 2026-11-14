@@ -26,6 +26,15 @@ has Str  $.host       = '127.0.0.1';
 has Str  $.token;
 has Bool $.allow-exec = False;
 has Bool $.allow-pty = False;
+# 0.79.2：**默认不给 Agent 任何「执行代码」的路径**。
+# 这不是「按程序名拦解释器」（改名/复制二进制就能绕，是块牌子），而是
+# 启动期决定的进程级闸门：默认 exec / pty_exec 在 authorize 里直接 403，
+# 请求里没有任何字段能打开它。要给就必须显式 --allow-code-exec 启动，
+# 且必须同时给 --allow-exec（两个独立开关）。
+# 关键理由：只要 Agent 能起任意外部进程，白名单就挡不住 raku -e / sh -c /
+# git -c core.pager=... 这类「代码即参数」的执行路径，root 与 argv 白名单
+# 都不构成脚本边界（V-604 的既有语义，0.79.2 起如实写明）。
+has Bool $.allow-code-exec = False;
 has @.allowlist;
 has Int  $.max-bytes  = 1024 * 1024;
 has Int  $.timeout-ms = 30_000;
@@ -157,6 +166,12 @@ method authorize(Str $op, %req --> Result) {
         unless self.op-allowed($op);
 
     if $op eq 'exec' || $op eq 'pty_exec' {
+        # 0.79.2 / V-607：结构性闸门，先于 argv、白名单与 allow-exec 判定。
+        return Result.new(:!ok, :code(403), :op($op),
+            :err("{$op} 已关闭：Agent 默认不执行任意代码"
+               ~ "（启动需 --allow-code-exec 且 --allow-exec；"
+               ~ "开启后 root / 白名单不构成脚本边界）"))
+            unless $!allow-code-exec;
         my $a = %req<argv>;
         return Result.new(:!ok, :code(400), :op($op),
                           :err("{$op} 需要 argv 数组"))
@@ -236,7 +251,7 @@ method entries(--> List) { @!entries.List }
 
 method summary(--> Hash) {
     { host => $!host, root => $!root.Str, allow_exec => $!allow-exec,
-      allow_pty => $!allow-pty,
+      allow_pty => $!allow-pty, allow_code_exec => $!allow-code-exec,
       allowlist => @!allowlist.List, max_bytes => $!max-bytes,
       timeout_ms => $!timeout-ms, max_output => $!max-output,
       max_rows => $!max-rows, sql_timeout_ms => $!sql-timeout-ms,

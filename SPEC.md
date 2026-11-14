@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.79.1）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.79.2）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -1105,9 +1105,10 @@ exec 白名单的绝对路径必须 canonicalize 后精确匹配，不能只比 
 | V-601 | 显式 `--root`（无默认值，不传就起不来） |
 | V-602 | 监听 `127.0.0.1`；入口刻意不暴露 `--host` |
 | V-603 | 启动时生成 token；OS CSPRNG（Windows `RtlGenRandom` / POSIX `/dev/urandom`）生成 64 位 hex；生产也可显式 `--token` 传入外部生成值 |
-| V-604 | `exec` **默认关闭**；开启需 `--allow-exec` + `--allow <命令>` 白名单；带路径的 argv 必须与白名单绝对路径精确匹配 |
+| V-604 | `exec` **默认关闭**；开启需 `--allow-exec` + `--allow <命令>` 白名单；带路径的 argv 必须与白名单绝对路径精确匹配；**另需 V-607 的闸门** |
 | V-605 | 读写 1 MiB、超时 30 s、输出 1 MiB；请求级参数**只能调小，不能调大** |
 | V-606 | 审计 JSONL：只记 op / path / argv / 结果与时间戳，**不含 token 与文件内容** |
+| V-607 | **Agent 默认不执行任意代码**（0.79.2）：`allow-code-exec` 默认 False，`exec` / `pty_exec` 在 `authorize` 里直接 403，**先于** argv / 白名单 / `allow-exec` 判定；请求里没有任何字段能打开它。要开必须同时给 `--allow-code-exec` + `--allow-exec` 两个独立启动开关，且启动时 stderr 打警告。理由：只要 Agent 能起外部进程，`raku -e` / `sh -c` / `git -c core.pager=...` 就能跑代码，root 与 argv 白名单不构成脚本边界；按程序名拉黑名单是「牌子」（改名即绕），所以做成启动期结构性闸门。**只有本机 REPL / `-e` / 脚本模式能执行 Raku 源码**，`bin/rakuish-agent` 不 import `Session.eval-line`、不调 `EVAL` |
 
 ---
 

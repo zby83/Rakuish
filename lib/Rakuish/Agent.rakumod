@@ -545,9 +545,10 @@ method !run-op(Str $op, %req) {
                     timeout-ms  => $!sandbox.request-timeout-ms,
                 ),
                 flags    => %(
-                    allow-exec => $!sandbox.allow-exec,
-                    allow-pty  => $!sandbox.allow-pty,
-                    allow-sql  => $!sandbox.allow-sql,
+                    allow-exec      => $!sandbox.allow-exec,
+                    allow-code-exec => $!sandbox.allow-code-exec,
+                    allow-pty       => $!sandbox.allow-pty,
+                    allow-sql       => $!sandbox.allow-sql,
                 ),
             );
         }

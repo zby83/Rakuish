@@ -34,13 +34,14 @@ my $sandbox = Rakuish::Sandbox.new(
     :root($dir), :token('TOKEN'),
     :request-timeout-ms(0),      # 子进程不自行 504，交给父进程 watchdog
     :timeout-ms(5000),           # exec 底层 5s，足够让硬取消先到
-    :allow-exec, :allowlist(<raku>),
+    :allow-exec, :allow-code-exec, :allowlist(<raku>),
 );
 my %cfg = worker-config($sandbox, :session-id('worker-test'));
 
 # ── 1. 配置与启动：token 只走 stdin，不进命令行 ───────────────────────
 {
     is %cfg<token>, 'TOKEN', 'worker 配置携带 token';
+    ok %cfg<allow_code_exec>, 'worker 配置传递代码执行闸门';
     ok %cfg<__rakuish_worker_config>, '配置带模式标记';
     nok %cfg<audit>:exists, '配置不含审计路径（审计由父进程统一写）';
     nok @cmd.grep({ .Str.contains('TOKEN') }).elems,
