@@ -1,0 +1,176 @@
+#!/usr/bin/env raku
+use lib 'lib';
+use Test;
+use Rakuish::Result;
+use Rakuish::Kernel;
+use Rakuish::Audit;
+use Rakuish::Eval;
+use Rakuish::Eval::Proxy;
+use JSON::Fast;
+
+# 41-eval-worker.t —— 求值引擎子进程（0.83.0 / ADR-0021）
+#
+# 这一版的核心主张只有一句：**用户代码把引擎搞死，前端不死**。
+# 所以断言分四组：
+#   ① 协议本身（单行 JSON、ready 帧、seq 对齐）；
+#   ② 语义没退化（词法跨格、Out[n]、stdout 捕获、补全）；
+#   ③ 崩溃与重启（Dead 异常、状态丢失如实告知、重启后可用）；
+#   ④ `! --tty` 由父进程执行（引擎的 stdio 是管道，没有终端）。
+#
+# 全部用**真实子进程**，不 mock 协议 —— 这一层的风险恰恰在进程边界上。
+
+my IO::Path $libdir = $*CWD.add('lib');
+
+# ── ① 启动与 ready ────────────────────────────────────────────────
+my $client = Rakuish::Eval::Client.new(:lib($libdir));
+$client.start;
+ok $client.alive, '引擎启动后 alive';
+ok $client.cwd.chars > 0, 'ready 帧带回 cwd';
+is $client.index, 0, 'ready 帧 index=0';
+nok $client.cwd.contains("\n"), 'ready 的 cwd 是单行（协议按行切帧）';
+
+# 协议必须单行：JSON::Fast 的 to-json 默认会 pretty 成多行，
+# 那样每一帧都会被父进程当成多条残缺 JSON —— 0.83 开发中踩过。
+{
+    my Str $frame = to-json(%( a => 1, b => [1, 2] ), :!pretty);
+    nok $frame.contains("\n"), 'to-json(:!pretty) 产出单行帧';
+}
+
+# ── ② 语义没退化 ──────────────────────────────────────────────────
+{
+    my %r = $client.eval('1 + 1', :config(%()));
+    ok ?%r<ok>, '基本求值成功';
+    is %r<op>, 'eval', 'op=eval';
+    is %r<index>, 1, 'Out[n] 编号从 1 开始';
+    is %r<text>, 'Out[1] = 2', '渲染文本由引擎算好（含 Out[n] 标签）';
+}
+
+{
+    my %a = $client.eval('my $kept = 41', :config(%()));
+    my %b = $client.eval('$kept + 1', :config(%()));
+    ok ?%a<ok>, '声明格成功';
+    ok ?%b<ok>, '跨格引用成功（词法状态在引擎里）';
+    is %b<text>, 'Out[3] = 42', '跨格变量的值正确';
+}
+
+{
+    my %r = $client.eval('say "captured"', :config(%()));
+    is %r<out>.trim, 'captured', '用户 say 的 stdout 进 out 字段（不混进协议流）';
+    ok ?%r<ok>, 'say 格成功';
+}
+
+{
+    # 失败格不推进 Out 编号（既有契约），且 err 有内容。
+    my Int $before = $client.index;
+    my %r = $client.eval('NoSuchNameAbc()', :config(%()));
+    nok ?%r<ok>, '未定义名字是失败格';
+    ok %r<err>.chars > 0, '失败格带回错误文本';
+    is $client.index, $before, '失败格不推进 Out[n]（引擎侧）';
+}
+
+{
+    my $items = $client.complete('say 4', 5);
+    ok $items ~~ List, 'complete 返回 List';
+    my $slash = $client.complete('ls doc', 6);
+    ok $slash ~~ List, '路径补全不崩（返回 List 即可）';
+}
+
+# ── ④ `! --tty` 交给父进程 ───────────────────────────────────────
+# 引擎的 stdin/stdout 是协议管道，`Sys.tty-exec` 在里面只会报「无 TTY」。
+# 所以引擎发 tty 事件，父进程执行后回 resume —— 用一个假执行器验证往返。
+{
+    my Int $calls = 0;
+    my $tty-client = Rakuish::Eval::Client.new(
+        :lib($libdir),
+        :tty-exec(-> Str $exe, @argv {
+            ++$calls;
+            Rakuish::Result::Result.new(
+                :ok, :code(0), :op<tty-exec>,
+                :out("FAKE-TTY {$exe} {@argv.join('|')}"));
+        }),
+    );
+    $tty-client.start;
+    my %r = $tty-client.eval('! --tty myprog a b', :config(%()));
+    is $calls, 1, '父进程的 TTY 执行器被调用一次';
+    ok ?%r<ok>, 'tty 往返后结果成功';
+    is %r<out>.trim, 'FAKE-TTY myprog a|b', 'argv 原样传到父进程（不拼 shell 字符串）';
+
+    # 没注册执行器时必须**明确失败**，不能静默当成成功。
+    my $bare = Rakuish::Eval::Client.new(:lib($libdir));
+    $bare.start;
+    my %r2 = $bare.eval('! --tty myprog', :config(%()));
+    nok ?%r2<ok>, '未注册 TTY 执行器时该格失败';
+    ok %r2<err>.contains('TTY'), '错误说明是 TTY 不可用';
+    $bare.shutdown;
+    $tty-client.shutdown;
+}
+
+# ── ③ 崩溃与重启 ─────────────────────────────────────────────────
+# `exit` 整行会被 Session 拦成 op=exit（不真退出），所以用 `exit; 1`
+# 让引擎在 EVAL 里真的调 exit —— 这正是用户手滑能造成的效果。
+{
+    my $boom = Rakuish::Eval::Client.new(:lib($libdir));
+    $boom.start;
+    ok $boom.alive, '崩溃前 alive';
+
+    my Bool $died = False;
+    {
+        CATCH {
+            default {
+                $died = $_ ~~ X::Rakuish::Eval::Dead;
+            }
+        }
+        $boom.eval('exit; 1', :config(%()));
+    }
+    ok $died, '引擎内 exit 让请求抛 X::Rakuish::Eval::Dead（不是把父进程带走）';
+    nok $boom.alive, '崩溃后 alive=False';
+
+    lives-ok { $boom.restart }, 'restart 能重建引擎';
+    ok $boom.alive, '重启后 alive';
+    is $boom.restarts, 1, '重启计数 +1';
+
+    my %r = $boom.eval('6 * 7', :config(%()));
+    ok ?%r<ok>, '重启后可以继续求值';
+    is %r<text>, 'Out[1] = 42', '重启后 Out[n] 重新从 1 开始（状态确实没了）';
+    $boom.shutdown;
+}
+
+# Proxy：崩溃要变成一条**如实**的结果，而不是抛给前端。
+{
+    my $pc = Rakuish::Eval::Client.new(:lib($libdir));
+    $pc.start;
+    my $proxy = Rakuish::Eval::Proxy.new(:client($pc));
+    my $kernel = Rakuish::Kernel.new(
+        :session($proxy), :audit(Rakuish::Audit.new));
+
+    my $ok1 = $kernel.execute(Request.new(:kind<source>, :payload('my $x = 7')));
+    ok $ok1.ok, 'Proxy 正常格成功';
+    is $proxy.render($ok1), 'Out[1] = 7', 'Proxy.render 直接返回引擎渲染的文本';
+
+    my $boom = $kernel.execute(Request.new(:kind<source>, :payload('exit; 1')));
+    nok $boom.ok, '崩溃格是失败结果';
+    is $boom.op, 'engine-restart', 'op 标成 engine-restart（前端据此换样式）';
+    is $boom.code, 500, '崩溃格 code=500';
+    like $proxy.render($boom), /'已自动重启'/, '结果文本说明已自动重启';
+    like $proxy.render($boom), /'会话状态已丢失'/, '结果文本如实说明状态丢失';
+    is $kernel.trail.elems, 2, '崩溃也被审计记一条（审计不因崩溃漏记）';
+
+    my $after = $kernel.execute(Request.new(:kind<source>, :payload('1 + 1')));
+    ok $after.ok, '重启后同一 Kernel 继续可用';
+    is $proxy.render($after), 'Out[1] = 2', '重启后编号重新开始';
+
+    $pc.shutdown;
+}
+
+# ── ⑤ 引擎退出要能被显式关闭 ────────────────────────────────────
+{
+    my $c = Rakuish::Eval::Client.new(:lib($libdir));
+    $c.start;
+    my Int $pid = await $c.proc.pid;   # Proc::Async.pid 是 Promise
+    ok $pid > 0, '子进程有 pid';
+    $c.shutdown;
+    nok $c.alive, 'shutdown 后 alive=False';
+}
+
+$client.shutdown;
+done-testing;

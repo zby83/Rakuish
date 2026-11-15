@@ -21,12 +21,15 @@ use Rakuish::REPL::Session;
 use Rakuish::REPL::Chrome;
 use Rakuish::REPL::Keymap;
 use Rakuish::Kernel;   # 0.76：前端只构造 Request，执行全走 Kernel
+use Rakuish::Eval;          # 0.83：引擎子进程客户端（ADR-0021）
+use Rakuish::Eval::Proxy;   # 0.83：引擎的 Session 形状门面
+use Rakuish::Result;          # Proxy 的 TTY 回传需要真正的 Result
 use Rakuish::Sys::Console;   # 0.77：Windows 控制台码页（中文输入/输出）
 use Rakuish::Audit;          # 0.80：每次操作一条的统一审计
 use Terminal::LineEditor;
 use Terminal::LineEditor::RawTerminalInput;
 
-my constant FALLBACK_VERSION = '0.82.0';   # 与 META6.json 同步（t/51 守护）
+my constant FALLBACK_VERSION = '0.83.0';   # 与 META6.json 同步（t/51 守护）
 
 # 0.80.0：**默认开启**的统一审计。落盘路径按
 #   RAKUISH_AUDIT 环境变量 → $*HOME/.rakuish/audit.jsonl → 纯内存（都不可用时）
@@ -160,8 +163,8 @@ sub help-text(--> Str) {
     END
 }
 
-sub run-start-hooks($session --> Nil) {
-    for $session.run-hooks('start') -> $r {
+sub run-start-hooks($sess --> Nil) {
+    for $sess.run-hooks('start') -> $r {
         print $r.out if $r.out.chars;
         $*ERR.print($r.err) if $r.err.chars;
         unless $r.ok {
@@ -198,10 +201,10 @@ if @a.elems {
                 $*ERR.say: 'rakuish: -e 后面要跟一段 Raku 代码';
                 exit 2;
             }
-            my $session = Rakuish::REPL::Session.new(
+            my $sess = Rakuish::REPL::Session.new(
                 :color(color-mode('auto', :tty(so try { $*OUT.t }))));
-            run-start-hooks($session);
-            my $kernel = make-kernel($session);
+            run-start-hooks($sess);
+            my $kernel = make-kernel($sess);
             my $r = $kernel.execute(
                 Request.new(:kind<source>, :payload(@a[1]), :origin<human>));
             # `-e` 等于跑一个 REPL 格，默认仍打印 `Out[1] = ...`。
@@ -213,7 +216,7 @@ if @a.elems {
                 print $r.out if $r.out.chars;
             }
             else {
-                my $text = $session.render($r);
+                my $text = $sess.render($r);
                 if $text.chars {
                     $r.no-newline ?? print($text) !! say($text);
                 }
@@ -234,10 +237,10 @@ if @a.elems {
                 exit 2;
             }
             @*ARGS = @a.skip(1);
-            my $session = Rakuish::REPL::Session.new(
+            my $sess = Rakuish::REPL::Session.new(
                 :color(color-mode('auto', :tty(so try { $*OUT.t }))));
-            run-start-hooks($session);
-            my $kernel = make-kernel($session);
+            run-start-hooks($sess);
+            my $kernel = make-kernel($sess);
             my $r = $kernel.execute(
                 Request.new(:kind<source>, :payload($file.slurp), :origin<script>));
             if $r.op eq 'more' {
@@ -258,24 +261,57 @@ if @a.elems {
 my Bool $tty     = so try { $*IN.t };
 my Bool $tty-out = so try { $*OUT.t };
 
-my $session = Rakuish::REPL::Session.new(
-    :color(color-mode('auto', :tty($tty-out))));
-run-start-hooks($session);
-my $kernel = make-kernel($session);
+# 0.83.0 / ADR-0021：交互式 REPL 的**求值引擎跑在子进程**里。
+#
+# 为什么：Rakudo 上 `EVAL` 与宿主同进程，用户代码 `exit` / 段错误 /
+# `while 1 {}` 都会把整个 REPL 带走（SIGINT 打不断纯表达式循环，实测）。
+# 引擎独立成进程后，死的是引擎，行编辑 / 渲染 / 审计仍在父进程。
+#
+# 管道 / `-e` / 脚本**不走** worker：它们没有「会话要继续」这回事，
+# 崩了就崩了，多一层进程只是多一处出错点。所以这里按 `$tty` 分流。
+my $engine;
+my $sess;
+if $tty {
+    $engine = Rakuish::Eval::Client.new(
+        :lib(project-root().add('lib')),
+        # `! --tty` 必须由持有终端的父进程执行：引擎的 stdio 是协议管道。
+        :tty-exec(-> Str $exe, @argv {
+            {
+                CATCH { default {
+                    return Rakuish::Result::Result.new(
+                        :!ok, :code(127), :op<tty-exec>, :err(.message));
+                } }
+                $sess.sys.tty-exec($exe, |@argv);
+            }
+        }),
+    );
+    $engine.start;
+    $sess = Rakuish::Eval::Proxy.new(:client($engine));
+    # 启动 hook 跑在引擎里，输出随 ready 帧回来。
+    print $engine.startup-out if $engine.startup-out.chars;
+    $*ERR.print($engine.startup-err) if $engine.startup-err.chars;
+    END { $engine.shutdown if $engine.defined }
+}
+else {
+    $sess = Rakuish::REPL::Session.new(
+        :color(color-mode('auto', :tty($tty-out))));
+    run-start-hooks($sess);
+}
+my $kernel = make-kernel($sess);
 
 # 交互式行编辑：上下翻历史、Ctrl-R 搜索、光标编辑、历史落盘。
 # 管道/脚本仍走 $*IN.get，避免把控制序列混进 stdout。
 my $cli;
 my $history-file;
-my Str $edit-mode = ($session.config<edit-mode> // 'emacs').Str.lc;
-my Str $vi-start  = ($session.config<vi-start>  // 'insert').Str.lc;
-# 闭包（具名 sub 捕获不到这里的 $session）：vi/helix 走 Keymap 的子类行编辑器，
+my Str $edit-mode = ($sess.config<edit-mode> // 'emacs').Str.lc;
+my Str $vi-start  = ($sess.config<vi-start>  // 'insert').Str.lc;
+# 闭包（具名 sub 捕获不到这里的 $sess）：vi/helix 走 Keymap 的子类行编辑器，
 # 构造失败由 make-cli 自动回退到原生 CLIInput。
 my &build-cli = -> Str $style --> Any {
     make-cli(
         :$style,
         :start-mode($vi-start),
-        :get-completions(-> $line, $pos { $session.completions($line, $pos) })
+        :get-completions(-> $line, $pos { $sess.completions($line, $pos) })
     )
 };
 if $tty {
@@ -290,28 +326,28 @@ if $tty {
 # `local` profile 与 0.75 的语义一一对应：允许源码、root 不限制（REPL 是
 # 可信本地环境）。0.82.0 起 Policy 只剩真有执行点的字段（ADR-0020）：
 # 进程 / 写权限不再声明式开关，因为本地 shell 本来就不拦。
-sub make-kernel($session --> Rakuish::Kernel) {
+sub make-kernel($sess --> Rakuish::Kernel) {
     Rakuish::Kernel.new(
-        :$session,
+        :session($sess),
         :policy(Policy.new(:profile<local>, :allow-source)),
         :audit(shared-audit()),
     );
 }
 
 # 展示配置都是扁平字符串键；每格重新读取，config set 当格即生效。
-# 用闭包而不是具名 sub —— 具名 sub 无法捕获这里的词法 $session。
+# 用闭包而不是具名 sub —— 具名 sub 无法捕获这里的词法 $sess。
 my &conf = -> Str $key, Str $default --> Str {
-    ($session.config{$key} // $default).Str
+    ($sess.config{$key} // $default).Str
 };
 my &on = -> Str $key --> Bool { conf($key, 'on').lc ne 'off' };
 
 if $tty && on('banner') {
     print banner-text(
         :version(meta-version()),
-        :cwd($session.sys.cwd.Str),
+        :cwd($sess.sys.cwd.Str),
         :editor($cli.defined ?? 'LineEditor' !! '基础输入'),
         :mode($edit-mode),
-        :plugins($session.plugins.names.elems.Str),
+        :plugins($sess.plugin-names.elems.Str),
         :color(color-mode(conf('color', 'auto'), :tty($tty-out))),
     );
 }
@@ -326,7 +362,7 @@ loop {
     my Bool $color   = color-mode(conf('color', 'auto'), :tty($tty-out));
     # 0.74.0 / ADR-0011：结果渲染层与输入行高亮的开关都要跟着 config 走，
     # 且当格生效（`config set color off` 之后下一格就该没有颜色）。
-    $session.set-color($color);
+    $sess.set-color($color);
     set-highlight($color);
 
     # config set edit-mode vi|helix|emacs 当格生效：重建行编辑器并迁移历史。
@@ -350,14 +386,14 @@ loop {
         say $color ?? "\e[90m" ~ $hint-line ~ "\e[0m" !! $hint-line;
     }
 
-    my Str  $cwd     = $session.sys.cwd.Str;
+    my Str  $cwd     = $sess.sys.cwd.Str;
     my Str  $branch  = ($tty && on('git'))
-        ?? git-branch($session.sys, $session.sys.cwd) !! '';
+        ?? git-branch($sess.sys, $sess.sys.cwd) !! '';
     my Str  $mode-badge = $edit-mode eq 'emacs'
         ?? '' !! $edit-mode.uc ~ '·' ~ vi-state().mode-label;
     my Str  $prompt  = prompt-text(
         :$cwd,
-        :index($session.index),
+        :index($sess.index),
         :elapsed($last-elapsed),
         :ok($last-ok), :code($last-code),
         :$branch, :$color,
@@ -394,7 +430,7 @@ loop {
     # 不产生空 Out[n] 格。原生 CLIInput 回退路径没有 take-interrupt，
     # 语义保持 0.70 不变。
     if $cli.defined && $cli.^can('take-interrupt') && $cli.take-interrupt {
-        $session.handle-key('Ctrl-C');
+        $sess.handle-key('Ctrl-C');
         $continuing = False;
         $hint-text = '';
         say $color ?? "\e[90m  · 已中断当前输入（Ctrl-C）；Ctrl-D 退出\e[0m"
@@ -407,17 +443,17 @@ loop {
     my $r = $kernel.execute(
         Request.new(:kind<source>, :payload($line), :origin<human>));
     my Duration $dt = now - $t0;
-    $session.note-timing($dt, $line, $r.ok);
+    $sess.note-timing($dt, $line, $r.ok);
     $last-elapsed = $dt;
     $last-ok      = $r.ok;
     $last-code    = $r.code;
     $continuing   = $r.op eq 'more';
-    $hint-text    = $session.next-hint($line, $r);
+    $hint-text    = $sess.next-hint($line, $r);
 
-    my $text = $session.render($r);
+    my $text = $sess.render($r);
     # 0.75.0 / ADR-0012 §5：唯一同时拿到「输入行 + Result + 渲染文本」的位置。
     # log-line 内部会剥掉 SGR，日志恒为纯文本。
-    $session.log-line($line, $r, $text);
+    $sess.log-line($line, $r, $text);
     if $text.chars {
         $r.no-newline ?? print($text) !! say($text);
     }
@@ -427,9 +463,9 @@ loop {
         say '提示: --help / --version 是**启动参数**，要在 shell 里写 '
           ~ '`rakuish --help`；提示符里输入一律按 Raku 求值，所以 `--help` 被当成 `--` 运算符。';
     }
-    last if $session.exit-requested;
+    last if $sess.exit-requested;
 }
 if $cli.defined && $history-file.defined {
     try { $cli.save-history($history-file.Str) };
 }
-exit $session.exit-code;
+exit $sess.exit-code;

@@ -51,7 +51,17 @@ has Rakuish::REPL::Shell $.shell;
 has PluginManager $.plugins;
 has $.engine is rw;               # 当前会话数据引擎（open-db 注册，SQL 补全用）
 
+# 0.83.0 / ADR-0021：引擎子进程模式下，`! --tty` 必须由**持有终端的父进程**
+# 执行 —— worker 的 stdin/stdout 是管道，`Sys.tty-exec` 在里面只会报「无 TTY」。
+# 注入这个 hook 后，`! --tty` 改走它；hook 负责一次完整往返并返回与
+# `Sys.tty-exec` 同形状的 Result。未注入（默认）时行为与 0.82 完全一致。
+has &.tty-handler is rw;
+
 method set-engine($e --> Nil) { $!engine = $e; Nil }
+
+# 插件名单：前端只需要数量与名字，不必拿到 PluginManager 本身。
+# Proxy（引擎子进程）也实现同名方法，两者形状一致。
+method plugin-names(--> List) { $!plugins.names.List }
 
 # ── 原 %magic 的 REPL 运行时状态（会话级，可读写）────────────────────
 has @.history is rw;
@@ -914,15 +924,23 @@ method !eval-line-body(Str $line --> Result) {
             $!index = $!index + 1;
             my $r;
             if $tty-mode {
-                # 非 TTY 时 Sys 会抛 X::Rakuish::Unsupported；收敛成失败 Result，
-                # 不让异常穿透 eval-line（管道/脚本必须保持干净）。
-                my Str $start-err = '';
-                {
-                    CATCH { default { $start-err = .message } }
-                    $r = $!sys.tty-exec($exe, |@argv);
+                my $hook = self.tty-handler;
+                if $hook.defined {
+                    # worker 模式：交回父进程执行（ADR-0021 §4）。
+                    # hook 自己不抛：它把父进程的结果包装成 Result。
+                    $r = $hook($exe, @argv);
                 }
-                $r = Result.new(:!ok, :code(127), :op<tty-exec>,
-                                :err($start-err)) unless $r.defined;
+                else {
+                    # 非 TTY 时 Sys 会抛 X::Rakuish::Unsupported；收敛成失败 Result，
+                    # 不让异常穿透 eval-line（管道/脚本必须保持干净）。
+                    my Str $start-err = '';
+                    {
+                        CATCH { default { $start-err = .message } }
+                        $r = $!sys.tty-exec($exe, |@argv);
+                    }
+                    $r = Result.new(:!ok, :code(127), :op<tty-exec>,
+                                    :err($start-err)) unless $r.defined;
+                }
             }
             else {
                 $r = $!sys.exec($exe, |@argv);

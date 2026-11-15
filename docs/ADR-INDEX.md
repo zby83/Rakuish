@@ -1,10 +1,10 @@
-# ADR 决策索引（0.82.0）
+# ADR 决策索引（0.83.0）
 
-> **本文件是仓库内 20 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
+> **本文件是仓库内 21 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
 > 逐条理由看各 ADR 原文。资料库另有一篇《Rakuish 0.80.0 状态与决策索引》，
 > 它是外部分析文档，**不作为仓库真值源**。
 >
-> 更新：2026-11-16 · 版本：0.82.0 · 条目数：20
+> 更新：2026-11-16 · 版本：0.83.0 · 条目数：21
 
 ## 1. 决策总表
 
@@ -30,6 +30,7 @@
 | [0018](ADR-0018-audit-and-no-agent-scripts.md) | 统一审计 + 不给 Agent 脚本路径 | 0.79.2 / 0.80.0 | **部分撤销**（0.81.0） | V-607 与「不给 Agent 脚本路径」随 Agent 线撤销；**V-194…196 统一审计保留并成为唯一写入点** |
 | [0019](ADR-0019-local-full-privilege-shell.md) | 放弃 Agent 线，做全权限本地 shell | 0.81.0 | **Accepted** | 删 Agent / Sandbox / 协议；Raku 源码直接 EVAL、`!` 直接起进程；**不设权限闸门**；审计保留 |
 | [0020](ADR-0020-policy-slim.md) | Policy 只留有执行点的字段 | 0.82.0 | **Accepted** | 7 → 3（profile / allow-source / root）；删 allow-exec / read-only / allow-ops / limits —— 无执行点的声明就是牌子 |
+| [0021](ADR-0021-eval-worker.md) | 求值引擎住子进程 | 0.83.0 | **Accepted** | 交互式 REPL 的 `EVAL` 在 `raku` 子进程里；`exit` / 段错误 / 死循环只带走引擎，父进程重启并如实告知状态丢失；`! --tty` 交回父进程 |
 
 ## 2. 决策演变链
 

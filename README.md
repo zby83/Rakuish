@@ -18,7 +18,9 @@ Raku 源码直接求值，`!` 直接起进程——同一用户能做的事，Ra
 > CSV 方言 / describe / 补全增强见 [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md)，
 > 交互式子进程 TTY 直通见 [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)，
 > 输入中断与 SQL 补全形态见 [`docs/ADR-0008-input-interrupt-sql-forms.md`](docs/ADR-0008-input-interrupt-sql-forms.md)，
-> 18 份 ADR 的决策索引见 [`docs/ADR-INDEX.md`](docs/ADR-INDEX.md)，
+> 21 份 ADR 的决策索引见 [`docs/ADR-INDEX.md`](docs/ADR-INDEX.md)，
+全权限 shell 后的策略收敛见 [`docs/ADR-0020-policy-slim.md`](docs/ADR-0020-policy-slim.md)，
+求值引擎子进程见 [`docs/ADR-0021-eval-worker.md`](docs/ADR-0021-eval-worker.md)，
 > §6 方向（权限交给系统 + 常驻引擎）的两条探针报告见
 > [`docs/PROBE-2026-11-15-persistent-engine.md`](docs/PROBE-2026-11-15-persistent-engine.md)、
 > [`docs/PROBE-2026-11-16-rakupp-integration.md`](docs/PROBE-2026-11-16-rakupp-integration.md)、
@@ -28,7 +30,7 @@ Raku 源码直接求值，`!` 直接起进程——同一用户能做的事，Ra
 > 审计关闭状态见 [`docs/AUDIT-STATUS-2026-11-11.md`](docs/AUDIT-STATUS-2026-11-11.md)，
 > **完整使用手册见 [`docs/MANUAL.md`](docs/MANUAL.md)**。
 
-当前版本：**`0.81.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.83.0`**（以 `META6.json` 为准，`api = 3`）。
 本地复核：`bash tools/ci.sh`（双平台实测，报告 `tmp/ci-report.txt`）；
 云端 CI 自动触发未启用，见 [`docs/CI.md`](docs/CI.md)。
 
@@ -190,7 +192,7 @@ prompt 每行显示 `时间 · cwd · git 分支 · 格号 · 上格耗时 · �
 `git on|off`、`prompt-style full|compact|plain`、`banner on|off`；
 环境变量 `NO_COLOR` 强制关色、`FORCE_COLOR=1` 强制开。
 
-`--help` / `--version` / `--agent` 是**启动参数**，要在 shell 里跟在 `rakuish` 后面；
+`--help` / `--version` 是**启动参数**，要在 shell 里跟在 `rakuish` 后面；
 在提示符里敲 `--help` 会被当成 Raku 的 `--` 运算符（入口会给一句提示）。
 
 ### 脚本就是 Raku 脚本
@@ -210,6 +212,38 @@ for ls('.', :recursive).grep(*.extension eq 'rakumod') -> $f {
 REPL / `-e` / 脚本的 `root` 默认是文件系统根（Windows 为当前盘根 + all-drives）。
 `root` 现在是**防误操作的边界**，不是安全沙箱：测试夹具用它隔离临时目录，
 日常使用下它恒真（SPEC V-199）。
+
+### 引擎进程：崩溃不带走 REPL（0.83）
+
+交互式 REPL 的 `EVAL` 不在宿进程里跑，而是一个独立的 `raku` 子进程
+（SPEC V-212…V-216 / [ADR-0021](docs/ADR-0021-eval-worker.md)）：
+
+```text
+你 → 行编辑（父进程） → 协议 → 引擎子进程（Session / EVAL / %STATE / Out[n]）
+                                    ↓ 崩溃
+                       父进程重启引擎，继续接受输入
+```
+
+为什么需要它——同进程下这三条都无解：
+
+| 你做的事 | 同进程的后果 |
+|---|---|
+| `exit; 1`（不是整行 `exit`，那个会被会话拦下） | 整个 REPL 立即结束 |
+| NativeCall 乱指针 / 深度递归 | 段错误带走进程 |
+| `while 1 { }` | **SIGINT 打不断**，只能从外面 kill |
+
+引擎死掉后，父进程会重启它并**如实**告诉你丢了什么：
+
+```text
+引擎进程已退出（…）
+  · 已自动重启：REPL 本身没有退出，可以继续输入
+  · **会话状态已丢失**：跨格变量 / Out[n] / 打开的数据引擎连接
+  · 输入历史与配置仍在（它们在父进程侧）
+```
+
+边界：**求值中的硬中断还没做** —— 引擎卡在 `while 1 {}` 时父进程在等响应，
+Ctrl-C 仍无效（0.84 目标）。`! --tty` 由父进程执行（它持有终端），
+管道 / `-e` / 脚本仍是进程内求值（没有「会话要继续」这回事）。
 
 ---
 
@@ -602,8 +636,11 @@ lib/Rakuish/
                        命令名只在 COMMAND-GROUPS 声明一处（0.77 / ADR-0015）
   Audit.rakumod        统一审计：字段白名单 / seq / 落盘 / 轮转（0.80，ADR-0018）；
                        0.81.0 起 Agent 线删除，只剩 Kernel 一个写入点
+  Eval.rakumod         引擎子进程父侧客户端：协议 / 崩溃检测 / 重启（0.83，ADR-0021）
+  Eval/Server.rakumod  引擎子进程入口（完整 Session 住在这里）
+  Eval/Proxy.rakumod   冒充 REPL::Session，让 Kernel 与审计不感知进程边界
   Incomplete.rakumod   纯 Raku 的多行续行判定
-t/01…40                语义、入口、shell 观感、数据层、分页、界面与计时、Parquet、类型持久/glob、模态/hints/插件、Cursor、CSV、SQL 补全、CSV 方言、describe/补全增强、嵌套 REPL、Ctrl-C、PTY 捕获与能力探测、`tty-exec` 期间 SIGINT 归属与 termios 快照、进程组交接、结果着色与输入行高亮、选项补全与 doc/目录栈/日志、内核与策略、Windows 控制台编码、命令表与格记账、展示包、统一审计（双平台）
+t/01…41                语义、入口、shell 观感、数据层、分页、界面与计时、Parquet、类型持久/glob、模态/hints/插件、Cursor、CSV、SQL 补全、CSV 方言、describe/补全增强、嵌套 REPL、Ctrl-C、PTY 捕获与能力探测、`tty-exec` 期间 SIGINT 归属与 termios 快照、进程组交接、结果着色与输入行高亮、选项补全与 doc/目录栈/日志、内核与策略、Windows 控制台编码、命令表与格记账、展示包、统一审计（双平台）
 t/51 / t/52            元数据护栏、全模块 require 冒烟
 tools/tty-check.py      真 TTY 交互自检（Linux/WSL；驱动 REPL + 嵌套子进程）
 tools/tty-termios-win.py Windows 控制台模式快照/恢复自查（真 ConPTY；无控制台时自动经 winpty 重启）
@@ -628,6 +665,10 @@ Windows 与 Linux 都跑同一套断言。Windows 侧的部分差异是**如实�
 bash / POSIX 语法本身：管道、重定向、变量展开、glob、heredoc、`&&` 短路语义、
 `$?`。需要这些能力就写 Raku（方法链、`Supply`、`.subst`、正则）。
 完整清单见 [`SPEC.md`](SPEC.md) §7。
+
+引擎子进程侧还有三条明确不做（[ADR-0021](docs/ADR-0021-eval-worker.md) §9）：
+求值中的 Ctrl-C 硬中断、崩溃后的会话状态恢复、跨进程传递 Raku 值对象。
+第一条是 0.84 候选，后两条是刻意不做——「看起来没丢」比丢失更糟。
 
 ## 平台
 

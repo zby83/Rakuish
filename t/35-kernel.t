@@ -151,6 +151,6 @@ ok $bin.contains('kernel.execute'), 'TTY 前端经 kernel.execute';
 ok $bin.contains('Request.new'), 'TTY 前端构造 Request';
 
 # ── 8. 三个入口共用同一构造点（否则 policy 会各写一套）────────────
-is $bin.comb('make-kernel($session)').elems, 3, '三个入口都用 make-kernel';
+is $bin.comb('make-kernel($sess)').elems, 3, '三个入口都用 make-kernel';
 
 done-testing;

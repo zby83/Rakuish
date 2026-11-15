@@ -1,0 +1,146 @@
+unit class Rakuish::Eval::Proxy is export;
+
+# Rakuish::Eval::Proxy —— 引擎子进程的「Session 形状」门面（0.83.0 / ADR-0021）。
+#
+# 为什么是 Proxy 而不是把 `bin/rakuish` 改写成 RPC 客户端：`Kernel.execute`
+# 的 `source` 通道只认一个 `eval-line`，审计 / Policy / trail 全部挂在 Kernel 上。
+# 让 Proxy 冒充 Session，Kernel 与审计**一行都不用改**，前端也只改构造点。
+#
+# 它自己不执行任何 Raku：能转发的一律转发，转发不了的（`note-timing`、
+# `log-line`）就是空实现 —— 那些活已经在子进程里做完了，重复做会双计数。
+
+use Rakuish::Eval;
+use Rakuish::Sys;
+use Rakuish::Result;
+
+has $.client is required;
+has Bool $.color is rw = False;
+has %.config  is rw;
+has Int  $.index is rw = 0;
+has Bool $.exit-requested is rw = False;
+has Int  $.exit-code is rw = 0;
+
+has Str $!last-hint = '';
+has @!plugin-names;
+has $!sys;
+has Int $!revived = 0;
+
+submethod TWEAK() {
+    %!config = $!client.config;
+    $!index  = $!client.index;
+    @!plugin-names = $!client.plugin-names.List;
+    $!sys = self!make-sys;
+}
+
+# `Sys` 的 cwd 是只读属性，所以 cwd 一变就重建一个 —— 而不是给 Sys 开
+# 一个 setter（那会让「一个 Sys 实例对应一个会话目录」的假设失效）。
+method !make-sys(--> Rakuish::Sys) {
+    my IO::Path $root = $*DISTRO.is-win
+        ?? IO::Path.new($*CWD.volume ~ '\\')
+        !! IO::Path.new('/');
+    my Str $c = $!client.cwd;
+    my $cwd = $c.chars ?? IO::Path.new($c) !! $*CWD.IO;
+    Rakuish::Sys.new(:$root, :$cwd, :all-drives($*DISTRO.is-win));
+}
+
+method sys(--> Rakuish::Sys) { $!sys }
+method plugin-names(--> List) { @!plugin-names.List }
+method history(--> List) { ().List }
+method set-color(Bool $on --> Nil) { $!color = $on; Nil }
+
+# 启动 hook 已经在引擎启动时跑过了；这里必须返回空，
+# 否则前端会把它们跑第二遍（`use` / 声明就会被执行两次）。
+method run-hooks(Str $event --> List) { ().List }
+
+# 引擎已经把耗时记进自己的 perf 历史，父进程不再记一遍。
+method note-timing(Duration $d, Str $src, Bool $ok = True --> Nil) { Nil }
+
+# 会话日志同理：`log-line` 需要「输入 + Result + 渲染文本」三者同时在场，
+# 那只有引擎里才有。父进程调用它是为了让 bin/rakuish 的控制流不变。
+method log-line(Str $line, Result $r, Str $rendered --> Nil) { Nil }
+
+method next-hint(Str $line, Result $r --> Str) { $!last-hint }
+
+# Kernel 的 source 通道唯一入口。
+method eval-line(Str $line --> Result) {
+    my %h;
+    {
+        CATCH {
+            default {
+                my $ex = $_;
+                return self!revive($ex) if $ex ~~ X::Rakuish::Eval::Dead;
+                return Result.new(:!ok, :code(500), :op<engine>,
+                    :err('引擎通信失败: ' ~ $ex.message),
+                    :rendered('引擎通信失败: ' ~ $ex.message));
+            }
+        }
+        %h = $!client.eval($line, :color($!color), config => %!config);
+    }
+
+    $!index = (%h<index> // $!index).Int;
+    $!last-hint = (%h<hint> // '').Str;
+    %!config = (%h<config> // %!config).Hash if %h<config>.defined;
+    $!client.cwd = (%h<cwd> // $!client.cwd).Str;
+    $!sys = self!make-sys;
+    $!exit-requested = ?(%h<exit> // False);
+    $!exit-code = (%h<exit-code> // 0).Int;
+
+    # `rendered` 是关键：引擎已经把带 Out[n] / 颜色的最终文本算好了。
+    # 把任意 Raku 值（DuckDB 连接、自定义对象）跨进程传过来既不可能也不必要。
+    Result.new(
+        :ok(?%h<ok>),
+        :code((%h<code> // 0).Int),
+        :op((%h<op> // 'eval').Str),
+        :out((%h<out> // '').Str),
+        :err((%h<err> // '').Str),
+        :rendered((%h<text> // '').Str),
+        :no-newline(?%h<no-newline>),
+    );
+}
+
+# 引擎死了：重启一次，并**如实**告诉用户丢了什么。
+# 不假装这条请求成功 —— 它确实没有完成，而且状态确实没了。
+method !revive($ex --> Result) {
+    my Str $why = $ex.message;
+    my Bool $ok = True;
+    my Str $more = '';
+    {
+        CATCH { default { $ok = False; $more = .message } }
+        $!client.restart;
+    }
+    my Str $text;
+    if $ok {
+        ++$!revived;
+        $!index = $!client.index;
+        %!config = $!client.config;
+        $!sys = self!make-sys;
+        $text = "引擎进程已退出（{$why}）\n"
+              ~ "  · 已自动重启：REPL 本身没有退出，可以继续输入\n"
+              ~ "  · **会话状态已丢失**：跨格变量 / Out[n] / 打开的数据引擎连接\n"
+              ~ "  · 输入历史与配置仍在（它们在父进程侧）";
+    }
+    else {
+        $text = "引擎进程已退出（{$why}），重启也失败（{$more}）\n"
+              ~ "  · 这次崩溃无法自愈；请退出后重新启动 rakuish";
+    }
+    Result.new(:!ok, :code(500), :op<engine-restart>,
+               :err($ok ?? "引擎已重启: {$why}" !! "引擎重启失败: {$more}"),
+               :rendered($text));
+}
+
+method render(Result $r --> Str) {
+    $r.rendered.chars ?? $r.rendered !! $r.render('text');
+}
+
+method completions(Str $line, Int $pos --> List) {
+    my $items = try { $!client.complete($line, $pos) };
+    $items.defined ?? $items.List !! ().List;
+}
+
+method handle-key(Str $key, Str :$query = '', Int :$at --> Result) {
+    my %h = $!client.key($key);
+    Result.new(:ok(?%h<ok>), :op((%h<op> // 'key').Str),
+               :value((%h<value> // '').Str), :code(0));
+}
+
+method shutdown(--> Nil) { $!client.shutdown }
