@@ -14,12 +14,15 @@
 > CSV 方言 / describe / 补全增强见 [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md)，
 > 交互式子进程 TTY 直通见 [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)，
 > 输入中断与 SQL 补全形态见 [`docs/ADR-0008-input-interrupt-sql-forms.md`](docs/ADR-0008-input-interrupt-sql-forms.md)，
+> 18 份 ADR 的决策索引见 [`docs/ADR-INDEX.md`](docs/ADR-INDEX.md)，
 > 下一阶段路线见 [`docs/ROADMAP-2026-11-11.md`](docs/ROADMAP-2026-11-11.md)，
 > 数据引擎设计见 [`docs/DESIGN-DATA-ENGINE.md`](docs/DESIGN-DATA-ENGINE.md)，
 > 审计关闭状态见 [`docs/AUDIT-STATUS-2026-11-11.md`](docs/AUDIT-STATUS-2026-11-11.md)，
 > **完整使用手册见 [`docs/MANUAL.md`](docs/MANUAL.md)**。
 
-当前版本：**`0.80.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.80.1`**（以 `META6.json` 为准，`api = 3`）。
+本地复核：`bash tools/ci.sh`（双平台实测，报告 `tmp/ci-report.txt`）；
+云端 CI 自动触发未启用，见 [`docs/CI.md`](docs/CI.md)。
 
 ---
 

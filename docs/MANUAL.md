@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**0.80.0**（API v3）
+适用版本：**0.80.1**（API v3）
 
 本文是使用手册；规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
 [`HANDOFF.md`](../HANDOFF.md)。Rakuish 不是 bash 兼容层：**命令是 Raku，
@@ -1022,6 +1022,10 @@ op：
 - 超出 `max_output` 就停止发块，响应带 `truncated: true`。
 - `capabilities.stream_ops` 是唯一的能力声明，本版只有 `exec`；
   对别的 op 发 `stream` 不会报错，但**一帧也不会发**（不假装流式）。
+- **0.80.1 补登记**：默认配置下这一整节**用不上**。`STREAM-OPS = <exec>`，
+  而 0.79.2 的 V-607 让 `exec` / `pty_exec` 默认 403 ⇒ 默认 `stream` 不发帧、
+  `cancel` 恒为 409。只有显式 `--allow-code-exec --allow-exec` 启动的 profile
+  才可用。这不是缺陷，是收口后的能力定位，见 [`ADR-INDEX.md`](ADR-INDEX.md) §3。
 
 取消：
 
@@ -1076,6 +1080,17 @@ op：
 
 **不承诺**：日志是事后可查、不是事前阻止；本地 REPL 是同用户环境，
 日志文件同用户可写，本版**不防篡改**。
+
+### 持续集成（0.80.1）
+
+`bash tools/ci.sh` 是平台无关的最小 CI 入口：Linux/WSL 跑 `tools/run-all.sh`、
+Windows 跑 `prove6 -Ilib t`，产出 `tmp/ci-report.txt`（版本 / 平台 / 文件数 /
+断言数 / 结果）并以退出码判定。三条独立失败判据：runner 非零退出、出现
+`not ok`、防空跑（文件数或断言数为 0）——只看其中一条都会漏判。
+
+**云端自动触发未启用**：远端是 Gitee，Gitee Go 需网页端开通且构建机要预装
+Rakudo；本版不放一个永不触发的 YAML 冒充已接 CI。完整状态与启用配方见
+[`CI.md`](CI.md)。真 PTY / ConPTY 与 `zef install` 仍按 HANDOFF 验收清单手工跑。
 
 ### 超时
 

@@ -1,0 +1,73 @@
+# ADR 决策索引（0.80.1）
+
+> **本文件是仓库内 18 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
+> 逐条理由看各 ADR 原文。资料库另有一篇《Rakuish 0.80.0 状态与决策索引》，
+> 它是外部分析文档，**不作为仓库真值源**。
+>
+> 更新：2026-11-15 · 版本：0.80.1 · 条目数：18
+
+## 1. 决策总表
+
+| ADR | 主题 | 版本 | 状态 | 一句话结论 |
+|---|---|---|---|---|
+| [0001](ADR-0001-raku-native.md) | 不再实现 bash / POSIX 子集 | 0.29–0.34 | Accepted | 删双栈，Raku 是唯一命令语言；v2 的 `v/` 遗骸 0.80.1 已清除 |
+| [0002](ADR-0002-agent-serve.md) | Agent 多客户端服务与请求级取消 | 0.63.0 | Accepted | 每连接独立 Sys / Engine / 审计；deadline 到点立即 504，不保证卡住的线程立刻消失 |
+| [0003](ADR-0003-repl-experience.md) | Vi/Helix 模态、hints、插件 | 0.66.0 | 已实施 | 插件加载即执行本地代码，不是沙箱 |
+| [0004](ADR-0004-cursor-worker.md) | 流式 Cursor 与连接级 worker 硬取消 | 0.67.0 | Accepted | `--worker` 默认关闭；超时真 kill 进程，不保证杀孙进程（V-159 / V-905） |
+| [0005](ADR-0005-data-workbench.md) | CSV 受控外部读写 + Engine 元数据 | 0.68.0 | Accepted | 与 Parquet 共用 `:allow-external`，Agent 不开放（V-152）；§4 反对持久求值器 |
+| [0006](ADR-0006-data-profile.md) | CSV 方言 / describe / 补全启发式 | 0.69.0 | 已接受 | 7 项方言白名单；不做 SQL AST 级补全 |
+| [0007](ADR-0007-tty-passthrough.md) | 交互式子进程 TTY 直通 | 0.70 / §3.5 补于 0.72.0 | 已接受 | `! --tty` 零捕获直通；`pty_exec` 是显式双开关的捕获入口，不等同实时 `tty_exec` |
+| [0008](ADR-0008-input-interrupt-sql-forms.md) | 输入中断语义与 SQL 补全形态 | 0.71 | 已接受 | Ctrl-C 中断输入而非退出 REPL；`q[...]` / `sql =>` / `:sql(` |
+| [0009](ADR-0009-tty-exec-sigint-contract.md) | `tty-exec` 期间 Ctrl-C 归属契约 | 0.72.3 / 0.72.4 订正 | 已接受 | 真 PTY 回归 + 交接期宿主 `termios` 快照恢复 |
+| [0010](ADR-0010-job-control-feasibility.md) | job control 可行性评估 | 0.73.0 | 已实施（有边界） | `posix_spawnp` + `SETPGROUP` + `tcsetpgrp` + 自建 `waitpid`；**只到前台交接**，无 `&`/`jobs`/`fg`/`bg`/Ctrl-Z |
+| [0011](ADR-0011-highlight-colors.md) | 结果着色与输入行高亮 | 0.74.0 | 已实施 | V-176 / V-177 / `t/33`；高亮只做单行词法，依赖 LineEditor 内部 |
+| [0012](ADR-0012-userland-commands.md) | 用户层四项能力 + 三处订正 | 0.75.0 | 已实施 | 选项补全、`doc` 零 EVAL 内省、目录栈/书签、会话日志；顺手清掉 FEATURE-GAP 的 A1/A2/A3 |
+| [0013](ADR-0013-kernel-frontends.md) | 人机共用内核与显示协议 | 0.76.0 | **部分实施** | `Kernel` / `Request` / `Policy` 统一 REPL 三入口；**Agent 入口仍走自己的 `!dispatch`，未合并** |
+| [0014](ADR-0014-console-codepage.md) | Windows 控制台码页收口 | 0.76.1 | 已实施 | 交互前切 UTF-8、退出还原；`tools/tty-cjk-win.py` |
+| [0015](ADR-0015-command-table-and-cell-record.md) | 命令名单一数据源 + 输入序/格号分离 | 0.77.0 | 已实施 | `COMMAND-GROUPS` 派生全部视图；`!finish` 收口记账 |
+| [0016](ADR-0016-display-bundle.md) | 展示包与格式协商 | 0.78.0 | 已实施 | text / markdown / json；Agent `display` / `capabilities`；`html` 明确没有 |
+| [0017](ADR-0017-stream-cancel.md) | 流式分帧与请求取消 | 0.79.0 | 已实施（受 §3 限制） | `stream` / `cancel` 只对 `exec` 生效；非 cancel 请求仍串行 |
+| [0018](ADR-0018-audit-and-no-agent-scripts.md) | 统一审计 + 不给 Agent 脚本路径 | 0.79.2 / 0.80.0 | 已实施 | V-607 默认关闭 Agent 代码执行；V-194…196 统一审计；`execute` 从路线图删除 |
+
+## 2. 决策演变链
+
+| 阶段 | 输入 | 决策 | 结果 |
+|---|---|---|---|
+| v2 → v3 | 两套语言、两套执行栈，7 个 P0 | ADR-0001 整体删双栈 | Raku 唯一命令语言 |
+| 0.71–0.72 | 代码审计 4 高 / 11 中 / 11 工程项 | 逐条修，写 8 份 `AUDIT-FIXES` | 基本清零，TTY/PTY 层补齐 |
+| 0.73–0.75 | TTY / 进程组 / 交互手感 | 前台交接、着色高亮、用户层命令 | 不碰 `EVAL` 作用域 |
+| 0.76–0.79 | 三份自审（FEATURE-GAP / ARCH-REVIEW / PROPOSAL） | Kernel / Display / stream / cancel 陆续落地 | +8k 行，ADR 8 → 17 |
+| 0.79.2–0.80 | 跨平台 OS 隔离四轮讨论 | V-607 结构性闸门 + V-194…196 统一审计 | `execute` 删除、VM 隔离整体搁置 |
+| 0.80.1 | 发布工程化（本文所在版本） | 打 `v0.80.0` tag、`tools/ci.sh`、清残留、收敛文档真值 | 无新能力，不改任何对外语义 |
+
+## 3. 一次「品类变更」的补登记（0.80.1）
+
+ADR-0017 的 `stream` / `cancel` 在 0.79.0 落地时，作用对象是 `exec`
+（`STREAM-OPS = <exec>`）。0.79.2 的 V-607 把 `exec` / `pty_exec`
+**默认**关成 403，于是：
+
+> **默认配置下 `stream` 不发任何帧、`cancel` 恒为 409**，
+> 只有显式给 `--allow-code-exec --allow-exec` 的不安全 profile 才用得上。
+
+这不是缺陷，也没有回退 0.79.0 的实现；但它改变了这两项能力的定位
+（从「默认能力」变成「可选 profile 能力」），而此前没有任何文档标记这件事。
+这里补登记，`HANDOFF` 缺口表与 `MANUAL` 同步标注。
+**若将来要恢复默认流式，须先回答 V-607 是否放宽，并另开 ADR。**
+
+## 4. 改之前要新 ADR 的清单
+
+- 不实现 bash / POSIX、`%magic`、auto-shell、第二套脚本语言（ADR-0001 / V-901/902）。
+- 不让 Agent 接 shell 字符串或 `eval` op（V-503 / V-607 / ADR-0018）。
+- 不做持久求值器 / 常驻编译单元（V-906 / ADR-0005 §4）。
+- 不承诺杀孙进程、不做完整 job control（V-905 / ADR-0010 §6）。
+- OS 级隔离若将来要跑不可信源码，须独立立项 + 威胁模型，不从审计这条路上长出来。
+- `html` 富输出、SQL AST 补全、post-mortem 调试等 P2/P3 项：先改规格再开 ADR，
+  **不把「不做」伪装成「未排期」**。
+
+## 5. 三份自审文档的定位（0.80.1 校准）
+
+| 文档 | 基线 | 现在的定位 |
+|---|---|---|
+| [`FEATURE-GAP-2026-11-13.md`](FEATURE-GAP-2026-11-13.md) | 0.74.0 | 历史快照。四者横向对比与 C 类护栏仍有效；A1/A2/A3 已在 0.75 订正，B 类多项已在 0.75/0.77/0.78 落地 |
+| [`ARCH-REVIEW-2026-11-13.md`](ARCH-REVIEW-2026-11-13.md) | 0.75.0 开发中 | 历史快照。三处技术债里「命令名 9 处登记」与「会话级命令旁路」已由 0.77 收敛；L5 单一覆盖点仍在 |
+| [`PROPOSAL-HUMAN-AGENT-KERNEL.md`](PROPOSAL-HUMAN-AGENT-KERNEL.md) | 0.75.0 开发中 | **部分已实施**：0.76 Kernel、0.78 Display 已落地；「Agent 也走 Kernel」仍未做，且 V-607 后前提已变，不应照原提案继续推 |

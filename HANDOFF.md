@@ -1,7 +1,7 @@
 # Rakuish 交接文档
 
-- **版本**：`0.80.0`（API v3）
-- **日期**：2026-11-11
+- **版本**：`0.80.1`（API v3）
+- **日期**：2026-11-15
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → [`docs/ADR-0002-agent-serve.md`](docs/ADR-0002-agent-serve.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
 
@@ -21,15 +21,17 @@ Rakuish 是一个 **Raku 原生的命令、脚本与数据环境**：
 
 ---
 
-## 2. 当前基线（0.80.0）
+## 2. 当前基线（0.80.1）
 
 ```bash
 git clone <repo>
 cd rakuish
 raku -Ilib t/01-sys-fs.t     # 单文件
-bash tools/run-all.sh        # 全套
+bash tools/run-all.sh        # Linux / WSL 全套
+bash tools/ci.sh             # 平台无关 CI 入口 → tmp/ci-report.txt
 zef install . --force-install
-rakuish --version            # 0.80.0
+rakuish --version            # 0.80.1
+git tag --list 'v0.[78]*'    # v0.80.0 已打（0.80.1 起每版打 tag）
 ```
 
 | 项 | 当前值 |
@@ -41,6 +43,8 @@ rakuish --version            # 0.80.0
 | 入口 | `bin/rakuish`、`bin/rakuish-agent` |
 | 可选依赖 | `DB::DuckDB`、`DB::SQLite` |
 | 核心依赖 | `JSON::Fast`、`Terminal::LineEditor` |
+| 最新 tag | `v0.80.0`（0.80.0 功能基线；0.80.1 为发布工程化） |
+| CI | `tools/ci.sh` 双平台实测；**云端自动触发未启用**（`docs/CI.md`） |
 
 **安装时如果 precomp 或 `rakuish.exe` 被锁**：先结束残留 `rakuish` / `rakudo`
 进程；Windows 上测试/交互进程可能持有 precomp 内存映射。不是代码 bug。
@@ -379,6 +383,9 @@ Parser → AST → Executor → Builtin
   Windows 只跑 2 条退化断言）；
   `t/18` 另含 0.69.1 失败格 stderr 回归；
 - `t/51` provides/版本、`t/52` 全模块加载。
+- `tools/ci.sh`（可复核的 CI 入口）、`docs/CI.md`（CI 状态与启用配方）、
+  `docs/ADR-INDEX.md`（18 份 ADR 的仓库内决策索引与品类变更登记）
+  均为 0.80.1 新增；**云端自动触发未启用**，见 `docs/CI.md`。
 
 ---
 
@@ -390,6 +397,7 @@ Parser → AST → Executor → Builtin
 raku -Ilib t/xx.t
 # 3. 全量
 bash tools/run-all.sh
+bash tools/ci.sh             # 平台无关；报告写进提交说明
 # 4. 安装验证
 zef install . --force-install
 # 5. 版本
@@ -405,6 +413,11 @@ zef install . --force-install
 - 新能力必须有正向 + 反向断言。
 - `lib/` 改动后跑全模块 `require`（`t/52`）。
 - 版本常量与 `META6` 同步；`t/51` 守护。
+- **推送前跑 `bash tools/ci.sh`**（0.80.1），把 `files/assertions/result`
+  写进提交说明；只看退出码或只数 `not ok` 都会漏判，见 `docs/CI.md` §3。
+- **每个发布版本打 annotated tag**（0.80.1 起）：`git tag -a v0.x.y -m ...`，
+  推送后用 `git ls-remote --tags origin` 核对。0.7x 整段漏打是 0.80.1 补的账，
+  最新 tag 曾长期停在 `v0.26.0`。
 - **临时夹具必须在测试开头清理**（0.79.1）：`$*PID` 会复用、上次测试中断时
   结尾清理根本不执行；`Sandbox.audit` 是 `:append`，残留两行就能让「2 行」
   变成 4 行（只在 `zef install` 里暴露，`prove6` 反而全绿）。
@@ -443,7 +456,8 @@ zef install . --force-install
 | 展示包 | 0.78.0：`Display::Bundle`（text 必有 + markdown/json 可选 + 协商），`Kernel.bundle` / `present`，Agent 每条回复带 `display`（V-184 / ADR-0016） | **不提供 `html`**（没有任何渲染路径能产出）；markdown 只对表格类内容（table / records）原生，其余降级为 text 并在 `format` 里如实标注；`Result.render('markdown')` 渲染的仍是 Result 外壳，与 bundle 不是一回事 |
 | op 通道 | 0.78.0：`kind=op` 只开 `capabilities`（V-186 / ADR-0016 §6）；0.79.0 起 Agent 侧另有 `cancel` | 文件/进程类 op 仍 501；**Agent 前端仍走自己的 `!dispatch`**，两者未合并；Sandbox 内部的 root 越界仍报 500 而不是 403（`try-op` 统一兜底，属既有语义，未在本版改动） |
 | 统一审计 | 0.80.0：`Rakuish::Audit` 唯一写入函数（V-194…V-196 / ADR-0018），默认落盘、`RAKUISH_AUDIT` 覆盖、`RAKUISH_NO_AUDIT` 关闭；`t/40` | **不防篡改**（同用户可写日志文件）、**不是事前阻止**；`Audit` / `log-line` / `trail` / `display` 四者刻意不合并 |
-| 流式 / 取消 | 0.79.0：`stream` 只对 `exec` 生效（V-190…V-193 / ADR-0017），帧 `start`→`chunk`*→`end`；`cancel` 只停 `exec`（137），其余 op 明确 409 | **非 cancel 请求仍串行执行**（顺序契约优先，没做请求并发）；`sql_query` / `pty_exec` 不流式；`max-output` 是帧预算，超限只停发不收回；取消只杀直接子进程（与 V-159 同边界，不承诺孙进程） |
+| 发布工程 | 0.80.1：`v0.80.0` tag、`tools/ci.sh` 双平台实测、清 `v/` 与 2 个测试残留、修 `HANDOFF` 日期 / `PROPOSAL` 状态 / 三份自审定位、补 `ADR-INDEX.md` 与 `CI.md` | **云端 CI 自动触发未启用**（Gitee Go 需网页端开通 + 构建机预装 Rakudo）；真 PTY / ConPTY / `zef install` 仍按 §9 验收清单手工跑；**拿真实任务用一两周**尚未开始 |
+| 流式 / 取消 | 0.79.0：`stream` 只对 `exec` 生效（V-190…V-193 / ADR-0017），帧 `start`→`chunk`*→`end`；`cancel` 只停 `exec`（137），其余 op 明确 409 | **0.79.2 / V-607 后默认配置下没有作用对象**：`STREAM-OPS = <exec>` 而 `exec` 默认 403 ⇒ 默认 `stream` 不发帧、`cancel` 恒 409，只有显式 `--allow-code-exec --allow-exec` 的 profile 可用（0.80.1 补登记，SPEC §3.11 / ADR-INDEX §3）；**非 cancel 请求仍串行执行**（顺序契约优先，没做请求并发）；`sql_query` / `pty_exec` 不流式；`max-output` 是帧预算，超限只停发不收回；取消只杀直接子进程（与 V-159 同边界，不承诺孙进程） |
 | `tty-exec` 的 termios | 0.72.4 交接前快照、正常路径与 `LEAVE` 幂等恢复（V-174 / ADR-0009 §0） | 整份配置恢复、不猜测子进程改了哪些位；Windows 的 `GetConsoleMode` 分支 0.72.5 已在真 ConPTY 与 conhost 下实测（`tools/tty-termios-win.py`），vim / less 自身的恢复时序仍需人工 |
 | SQL 补全形态 | 0.71 `q[...]` 与 `sql =>` / `:sql(`（V-169 / ADR-0008） | 不识别 `qq` / `Q` / heredoc / 嵌套 `q[]`；仍无 SQL AST；别名是词法启发式 |
 | 本地 Raku 插件 | 已实现（0.66，默认 off） | 加载即执行本地代码，不是沙箱；只加载可信文件 |
