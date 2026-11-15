@@ -242,7 +242,7 @@ method read-csv(Str $path, :%csv-options = {},
     X::Rakuish::Unsupported.new(
         :detail('CSV 读取需要显式允许外部访问（:!safe / open-data :allow-external）')
     ).throw if $!safe;
-    X::Rakuish::Sandbox.new(:detail('CSV 路径不能为空')).throw unless $path.chars;
+    X::Rakuish::Bound.new(:detail('CSV 路径不能为空')).throw unless $path.chars;
     my %dialect = csv-read-clause(%csv-options);
     my Str $sql = 'select * from read_csv_auto(?' ~ %dialect<clause> ~ ')';
     my @args = ($path, |%dialect<values>.List);
@@ -281,7 +281,7 @@ method read-parquet(Str $path, Int :$max-rows --> Rakuish::Data::Table) {
     X::Rakuish::Unsupported.new(
         :detail('Parquet 读取需要显式允许外部访问（:!safe / open-data :allow-external）')
     ).throw if $!safe;
-    X::Rakuish::Sandbox.new(:detail('Parquet 路径不能为空')).throw unless $path.chars;
+    X::Rakuish::Bound.new(:detail('Parquet 路径不能为空')).throw unless $path.chars;
     return self.query('select * from read_parquet(?)', $path)
         unless $max-rows.defined;
     self.query('select * from read_parquet(?)', $path, :max-rows($max-rows))

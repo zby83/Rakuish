@@ -1,9 +1,9 @@
 # Rakuish 交接文档
 
-- **版本**：`0.80.4`（API v3）
-- **日期**：2026-11-15
+- **版本**：`0.81.0`（API v3）
+- **日期**：2026-11-16
 - **面向**：接手开发者 / 下一个 AI
-- **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → [`docs/ADR-0002-agent-serve.md`](docs/ADR-0002-agent-serve.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
+- **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → ~~ADR-0002（Agent 服务，**已撤销**）~~ → [`docs/ADR-0019-local-full-privilege-shell.md`](docs/ADR-0019-local-full-privilege-shell.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
 
 ---
 
@@ -14,14 +14,15 @@ Rakuish 是一个 **Raku 原生的命令、脚本与数据环境**：
 - REPL 里可以写 Raku，也可以用 shell 习惯的 `cd/ls/read/rm/...`；
 - 系统操作收敛到会话级 `Sys`，外部命令只接 argv；
 - 数据能力用 `Table` + DuckDB/SQLite，不把一切变成文本；
-- Agent 只接结构化 op，不接 shell 字符串。
+- **本地、全权限**：没有沙箱、没有 token、没有权限闸门（ADR-0019）；
+- 每次操作一条结构化审计（用户硬约束，与安全壳无关）。
 
-**它不是 bash，不是 POSIX，不是“Raku 写的 shell 模拟器”。**
+**它不是 bash，不是 POSIX，不是“Raku 写的 shell 模拟器”，也不再是 Agent 服务。**
 凡是看起来像“再补一个 bash 语义”的需求，先回到 ADR-0001。
 
 ---
 
-## 2. 当前基线（0.80.4）
+## 2. 当前基线（0.81.0）
 
 ```bash
 git clone <repo>
@@ -30,20 +31,20 @@ raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # Linux / WSL 全套
 bash tools/ci.sh             # 平台无关 CI 入口 → tmp/ci-report.txt
 zef install . --force-install
-rakuish --version            # 0.80.4
-git tag --list 'v0.[78]*'    # v0.80.0 已打（0.80.1 起每版打 tag）
+rakuish --version            # 0.81.0
+git tag --list 'v0.8*'       # v0.80.0 / v0.80.1 … v0.81.0
 ```
 
 | 项 | 当前值 |
 |---|---|
-| Windows 测试 | 42 个文件 / 2075 条断言 |
-| Linux 测试 | `run-all.sh` 42 文件、问题总数 0 |
+| Windows 测试 | 38 个文件 / 1774 条断言 |
+| Linux 测试 | `run-all.sh` 38 文件、问题总数 0 |
 | `META6.api` | 3 |
-| 模块 provides | 34 |
-| 入口 | `bin/rakuish`、`bin/rakuish-agent` |
+| 模块 provides | 30 |
+| 入口 | `bin/rakuish`（唯一） |
 | 可选依赖 | `DB::DuckDB`、`DB::SQLite` |
 | 核心依赖 | `JSON::Fast`、`Terminal::LineEditor` |
-| 最新 tag | `v0.80.0`（0.80.0 功能基线；0.80.1 为发布工程化） |
+| 最新 tag | `v0.81.0`（Agent 线删除；Agent 代码可从 `v0.80.4` 取回） |
 | CI | `tools/ci.sh` 双平台实测；**云端自动触发未启用**（`docs/CI.md`） |
 
 **安装时如果 precomp 或 `rakuish.exe` 被锁**：先结束残留 `rakuish` / `rakudo`
@@ -83,34 +84,37 @@ lib/Rakuish/
   REPL::Chrome          banner/prompt/颜色/耗时格式（纯展示，0.62）
   REPL::Session         会话、扫描器、渲染、配置、_ / Out
   REPL::Shell           日常命令薄层
-  Sandbox               op 白名单/token/限制/审计
-  Agent                 结构化 op 处理
-  Agent::Server         JSONL/TCP + 每连接串行执行器（0.79，ADR-0017）
   Incomplete            多行续行
+
+（0.81.0 / ADR-0019 删除：Sandbox、Agent、Agent::Server、Agent::Worker、
+  bin/rakuish-agent。Agent 代码在 v0.80.4 tag 里，需要时按 ADR-0019 §5 取回。）
 ```
 
 ### 3.1 四条边界
 
 1. **所有文件/进程操作必须过 `Sys`**。REPL 对象、快捷键、Shell 薄层都不能
-   绕过 `Sys` 直接 `spurt` / `Proc::Async`，否则 Agent 的 Sandbox 失效。
+   绕过 `Sys` 直接 `spurt` / `Proc::Async`。
+   **理由不是安全**（0.81.0 起没有沙箱），而是三件事：统一审计能落在同一处、
+   `Result` 语义一致、`root` 边界与超时/输出上限只有一套实现。
    0.76 起再加一层：**前端只能调 `Kernel.execute(Request)`**，不直接调
    `Session.eval-line`（V-182）；`Policy` 由内核强制执行、前端只能收窄（V-183）。
-   0.78 起 `op` 通道只开 `capabilities`（不碰文件/进程/源码），其余仍 501；
-   0.79 起 Agent 协议补上 `stream` / `cancel`（ADR-0017），但它们仍是**传输层**
-   能力，语义走的还是同一条 `!dispatch`。Agent 前端**仍走自己的 `!dispatch`** ——
-   不要以为 `Kernel` 已经是 Agent 的入口，两者合并留给后续版本（ADR-0016 §6）。
+   0.78 起 `op` 通道只开 `capabilities`（不碰文件/进程/源码），其余 501 ——
+   Agent 删除后这个通道只是 `Kernel` 的自描述接口，**没有第二个前端在用**。
 2. **外部命令只接 argv**，永不拼 shell 字符串。
-3. **Agent 只接结构化 op**，没有 `eval`；0.79.2 起 `exec` / `pty_exec`
-   另受 `allow-code-exec` 闸门（默认 False、**启动期**、请求打不开），见 V-607。
-   只有本机 REPL / `-e` / 脚本模式能执行 Raku 源码。
+3. ~~Agent 只接结构化 op~~ —— **0.81.0 撤销**（ADR-0019）。现在**只有本机**
+   REPL / `-e` / 脚本，Raku 源码直接 `EVAL`，`!` 直接起进程，没有
+   `allow-exec` / `allowlist` / `allow-code-exec` / `allow-sql` 任何开关（V-198）。
+   **不要再加回「默认关闭 + 开关打开」的形态**：那等于承认「打开就安全」，
+   是 0.79–0.80 反复否掉的牌子。
 4. **显示分两层，不要混**（0.78）：`Display::Bundle` 管**内容**
    （text 必有 + 可选 markdown/json），`Session.render` 管**装饰**
    （颜色、`Out[n]`、`COLUMNS` 分列）。颜色塞进 bundle 会让它退化成 TTY 专用；
    `Out[n]` 塞进去会让 Agent 收到终端标签。
 5. **审计只有一个写入函数**（0.80）：`Rakuish::Audit.record`。Kernel 走
-   `LEAVE`（正常/拒绝/异常都记），Sandbox 委托给它；注入同一实例即可
-   双前端对账。`Audit`（安全）/ `log-line`（人读抄本）/ `trail`（调试）/
-   `display`（内容）四者**不合并**（V-196）。
+   `LEAVE`（正常/拒绝/异常都记）。0.81.0 起 Agent 删除，写入点只剩这一个 ——
+   所以「每次操作一条」比之前**更容易**保证，不是更难。
+   `Audit`（安全）/ `log-line`（人读抄本）/ `trail`（调试）/`display`（内容）
+   四者**不合并**（V-196）。
 
 ### 3.2 求值模型（重要）
 
@@ -189,7 +193,7 @@ Parser → AST → Executor → Builtin
 - `Result` 类型 + 多格式渲染；
 - DSL / Command 注册表；
 - 无 magic 的 REPL；
-- Agent 结构化 op + Sandbox；
+- ~~Agent 结构化 op + Sandbox~~（0.81.0 删除，见 ADR-0019）；
 - 0.39 以后加数据层、DuckDB/SQLite、`explore`、配置/hooks。
 
 **关键提交**（Git 历史可查）：
@@ -205,14 +209,14 @@ Parser → AST → Executor → Builtin
 
 ## 5. 现在这套架构是最优的吗？
 
-### 5.1 对“Agent 系统操作 + 数据环境”这个目标：是正确底座
+### 5.1 对“本地全权限 shell + 数据环境”这个目标：是正确底座
 
 **优点**：
 
 - 单一语义：输入落到哪一层明确，没有 auto-shell / magic 歧义；
-- `Sys` 是唯一出口，Sandbox 可以集中审计；
+- `Sys` 是唯一出口，审计与 `Result` 语义都能集中在一处；
 - `IO::Path` / `Proc::Async` 直接使用 Raku/OS 能力，不自建半套；
-- 结构化 Result / Table 对 Agent 和 REPL 都友好；
+- 结构化 Result / Table 对交互与脚本都友好；
 - 数据层与系统层分离，DuckDB/SQLite 可选，不拖核心安装。
 
 ### 5.2 但它不是“绝对最优”
@@ -245,25 +249,25 @@ Parser → AST → Executor → Builtin
      `t/07` 的契约断言，而不是悄悄挪写点。
    - 0.75 的会话日志仍挂在入口主循环（唯一同时拿到输入/结果/渲染文本的位置），
      等 `DisplayBundle` 落地再决定是否并入 `!finish`。
-4. **Agent 取消的两条路径**（0.63 默认 / 0.67 可选 worker）
-   - 默认（0.63）：dispatch 在独立任务里执行，deadline 到点立即 504，连接继续
-     可用；`exec`/SQL 因底层超时会真的终止（ADR-0002 / SPEC V-148）。
-   - Raku 线程无法强杀：默认模式下纯文件 I/O 被判超时后仍在后台跑完
-     （结果丢弃）。别把「响应及时」当成「已 kill」。
-   - 0.67 起 `--worker`（默认 off）每连接一个常驻子进程，超时 `kill` 整个进程
-     （ADR-0004 / V-159）。代价是该连接关闭、需重连，且不保证杀掉孙进程。
-5. **Sandbox 是同用户文件策略，不是 OS 隔离**
-   - canonical symlink 校验能挡路径逃逸，但挡不住同用户任意代码/内核级问题。
+4. **超时不是 kill**：`exec` 的底层超时会真的终止子进程（V-148），但 Raku
+   线程无法强杀 —— 纯文件 I/O 被判超时后仍在后台跑完（结果丢弃）。
+   别把「响应及时」当成「已 kill」。0.81.0 删掉 Agent 后，
+   「deadline 回 504 / worker 硬取消」那两套都随之删除（ADR-0002 / ADR-0004）。
+5. **`root` 是防误操作，不是安全隔离**（0.81.0 改名定性）
+   - canonical symlink 校验能挡「手滑越出工作目录」，挡不住任何有意的访问；
+     同一用户能做的事，Rakuish 里都能做 —— 这是设计目标（V-199）。
+   - 异常类 `X::Rakuish::Sandbox` 已改名 `X::Rakuish::Bound`；见到旧名说明
+     读的是 0.80.x 及更早的文档。
 6. **Table / query() 仍以物化为主**（0.67 提供 Cursor 旁路）
    - `query(:max-rows)` 把 LIMIT 下推进 SQL、`batches` 惰性分批、
      渲染有 `:max-rows` 上限，大结果不再一次拼成巨型字符串 / JSON。
    - `query()` 与 `Table` 仍是全量行 Hash；0.67 起需要惰性执行时改用
      `Engine.cursor()`（DuckDB `:stream` / SQLite 逐行，V-158 / ADR-0004）。
      两者并存，不要把 `Table.batches` 当成惰性查询。
-   - Parquet 是显式授权的外部访问例外（V-152），Agent 不开放，别把它当默认能力。
-7. **常驻服务仍不是 daemon**
-   - 0.63 起 `--mode tcp --serve` 支持多客户端，每连接独立 Sys / Engine / 审计；
-     `serve-once` 保留为单连接兼容入口（语义未改，t/06 守护）。
+   - Parquet 是显式授权的外部访问例外（V-152），别把它当默认能力。
+7. ~~常驻服务~~ —— **0.81.0 删除**（ADR-0019）。Rakuish 没有守护进程、
+   没有监听端口、没有客户端连接；唯一形态是一个前台进程。
+   需要远程/并发调用时按 ADR-0019 §5 重开，不要在应用层再长一套。
    - 仍是本地可信服务：无开机自启、无跨进程 Engine 共享、无速率限制。
 
 ### 5.3 建议的方向
@@ -306,15 +310,15 @@ Parser → AST → Executor → Builtin
 
 ## 7. 必须守住的契约
 
-1. **入口不猜**：`--agent` / `!` / Raku 表达式由用户显式选择。
+1. **入口不猜**：`!` 与 Raku 表达式由用户显式选择；没有隐藏的第三层。
 2. **argv-only**：外部命令不经过 shell。
 3. **会话级 cwd/env**：不 `chdir`、不改 `%*ENV`。
 4. **一条出口**：所有文件/进程操作过 `Sys`。
-5. **Agent 无 eval**：`exec`/`pty_exec`/`sql_query` 默认关闭；`pty_exec` 还需
-   `--allow-pty`；请求参数只能调小上限。
+5. ~~Agent 无 eval~~ —— **0.81.0 撤销**（ADR-0019）：只有本机，源码直接 EVAL、
+   `!` 直接起进程。**不要加回任何「默认关闭 + 开关」的权限闸门**（V-198）。
 6. **Result 双形态**：结构化 `value/out` + text 渲染缓存。
 7. **不重放历史副作用**。
-8. **Shell 薄层不绕过 Sandbox**。
+8. **Shell 薄层不绕过 `Sys`**（审计与 `Result` 语义靠这条成立，不是为了安全）。
 
 违反其中任何一条，先停下来改设计，不要用测试“修绿”。
 
@@ -325,8 +329,7 @@ Parser → AST → Executor → Builtin
 | 文件 | 职责 | 改动注意 |
 |---|---|---|
 | `bin/rakuish` | 入口、REPL、`-e`、脚本、hooks | 版本常量与 META 同步 |
-| `bin/rakuish-agent` | Agent 入口、参数 | 默认安全值 |
-| `Sys.rakumod` | cwd/env/root/resolve/try-op/jobs | 任何路径操作过 resolve；中间 symlink 逐段 readlink 校验（V-157）；Windows REPL 用 `all-drives`，Agent 不用 |
+| `Sys.rakumod` | cwd/env/root/resolve/try-op/jobs | 任何路径操作过 resolve；中间 symlink 逐段 readlink 校验（V-157）；Windows 用 `all-drives`；`root` 只做防误操作（V-199） |
 | `Sys/FS.rakumod` | 文件 API | 读/写/stat 抛异常；rm/cp 返回 Result |
 | `Sys/Proc.rakumod` | argv 进程 / `tty-exec` 直通 / `pty-exec` 捕获 | `Proc::Async.start(:cwd,:ENV)`；直通用 `bind-stdio`、无超时；PTY 用 `:pty`、可超时/截断 |
 | `Result.rakumod` | 类型 + 异常 | 不破坏 render 契约 |
@@ -346,27 +349,23 @@ Parser → AST → Executor → Builtin
 | `REPL/Session.rakumod` | 输入分类/EVAL/渲染 | 不重放历史；顶层类型词法化；`need Rakuish::Data` 避免同名导出覆盖（V-165） |
 | `REPL/Shell.rakumod` | shell 观感 | 只翻译成 Sys；文件名参数只展开 `* ?` |
 | `Audit.rakumod` | 统一审计账本 | 字段白名单；源码只记指纹 + 字节数；落盘失败不能弄崩业务 |
-| `Sandbox.rakumod` | 安全策略；审计委托 Audit | 默认拒绝；`allow-code-exec` 默认 False（V-607） |
-| `Agent.rakumod` | op 分派 | 无 eval；`pty_exec` 需双开关；审计 |
-| `Agent/Server.rakumod` | 传输（JSONL / serve-once / serve 常驻 / worker 开关）+ 每连接 `Pipeline` | 只绑 127.0.0.1；idle timeout；每连接独立 Agent；**非 cancel 请求必须串行**（顺序契约），多帧经同一把写锁落地 |
-| `Agent/Worker.rakumod` | 连接级 worker 子进程 | 配置经 stdin、握手、watchdog kill、父进程审计 |
 | `Incomplete.rakumod` | 续行 | 纯逻辑 |
 
 测试：
 
 - `t/01` FS、`t/02` Sys、`t/03` Proc、`t/04` DSL/Command；
-- `t/05` REPL、`t/06` Agent/Sandbox、`t/07` 入口；
+- `t/05` REPL、`t/07` 入口；
 - `t/08` 渲染、`t/09` 展示、`t/10` Shell、`t/11` Table；
 - `t/12` DuckDB、`t/13` SQLite、`t/14` explore、`t/15` 界面与计时、
-  `t/16` 常驻多客户端 / 请求取消、`t/17` Parquet / 大结果、
+  `t/17` Parquet / 大结果、
   `t/18` 类型声明跨格 / glob 转义与嵌套 brace、
   `t/19` Vi/Helix 模式 / hints / 插件、
-  `t/20` 流式 Cursor、`t/21` 连接级 worker / 硬取消、
+  `t/20` 流式 Cursor、
   `t/22` CSV 受控外部读写、`t/23` SQL 上下文补全、
   `t/24` CSV 方言 / V-165 名字解析、`t/25` describe 值 API / 补全增强、
   `t/26` 交互式子进程 TTY 直通（非 TTY 守卫 / 元选项 / 真 PTY 集成）、
   `t/27` Ctrl-C 中断输入（值 API + 真 PTY）、
-  `t/28` PTY 捕获 / 超时 / Agent 双开关、
+  `t/28` PTY 捕获 / 超时 / 截断、
   `t/29` PTY 能力探测失败路径 / 先剥离后截断 / 结果标记、
   `t/30` `tty-exec` 期间 SIGINT 归属契约（真 controlling terminal + `\x03`，
   Windows skip）、
@@ -376,7 +375,7 @@ Parser → AST → Executor → Builtin
   `t/35` 内核入口与策略（双路径逐字段对账 / 拒绝不推进 `Out[n]`）、
   `t/36` Windows 控制台码页（非交互不改 / 还原幂等 / 管道中文）、
   `t/37` 命令名单一数据源与输入序/格号分离（双向一致 / `!!` 语义）、
-  `t/38` 展示包与 op 通道（格式协商 / 降级如实 / Agent display）、
+  `t/38` 展示包（格式协商 / 降级如实 / 内容与装饰分界）、
   `t/39` 流式分帧与取消（帧顺序 / 超限 / cancel 三条边界 / 传输层）、
   `t/40` 统一审计（字段白名单 / 每次操作一条 / 早返回回归 / 双前端对账 / 落盘）、
   `t/31` `tty-exec` 交接期 termios 快照恢复（canonical 基线 PTY，
@@ -435,7 +434,7 @@ zef install . --force-install
 
 | 项 | 现状 | 风险 |
 |---|---|---|
-| Agent OS 级硬取消 | 0.67 `--worker` 每连接独立进程，超时真 kill（默认 off） | 硬取消后该连接关闭；不保证杀掉孙进程；非 worker 模式仍是 0.63 语义 |
+| ~~Agent OS 级硬取消~~ | 已随 Agent 线删除（0.81.0） | 需要硬取消时按 ADR-0019 §5 重开；`exec` 自身的超时仍会终止直接子进程（V-148） |
 | 多客户端 daemon | `--serve` 常驻 + 连接数上限（0.63） | 无开机自启 / 速率限制 / 跨进程 Engine |
 | worker 模式 | 默认关闭；配置经 stdin、审计集中父进程（0.67） | 每连接付一次 Rakudo 启动；不是 daemon |
 | CSV 外部读写 | 与 Parquet 共用 `:allow-external`（0.68）+ 7 项方言白名单（0.69，V-162） | 不做编码 / 多行字段精细控制 / 分区写出；方言只在 Raku 层 |
@@ -447,17 +446,18 @@ zef install . --force-install
 | glob 转义/嵌套 brace | 已实现（0.65，`Sys.glob` / Raku `glob()`） | Shell 薄层文件名参数只展开 `* ?` |
 | Vi/Helix 模态 | 已实现（0.66，ADR-0003）；0.70 `tools/tty-check.py` 自动验收 | 真实终端光标手感仍需人工确认；子类依赖 LineEditor 0.0.23 内部 |
 | 交互式子进程 | 0.70 `tty-exec` / `! --tty` 显式 TTY 直通（V-167 / ADR-0007） | 输出不进 `_`；无超时需自行结束；行编辑器挂起读理论上可能吞首字符（PTY 测试已验证未发生） |
-| PTY 捕获 | 0.72 `pty-exec` / Agent `pty_exec`；0.72.2 版本+isatty 双检、先剥离后截断（V-170 / V-172） | 只捕获 stdout，stderr 合流（`value<stderr-merged>`）；**没有 stdin 写入**，跑交互式 REPL 会挂到超时；超时 kill 直接子进程、不承诺杀孙进程；需 Rakudo ≥ 2025.12，旧版返回 `code=127` 而非静默降级；Agent 默认双开关关闭 |
+| PTY 捕获 | 0.72 `pty-exec`；0.72.2 版本+isatty 双检、先剥离后截断（V-170 / V-172） | 只捕获 stdout，stderr 合流（`value<stderr-merged>`）；**没有 stdin 写入**，跑交互式 REPL 会挂到超时（要真交互用 `tty-exec`）；超时 kill 直接子进程、不承诺杀孙进程；需 Rakudo ≥ 2025.12，旧版返回 `code=127` 而非静默降级 |
 | Ctrl-C 中断 | 0.71 `InterruptCLIInput` + `take-interrupt`，Ctrl-C 只清输入 / 续行缓冲（V-168 / ADR-0008） | 只作用于输入阶段；求值中的 SIGINT 仍按 Rakudo 默认；子类构造失败回退原生 `CLIInput` 时是 0.70 行为 |
 | `tty-exec` 期间 Ctrl-C | 0.72.3 真 PTY 契约（V-173 / ADR-0009）；0.73.0 起由进程组交接实现，Ctrl-C 由终端驱动直接投给前台子进程组 | SIGINT tap 只剩交接窗口；Windows 与降级路径仍是同组 + tap；子进程忽略 SIGINT 时按无超时边界一直等 |
 | job control / 进程组切换 | **0.73.0 已实施**（V-175 / ADR-0010 §6）：`posix_spawnp` + `SETPGROUP` + `tcsetpgrp` + 自建 `waitpid`，真 PTY 11 断言（`t/32`） | 只做前台交接：**不做 `&` / `jobs` / `fg` / `bg` / Ctrl-Z 作业管理**，Ctrl-Z 会把子进程停住而 REPL 等在那儿；不做 SIGWINCH 转发与孙进程树回收（V-905）；Windows 无对应语义（`CTRL_C_EVENT` 不能投递给进程组）；`cwd` 依赖 `posix_spawn_file_actions_addchdir_np`，缺失时降级并标 `job-control=False` |
-| 结果着色 | 0.74.0：`Session` 按入口的颜色能力着色路径列表 / `ls -l` / `Out[n]` / 错误行 / `help()` / `env()` / `stat` / 写入结果（V-176 / ADR-0011） | 列宽按纯文本算，颜色只插零宽转义；`Result.render-result(text)` 与 Table 仍不掺 ANSI；Agent 输出不着色。**0.77.0 修**：`IO::Path.x` 在本版 Rakudo 的 Win32 上会抛、被 `try` 吞成 False，Windows 因此从未把 exe 标绿；现改为 POSIX 看执行位、Windows 看扩展名。**0.79.0 修**：`.l`/`.d` 对不存在的路径返回的是 Failure（不抛），`try` 挡不住，最后在 DESTROY 往 stderr 吐 unhandled Failure；**0.79.1 真修**：链式 `.so` 里的 Failure 仍是临时值、GC 时照样吐；改为先落到标量再 `.defined` 消费 |
+| 结果着色 | 0.74.0：`Session` 按入口的颜色能力着色路径列表 / `ls -l` / `Out[n]` / 错误行 / `help()` / `env()` / `stat` / 写入结果（V-176 / ADR-0011） | 列宽按纯文本算，颜色只插零宽转义；`Result.render-result(text)` 与 Table 仍不掺 ANSI。**0.77.0 修**：`IO::Path.x` 在本版 Rakudo 的 Win32 上会抛、被 `try` 吞成 False，Windows 因此从未把 exe 标绿；现改为 POSIX 看执行位、Windows 看扩展名。**0.79.0 修**：`.l`/`.d` 对不存在的路径返回的是 Failure（不抛），`try` 挡不住，最后在 DESTROY 往 stderr 吐 unhandled Failure；**0.79.1 真修**：链式 `.so` 里的 Failure 仍是临时值、GC 时照样吐；改为先落到标量再 `.defined` 消费 |
 | 输入行高亮 | 0.74.0：覆盖 `visible-input-field-string`（`HlField`），emacs / vi / helix 共用（V-177 / ADR-0011 §4） | 只做单行词法，不碰 `q[...]` / heredoc / 多行字符串；**依赖 LineEditor 内部**（scroll-cursor / available-width）；回退到原生 `CLIInput` 时无高亮 |
-| 展示包 | 0.78.0：`Display::Bundle`（text 必有 + markdown/json 可选 + 协商），`Kernel.bundle` / `present`，Agent 每条回复带 `display`（V-184 / ADR-0016） | **不提供 `html`**（没有任何渲染路径能产出）；markdown 只对表格类内容（table / records）原生，其余降级为 text 并在 `format` 里如实标注；`Result.render('markdown')` 渲染的仍是 Result 外壳，与 bundle 不是一回事 |
-| op 通道 | 0.78.0：`kind=op` 只开 `capabilities`（V-186 / ADR-0016 §6）；0.79.0 起 Agent 侧另有 `cancel` | 文件/进程类 op 仍 501；**Agent 前端仍走自己的 `!dispatch`**，两者未合并；Sandbox 内部的 root 越界仍报 500 而不是 403（`try-op` 统一兜底，属既有语义，未在本版改动） |
+| 展示包 | 0.78.0：`Display::Bundle`（text 必有 + markdown/json 可选 + 协商），`Kernel.bundle` / `present`（V-184 / ADR-0016）；**0.81.0**：Agent 的 `display` 字段随 Agent 线撤销，bundle 本身保留 | **不提供 `html`**（没有任何渲染路径能产出）；markdown 只对表格类内容（table / records）原生，其余降级为 text 并在 `format` 里如实标注；`Result.render('markdown')` 渲染的仍是 Result 外壳，与 bundle 不是一回事 |
+| op 通道 | 0.78.0：`kind=op` 只开 `capabilities`（V-186 / ADR-0016 §6）；0.81.0 起它是 `Kernel` 的自描述接口，**没有第二个前端在用** | 文件/进程类 op 仍 501；`sandbox` 相关的 403 / root 越界语义随 Agent 删除 |
 | 统一审计 | 0.80.0：`Rakuish::Audit` 唯一写入函数（V-194…V-196 / ADR-0018），默认落盘、`RAKUISH_AUDIT` 覆盖、`RAKUISH_NO_AUDIT` 关闭；`t/40` | **不防篡改**（同用户可写日志文件）、**不是事前阻止**；`Audit` / `log-line` / `trail` / `display` 四者刻意不合并 |
 | 发布工程 | 0.80.1：`v0.80.0` tag、`tools/ci.sh` 双平台实测、清 `v/` 与 2 个测试残留、修 `HANDOFF` 日期 / `PROPOSAL` 状态 / 三份自审定位、补 `ADR-INDEX.md` 与 `CI.md` | **云端 CI 自动触发未启用**（Gitee Go 需网页端开通 + 构建机预装 Rakudo）；真 PTY / ConPTY / `zef install` 仍按 §9 验收清单手工跑；**拿真实任务用一两周**尚未开始 |
-| §6 方向议题（权限交给系统 + 常驻引擎） | 0.80.2 **重开**、0.80.3 **第二层验证**、0.80.4 **第三层归因**：两条最小探针已实测（`docs/PROBE-2026-11-15-persistent-engine.md`、`tools/probe/`）——本机 REPL 本就不构造 Sandbox 且 root 已是 `/`；rakupp 5.6.3 的跨 eval `my` 存活已由 C ABI 与 Raku NativeCall 双路径确证 | **结论待定、V-906 未改**；0.80.3 已证 34/34 模块加载、双引擎一格逐字节一致，但全套件 27/42、并发 `rk_eval` SIGSEGV，0.80.4 在副本里只改两处（`Sys::Proc.spawn` 的 tap→Channel、`Sys.%.env` 的 TWEAK 复制）即 27→30/42，剩余 12 个失败分七类：四类可绕过（A 通道 / B 环境共享 / C spawn 失败 / F 报错形态），三类不行（D `:pty` 未实现、E `CPointer` repr out 参数、G async accept 收尾）（`docs/PROBE-2026-11-16-rakupp-adaptation.md`）；**理论上限 36/42，剩下 6 个卡在 `:pty` 与 async socket**；一进程一 live 解释器与 Agent 每连接模型在 ABI 层不能共存；Windows 侧 rakupp 构建未测 |
+| §6 方向议题（权限交给系统 + 常驻引擎） | **已终结**（0.81.0）：三层探针证明 rakupp 缺 `:pty` 与 async socket 收尾，而那两项之所以成为问题，是因为要给 Agent 一个安全执行环境；用户据此决定放弃 Agent 线、做全权限本地 shell（ADR-0019） | V-906 标为**不做且已终结**；探针数据保留在 `docs/PROBE-2026-11-1*.md`；Agent 代码可从 `v0.80.4` 取回，重开前提见 ADR-0019 §5 |
+| 全权限本地 shell | 0.81.0：删除 Agent / Sandbox / 协议（1695 行），`X::Rakuish::Sandbox` 改名 `Bound`，SPEC 新增 V-197…V-199 | **没有权限闸门**；`root` 降级为防误操作；`Policy` 里的 `allow-ops` / `limits` 字段本版未拆（`t/35` 依赖其收窄语义），定位已是「本机偏好标签」 |
 | 流式 / 取消 | 0.79.0：`stream` 只对 `exec` 生效（V-190…V-193 / ADR-0017），帧 `start`→`chunk`*→`end`；`cancel` 只停 `exec`（137），其余 op 明确 409 | **0.79.2 / V-607 后默认配置下没有作用对象**：`STREAM-OPS = <exec>` 而 `exec` 默认 403 ⇒ 默认 `stream` 不发帧、`cancel` 恒 409，只有显式 `--allow-code-exec --allow-exec` 的 profile 可用（0.80.1 补登记，SPEC §3.11 / ADR-INDEX §3）；**非 cancel 请求仍串行执行**（顺序契约优先，没做请求并发）；`sql_query` / `pty_exec` 不流式；`max-output` 是帧预算，超限只停发不收回；取消只杀直接子进程（与 V-159 同边界，不承诺孙进程） |
 | `tty-exec` 的 termios | 0.72.4 交接前快照、正常路径与 `LEAVE` 幂等恢复（V-174 / ADR-0009 §0） | 整份配置恢复、不猜测子进程改了哪些位；Windows 的 `GetConsoleMode` 分支 0.72.5 已在真 ConPTY 与 conhost 下实测（`tools/tty-termios-win.py`），vim / less 自身的恢复时序仍需人工 |
 | SQL 补全形态 | 0.71 `q[...]` 与 `sql =>` / `:sql(`（V-169 / ADR-0008） | 不识别 `qq` / `Q` / heredoc / 嵌套 `q[]`；仍无 SQL AST；别名是词法启发式 |
@@ -478,7 +478,8 @@ zef install . --force-install
 4. **不要加 bash**：新需求先问能否用 Raku/结构化值表达。
 5. **不要重放历史**：修 REPL 状态用声明持久/持久求值器。
 6. **不要绕过 Sys**：文件/进程一律经 `Sys`。
-7. **默认拒绝**：Agent/Sandbox 新 op 默认关闭，显式开关 + 上限 + 审计。
+7. **默认不设闸门**（0.81.0 起）：本地全权限，新能力不给「默认关闭 + 开关」形态（V-198）。
+   要限制什么，先问「这限制是给谁的」——没有不可信输入方时，闸门只是牌子。
 8. **小步提交**：每个能力带测试、文档、版本；不要一次性大重构。
 9. **保持诚实**：Windows/超时/安全边界的不确定性写进文档，不假装解决。
 
@@ -504,5 +505,4 @@ zef install . --force-install
 - **Table**：行 Hash + 列 + 类型。
 - **Engine**：数据库适配器。
 - **Shell 薄层**：日常命令翻译层，不是第二套 shell。
-- **Sandbox**：Agent 的 op 策略/限额/审计。
 - **v1/v2/v3**：历史架构代际；只有 v3 在仓库中。

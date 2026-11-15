@@ -92,14 +92,14 @@ method !canonical(IO::Path $p --> IO::Path) {
         last if $parent.Str eq $cur.Str;
         @tail.unshift($cur.basename);
         $cur = $parent;
-        X::Rakuish::Sandbox.new(:detail("路径层级过深: {$p.Str}")).throw
+        X::Rakuish::Bound.new(:detail("路径层级过深: {$p.Str}")).throw
             if ++$guard > 256;
     }
 
     my $base = $cur;
     if $cur.l || $cur.e {
         my $resolved = try { $cur.resolve };
-        X::Rakuish::Sandbox.new(
+        X::Rakuish::Bound.new(
             :detail("无法解析符号链接/路径: {$cur.Str}")
         ).throw unless $resolved ~~ IO::Path;
         $base = $resolved;
@@ -120,7 +120,7 @@ method !assert-in-root(IO::Path $p) {
     # 根路径 '/' 不能 chop 成空串；前缀也必须保持 '/' 而不是 '//'。
     my Str $base = ($r.ends-with('/') && $r.chars > 1) ?? $r.chop !! $r;
     my Str $prefix = $base eq '/' ?? '/' !! $base ~ '/';
-    X::Rakuish::Sandbox.new(
+    X::Rakuish::Bound.new(
         :detail("路径越出 root: {$p.Str} (root={$!root.Str})")).throw
         unless $a eq $base || $a.starts-with($prefix);
 }
@@ -148,7 +148,7 @@ method !assert-links-in-root(IO::Path $p --> Nil) {
         $cur-word = $cur-word.chop if $cur-word.ends-with('/') && $cur-word.chars > 1;
         last if $cur-word eq $root-word;   # root 自身允许是链接
         @chain.unshift($cur);
-        X::Rakuish::Sandbox.new(:detail("路径层级过深: {$p.Str}")).throw
+        X::Rakuish::Bound.new(:detail("路径层级过深: {$p.Str}")).throw
             if ++$guard > 256;
         my $parent = $cur.parent;
         last if $parent.Str eq $cur.Str;
@@ -158,7 +158,7 @@ method !assert-links-in-root(IO::Path $p --> Nil) {
     for @chain -> $seg {
         next unless $seg.l;
         my $target = try { $seg.readlink };
-        X::Rakuish::Sandbox.new(
+        X::Rakuish::Bound.new(
             :detail("无法解析符号链接: {$seg.Str}")
         ).throw unless $target ~~ IO::Path;
         my IO::Path $real = $target.is-absolute
@@ -166,7 +166,7 @@ method !assert-links-in-root(IO::Path $p --> Nil) {
             !! $seg.parent.add($target.Str);
         my Str $t = self!norm(self!canonical($real).Str);
         $t = $t.lc if $*DISTRO.is-win;
-        X::Rakuish::Sandbox.new(
+        X::Rakuish::Bound.new(
             :detail("符号链接指向 root 外: {$seg.Str} -> {$real.Str}")
         ).throw unless $t eq $base || $t.starts-with($prefix);
     }
@@ -234,7 +234,7 @@ method glob(|c)   { $!fs.glob(|c) }
 method !proc-opts(%opts --> Hash) {
     my %o = %opts;
     %o<cwd> //= $!cwd;
-    # 显式 :cwd 也必须过 root 校验，不能让 DSL/宿主用 cwd 绕过 Sandbox。
+    # 显式 :cwd 也必须过 root 校验，不能让 DSL/宿主用 cwd 绕过会话边界。
     %o<cwd> = self.resolve(%o<cwd>) if %o<cwd>.defined;
     %o<env> //= %!env;
     %o
@@ -316,7 +316,7 @@ method job(Int $id) {
 # 会话 root 本身不允许被删除（文件系统根由 FS 侧再挡一道）
 method rm($p, *%opts --> Result) {
     my IO::Path $d = self.resolve($p);
-    X::Rakuish::Sandbox.new(:detail("拒绝删除会话 root: {$d.Str}")).throw
+    X::Rakuish::Bound.new(:detail("拒绝删除会话 root: {$d.Str}")).throw
         if self!norm($d.Str) eq self!norm($!root.Str);
     $!fs.rm($p, |%opts)
 }

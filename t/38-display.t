@@ -3,8 +3,6 @@ use JSON::Fast;
 use Rakuish::Result;
 use Rakuish::Display;
 use Rakuish::Data::Table;
-use Rakuish::Sandbox;
-use Rakuish::Agent;
 use Rakuish::Kernel;
 use Rakuish::REPL::Session;
 
@@ -137,44 +135,9 @@ ok $kb2.execute(Request.new(
     :kind<op>, :payload(%(op => 'capabilities')))).ok,
     'allow-ops 里有的仍可执行';
 
-# ── 五、Agent：每条回复带 display ────────────────────────────────────
-my $sb = Rakuish::Sandbox.new(:root($dir), :token('display-token'), :max-rows(2));
-my $ag = Rakuish::Agent.new(:sandbox($sb));
-sub acall(*%req) {
-    from-json($ag.handle-line(to-json({ token => 'display-token', |%req }, :!pretty)));
-}
-
-my %ls = acall(id => 1, op => 'list_dir', path => $dir.Str);
-ok %ls<display>:exists, '回复带 display';
-is %ls<display><meta><kind>, 'rows', 'list_dir 的 kind 是 rows';
-is %ls<display><format>, 'text', '默认给 text';
-ok %ls<display><formats>.first({ $_ eq 'markdown' }).defined,
-    'rows 类内容声称支持 markdown';
-
-my %lsmd = acall(id => 2, op => 'list_dir', path => $dir.Str, format => 'markdown');
-is %lsmd<display><format>, 'markdown', '请求 markdown 时给 markdown';
-ok %lsmd<display><content>.contains('- '), 'markdown 内容是列表项';
-
-my %err = acall(id => 3, op => 'stat', path => $dir.add('nope').Str);
-nok %err<ok>, '不存在的路径失败';
-is %err<display><meta><kind>, 'error', '失败回复的 kind 是 error';
-is %err<display><format>, 'text', '失败只给 text';
-
-my %cap2 = acall(id => 4, op => 'capabilities');
-ok %cap2<ok>, 'Agent 的 capabilities 可用';
-ok %cap2<value><ops>.first({ $_ eq 'capabilities' }).defined,
-    'Agent capabilities 列出自身 op';
-ok %cap2<value><limits><max-rows>.defined, 'capabilities 报限额';
-
-# 认证失败也要带 display（前端不该为了显示错误再去特判协议）。
-my %na = from-json($ag.handle-line(to-json(%(id => 5, op => 'capabilities'))));
-is %na<code>, 401, '无 token 被拒';
-ok %na<display>:exists, '拒绝的回复也有 display';
-is %na<display><meta><kind>, 'error', '拒绝的 display 是 error';
-
-# ── 六、不变式：display 不改既有键 ──────────────────────────────────
-ok %ls<ok>, '既有 ok 键仍在';
-ok %ls<value>.defined, '既有 value 键仍在';
-is %ls<display><meta><op>, 'list_dir', 'display 记录 op 便于核对';
+# ── 五、Agent display 已随 Agent 线删除（0.81.0 / ADR-0019）──────────
+# Display::Bundle 本身是本机能力：Session 渲染、`-e`、脚本都在用，
+# 上面的 §一–§四 覆盖它的全部契约；Agent 的 `display` 字段与
+# `capabilities` op 随结构化 op 协议一并撤销。
 
 done-testing;

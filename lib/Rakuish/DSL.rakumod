@@ -7,7 +7,7 @@ unit module Rakuish::DSL;
 #     可 && 短路、可写进脚本，不需要解析文本行；
 #   · 扩展方式就是 Raku 本身：写个 sub、use 一个模块，无需改任何 given 分支
 #     或 help 表（文件末尾的 `recent` 就是一个示范）；
-#   · 全部委托给会话级 Sys，不直接碰文件 / 进程，Phase 4 的 Sandbox 不会漏。
+#   · 全部委托给会话级 Sys，不直接碰文件 / 进程，root 校验与审计不会漏。
 #
 # REPL 里还可以直接写 `sys.read(...)` / `repl.history`：由 V3 REPL 在 EVAL
 # 上下文注入 `my \sys` / `my \repl` 无 sigil 绑定（实测 EVAL 可见）。

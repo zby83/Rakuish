@@ -4,7 +4,6 @@ use Test;
 use Rakuish::Result;
 use Rakuish::Sys;
 use Rakuish::DSL;
-use Rakuish::Sandbox;
 use Rakuish::REPL::Session;
 use Rakuish::REPL::Hints;
 
@@ -60,7 +59,7 @@ my $session = Rakuish::REPL::Session.new(:sys($sys));
 # cwd 仍过 Sys.resolve 的 root 校验（不因新入口绕过沙箱）。
 throws-like { $sys.tty-exec($*EXECUTABLE.Str, '-e', 'say 1',
                             :cwd('../outside')) },
-            X::Rakuish::Sandbox,
+            X::Rakuish::Bound,
             'TTY 入口的 cwd 仍受 root 校验';
 
 # ── 2. 元选项解析：-- 之后全按字面 argv ──────────────────────────────
@@ -97,14 +96,6 @@ throws-like { $sys.tty-exec($*EXECUTABLE.Str, '-e', 'say 1',
     is result-hint($timeout, 'sleep 100'), '', '非 ! 输入不误报交互式提示';
     ok hint-for('! --tty rakupp').contains('TTY'), 'hint-for 识别 --tty 元选项';
     ok hint-for('! git status').contains('argv-only'), '普通 ! 的提示未改变';
-}
-
-# ── 5. Agent 边界 ────────────────────────────────────────────────────
-{
-    my $sb = Rakuish::Sandbox.new(:root($dir), :token('TOKEN'));
-    ok $sb.op-allowed('exec'), 'Agent 仍允许受控 exec';
-    nok $sb.op-allowed('tty_exec'), 'Agent op 白名单不含 tty_exec';
-    nok $sb.op-allowed('tty-exec'), 'Agent op 白名单不含 tty-exec';
 }
 
 # ── 6. 真 PTY 集成（无 pty 的平台跳过）────────────────────────────────

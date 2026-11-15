@@ -159,7 +159,7 @@ throws-like { $sys.rm('sub') }, X::Rakuish::Path,
 throws-like { $sys.rm('missing.txt') }, X::Rakuish::NotFound,
     'rm 不存在且不 force 抛 X::NotFound';
 ok $sys.rm('missing.txt', :force).ok, 'rm :force 对不存在返回 ok';
-throws-like { $sys.rm('.') }, X::Rakuish::Sandbox,
+throws-like { $sys.rm('.') }, X::Rakuish::Bound,
     'rm 拒绝删除会话 root';
 
 my $removed = $sys.rm('sub', :recursive);
@@ -193,9 +193,9 @@ if $can-link {
     $outside.add('secret.txt').spurt('outside');
     symlink($outside.Str, $base.add('escape-dir').Str);
     throws-like { $sys.read('escape-dir/secret.txt') },
-        X::Rakuish::Sandbox, '中间 symlink 读 root 外被拒';
+        X::Rakuish::Bound, '中间 symlink 读 root 外被拒';
     throws-like { $sys.write('escape-dir/written.txt', 'x') },
-        X::Rakuish::Sandbox, '中间 symlink 写 root 外被拒';
+        X::Rakuish::Bound, '中间 symlink 写 root 外被拒';
     nok $outside.add('written.txt').e, 'root 外没有被写入';
 
     $base.add('bk.txt').spurt('old');

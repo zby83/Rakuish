@@ -12,7 +12,6 @@ use Rakuish::Data::Table;
 use Rakuish::Data::Cursor;
 use Rakuish::Data::Engine::DuckDB;
 use Rakuish::Data::Engine::SQLite;
-use Rakuish::Sandbox;
 
 # ── 1. 纯逻辑：用可计数的 fetch 闭包证明「没被拉就不执行」──────────
 # 返回 (Cursor, @stats)，@stats[0] 是 fetch 调用次数（可变容器，实时可见）。
@@ -123,8 +122,6 @@ sub fake-cursor(Int $n, Int :$batch = 3, :$max-rows, :$before-batch) {
     }
     throws-like { Bare.new.cursor('select 1') },
         X::Rakuish::Unsupported, '角色默认实现明确拒绝流式游标';
-    ok !Rakuish::Sandbox.new(:root($*CWD)).op-allowed('cursor'),
-        'Agent op 白名单不开放 cursor';
 }
 
 # Table.batches（0.64 的分批视图）仍是独立能力，没有被 Cursor 破坏。

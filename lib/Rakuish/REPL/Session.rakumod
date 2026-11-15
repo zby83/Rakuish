@@ -1400,7 +1400,7 @@ method completions(Str $line, Int $pos --> List) {
 # ── 快捷键：纯交互动作不占文本命令 ────────────────────────────────────
 # 0.75.0 订正：这里只列**真正绑定**的键。曾有 `Ctrl-X Ctrl-E / edit-request`
 # 值 API，但 Keymap 从未绑定、入口也不消费；补实现又会撞上 V-125 的
-# 「快捷键禁止读写文件、启动进程」硬边界（会绕过 Agent Sandbox），故删除。
+# 「快捷键禁止读写文件、启动进程」的限制已随 Agent 线一并删除（ADR-0019）。
 method key-bindings(--> Hash) {
     {
         'Up'          => '历史上一格',

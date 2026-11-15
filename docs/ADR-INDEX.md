@@ -1,17 +1,17 @@
-# ADR 决策索引（0.80.1）
+# ADR 决策索引（0.81.0）
 
-> **本文件是仓库内 18 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
+> **本文件是仓库内 19 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
 > 逐条理由看各 ADR 原文。资料库另有一篇《Rakuish 0.80.0 状态与决策索引》，
 > 它是外部分析文档，**不作为仓库真值源**。
 >
-> 更新：2026-11-16 · 版本：0.80.4 · 条目数：18
+> 更新：2026-11-16 · 版本：0.81.0 · 条目数：19
 
 ## 1. 决策总表
 
 | ADR | 主题 | 版本 | 状态 | 一句话结论 |
 |---|---|---|---|---|
 | [0001](ADR-0001-raku-native.md) | 不再实现 bash / POSIX 子集 | 0.29–0.34 | Accepted | 删双栈，Raku 是唯一命令语言；v2 的 `v/` 遗骸 0.80.1 已清除 |
-| [0002](ADR-0002-agent-serve.md) | Agent 多客户端服务与请求级取消 | 0.63.0 | Accepted | 每连接独立 Sys / Engine / 审计；deadline 到点立即 504，不保证卡住的线程立刻消失 |
+| [0002](ADR-0002-agent-serve.md) | Agent 多客户端服务与请求级取消 | 0.63.0 | **已撤销**（0.81.0） | 每连接独立 Sys / Engine / 审计；**Agent 线整体删除，本文仅存档**（ADR-0019） |
 | [0003](ADR-0003-repl-experience.md) | Vi/Helix 模态、hints、插件 | 0.66.0 | 已实施 | 插件加载即执行本地代码，不是沙箱 |
 | [0004](ADR-0004-cursor-worker.md) | 流式 Cursor 与连接级 worker 硬取消 | 0.67.0 | Accepted | `--worker` 默认关闭；超时真 kill 进程，不保证杀孙进程（V-159 / V-905） |
 | [0005](ADR-0005-data-workbench.md) | CSV 受控外部读写 + Engine 元数据 | 0.68.0 | Accepted | 与 Parquet 共用 `:allow-external`，Agent 不开放（V-152）；§4 反对持久求值器 |
@@ -22,12 +22,13 @@
 | [0010](ADR-0010-job-control-feasibility.md) | job control 可行性评估 | 0.73.0 | 已实施（有边界） | `posix_spawnp` + `SETPGROUP` + `tcsetpgrp` + 自建 `waitpid`；**只到前台交接**，无 `&`/`jobs`/`fg`/`bg`/Ctrl-Z |
 | [0011](ADR-0011-highlight-colors.md) | 结果着色与输入行高亮 | 0.74.0 | 已实施 | V-176 / V-177 / `t/33`；高亮只做单行词法，依赖 LineEditor 内部 |
 | [0012](ADR-0012-userland-commands.md) | 用户层四项能力 + 三处订正 | 0.75.0 | 已实施 | 选项补全、`doc` 零 EVAL 内省、目录栈/书签、会话日志；顺手清掉 FEATURE-GAP 的 A1/A2/A3 |
-| [0013](ADR-0013-kernel-frontends.md) | 人机共用内核与显示协议 | 0.76.0 | **部分实施** | `Kernel` / `Request` / `Policy` 统一 REPL 三入口；**Agent 入口仍走自己的 `!dispatch`，未合并** |
+| [0013](ADR-0013-kernel-frontends.md) | 人机共用内核与显示协议 | 0.76.0 | **部分实施，Agent 半边已作废** | `Kernel` / `Request` / `Policy` 统一 REPL 三入口；Agent 入口已删除（ADR-0019），「两者合并」不再有对象 |
 | [0014](ADR-0014-console-codepage.md) | Windows 控制台码页收口 | 0.76.1 | 已实施 | 交互前切 UTF-8、退出还原；`tools/tty-cjk-win.py` |
 | [0015](ADR-0015-command-table-and-cell-record.md) | 命令名单一数据源 + 输入序/格号分离 | 0.77.0 | 已实施 | `COMMAND-GROUPS` 派生全部视图；`!finish` 收口记账 |
-| [0016](ADR-0016-display-bundle.md) | 展示包与格式协商 | 0.78.0 | 已实施 | text / markdown / json；Agent `display` / `capabilities`；`html` 明确没有 |
-| [0017](ADR-0017-stream-cancel.md) | 流式分帧与请求取消 | 0.79.0 | 已实施（受 §3 限制） | `stream` / `cancel` 只对 `exec` 生效；非 cancel 请求仍串行 |
-| [0018](ADR-0018-audit-and-no-agent-scripts.md) | 统一审计 + 不给 Agent 脚本路径 | 0.79.2 / 0.80.0 | 已实施 | V-607 默认关闭 Agent 代码执行；V-194…196 统一审计；`execute` 从路线图删除 |
+| [0016](ADR-0016-display-bundle.md) | 展示包与格式协商 | 0.78.0 | 已实施（Agent 半边撤销） | text / markdown / json；Agent `display` 字段已删，bundle 本身保留；`html` 明确没有 |
+| [0017](ADR-0017-stream-cancel.md) | 流式分帧与请求取消 | 0.79.0 | **已撤销**（0.81.0） | `stream` / `cancel` 只对 `exec` 生效；协议删除后无作用对象 |
+| [0018](ADR-0018-audit-and-no-agent-scripts.md) | 统一审计 + 不给 Agent 脚本路径 | 0.79.2 / 0.80.0 | **部分撤销**（0.81.0） | V-607 与「不给 Agent 脚本路径」随 Agent 线撤销；**V-194…196 统一审计保留并成为唯一写入点** |
+| [0019](ADR-0019-local-full-privilege-shell.md) | 放弃 Agent 线，做全权限本地 shell | 0.81.0 | **Accepted** | 删 Agent / Sandbox / 协议；Raku 源码直接 EVAL、`!` 直接起进程；**不设权限闸门**；审计保留 |
 
 ## 2. 决策演变链
 
@@ -75,7 +76,7 @@ ADR-0017 的 `stream` / `cancel` 在 0.79.0 落地时，作用对象是 `exec`
 | [`ARCH-REVIEW-2026-11-13.md`](ARCH-REVIEW-2026-11-13.md) | 0.75.0 开发中 | 历史快照。三处技术债里「命令名 9 处登记」与「会话级命令旁路」已由 0.77 收敛；L5 单一覆盖点仍在 |
 | [`PROPOSAL-HUMAN-AGENT-KERNEL.md`](PROPOSAL-HUMAN-AGENT-KERNEL.md) | 0.75.0 开发中 | **部分已实施**：0.76 Kernel、0.78 Display 已落地；「Agent 也走 Kernel」仍未做，且 V-607 后前提已变，不应照原提案继续推 |
 
-## 6. 开放议题（0.80.2 重开，结论待定）
+## 6. §6 方向议题（0.80.2 重开 → **0.81.0 终结**）
 
 《Rakuish 愿景溯源》§6 的两个判断——**A 权限交给系统 / 撤应用层安全壳**、
 **B 拿回 rakupp 常驻引擎 / 恢复跨格连续状态**——已通过 §6.6 的两条最小探针
@@ -96,5 +97,23 @@ PTY、中断与 socket 收尾 —— 一个 shell / REPL 工作台最核心的�
 C ABI 与 Raku NativeCall 双路径确证），但 V-906 未改、34 个模块能否在 rakupp
 上加载未测，且「一进程一 live 解释器」与 Agent 每连接并发模型不能共存。
 
-**本索引不因探针而修改任何既有决策**：V-607 / V-194…196 / ADR-0018 的收口结论
-保持有效，`execute` 仍不做。要推进判断 B 须先重开 V-906 并另开 ADR。
+### 6.1 结论（0.81.0）
+
+三层探针做完之后，用户的判断是：**放弃 Agent 线，做全权限的本地 shell**
+（[ADR-0019](ADR-0019-local-full-privilege-shell.md)）。理由是探针自己给出来的：
+
+> 判断 B 的失败不在「Raku 语义兼容」，而在 **rakupp 缺的恰好是这个产品最核心的
+> 两项宿主能力**（`:pty`、可靠 socket 收尾）。而这两项之所以成为问题，
+> 只是因为在给 Agent 找一个「安全执行环境」。
+
+于是两个判断一起落地：
+
+| 判断 | 结论 |
+|---|---|
+| A（权限交给系统 / 撤应用层安全壳） | **做到极致**：不只是撤 Sandbox，连 Agent 线一起删；本机全权限（V-197…V-199） |
+| B（拿回 rakupp 常驻引擎） | **不做了**：驱动力（Agent 并发）消失；V-906 标为「不做且已终结」 |
+
+**因此本索引中凡与 Agent 相关的状态都已更新**：ADR-0002 撤销、ADR-0017 撤销、
+ADR-0018 部分撤销（审计保留）、ADR-0013 的 Agent 半边作废。
+探针脚本与报告保留在 `tools/probe/` 与 `docs/PROBE-2026-11-1*.md`，作为
+「为什么不做」的证据，不再作为「待办提案」。

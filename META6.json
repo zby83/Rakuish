@@ -1,9 +1,9 @@
 {
   "name": "Rakuish",
-  "version": "0.80.4",
+  "version": "0.81.0",
   "api": "3",
   "auth": "zef:skyter10086",
-  "description": "Raku 原生的命令与脚本环境（API v3）：Raku 表达式 + `!` argv、会话级 Sys 文件 / 进程 API、DSL 短命令、可扩展 Command 注册表、无 magic 的 REPL、类型化 Agent 与默认安全 Sandbox。v2 的 bash 子集 / %magic / 独立 shell 引擎已于 0.34.0 整体删除，只剩一套语义。",
+  "description": "Raku 原生的命令与脚本环境（API v3）：Raku 表达式 + `!` argv、会话级 Sys 文件 / 进程 API、DSL 短命令、可扩展 Command 注册表、无 magic 的 REPL、全权限本地执行与统一审计。v2 的 bash 子集 / %magic / 独立 shell 引擎已于 0.34.0 整体删除，只剩一套语义。",
   "authors": [
     "zef:skyter10086"
   ],
@@ -14,9 +14,6 @@
     "Terminal::API"
   ],
   "provides": {
-    "Rakuish::Agent::Server": "lib/Rakuish/Agent/Server.rakumod",
-    "Rakuish::Agent::Worker": "lib/Rakuish/Agent/Worker.rakumod",
-    "Rakuish::Agent": "lib/Rakuish/Agent.rakumod",
     "Rakuish::Audit": "lib/Rakuish/Audit.rakumod",
     "Rakuish::Command": "lib/Rakuish/Command.rakumod",
     "Rakuish::DSL": "lib/Rakuish/DSL.rakumod",
@@ -42,7 +39,6 @@
     "Rakuish::Display": "lib/Rakuish/Display.rakumod",
     "Rakuish::Result": "lib/Rakuish/Result.rakumod",
     "Rakuish::Result::Renderer": "lib/Rakuish/Result/Renderer.rakumod",
-    "Rakuish::Sandbox": "lib/Rakuish/Sandbox.rakumod",
     "Rakuish::Sys::FS": "lib/Rakuish/Sys/FS.rakumod",
     "Rakuish::Sys::Proc": "lib/Rakuish/Sys/Proc.rakumod",
     "Rakuish::Sys::PosixSpawn": "lib/Rakuish/Sys/PosixSpawn.rakumod",
@@ -50,8 +46,7 @@
     "Rakuish::Sys": "lib/Rakuish/Sys.rakumod"
   },
   "bin": [
-    "bin/rakuish",
-    "bin/rakuish-agent"
+    "bin/rakuish"
   ],
   "test-depends": [
     "Test"

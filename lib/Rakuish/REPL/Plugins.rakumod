@@ -7,7 +7,7 @@ unit module Rakuish::REPL::Plugins;
 #   · 默认关闭，必须 config set plugins on；
 #   · 路径经 Sys.resolve 做 root 校验，源码经 Sys.read，不联网、不自动扫描；
 #   · 只注册到会话 CommandRegistry，不进 Shell 薄层文本命令表；
-#   · Agent 的 op 白名单不暴露 plugin，Sandbox 不加载插件。
+#   · 插件只在本机加载（0.81.0 起没有 Agent 线，插件不再是「op 白名单」问题）。
 #
 # 插件的 run($sys, ...) 拿到会话 Sys，必须用它做文件/进程操作（HANDOFF §7）。
 

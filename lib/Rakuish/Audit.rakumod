@@ -3,12 +3,14 @@ unit class Rakuish::Audit;
 # Rakuish::Audit —— 全进程唯一的「每次操作一条」结构化账本（0.80.0 / ADR-0018）。
 #
 # 0.80 之前有三套互不通气的账本：
-#   · Sandbox.audit     Agent 请求，结构化，落盘 + 轮转
+#   · Sandbox.audit     Agent 请求，结构化，落盘 + 轮转  ← 0.81.0 已随 Agent 线删除
 #   · Session.log-line  人类可读的会话抄本（含渲染文本），默认关闭
 #   · Kernel.@!trail    内存摘要，200 条上限，只是调试视图
-# 没有任何一处能保证「每次操作都有记录」。本模块把**写入**收成一个函数：
-# Kernel（TTY / -e / 脚本）与 Sandbox（Agent）都调 record()，共享实例时
-# 进同一本账。Session.log-line 保持原样 —— 那是给人看的抄本，不是审计。
+# 没有任何一处能保证「每次操作都有记录」。本模块把**写入**收成一个函数。
+#
+# 0.81.0 / ADR-0019：Agent 线删除后只剩**一个**写入点（Kernel.execute 的 LEAVE），
+# 但审计本身保留 —— 那是用户明确要求的硬约束，不随安全壳一起撤。
+# Session.log-line 保持原样 —— 那是给人看的抄本，不是审计。
 #
 # 两条不变式：
 #   1. 字段白名单：调用方多传的键一律丢弃。token / 文件内容 / SQL 全文 /
@@ -23,7 +25,7 @@ my constant FIELDS = <
     ok code elapsed-ms detail err
 >;
 
-# 多实例共享一把锁：常驻服务每连接一个 Sandbox，entries / 追加写必须串行。
+# 多实例共享一把锁：同一进程可能有多个 Audit（测试、多会话），entries / 追加写必须串行。
 my Lock $LOCK .= new;
 
 has Bool $.enabled = True;

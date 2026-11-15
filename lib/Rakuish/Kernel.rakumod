@@ -2,7 +2,7 @@
 #
 # 为什么要有这一层：0.75 之前「人」和「Agent」是两条并列路径 ——
 #   · 人：`Session.eval-line(文本)`，本地信任，root 是文件系统根；
-#   · Agent：`Agent.!dispatch(op)`，走 `Sandbox` 白名单，root 必须显式。
+#   · Agent 线已于 0.81.0 删除（ADR-0019）；op 通道只剩 `capabilities`，其余 501。
 # 两条路径各有自己的入口、错误码与权限判断，继续加功能只会让漂移变大。
 #
 # 0.76 只做**搬运**，不改语义：把「构造请求 → 检查策略 → 执行」收成
@@ -220,7 +220,7 @@ class Rakuish::Kernel is export {
 
     # ── op 分发（0.78.0）─────────────────────────────────────────────
     # 目前只开 `capabilities`：它不碰文件、不起进程、不执行源码，
-    # 因此不需要 Sys 与 Sandbox 参与。其余 op 明确 501，并把「为什么不给」
+    # 因此不需要 Sys 参与。其余 op 明确 501，并把「为什么不给」
     # 写进错误里 —— 0.80 起 `execute` 明确不做（ADR-0018），不要有第二个含糊的「空成功」。
     method !run-op(Str $name, Hash $payload --> Result) {
         given $name {
@@ -229,8 +229,9 @@ class Rakuish::Kernel is export {
             }
             default {
                 Result.new(:!ok, :code(501), :op<kernel>,
-                           :err("op 未接入: $name（0.78 只开 capabilities；"
-                                ~ "Agent 的文件/进程能力走自己的结构化 op 通道）"));
+                           :err("op 未接入: $name（op 通道只开 capabilities；"
+                                ~ "文件/进程请用本机 REPL 的 ! 前缀或 Sys API，"
+                                ~ "Agent 协议已于 0.81.0 删除）"));
             }
         }
     }
@@ -240,7 +241,7 @@ class Rakuish::Kernel is export {
         my %c = Rakuish::Display::capabilities();
         %c<request-kinds> = <source op>.List;
         %c<ops>           = <capabilities>.List;
-        %c<profiles>      = <local agent analyst>.List;
+        %c<profiles>      = <local analyst>.List;  # agent 档随 Agent 线删除
         %c<policy-fields> = <profile allow-source allow-exec read-only root
                              allow-ops limits>.List;
         %c

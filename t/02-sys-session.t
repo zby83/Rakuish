@@ -62,11 +62,11 @@ is $other.read('work/inner.txt'), 'cwd-based', '另一会话从 root 出发读�
 
 # ── root 沙箱 ─────────────────────────────────────────────────────────
 $sys.cd('..');
-throws-like { $sys.resolve('../outside.txt') }, X::Rakuish::Sandbox,
+throws-like { $sys.resolve('../outside.txt') }, X::Rakuish::Bound,
     'resolve 拒绝 .. 越出 root';
-throws-like { $sys.resolve('/etc/passwd') }, X::Rakuish::Sandbox,
+throws-like { $sys.resolve('/etc/passwd') }, X::Rakuish::Bound,
     'resolve 拒绝 root 外绝对路径';
-throws-like { $sys.write('../escape.txt', 'x') }, X::Rakuish::Sandbox,
+throws-like { $sys.write('../escape.txt', 'x') }, X::Rakuish::Bound,
     'write 也走 resolve，越界即拒绝';
 nok $base.parent.add('escape.txt').e, '越界写入没有产生任何文件';
 
@@ -110,7 +110,7 @@ if $*DISTRO.is-win && 'F:/'.IO.d {
 
     my $guarded = Rakuish::Sys.new(
         :root(IO::Path.new('C:\\')), :cwd($*CWD.IO));
-    throws-like { $guarded.resolve('F:/') }, X::Rakuish::Sandbox,
+    throws-like { $guarded.resolve('F:/') }, X::Rakuish::Bound,
         '未打开 all-drives 时跨盘仍被拒绝';
 }
 else {

@@ -12,7 +12,6 @@ use Rakuish::Result;
 use Rakuish::Data;
 use Rakuish::Data::Table;
 use Rakuish::Data::Engine::DuckDB;
-use Rakuish::Sandbox;
 
 my $mod = try { require ::('DB::DuckDB') };
 my Bool $have = try { $mod.^name eq 'DB::DuckDB' } // False;
@@ -73,20 +72,14 @@ else {
     # ── 4. 安全边界：root 校验 / 默认拒绝 / Agent 白名单 ───────────────
     throws-like { Rakuish::Data::open-data($sys, '../outside.csv',
                                            :allow-external) },
-        X::Rakuish::Sandbox, '外部读取路径越 root 被拒';
+        X::Rakuish::Bound, '外部读取路径越 root 被拒';
     throws-like { Rakuish::Data::save-data($sys, '../outside.csv', $ext,
                                            :allow-external) },
-        X::Rakuish::Sandbox, '外部写入路径越 root 被拒';
+        X::Rakuish::Bound, '外部写入路径越 root 被拒';
     throws-like { Rakuish::Data::open-data($sys, 'x.parquet') },
         X::Rakuish::Unsupported, 'Parquet 不带开关仍拒绝（0.64 行为不变）';
     ok Rakuish::Data::open-data($sys, $src).elems == 3,
         'CSV 不带开关不拒绝（默认文本路径仍然可用）';
-
-    my $sb = Rakuish::Sandbox.new(:root($dir));
-    nok $sb.op-allowed('read_csv'), 'Agent op 白名单不含 read_csv';
-    nok $sb.op-allowed('write_csv'), 'Agent op 白名单不含 write_csv';
-    nok $sb.allowed-ops.grep({ .contains('csv') }).elems,
-        'Agent op 白名单不含任何 csv 相关 op';
 
     # ── 5. 引擎契约：不支持的引擎明确拒绝、错误统一 ───────────────────
     {

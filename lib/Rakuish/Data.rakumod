@@ -3,7 +3,7 @@ unit module Rakuish::Data;
 # Rakuish::Data —— 结构化数据读写（JSON / CSV / Table）的最小公共层。
 #
 # 命令层（REPL / DSL）会把这里的能力暴露成 open/save；底层仍然只经 Sys
-# 读写文件，不绕过 Sandbox。
+# 读写文件，一律走会话级 Sys（0.81.0 起没有沙箱，边界只剩工作目录）。
 
 use JSON::Fast;
 use Rakuish::Sys;

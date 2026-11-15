@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.80.4）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.81.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -13,13 +13,19 @@
 
 ## 1. 适用范围与术语
 
+> **读法（0.81.0 起）**：本文正文里凡提到「Agent 的 X」「Agent op 白名单」
+> 「Sandbox」的地方，除 §3.12 与 §6 以外，都是**历史记录**（描述 0.80.x 及更早）。
+> Agent 线已于 0.81.0 整体撤销，见 §6.1 与
+> [ADR-0019](docs/ADR-0019-local-full-privilege-shell.md)。
+> 当前实现只有一个入口、没有协议、没有沙箱、没有权限闸门（V-197…V-199）。
+
 | 术语 | 含义 |
 |---|---|
 | **会话（Session）** | 一个 `Rakuish::REPL::Session` 或 `Rakuish::Sys` 实例；`cwd` / `env` / `root` 是它的对象属性，**不是进程全局** |
 | **Sys** | 唯一系统出口：文件、进程、路径解析、环境 |
 | **Result** | `ok / code / value / out / err / elapsed / op`，`.Bool` 供 `&&` 短路 |
 | **argv** | 外部命令的参数数组；**永不经过 shell** |
-| **op** | Agent 请求里的结构化操作名，每个 op 对应一个 `Sys` 方法 |
+| **op** | 结构化操作名（`Kernel` 的 `kind=op` 请求）。0.81.0 起只剩 `capabilities`，其余 501 |
 
 **V-101**：V3 不实现、不扩展 bash / POSIX 语法。`$VAR` / `|` / `>` / `2>` /
 `&&` / `||` / glob / heredoc / 命令替换 / `$?` / `$$` 都不是 V3 语法。
@@ -37,13 +43,13 @@
 | 条款 | 规则 |
 |---|---|
 | V-111 | `bin/rakuish`（唯一入口）：无参数 → REPL；`-e <code>` → 求值后退出；`<file> [args...]` → 跑 Raku 脚本；`--help` / `--version` |
-| V-112 | `bin/rakuish --agent [args...]`：转发到 `bin/rakuish-agent`，stdio 全继承、退出码原样带回 |
-| V-113 | `bin/rakuish-agent`：Agent 入口（JSONL / TCP），见 §6 |
-| V-114 | 入口只有这两个；v2 的 `rakuish-v2` / `rakuish-v3` / `rakuish-sh` 已随 0.34.0 删除（`t/07` 断言其不存在） |
+| V-112 | ~~`bin/rakuish --agent [args...]` 转发到 Agent 入口~~ —— **0.81.0 撤销**（ADR-0019）：`--agent` 不再是启动参数，输入里写它会被当成 Raku 运算符 |
+| V-113 | ~~`bin/rakuish-agent`：Agent 入口（JSONL / TCP）~~ —— **0.81.0 撤销**，入口文件已删除（`t/07` 断言其不存在） |
+| V-114 | 入口**只有一个**（`bin/rakuish`）；v2 的 `rakuish-v2` / `rakuish-v3` / `rakuish-sh` 随 0.34.0 删除、Agent 入口随 0.81.0 删除（`t/07` 断言都不存在） |
 | V-115 | 入口**不猜参数形态**：参数该落在哪一层由用户显式写出；猜测等于把 `auto-shell` 换成「猜入口」 |
 | V-116 | 管道（非 TTY）下不打印提示符，stdout 只有求值结果；TTY 下才显示 banner 与 `rakuish> ` |
-| V-117 | 两个入口的版本常量必须与 `META6.version` 一致（`t/51` 与 `t/07` 守护） |
-| V-118 | 转发用 argv 数组调用，参数里的空格、引号、`|`、`$`、`&&` 一律不解释 |
+| V-117 | 入口的版本常量必须与 `META6.version` 一致（`t/51` 与 `t/07` 守护） |
+| V-118 | ~~转发用 argv 数组调用~~ —— 0.81.0 起没有转发（唯一入口）；`!` 的 argv 分词仍不解释空格 / 引号 / `|` / `$` / `&&` |
 
 ---
 
@@ -945,10 +951,16 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
   `kind` 为 `error`。
 - **降级必须如实**：请求 `markdown` 而内容不支持时，`format` 必须回填
   `text` 而不是请求值，否则客户端会把纯文本当 markdown 渲染且无从查错。
+- **0.81.0**：`Display::Bundle` 本身保留（本地渲染 / `-e` 输出都在用），
+  但 **V-186 的「Agent 响应带 `display` 字段」随 Agent 线撤销**。
 
 ---
 
-## 3.9 流式分帧与请求取消（V-190…V-193，0.79.0 / ADR-0017）
+## 3.9 流式分帧与请求取消（V-190…V-193，0.79.0 / ADR-0017 —— **0.81.0 撤销**）
+
+> ⚠ 本节四条（V-190…V-193）已随 Agent 协议删除，见 §6.1 与
+> [ADR-0019](docs/ADR-0019-local-full-privilege-shell.md)。下文保留原文
+> 作为历史记录，**当前实现不存在流式帧**。
 
 **V-190**：**帧有且只有两种**，客户端靠 `event` 键区分。
 
@@ -1025,6 +1037,10 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
 
 ## 3.11 能力定位变更登记（0.80.1，不新增条款、不改行为）
 
+> **0.81.0 终结**：本节登记的 `stream` / `cancel` 已随 Agent 线整体撤销
+> （ADR-0019）。保留此节只为记录「这两项能力曾在 0.79.0 存在、0.79.2 被收窄、
+> 0.81.0 删除」的完整链条，**不要再按本节实现或放宽 V-607** —— V-607 已撤销。
+
 0.79.0 的 `stream` / `cancel` 作用对象是 `exec`（`STREAM-OPS = <exec>`）；
 0.79.2 的 **V-607** 让 `exec` / `pty_exec` 默认 403。因此
 **默认配置下 `stream` 不发任何帧、`cancel` 恒为 409**，只有显式
@@ -1034,6 +1050,39 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
 也不回退 0.79.0 的实现；但此前没有任何文档标记这次变更，0.80.1 在此
 补登记（`docs/ADR-INDEX.md` §3、`HANDOFF` 缺口表、`docs/MANUAL.md`）。
 **若要恢复默认流式，须先决定 V-607 是否放宽并另开 ADR。**
+
+---
+
+## 3.12 本机全权限（V-197…V-199，0.81.0 / ADR-0019）
+
+**V-197**：Rakuish 是**单入口、全权限**的本地 shell。
+
+- 唯一入口 `bin/rakuish`；REPL / `-e` / 脚本三种模式共用同一个 `Kernel`（V-182）。
+- **没有 Agent 协议**：无 JSONL / TCP / token / op 白名单 / `--agent` 转发
+  （0.81.0 删除，见 §6.1）。
+- **没有沙箱**：`Rakuish::Sandbox` 已删除；不存在 `--root`（除非测试或用户显式
+  给 `Sys.new(:root(...))` 做工作目录限定）。
+
+**V-198**：**不设权限闸门**，且不保留「默认关闭 + 开关打开」的形态。
+
+- Raku 源码直接 `EVAL`，不需要 pragma；`!` 直接 `Sys.exec` 起进程。
+- **不存在** `allow-exec` / `allowlist` / `allow-code-exec` / `allow-sql` 这类开关。
+  删掉而不是默认关：留一个默认关闭的开关，等于承认「打开就安全」，那正是
+  ADR-0018 / ADR-0019 反复否掉的「牌子」。
+- 因而 V-503（无 eval op）与 V-604 / V-607（exec 白名单、代码执行闸门）
+  失去适用对象，已撤销（见 §6.1）。
+
+**V-199**：**唯一保留的越界检查是防误操作，不是安全边界。**
+
+| 检查 | 行为 | 定位 |
+|---|---|---|
+| `Sys.resolve` 工作目录边界 | 越出会话 root 抛 `X::Rakuish::Bound` | 防手滑；root 默认 `/`（Windows 当前盘根 + all-drives），此时恒真 |
+| 路径层级过深 | 抛 `X::Rakuish::Bound` | 防病态路径 |
+| 拒绝删除文件系统根 / 会话 root | 抛 `X::Rakuish::Bound` | 防灾难性误操作 |
+
+`X::Rakuish::Bound` 原名 `X::Rakuish::Sandbox`，0.81.0 改名 —— 全权限之后
+再叫 Sandbox 就是误导。**这三条都不构成安全隔离**：同一用户能做的事，
+Rakuish 里都能做，这是设计目标而不是缺口。
 
 ---
 
@@ -1105,64 +1154,41 @@ try-op / timed / help / recent`。
 
 ---
 
-## 6. Agent 结构化 op（V-50x）
+## 6. Agent 与 Sandbox（**0.81.0 整体撤销**，V-50x / V-60x）
 
-**V-501**：请求是 **JSONL**（一行一个 JSON 对象），不是 shell 字符串：
+> 本节全部条款已于 **0.81.0 / [ADR-0019](docs/ADR-0019-local-full-privilege-shell.md)**
+> 随 Agent 线一并撤销。保留编号与摘要只为**可追溯**：老客户端 / 旧文档提到这些
+> 条款时，能查到「它曾经是什么、为什么没了」。
+> **不要按本节实现任何东西** —— 代码里已经没有对应模块。
 
-```text
-{"id":1,"token":"SECRET","op":"write_file","path":"a.txt","content":"hi"}
-{"id":2,"token":"SECRET","op":"read_file","path":"a.txt"}
-{"id":3,"token":"SECRET","op":"exec","argv":["git","status"]}
-```
+### 6.1 撤销清单
 
-**V-502**：处理顺序固定：解析 → 认证 → 策略 → 分派 → 审计 → 结构化响应。
-响应码：`400` 坏 JSON / `401` token 错误 / `403` 策略拒绝 / `404` 未知 op /
-`500` 执行异常；成功 `0`。响应里的路径统一为 `/`。
+| 条款 | 原内容（摘要） | 撤销原因 |
+|---|---|---|
+| V-501 | 请求为 JSONL（一行一个 JSON） | 结构化 op 协议随 Agent 删除 |
+| V-502 | 解析 → 认证 → 策略 → 分派 → 审计 → 结构化响应 | 无请求方 |
+| V-503 | op 白名单；**没有 `eval` op** | 本机全权限，Raku 源码直接 EVAL |
+| V-504 | 每会话独立 `Sys`；`exec.cwd` 过 root；请求级 env 白名单 | 全权限：`!` 直接起进程，不做 argv/env 审查 |
+| V-505 | 传输层 JSONL over stdio / TCP 只绑 127.0.0.1 | 没有传输层 |
+| V-151 | 常驻多客户端 / `serve-once` / 每连接独立 Agent / worker | 没有常驻服务 |
+| V-601 | 显式 `--root`（无默认值，不传就起不来） | 本机会话 root 默认 `/`（Windows 为当前盘根 + all-drives） |
+| V-602 | 只监听 127.0.0.1 | 不监听 |
+| V-603 | 启动时生成 token（CSPRNG） | 没有认证面 |
+| V-604 | `exec` 默认关闭 + argv 白名单精确匹配 | 全权限，无白名单 |
+| V-605 | 读写 1 MiB / 超时 30 s / 输出 1 MiB，请求级只能调小 | 限额是 Agent 的防护，本机保留超时（V-155）但不做请求级降级 |
+| V-606 | 审计不含 token 与文件内容 | **保留其精神**，见 V-194…V-196（审计仍在） |
+| V-607 | `allow-code-exec` 闸门（默认 False，启动期双开关） | 全权限：本机本来就能跑 Raku，闸门失去对象 |
+| V-190…V-193 | `stream` / `cancel` 分帧与取消 | 分帧是协议能力，协议没了它就没有作用对象 |
 
-**V-503**：op 白名单（含别名）：
-`read_file|read`、`write_file|write`、`list_dir|list|ls`、`stat`、`exec`、
-`rm`、`mkdir`、`cp`、`mv`、`glob`、`sql_query`。**没有 `eval` op** —— 任意 Raku
-代码会绕过 root / 白名单 / 审计。`sql_query` 还需 `Sandbox.allow-sql` 和只读 Engine。
+### 6.2 唯一被继承下来的东西
 
-**V-504**：每个会话一个独立 `Sys`；多会话 cwd / env 互不污染。
-`exec.cwd` 必须过 `Sys.resolve` 的 root 校验；请求级 `env` 只允许
-`LANG` / `LANGUAGE` / `TZ` / `LC_*`，禁止 `PATH`、`LD_PRELOAD` 等危险键。
-exec 白名单的绝对路径必须 canonicalize 后精确匹配，不能只比 basename。
-
-**V-505**：传输层两种，默认 JSONL over stdin/stdout；TCP **只绑 127.0.0.1**，
-启动信息走 stderr，不污染 stdout。
-
-**V-151**：Agent 常驻多客户端（0.63 / [ADR-0002](docs/ADR-0002-agent-serve.md)）：
-- `Agent::Server.serve()` 是常驻 accept loop；`serve-once` **保留**为单连接兼容入口，
-  语义不变（`t/06` 守护）。`--serve` 显式开启，默认仍是单连接。
-- 每连接独立 `Rakuish::Agent`（独立 `Sys` / cwd / env / jobs，独立 `session` 审计）；
-  Engine 连接不共享：常驻模式必须由 `engine-factory` 每连接新建，
-  否则拒绝启动，不静默共享。
-- `--max-connections` 只做**拒绝**（超限关闭新连接并计数），不放宽已有能力；
-  `$stop` Promise 优雅停止；每连接独立 idle timeout。
-- 安全契约不变：默认拒绝、`exec` / `sql_query` 默认关闭、token / root / 白名单 /
-  env 安全键 / 审计脱敏 / 请求级参数只能调小。
-- 0.67 起 `--worker` 是可选的 OS 硬取消模式，见 V-159；默认路径不变。
-- 测试：`t/16-agent-serve.t`（504 即时、并发连接、session 隔离、engine-factory
-  每连接调用、慢请求后连接仍可用、stop 收尾）。
+**审计**。V-606 的「不记 token / 不记文件内容 / 源码只记指纹」被 V-194…V-196
+继承，并升级为**全进程唯一写入点**（`Kernel.execute` 的 `LEAVE`）。
+审计与安全壳是两件独立的事：壳撤了，账不能撤。
 
 ---
 
-## 7. Sandbox 默认安全（V-60x）
-
-| 条款 | 默认值 |
-|---|---|
-| V-601 | 显式 `--root`（无默认值，不传就起不来） |
-| V-602 | 监听 `127.0.0.1`；入口刻意不暴露 `--host` |
-| V-603 | 启动时生成 token；OS CSPRNG（Windows `RtlGenRandom` / POSIX `/dev/urandom`）生成 64 位 hex；生产也可显式 `--token` 传入外部生成值 |
-| V-604 | `exec` **默认关闭**；开启需 `--allow-exec` + `--allow <命令>` 白名单；带路径的 argv 必须与白名单绝对路径精确匹配；**另需 V-607 的闸门** |
-| V-605 | 读写 1 MiB、超时 30 s、输出 1 MiB；请求级参数**只能调小，不能调大** |
-| V-606 | 审计 JSONL：只记 op / path / argv / 结果与时间戳，**不含 token 与文件内容** |
-| V-607 | **Agent 默认不执行任意代码**（0.79.2）：`allow-code-exec` 默认 False，`exec` / `pty_exec` 在 `authorize` 里直接 403，**先于** argv / 白名单 / `allow-exec` 判定；请求里没有任何字段能打开它。要开必须同时给 `--allow-code-exec` + `--allow-exec` 两个独立启动开关，且启动时 stderr 打警告。理由：只要 Agent 能起外部进程，`raku -e` / `sh -c` / `git -c core.pager=...` 就能跑代码，root 与 argv 白名单不构成脚本边界；按程序名拉黑名单是「牌子」（改名即绕），所以做成启动期结构性闸门。**只有本机 REPL / `-e` / 脚本模式能执行 Raku 源码**，`bin/rakuish-agent` 不 import `Session.eval-line`、不调 `EVAL` |
-
----
-
-## 8. 明确不支持 / 待办（V-90x）
+## 7. 明确不支持 / 待办（V-90x）
 
 | 编号 | 内容 | 归属 |
 |---|---|---|
@@ -1171,17 +1197,17 @@ exec 白名单的绝对路径必须 canonicalize 后精确匹配，不能只比 
 | V-903 | glob 转义、brace 嵌套等剩余完整语法 | 已实现（0.65，V-153）；Shell 薄层文件名参数仍只展开 `* ?` |
 | V-904 | `class` / `role` / `grammar` 的跨格持久 | 已实现（0.65，V-153）；类型对象身份不跨格 |
 | V-905 | worker 派生孙进程的强杀、跨连接状态共享、可恢复/事务一致性游标 | 不做（worker 仍不引入 job object / 进程树跟踪；`tty-exec` 的进程组交接只覆盖前台交接，见 V-175） |
-| V-906 | 持久求值器 / 常驻编译单元 | 不做（现有声明缓存已覆盖主要场景；换底座须独立 ADR，且仍禁止历史重放） |
+| V-906 | 持久求值器 / 常驻编译单元（rakupp 常驻引擎） | **不做，且已终结**：0.81.0 / ADR-0019 放弃 Agent 线后，接常驻引擎的驱动力（Agent 并发）消失；三层探针亦证明 rakupp 缺 `:pty` 与 async socket 收尾（[PROBE-2026-11-16-adaptation](docs/PROBE-2026-11-16-rakupp-adaptation.md)）。若将来重开，须独立 ADR |
 | V-907 | CSV 方言参数 | 已实现（0.69，V-162 / ADR-0006 §2）；不做编码 / 多行字段精细控制 |
 | V-908 | SQL AST 级补全 | 不做（ADR-0006 §4）：不引解析器依赖，启发式已覆盖主要场景 |
-| V-909 | 交互式子进程自动探测、Agent 的 `tty_exec`、无开关的交互式捕获 | 不做（ADR-0007 §4）；`pty_exec` 是 0.72 的显式、双开关、带超时捕获入口，不等同于 `tty_exec` |
+| V-909 | 交互式子进程自动探测、无开关的交互式捕获 | 不做（ADR-0007 §4）；本地 `tty-exec`（V-116）负责真交互，`pty-exec` 负责带超时的捕获 |
 
 ---
 
-## 9. 验收
+## 8. 验收
 
 - `raku -Ilib t/*.t`：Windows / Linux 双平台 `not ok = 0`；
-  `t/07` 专门守护入口契约（只有两个入口、无 v2 痕迹、转发继承 stdio、版本一致、`api = 3`）。
+  `t/07` 专门守护入口契约（**只有一个入口**、无 v2 / Agent 痕迹、版本一致、`api = 3`）。
 - `bash tools/run-all.sh`：任意一条 `not ok` / 非零退出码 / 缺 TAP plan 都算问题，
   脚本退出码即 `问题总数 == 0`。
 - `python3 tools/tty-check.py`（Linux / WSL）：真 PTY 交互自检，覆盖 banner、

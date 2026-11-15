@@ -2,7 +2,6 @@ use Test;
 use Rakuish::Sys;
 use Rakuish::Result;
 use Rakuish::Command;
-use Rakuish::Sandbox;
 use Rakuish::REPL::Session;
 use Rakuish::REPL::Shell;
 use Rakuish::REPL::Keymap;
@@ -201,11 +200,6 @@ nok $ps.eval-line('plugin unload demo.rakumod').ok, '重复卸载报错';
 ok $ps.eval-line('plugin help').out.contains('用法'), 'plugin help 给用法';
 ok $ps.eval-line('hint perf').out.contains('perf'), 'hint 命令可查询';
 ok $ps.eval-line('help plugin').out.contains('load PATH'), 'help plugin 给用法';
-
-my $sb = Rakuish::Sandbox.new(:root($base), :token('t'));
-nok $sb.op-allowed('plugin'), 'Agent op 白名单不含 plugin';
-nok $sb.op-allowed('hint'), 'Agent op 白名单不含 hint';
-ok $sb.op-allowed('glob'), '既有 Agent op 未被破坏';
 
 # ── 五、展示层与管道纯文本 ───────────────────────────────────────────
 ok banner-text(:version<9.9.9>, :mode<vi>).contains('编辑模式 vi'),

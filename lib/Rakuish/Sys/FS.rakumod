@@ -250,7 +250,7 @@ method stat($p --> Stat) {
 method rm($p, Bool :$recursive = False, Bool :$force = False,
           Bool :$dry-run = False --> Result) {
     my IO::Path $f = self!resolve($p);
-    X::Rakuish::Sandbox.new(:detail("拒绝删除文件系统根: {$f.Str}")).throw
+    X::Rakuish::Bound.new(:detail("拒绝删除文件系统根: {$f.Str}")).throw
         if $f.parent.Str eq $f.Str;
 
     unless $f.e || $f.l {

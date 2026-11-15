@@ -5,7 +5,6 @@
 #   raku bin/rakuish                    REPL（TTY 带提示符；管道则逐行求值）
 #   raku bin/rakuish -e '1 + 1'        求值一段 Raku 后退出
 #   raku bin/rakuish foo.raku [args]   跑 Raku 脚本（预加载 DSL）
-#   raku bin/rakuish --agent [args...] 转发到 Agent 入口（结构化 op）
 #   raku bin/rakuish --help | --version
 #
 # 这是唯一入口。v2 的双语言 REPL（! bash 子集 + %magic + 独立 shell 引擎）
@@ -27,7 +26,7 @@ use Rakuish::Audit;          # 0.80：每次操作一条的统一审计
 use Terminal::LineEditor;
 use Terminal::LineEditor::RawTerminalInput;
 
-my constant FALLBACK_VERSION = '0.80.4';   # 与 META6.json 同步（t/51 守护）
+my constant FALLBACK_VERSION = '0.81.0';   # 与 META6.json 同步（t/51 守护）
 
 # 0.80.0：**默认开启**的统一审计。落盘路径按
 #   RAKUISH_AUDIT 环境变量 → $*HOME/.rakuish/audit.jsonl → 纯内存（都不可用时）
@@ -52,7 +51,6 @@ sub shared-audit(--> Rakuish::Audit) { $audit //= default-audit() }
 # 注意：不要用 $?FILE.IO.dirname —— 它在 Windows 上返回 Str 且**丢掉盘符**
 # （C:/Users/... → /Users/...），从其它盘调用时会指到错误位置。
 sub project-root(--> IO::Path) { $?FILE.IO.parent.parent }
-sub sibling(Str $name --> IO::Path) { $?FILE.IO.parent.add($name) }
 
 sub meta-version(--> Str) {
     my $f = project-root().add('META6.json');
@@ -67,18 +65,6 @@ sub meta-version(--> Str) {
     FALLBACK_VERSION;
 }
 
-# 转发到另一个入口：stdio 全部继承，退出码原样带回。
-# 用 argv 数组调用，不经过 shell，参数里的空格 / 引号 / 元字符都不解释。
-sub forward(Str $name, *@args --> Int) {
-    my $target = sibling($name);
-    unless $target.e {
-        $*ERR.say: "rakuish: 找不到 {$name} 入口 {$target.Str}";
-        return 127;
-    }
-    my $p = run($*EXECUTABLE.Str, $target.Str, |@args);
-    $p.exitcode // 1
-}
-
 sub help-text(--> Str) {
     q:to/END/;
     Rakuish · Raku 原生命令与脚本环境（API v3）
@@ -87,7 +73,6 @@ sub help-text(--> Str) {
       rakuish                       启动 REPL
       rakuish -e '1 + 1'            求值一段 Raku 后退出
       rakuish foo.raku [args...]    跑 Raku 脚本（已预加载 DSL）
-      rakuish --agent [args...]     Agent（结构化 op，见 rakuish-agent --help）
       rakuish --help / --version    本说明 / 版本号
 
     输入（只有两类）
@@ -161,7 +146,7 @@ sub help-text(--> Str) {
       ! --tty rakupp          或 -t：把 TTY 直通给子进程，无 30s 超时
       tty-exec('rakupp')      Raku 原生入口（表达式里可用）
       ! -- --tty foo         -- 之后是字面 argv，不解析元选项
-      输出实时可见但不进 _ / Out[n]；非 TTY 明确拒绝；Agent 不开放
+      输出实时可见但不进 _ / Out[n]；非 TTY 明确拒绝（管道/脚本请用 exec）
       普通 ! 命令仍受 30s 超时与输出捕获约束，超时会给提示
 
     输入中断与补全形态（0.71，ADR-0008）
@@ -199,9 +184,6 @@ END { restore-console() if $console-fixed }
 
 if @a.elems {
     given @a[0] {
-        when '--agent' {
-            exit forward('rakuish-agent', |@a.skip(1));
-        }
         when '--help' | '-h' {
             say "rakuish " ~ meta-version();
             say help-text();
@@ -441,7 +423,7 @@ loop {
     # 最常见的误用：把启动参数当 REPL 命令敲。这里不会为它开魔法分支
     # （输入一律按 Raku 求值），但值得给一句提示，省掉读栈回溯。
     if !$r.ok && $line.trim ~~ /^ '--' \w+ $/ {
-        say '提示: --help / --version / --agent 是**启动参数**，要在 shell 里写 '
+        say '提示: --help / --version 是**启动参数**，要在 shell 里写 '
           ~ '`rakuish --help`；提示符里输入一律按 Raku 求值，所以 `--help` 被当成 `--` 运算符。';
     }
     last if $session.exit-requested;

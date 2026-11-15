@@ -21,7 +21,10 @@ class X::Rakuish::V3 is Exception is export {
 class X::Rakuish::NotFound is X::Rakuish::V3 is export { }
 class X::Rakuish::Path    is X::Rakuish::V3 is export { }
 class X::Rakuish::Limit   is X::Rakuish::V3 is export { }
-class X::Rakuish::Sandbox is X::Rakuish::V3 is export { }
+# 0.81.0 / ADR-0019：原 `X::Rakuish::Sandbox`。全权限本地 shell 之后不再有
+# 沙箱，这个名字保留会误导；它实际表示「越出会话工作目录 / 路径层级过深 /
+# 拒绝删除根」——是**防误操作的边界**，不是安全隔离。
+class X::Rakuish::Bound is X::Rakuish::V3 is export { }
 class X::Rakuish::Exists  is X::Rakuish::V3 is export { }
 class X::Rakuish::Unsupported is X::Rakuish::V3 is export { }
 # 数据引擎错误统一门面：不把驱动堆栈原样抛给 REPL / Agent（0.64）。

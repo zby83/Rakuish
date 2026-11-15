@@ -11,7 +11,6 @@ use Rakuish::Result;
 use Rakuish::Data;
 use Rakuish::Data::Table;
 use Rakuish::Data::Engine::DuckDB;
-use Rakuish::Sandbox;
 
 my $mod = try { require ::('DB::DuckDB') };
 my Bool $have = try { $mod.^name eq 'DB::DuckDB' } // False;
@@ -54,11 +53,7 @@ else {
         X::Rakuish::Unsupported, '默认拒绝写 Parquet';
     throws-like {
         Rakuish::Data::open-data($sys, '../outside.parquet', :allow-external)
-    }, X::Rakuish::Sandbox, 'Parquet 路径仍受 Sys root 校验';
-
-    my $sbx = Rakuish::Sandbox.new(:root($dir), :token('T'));
-    nok $sbx.allowed-ops.grep({ .contains('parquet') }).elems,
-        'Agent op 白名单不暴露 Parquet / 外部访问';
+    }, X::Rakuish::Bound, 'Parquet 路径仍受 Sys root 校验';
 
     # ── Engine 层的开关 ─────────────────────────────────────────────
     my $safe = Rakuish::Data::Engine::DuckDB.new;

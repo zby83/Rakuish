@@ -12,7 +12,6 @@ use Rakuish::Data;
 use Rakuish::Data::Table;
 use Rakuish::Data::CsvOptions;
 use Rakuish::Data::Engine::DuckDB;
-use Rakuish::Sandbox;
 use Rakuish::REPL::Session;
 
 my $dir = $*CWD.add('tmp').add('csv-dialect-test');
@@ -88,11 +87,6 @@ throws-like { Rakuish::Data::save-data($sys, 'x.csv', $plain,
                                        :csv-options({ delimiter => ';' })) },
     X::Rakuish::Unsupported, '写出方言选项同样要求显式授权';
 
-my $sbx = Rakuish::Sandbox.new(:root($dir), :token('TOKEN'));
-ok 'sql_query' (elem) $sbx.allowed-ops, 'Agent op 白名单未删既有项';
-nok 'describe' (elem) $sbx.allowed-ops, 'Agent 不开放 describe';
-nok 'plugin' (elem) $sbx.allowed-ops, 'Agent 不开放插件 / 方言开关';
-
 # ── 4. V-165：REPL 里 open-data / save-data 解析到 DSL 版本 ─────────
 # Session 曾同时 use DSL 与 Data，后者的同名导出覆盖了 DSL，
 # 导致文档示例的单参数形态一直报「参数太少」。改 need 后回归守护。
@@ -165,7 +159,7 @@ else {
     throws-like { Rakuish::Data::open-data(
                       $sys, '../outside.csv', :allow-external,
                       :csv-options({ delimiter => ';' })) },
-        X::Rakuish::Sandbox, '方言路径仍经 Sys root 校验';
+        X::Rakuish::Bound, '方言路径仍经 Sys root 校验';
 
     my $s2 = Rakuish::REPL::Session.new(:sys($sys));
     my $rr = $s2.eval-line(

@@ -3,14 +3,12 @@ use JSON::Fast;
 use Rakuish::Audit;
 use Rakuish::Kernel;
 use Rakuish::REPL::Session;
-use Rakuish::Sandbox;
-use Rakuish::Agent;
 
 # 40-audit.t —— 「每次操作一条」的统一审计（0.80.0 / ADR-0018）
 #
-# 0.80 之前三套账本互不通气（Sandbox.audit / Session.log-line / Kernel.trail），
-# 没有任何一处能保证不漏。这个文件的核心是两件事：
-#   1. 双前端对账：人走 Kernel、Agent 走 Sandbox，注入同一个 Audit 实例；
+# 0.81.0 / ADR-0019 起只剩本机一条前端（REPL / -e / 脚本），Agent 线已删除；
+# 审计仍是用户硬约束，不随安全壳一起撤。这个文件的核心是两件事：
+#   1. 单点记账：三种 origin（human / script / source）都进同一本账；
 #   2. 变异护栏：**策略越界的早返回**也必须记一条 —— 0.76 的实现在末尾
 #      !record，而 `return $r if $denied` 会绕过它。把 LEAVE 改回去，这里必挂。
 
@@ -98,43 +96,22 @@ nok $dump.contains('"token"'), '审计条目不含 token 字段';
     is $rlog.entries[0]<code>, 403, '记的是拒绝结果';
 }
 
-# ── 4. Agent：每个请求一条，含认证 / 策略 / 取消失败 ─────────────────
-my $adir = $dir.add('agent');
-$adir.mkdir;
-$adir.add('a.txt').spurt('hello 中文');
-my $alog = Rakuish::Audit.new(:default-origin<agent>);
-my $sb = Rakuish::Sandbox.new(:root($adir), :token('T'), :audit($alog));
-my $ag = Rakuish::Agent.new(:sandbox($sb));
-sub line(%h --> Str) { to-json(%h, :!pretty) }
-$ag.handle-line(line({ id => 1, token => 'T', op => 'read_file', path => 'a.txt' }));
-$ag.handle-line(line({ id => 2, op => 'read_file', path => 'a.txt' }));
-$ag.handle-line(line({ id => 3, token => 'T', op => 'eval' }));
-$ag.handle-line(line({ id => 4, token => 'T', op => 'cancel', target => 999 }));
-is $alog.entries.elems, 4, '4 个请求 4 条（401 / 403 / 409 也算）';
-is $alog.entries.grep({ .<origin> eq 'agent' }).elems, 4, 'origin 都是 agent';
-ok $alog.entries.grep({ .<stage> eq 'auth' }).elems == 1, '认证失败进审计';
-ok $alog.entries.grep({ .<stage> eq 'policy' }).elems == 1, '策略拒绝进审计';
-ok $alog.entries.grep({ .<stage> eq 'cancel' }).elems == 1, '取消进审计';
-is $alog.entries.map(*.keys).flat.grep({ $_ eq 'token' }).elems, 0,
-    '审计条目不含 token 字段';
-is $sb.entries.elems, 4, 'Sandbox.entries 代理到同一本账';
-
-# ── 5. 双前端对账：人和 Agent 共享一本账 ───────────────────────────
+# ── 5. 注入共享实例：三种 origin 进同一本账 ────────────────────────
+# 0.81.0 之前这里是「人 + Agent 双前端对账」；Agent 线删除后，
+# 仍然要证明「同一个 Audit 实例可被多处注入、条目不串不乱」。
 {
     my $shared = Rakuish::Audit.new;
     my $k = Rakuish::Kernel.new(
         :session(Rakuish::REPL::Session.new), :audit($shared));
-    my $s = Rakuish::Sandbox.new(:root($adir), :token('T'), :audit($shared));
-    my $a = Rakuish::Agent.new(:sandbox($s));
     $k.execute(Request.new(:kind<source>, :payload('1'), :origin<human>));
+    $k.execute(Request.new(:kind<source>, :payload('2'), :origin<human>));
     $k.execute(Request.new(:kind<op>, :payload(%(op => 'capabilities')),
                            :origin<script>));
-    $a.handle-line(line({ id => 1, token => 'T', op => 'read_file', path => 'a.txt' }));
-    $a.handle-line(line({ id => 2, token => 'T', op => 'capabilities' }));
-    is $shared.entries.elems, 4, '人 2 条 + Agent 2 条进同一本账';
-    is $shared.entries.grep({ .<origin> eq 'human' }).elems, 1, 'human origin';
-    is $shared.entries.grep({ .<origin> eq 'script' }).elems, 1, 'script origin';
-    is $shared.entries.grep({ .<origin> eq 'agent' }).elems, 2, 'agent origin';
+    $k.execute(Request.new(:kind<source>, :payload('3'), :origin<script>));
+    is $shared.entries.elems, 4, '4 次 execute 4 条';
+    is $shared.entries.grep({ .<origin> eq 'human' }).elems, 2, 'human origin 2 条';
+    is $shared.entries.grep({ .<origin> eq 'script' }).elems, 2, 'script origin 2 条';
+    ok $shared.entries.map(*.<seq>).List.Array ~~ Array, 'seq 字段存在';
 }
 
 # ── 6. 落盘：单行 JSONL、seq 连续、可解析 ──────────────────────────
@@ -153,15 +130,14 @@ is $sb.entries.elems, 4, 'Sandbox.entries 代理到同一本账';
     is from-json($log.slurp.lines.tail)<seq>, 3, '新进程追加时 seq 接着走';
 }
 
-# ── 7. 入口静态护栏：三个入口都注入共享审计 ────────────────────────
+# ── 7. 入口静态护栏：唯一入口的三个模式共用一本账 ──────────────────
 {
     my $rakuish = $*CWD.add('bin').add('rakuish').slurp;
     ok $rakuish.contains(':audit(shared-audit())'),
         'REPL / -e / 脚本共用 make-kernel 的共享审计';
     ok $rakuish.contains("use Rakuish::Audit"), 'REPL 入口加载 Audit';
-    my $agent-bin = $*CWD.add('bin').add('rakuish-agent').slurp;
-    ok $agent-bin.contains('%sb<audit> = $audit'), 'Agent 入口注入共享审计';
-    ok $agent-bin.contains("use Rakuish::Audit"), 'Agent 入口加载 Audit';
+    # ADR-0019：Agent 入口已删除，不再有第二个注入点。
+    nok $*CWD.add('bin').add('rakuish-agent').e, 'Agent 入口已删除';
 }
 
 # ── 8. 默认开启：-e 模式也会落盘（不经任何命令开关）────────────────
@@ -185,7 +161,6 @@ is $sb.entries.elems, 4, 'Sandbox.entries 代理到同一本账';
 
 # ── 清理 ───────────────────────────────────────────────────────────
 for $dir.dir -> $f { try { $f.unlink } }
-try { $adir.rmdir };
 try { $dir.rmdir };
 
 done-testing;

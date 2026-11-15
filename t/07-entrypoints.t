@@ -2,14 +2,13 @@ use Test;
 use JSON::Fast;
 
 # ════════════════════════════════════════════════════════════════════
-# t/07 — 入口契约（Phase 5b：v2 已删除，只剩两个入口）
+# t/07 — 入口契约（Phase 5b：v2 已删除；0.81.0：Agent 入口也已删除）
 #
-# 钉住五件事：
-#   ① 入口只有 bin/rakuish 与 bin/rakuish-agent；v2 的入口文件必须不存在
+# 钉住四件事：
+#   ① 入口只有 bin/rakuish 一个；v2 与 Agent 的入口文件必须不存在
 #   ② bin/rakuish 里不能残留任何 v2 痕迹（Loop / daemon / --v2 / magic）
 #   ③ 默认入口 = Raku 原生：% 按 Raku、无 auto-shell、! 只做 argv
-#   ④ --agent 转发继承 stdio 与退出码
-#   ⑤ 两个入口的版本常量与 META6 一致，且 META6.api = 3
+#   ④ 版本常量与 META6 一致，且 META6.api = 3
 #
 # 全部走真实子进程，不 mock、不直接 use 被测入口。
 # ════════════════════════════════════════════════════════════════════
@@ -27,7 +26,6 @@ sub repo-root(--> IO::Path) {
 
 my $root = repo-root();
 my $BIN  = $root.add('bin/rakuish');
-my $BINA = $root.add('bin/rakuish-agent');
 my %meta = from-json($root.add('META6.json').slurp);
 my $version = %meta<version>.Str;
 my $exe = $*EXECUTABLE.Str;
@@ -65,15 +63,16 @@ sub tmp-file(Str $name, Str $body --> IO::Path) {
     $f
 }
 
-# ── ① 只剩两个入口，v2 入口必须不存在 ─────────────────────────────
-ok $BIN.e,  '入口 bin/rakuish 存在';
-ok $BINA.e, '入口 bin/rakuish-agent 存在';
+# ── ① 只有一个入口，其余入口必须不存在 ────────────────────────────
+ok $BIN.e, '入口 bin/rakuish 存在';
 nok $root.add('bin/rakuish-v2').e, 'bin/rakuish-v2 已删除（v2 不再保留兼容入口）';
 nok $root.add('bin/rakuish-v3').e, 'bin/rakuish-v3 已删除（V3 就是唯一实现，不需要别名）';
 nok $root.add('bin/rakuish-sh').e, 'bin/rakuish-sh 已删除（独立 shell 引擎下线）';
+# 0.81.0 / ADR-0019：放弃 Agent 线，结构化 op 入口一并删除。
+nok $root.add('bin/rakuish-agent').e, 'bin/rakuish-agent 已删除（ADR-0019）';
 
 my @bin = $root.add('bin').dir.map(*.basename).sort;
-is-deeply @bin.List, ('rakuish', 'rakuish-agent'), 'bin 下只有两个入口脚本';
+is-deeply @bin.List, ('rakuish',), 'bin 下只有 rakuish 一个入口脚本';
 
 # ── ② 入口源码里没有 v2 痕迹 ─────────────────────────────────────
 my $main-src = $BIN.slurp;
@@ -92,19 +91,15 @@ ok $root.add('lib/Rakuish/Sys.rakumod').e,       'Rakuish::Sys 已是顶层模�
 
 # ── ③ 版本与 api ─────────────────────────────────────────────────
 is %meta<api>.Str, '3', 'META6.api = 3（v2 已下线，宣称与实际一致）';
-for $BIN, $BINA -> $e {
-    ok $e.slurp.contains("'$version'"), "{$e.basename} 的版本常量与 META6($version) 一致";
-}
+ok $BIN.slurp.contains("'$version'"), "bin/rakuish 的版本常量与 META6($version) 一致";
 
-my %v-main = invoke($BIN,  '--version');
-my %v-ag   = invoke($BIN,  '--agent', '--version');
+my %v-main = invoke($BIN, '--version');
 ok %v-main<out>.contains($version), "bin/rakuish --version = $version";
-ok %v-ag<out>.contains($version),   "--agent --version = $version";
 is %v-main<rc>, 0, '--version 正常退出';
 
 # ── ④ help 只描述一套语义 ────────────────────────────────────────
 my %help = invoke($BIN, '--help');
-ok %help<out>.contains('--agent'),   'help 说明 Agent 转发';
+nok %help<out>.contains('--agent'),  'help 不再提 Agent 转发（ADR-0019）';
 ok %help<out>.contains('Raku 原生'), 'help 标明 Raku 原生环境';
 ok %help<out>.contains('没有 %magic'), 'help 明确无 magic 分流';
 nok %help<out>.contains('--v2'),      'help 不再提 --v2';
@@ -176,25 +171,10 @@ ok %flag-in-repl<out>.contains('启动参数'),   '提示明确说明 --help 是
 ok %flag-in-repl<out>.contains('Out[1] = 2'), '提示之后 REPL 继续正常工作（失败格不占 Out 编号）';
 nok %flag-in-repl<out>.contains('rakuish> --help'), '没有把它偷偷当成 REPL 命令分发';
 
-# ── ⑧ Agent 转发继承 stdio ──────────────────────────────────────
-my %ag-help = invoke($BIN, '--agent', '--help');
-ok %ag-help<out>.contains('--root'), '--agent --help 转发到 Agent 入口';
-
-my $req = to-json({ id => 1, token => 'tk', op => 'write_file',
-                    path => 'agent.txt', content => '转发-ok' }, :!pretty) ~ "\n";
-my %ag = invoke($BIN, '--agent', '--root', $tmp.Str, '--token', 'tk', :stdin($req));
-is %ag<rc>, 0, '--agent 转发正常退出';
-my @lines = %ag<out>.trim.lines.grep(*.starts-with('{'));
-is @lines.elems, 1, '转发后 stdout 仍是一行 JSON（启动信息没混进 stdout）';
-my %resp = @lines.elems ?? from-json(@lines[0]) !! ();
-is %resp<id>, 1,  'Agent 响应带回请求 id（stdin 被正确继承）';
-ok %resp<ok>,     'Agent 结构化 op 执行成功';
-ok $tmp.add('agent.txt').e, 'Agent 写入落在 --root 沙箱内';
-
-# 不复用 %bad-opt：同一词法作用域重复 my 声明会让 zef 的 Testing 阶段
-# 报 "Redeclaration of symbol" 编译警告（0.72.2 顺手清理）。
-my %bad-allow = invoke($BINA, '--root', $tmp.Str, '--allowlist', 'git');
-is %bad-allow<rc>, 2, '未知 --allowlist 选项拒绝启动';
-ok %bad-allow<err>.contains('未知选项'), '未知选项有明确错误';
+# ── ⑧ 已删除的入口不再被转发 ────────────────────────────────────
+# 0.81.0 / ADR-0019：`--agent` 不再是启动参数。它现在只是普通的 Raku 运算符，
+# 所以「--agent --version」会按 Raku 求值失败，而不是悄悄转发到另一个进程。
+my %no-agent = invoke($BIN, '--agent', '--version');
+nok %no-agent<out>.contains("rakuish $version"), '--agent 不再转发到 Agent 入口';
 
 done-testing;
