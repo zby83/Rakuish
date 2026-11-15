@@ -161,6 +161,11 @@ ABI 契约，实测逐条对上。同时补上了蓝图欠的 `g_sandboxChecks` 
 
 ## 6. 明确未测 / 未验证
 
+> **2026-11-16 更新**：本节多项已由第二层验证覆盖（34/34 模块加载、
+> `rk_run` 整程序、值 ABI 类型覆盖、内存、全套件兼容率），并发现新的成本中心。
+> 见 [`PROBE-2026-11-16-rakupp-integration.md`](PROBE-2026-11-16-rakupp-integration.md) §4。
+> 下文原文保留以记录当时的边界，**不代表现在仍未测**。
+
 - 34 个模块的加载、`rk_run` 整程序模式、完整 `RkValue` 类型覆盖、内存占用、
   多线程 host 回调、JIT / sandbox 组合行为。
 - Windows 侧 rakupp 构建；本报告的引擎数据**只在 Linux/WSL 有效**。
