@@ -39,12 +39,12 @@ bash tools/ci.sh          # Linux / WSL / Windows(Git Bash) 通用
 - `tmp/ci-report.txt` —— `key=value` 机器可读报告
 - `tmp/ci-runner.log` —— runner 原始输出（失败时末尾 20 行打到 stderr）
 
-实测（0.80.1，2026-11-15）：
+实测（0.80.2，2026-11-15/16）：
 
 ```
-version=0.80.1          platform=windows     runner_exit=0
+version=0.80.2          platform=windows     runner_exit=0
 files=42                assertions=2075      not_ok=0     result=PASS
-version=0.80.1          platform=linux       runner_exit=0
+version=0.80.2          platform=linux       runner_exit=0
 files=42                assertions=2075      not_ok=0     result=PASS
 ```
 
