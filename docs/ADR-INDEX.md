@@ -1,10 +1,10 @@
-# ADR 决策索引（0.81.0）
+# ADR 决策索引（0.82.0）
 
-> **本文件是仓库内 19 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
+> **本文件是仓库内 20 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
 > 逐条理由看各 ADR 原文。资料库另有一篇《Rakuish 0.80.0 状态与决策索引》，
 > 它是外部分析文档，**不作为仓库真值源**。
 >
-> 更新：2026-11-16 · 版本：0.81.0 · 条目数：19
+> 更新：2026-11-16 · 版本：0.82.0 · 条目数：20
 
 ## 1. 决策总表
 
@@ -29,6 +29,7 @@
 | [0017](ADR-0017-stream-cancel.md) | 流式分帧与请求取消 | 0.79.0 | **已撤销**（0.81.0） | `stream` / `cancel` 只对 `exec` 生效；协议删除后无作用对象 |
 | [0018](ADR-0018-audit-and-no-agent-scripts.md) | 统一审计 + 不给 Agent 脚本路径 | 0.79.2 / 0.80.0 | **部分撤销**（0.81.0） | V-607 与「不给 Agent 脚本路径」随 Agent 线撤销；**V-194…196 统一审计保留并成为唯一写入点** |
 | [0019](ADR-0019-local-full-privilege-shell.md) | 放弃 Agent 线，做全权限本地 shell | 0.81.0 | **Accepted** | 删 Agent / Sandbox / 协议；Raku 源码直接 EVAL、`!` 直接起进程；**不设权限闸门**；审计保留 |
+| [0020](ADR-0020-policy-slim.md) | Policy 只留有执行点的字段 | 0.82.0 | **Accepted** | 7 → 3（profile / allow-source / root）；删 allow-exec / read-only / allow-ops / limits —— 无执行点的声明就是牌子 |
 
 ## 2. 决策演变链
 

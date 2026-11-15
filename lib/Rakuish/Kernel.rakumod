@@ -25,22 +25,27 @@ class X::Rakuish::Kernel::Denied is Exception is export {
     method message(--> Str) { $!detail }
 }
 
-# ── Policy：这一条请求允许做什么 ────────────────────────────────────
-# profile 只是**标签**（local / agent / analyst），真正的判定只看字段。
-# 这样加新 profile 不需要在 Kernel 里写 when 分支 —— 少一处漂移点。
+# ── Policy：这一条请求以什么身份执行 ────────────────────────────────
+# 0.82.0 / ADR-0020：**只保留有执行点的字段**。
+#
+# 0.76 的 Policy 有七个字段，但 Agent 线删除（0.81.0）后逐个核对执行点：
+#   · allow-source —— Kernel 里真的拦（唯一闸门）
+#   · root         —— narrow 时真的校验包含关系
+#   · profile      —— 只进审计与 describe，是标签
+#   · allow-exec   —— **没有执行点**：`!` / Sys.exec 从不查它
+#   · read-only    —— **没有执行点**：Sys 的写操作从不查它
+#   · allow-ops    —— 只影响 op 通道，而 op 通道只剩 capabilities
+#   · limits       —— **没有执行点**：没有任何读取者
+# 后四个留着就是「牌子」—— 声明禁止、实际放行，正是 ADR-0019 拒绝的东西。
+# 拆掉它们比留着更诚实：能力清单只写真的能执行的判定。
 class Policy is export {
-    has Str  $.profile    = 'local';
-    has Bool $.allow-source = True;    # 能否执行任意 Raku 源码
-    has Bool $.allow-exec   = True;    # 能否起外部进程
-    has Bool $.read-only    = False;   # 能否写文件
-    has      $.root;                   # 沙箱根（Any = 不限制）
-    has      @.allow-ops;              # 空 = 不按 op 名限制
-    has Hash $.limits = {};            # bytes / timeout-ms 等上限
+    has Str  $.profile    = 'local';   # 标签：local / analyst，只影响日志
+    has Bool $.allow-source = True;    # 唯一被执行判定的字段
+    has      $.root;                   # 可收窄的执行根（Any = 不限制）
 
     method describe(--> Str) {
         my Str $r = $!root.defined ?? $!root.Str !! '(不限制)';
-        "profile={$!profile} source={$!allow-source.Int} "
-        ~ "exec={$!allow-exec.Int} read-only={$!read-only.Int} root=$r";
+        "profile={$!profile} source={$!allow-source.Int} root=$r";
     }
 
     # 收紧：`$inner` 是前端传来的策略，只能比 self 更严。
@@ -57,27 +62,11 @@ class Policy is export {
             }
             $root = $inner.root;   # 更窄（或内核本来不限制）
         }
-        # limits 合并：内层的同名键覆盖外层（只收紧不全集，具体语义留给
-        # 执行方按 op 解释；这里不做数值比较，避免替调用方猜意图）。
-        my %lim = $!limits.Hash;
-        %lim{$_} = $inner.limits{$_} for $inner.limits.keys;
-
-        my @ops;
-        if @!allow-ops.elems && $inner.allow-ops.elems {
-            @ops = @!allow-ops.grep({ my $n = $^op; $inner.allow-ops.first({ $_ eq $n }).defined }).List;
-        }
-        elsif @!allow-ops.elems { @ops = @!allow-ops.List }
-        elsif $inner.allow-ops.elems { @ops = $inner.allow-ops.List }
-
         Policy.new(
             # profile 取内层：它是「这次请求以谁的身份」的标签，只影响日志。
             :profile($inner.profile),
             :allow-source($!allow-source && $inner.allow-source),
-            :allow-exec($!allow-exec && $inner.allow-exec),
-            :read-only($!read-only || $inner.read-only),
             :$root,
-            :@ops,
-            :limits(%lim),
         );
     }
 }
@@ -159,7 +148,7 @@ class Rakuish::Kernel is export {
                 default {
                     .Bool;
                     $denied = True;
-                    $r = self!deny('策略越界: ' ~ .message, $req);
+                    $r = self!deny('策略越界: ' ~ .message);
                 }
             }
             $eff = $req.policy.defined
@@ -171,7 +160,7 @@ class Rakuish::Kernel is export {
         $r = do given $req.kind {
             when 'source' {
                 if !$eff.allow-source {
-                    self!deny("该策略不允许执行源码（{$eff.describe}）", $req);
+                    self!deny("该策略不允许执行源码（{$eff.describe}）");
                 }
                 else {
                     # payload 必须是文本。非 Str 不猜、不 stringify 任意对象：
@@ -199,14 +188,9 @@ class Rakuish::Kernel is export {
                 }
                 else {
                     my Str $name = $req.payload<op>.Str;
-                    # allow-ops 为空 = 不按名字限制（与 Policy.narrow 的交集语义一致）。
-                    my @allowed = @($eff.allow-ops);
-                    if @allowed.elems && !@allowed.first({ $_.Str eq $name }).defined {
-                        self!deny("该策略不允许 op: $name", $req);
-                    }
-                    else {
-                        self!run-op($name, $req.payload);
-                    }
+                    # 0.82.0：不再有 allow-ops 过滤 —— op 通道只剩 capabilities
+                    # 一个 op，名字级的白名单没有可挡的对象（ADR-0020）。
+                    self!run-op($name, $req.payload);
                 }
             }
             default {
@@ -242,8 +226,8 @@ class Rakuish::Kernel is export {
         %c<request-kinds> = <source op>.List;
         %c<ops>           = <capabilities>.List;
         %c<profiles>      = <local analyst>.List;  # agent 档随 Agent 线删除
-        %c<policy-fields> = <profile allow-source allow-exec read-only root
-                             allow-ops limits>.List;
+        # 只列 Policy 上真的存在的字段（0.82.0 拆掉四个无执行点的字段）。
+        %c<policy-fields> = <profile allow-source root>.List;
         %c
     }
 
@@ -261,7 +245,9 @@ class Rakuish::Kernel is export {
 
     # 只造 Result，不记录：记录统一在 execute 的 LEAVE 里做一次，
     # 否则「拒绝」会记两条（0.76 开发中踩过，靠 t/35 的 trail 计数发现）。
-    method !deny(Str $why, Request $req --> Result) {
+    # 0.82.0：去掉没人用的 `$req` 形参 —— 拒绝原因已经带在消息里，
+    # 记录点在 LEAVE，不需要在这里回看请求。
+    method !deny(Str $why --> Result) {
         Result.new(:!ok, :code(403), :op<kernel>, :err($why));
     }
 

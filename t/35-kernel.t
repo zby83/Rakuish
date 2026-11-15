@@ -19,11 +19,17 @@ is $req.describe.contains('kind=source'), True, 'Request.describe 含 kind';
 
 my $local = Policy.new;
 ok $local.allow-source, '默认策略允许源码';
-ok $local.allow-exec, '默认策略允许起进程';
-nok $local.read-only, '默认策略非只读';
 nok $local.root.defined, '默认策略 root 不限制';
 is $local.profile, 'local', '默认 profile=local';
 is $local.describe.contains('profile=local'), True, 'Policy.describe 可读';
+
+# 0.82.0 / ADR-0020：没有执行点的字段已拆掉，不再用「牌子」声明权限。
+# 断言用 ^can（方法是否真的不存在），而不是「值为 False」——
+# 后者会让字段被重新加回来时测试仍然通过。
+nok $local.^can('allow-exec'), 'allow-exec 已拆（无执行点）';
+nok $local.^can('read-only'),  'read-only 已拆（无执行点）';
+nok $local.^can('allow-ops'),  'allow-ops 已拆（op 通道只剩 capabilities）';
+nok $local.^can('limits'),     'limits 已拆（无读取者）';
 
 # ── 2. source 通道：与 eval-line 逐字段对账 ───────────────────────
 # 两边各自一个 Session（同一份代码、同一 cwd），避免 index/Out 互相干扰。

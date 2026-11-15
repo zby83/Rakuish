@@ -841,12 +841,15 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
   「经 Kernel」两条路径上 `ok/code/op/out/err/value` 必须逐字段相同，
   `Out[n]` 编号也必须同步（`t/35` 十个样本对账）。
 
-**V-183**：`Policy` 由内核强制执行，**前端只能收窄**（0.76.0）：
+**V-183**：`Policy` 由内核强制执行，**前端只能收窄**（0.76.0；0.82.0 收敛，ADR-0020）：
 
-- 字段：`allow-source` / `allow-exec`（内外**与**）、`read-only`（内外**或**）、
-  `root`（更窄者胜；越界直接 403）、`allow-ops`（都非空取交集）、
-  `limits`（内层同名键覆盖）。
-- `profile` 只是**日志标签**（`local` / `agent` / `analyst`），不参与判定 ——
+- 字段**只有三个**（0.82.0 起）：
+  `allow-source`（内外**与**）、`root`（更窄者胜；越界直接 403）、
+  `profile`（标签）。
+- 0.76 的 `allow-exec` / `read-only` / `allow-ops` / `limits` **已删除**：
+  全仓库没有任何执行点读取它们，留着就是「声明禁止、实际放行」的牌子
+  （ADR-0019 的同一把尺子，见 V-205）。
+- `profile` 只是**日志标签**（`local` / `analyst`），不参与判定 ——
   加新 profile 不该在 Kernel 里加 `when` 分支。
 - `root` 的包含判断是**词法**的（绝对化 + 分隔符边界 + Windows 小写化），
   不用 `IO::Path.contains`（它按真实路径解析，路径不存在即返回 False，
@@ -945,6 +948,8 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
 - 0.78 只开 `capabilities`（不碰文件、不起进程、不执行源码）；其余 `501`
   且错误信息写明原因与计划版本。**不允许出现第二个含糊的空成功**。
 - `Policy.allow-ops` **先于** 501 判定：不在名单里 → `403`。
+  **0.82.0 撤销**：该字段已删（V-205 / ADR-0020）—— op 通道只剩
+  `capabilities`，名字级白名单没有可挡的对象，直接按下面的 501 规则处理。
 - Agent 的每条回复附加 `display`（同 V-184 形状）；请求可选 `format`。
   **附加字段不得改变既有键语义**：`ok`/`code`/`value`/`out`/`err` 一字未改，
   老客户端忽略 `display` 即可。失败回复（401/403/504/400）同样带 `display`，
@@ -1069,6 +1074,8 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
 - **不存在** `allow-exec` / `allowlist` / `allow-code-exec` / `allow-sql` 这类开关。
   删掉而不是默认关：留一个默认关闭的开关，等于承认「打开就安全」，那正是
   ADR-0018 / ADR-0019 反复否掉的「牌子」。
+- 注：0.81.0 时 `Policy` 上还留着 `allow-exec` / `read-only` 两个**无执行点**
+  的字段（声明禁止、实际放行），0.82.0 已按 V-205 删除。
 - 因而 V-503（无 eval op）与 V-604 / V-607（exec 白名单、代码执行闸门）
   失去适用对象，已撤销（见 §6.1）。
 
@@ -1083,6 +1090,17 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
 `X::Rakuish::Bound` 原名 `X::Rakuish::Sandbox`，0.81.0 改名 —— 全权限之后
 再叫 Sandbox 就是误导。**这三条都不构成安全隔离**：同一用户能做的事，
 Rakuish 里都能做，这是设计目标而不是缺口。
+
+**V-205**：**一个策略字段要么有执行点，要么不许存在**（0.82.0 / ADR-0020）。
+
+- 判据：`Policy` 的每个字段必须在 `lib/` 里至少有一处**判定语句**读取它，
+  且该判定能改变 `Result`（拒绝 / 收窄 / 越界 403）。
+- 做不到就不要加字段。需要「记录意图」时用 `profile` 标签，
+  不要用布尔开关 —— 布尔开关会被读成保护承诺。
+- 推论：`allow-exec` / `read-only` / `allow-ops` / `limits` 已于 0.82.0 删除；
+  `capabilities.policy-fields` 只报 `<profile allow-source root>`。
+- 护栏：`t/35` 用 `^can` 断言这四个方法**不存在**。不用「值为 False」——
+  字段被加回来且默认为假值时那种断言仍然通过，等于没有护栏。
 
 ---
 

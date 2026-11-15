@@ -124,16 +124,16 @@ is $np.code, 2, 'op 的 payload 必须是 Hash';
 my $nm = $kb.execute(Request.new(:kind<op>, :payload(%())));
 is $nm.code, 2, 'op 缺少 payload<op> → 2';
 
-# allow-ops 收紧：只放行 capabilities 时，别的 op 一律 403 而不是 501。
-my $kb2 = Rakuish::Kernel.new(
-    :session(Rakuish::REPL::Session.new),
-    :policy(Policy.new(:allow-ops(<capabilities>))));
-my $blocked = $kb2.execute(Request.new(
-    :kind<op>, :payload(%(op => 'exec'))));
-is $blocked.code, 403, '不在 allow-ops 里的 op → 403';
-ok $kb2.execute(Request.new(
-    :kind<op>, :payload(%(op => 'capabilities')))).ok,
-    'allow-ops 里有的仍可执行';
+# 0.82.0 / ADR-0020：allow-ops 已拆 —— op 通道只剩 capabilities，名字级白名单
+# 没有可挡的对象。这里改断言「capabilities 自报的字段清单」与 Policy 一致，
+# 防止文档与实现再次漂移（以前 policy-fields 列了四个没有执行点的字段）。
+my %fields = $cap.value<policy-fields>.Set;
+is %fields.elems, 3, 'policy-fields 只报 3 个字段';
+ok %fields<allow-source>, 'policy-fields 含 allow-source';
+ok %fields<root>, 'policy-fields 含 root';
+ok %fields<profile>, 'policy-fields 含 profile';
+nok %fields<allow-exec>, 'policy-fields 不再含 allow-exec';
+nok %fields<limits>, 'policy-fields 不再含 limits';
 
 # ── 五、Agent display 已随 Agent 线删除（0.81.0 / ADR-0019）──────────
 # Display::Bundle 本身是本机能力：Session 渲染、`-e`、脚本都在用，
