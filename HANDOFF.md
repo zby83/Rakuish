@@ -1,6 +1,6 @@
 # Rakuish 交接文档
 
-- **版本**：`0.80.3`（API v3）
+- **版本**：`0.80.4`（API v3）
 - **日期**：2026-11-15
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → [`docs/ADR-0002-agent-serve.md`](docs/ADR-0002-agent-serve.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
@@ -21,7 +21,7 @@ Rakuish 是一个 **Raku 原生的命令、脚本与数据环境**：
 
 ---
 
-## 2. 当前基线（0.80.3）
+## 2. 当前基线（0.80.4）
 
 ```bash
 git clone <repo>
@@ -30,7 +30,7 @@ raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # Linux / WSL 全套
 bash tools/ci.sh             # 平台无关 CI 入口 → tmp/ci-report.txt
 zef install . --force-install
-rakuish --version            # 0.80.3
+rakuish --version            # 0.80.4
 git tag --list 'v0.[78]*'    # v0.80.0 已打（0.80.1 起每版打 tag）
 ```
 
@@ -457,7 +457,7 @@ zef install . --force-install
 | op 通道 | 0.78.0：`kind=op` 只开 `capabilities`（V-186 / ADR-0016 §6）；0.79.0 起 Agent 侧另有 `cancel` | 文件/进程类 op 仍 501；**Agent 前端仍走自己的 `!dispatch`**，两者未合并；Sandbox 内部的 root 越界仍报 500 而不是 403（`try-op` 统一兜底，属既有语义，未在本版改动） |
 | 统一审计 | 0.80.0：`Rakuish::Audit` 唯一写入函数（V-194…V-196 / ADR-0018），默认落盘、`RAKUISH_AUDIT` 覆盖、`RAKUISH_NO_AUDIT` 关闭；`t/40` | **不防篡改**（同用户可写日志文件）、**不是事前阻止**；`Audit` / `log-line` / `trail` / `display` 四者刻意不合并 |
 | 发布工程 | 0.80.1：`v0.80.0` tag、`tools/ci.sh` 双平台实测、清 `v/` 与 2 个测试残留、修 `HANDOFF` 日期 / `PROPOSAL` 状态 / 三份自审定位、补 `ADR-INDEX.md` 与 `CI.md` | **云端 CI 自动触发未启用**（Gitee Go 需网页端开通 + 构建机预装 Rakudo）；真 PTY / ConPTY / `zef install` 仍按 §9 验收清单手工跑；**拿真实任务用一两周**尚未开始 |
-| §6 方向议题（权限交给系统 + 常驻引擎） | 0.80.2 **重开**、0.80.3 **第二层验证完成**：两条最小探针已实测（`docs/PROBE-2026-11-15-persistent-engine.md`、`tools/probe/`）——本机 REPL 本就不构造 Sandbox 且 root 已是 `/`；rakupp 5.6.3 的跨 eval `my` 存活已由 C ABI 与 Raku NativeCall 双路径确证 | **结论待定、V-906 未改**；0.80.3 已证 34/34 模块加载、双引擎一格逐字节一致，但全套件 27/42、并发 `rk_eval` SIGSEGV，主要成本在 `Proc::Async`/`:pty`/原生扩展（`docs/PROBE-2026-11-16-rakupp-integration.md`）；一进程一 live 解释器与 Agent 每连接模型在 ABI 层不能共存；Windows 侧 rakupp 构建未测 |
+| §6 方向议题（权限交给系统 + 常驻引擎） | 0.80.2 **重开**、0.80.3 **第二层验证**、0.80.4 **第三层归因**：两条最小探针已实测（`docs/PROBE-2026-11-15-persistent-engine.md`、`tools/probe/`）——本机 REPL 本就不构造 Sandbox 且 root 已是 `/`；rakupp 5.6.3 的跨 eval `my` 存活已由 C ABI 与 Raku NativeCall 双路径确证 | **结论待定、V-906 未改**；0.80.3 已证 34/34 模块加载、双引擎一格逐字节一致，但全套件 27/42、并发 `rk_eval` SIGSEGV，0.80.4 在副本里只改两处（`Sys::Proc.spawn` 的 tap→Channel、`Sys.%.env` 的 TWEAK 复制）即 27→30/42，剩余 12 个失败分七类：四类可绕过（A 通道 / B 环境共享 / C spawn 失败 / F 报错形态），三类不行（D `:pty` 未实现、E `CPointer` repr out 参数、G async accept 收尾）（`docs/PROBE-2026-11-16-rakupp-adaptation.md`）；**理论上限 36/42，剩下 6 个卡在 `:pty` 与 async socket**；一进程一 live 解释器与 Agent 每连接模型在 ABI 层不能共存；Windows 侧 rakupp 构建未测 |
 | 流式 / 取消 | 0.79.0：`stream` 只对 `exec` 生效（V-190…V-193 / ADR-0017），帧 `start`→`chunk`*→`end`；`cancel` 只停 `exec`（137），其余 op 明确 409 | **0.79.2 / V-607 后默认配置下没有作用对象**：`STREAM-OPS = <exec>` 而 `exec` 默认 403 ⇒ 默认 `stream` 不发帧、`cancel` 恒 409，只有显式 `--allow-code-exec --allow-exec` 的 profile 可用（0.80.1 补登记，SPEC §3.11 / ADR-INDEX §3）；**非 cancel 请求仍串行执行**（顺序契约优先，没做请求并发）；`sql_query` / `pty_exec` 不流式；`max-output` 是帧预算，超限只停发不收回；取消只杀直接子进程（与 V-159 同边界，不承诺孙进程） |
 | `tty-exec` 的 termios | 0.72.4 交接前快照、正常路径与 `LEAVE` 幂等恢复（V-174 / ADR-0009 §0） | 整份配置恢复、不猜测子进程改了哪些位；Windows 的 `GetConsoleMode` 分支 0.72.5 已在真 ConPTY 与 conhost 下实测（`tools/tty-termios-win.py`），vim / less 自身的恢复时序仍需人工 |
 | SQL 补全形态 | 0.71 `q[...]` 与 `sql =>` / `:sql(`（V-169 / ADR-0008） | 不识别 `qq` / `Q` / heredoc / 嵌套 `q[]`；仍无 SQL AST；别名是词法启发式 |

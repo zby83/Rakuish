@@ -7,9 +7,11 @@
 | ① | 本机 REPL 到底依不依赖 `Rakuish::Sandbox`？撤掉应用层安全壳的真实改动面有多大？ | `sandbox-short-circuit.sh` |
 | ② | rakupp 的 C ABI 里，两次 `rk_eval` 之间 `my` 是否真存活？Raku 侧能否直接调？ | `rakupp-session.c` / `rakupp-session.raku` |
 | 第二层 | Rakuish 能不能真的跑在 rakupp 上？ | `rakupp-modules.sh`、`rakupp-cell.raku`、`rakupp-integration.raku`、`rakupp-callback.raku`、`rakupp-io.c`、`rakupp-suite.sh` |
+| 第三层 | 15 个失败文件里，哪些是「改几行就能绕过」，哪些是「引擎真没有」？ | `rakupp-diff.raku`、`rakupp-adapt.sh` |
 
-结论与全部实测数据见 [`docs/PROBE-2026-11-15-persistent-engine.md`](../../docs/PROBE-2026-11-15-persistent-engine.md)
-与 [`docs/PROBE-2026-11-16-rakupp-integration.md`](../../docs/PROBE-2026-11-16-rakupp-integration.md)。
+结论与全部实测数据见 [`docs/PROBE-2026-11-15-persistent-engine.md`](../../docs/PROBE-2026-11-15-persistent-engine.md)、
+[`docs/PROBE-2026-11-16-rakupp-integration.md`](../../docs/PROBE-2026-11-16-rakupp-integration.md)
+与 [`docs/PROBE-2026-11-16-rakupp-adaptation.md`](../../docs/PROBE-2026-11-16-rakupp-adaptation.md)。
 **本目录不参与构建、不被 `t/*.t` 收集、不进 `META6.provides`、不改产品代码。**
 
 ## 环境
@@ -57,6 +59,14 @@ g++ -O0 -I"$H/include" -o /tmp/rk-io tools/probe/rakupp-io.c \
 raku -Ilib tools/probe/rakupp-callback.raku callback
 raku -Ilib tools/probe/rakupp-callback.raku threads    # 预期 SIGSEGV(139)
 bash tools/probe/rakupp-suite.sh                   # 全 42 文件兼容率
+
+# 第三层：差异复现（同一份脚本在两个引擎上各跑一次，逐行 diff）
+raku   -Ilib tools/probe/rakupp-diff.raku          # MoarVM 基线
+rakupp -Ilib tools/probe/rakupp-diff.raku          # rakupp
+
+# 第三层：适配实验（副本里只改两处，再跑全套件）
+bash tools/probe/rakupp-adapt.sh                   # → ADAPT-SUMMARY
+bash tools/probe/rakupp-adapt.sh --keep            # 保留 tmp/probe-adapt
 ```
 
 `sandbox-short-circuit.sh` 输出 `PROBE|用例|rc=|首行`，两种模式逐行对照即可。
@@ -73,8 +83,11 @@ bash tools/probe/rakupp-suite.sh                   # 全 42 文件兼容率
   多线程回调、JIT 行为、Windows 构建。这些是「能不能接进 Rakuish」的下一层问题。
 - **`RkConfig.sandbox` 不是 OS 隔离**：头文件原话 "Only the Raku code is confined,
   not your process"，且是进程级单向开关。它不能替代 V-607，也不能用来跑不可信源码。
-- 第二层全套件用 rakupp CLI 5.8.0 跑出 **27/42 通过**；失败集中在
-  `Proc::Async` / `:pty` / DB::SQLite 原生扩展与编译器错误消息措辞，
-  详见第二篇报告 §3。这不等于「Rakuish 可以换引擎」。
+- 第二层全套件用 rakupp CLI 5.8.0 跑出 **27/42 通过**；第三层在副本里只改
+  `Sys::Proc.spawn`（tap→Channel）与 `Sys.%.env`（TWEAK 复制）两处，
+  升到 **30/42**、ok 行 1856→1980。剩余 12 个失败分七类，详见第三篇报告 §3。
+  **这不等于「Rakuish 可以换引擎」**：其中 `:pty` 与 async accept 收尾是
+  引擎硬缺口，而这两项恰是 shell / REPL 工作台的核心能力。
+- 第三层的两处改动**只在副本里验证**，没有合入主干；MoarVM 侧未做回归。
 - 探针不承诺实施。《愿景溯源》§6 的两个判断仍待用户决定；要不要重开 V-906、
   写新 ADR，是议题而不是本目录的结论。

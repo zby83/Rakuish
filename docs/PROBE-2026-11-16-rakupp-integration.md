@@ -145,7 +145,7 @@ SUMMARY|files=42|pass=27|fail=15|ok_lines=1856
 |---|---|---|
 | `Proc::Async` / `:pty` / TTY 信号 | `03, 26, 27, 28, 29, 30, 39`，以及 `06` 尾段 | `t/29`「本机 Rakudo 的 :pty 能力探测通过」失败；`t/03` stdout 中文 / stderr 分离 / env 下传失败；`t/06` 跑到 80 个 ok 后 `exec` 的 `out` 变 `Any`，`No such method 'trim'` |
 | DB::SQLite **原生扩展** | `13, 20, 25` | `DB::SQLite::Error: bad parameter or other API misuse` @ `sqlite3_open_v2` —— NativeCall 到宿主 site 库在 rakupp 下不通 |
-| 引擎错误消息措辞 | `07` | `not ok 34 - 失败原因是 Raku 未声明例程，而非 shell 找不到命令`。Rakuish 的 `classify-error` 靠**消息关键词**分类（0.75 的设计），换引擎即失效 |
+| 未声明例程的**报告形态** | `07`（及 `05` 1 条） | `not ok 34`。**0.80.4 更正**：五类错误的消息正文逐字相同，真正的差异只有「只报一个」与 `Undeclared`→`Undefined` 用词；Rakuish 用 `do { }` 包装求值时 rakupp 只报参数位置那个。详见 [`PROBE-2026-11-16-rakupp-adaptation.md`](PROBE-2026-11-16-rakupp-adaptation.md) §3 F |
 | 会话 / DSL 分词与入口细节 | `02, 04, 05, 07` 部分 | 多为上面三类的连带，未逐条做等价实现比对 |
 
 ⚠ 注意 `t/12`（DuckDB 路径）、`t/20` 里 DuckDB 用例是 **SKIP**（依赖未装），
@@ -172,8 +172,13 @@ SUMMARY|files=42|pass=27|fail=15|ok_lines=1856
 
 ## 5. 明确未测
 
-- 15 个失败文件里「引擎语义差异」与「宿主环境缺失」的逐条等价实现比对
-  （本报告只做归因，没做修复或适配）。
+> **2026-11-16 更新（0.80.4）**：第一条已由第三层完成，见
+> [`PROBE-2026-11-16-rakupp-adaptation.md`](PROBE-2026-11-16-rakupp-adaptation.md)。
+> 下文原文保留以记录当时的边界。
+
+- ~~15 个失败文件里「引擎语义差异」与「宿主环境缺失」的逐条等价实现比对
+  （本报告只做归因，没做修复或适配）。~~ → **0.80.4 已做**：七类归因、四类可绕过、
+  副本验证 27→30/42，理论上限 36/42。
 - 常驻 mainline scope 下的**副作用重放 / 失败回滚 / `EVAL` 嵌套**语义。
 - `Terminal::LineEditor` 在**真 TTY** 下的交互（双引擎一格是无 TTY 的管道式调用）。
 - 长时间运行的内存增长（只测了 1000 次 eval）、JIT、`rk_install` host sub、
@@ -182,6 +187,10 @@ SUMMARY|files=42|pass=27|fail=15|ok_lines=1856
 - rakupp 5.8.0 与 5.6.3 之间除 C ABI 最小路径外的差异。
 
 ## 6. 议题状态与下一步
+
+> **2026-11-16 更新（0.80.4）**：§6 表格里的选项 ① 已完成。
+
+
 
 **判断 B 的技术可行性已从「待验证」变成「可行，但代价清楚」**；
 判断 A 的结论（第一篇 §2.3）不变。`SPEC V-906` **仍未改**，

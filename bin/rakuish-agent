@@ -23,7 +23,7 @@ use Rakuish::Agent::Worker;
 use Rakuish::Audit;
 use Rakuish::Sys;
 
-my constant VERSION = '0.80.3';   # 与 META6.json 同步
+my constant VERSION = '0.80.4';   # 与 META6.json 同步
 
 my constant AGENT-OPTIONS = <
     root token allow db engine max-rows sql-timeout-ms request-timeout-ms
