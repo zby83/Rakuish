@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**0.91.0**（API v3）
+适用版本：**0.92.0**（API v3）
 
 本文是使用手册；规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
 [`HANDOFF.md`](../HANDOFF.md)。Rakuish 不是 bash 兼容层：**命令是 Raku，
@@ -969,11 +969,18 @@ ls --json .
 explore
 ```
 
-**在交互式 REPL 里不分页**（0.89 的已知缺口）：求值在引擎子进程里，它的
-stdout 是协议管道，分页器判的是 `live-out` 而不是 `tty`，所以 `explore`
-直接把整份文本作为结果返回，不会出现 `-- more --`。父进程接管分页尚未做。
-`RAKUISH_PAGER=never` 仍可强制非交互；`-e` / 脚本里如果 stdout 就是终端，
-进程内路径仍会照旧分页。
+分页在**父进程**做（0.92 / ADR-0027）：引擎把整份文本作为 `Result.out` 交回来，
+父进程按终端高度切页，用真 stdin 等一个回车。按 `Enter` 下一页，`q` 退出（剩余
+行不打印）；读键期间 Ctrl-C 等于停下来。
+
+```text
+RAKUISH_PAGER=auto      # 默认：只给 explore 分页
+RAKUISH_PAGER=always    # 任何超过一页的结果都分页（cat / ls -R 也算）
+RAKUISH_PAGER=never     # 一律不分页
+```
+
+默认只给 `explore`：`cat` 大文件、`ls -R` 的契约是「给全」，分页该是显式请求。
+非 TTY（管道 / `-e` / 脚本 / 重定向）永不分页。
 
 ### Parquet 与大结果（0.64）
 
@@ -1415,13 +1422,16 @@ zef install . --force-install
 
 ### `explore` 没有分页（`-- more --` 看不到）
 
-不是 bug，是当前架构的缺口：分页要往**真 stdout** 写、再读**真 stdin**，
-而交互式 REPL 的求值在引擎子进程里，两个流都是协议管道。于是整份内容
-一次性作为结果返回。非 TTY 本来就直接返回全文。要强制关闭交互：
+0.92 起分页在父进程做，出现不了通常是这几种情况：
 
-```text
-RAKUISH_PAGER=never
-```
+- **输出没超过一页**：rows − 2 行以内不分页，这是正常的；
+- **不是 `explore`**：默认 `auto` 只给 `explore` 分页，`cat` / `ls -R` 永远给全；
+  想要「什么都分页」用 `RAKUISH_PAGER=always`；
+- **非 TTY**：管道、`-e`、脚本、重定向一律不分页；
+- 显式关掉了：`RAKUISH_PAGER=never`（`off` / `0` / `no` 同义）。
+
+翻页没反应（回车被吞）说明终端模式没交还 —— 那是要修的问题，先确认
+`rakuish` 不是跑在 `winpty` / 非交互封装里。
 
 ### 引擎反复重启 / 启动失败
 
@@ -1487,6 +1497,9 @@ tty-exec('rakupp') / ! --tty rakupp
 # 引擎 / 快照（0.83–0.85）
 Ctrl-C 求值中 → op=interrupted / code=130（自动重启 + 快照恢复）
 RAKUISH_SNAPSHOT / RAKUISH_NO_SNAPSHOT / RAKUISH_SNAPSHOT_MAX
+
+# 分页（0.92）
+RAKUISH_PAGER=auto|always|never      # explore 默认分页；always 覆盖所有超一页输出
 
 # 流式与启动层（0.90）
 ! --capture cmd / ! --timeout-ms N cmd / ! --no-timeout cmd

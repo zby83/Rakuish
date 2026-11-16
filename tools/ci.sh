@@ -59,28 +59,53 @@ else
     rc=$?
 fi
 
-# ── 真终端层：Ctrl-C 中断 ────────────────────────────────────────
+# ── 真终端层：Ctrl-C 中断 + 前端分页（0.92）──────────────────────
+# 两个探针各测一条真终端契约，合起来算一个 console 状态：任一失败即 fail，
+# 至少一个通过即 pass，全都 skip 才是 skip。日志按探针分段写，失败时能看出
+# 是哪一条挂的。
 console_log=tmp/console.log
+: > "$console_log"
+console_pass=0
+console_fail=0
+console_skip=0
 console=skip
+
+run_probe() {                       # $1 = 命令行（含参数），$2 = 脚本路径
+    [ -f "$2" ] || return 0
+    echo "=== $2 ===" >> "$console_log"
+    # shellcheck disable=SC2086
+    $1 >> "$console_log" 2>&1
+    case $? in
+        0) console_pass=$((console_pass + 1)) ;;
+        2) console_skip=$((console_skip + 1)) ;;
+        *) console_fail=$((console_fail + 1)) ;;
+    esac
+}
+
 if [ "$platform" = windows ]; then
     probe_py="$(command -v python || command -v py || true)"
-    probe_cmd="python tools/ctrl-c-win.py"
-    probe_script=tools/ctrl-c-win.py
 else
     probe_py="$(command -v python3 || command -v python || true)"
-    probe_cmd="python3 tools/ctrl-c-posix.py"
-    probe_script=tools/ctrl-c-posix.py
 fi
-if [ -n "$probe_py" ] && [ -f "$probe_script" ]; then
-    # shellcheck disable=SC2086
-    $probe_cmd > "$console_log" 2>&1
-    case $? in
-        0) console=pass ;;
-        2) console=skip ;;
-        *) console=fail ;;
-    esac
+
+if [ -n "$probe_py" ]; then
+    if [ "$platform" = windows ]; then
+        run_probe "python tools/ctrl-c-win.py" tools/ctrl-c-win.py
+    else
+        run_probe "python3 tools/ctrl-c-posix.py" tools/ctrl-c-posix.py
+        # 分页只有 POSIX 探针：Windows 侧走 winpty，输入路径不同（见 docs/CI.md）
+        run_probe "python3 tools/pager-posix.py" tools/pager-posix.py
+    fi
 else
-    echo "SKIP: 找不到 python，真终端层未跑" > "$console_log"
+    echo "SKIP: 找不到 python，真终端层未跑" >> "$console_log"
+fi
+
+if [ "$console_fail" -gt 0 ]; then
+    console=fail
+elif [ "$console_pass" -gt 0 ]; then
+    console=pass
+elif [ "$console_skip" -gt 0 ]; then
+    console=skip
 fi
 
 not_ok="$(grep -cE '^not ok|^# Failed test|Result: FAIL|\[FAIL\]' "$runner_log" 2>/dev/null || true)"

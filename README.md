@@ -18,7 +18,7 @@ Raku 源码直接求值，`!` 直接起进程——同一用户能做的事，Ra
 > CSV 方言 / describe / 补全增强见 [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md)，
 > 交互式子进程 TTY 直通见 [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)，
 > 输入中断与 SQL 补全形态见 [`docs/ADR-0008-input-interrupt-sql-forms.md`](docs/ADR-0008-input-interrupt-sql-forms.md)，
-> 26 份 ADR 的决策索引见 [`docs/ADR-INDEX.md`](docs/ADR-INDEX.md)，
+> 27 份 ADR 的决策索引见 [`docs/ADR-INDEX.md`](docs/ADR-INDEX.md)，
 全权限 shell 后的策略收敛见 [`docs/ADR-0020-policy-slim.md`](docs/ADR-0020-policy-slim.md)，
 求值引擎子进程见 [`docs/ADR-0021-eval-worker.md`](docs/ADR-0021-eval-worker.md)，
 会话快照见 [`docs/ADR-0022-session-snapshot.md`](docs/ADR-0022-session-snapshot.md)，
@@ -26,6 +26,7 @@ Raku 源码直接求值，`!` 直接起进程——同一用户能做的事，Ra
 `!` 流式输出与超时见 [`docs/ADR-0024-exec-stream.md`](docs/ADR-0024-exec-stream.md)，
 启动文件 / prompt / `set -o` 见 [`docs/ADR-0025-startup-layer.md`](docs/ADR-0025-startup-layer.md)，
 结构化管道与 `stream` 见 [`docs/ADR-0026-structured-pipe.md`](docs/ADR-0026-structured-pipe.md)，
+前端分页见 [`docs/ADR-0027-frontend-pager.md`](docs/ADR-0027-frontend-pager.md)，
 > §6 方向（权限交给系统 + 常驻引擎）的两条探针报告见
 > [`docs/PROBE-2026-11-15-persistent-engine.md`](docs/PROBE-2026-11-15-persistent-engine.md)、
 > [`docs/PROBE-2026-11-16-rakupp-integration.md`](docs/PROBE-2026-11-16-rakupp-integration.md)、
@@ -35,7 +36,7 @@ Raku 源码直接求值，`!` 直接起进程——同一用户能做的事，Ra
 > 审计关闭状态见 [`docs/AUDIT-STATUS-2026-11-11.md`](docs/AUDIT-STATUS-2026-11-11.md)，
 > **完整使用手册见 [`docs/MANUAL.md`](docs/MANUAL.md)**。
 
-当前版本：**`0.91.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.92.0`**（以 `META6.json` 为准，`api = 3`）。
 本地复核：`bash tools/ci.sh`（套件 + 真终端两层，报告 `tmp/ci-report.txt`）；
 云端 CI 自动触发未启用，见 [`docs/CI.md`](docs/CI.md)。
 
@@ -453,7 +454,8 @@ ls --json .             # 产生 Table
 explore                 # 查看上一格
 ```
 
-TTY 下用 `Enter` 翻页、`q` 退出；`RAKUISH_PAGER=never` 可关闭交互分页。
+分页在**父进程**做（0.92 / ADR-0027）：TTY 下 `Enter` 翻页、`q` 退出；
+`RAKUISH_PAGER=auto`（默认，只给 `explore`）/ `always`（任何超一页输出）/ `never`。
 
 **Parquet 与大结果（0.64）**：
 

@@ -26,11 +26,12 @@ use Rakuish::Eval::Proxy;   # 0.83：引擎的 Session 形状门面
 use Rakuish::Result;          # Proxy 的 TTY 回传需要真正的 Result
 use Rakuish::Sys::Console;   # 0.77：Windows 控制台码页（中文输入/输出）
 use Rakuish::Sys::Term;      # 0.88：终端尺寸（POSIX ioctl / Windows CSBI）
+use Rakuish::Data::Pager;    # 0.92：前端分页（ADR-0027）
 use Rakuish::Audit;          # 0.80：每次操作一条的统一审计
 use Terminal::LineEditor;
 use Terminal::LineEditor::RawTerminalInput;
 
-my constant FALLBACK_VERSION = '0.91.0';   # 与 META6.json 同步（t/51 守护）
+my constant FALLBACK_VERSION = '0.92.0';   # 与 META6.json 同步（t/51 守护）
 
 # 0.80.0：**默认开启**的统一审计。落盘路径按
 #   RAKUISH_AUDIT 环境变量 → $*HOME/.rakuish/audit.jsonl → 纯内存（都不可用时）
@@ -179,6 +180,12 @@ sub help-text(--> Str) {
       Esc 进 normal · i/a/A/I/o/O 进 insert · h/l/w/b/0/$/x/dd/u · j/k 翻历史
       hint [输入行] 查询提示 · plugin list|load PATH|unload NAME|info NAME
       插件 = 返回 Command 对象（或 List）的本地 .rakumod/.raku；加载即执行本地代码
+
+    分页（0.92，ADR-0027）
+      explore 在交互式 REPL 里也分页了：Enter 下一页 / q 退出 / Ctrl-C 停下
+      RAKUISH_PAGER=auto      默认，只给 explore 分页
+      RAKUISH_PAGER=always    任何超过一页的结果都分页（cat 大文件也会停）
+      RAKUISH_PAGER=never     一律不分页
 
     数据工作台（0.67 / 0.68，ADR-0004 / ADR-0005）
       my $c = $db.cursor('select ...')  惰性分批：batches / take / close
@@ -439,6 +446,27 @@ my Int  $last-code = 0;
 my      $last-elapsed;
 my Bool $continuing = False;
 my Str  $hint-text = '';
+my Int  $term-rows = 0;      # 0.92：每格更新，分页按它算每页行数
+
+# 0.92.0 / ADR-0027：前端分页。
+# 引擎的 stdout 是协议管道，它自己没法分页（0.89 起 `explore` 在 worker 模式下
+# 从不分页）；0.92 把分页搬到父进程：引擎照旧把整份文本放 `Result.out`，
+# 父进程按终端高度切页、用真正的 stdin 等一个回车。
+# 只对 `explore`（RAKUISH_PAGER=always 时扩展到任何超过一页的结果）——
+# `cat` 大文件应该是「全给」，分页该是显式请求。
+sub page-result($r, Str $text, Bool :$tty, Int :$rows --> Bool) {
+    return False unless $text.chars;
+    my Str $mode = Rakuish::Data::Pager.mode(%*ENV<RAKUISH_PAGER> // '');
+    my $pager = Rakuish::Data::Pager.new;
+    return False unless $pager.wants-page(
+        :op($r.op), :lines($text.lines.elems),
+        :height($rows), :mode($mode), :tty($tty));
+    my &read-line = -> { $*OUT.flush; try { $*IN.get } };
+    my &emit-line = -> Str $line { say $line };
+    my Int $size = $pager.size-for-height($rows);
+    $pager.paginate($text, &read-line, &emit-line, :$size);
+    True;
+}
 
 loop {
     my Bool $color   = color-mode(conf('color', 'auto'), :tty($tty-out));
@@ -454,6 +482,7 @@ loop {
     if $sess.^can('set-size') {
         my %sz = $tty-out ?? term-size() !! %(cols => 0, rows => 0);
         $sess.set-size(:width(%sz<cols>.Int), :height(%sz<rows>.Int));
+        $term-rows = %sz<rows>.Int if %sz<rows>.Int > 0;
     }
     set-highlight($color);
 
@@ -567,7 +596,10 @@ loop {
     # log-line 内部会剥掉 SGR，日志恒为纯文本。
     $sess.log-line($line, $r, $text);
     if $text.chars {
-        $r.no-newline ?? print($text) !! say($text);
+        # 分页自己打印；返回 False 时仍走原来的路径（观感与 0.91 完全一致）。
+        unless page-result($r, $text, :tty($tty-out), :rows($term-rows)) {
+            $r.no-newline ?? print($text) !! say($text);
+        }
     }
     # 最常见的误用：把启动参数当 REPL 命令敲。这里不会为它开魔法分支
     # （输入一律按 Raku 求值），但值得给一句提示，省掉读栈回溯。
