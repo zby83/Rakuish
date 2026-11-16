@@ -33,6 +33,8 @@ use Rakuish::REPL::Hints;         # 上下文提示（纯函数）
 use Rakuish::REPL::Plugins;       # 显式本地 Raku 插件
 use Rakuish::REPL::SqlComplete;   # SQL 字符串上下文补全（ADR-0005，纯函数）
 use Rakuish::Incomplete;          # 纯 Raku 多行续行，设计 §5.1 允许复用
+use Rakuish::Audit;               # 0.84：快照路径用同一个 FNV 指纹
+use Rakuish::Snapshot;            # 0.84：会话快照（ADR-0022）
 use JSON::Fast;
 
 my class CapturingOut {
@@ -102,6 +104,14 @@ has Str $.accum is rw = '';      # 兼容旧字段；不再用于整份重 EVAL
 has Int $.shown is rw = 0;       # 已展示过的 stdout 长度（当前格）
 has %.state;                    # 跨格持久化的顶层 my/our/state 变量
 has @!decls;                    # 跨格持久化的纯 sub/class/use 声明
+
+# ── 会话快照（0.84.0 / ADR-0022）──────────────────────────────────────
+# 每格成功后把 `%!state` + `@!decls` 写到磁盘，崩溃重启时可以重放。
+# 快照只存**声明 + 纯值**：语句格不重放（`write` / `! rm` 幂等性不成立）。
+has Str  $.snapshot-path is rw = '';
+has Bool $.snapshot-on   is rw = True;
+has      %!restored;            # 最近一次恢复的摘要（给前端展示）
+has      @!restore-failed;      # 恢复失败的变量名
 has @!pending;                  # 多行续行缓冲
 has @!out;                      # 成功结果历史；Out[1] 是第一个成功格
 has %!hinted;                   # hints 去重：同一首词只提示一次
@@ -125,6 +135,7 @@ submethod TWEAK() {
     $!plugins = PluginManager.new unless $!plugins.defined;
     self!load-config;
     bind-session($!sys);
+    self!init-snapshot;
 }
 
 # ── 配置 / alias ─────────────────────────────────────────────────────
@@ -569,6 +580,124 @@ method !scan-cell(Str $src --> Hash) {
     %( code => $out, names => @names.unique.List );
 }
 
+# ── 会话快照（0.84.0 / ADR-0022）─────────────────────────────────────
+# 路径：RAKUISH_SNAPSHOT 显式指定 → $*HOME/.rakuish/session-<cwd指纹>.json
+# → 空（纯内存）。按 cwd 分文件是为了让不同项目的会话互不覆盖。
+method !init-snapshot(--> Nil) {
+    $!snapshot-on = !(%*ENV<RAKUISH_NO_SNAPSHOT> // '').Str.chars;
+    my Str $p = (%*ENV<RAKUISH_SNAPSHOT> // '').Str;
+    unless $p.chars {
+        my $home = try { $*HOME };
+        if $home.defined {
+            my $d = $home.add('.rakuish');
+            my Str $key = Rakuish::Audit::fingerprint($!sys.cwd.Str).substr(0, 12);
+            $p = $d.add("session-{$key}.json").Str;
+        }
+    }
+    $!snapshot-path = $p;
+    Nil
+}
+
+# 每格成功后调用。任何失败都吞掉：快照是**附加价值**，
+# 不能因为它写不出去就让求值失败。
+method save-snapshot(--> Nil) {
+    return unless $!snapshot-on && $!snapshot-path.chars;
+    my %snap = Rakuish::Snapshot::capture(
+        %!state, @!decls,
+        :cwd($!sys.cwd.Str),
+        :session('local'),
+        :rakuish(($?DISTRIBUTION.meta<version> // '').Str),
+    );
+    try { Rakuish::Snapshot::save(%snap, $!snapshot-path.IO) };
+    Nil
+}
+
+# 从快照恢复。只做两件事：把声明填回缓存、把纯值灌回 %!state。
+# 返回摘要 %( decls, vars, failed, saved-at )。
+#
+# 值必须**带着 prelude 一起 EVAL**：Raku 的 `EVAL` 定义的类型不会跨 EVAL
+# 存活（实测），所以 `Foo.new(...)` 单独求值只会得到「Undeclared routine」。
+method restore-snapshot(%snap --> Hash) {
+    my @decls = (%snap<decls> // []).List;
+    my %values = (%snap<state> // %{}).Hash;
+    return %( decls => 0, vars => 0, failed => ().List, 'saved-at' => '' )
+        unless @decls.elems || %values.elems;
+
+    my @srcs;
+    for @decls -> %d {
+        my Str $src = (%d<src> // '').Str;
+        next unless $src.chars;
+        @srcs.push($src);
+        @!decls.push(%(
+            key       => (%d<key>  // '').Str,
+            src       => $src,
+            name      => (%d<name> // '').Str,
+            'is-type' => ?(%d{'is-type'} // False),
+        ));
+    }
+
+    my Int $ok-vars = 0;
+    my @failed;
+    my @pairs;          # (name, raku)
+    for %values.kv -> $k, %c {
+        given (%c<kind> // '').Str {
+            when 'value' { @pairs.push(($k, (%c<raku> // '').Str)) }
+            when 'nil'   { %!state{$k} = Any; ++$ok-vars }
+            default      { %!state{$k} = Any; @failed.push($k) }
+        }
+    }
+
+    if @pairs.elems {
+        my Str $pre = @srcs.join("\n");
+        # 用户在会话里定义的类由本类的 EVAL 定义，`.raku` 会写成
+        # `Rakuish::REPL::Session::Foo.new(...)`。但声明源码是 `my class Foo`
+        # —— `my` 类型不以全名注册，直接用全名构造会「找不到类型」。
+        # 所以恢复前把本类前缀剥掉，让它按短名解析（同一 EVAL 块内可见）。
+        my Str $pkg = self.WHAT.^name ~ '::';
+        my Str $body = @pairs.map({ "'{.[0]}' => { .[1].subst($pkg, '', :g) }" }).join(",\n");
+        my $bag;
+        my Str $batch-err = '';
+        {
+            CATCH { default { $batch-err = .message } }
+            $bag = EVAL "no worries; do \{ $pre \n %( $body ) }";
+        }
+        if $bag.defined && $bag ~~ Hash {
+            for $bag.kv -> $k, $v { %!state{$k} = $v; ++$ok-vars }
+        }
+        else {
+            # 批量失败（某个值依赖恢复不回来的东西）就逐个来：
+            # 能救几个是几个，救不回的进 failed 列表。
+            for @pairs -> $p {
+                my $v;
+                {
+                    CATCH { default { } }
+                    $v = EVAL "no worries; do \{ $pre \n { $p[1].subst($pkg, '', :g) } }";
+                }
+                if $v.defined || $p[1] eq 'Any' {
+                    %!state{$p[0]} = $v;
+                    ++$ok-vars;
+                }
+                else {
+                    %!state{$p[0]} = Any;
+                    @failed.push($p[0]);
+                }
+            }
+        }
+    }
+
+    $!index = 0;
+    %!restored = %(
+        decls    => @srcs.elems,
+        vars     => $ok-vars,
+        failed   => @failed.List,
+        'saved-at' => (%snap{'saved-at'} // '').Str,
+    );
+    @!restore-failed = @failed.List;
+    %!restored;
+}
+
+method restored(--> Hash) { %!restored }
+
 method !state-alias(Str $name --> Str) {
     given $name.substr(0, 1) {
         when '$' { 'my ' ~ $name ~ ' := %STATE<' ~ $name ~ '>;' }
@@ -749,6 +878,9 @@ method !eval-raku(Str $src --> Result) {
         }
         $!accum = $src;
         $!index = $!index + 1;
+        # 0.84.0 / ADR-0022：成功格之后落一次快照。只在**成功**时写 ——
+        # 失败格没有改变可持久状态，写了反而会把上一份好快照冲掉。
+        self.save-snapshot;
         # 耗时由入口 note-timing() 统一记录（覆盖 shell / ! / Raku 三类格），
         # 这里不再重复推入，否则 perf 报表会出现双倍条目。
     }

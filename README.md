@@ -18,9 +18,10 @@ Raku 源码直接求值，`!` 直接起进程——同一用户能做的事，Ra
 > CSV 方言 / describe / 补全增强见 [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md)，
 > 交互式子进程 TTY 直通见 [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)，
 > 输入中断与 SQL 补全形态见 [`docs/ADR-0008-input-interrupt-sql-forms.md`](docs/ADR-0008-input-interrupt-sql-forms.md)，
-> 21 份 ADR 的决策索引见 [`docs/ADR-INDEX.md`](docs/ADR-INDEX.md)，
+> 22 份 ADR 的决策索引见 [`docs/ADR-INDEX.md`](docs/ADR-INDEX.md)，
 全权限 shell 后的策略收敛见 [`docs/ADR-0020-policy-slim.md`](docs/ADR-0020-policy-slim.md)，
 求值引擎子进程见 [`docs/ADR-0021-eval-worker.md`](docs/ADR-0021-eval-worker.md)，
+会话快照见 [`docs/ADR-0022-session-snapshot.md`](docs/ADR-0022-session-snapshot.md)，
 > §6 方向（权限交给系统 + 常驻引擎）的两条探针报告见
 > [`docs/PROBE-2026-11-15-persistent-engine.md`](docs/PROBE-2026-11-15-persistent-engine.md)、
 > [`docs/PROBE-2026-11-16-rakupp-integration.md`](docs/PROBE-2026-11-16-rakupp-integration.md)、
@@ -30,7 +31,7 @@ Raku 源码直接求值，`!` 直接起进程——同一用户能做的事，Ra
 > 审计关闭状态见 [`docs/AUDIT-STATUS-2026-11-11.md`](docs/AUDIT-STATUS-2026-11-11.md)，
 > **完整使用手册见 [`docs/MANUAL.md`](docs/MANUAL.md)**。
 
-当前版本：**`0.83.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.84.0`**（以 `META6.json` 为准，`api = 3`）。
 本地复核：`bash tools/ci.sh`（双平台实测，报告 `tmp/ci-report.txt`）；
 云端 CI 自动触发未启用，见 [`docs/CI.md`](docs/CI.md)。
 
@@ -242,8 +243,32 @@ REPL / `-e` / 脚本的 `root` 默认是文件系统根（Windows 为当前盘�
 ```
 
 边界：**求值中的硬中断还没做** —— 引擎卡在 `while 1 {}` 时父进程在等响应，
-Ctrl-C 仍无效（0.84 目标）。`! --tty` 由父进程执行（它持有终端），
+Ctrl-C 仍无效。`! --tty` 由父进程执行（它持有终端），
 管道 / `-e` / 脚本仍是进程内求值（没有「会话要继续」这回事）。
+
+#### 崩溃后能恢复什么（0.84）
+
+引擎每成功一格就把**声明 + 纯值**写进快照，崩溃重启时重放：
+
+```text
+引擎进程已退出（…）
+  · 已自动重启：REPL 本身没有退出，可以继续输入
+  · 已从快照恢复：1 条声明、3 个变量（2026-11-16T12:18:51）
+  · 无法恢复：$fn（连接 / 闭包 / 超大值，已置为 Any；重新赋值即可）
+  · 输入历史与配置仍在（它们在父进程侧）
+```
+
+| 能恢复 | 不能恢复 |
+|---|---|
+| 标量 / 集合 / DateTime / IO::Path / 枚举 | 数据库连接、文件句柄、进程 |
+| `sub` / `class` / `role` / `grammar` / `use` | 闭包（`sub { }`、`-> $x { }`） |
+| 属性可序列化的类实例 | 超过 1MB 的值 |
+
+**语句格不重放**：`write(...)` / `! rm` 这类副作用不会因为恢复再执行一次
+（恢复一次就多删一次文件，比丢状态更糟）。
+
+开关：`RAKUISH_NO_SNAPSHOT=1` 关闭（同时停掉读写），
+`RAKUISH_SNAPSHOT=<path>` 指定文件，默认 `$HOME/.rakuish/session-<cwd指纹>.json`。
 
 ---
 
@@ -639,8 +664,9 @@ lib/Rakuish/
   Eval.rakumod         引擎子进程父侧客户端：协议 / 崩溃检测 / 重启（0.83，ADR-0021）
   Eval/Server.rakumod  引擎子进程入口（完整 Session 住在这里）
   Eval/Proxy.rakumod   冒充 REPL::Session，让 Kernel 与审计不感知进程边界
+  Snapshot.rakumod     会话快照：可序列化判定 / 捕获 / 原子落盘（0.84，ADR-0022）
   Incomplete.rakumod   纯 Raku 的多行续行判定
-t/01…41                语义、入口、shell 观感、数据层、分页、界面与计时、Parquet、类型持久/glob、模态/hints/插件、Cursor、CSV、SQL 补全、CSV 方言、describe/补全增强、嵌套 REPL、Ctrl-C、PTY 捕获与能力探测、`tty-exec` 期间 SIGINT 归属与 termios 快照、进程组交接、结果着色与输入行高亮、选项补全与 doc/目录栈/日志、内核与策略、Windows 控制台编码、命令表与格记账、展示包、统一审计（双平台）
+t/01…42                语义、入口、shell 观感、数据层、分页、界面与计时、Parquet、类型持久/glob、模态/hints/插件、Cursor、CSV、SQL 补全、CSV 方言、describe/补全增强、嵌套 REPL、Ctrl-C、PTY 捕获与能力探测、`tty-exec` 期间 SIGINT 归属与 termios 快照、进程组交接、结果着色与输入行高亮、选项补全与 doc/目录栈/日志、内核与策略、Windows 控制台编码、命令表与格记账、展示包、统一审计、引擎子进程、会话快照（双平台）
 t/51 / t/52            元数据护栏、全模块 require 冒烟
 tools/tty-check.py      真 TTY 交互自检（Linux/WSL；驱动 REPL + 嵌套子进程）
 tools/tty-termios-win.py Windows 控制台模式快照/恢复自查（真 ConPTY；无控制台时自动经 winpty 重启）

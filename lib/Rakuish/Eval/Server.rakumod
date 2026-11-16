@@ -21,6 +21,7 @@ unit module Rakuish::Eval::Server;
 # 由父进程原样转发（不参与协议）。
 
 use Rakuish::REPL::Session;
+use Rakuish::Snapshot;
 use Rakuish::Result;
 use JSON::Fast;
 
@@ -71,6 +72,12 @@ sub serve-engine(--> Nil) is export {
     my $*SEQ = 0;
     my $session = Rakuish::REPL::Session.new(:color(False));
 
+    # 0.84.0 / ADR-0022：恢复由父进程显式发起（`restore` 命令），
+    # 不在启动时自动做 —— 「什么时候恢复」是会话策略，不是引擎的事。
+    # 也不能靠启动参数：`Proc::Async` 的 `:ENV` 在本版 Rakudo 上不生效
+    # （实测子进程仍是父环境），所以走协议而不是进程环境。
+    my %restored;
+
     # TTY 直通必须由父进程执行：本进程的 stdin/stdout 是协议管道，不是终端。
     # 闭包发一个 tty 事件，然后**同步**等父进程回 resume（同一时刻只可能
     # 有一个请求在飞，所以这里读到的一定是对应的 resume）。
@@ -111,6 +118,7 @@ sub serve-engine(--> Nil) is export {
         index   => $session.index,
         out     => @hook-out.join,
         err     => @hook-err.join,
+        %( restored => %restored ),
     );
 
     loop {
@@ -155,6 +163,18 @@ sub serve-engine(--> Nil) is export {
                         plugins => $session.plugins.names.elems,
                         plugin-names => $session.plugins.names.List,
                         history => $session.history.elems );
+            }
+            when 'restore' {
+                # `snapshot-on` 同时管读写：关掉快照的会话不该去翻磁盘上
+                # 上一轮留下的文件（那会把「关闭」变成「只关一半」）。
+                my %r = %();
+                if $session.snapshot-on {
+                    my %snap = Rakuish::Snapshot::load($session.snapshot-path.IO);
+                    %r = %snap.elems ?? $session.restore-snapshot(%snap) !! %();
+                }
+                emit %( seq => $*SEQ, event => 'restored',
+                        path => $session.snapshot-path,
+                        index => $session.index, |%r );
             }
             when 'quit' {
                 last;

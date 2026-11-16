@@ -38,13 +38,17 @@ class Client is export {
     has Int  $.restarts is rw = 0;
     has Str  $.startup-out is rw = '';
     has Str  $.startup-err is rw = '';
+    has %.restored is rw;          # 0.84：重启时的恢复摘要（空 = 没恢复）
     has Int  $!seq = 0;
 
-    method start(--> Nil) {
+    method start(Bool :$restore = False --> Nil) {
         my @cmd = ($!raku,);
         @cmd.push("-I{$!lib.absolute}") if $!lib.defined && $!lib.d;
         @cmd.push('-e', 'use Rakuish::Eval::Server; serve-engine()');
 
+        # **不要**传 `:ENV`：本版 Rakudo 上它不生效（实测子进程仍拿父环境），
+        # 而默认继承恰好是我们想要的 —— `RAKUISH_SNAPSHOT` / `RAKUISH_NO_SNAPSHOT`
+        # 由父进程设好，子进程自动看到。恢复意图走协议（见下）。
         my $proc = Proc::Async.new(|@cmd, :w, :r, :e);
         # **必须**用局部 $ch / $proc 而不是 $!ch / $!proc：重启后旧进程的
         # done 回调还会触发一次，如果它闭包捕获的是属性，就会把**新**的
@@ -89,15 +93,24 @@ class Client is export {
         $!index   = (%ready<index> // 0).Int;
         $!startup-out = (%ready<out> // '').Str;
         $!startup-err = (%ready<err> // '').Str;
+
+        # 恢复显式发起：只有崩溃重启的路径才要它。
+        if $restore {
+            my %r = self.request(%( cmd => 'restore' ));
+            # 空快照时 Server 只回 path/index —— 不能把它当成「恢复了 0 项」，
+            # 否则 Proxy 会显示一条没有意义的「已从快照恢复：0 条声明」。
+            %!restored = ((%r<decls>:exists) || (%r<vars>:exists)) ?? %r !! %();
+            $!index = (%r<index> // 0).Int;
+        }
         Nil
     }
 
     # 重启：先杀旧进程，再起一个新的。会话状态**不恢复**（状态在旧进程里，
     # 那正是它死掉时丢失的东西）；调用方负责把这件事告诉用户。
-    method restart(--> Nil) {
+    method restart(Bool :$restore = False --> Nil) {
         self!shutdown;
         ++$!restarts;
-        self.start;
+        self.start(:$restore);
     }
 
     method !shutdown(--> Nil) {

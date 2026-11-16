@@ -21,6 +21,11 @@ use JSON::Fast;
 
 my IO::Path $libdir = $*CWD.add('lib');
 
+# 这一份只测**引擎边界**（协议 / 崩溃 / 重启），不测快照恢复。
+# 关掉快照，崩溃后的结果文本才会走「会话状态已丢失」那一支 ——
+# 快照恢复的语义由 t/42 单独覆盖，两者互不干扰。
+%*ENV<RAKUISH_NO_SNAPSHOT> = '1';
+
 # ── ① 启动与 ready ────────────────────────────────────────────────
 my $client = Rakuish::Eval::Client.new(:lib($libdir));
 $client.start;
@@ -152,7 +157,7 @@ nok $client.cwd.contains("\n"), 'ready 的 cwd 是单行（协议按行切帧）
     is $boom.op, 'engine-restart', 'op 标成 engine-restart（前端据此换样式）';
     is $boom.code, 500, '崩溃格 code=500';
     like $proxy.render($boom), /'已自动重启'/, '结果文本说明已自动重启';
-    like $proxy.render($boom), /'会话状态已丢失'/, '结果文本如实说明状态丢失';
+    like $proxy.render($boom), /'会话状态已丢失'/, '没有快照时如实说明状态丢失（有快照的分支见 t/42）';
     is $kernel.trail.elems, 2, '崩溃也被审计记一条（审计不因崩溃漏记）';
 
     my $after = $kernel.execute(Request.new(:kind<source>, :payload('1 + 1')));

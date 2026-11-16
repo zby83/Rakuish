@@ -106,7 +106,8 @@ method !revive($ex --> Result) {
     my Str $more = '';
     {
         CATCH { default { $ok = False; $more = .message } }
-        $!client.restart;
+        # 0.84.0 / ADR-0022：重启时让新引擎从快照恢复声明与纯值。
+        $!client.restart(:restore(True));
     }
     my Str $text;
     if $ok {
@@ -115,9 +116,23 @@ method !revive($ex --> Result) {
         %!config = $!client.config;
         $!sys = self!make-sys;
         $text = "引擎进程已退出（{$why}）\n"
-              ~ "  · 已自动重启：REPL 本身没有退出，可以继续输入\n"
-              ~ "  · **会话状态已丢失**：跨格变量 / Out[n] / 打开的数据引擎连接\n"
-              ~ "  · 输入历史与配置仍在（它们在父进程侧）";
+              ~ "  · 已自动重启：REPL 本身没有退出，可以继续输入\n";
+
+        my %rec = $!client.restored;
+        if %rec.elems {
+            my Str $when = (%rec{'saved-at'} // '').Str;
+            $text ~= "  · 已从快照恢复：{%rec<decls>} 条声明、{%rec<vars>} 个变量"
+                   ~ ($when.chars > 19 ?? "（{ $when.substr(0, 19) }）" !! '') ~ "\n";
+            my @failed = (%rec<failed> // []).List;
+            if @failed.elems {
+                $text ~= "  · 无法恢复：" ~ @failed.join('、')
+                       ~ "（连接 / 闭包 / 超大值，已置为 Any；重新赋值即可）\n";
+            }
+        }
+        else {
+            $text ~= "  · **会话状态已丢失**：跨格变量 / Out[n] / 打开的数据引擎连接\n";
+        }
+        $text ~= "  · 输入历史与配置仍在（它们在父进程侧）";
     }
     else {
         $text = "引擎进程已退出（{$why}），重启也失败（{$more}）\n"
