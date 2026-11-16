@@ -180,7 +180,7 @@ class Client is export {
                             detail => '已中断当前求值').throw;
                     }
                     X::Rakuish::Eval::Dead.new(
-                        detail => '引擎进程已退出（' ~ .message ~ '）').throw;
+                        detail => '连接已断开').throw;
                 }
             }
             $line = $!ch.receive;

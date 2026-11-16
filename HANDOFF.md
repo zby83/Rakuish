@@ -1,6 +1,6 @@
 # Rakuish 交接文档
 
-- **版本**：`0.89.0`（API v3）
+- **版本**：`0.89.1`（API v3）
 - **日期**：2026-11-16
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → ~~ADR-0002（Agent 服务，**已撤销**）~~ → [`docs/ADR-0019-local-full-privilege-shell.md`](docs/ADR-0019-local-full-privilege-shell.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
@@ -31,8 +31,8 @@ raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # Linux / WSL 全套
 bash tools/ci.sh             # 平台无关 CI 入口 → tmp/ci-report.txt
 zef install . --force-install
-rakuish --version            # 0.89.0
-git tag --list 'v0.8*'       # v0.80.0 / v0.80.1 … v0.89.0
+rakuish --version            # 0.89.1
+git tag --list 'v0.8*'       # v0.80.0 / v0.80.1 … v0.89.1
 ```
 
 | 项 | 当前值 |
@@ -43,8 +43,8 @@ git tag --list 'v0.8*'       # v0.80.0 / v0.80.1 … v0.89.0
 | 模块 provides | 35 |
 | 入口 | `bin/rakuish`（唯一） |
 | 可选依赖 | `DB::DuckDB`、`DB::SQLite` |
-| 核心依赖 | `JSON::Fast`、`Terminal::LineEditor` |
-| 最新 tag | `v0.89.0`（分页/流式与协议的边界修复；Agent 代码可从 `v0.80.4` 取回） |
+| 核心依赖 | `JSON::Fast`、`Terminal::LineEditor`、`Terminal::API` |
+| 最新 tag | `v0.89.1`（手册补齐进程架构 / 快照 / 中断，引擎崩溃文案去重） |
 | CI | `tools/ci.sh` 双平台实测；**云端自动触发未启用**（`docs/CI.md`） |
 
 **安装时如果 precomp 或 `rakuish.exe` 被锁**：先结束残留 `rakuish` / `rakudo`

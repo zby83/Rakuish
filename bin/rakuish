@@ -30,7 +30,7 @@ use Rakuish::Audit;          # 0.80：每次操作一条的统一审计
 use Terminal::LineEditor;
 use Terminal::LineEditor::RawTerminalInput;
 
-my constant FALLBACK_VERSION = '0.89.0';   # 与 META6.json 同步（t/51 守护）
+my constant FALLBACK_VERSION = '0.89.1';   # 与 META6.json 同步（t/51 守护）
 
 # 0.80.0：**默认开启**的统一审计。落盘路径按
 #   RAKUISH_AUDIT 环境变量 → $*HOME/.rakuish/audit.jsonl → 纯内存（都不可用时）
@@ -168,9 +168,10 @@ sub help-text(--> Str) {
       输出实时可见但不进 _ / Out[n]；非 TTY 明确拒绝（管道/脚本请用 exec）
       普通 ! 命令仍受 30s 超时与输出捕获约束，超时会给提示
 
-    输入中断与补全形态（0.71，ADR-0008）
+    输入中断与求值中断（0.71 / 0.85，ADR-0008 / ADR-0023）
       Ctrl-C 中断当前输入 / 清空续行缓冲，重画 prompt（不退出、不产生空 Out）
-      Ctrl-D / exit 才退出会话；求值中的 SIGINT 仍按 Rakudo 默认
+      求值中按 Ctrl-C：杀掉并重启引擎，从快照恢复（op=interrupted / code=130）
+      Ctrl-D / exit 才退出会话
       $db.query(q[select * from sales where region = 'east' and am])  Tab 补 amount
       query(sql => '...') / query(:sql('...'))  具名参数也进 SQL 补全
       仍不做 SQL AST / qq / heredoc；边界见 docs/MANUAL.md / SPEC V-168…169

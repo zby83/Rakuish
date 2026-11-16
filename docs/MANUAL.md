@@ -1,10 +1,15 @@
 # Rakuish Manual
 
-适用版本：**0.81.0**（API v3）
+适用版本：**0.89.1**（API v3）
 
 本文是使用手册；规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
 [`HANDOFF.md`](../HANDOFF.md)。Rakuish 不是 bash 兼容层：**命令是 Raku，
 外部命令只接 argv，Shell 薄层只负责日常文件操作的观感**。
+
+0.83 起交互式 REPL 是**两个进程**（前端 + 求值引擎），0.84 起带会话快照，
+0.85 起求值中可按 Ctrl-C 中断。手册里凡涉及「崩溃 / 重启 / 恢复 / 中断」
+的条款都以当前进程模型为准，不再按 0.81 之前的单进程描述。见 §3
+「进程架构」。
 
 ---
 
@@ -38,7 +43,7 @@ rakuish --version
 
 - Rakudo / MoarVM（实测 2026.09 系列）
 - `zef`
-- 核心依赖：`JSON::Fast`、`Terminal::LineEditor`
+- 核心依赖：`JSON::Fast`、`Terminal::LineEditor`、`Terminal::API`
 - 可选：`DB::DuckDB`（分析引擎）、`DB::SQLite`（事务型小库）
 
 源码运行：
@@ -64,6 +69,10 @@ Windows 上若 `rakuish.exe` / precomp 文件被残留 `raku` 进程占用，先
 **启动参数必须在 shell 里传给 `rakuish`**；REPL 内敲 `--help` 是 Raku 的 `--`
 运算符，不是启动参数。
 
+进程模型（0.83 / ADR-0021）：只有**交互式** REPL 把求值放进引擎子进程；
+`-e`、脚本、管道都在当前进程里求值 —— 它们没有「会话要继续」这回事，
+崩了就崩了，多一层进程只是多一处出错点。详见 §3「进程架构」。
+
 > 0.81.0 / ADR-0019：`--agent` 不再是启动参数，`rakuish-agent` 入口已删除。
 
 脚本模式：
@@ -77,6 +86,48 @@ Windows 上若 `rakuish.exe` / precomp 文件被残留 `raku` 进程占用，先
 ---
 
 ## 3. REPL 基本模型
+
+### 进程架构（0.83–0.89）
+
+交互式 REPL 有**两个进程**，边界只有一条：**求值在引擎里，其余都在前端**。
+
+```text
+父进程 bin/rakuish                      子进程 raku -e 'serve-engine()'
+  Eval::Proxy（冒充 Session）  ← JSON →   Eval::Server + 真正的 Session
+  ├─ 行编辑 / 历史 / Tab 补全              ├─ EVAL / %STATE / @decls / Out[n]
+  ├─ prompt / banner / 颜色 / 计时         ├─ 输入分类（! / Shell 薄层 / Raku）
+  ├─ Kernel.execute（Policy + 审计）       ├─ 内置命令 / DSL / 数据引擎
+  ├─ `! --tty` 的真实执行（持终端）        ├─ config / perf / 会话日志
+  └─ 崩溃后重启 + 从快照恢复               └─ 崩了只带走它自己
+```
+
+| 形态 | 求值位置 | 说明 |
+|---|---|---|
+| 交互 REPL（stdin 是 TTY） | 引擎子进程 | 崩了自动重启；`Out[n]` / `_` 在引擎里 |
+| `-e` / 脚本 / 管道 | 当前进程 | 不重启、不快照、不接管 SIGINT |
+
+三条协议事实：
+
+- **一行一个 JSON 帧**，请求/响应**串行**（同一时刻只有一条在飞）。
+- 父进程只拿**渲染好的文本**，不拿 Raku 值 —— 把 DuckDB 连接、自定义
+  对象跨进程传过去既不可能也不必要。`_` / `Out[n]` 留在引擎里。
+- 用户代码的 `say` 被收进结果的 `out` 字段，不会混进协议流；`$*ERR`
+  走子进程 stderr，父进程原样转发。
+
+**终端事实由前端下发**（0.87 / 0.88 / 0.89）：引擎的 `$*IN` / `$*OUT` 是
+协议管道，自己探测只会得到 False / 0。所以「是不是 TTY」「多少列多少行」
+「颜色开关」每格由父进程探测后随请求推下去。这条规则来自三次静默退化：
+`clear` 不清屏、彩色全灭、40 列终端按 80 列排版 —— 进程边界会把
+「探测」变成「猜」。
+
+同族的还有 `live-out`：它问的是「本进程 stdout 就是那个终端吗」，答案是
+`$*OUT.t`，不需要下发，也**不能**用 `tty` 代替。分页与逐行流式必须判
+`live-out`，否则引擎会把表格文本写进 JSON 流（0.89 修掉的事故）。
+
+`! --tty` 是唯一反向的通道：引擎没有终端，它在执行前发 `tty` 事件，
+由**父进程**用自己的 `Sys` 执行，再把结果回传（ADR-0021 §6）。
+
+### 输入分类
 
 REPL 每行只有两类输入：
 
@@ -152,9 +203,73 @@ TTY 下使用 `Terminal::LineEditor`：
 - 0.71 起 SQL 补全还认 `q[...]` 与 `sql =>` / `:sql(` 具名形态
 - 历史文件 `~/.rakuish-history`
 
-Ctrl-C 只作用于**输入阶段**：cell 正在求值时行编辑器不在读键，此时 Ctrl-C
-是终端交给进程的 SIGINT，仍按 Rakudo 默认行为处理，不承诺中断运行中的 cell。
-设计见 [ADR-0008](ADR-0008-input-interrupt-sql-forms.md) §3.1 / SPEC V-168。
+Ctrl-C 分两个阶段，归属不同（0.85 / ADR-0023）：
+
+| 阶段 | 谁接管 | 结果 |
+|---|---|---|
+| 输入中（行编辑器在等键） | 行编辑器 | 丢弃半行、重画 prompt，不产生格，不退出 |
+| 求值中（已提交、等结果） | 引擎客户端 | 杀掉并重启引擎，从快照恢复；`op=interrupted` / `code=130` |
+
+求值中的 SIGINT **不能**交给引擎自己处理：实测 MoarVM 在 `while 1 { }`
+这类纯表达式循环里不检查信号，`kill -INT` 打完仍在跑。唯一可靠的落点是
+父进程 `kill(SIGKILL)` 子进程 —— 这正是有两个进程之后才有的物理落点。
+
+归因刻意分开：按 Ctrl-C 是「已中断当前求值」（用户意图），引擎自己死才是
+「引擎进程已退出」（故障）。两者都要重启，但把用户的中断说成故障，会让人
+以为出了事、下次不敢按。
+
+设计见 [ADR-0008](ADR-0008-input-interrupt-sql-forms.md) §3.1、
+[ADR-0023](ADR-0023-interrupt.md) / SPEC V-168、V-221…V-225。
+
+### 引擎崩溃、快照与恢复（0.83 / 0.84）
+
+**为什么换进程**：同进程 `EVAL` 有三条硬事实 —— 用户写 `exit` 会结束整个
+REPL；NativeCall 乱指针 / 深递归的段错误会带走进程；`while 1 { }` 用 SIGINT
+打不断。三条都不是「写得小心一点」能解决的。
+
+引擎崩了会看到这样一段（不是栈回溯，也不是静默重置）：
+
+```text
+引擎进程已退出（连接已断开）
+  · 已自动重启：REPL 本身没有退出，可以继续输入
+  · 已从快照恢复：5 条声明、3 个变量（2026-11-16T17:00:00）
+  · 无法恢复：$db（连接 / 闭包 / 超大值，已置为 Any；重新赋值即可）
+  · 输入历史与配置仍在（它们在父进程侧）
+```
+
+注意「整行 `exit`」仍映射为**会话退出**（不算崩溃）；写在表达式里的
+`exit`（如 `(exit; 1)`）才会真的结束引擎，然后走上表的恢复流程。
+
+崩溃的那一格是**失败格**，`Out[n]` 不加号；重启后 `Out[n]` 从 `Out[1]`
+重新开始，`_` 变回 `Any`（它们和值一起在引擎里）。
+
+**快照存什么**（`Rakuish::Snapshot`，ADR-0022）：
+
+| 类别 | 处理 |
+|---|---|
+| 纯值（标量 / 数组 / 哈希 / 时间 / 路径 / 枚举 / 简单对象） | 存 `.raku`，恢复时重新 `EVAL` |
+| 顶层 `class` / `role` / `grammar` / `sub` / `use` | 随声明缓存一起存，恢复时先重放声明 |
+| 资源（数据库连接 / 文件句柄 / 进程 / 锁 / Channel） | **标失效**，置 `Any` |
+| 闭包 / Code | 标失效 |
+| 超过单值上限的值 | 标失效，并在恢复摘要里列出名字 |
+
+- **语句格不重放**：`write` / `rm` 这类副作用不会因为恢复再执行一次。
+  只重放「纯声明」，与上一节「多行输入与声明持久」是同一套边界。
+- 每格**成功**后写一次；失败格不写，免得冲掉上一份好快照。
+- 落盘路径：`RAKUISH_SNAPSHOT` → `$*HOME/.rakuish/session-<cwd指纹>.json`。
+  按 cwd 分文件，不同项目的会话互不覆盖；POSIX 上权限收紧到 `600`
+  （快照里有变量的**值**，可能含凭据）。
+- `RAKUISH_NO_SNAPSHOT=1` 关闭，**同时停读停写** —— 关掉快照的会话不该去
+  翻磁盘上上一轮留下的文件，那会把「关闭」变成「只关一半」。
+- `RAKUISH_SNAPSHOT_MAX=N` 设单值字符上限，默认 `1000000`；
+  `0` / `off` / `none` / `unlimited` 不限制。非法值回落到默认，不会变成
+  「关掉保护」——「写错了」不该让保护消失。
+
+恢复不回来的东西**如实列出来**，不假装变量还在：数据库连接重建出来的是一个
+空库连接，比崩溃更难查。恢复后要重新 `open-db(...)`。
+
+已知边界：快照只有单值上限、**没有总量上限**；重启期间不能提交新格
+（协议串行）；恢复摘要里的数字是「声明 + 变量」，不是历史格数。
 
 ### 编辑模式与 hints（0.66 / ADR-0003）
 
@@ -346,7 +461,7 @@ set +e     # 关闭
 | `log [start [路径]\|stop\|show]` | 会话日志：逐格记录输入与结果，纯文本 |
 | `jobs` | 后台任务表 |
 | `open [--raw] [--external] 文件` | JSON/CSV → Table；Parquet 需 `--external` |
-| `explore [路径]` | 结构化分页；无参数看上一格 |
+| `explore [路径]` | 结构化浏览；无参数看上一格（引擎侧不分页，见 §7） |
 | `describe [表名]` | 列摘要 Table；无参数摘要上一格 Table，表名需 `open-db(...)` |
 | `hint [输入行]` | 上下文提示；不带参数查上一格 |
 | `plugin list\|load PATH\|unload NAME\|info NAME` | 本地 Raku 插件（默认关闭，见下文） |
@@ -691,7 +806,11 @@ ls --json .
 explore
 ```
 
-TTY 下 Enter 翻页、`q` 退出；`RAKUISH_PAGER=never` 强制非交互。
+**在交互式 REPL 里不分页**（0.89 的已知缺口）：求值在引擎子进程里，它的
+stdout 是协议管道，分页器判的是 `live-out` 而不是 `tty`，所以 `explore`
+直接把整份文本作为结果返回，不会出现 `-- more --`。父进程接管分页尚未做。
+`RAKUISH_PAGER=never` 仍可强制非交互；`-e` / 脚本里如果 stdout 就是终端，
+进程内路径仍会照旧分页。
 
 ### Parquet 与大结果（0.64）
 
@@ -1005,19 +1124,21 @@ Rakudo；本版不放一个永不触发的 YAML 冒充已接 CI。完整状态�
 
 ### 超时
 
-```bash
---idle-timeout-ms 30000
---sql-timeout-ms 30000
---request-timeout-ms 30000
-```
+| 对象 | 默认 | 怎么改 |
+|---|---|---|
+| `!` / `exec` | 30s（超时 `code=124`） | `exec(..., :timeout-ms(N))`；`Sys.new(:default-timeout-ms(...))` |
+| SQL 查询 | 不设限 | 直接构造 `Engine::DuckDB.new(:max-execution-time-ms(N))` / `Engine::SQLite.new(...)`（`open-db` 不转这个参数） |
+| `pty-exec` | 不设限 | `:timeout-ms(N)` |
+| `tty-exec` | **没有超时** | 由子进程 `exit` / Ctrl-C 决定 |
+| 求值 | 不设限 | Ctrl-C 中断（0.85，见 §3） |
 
-请求 deadline 到点**立即**返回 504（0.63 起）：dispatch 在独立任务里执行，
-超时响应不等待底层操作结束，后台结果直接丢弃，连接继续可用。
-`exec` / SQL 会把实际执行超时压到 deadline 内，因此这两类操作会真的被终止；
-Raku 线程无法强杀，纯文件 I/O 这类不可取消操作仍会在后台跑完
-（[ADR-0002](ADR-0002-agent-serve.md) §2，不宣称 OS 级进程隔离）。
-这一段描述的是**默认（非 worker）模式**；0.67 的 `--worker` 提供真正的
-OS 硬取消，见下节。
+0.81.0 删除 Agent 之后，`--idle-timeout-ms` / `--sql-timeout-ms` /
+`--request-timeout-ms` 这些启动参数与 504 响应一并消失：本机 REPL 没有
+请求 deadline，只有**具体操作**自己的超时。旧文档里「dispatch 独立任务 +
+超时不等待底层操作」描述的是一条已不存在的服务路径。
+
+`exec` 超时会真的终止直接子进程；纯文件 I/O 这类不可取消操作仍会跑完
+（不宣称 OS 级隔离）。需要硬取消整个求值就是 Ctrl-C 杀引擎。
 
 ## 12. 错误、限制与安全边界
 
@@ -1025,8 +1146,9 @@ OS 硬取消，见下节。
 - symlink 逐段 `readlink` + canonical 双重校验（0.67 / V-157）；Windows 创建 symlink 需权限
 - `ls` 递归默认 `max-entries=100000`；`cp -r` 预检条目数
 - 读写默认 1 MiB；`exec` 输出上限 1 MiB
-- `serve-once` 只处理一个连接；常驻多客户端请用 `--serve`（0.63）
-- 嵌套 `exit` 保持 Raku 进程语义；只有整行 `exit` / `exit N` 映射为会话退出
+- `serve-once` / `--serve` 随 Agent 线在 0.81.0 删除：现在没有任何监听端口
+- 只有整行 `exit` / `exit N` 映射为会话退出；写在表达式里的 `exit`
+  会真的结束引擎进程，父进程重启并从快照恢复（§3）
 - 类型声明跨格只覆盖**纯声明格**：混合格、含 phaser 的格不缓存；
   类型对象身份不跨格，`.^name` 带外层包名（SPEC V-153）
 - glob 完整语法在 `Sys.glob` / Raku `glob()` 层；Shell 薄层文件名参数只展开 `* ?`
@@ -1050,8 +1172,17 @@ OS 硬取消，见下节。
 - REPL 的 `open-data` / `save-data` 解析到 DSL 版本（V-165 修复）；脚本里
   显式调 `Rakuish::Data::open-data($sys, ...)` 仍可用
 - SQL 补全只识别引号字符串 + 元数据启发式；不做 SQL AST 级补全或方言参数
-- Ctrl-C 只中断输入阶段，不中断正在求值的 cell；行编辑器子类构造失败时
-  回退到原生 `CLIInput`，此时 Ctrl-C 退回「abort == EOF」的 0.70 行为
+- Ctrl-C 的归属分两个阶段：输入中是输入中断；求值中是杀掉并重启引擎 +
+  快照恢复（`op=interrupted` / `code=130`，V-221…V-225）。行编辑器子类
+  构造失败回退到原生 `CLIInput` 时没有 `take-interrupt`，输入中断退回
+  0.70 的「abort == EOF」行为
+- 引擎崩溃后重启**不保证状态完整**：资源 / 闭包 / 超大值明确置 `Any`，
+  `Out[n]` 从 `Out[1]` 重新开始、`_` 变回 `Any`，语句不重放（ADR-0022 / §3）
+- 引擎里的 `Sys` / `Shell` 不持终端：需要 TTY 的 `! --tty` 绕回父进程执行；
+  分页因此不在引擎侧生效（§7）
+- 协议串行：引擎重启 / 中断期间不能提交新格
+- 快照只限单值大小（`RAKUISH_SNAPSHOT_MAX`），**没有**总量上限；
+  `RAKUISH_NO_SNAPSHOT=1` 同时停读停写
 - `tty-exec` / `! --tty` 的输出不可捕获、不进 `_` / `Out[n]`；没有超时保护，
   必须自己结束子进程；不自动探测交互式程序（V-167 / ADR-0007）
 - `tty-exec` 期间 Ctrl-C 的归属契约见 V-173 / ADR-0009：0.73.0 起 POSIX 上
@@ -1089,13 +1220,39 @@ zef install . --force-install
 
 0.52.1 起 `read` 是 Shell 命令，按字面路径读取；确认版本 >= 0.52.1。
 
-### `explore` 在测试/管道下没有分页
+### `explore` 没有分页（`-- more --` 看不到）
 
-非 TTY 直接返回全文；要强制关闭交互：
+不是 bug，是当前架构的缺口：分页要往**真 stdout** 写、再读**真 stdin**，
+而交互式 REPL 的求值在引擎子进程里，两个流都是协议管道。于是整份内容
+一次性作为结果返回。非 TTY 本来就直接返回全文。要强制关闭交互：
 
 ```text
 RAKUISH_PAGER=never
 ```
+
+### 引擎反复重启 / 启动失败
+
+先确认同一个 `raku` 能被直接执行（引擎用 `$*EXECUTABLE` 启动）：
+
+```bash
+raku -e 'say $*RAKU-VERSION'
+```
+
+再看 `RAKUISH_SNAPSHOT` 指向的目录是否可写。启动失败时前端会照实说
+「重启也失败」，不会假装还活着 —— 此时只能退出重开。引擎启动阶段的
+stderr 会原样转发到终端，不会吞掉。
+
+### 崩溃后变量 / 数据库连接没了
+
+这是快照的边界，不是丢数据：连接 / 句柄 / 进程 / 锁 / 闭包 / 超大值
+**明确不恢复**，置为 `Any` 并在结果里列出名字；恢复摘要会告诉你恢复了
+多少。重新 `open-db(...)` / 重新赋值即可。若连纯值都没回来：
+
+- 检查 `RAKUISH_NO_SNAPSHOT` 是否被设过（它同时停读停写）；
+- 检查 `$*HOME/.rakuish/session-*.json` 的 `saved-at` 是不是本次会话；
+- 快照按 **cwd 指纹**分文件，换了目录就是另一个会话文件；
+- 值超过 `RAKUISH_SNAPSHOT_MAX`（默认 1e6 字符）会被判失效，可调大或设
+  `0` 关闭上限。
 
 ### Windows 时间戳异常
 
@@ -1133,6 +1290,10 @@ _ / Out[n] / cmd / cmd-result / explore
 alias / unalias / config / hook / which / help --find
 perf [N] / timed { ... } / bench({ ... }) / repl.perf-hist
 tty-exec('rakupp') / ! --tty rakupp
+
+# 引擎 / 快照（0.83–0.85）
+Ctrl-C 求值中 → op=interrupted / code=130（自动重启 + 快照恢复）
+RAKUISH_SNAPSHOT / RAKUISH_NO_SNAPSHOT / RAKUISH_SNAPSHOT_MAX
 ```
 
 更完整的条款和测试对应关系见 [`SPEC.md`](../SPEC.md) 与 [`HANDOFF.md`](../HANDOFF.md)。
