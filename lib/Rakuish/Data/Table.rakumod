@@ -347,19 +347,33 @@ method to-markdown(:$max-rows --> Str) {
 
 # 0.91.0：CSV 序列化下沉到 Table —— Stream 的 `.csv` 出口与
 # `Rakuish::Data::to-csv-data` 共用同一份引号规则，不抄第二遍。
+# CSV 序列化只有这一份实现：`to-csv` 用它拼整份文本，`Stream` 的
+# `.exec(:format<csv>)` 用它**逐行**往子进程 stdin 里写（0.93 / ADR-0028）。
+# 引号 / 逗号 / 换行的规则写两处迟早会漂，所以拆成三个可按行调用的方法。
+# 都是纯函数，不碰属性 —— 因此可以 `Rakuish::Data::Table.csv-line(...)` 这样
+# 在类型对象上调用，不需要 Stream 先造一个 Table。
+method csv-cell($v --> Str) {
+    my Str $s = $v.defined ?? $v.Str !! '';
+    my Bool $need-quote = $s.contains(',') || $s.contains('"')
+        || $s.contains("\n") || $s.contains("\r");
+    $need-quote ?? '"' ~ $s.subst('"', '""', :g) ~ '"' !! $s;
+}
+
+method csv-header(@cols --> Str) {
+    @cols.map({ self.csv-cell($_) }).join(',');
+}
+
+method csv-line(@cols, $row --> Str) {
+    @cols.map({ self.csv-cell($row{$_}) }).join(',');
+}
+
 method to-csv(--> Str) {
-    my sub cell($v --> Str) {
-        my Str $s = $v.defined ?? $v.Str !! '';
-        my Bool $need-quote = $s.contains(',') || $s.contains('"')
-            || $s.contains("\n") || $s.contains("\r");
-        $need-quote ?? '"' ~ $s.subst('"', '""', :g) ~ '"' !! $s;
-    }
     my @headers = @!columns.map(*.Str);
     return '' unless @headers.elems;
     my @lines;
-    @lines.push(@headers.map({ cell($_) }).join(','));
+    @lines.push(self.csv-header(@headers));
     for @!rows -> $row {
-        @lines.push(@headers.map({ cell($row{$_}) }).join(','));
+        @lines.push(self.csv-line(@headers, $row));
     }
     @lines.join("\n") ~ "\n";
 }

@@ -388,7 +388,12 @@ method !materialize(--> List) {
 
 method table(--> Rakuish::Data::Table) {
     my @rows = self!materialize;
-    Rakuish::Data::Table.new(:columns(@!columns.List), :rows(@rows));
+    my @cols = @!columns.List;
+    # 列元数据缺失（json 来源 / map 之后）：用第一行的键推断，按名排序保证
+    # 多次调用顺序一致。不做这一步的话 `.csv` / `.text` 会因为这些流没有
+    # columns 而给出空字符串（0.93 把它和 `.exec` 一起修了）。
+    @cols = (@rows.elems ?? @rows[0].keys.sort.List !! ()) unless @cols.elems;
+    Rakuish::Data::Table.new(:columns(@cols), :rows(@rows));
 }
 
 method text(Int :$max-rows --> Str) { self.table.to-text(:$max-rows) }
@@ -457,6 +462,59 @@ method each(&f --> Int) {
 # ── 把记录喂给外部命令的 stdin（shell 管道的另一半）─────────────────
 # 走会话级 Sys：cwd / 环境 / 超时 / 审计与 `!` 完全同一条路。
 # :column 默认取第一列（文本行来源就是 line 列）。
+# 出口的**流式版**：一个真正的生成器，`.exec` 靠它边算边写子进程 stdin（0.93）。
+# csv / tsv 与 `.csv` 逐字节相同（转义复用 Table.csv-line，不写第二份）；
+# json 只保证语义等价：逐元素紧凑序列化，键序不作承诺。
+# 表头靠列元数据；元数据缺失时偷看第一行的键 —— 只拉一行，不是物化。
+method !chunk-seq(Str $format, $column, $rows --> Seq) {
+    my Str $fmt = $format.lc;
+    my @cols = @!columns.map(*.Str).List;
+    my Str $col = $column.defined ?? $column.Str
+                                 !! (@cols.elems ?? @cols[0] !! 'line');
+
+    gather {
+        take '[' if $fmt eq 'json';
+        my Bool $first = True;
+        my Bool $header-done = $fmt ne 'csv' && $fmt ne 'tsv';
+
+        # 用 iterator 而不是 `for $seq -> $r`：手写 for 对 Seq 的行为在本项目
+        # 已经踩过（标量里的 Seq 被当成单个元素），pull-one 没有二义。
+        my $it = $rows.iterator;
+        loop {
+            my $r = $it.pull-one;
+            # 同 Proc：`=:=` 会被标量容器破坏，`~~` 才是可靠判定。
+            last if $r ~~ IterationEnd;
+            unless $header-done {
+                @cols = $r.keys.sort.map(*.Str).List;
+                take Rakuish::Data::Table.csv-header(@cols) ~ "\n" if $fmt eq 'csv';
+                take @cols.join("\t") ~ "\n" if $fmt eq 'tsv';
+                $header-done = True;
+            }
+            given $fmt {
+                when 'csv'  { take Rakuish::Data::Table.csv-line(@cols, $r) ~ "\n" }
+                when 'tsv'  { take @cols.map({ ($r{$_} // '').Str }).join("\t") ~ "\n" }
+                when 'json' {
+                    # 数组得自己拼 `[` … `]`：JSON::Fast 一次只吐一个值。
+                    # `:!pretty` 是刻意的 —— 逐元素序列化的缩进版会变成一堆
+                    # 错位的换行；紧凑版仍是合法 JSON 数组。
+                    # 键序由 Hash 决定，与 `.json` 一样**不作承诺**（Raku 的
+                    # Hash 没有插入序，`%o<k>` 后写 `%o<v>` 出来可能是 v,k）。
+                    take (($first ?? '' !! ',') ~ JSON::Fast::to-json($r.Hash, :!pretty));
+                }
+                default     { take ($r{$col} // '').Str ~ "\n" }
+            }
+            $first = False;
+        }
+
+        # 零行 + 有列元数据：`.to-csv` 会给表头，这里保持一致。
+        unless $header-done {
+            take Rakuish::Data::Table.csv-header(@cols) ~ "\n" if $fmt eq 'csv' && @cols.elems;
+            take @cols.join("\t") ~ "\n" if $fmt eq 'tsv' && @cols.elems;
+        }
+        take ']' if $fmt eq 'json';
+    }
+}
+
 method exec($exe, *@args, Str :$column,
             Str :$format = 'lines', *%opts --> Result) {
     my $sys = $*RAKUISH-SYS;
@@ -464,27 +522,23 @@ method exec($exe, *@args, Str :$column,
         :detail('Stream.exec 需要 Rakuish 会话（找不到 $*RAKUISH-SYS）；请在 REPL 或 Session 里用')
     ).throw unless $sys.defined;
 
-    my Str $text = do given $format.lc {
-        when 'csv'  { self.csv }
-        when 'json' { self.json }
-        when 'tsv'  { self!table-tsv }
-        default {
-            my Str $col = $column // (@!columns.elems ?? @!columns[0].Str !! 'line');
-            my @vals = self.lines($col);
-            @vals.elems ?? (@vals.join("\n") ~ "\n") !! '';
-        }
-    };
-    $sys.exec($exe.Str, |@args, :in($text), |%opts);
-}
+    my Str $fmt = $format.lc;
+    # 不静默回落 lines：写错格式该当场知道，而不是拿到一份「看起来像」的输出。
+    X::Rakuish::Unsupported.new(
+        :detail("Stream.exec 的 :format 只支持 lines / csv / tsv / json，收到 '{$format}'")
+    ).throw unless $fmt (elem) ('lines', 'csv', 'tsv', 'json');
 
-method !table-tsv(--> Str) {
-    my $t = self.table;
-    my @cols = $t.columns.map(*.Str);
-    my @lines = @cols.join("\t");
-    for $t.rows -> $r {
-        @lines.push(@cols.map({ ($r{$_} // '').Str }).join("\t"));
-    }
-    @lines.join("\n") ~ "\n";
+    # 先同步取一次 Seq：一次性来源（游标 / 进程通道）的二次消费必须**当场**
+    # 报错。写成惰性之后这一步在后台线程里跑，异常只会变成 feed-error、
+    # 子进程安静地收到空输入 —— 那是「静默给空」，V-240 明令不许。
+    # `!seq` 本身是惰性的，这里只建 Seq，不拉数据。
+    my $rows = self!seq;
+
+    # 0.93.0 / ADR-0028：交给子进程的是**生成器**，不是一整份文本。
+    # 背压在 Proc 侧（写一块 await 一块）：子进程读多快就生成多快；它提前
+    # 退出（head -1 / grep -q）时，生成器停在被拉到的位置，不会白跑整条流。
+    $sys.exec($exe.Str, |@args,
+              :in-chunks(-> { self!chunk-seq($fmt, $column, $rows) }), |%opts);
 }
 
 method gist(--> Str) {

@@ -1,6 +1,6 @@
 # Rakuish 交接文档
 
-- **版本**：`0.92.0`（API v3）
+- **版本**：`0.93.0`（API v3）
 - **日期**：2026-11-16
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → ~~ADR-0002（Agent 服务，**已撤销**）~~ → [`docs/ADR-0019-local-full-privilege-shell.md`](docs/ADR-0019-local-full-privilege-shell.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
@@ -31,20 +31,20 @@ raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # Linux / WSL 全套
 bash tools/ci.sh             # 平台无关 CI 入口 → tmp/ci-report.txt
 zef install . --force-install
-rakuish --version            # 0.92.0
-git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.92.0
+rakuish --version            # 0.93.0
+git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.93.0
 ```
 
 | 项 | 当前值 |
 |---|---|
-| Windows 测试 | 46 个文件 / 2121 条断言（t/43 在该平台 skip 12 条）+ `console=pass` |
-| Linux 测试 | WSL `bash tools/ci.sh` 46 文件 / 2121 断言，`not ok` = 0，`console=pass` |
+| Windows 测试 | 47 个文件 / 2145 条断言（t/43 在该平台 skip 12 条）+ `console=pass` |
+| Linux 测试 | WSL `bash tools/ci.sh` 47 文件 / 2145 断言，`not ok` = 0，`console=pass` |
 | `META6.api` | 3 |
 | 模块 provides | 36 |
 | 入口 | `bin/rakuish`（唯一） |
 | 可选依赖 | `DB::DuckDB`、`DB::SQLite` |
 | 核心依赖 | `JSON::Fast`、`Terminal::LineEditor`、`Terminal::API` |
-| 最新 tag | `v0.92.0`（前端分页：`explore` 的 `-- more --` 搬到父进程，`RAKUISH_PAGER=auto/always/never`） |
+| 最新 tag | `v0.93.0`（`stream.exec` 的 stdin 改成流式：边算边写、带背压，子进程提前退出立刻停） |
 | CI | `tools/ci.sh` 双平台实测；**云端自动触发未启用**（`docs/CI.md`） |
 
 **安装时如果 precomp 或 `rakuish.exe` 被锁**：先结束残留 `rakuish` / `rakudo`
@@ -392,7 +392,7 @@ Parser → AST → Executor → Builtin
   `t/18` 另含 0.69.1 失败格 stderr 回归；
 - `t/51` provides/版本、`t/52` 全模块加载。
 - `tools/ci.sh`（可复核的 CI 入口）、`docs/CI.md`（CI 状态与启用配方）、
-  `docs/ADR-INDEX.md`（27 份 ADR 的仓库内决策索引与品类变更登记）
+  `docs/ADR-INDEX.md`（28 份 ADR 的仓库内决策索引与品类变更登记）
   均为 0.80.1 新增；**云端自动触发未启用**，见 `docs/CI.md`。
 
 ---
@@ -474,7 +474,7 @@ zef install . --force-install
 | 分页 / 流式与协议 | 0.89.0：拆出 `live-out`（本进程 stdout 是不是终端），分页器与 `ls -R` 流式分支改判它（V-228 / ADR-0021 §12）。修掉 0.87 的事故：`explore` 大表会把表格写进 JSON 协议流并吞掉下一个请求，整个 REPL 卡死；`t/41` ⑧⑨ 用真子进程守住「操作后协议仍健康」 | **0.92.0 已补上**：分页搬到父进程（`Pager.paginate` 注入读/写回调，入口按 `term-size()` 切页，`RAKUISH_PAGER=auto/always/never`，V-245…V-249 / ADR-0027）；`t/47` 41 断言 + `tools/pager-posix.py` 真 PTY 验收（翻页 / q / never 对照），已接进 `tools/ci.sh` 的 console 层。剩下的边界：没有「上一页」/ 搜索 / 全屏备用屏；Windows 侧没有分页探针（只有 POSIX）；`always` 会让 `cat` 大文件也停下来（显式要求才这样） |
 | `!` 流式输出 | 0.90.0：把 0.79 就存在的 `Handle.wait(:&on-out,:&on-err)` 真正接到 `exec`；Session 按 `stream-out` 分流，引擎发 `chunk` 帧、父进程实时打印；新增 `--capture` / `--timeout-ms` / `--no-timeout`（V-229…V-231 / ADR-0024）；`t/44` 32 断言 | 子进程 stdout 仍是**管道**不是 TTY（颜色 / 进度条不按终端走）；只在父进程 stdout 是终端时流式；捕获上限仍 1 MiB；块边界不保证整行 |
 | 启动层 | 0.90.0：`~/.rakuish/rc.raku` 在引擎里逐格执行、不占 `Out[n]`，崩溃重启后重跑；`repl.prompt` 每格求值且吞掉噪声；`set -o` 五个有执行点的选项（V-232…V-236 / ADR-0025）；`t/45` 48 断言 | rc 只对交互式 REPL 生效（`-e` / 脚本不读）；不支持 bash 语法 / per-dir rc / 登录分层；prompt 是同步调用，里面跑外部命令会拖慢提示符；选项只在会话内有效，跨会话要写 rc |
-| 结构化管道 | 0.91.0：`Rakuish::Data::Stream` —— 惰性记录流；`stream()` 接文本（lines/csv/tsv/json/jsonl/pattern）、`!` 的 `Result`、`Table`、`Cursor`；阶段 `where/select/drop/map/add-column/limit/skip` 惰性，`sort-by/unique/count-by/group-by` 物化；出口 `.table/.text/.json/.csv/.lines` 与 `.exec`（写子进程 stdin，走会话 Sys）；V-237…V-244 / ADR-0026；`t/46` 53 断言 | 不加管道语法（`|` 属 V-901；`|>` 在 Raku 语法里不可定义），管道就是方法链；`.exec` 一次把整份结果写进 stdin（不是边算边写）；没有 `join`/`tee`/`zip`；Cursor 来源的流只能读一次（第二次明确报错）；`stream()` 的 `:format` 对非文本入参无效 |
+| 结构化管道 | 0.91.0：`Rakuish::Data::Stream` —— 惰性记录流；`stream()` 接文本（lines/csv/tsv/json/jsonl/pattern）、`!` 的 `Result`、`Table`、`Cursor`；阶段 `where/select/drop/map/add-column/limit/skip` 惰性，`sort-by/unique/count-by/group-by` 物化；出口 `.table/.text/.json/.csv/.lines` 与 `.exec`（写子进程 stdin，走会话 Sys）；V-237…V-244 / ADR-0026；`t/46` 53 断言 | 不加管道语法（`|` 属 V-901；`|>` 在 Raku 语法里不可定义），管道就是方法链；**0.93.0 已补上**：`.exec` 的 stdin 改成流式（`Sys::Proc.spawn` 的 `:&in-chunks`，写一块 await 一块 = 背压，V-250…V-254 / ADR-0028；`t/48` 24 断言）；没有 `join`/`tee`/`zip`；Cursor 来源的流只能读一次（第二次明确报错）；`stream()` 的 `:format` 对非文本入参无效 |
 | 终端尺寸 | 0.88.0：`Rakuish::Sys::Term::term-size()` —— POSIX `ioctl(TIOCGWINSZ)`、Windows `GetConsoleScreenBufferInfo`，经 `Client.eval(:width,:height)` 每格下发（V-227 / ADR-0021 §11）；`t/10` 9 条 + `t/41` 2 条覆盖「注入 + 排版随宽度变化」；真终端实测 40 列 → 每行 ≤40 | 不做 SIGWINCH 订阅（每格查一次，ioctl 是微秒级）；只问 stdout（重定向时返回 0，回落 80 列）；`COLUMNS` 仅在两种探测都失败时兜底，且可能是陈旧值 |
 | 快照上限 | 0.87.0：单值上限可配 `RAKUISH_SNAPSHOT_MAX`（默认 1e6 字符，`0`/`off`/`none`/`unlimited` = 不限制，非法值回落默认）（V-218 修订） | 只限单值，**没有**整份快照总大小上限；不限制时大数组会让每格写盘变慢（用户自担）；不做增量快照 |
 | 会话快照 | 0.84.0：每成功格写 `%!state` + `@!decls`（V-217…V-220 / ADR-0022）；崩溃重启重放声明与纯值，`t/42` 45 断言（含「副作用不重放」）；资源 / 闭包 / 超大值明确标失效并列出名字 | **语句格不重放**（副作用不幂等）；不承诺引用语义（`my $a := $b` 变两份拷贝）；格式不迁移（版本不符即忽略）；快照含变量值，仅 chmod 600，不加密 |

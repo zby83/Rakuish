@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**0.92.0**（API v3）
+适用版本：**0.93.0**（API v3）
 
 本文是使用手册；规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
 [`HANDOFF.md`](../HANDOFF.md)。Rakuish 不是 bash 兼容层：**命令是 Raku，
@@ -928,10 +928,23 @@ $s.each({ .say });   # 返回处理行数
 ```raku
 stream('a,b' ~ "\n" ~ '1,2', :format<csv>)
     .exec('wc', '-l', :format<csv>);     # 走会话 Sys，不是另起一套进程
+
+stream(cmd-result('! find . -name "*.rakumod"'))   # 20 万行也不怕
+    .exec('head', '-1');                           # 子进程只读一行就停
 ```
 
-`.exec` 的 `:format` 是写给子进程的格式（`lines` / `csv` / `tsv` / `json`）；
-返回 `Result`，可以再 `stream(...)` 接着用。
+`.exec` 的 `:format` 是写给子进程的格式（`lines` / `csv` / `tsv` / `json`，
+别的值明确报错）；返回 `Result`，可以再 `stream(...)` 接着用。
+
+**stdin 是流式写的**（0.93 / ADR-0028）：上游惰性，下游也惰性 —— 子进程读多快，
+生成器就出多快，不会先把整份数据拼成字符串。`head -1` / `grep -q` 提前退出时
+上游**立刻停**（`Result.value<in-early>`），不是白算完整条流。
+
+两条必须知道的差别：
+
+- `:format<json>` 是**紧凑**数组（`[{...},{...}]`），键序由 Hash 决定、不作承诺；
+  `.json` 那个是缩进版。要字节完全一致就别走 json。
+- 只流式**喂** stdin；子进程的输出仍然收完再给（要实时看输出用 `!`）。
 
 三条边界：
 
@@ -1512,7 +1525,7 @@ stream($text|$result|$table|$cursor, :format<lines|csv|tsv|json|jsonl|pattern>)
 Stream: where/select/drop/map/add-column/limit/skip（惰性）
         sort-by/unique/count-by/group-by（物化）
         table/text/json/csv/lines/count/sum/mean/min/max/each
-        exec(程序, 参数, :format<lines|csv|tsv|json>)   # 写子进程 stdin
+        exec(程序, 参数, :format<lines|csv|tsv|json>)   # 边算边写子进程 stdin
 ```
 
 更完整的条款和测试对应关系见 [`SPEC.md`](../SPEC.md) 与 [`HANDOFF.md`](../HANDOFF.md)。

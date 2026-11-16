@@ -1464,8 +1464,9 @@ Windows 上的注意点（实测，写在这里省一次排查）：`\x03` 只�
 - 必须走 `$*RAKUISH-SYS` 的 `Sys.exec`（cwd / env / 超时 / 审计与 `!` 同一条路）；
   没有会话上下文时抛 `X::Rakuish::Unsupported`，**不许**自己起进程绕过审计。
 - `:format<lines>` 取 `:column` 或第一列，每行一个值；`csv` / `tsv` / `json`
-  使用对应序列化（CSV 复用 `Table.to-csv`）。
+  使用对应序列化（CSV 复用 `Table.csv-line`）。
 - 子进程的 stdout/stderr 仍是 `Result.out` / `Result.err`，可以再喂给 `stream`。
+- 0.93 起 stdin 是**流式**写的（见 §3.20），不再先把整份文本物化。
 
 **V-243**：**不新增管道语法**。
 
@@ -1522,6 +1523,45 @@ Windows 上的注意点（实测，写在这里省一次排查）：`\x03` 只�
 - `q` / `Q` / `quit` → 停止，剩余页不打印；其它任意输入（含空行）→ 下一页。
 - 读键被中断（Ctrl-C）或遇到 EOF → 按 EOF 处理：停在当前页，异常不得抛进主循环。
 - 不提供「上一页」/ 搜索 / 全屏备用屏。
+
+---
+
+## 3.20 流式 stdin（V-250…V-254，0.93.0 / ADR-0028）
+
+**V-250**：`Sys::Proc.spawn` 接受 `:&in-chunks`（Callable → Iterable），与
+`:in` **互斥**；同时给两个抛 `X::Rakuish::Unsupported`，不静默挑一个。
+
+- 写入方每块 `await $proc.write(...)`：**这就是背压**，子进程不读则生成器不前进。
+- 缓冲到 16 KiB 再写；循环结束后**必须**写出最后不足一块的尾巴。
+- 子进程提前关闭 stdin 时立刻停止 pull；不得把剩下的流跑完。
+
+**V-251**：两种「停下来」必须分开报告，且都不许抛。
+
+| 现象 | 字段 |
+|---|---|
+| 子进程先关 stdin（`head -1` / `grep -q` / 自身崩溃） | `Result.value<in-early>` |
+| 生成器自己抛（解析失败 / 一次性来源二次消费） | `Result.value<feed-error>`（带原始消息） |
+
+`Handle.wait` 在生成 `Result` 前等喂入任务收尾（上限 2 s），否则这两个字段是
+竞态产物。
+
+**V-252**：`Stream.exec` 必须把**生成器**交给 `Sys.exec`，不得先物化。
+
+- `lines` 取 `:column` 或第一列，每行一个值 + `\n`；`csv` / `tsv` 出表头再逐行，
+  转义复用 `Table.csv-cell` / `csv-line`（**不写第二份引号规则**）。
+- `json` 自己拼 `[` … `]`，元素单独序列化且紧凑（`:!pretty`）；**键序不作承诺**
+  （Raku 的 Hash 没有插入序），只保证 JSON 语义等价。
+- `:format` 只接受 `lines` / `csv` / `tsv` / `json`，其它值抛
+  `X::Rakuish::Unsupported`，不回落 `lines`。
+
+**V-253**：一次性来源的二次消费必须在 **`exec` 调用点**同步抛出
+`X::Rakuish::Data`，不得退化成 `feed-error` + 子进程收到空输入（V-240）。
+
+- 实现方式：`exec` 先 `self!seq` 取一次 Seq（只建不拉），再把这个 Seq 交给
+  生成器，避免后台线程里才第一次取。
+
+**V-254**：喂 stdin 不吃 `max-bytes`（那是限制子进程输出的）；`:timeout-ms`
+仍作用于整个子进程，超时 cancel 之后写入方因 broken pipe 自然停止，不额外报错。
 
 ---
 

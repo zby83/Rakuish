@@ -81,6 +81,13 @@ class Handle is export {
     has      $.argv = ();
     has Bool $.cancelled is rw = False;
     has Bool $.timed-out is rw = False;
+    # 0.93 / ADR-0028：`in-chunks` 喂 stdin 时的两种收尾。
+    #   in-early   子进程先关了 stdin（head -1 / grep -q），**不是错误**，
+    #              但必须立刻停喂，否则生成器会把整条流白跑完。
+    #   feed-error 生成器自己抛了（只读来源被二次消费、解析半途失败）。
+    has Bool $.in-early   is rw = False;
+    has Str  $.feed-error is rw = '';
+    has Promise $.feed-task is rw;      # 后台喂 stdin 的任务（wait 会等它收尾）
 
     # 真流式：调用方可以 .tap 逐块消费，而不是等进程结束
     method stdout(--> Supply) { $!out-ch.Supply }
@@ -181,6 +188,13 @@ class Handle is export {
         my Bool $drain-timeout = !($drain.status ~~ Kept);
         $truncated = True if $drain-timeout;
 
+        # 喂 stdin 的后台任务：等它收尾再出结果，否则 `in-early` / `feed-error`
+        # 是「看运气」的 —— 进程退出那一刻它可能还在写。2s 上限，绝不因为
+        # 一个卡住的写入方把 Result 拖住。
+        if $!feed-task.defined {
+            my $joined = try { await Promise.anyof($!feed-task, Promise.in(2)); True } // False;
+        }
+
         my Str $broken-msg = '';
         if $!promise.status ~~ Broken {
             $broken-msg = (try { $!promise.cause.Str } // '进程启动或执行失败');
@@ -207,6 +221,11 @@ class Handle is export {
                    out-bytes  => $out.encode('utf-8').elems,
                    err-bytes  => $err.encode('utf-8').elems;
 
+        # 0.93：`:&in-chunks` 的两种收尾要能被调用方看见 —— 子进程提前关 stdin
+        # 是正常的（`head -1`），生成器自己抛则是真问题，别混成同一个信号。
+        %info<in-early>   = True if $!in-early;
+        %info<feed-error> = $!feed-error if $!feed-error.chars;
+
         Result.new(:$ok, :$code, :$out, :$err, :value(%info),
                    :op($!op), :elapsed(now - $!started))
     }
@@ -220,6 +239,7 @@ method spawn(Str $exe, *@args,
              IO::Path :$cwd,
              :%env,
              :$in,
+             :&in-chunks,
              Int :$timeout-ms,
              Int :$max-bytes,
              Str :$op = 'exec' --> Handle) {
@@ -227,9 +247,14 @@ method spawn(Str $exe, *@args,
     X::Rakuish::Path.new(:detail("exec: 可执行文件不能为空")).throw
         unless $exe.chars;
 
+    # 两个 stdin 来源互斥。静默挑一个会让「我明明传了」变成静默丢数据。
+    X::Rakuish::Unsupported.new(
+        :detail('spawn: :in 与 :&in-chunks 只能给一个（前者整份写，后者边算边写）')
+    ).throw if $in.defined && &in-chunks.defined;
+
     my Str $child-cwd = $cwd.defined ?? $cwd.Str !! $*CWD.Str;
     my %child-env = %env.elems ?? %env.Hash !! %*ENV.Hash;
-    my Bool $has-in = $in.defined;
+    my Bool $has-in = $in.defined || &in-chunks.defined;
 
     my $proc = $has-in
         ?? Proc::Async.new($exe, |@args, :w)
@@ -251,7 +276,47 @@ method spawn(Str $exe, *@args,
 
     # stdin 写入不能阻塞 spawn：子进程不读 stdin 时，await write 会永久卡住，
     # 而 timeout 要等 Handle 返回后才生效。放到后台任务，wait()/cancel() 仍能工作。
-    if $has-in {
+    if &in-chunks.defined {
+        # 0.93.0 / ADR-0028：生成器式 stdin。`&in-chunks` 是一个返回 Iterable 的
+        # Callable，这里逐块 `await write` —— **await 就是背压**：子进程不读，
+        # 生成器就停在下一个 pull-one 上，整条流不会被预先算进内存。
+        $handle.feed-task = start {
+            my Bool $feed-ok = True;
+            my Bool $stop    = False;
+            # 写一块 await 一块 = 背压；攒到 16KB 再写 = 别为每行付一次往返
+            # （5 万行逐行写实测 2.9s，攒块之后只剩几百次 await）。
+            my $write-buf = -> $b {
+                my $w = try { $proc.write($b) };
+                return False unless $w.defined;
+                (try { await $w; True }) // False;
+            };
+            {
+                CATCH { default { $feed-ok = False; $handle.feed-error = .message } }
+                my $it = in-chunks().iterator;
+                my $buf = Buf.new;
+                loop {
+                    my $chunk = $it.pull-one;
+                    # `=:=` 在这里**不可靠**：IterationEnd 是 Mu 实例，被标量容器
+                    # 包一层之后身份比较会失效（DuckDB 引擎 0.7x 就踩过同一个坑）。
+                    last if $chunk ~~ IterationEnd;
+                    $buf.append($chunk ~~ Blob ?? $chunk !! $chunk.Str.encode('utf-8'));
+                    next if $buf.elems < 16384;
+                    unless $write-buf($buf) {
+                        # 子进程先关了 stdin（head -1 / grep -q）：合法收尾，
+                        # 但必须**立刻停**，否则一条无限流会被白跑到底。
+                        $handle.in-early = True;
+                        $stop = True;
+                        last;
+                    }
+                    $buf = Buf.new;
+                }
+                $handle.in-early = True if !$stop && $buf.elems && !$write-buf($buf);
+            }
+            $handle.feed-error = '喂 stdin 时生成器异常' if !$feed-ok && !$handle.feed-error.chars;
+            try { $proc.close-stdin };
+        }
+    }
+    elsif $has-in {
         my $bytes = $in ~~ Blob ?? $in !! $in.Str.encode('utf-8');
         start {
             try { await $proc.write($bytes) };

@@ -1,10 +1,10 @@
-# ADR 决策索引（0.92.0）
+# ADR 决策索引（0.93.0）
 
-> **本文件是仓库内 27 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
+> **本文件是仓库内 28 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
 > 逐条理由看各 ADR 原文。资料库另有一篇《Rakuish 0.80.0 状态与决策索引》，
 > 它是外部分析文档，**不作为仓库真值源**。
 >
-> 更新：2026-11-17 · 版本：0.92.0 · 条目数：27
+> 更新：2026-11-17 · 版本：0.93.0 · 条目数：28
 
 ## 1. 决策总表
 
@@ -37,6 +37,7 @@
 | [0025](ADR-0025-startup-layer.md) | 启动文件 / 可编程 prompt / `set -o` | 0.90.0 | **Accepted** | `~/.rakuish/rc.raku` 在引擎里逐格执行且不占 `Out[n]`；`repl.prompt = -> {...}` 每格求值；5 个有执行点的选项（errexit / histexpand / noglob / noexpand / xtrace） |
 | [0026](ADR-0026-structured-pipe.md) | 结构化管道：`Stream` 与记录喂给子进程 | 0.91.0 | **Accepted** | 惰性记录流 `stream()`（文本 / `!` 的 Result / Table / Cursor → `Seq of Hash`）；阶段方法链，惰性边界写明；`.exec` 写子进程 stdin。**不加管道语法**：`|` 属 V-901，`|>` 在 Raku 语法里不可定义 |
 | [0027](ADR-0027-frontend-pager.md) | 前端分页：`explore` 的 `-- more --` 搬到父进程 | 0.92.0 | **Accepted** | 引擎只回文本、不判断分页（它的 stdout 是协议流）；`Pager.paginate` 注入读/写回调，入口按终端高度切页；`RAKUISH_PAGER=auto/always/never`（默认只给 `explore`）。真 PTY 验收接进 `tools/ci.sh` |
+| [0028](ADR-0028-streaming-exec-stdin.md) | `Stream.exec` 的 stdin 流式化 | 0.93.0 | **Accepted** | `spawn` 新增 `:&in-chunks`（与 `:in` 互斥）；写一块 await 一块 = 背压，攒 16 KiB；子进程提前关 stdin 记 `in-early`、生成器抛记 `feed-error`；一次性来源的二次消费在 `exec` 调用点同步抛 |
 
 ## 2. 决策演变链
 
@@ -55,6 +56,7 @@
 | 0.90.0 | shell 差距清单 | `!` 流式 + 超时选项 + rc / prompt / `set -o`（ADR-0024 / 0025） | 长任务可见、会话可配置 |
 | 0.91.0 | 同一清单的优先级 2 | 结构化管道 `Stream`（ADR-0026） | 文本↔记录↔子进程 stdin 打通；不加 shell 语法 |
 | 0.92.0 | 同一清单的优先级 3 的前置 | 前端分页（ADR-0027） | `explore` 在交互式 REPL 里真的能分页；`-- more --` 不再只在进程内出现 |
+| 0.93.0 | 结构化管道的收尾 | `.exec` 的 stdin 流式化（ADR-0028） | 管道两端都真惰性：大流不吃内存，子进程提前走就不白算 |
 
 ## 3. 一次「品类变更」的补登记（0.80.1）
 
