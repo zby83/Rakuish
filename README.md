@@ -32,7 +32,7 @@ Raku 源码直接求值，`!` 直接起进程——同一用户能做的事，Ra
 > 审计关闭状态见 [`docs/AUDIT-STATUS-2026-11-11.md`](docs/AUDIT-STATUS-2026-11-11.md)，
 > **完整使用手册见 [`docs/MANUAL.md`](docs/MANUAL.md)**。
 
-当前版本：**`0.88.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.89.0`**（以 `META6.json` 为准，`api = 3`）。
 本地复核：`bash tools/ci.sh`（套件 + 真终端两层，报告 `tmp/ci-report.txt`）；
 云端 CI 自动触发未启用，见 [`docs/CI.md`](docs/CI.md)。
 
@@ -252,7 +252,11 @@ REPL / `-e` / 脚本的 `root` 默认是文件系统根（Windows 为当前盘�
 （POSIX）或 `GetConsoleScreenBufferInfo`（Windows）**问终端**得来的，
 不是读环境变量。
 
-这条修掉了 0.83 引入的两个静默回归：
+这里还有个容易混的区分：`tty`（用户面前有终端）**不等于** `live-out`
+（本进程的 stdout 就是它）。分页、逐行流式要判后者 —— 拿前者代替会让
+引擎里的分页器把表格写进 JSON 协议流、再吞掉下一个请求（0.89 修的事故）。
+
+这条修掉了 0.83 / 0.87 引入的几个静默回归：
 
 | 症状 | 原因 |
 |---|---|

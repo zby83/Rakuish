@@ -20,6 +20,9 @@ has Bool $.color is rw = False;
 # 0.87.0：同 Session.tty —— 引擎里 `$*OUT` 是管道，必须由入口告知。
 has Bool $.tty   is rw = False;
 has Int  $.width  is rw = 0;   # 0 = 未知（由 Session.set-size 下发）
+# 0.89 / V-228：stdout 是不是真终端（决定能不能逐行流式写）。
+# 引擎里是协议管道 → False，必须退回「攒成文本交给父进程打印」。
+has Bool $.live-out = False;
 has Int  $.height is rw = 0;
 has IO::Path $.prev-cwd;
 # 0.75.0 / ADR-0012 §4：目录栈与书签。和 cd 放一起，避免 Session/Shell 两处状态漂移。
@@ -357,8 +360,10 @@ method !cmd-ls(@args --> Result) {
     my @input-paths = @paths.elems ?? @paths !! ('.');
     if $recursive && !$json {
         my %tree;
-        if $!tty {
+        if $!live-out {
             # 终端模式：每找到一个目录就输出并 flush，不再等整棵树。
+            # 判 live-out 而不是 tty：引擎里 stdout 是协议管道，往那里
+            # 写会在 JSON 流里插入表格/路径文本（0.87 的同类回归）。
             %tree = self!ls-tree(@input-paths, :$all, :$classify,
                 :$long, :$human, :$sort, :$reverse,
                 :emit(-> Str $s { $*OUT.print($s ~ "\n"); $*OUT.flush }));
@@ -568,10 +573,13 @@ method !help-index(--> Str) {
     my sub block(Str $title, @names --> Str) {
         my @lines;
         my @cur;
+        # 0.89.0：宽度已知就按真实终端折行（原本硬编码 62 —— 40 列终端会溢出，
+        # 120 列终端又白白浪费半屏）。未知时保持 62，与手写版观感一致。
+        my Int $limit = $!width > 0 ?? (($!width - 4) max 32) !! 62;
         my Int $width = 0;
         for @names -> $n {
             # 按累计宽度折行，保持和手写版一致的 4 空格缩进观感。
-            if @cur && $width + $n.chars + 1 > 62 {
+            if @cur && $width + $n.chars + 1 > $limit {
                 @lines.push('  ' ~ @cur.join(' '));
                 @cur = ();
                 $width = 0;
@@ -589,10 +597,37 @@ method !help-index(--> Str) {
 
     # 注意 `{ ... }` 不能写进双引号串：Raku 会把 `{...}` 当代码块求值，
     # 而 `...` 是 stub 操作符 —— 直接抛 "Stub code executed"。用 q[] 保住字面量。
-    $shell ~ "\n\n" ~ $session ~ "\n\n" ~ $api ~ "\n\n"
+    my Str $text = $shell ~ "\n\n" ~ $session ~ "\n\n" ~ $api ~ "\n\n"
     ~ "计时（Raku 原生，不是 magic）:\n"
     ~ q[  timed { ... } / bench({ ... }, :repeat(5)) / perf] ~ "\n\n"
     ~ "用 `help <命令>` 或 `<命令> --help` 查看具体参数。";
+
+    # 命令块已经按名字折过行，但**散文行**（计时示例、结尾提示）是整句，
+    # 窄终端下照样溢出。最后统一按空格折一遍：续行缩进 2，和命令块同观感。
+    my Int $limit = $!width > 0 ?? (($!width - 4) max 32) !! 0;
+    return $text unless $limit > 0;
+
+    my @out;
+    for $text.lines -> $line {
+        if $line.chars <= $limit {
+            @out.push($line);
+            next;
+        }
+        # 保留原缩进：散文行以两个空格开头，折行后不该把缩进吃掉。
+        my Str $indent = $line ~~ /^ (\s*) / ?? $0.Str !! '';
+        my Str $cur = '';
+        for $line.split(' ', :skip-empty) -> $word {
+            if $cur.chars && $cur.chars + 1 + $word.chars > $limit {
+                @out.push($cur);
+                $cur = $indent ~ '  ' ~ $word;
+            }
+            else {
+                $cur = $cur.chars ?? $cur ~ ' ' ~ $word !! $indent ~ $word;
+            }
+        }
+        @out.push($cur) if $cur.chars;
+    }
+    @out.join("\n");
 }
 
 method usage(Str $cmd --> Str) {

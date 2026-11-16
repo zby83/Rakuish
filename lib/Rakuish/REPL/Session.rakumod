@@ -82,6 +82,13 @@ has Bool $.tty   is rw = False;
 # 0.88.0 / V-227：终端尺寸同样是「终端事实」，由入口查好再下发。
 # 0 表示未知（管道 / 无控制台），排版时回落到 80 列。
 has Int  $.width  is rw = 0;
+# 0.89.0 / V-228：**本进程的 stdout 是不是那个终端**。
+# 与 `tty` 是两件事：`tty` 说「用户面前有终端」（排版用），
+# `live-out` 说「我写 stdout 就能写到它」（分页、逐行流式用）。
+# 引擎子进程里恒 False（stdout 是协议管道）—— 用 `tty` 代替它会让
+# 分页器把表格文本写进 JSON 流、并去读 stdin 当按键（0.87 引入的回归，
+# 实测 `explore` 之后 REPL 直接卡死）。
+has Bool $.live-out = False;
 has Int  $.height is rw = 0;
 has Bool $.bt    is rw = False;
 has @.perf-hist is rw;
@@ -128,6 +135,7 @@ submethod TWEAK() {
     # 进程内构造（管道 / -e / 测试）就按自己的 stdout 判定；引擎里由
     # `set-tty` 覆盖成父进程的结论（见 Server 的 eval 分支）。
     $!tty = so try { $*OUT.t };
+    $!live-out = so try { $*OUT.t };
     unless $!sys.defined {
         # REPL/脚本是可信的本地环境：默认 root 是文件系统根，而不是启动 cwd。
         # 否则用户连 `cd ..` / 读绝对路径都做不到；Agent 入口仍要求显式 root。
@@ -362,8 +370,12 @@ method !cmd-explore(Str $raw --> Result) {
                       :err('explore 需要 Table / 可表格化的数据'))
         unless $value ~~ Rakuish::Data::Table | Str;
 
-    my $pager = Rakuish::Data::Pager.new;
-    my Bool $tty = $!tty;
+    # 每页行数按终端高度算（留 2 行给提示符与 "-- more --"）。
+    # 高度未知时退回 Pager 的默认 20 —— 这就是 height 的执行点，
+    # 没有它 `height` 只是一个被存起来的数字（V-211 的同一把尺子）。
+    my $pager = Rakuish::Data::Pager.new(:page-size(self.pager-page-size));
+    # 这里要的是 live-out 而不是 tty：分页要往**真 stdout** 写、再读**真 stdin**。
+    my Bool $tty = $!live-out;
     $tty = False if (%*ENV<RAKUISH_PAGER> // '') eq 'never';
     my Str $text = $pager.page($value, :interactive($tty));
     Result.new(:ok, :op<explore>, :value($value),
@@ -1269,6 +1281,12 @@ method set-tty(Bool $on --> Nil) {
 
 # 尺寸每格同步一次（和 tty / color 同一趟）：用户 `resize` 之后下一格就生效，
 # 不需要 SIGWINCH 状态机。0 = 未知，保留上一份有效值。
+# 每页行数由终端高度推出（留 2 行给提示符与 "-- more --"）。
+# 独立成方法是为了可测：`height` 若没人读，就只是「被存起来的数字」。
+method pager-page-size(--> Int) {
+    $!height > 2 ?? $!height - 2 !! 20;
+}
+
 method set-size(Int :$width = 0, Int :$height = 0 --> Nil) {
     $!width  = $width  if $width  > 0;
     $!height = $height if $height > 0;

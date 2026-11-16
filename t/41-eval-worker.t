@@ -215,6 +215,53 @@ nok $client.cwd.contains("\n"), 'ready 的 cwd 是单行（协议按行切帧）
     @wide = ();
 }
 
+# ── ⑧ 引擎里**不许**做分页 / 流式输出（0.89.0 / V-228）──────────
+# 引擎的 stdout 是协议管道：分页器往里写会把表格文本插进 JSON 流，
+# 再读 stdin 会把下一个请求当「按键」吃掉 —— 实测 `explore` 之后整个
+# REPL 卡死（0.87 引入 tty 注入后触发）。判据是 live-out 而不是 tty。
+{
+    my $c = Rakuish::Eval::Client.new(:lib($libdir));
+    $c.start;
+    my $px = Rakuish::Eval::Proxy.new(:client($c));
+    $px.set-tty(True);                 # 用户面前确实有终端
+    ok $px.tty, '前置：前端确实告诉过引擎「有终端」';
+
+    $px.eval-line('my $big = Rakuish::Data::Table.from-rows((1..60).map({ %(n => $_) }))');
+    $px.eval-line('$big');             # 让 Table 成为上一格结果
+    my $r = $px.eval-line('explore');
+    ok $r.ok, 'explore 成功返回（没有卡在分页）';
+    my Str $rendered = $px.render($r);
+    ok $rendered.contains('60'), '大表整份返回（60 行都在）';
+
+    my $after = $px.eval-line('1 + 2');
+    ok $after.ok, 'explore 之后协议仍然健康（这是回归的核心）';
+    like $px.render($after), /'= 3'/, '下一格拿到正确结果';
+
+    $c.shutdown;
+}
+
+# ── ⑨ `ls -R` 的流式分支同样不能写协议流（V-228）───────────────
+{
+    my $d = $*TMPDIR.add("rec-{$*PID}");
+    my $sub = $d.add('sub');
+    $sub.mkdir unless $sub.e;
+    $d.add('top.txt').spurt('t');
+    $sub.add('inner.txt').spurt('i');
+
+    my $c = Rakuish::Eval::Client.new(:lib($libdir));
+    $c.start;
+    my $px = Rakuish::Eval::Proxy.new(:client($c));
+    $px.set-tty(True);
+    $px.eval-line("cd " ~ $d.Str.subst('\\', '/', :g));
+
+    my $r = $px.eval-line('ls -R');
+    my Str $text = $r.out.chars ?? $r.out !! $px.render($r);
+    ok $text.contains('inner.txt'), 'ls -R 的内容通过结果返回（不是写进协议流）';
+    ok $px.eval-line('1 + 1').ok, 'ls -R 之后协议仍然健康';
+
+    $c.shutdown;
+}
+
 # ── ⑤ 引擎退出要能被显式关闭 ────────────────────────────────────
 {
     my $c = Rakuish::Eval::Client.new(:lib($libdir));

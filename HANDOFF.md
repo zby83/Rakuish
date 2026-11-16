@@ -1,6 +1,6 @@
 # Rakuish 交接文档
 
-- **版本**：`0.88.0`（API v3）
+- **版本**：`0.89.0`（API v3）
 - **日期**：2026-11-16
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → ~~ADR-0002（Agent 服务，**已撤销**）~~ → [`docs/ADR-0019-local-full-privilege-shell.md`](docs/ADR-0019-local-full-privilege-shell.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
@@ -22,7 +22,7 @@ Rakuish 是一个 **Raku 原生的命令、脚本与数据环境**：
 
 ---
 
-## 2. 当前基线（0.81.0）
+## 2. 当前基线
 
 ```bash
 git clone <repo>
@@ -31,20 +31,20 @@ raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # Linux / WSL 全套
 bash tools/ci.sh             # 平台无关 CI 入口 → tmp/ci-report.txt
 zef install . --force-install
-rakuish --version            # 0.88.0
-git tag --list 'v0.8*'       # v0.80.0 / v0.80.1 … v0.88.0
+rakuish --version            # 0.89.0
+git tag --list 'v0.8*'       # v0.80.0 / v0.80.1 … v0.89.0
 ```
 
 | 项 | 当前值 |
 |---|---|
-| Windows 测试 | 42 个文件 / 1928 条断言（t/43 在该平台 skip 12 条）+ `console=pass` |
-| Linux 测试 | WSL `bash tools/ci.sh` 42 文件 / 1928 断言，`not ok` = 0，`console=pass` |
+| Windows 测试 | 42 个文件 / 1946 条断言（t/43 在该平台 skip 12 条）+ `console=pass` |
+| Linux 测试 | WSL `bash tools/ci.sh` 42 文件 / 1946 断言，`not ok` = 0，`console=pass` |
 | `META6.api` | 3 |
 | 模块 provides | 35 |
 | 入口 | `bin/rakuish`（唯一） |
 | 可选依赖 | `DB::DuckDB`、`DB::SQLite` |
 | 核心依赖 | `JSON::Fast`、`Terminal::LineEditor` |
-| 最新 tag | `v0.88.0`（终端尺寸注入；Agent 代码可从 `v0.80.4` 取回） |
+| 最新 tag | `v0.89.0`（分页/流式与协议的边界修复；Agent 代码可从 `v0.80.4` 取回） |
 | CI | `tools/ci.sh` 双平台实测；**云端自动触发未启用**（`docs/CI.md`） |
 
 **安装时如果 precomp 或 `rakuish.exe` 被锁**：先结束残留 `rakuish` / `rakudo`
@@ -390,7 +390,7 @@ Parser → AST → Executor → Builtin
   `t/18` 另含 0.69.1 失败格 stderr 回归；
 - `t/51` provides/版本、`t/52` 全模块加载。
 - `tools/ci.sh`（可复核的 CI 入口）、`docs/CI.md`（CI 状态与启用配方）、
-  `docs/ADR-INDEX.md`（18 份 ADR 的仓库内决策索引与品类变更登记）
+  `docs/ADR-INDEX.md`（23 份 ADR 的仓库内决策索引与品类变更登记）
   均为 0.80.1 新增；**云端自动触发未启用**，见 `docs/CI.md`。
 
 ---
@@ -469,6 +469,7 @@ zef install . --force-install
 | 求值中断 | 0.85.0：`Eval::Client` 在等响应时接管 SIGINT、主动 kill 引擎（V-221…V-224 / ADR-0023）；归因 `op=interrupted` / `code=130`，文案「已中断当前求值」；清掉行编辑器的 `take-interrupt` 以免吞下一格；中断后照常从快照恢复（`t/43` 18 断言） | 不承诺中断立即生效（kill 是异步的）；语句格的中间状态不留（中断即丢该格）；协议仍串行，中断期间不能并发提交新格 |
 | 真终端验收 | 0.86.0：`tools/ctrl-c-posix.py`（真 PTY）+ `tools/ctrl-c-win.py`（真 ConPTY）；两侧都带「不在求值时按 Ctrl-C 必须走输入中断」的对照；接进 `tools/ci.sh` 的 `console` 层，报告里 `console=pass`（V-225 / ADR-0023 §8）。**0.87.0：Windows 侧加场景二**——`! --tty` 期间 Ctrl-C 必须落到子进程、不带走宿主（t/30 的 Windows 对应物） | 只覆盖 Ctrl-C / tty-exec 这两条真终端契约；`tty-check.py` / `tty-termios-win.py` / `tty-cjk-win.py` / `zef install` 仍是手工项；无控制台且无 winpty 时记 `console=skip`（不算绿） |
 | TTY 判定 | 0.87.0：**真实终端是不是 TTY 由入口注入**（V-226 / ADR-0021 §10）：`Session.tty` / `Shell.tty` + `Client.eval(:tty)` 每格推送。修掉了 0.83 引入的静默回归——`clear` 不输出、shell 彩色全灭、多列 `ls` 退化成单列（引擎的 `$*OUT` 是协议管道，`.t` 恒 False） | 凡是终端事实（TTY / 宽高 / 颜色）都必须由前端下发，引擎不许自己看 fd 属性；`RAKUISH_PAGER` 等环境在会话中改动仍以每格推送为准 |
+| 分页 / 流式与协议 | 0.89.0：拆出 `live-out`（本进程 stdout 是不是终端），分页器与 `ls -R` 流式分支改判它（V-228 / ADR-0021 §12）。修掉 0.87 的事故：`explore` 大表会把表格写进 JSON 协议流并吞掉下一个请求，整个 REPL 卡死；`t/41` ⑧⑨ 用真子进程守住「操作后协议仍健康」 | **引擎侧不做分页**：多于一屏的输出一次性回传（父进程不接管分页）；`-- more --` 只在进程内 TTY 时出现，而当前 TTY 模式都走 worker，所以实际看不到分页 —— 这是已知的功能缺口，不是 bug |
 | 终端尺寸 | 0.88.0：`Rakuish::Sys::Term::term-size()` —— POSIX `ioctl(TIOCGWINSZ)`、Windows `GetConsoleScreenBufferInfo`，经 `Client.eval(:width,:height)` 每格下发（V-227 / ADR-0021 §11）；`t/10` 9 条 + `t/41` 2 条覆盖「注入 + 排版随宽度变化」；真终端实测 40 列 → 每行 ≤40 | 不做 SIGWINCH 订阅（每格查一次，ioctl 是微秒级）；只问 stdout（重定向时返回 0，回落 80 列）；`COLUMNS` 仅在两种探测都失败时兜底，且可能是陈旧值 |
 | 快照上限 | 0.87.0：单值上限可配 `RAKUISH_SNAPSHOT_MAX`（默认 1e6 字符，`0`/`off`/`none`/`unlimited` = 不限制，非法值回落默认）（V-218 修订） | 只限单值，**没有**整份快照总大小上限；不限制时大数组会让每格写盘变慢（用户自担）；不做增量快照 |
 | 会话快照 | 0.84.0：每成功格写 `%!state` + `@!decls`（V-217…V-220 / ADR-0022）；崩溃重启重放声明与纯值，`t/42` 45 断言（含「副作用不重放」）；资源 / 闭包 / 超大值明确标失效并列出名字 | **语句格不重放**（副作用不幂等）；不承诺引用语义（`my $a := $b` 变两份拷贝）；格式不迁移（版本不符即忽略）；快照含变量值，仅 chmod 600，不加密 |

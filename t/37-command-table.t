@@ -94,8 +94,19 @@ for <hint plugin perf log dirs bookmark> -> $n {
 }
 # 手写版把 hint / plugin 混在 shell 那一段里；生成版按组分类，会话级单列。
 ok $helpidx.contains('会话级命令'), '索引按组分类（会话级单列）';
-ok $helpidx.contains('Raku / 文件 API'), '索引保留 API 段';
 
+# 0.89.0：帮助索引按真实终端宽度折行（原来硬编码 62，40 列会溢出）。
+{
+    $sh.width = 40;
+    my Str $narrow = $sh.handle('help').out;
+    my Int $max = $narrow.lines.grep({ .chars }).map(*.chars).max // 0;
+    ok $max <= 40, "40 列下帮助索引不超宽（最宽 {$max}）";
+    $sh.width = 0;
+    my Str $auto = $sh.handle('help').out;
+    is $auto.lines.elems, $helpidx.lines.elems, '宽度未知时退回 62 列的原有观感';
+}
+
+ok $helpidx.contains('Raku / 文件 API'), '索引保留 API 段';
 # ── §3.1 会话级命令进 history，但不占 Out 编号 ─────────────────────
 my $s1 = Rakuish::REPL::Session.new(:sys($sys));
 $s1.eval-line('1 + 1');

@@ -147,6 +147,24 @@ is out('cat $vp'), 'v', '带 $var 的 cat 交回 Raku 变量';
 $s.eval-line('my $ev = "hello-var";');
 is out('echo $ev'), 'hello-var', '带 $var 的 echo 交回 Raku 变量';
 
+# ── live-out：分页要看「stdout 是不是那个终端」（0.89.0 / V-228）──
+# tty 说「用户面前有终端」，live-out 说「我写 stdout 就写到它」。
+# 混用会让引擎里的分页器把表格写进协议流并吞掉下一个请求。
+{
+    my $x = Rakuish::REPL::Session.new;
+    nok $x.live-out, '管道下 live-out=False';
+    $x.set-tty(True);
+    ok $x.tty, 'tty 被注入为 True（用户面前确实有终端）';
+    nok $x.live-out, 'live-out 仍是 False（本进程 stdout 是管道）';
+
+    $x.eval-line('my $tt = Rakuish::Data::Table.from-rows((1..40).map({ %(n => $_) }))');
+    $x.eval-line('$tt');
+    my $r = $x.eval-line('explore');
+    ok $r.ok, 'explore 成功（不尝试分页）';
+    ok $r.out.contains('40'), '整份文本返回，末行也在（40）';
+    nok $r.out.contains('-- more'), '没有分页提示';
+}
+
 # ── 终端尺寸注入（0.88.0 / V-227）────────────────────────────────
 # `COLUMNS` 不是终端属性：bash 只在交互 shell 里赋值、默认不导出，
 # `resize` 之后还会变陈旧。40 列终端里按 80 列排，输出会乱序换行。
@@ -157,6 +175,11 @@ is out('echo $ev'), 'hello-var', '带 $var 的 echo 交回 Raku 变量';
 
     my $t = Rakuish::REPL::Session.new;
     is $t.width, 0, '默认宽度未知（0）';
+    is $t.pager-page-size, 20, '高度未知时每页 20 行（Pager 默认）';
+    $t.set-size(:height(30));
+    is $t.pager-page-size, 28, '每页行数由高度推出（留 2 行）';
+    $t.set-size(:height(2));
+    is $t.pager-page-size, 20, '高度过小不产生 0 行页';
     $t.set-size(:width(40), :height(20));
     is $t.width, 40, 'set-size 生效';
     is $t.height, 20, '高度同样生效';
