@@ -1,6 +1,6 @@
 # Rakuish 交接文档
 
-- **版本**：`0.84.0`（API v3）
+- **版本**：`0.85.0`（API v3）
 - **日期**：2026-11-16
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → ~~ADR-0002（Agent 服务，**已撤销**）~~ → [`docs/ADR-0019-local-full-privilege-shell.md`](docs/ADR-0019-local-full-privilege-shell.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
@@ -31,20 +31,20 @@ raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # Linux / WSL 全套
 bash tools/ci.sh             # 平台无关 CI 入口 → tmp/ci-report.txt
 zef install . --force-install
-rakuish --version            # 0.84.0
-git tag --list 'v0.8*'       # v0.80.0 / v0.80.1 … v0.84.0
+rakuish --version            # 0.85.0
+git tag --list 'v0.8*'       # v0.80.0 / v0.80.1 … v0.85.0
 ```
 
 | 项 | 当前值 |
 |---|---|
-| Windows 测试 | 40 个文件 / 1873 条断言 |
-| Linux 测试 | WSL 逐文件 40 个，`not ok` 总数 0 |
+| Windows 测试 | 41 个文件 / 1891 条断言（t/43 在该平台 skip 12 条） |
+| Linux 测试 | WSL 逐文件 41 个，`not ok` 总数 0 |
 | `META6.api` | 3 |
 | 模块 provides | 34 |
 | 入口 | `bin/rakuish`（唯一） |
 | 可选依赖 | `DB::DuckDB`、`DB::SQLite` |
 | 核心依赖 | `JSON::Fast`、`Terminal::LineEditor` |
-| 最新 tag | `v0.84.0`（会话快照；Agent 代码可从 `v0.80.4` 取回） |
+| 最新 tag | `v0.85.0`（求值中断；Agent 代码可从 `v0.80.4` 取回） |
 | CI | `tools/ci.sh` 双平台实测；**云端自动触发未启用**（`docs/CI.md`） |
 
 **安装时如果 precomp 或 `rakuish.exe` 被锁**：先结束残留 `rakuish` / `rakudo`
@@ -465,7 +465,8 @@ zef install . --force-install
 | 发布工程 | 0.80.1：`v0.80.0` tag、`tools/ci.sh` 双平台实测、清 `v/` 与 2 个测试残留、修 `HANDOFF` 日期 / `PROPOSAL` 状态 / 三份自审定位、补 `ADR-INDEX.md` 与 `CI.md` | **云端 CI 自动触发未启用**（Gitee Go 需网页端开通 + 构建机预装 Rakudo）；真 PTY / ConPTY / `zef install` 仍按 §9 验收清单手工跑；**拿真实任务用一两周**尚未开始 |
 | §6 方向议题（权限交给系统 + 常驻引擎） | **已终结**（0.81.0）：三层探针证明 rakupp 缺 `:pty` 与 async socket 收尾，而那两项之所以成为问题，是因为要给 Agent 一个安全执行环境；用户据此决定放弃 Agent 线、做全权限本地 shell（ADR-0019） | V-906 标为**不做且已终结**；探针数据保留在 `docs/PROBE-2026-11-1*.md`；Agent 代码可从 `v0.80.4` 取回，重开前提见 ADR-0019 §5 |
 | 全权限本地 shell | 0.81.0：删除 Agent / Sandbox / 协议（1695 行），`X::Rakuish::Sandbox` 改名 `Bound`，SPEC 新增 V-197…V-199；**0.82.0：`Policy` 收敛到 3 字段**（V-211 / ADR-0020） | **没有权限闸门**；`root` 降级为防误操作；`allow-exec` / `read-only` / `allow-ops` / `limits` 已删 —— 它们没有执行点，留着只会被读成保护承诺 |
-| 引擎子进程 | 0.83.0：交互式 REPL 的 `EVAL` 跑在 `raku` 子进程（V-212…V-216 / ADR-0021）；`exit` / 段错误 / `while 1 {}` 只带走引擎，`Eval::Proxy` 重启一次；`! --tty` 交回父进程执行（WSL 真 PTY `t/30` 10 断言全绿） | **求值中硬中断仍没做**：父进程阻塞等响应，`while 1 {}` 期间 Ctrl-C 无效；协议串行、不并发；管道 / `-e` / 脚本仍是进程内 Session（没有「会话要继续」这回事） |
+| 引擎子进程 | 0.83.0：交互式 REPL 的 `EVAL` 跑在 `raku` 子进程（V-212…V-216 / ADR-0021）；`exit` / 段错误 / `while 1 {}` 只带走引擎，`Eval::Proxy` 重启一次；`! --tty` 交回父进程执行（WSL 真 PTY `t/30` 10 断言全绿） | 协议串行、不并发；管道 / `-e` / 脚本仍是进程内 Session（没有「会话要继续」这回事） |
+| 求值中断 | 0.85.0：`Eval::Client` 在等响应时接管 SIGINT、主动 kill 引擎（V-221…V-224 / ADR-0023）；归因 `op=interrupted` / `code=130`，文案「已中断当前求值」；清掉行编辑器的 `take-interrupt` 以免吞下一格；中断后照常从快照恢复（`t/43` 18 断言 + 真 PTY 探针） | **Windows 未在真控制台验证**（`CTRL_C_EVENT` 需同控制台组，Git Bash 下不投递），该平台跳过 12 条断言、行为可能退化为普通崩溃恢复；不承诺中断立即生效（kill 是异步的） |
 | 会话快照 | 0.84.0：每成功格写 `%!state` + `@!decls`（V-217…V-220 / ADR-0022）；崩溃重启重放声明与纯值，`t/42` 45 断言（含「副作用不重放」）；资源 / 闭包 / 超大值明确标失效并列出名字 | **语句格不重放**（副作用不幂等）；不承诺引用语义（`my $a := $b` 变两份拷贝）；格式不迁移（版本不符即忽略）；快照含变量值，仅 chmod 600，不加密 |
 | 流式 / 取消 | 0.79.0：`stream` 只对 `exec` 生效（V-190…V-193 / ADR-0017），帧 `start`→`chunk`*→`end`；`cancel` 只停 `exec`（137），其余 op 明确 409 | **0.79.2 / V-607 后默认配置下没有作用对象**：`STREAM-OPS = <exec>` 而 `exec` 默认 403 ⇒ 默认 `stream` 不发帧、`cancel` 恒 409，只有显式 `--allow-code-exec --allow-exec` 的 profile 可用（0.80.1 补登记，SPEC §3.11 / ADR-INDEX §3）；**非 cancel 请求仍串行执行**（顺序契约优先，没做请求并发）；`sql_query` / `pty_exec` 不流式；`max-output` 是帧预算，超限只停发不收回；取消只杀直接子进程（与 V-159 同边界，不承诺孙进程） |
 | `tty-exec` 的 termios | 0.72.4 交接前快照、正常路径与 `LEAVE` 幂等恢复（V-174 / ADR-0009 §0） | 整份配置恢复、不猜测子进程改了哪些位；Windows 的 `GetConsoleMode` 分支 0.72.5 已在真 ConPTY 与 conhost 下实测（`tools/tty-termios-win.py`），vim / less 自身的恢复时序仍需人工 |

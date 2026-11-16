@@ -29,7 +29,7 @@ use Rakuish::Audit;          # 0.80：每次操作一条的统一审计
 use Terminal::LineEditor;
 use Terminal::LineEditor::RawTerminalInput;
 
-my constant FALLBACK_VERSION = '0.84.0';   # 与 META6.json 同步（t/51 守护）
+my constant FALLBACK_VERSION = '0.85.0';   # 与 META6.json 同步（t/51 守护）
 
 # 0.80.0：**默认开启**的统一审计。落盘路径按
 #   RAKUISH_AUDIT 环境变量 → $*HOME/.rakuish/audit.jsonl → 纯内存（都不可用时）
@@ -107,6 +107,11 @@ sub help-text(--> Str) {
       语句不重放：write / rm 这类副作用不会因为恢复再执行一次
       快照默认 $*HOME/.rakuish/session-<cwd指纹>.json
       RAKUISH_SNAPSHOT=PATH 改路径 · RAKUISH_NO_SNAPSHOT=1 关闭（同时停读停写）
+
+    中断（0.85）
+      求值中按 Ctrl-C：引擎被 kill 并重启，从快照恢复后继续
+      提示是「已中断当前求值」，不会被说成引擎故障；perf 仍记录该格耗时
+      Windows 上未在真控制台验证，可能退化为普通崩溃恢复
 
     快捷键（TTY 宿主）
       Up / Down 历史 · Ctrl-R 搜索 · Ctrl-C 中断输入（不退出） · Ctrl-D 退出
@@ -452,6 +457,17 @@ loop {
     my $r = $kernel.execute(
         Request.new(:kind<source>, :payload($line), :origin<human>));
     my Duration $dt = now - $t0;
+
+    # 0.85.0 / ADR-0023：求值期间的 Ctrl-C 由引擎层接管（`op=interrupted`），
+    # 但行编辑器同时也记了一个 take-interrupt 标志。不在这里清掉的话，
+    # 它会在**下一轮**被当成「输入中断」执行 `next` —— 表现为「下一格输进去
+    # 却没执行、只显示一行已中断」。0.84 之前这个错位一直存在。
+    if $r.op eq 'interrupted' && $cli.defined && $cli.^can('take-interrupt') {
+        $cli.take-interrupt;
+        $sess.handle-key('Ctrl-C');
+        $continuing = False;
+        $hint-text  = '';
+    }
     $sess.note-timing($dt, $line, $r.ok);
     $last-elapsed = $dt;
     $last-ok      = $r.ok;

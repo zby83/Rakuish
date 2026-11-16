@@ -23,6 +23,14 @@ class X::Rakuish::Eval::Dead is Exception is export {
     method message(--> Str) { $!detail }
 }
 
+# 0.85.0 / ADR-0023：用户按了 Ctrl-C，不是引擎自己崩的。
+# 两者都要重启引擎，但**归因不同** —— 把「我按了中断」说成「引擎崩了」
+# 会让用户以为出了问题，下次就不敢用了。
+class X::Rakuish::Eval::Interrupted is Exception is export {
+    has Str $.detail = '求值被用户中断';
+    method message(--> Str) { $!detail }
+}
+
 class Client is export {
     has Str $.raku = $*EXECUTABLE.Str;
     has IO::Path $.lib;              # 开发环境的 -I 路径；已安装时不必给
@@ -40,8 +48,12 @@ class Client is export {
     has Str  $.startup-err is rw = '';
     has %.restored is rw;          # 0.84：重启时的恢复摘要（空 = 没恢复）
     has Int  $!seq = 0;
+    has Bool $!in-request  = False;   # 正在等响应（只有这时才接管 SIGINT）
+    has Bool $!interrupted = False;
+    has Bool $.signal-armed is rw = False;
 
     method start(Bool :$restore = False --> Nil) {
+        self!arm-signal;
         my @cmd = ($!raku,);
         @cmd.push("-I{$!lib.absolute}") if $!lib.defined && $!lib.d;
         @cmd.push('-e', 'use Rakuish::Eval::Server; serve-engine()');
@@ -113,6 +125,37 @@ class Client is export {
         self.start(:$restore);
     }
 
+    # 0.85.0 / ADR-0023：求值期间的 Ctrl-C 由**这一层**接管。
+    #
+    # 为什么不是 worker 自己处理：实测 SIGINT 打不断 `loop { }`（MoarVM 不在
+    # 纯 VM 循环里检查信号），所以只能由外部 kill 进程 —— 而「外部」就是这里。
+    #
+    # 为什么不是行编辑器处理：它只在 prompt 阶段有意义。求值期间它已经返回，
+    # 却仍会记一个 take-interrupt 标志，导致**下一格**被误当成输入中断吞掉。
+    #
+    # 终端在求值期间是 cooked 模式（行编辑器 prompt 返回时恢复），
+    # `` 由行规程转成 SIGINT 投给前台进程组 —— 父进程和 worker 都会收到。
+    # worker 收到就直接死，但这里**不依赖**它：自己 kill 一次才确定。
+    method !arm-signal(--> Nil) {
+        return if $!signal-armed;
+        my $sup = try { signal(SIGINT) };
+        return unless $sup.defined;
+        # 注意：回调跑在 scheduler 线程上，**不能写 `return`** ——
+        # 它的词法 Routine 那时已经返回，会抛「Attempt to return outside of
+        # immediately-enclosing Routine」。只用一个 if 分支。
+        $sup.act: -> $sig {
+            if $!in-request && $!alive {
+                $!interrupted = True;
+                if $!proc.defined {
+                    try { $!proc.kill(SIGKILL) };
+                }
+            }
+            # 不在求值：什么也不做，把 Ctrl-C 让给行编辑器（输入中断）。
+        };
+        $!signal-armed = True;
+        Nil
+    }
+
     method !shutdown(--> Nil) {
         $!alive = False;
         if $!proc.defined {
@@ -129,6 +172,13 @@ class Client is export {
             CATCH {
                 default {
                     $!alive = False;
+                    # 中断先判：信号 kill 掉的 Channel 关闭与「引擎自己崩了」
+                    # 在这里长得一模一样，只能靠 handler 留下的标志区分。
+                    if $!interrupted {
+                        $!interrupted = False;
+                        X::Rakuish::Eval::Interrupted.new(
+                            detail => '已中断当前求值').throw;
+                    }
                     X::Rakuish::Eval::Dead.new(
                         detail => '引擎进程已退出（' ~ .message ~ '）').throw;
                 }
@@ -158,6 +208,9 @@ class Client is export {
         X::Rakuish::Eval::Dead.new(detail => '引擎未启动').throw unless $!alive;
         ++$!seq;
         %req<seq> = $!seq;
+        $!interrupted = False;
+        $!in-request  = True;
+        LEAVE { $!in-request = False }
         self!send(%req);
         loop {
             my %h = self!receive;

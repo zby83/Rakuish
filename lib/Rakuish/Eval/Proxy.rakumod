@@ -68,6 +68,8 @@ method eval-line(Str $line --> Result) {
         CATCH {
             default {
                 my $ex = $_;
+                # 中断先于崩溃判定：两者都要重启引擎，但归因不同。
+                return self!revive($ex, :interrupted) if $ex ~~ X::Rakuish::Eval::Interrupted;
                 return self!revive($ex) if $ex ~~ X::Rakuish::Eval::Dead;
                 return Result.new(:!ok, :code(500), :op<engine>,
                     :err('引擎通信失败: ' ~ $ex.message),
@@ -100,7 +102,7 @@ method eval-line(Str $line --> Result) {
 
 # 引擎死了：重启一次，并**如实**告诉用户丢了什么。
 # 不假装这条请求成功 —— 它确实没有完成，而且状态确实没了。
-method !revive($ex --> Result) {
+method !revive($ex, Bool :$interrupted = False --> Result) {
     my Str $why = $ex.message;
     my Bool $ok = True;
     my Str $more = '';
@@ -115,8 +117,12 @@ method !revive($ex --> Result) {
         $!index = $!client.index;
         %!config = $!client.config;
         $!sys = self!make-sys;
-        $text = "引擎进程已退出（{$why}）\n"
-              ~ "  · 已自动重启：REPL 本身没有退出，可以继续输入\n";
+        # 中断不是故障：文案不能说「引擎进程已退出」，那会让用户以为出事了。
+        $text = $interrupted
+            ?? "已中断当前求值（Ctrl-C）\n"
+             ~ "  · 引擎已重启，可以继续输入\n"
+            !! "引擎进程已退出（{$why}）\n"
+             ~ "  · 已自动重启：REPL 本身没有退出，可以继续输入\n";
 
         my %rec = $!client.restored;
         if %rec.elems {
@@ -135,12 +141,20 @@ method !revive($ex --> Result) {
         $text ~= "  · 输入历史与配置仍在（它们在父进程侧）";
     }
     else {
-        $text = "引擎进程已退出（{$why}），重启也失败（{$more}）\n"
-              ~ "  · 这次崩溃无法自愈；请退出后重新启动 rakuish";
+        $text = $interrupted
+            ?? "已中断当前求值（Ctrl-C），但引擎重启失败（{$more}）\n"
+             ~ "  · 请退出后重新启动 rakuish"
+            !! "引擎进程已退出（{$why}），重启也失败（{$more}）\n"
+             ~ "  · 这次崩溃无法自愈；请退出后重新启动 rakuish";
     }
-    Result.new(:!ok, :code(500), :op<engine-restart>,
-               :err($ok ?? "引擎已重启: {$why}" !! "引擎重启失败: {$more}"),
-               :rendered($text));
+    # 中断用 130（128 + SIGINT）而不是 500：它是用户意图，不是故障。
+    Result.new(
+        :!ok,
+        :code($interrupted ?? 130 !! 500),
+        :op($interrupted ?? 'interrupted' !! 'engine-restart'),
+        :err($interrupted ?? '已中断当前求值'
+             !! ($ok ?? "引擎已重启: {$why}" !! "引擎重启失败: {$more}")),
+        :rendered($text));
 }
 
 method render(Result $r --> Str) {

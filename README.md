@@ -18,10 +18,11 @@ Raku 源码直接求值，`!` 直接起进程——同一用户能做的事，Ra
 > CSV 方言 / describe / 补全增强见 [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md)，
 > 交互式子进程 TTY 直通见 [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)，
 > 输入中断与 SQL 补全形态见 [`docs/ADR-0008-input-interrupt-sql-forms.md`](docs/ADR-0008-input-interrupt-sql-forms.md)，
-> 22 份 ADR 的决策索引见 [`docs/ADR-INDEX.md`](docs/ADR-INDEX.md)，
+> 23 份 ADR 的决策索引见 [`docs/ADR-INDEX.md`](docs/ADR-INDEX.md)，
 全权限 shell 后的策略收敛见 [`docs/ADR-0020-policy-slim.md`](docs/ADR-0020-policy-slim.md)，
 求值引擎子进程见 [`docs/ADR-0021-eval-worker.md`](docs/ADR-0021-eval-worker.md)，
 会话快照见 [`docs/ADR-0022-session-snapshot.md`](docs/ADR-0022-session-snapshot.md)，
+求值中断见 [`docs/ADR-0023-interrupt.md`](docs/ADR-0023-interrupt.md)，
 > §6 方向（权限交给系统 + 常驻引擎）的两条探针报告见
 > [`docs/PROBE-2026-11-15-persistent-engine.md`](docs/PROBE-2026-11-15-persistent-engine.md)、
 > [`docs/PROBE-2026-11-16-rakupp-integration.md`](docs/PROBE-2026-11-16-rakupp-integration.md)、
@@ -31,7 +32,7 @@ Raku 源码直接求值，`!` 直接起进程——同一用户能做的事，Ra
 > 审计关闭状态见 [`docs/AUDIT-STATUS-2026-11-11.md`](docs/AUDIT-STATUS-2026-11-11.md)，
 > **完整使用手册见 [`docs/MANUAL.md`](docs/MANUAL.md)**。
 
-当前版本：**`0.84.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.85.0`**（以 `META6.json` 为准，`api = 3`）。
 本地复核：`bash tools/ci.sh`（双平台实测，报告 `tmp/ci-report.txt`）；
 云端 CI 自动触发未启用，见 [`docs/CI.md`](docs/CI.md)。
 
@@ -242,9 +243,30 @@ REPL / `-e` / 脚本的 `root` 默认是文件系统根（Windows 为当前盘�
   · 输入历史与配置仍在（它们在父进程侧）
 ```
 
-边界：**求值中的硬中断还没做** —— 引擎卡在 `while 1 {}` 时父进程在等响应，
-Ctrl-C 仍无效。`! --tty` 由父进程执行（它持有终端），
-管道 / `-e` / 脚本仍是进程内求值（没有「会话要继续」这回事）。
+`! --tty` 由父进程执行（它持有终端），管道 / `-e` / 脚本仍是进程内求值
+（没有「会话要继续」这回事）。
+
+#### 求值中的 Ctrl-C（0.85）
+
+引擎卡在 `while 1 { }` 时按 Ctrl-C：引擎被 kill、重启、从快照恢复，
+提示符回来，上一格的变量还在。
+
+```text
+❯ loop { }
+^C已中断当前求值（Ctrl-C）
+  · 引擎已重启，可以继续输入
+  · 已从快照恢复：0 条声明、1 个变量（2026-11-16T13:31:15）
+[exit=130]  2.29s  ❯ say $keep
+99
+```
+
+**归因是分开的**：中断是 `op=interrupted` / `code=130`（128+SIGINT），
+说「已中断」；引擎自己崩了才说「引擎进程已退出」/ `500`。
+混在一起会让用户以为按 Ctrl-C 会搞坏东西。
+
+引擎自己处理不了中断 —— SIGINT 打不断纯 VM 循环（实测），只能由外部 kill。
+平台现状：**Linux / WSL 已验证**，Windows 未在真控制台验证
+（`CTRL_C_EVENT` 需要同一控制台组），该平台可能退化为普通崩溃恢复。
 
 #### 崩溃后能恢复什么（0.84）
 
@@ -666,7 +688,7 @@ lib/Rakuish/
   Eval/Proxy.rakumod   冒充 REPL::Session，让 Kernel 与审计不感知进程边界
   Snapshot.rakumod     会话快照：可序列化判定 / 捕获 / 原子落盘（0.84，ADR-0022）
   Incomplete.rakumod   纯 Raku 的多行续行判定
-t/01…42                语义、入口、shell 观感、数据层、分页、界面与计时、Parquet、类型持久/glob、模态/hints/插件、Cursor、CSV、SQL 补全、CSV 方言、describe/补全增强、嵌套 REPL、Ctrl-C、PTY 捕获与能力探测、`tty-exec` 期间 SIGINT 归属与 termios 快照、进程组交接、结果着色与输入行高亮、选项补全与 doc/目录栈/日志、内核与策略、Windows 控制台编码、命令表与格记账、展示包、统一审计、引擎子进程、会话快照（双平台）
+t/01…43                语义、入口、shell 观感、数据层、分页、界面与计时、Parquet、类型持久/glob、模态/hints/插件、Cursor、CSV、SQL 补全、CSV 方言、describe/补全增强、嵌套 REPL、Ctrl-C、PTY 捕获与能力探测、`tty-exec` 期间 SIGINT 归属与 termios 快照、进程组交接、结果着色与输入行高亮、选项补全与 doc/目录栈/日志、内核与策略、Windows 控制台编码、命令表与格记账、展示包、统一审计、引擎子进程、会话快照（双平台）
 t/51 / t/52            元数据护栏、全模块 require 冒烟
 tools/tty-check.py      真 TTY 交互自检（Linux/WSL；驱动 REPL + 嵌套子进程）
 tools/tty-termios-win.py Windows 控制台模式快照/恢复自查（真 ConPTY；无控制台时自动经 winpty 重启）
