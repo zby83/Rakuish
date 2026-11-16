@@ -106,9 +106,17 @@ class Pty:
             data = data.encode()
         os.write(self.fd, data)
 
+    def type_line(self, text, quiet=0.5):
+        """打字与回车分两次写：一次写完整行时，回车可能在重绘中被吞掉。"""
+        self.write(text)
+        self.settle(quiet, 10)
+        self.write("\r")
+        self.settle(1.0, 40)
+
     def send(self, line, quiet=1.2):
-        self.write(line + "\r")
-        self.settle(quiet)
+        self.type_line(line, 0.5)
+        if quiet > 1.0:
+            self.settle(quiet - 1.0, 10)
         return self.text()
 
     # ── 状态 ────────────────────────────────────────────────────
@@ -165,7 +173,7 @@ def run_scenario():
         res["steps"]["control_no_eval_intr"] = "已中断当前求值" not in ctl
 
         mark = len(t.text())
-        t.write("note 'SPIN'; loop { }\r")
+        t.type_line("note 'SPIN'; loop { }", 0.8)
         res["steps"]["cell_started"] = t.wait_for("SPIN", 25)
         time.sleep(0.5)
         res["steps"]["spinning"] = t.poll() is None

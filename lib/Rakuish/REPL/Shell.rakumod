@@ -17,6 +17,8 @@ use Rakuish::REPL::Introspect;   # 对象内省（0.75.0 / ADR-0012 §3）
 has Rakuish::Sys $.sys is required;
 # 0.74.0 / ADR-0011：结果着色开关，由 Session 按入口的颜色能力注入。
 has Bool $.color is rw = False;
+# 0.87.0：同 Session.tty —— 引擎里 `$*OUT` 是管道，必须由入口告知。
+has Bool $.tty   is rw = False;
 has IO::Path $.prev-cwd;
 # 0.75.0 / ADR-0012 §4：目录栈与书签。和 cd 放一起，避免 Session/Shell 两处状态漂移。
 has @!dir-stack;
@@ -217,8 +219,7 @@ method !ls-text(@entries, Bool :$classify, Bool :$long, Bool :$human,
                 Bool :$full-paths = False --> Str) {
     # 0.74.0 / ADR-0011：只有 TTY 且入口开了色才上色。着色只作用于名字列
     # （行尾），前面的 size / date 用 fmt 对齐，不受影响。
-    my Bool $tty = False;
-    try { $tty = $*OUT.t };
+    my Bool $tty = $!tty;
     my Bool $color = $tty && $!color;
 
     my @sorted = @entries.sort(-> $a, $b {
@@ -354,9 +355,7 @@ method !cmd-ls(@args --> Result) {
     my @input-paths = @paths.elems ?? @paths !! ('.');
     if $recursive && !$json {
         my %tree;
-        my Bool $tty = False;
-        try { $tty = $*OUT.t };
-        if $tty {
+        if $!tty {
             # 终端模式：每找到一个目录就输出并 flush，不再等整棵树。
             %tree = self!ls-tree(@input-paths, :$all, :$classify,
                 :$long, :$human, :$sort, :$reverse,
@@ -686,9 +685,9 @@ method !cmd-pwd(@args --> Result) {
 method !cmd-clear(@args --> Result) {
     return self!err('clear', 'clear 不接受参数') if @args.elems;
     # 只在真实 TTY 下发送 ANSI；管道/重定向时不污染输出。
-    my Bool $tty = False;
-    try { $tty = $*OUT.t };
-    self!ok('clear', '', :out($tty ?? "\e[2J\e[H" !! ''));
+    # `$!tty` 由入口传入（0.87.0）：引擎子进程的 `$*OUT` 是管道，
+    # 用 `$*OUT.t` 判定会让 `clear` 在 REPL 里静默失效。
+    self!ok('clear', '', :out($!tty ?? "\e[2J\e[H" !! ''));
 }
 
 method !cmd-rm(@args --> Result) {

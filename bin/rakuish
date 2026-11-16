@@ -29,7 +29,7 @@ use Rakuish::Audit;          # 0.80：每次操作一条的统一审计
 use Terminal::LineEditor;
 use Terminal::LineEditor::RawTerminalInput;
 
-my constant FALLBACK_VERSION = '0.86.0';   # 与 META6.json 同步（t/51 守护）
+my constant FALLBACK_VERSION = '0.87.0';   # 与 META6.json 同步（t/51 守护）
 
 # 0.80.0：**默认开启**的统一审计。落盘路径按
 #   RAKUISH_AUDIT 环境变量 → $*HOME/.rakuish/audit.jsonl → 纯内存（都不可用时）
@@ -107,6 +107,7 @@ sub help-text(--> Str) {
       语句不重放：write / rm 这类副作用不会因为恢复再执行一次
       快照默认 $*HOME/.rakuish/session-<cwd指纹>.json
       RAKUISH_SNAPSHOT=PATH 改路径 · RAKUISH_NO_SNAPSHOT=1 关闭（同时停读停写）
+      RAKUISH_SNAPSHOT_MAX=N 单值上限字符数（默认 1000000；0/off/none=不限制）
 
     中断（0.85）
       求值中按 Ctrl-C：引擎被 kill 并重启，从快照恢复后继续
@@ -377,6 +378,7 @@ loop {
     # 0.74.0 / ADR-0011：结果渲染层与输入行高亮的开关都要跟着 config 走，
     # 且当格生效（`config set color off` 之后下一格就该没有颜色）。
     $sess.set-color($color);
+    $sess.set-tty($tty-out) if $sess.^can('set-tty');
     set-highlight($color);
 
     # config set edit-mode vi|helix|emacs 当格生效：重建行编辑器并迁移历史。

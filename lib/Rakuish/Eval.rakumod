@@ -260,9 +260,12 @@ class Client is export {
     }
 
     # ── 便捷方法（一一对应 Server 的 cmd）───────────────────────────
-    method eval(Str $line, Bool :$color = False, Hash :$config = %() --> Hash) {
+    method eval(Str $line, Bool :$color = False, Bool :$tty = False,
+                Hash :$config = %() --> Hash) {
+        # `tty` 必须显式传：引擎的 `$*OUT` 是协议管道，自己探测只会得到
+        # False —— 那会让 `clear` 静默、shell 彩色全灭（0.87.0 修复）。
         self.request(%( cmd => 'eval', line => $line, color => ?$color,
-                        config => $config ));
+                        tty => ?$tty, config => $config ));
     }
 
     method complete(Str $line, Int $pos --> List) {

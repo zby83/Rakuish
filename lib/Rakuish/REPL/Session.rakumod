@@ -75,6 +75,10 @@ has Bool $.perf  is rw = True;
 # 默认 False 是刻意的 —— 忘记传参的调用点（测试、库内构造）一律退回纯文本，
 # 绝不因为「代码路径没覆盖到」就给数据管道塞 ANSI。
 has Bool $.color is rw = False;
+# 0.87.0：**真实终端**是不是 TTY。0.83 起 REPL 跑在引擎子进程里，那里的
+# `$*OUT` 是协议管道 —— `$*OUT.t` 恒为 False，于是 `clear` 静默、shell 彩色
+# 全灭。探测权收归入口，引擎只接受结论。
+has Bool $.tty   is rw = False;
 has Bool $.bt    is rw = False;
 has @.perf-hist is rw;
 has Int  $.index is rw = 0;
@@ -117,6 +121,9 @@ has @!out;                      # 成功结果历史；Out[1] 是第一个成功
 has %!hinted;                   # hints 去重：同一首词只提示一次
 
 submethod TWEAK() {
+    # 进程内构造（管道 / -e / 测试）就按自己的 stdout 判定；引擎里由
+    # `set-tty` 覆盖成父进程的结论（见 Server 的 eval 分支）。
+    $!tty = so try { $*OUT.t };
     unless $!sys.defined {
         # REPL/脚本是可信的本地环境：默认 root 是文件系统根，而不是启动 cwd。
         # 否则用户连 `cd ..` / 读绝对路径都做不到；Agent 入口仍要求显式 root。
@@ -131,7 +138,8 @@ submethod TWEAK() {
         );
     }
     $!commands = default-registry()  unless $!commands.defined;
-    $!shell = Rakuish::REPL::Shell.new(:sys($!sys), :color($!color)) unless $!shell.defined;
+    $!shell = Rakuish::REPL::Shell.new(:sys($!sys), :color($!color), :tty($!tty))
+        unless $!shell.defined;
     $!plugins = PluginManager.new unless $!plugins.defined;
     self!load-config;
     bind-session($!sys);
@@ -351,7 +359,7 @@ method !cmd-explore(Str $raw --> Result) {
         unless $value ~~ Rakuish::Data::Table | Str;
 
     my $pager = Rakuish::Data::Pager.new;
-    my Bool $tty = so try { $*IN.t };
+    my Bool $tty = $!tty;
     $tty = False if (%*ENV<RAKUISH_PAGER> // '') eq 'never';
     my Str $text = $pager.page($value, :interactive($tty));
     Result.new(:ok, :op<explore>, :value($value),
@@ -1152,8 +1160,7 @@ method !render-path-list(@paths --> Str) {
 
     return '' unless @items.elems;
 
-    my Bool $tty = False;
-    try { $tty = $*OUT.t };
+    my Bool $tty = $!tty;
     my Bool $color = $tty && self!color-on;
 
     my &shown = -> $it { paint($it<plain>, path-color($it<path>), $color) };
@@ -1240,12 +1247,18 @@ method !render-write(WriteResult $w --> Str) {
 # 混进 ANSI 就违反了 SPEC V-116（管道输出只能是求值结果）。
 method !color-on(--> Bool) {
     return False unless $!color;
-    (so try { $*OUT.t });
+    $!tty;
 }
 
 method set-color(Bool $on --> Nil) {
     $!color = $on;
     $!shell.color = $on if $!shell.defined;
+}
+
+# 与 set-color 同理：Shell 也要同步，否则 `clear` 认 TTY、`ls` 认管道。
+method set-tty(Bool $on --> Nil) {
+    $!tty = $on;
+    $!shell.tty = $on if $!shell.defined;
 }
 
 method render(Result $r --> Str) {

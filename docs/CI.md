@@ -45,14 +45,14 @@ bash tools/ci.sh          # Linux / WSL / Windows(Git Bash) 通用
 | 层 | 内容 | 为什么单列 |
 |---|---|---|
 | 套件 | `prove6 -Ilib t` / `run-all.sh` | 常规回归 |
-| **真终端** | `tools/ctrl-c-posix.py`（真 PTY）/ `tools/ctrl-c-win.py`（真 ConPTY） | 信号投递依赖真终端：套件里用 `kill -INT` 只能验 handler 逻辑，验不了「`\x03` 会不会变成 SIGINT / `CTRL_C_EVENT`」 |
+| **真终端** | `tools/ctrl-c-posix.py`（真 PTY）/ `tools/ctrl-c-win.py`（真 ConPTY） | 信号投递依赖真终端：套件里用 `kill -INT` 只能验 handler 逻辑，验不了「`\x03` 会不会变成 SIGINT / `CTRL_C_EVENT`」。Windows 版还多一个 `! --tty` 场景（t/30 的对应物） |
 
 实测（0.86.0，2026-11-16）：
 
 ```
-version=0.86.0  platform=windows  runner_exit=0  files=41  assertions=1891
+version=0.87.0  platform=windows  runner_exit=0  files=42  assertions=1917
 not_ok=0        console=pass      result=PASS
-version=0.86.0  platform=linux    runner_exit=0  files=41  assertions=1891
+version=0.87.0  platform=linux    runner_exit=0  files=42  assertions=1917
 not_ok=0        console=pass      result=PASS
 ```
 

@@ -16,6 +16,16 @@ Windows 没有 POSIX 会话/进程组，Ctrl-C 是 `CTRL_C_EVENT`，由
           只是终端信号顺手把引擎打死了（0.84 的行为）
   3. `say $keep` → 99 说明中断后走的是重启 + 快照恢复，而不是白丢状态。
 
+第二个场景是 `! --tty` 期间的中断（`t/30` 的 Windows 对应物）：
+
+  · `! --tty raku <child>` 把终端交给子进程；
+  · 此时按 Ctrl-C，SIGINT 必须落到**子进程**（它自己 trap 并打印标记）；
+  · 同一个信号不许带走宿主 REPL；
+  · 交接结束后 prompt 回来、还能正常求值、还能正常退出。
+
+POSIX 侧这条契约由 `t/30-tty-exec-sigint.t` 用真 PTY 覆盖；Windows 之前
+整段 skip，等于「没验过」，这里补上。
+
 退出码：0 全部符合预期 / 1 有断言失败 / 2 环境不具备（非 Windows、没有
 raku、没有控制台且没有 winpty）。
 
@@ -200,6 +210,19 @@ class ConPTY:
             time.sleep(0.1)
         return False
 
+    def type_line(self, text, quiet=0.5):
+        """打字 + 回车分两次写。
+
+        ConPTY 里把 `整行 + \r` 一次写进去会有竞态：行编辑器正在重绘时，
+        回车可能被当成「重绘的一部分」吞掉，表现为「这行压根没执行」
+        （0.87 实测：`! --tty ...` 三次里偶发一次不执行）。
+        分开写等价于人类敲完停一下再按回车，稳定得多。
+        """
+        self.write(text)
+        self.settle(quiet, 10)
+        self.write("\r")
+        self.settle(1.0, 40)
+
     def wait_for(self, needle, timeout=60):
         end = time.time() + timeout
         while time.time() < end:
@@ -245,8 +268,9 @@ def run_scenario():
 
         def send(line, quiet=1.2):
             """发一行并等它收尾（回显 + 求值 + 重绘都结束）。"""
-            p.write(line + "\r")
-            p.settle(quiet)
+            p.type_line(line, 0.5)
+            if quiet > 1.0:
+                p.settle(quiet - 1.0, 10)
             return p.text()
 
         send("my $keep = 99")
@@ -269,7 +293,7 @@ def run_scenario():
         # 发出去 —— 那测到的是行编辑器的「输入中断」，是假阴性
         # （0.85 之前就是在这一步误判成「Windows 不支持」）。
         mark = len(p.text())
-        p.write("note 'SPIN'; loop { }\r")
+        p.type_line("note 'SPIN'; loop { }", 0.8)
         res["steps"]["cell_started"] = p.wait_for("SPIN", 25)
         time.sleep(0.5)
         res["steps"]["spinning"] = p.poll() is None
@@ -297,12 +321,113 @@ def run_scenario():
 
         res["segment"] = seg[-1200:]
         if p.poll() is None:
-            p.write("exit\r")
+            p.type_line("exit", 0.4)
             time.sleep(2)
         res["exit"] = p.poll()
     finally:
         p.close()
     return res
+
+
+CHILD = """say 'NESTED-READY tty=' ~ $*IN.t;
+signal(SIGINT).tap({ say 'NESTED-SIGINT'; exit 130 });
+loop {
+    my $l = $*IN.get;
+    last unless $l.defined;
+    last if $l.trim eq 'exit';
+    say "NESTED-GOT[{$l.trim}]";
+}
+say 'NESTED-BYE';
+"""
+
+
+def run_tty_exec():
+    """场景二：`! --tty` 期间 Ctrl-C 的归属（t/30 的 Windows 对应物）。"""
+    home = tempfile.mkdtemp(prefix="rakuish-wintty-")
+    env = dict(os.environ)
+    env.update({
+        "RAKUISH_CONFIG": os.path.join(home, "config.json"),
+        "RAKUISH_SNAPSHOT": os.path.join(home, "snap.json"),
+        "RAKUISH_NO_AUDIT": "1",
+        "RAKUISH_NO_SNAPSHOT": "1",
+        "TERM": "xterm-256color",
+    })
+    os.environ.update({k: env[k] for k in ("RAKUISH_CONFIG", "RAKUISH_SNAPSHOT",
+                                          "RAKUISH_NO_AUDIT", "RAKUISH_NO_SNAPSHOT")})
+
+    child = os.path.join(ROOT, "tmp", "wintty-child-%d.raku" % os.getpid())
+    with open(child, "w", encoding="utf-8", newline="\n") as f:
+        f.write(CHILD)
+
+    p = ConPTY('"%s" -Ilib bin\\rakuish' % RAKU, cwd=ROOT)
+    res = {"scenario": "tty-exec", "steps": {}}
+    try:
+        res["steps"]["ready"] = p.wait_for("\u276f", 60)
+        if not res["steps"]["ready"]:
+            res["tail"] = p.text()[-800:]
+            return res
+
+        p.type_line("1 + 1")
+        res["steps"]["first_eval"] = "Out[1] = 2" in p.text()
+
+        rel = os.path.relpath(child, ROOT).replace("\\", "/")
+        p.type_line("! --tty %s %s" % (RAKU, rel), 0.8)
+        res["steps"]["nested_ready"] = p.wait_for("NESTED-READY", 40)
+        time.sleep(0.5)
+
+        p.write(b"\x03")
+        p.settle(2.0, 40)
+
+        t = p.text()
+        res["steps"]["child_sigint"] = "NESTED-SIGINT" in t
+        res["steps"]["host_alive"] = p.poll() is None
+        res["steps"]["prompt_back"] = t.count("\u276f") >= 2
+
+        if p.poll() is None:
+            before = len(t)
+            p.type_line("say 6 * 7", 0.6)
+            res["steps"]["next_eval"] = "42" in p.text()[before:]
+            p.write("exit\r")
+            for _ in range(30):
+                p.settle(0.4, 3)
+                if p.poll() is not None:
+                    break
+            res["steps"]["clean_exit"] = p.poll() == 0
+        else:
+            res["steps"]["next_eval"] = False
+            res["steps"]["clean_exit"] = False
+
+        res["segment"] = p.text()[-1200:]
+        res["exit"] = p.poll()
+    finally:
+        p.close()
+        try:
+            os.unlink(child)
+        except OSError:
+            pass
+    return res
+
+
+def decide_tty_exec(res):
+    fails = []
+    s = res.get("steps", {})
+    if not s.get("ready"):
+        return ["场景二：REPL 没起来"]
+    if not s.get("first_eval"):
+        fails.append("场景二：前置求值失败（`1 + 1` 没出 Out[1] = 2）")
+    if not s.get("nested_ready"):
+        fails.append("场景二：`! --tty` 的子进程没拿到终端（没打印 NESTED-READY）")
+    if not s.get("child_sigint"):
+        fails.append("场景二：子进程没收到 SIGINT —— 信号没进前台进程组")
+    if not s.get("host_alive"):
+        fails.append("场景二：同一个 SIGINT 把宿主 REPL 带走了")
+    if not s.get("prompt_back"):
+        fails.append("场景二：交接结束后 prompt 没回来")
+    if not s.get("next_eval"):
+        fails.append("场景二：交接后下一格不能求值")
+    if not s.get("clean_exit"):
+        fails.append("场景二：之后不能正常退出（或退出码非 0）")
+    return fails
 
 
 def decide(res):
@@ -373,8 +498,12 @@ def check(as_json=False):
 
     res = run_scenario()
     fails = decide(res)
+    res2 = run_tty_exec()
+    fails2 = decide_tty_exec(res2)
+    fails += fails2
     if as_json:
-        print(json.dumps({"result": res, "fails": fails}, ensure_ascii=False, indent=2))
+        print(json.dumps({"result": res, "result_tty": res2,
+                          "fails": fails}, ensure_ascii=False, indent=2))
     else:
         s = res.get("steps", {})
         print("== Windows 真控制台：求值期间 Ctrl-C ==")
@@ -388,8 +517,15 @@ def check(as_json=False):
             for f in fails:
                 print("FAIL: " + f)
         else:
-            print("PASS: 中断归因正确、REPL 存活、状态经快照恢复")
-        print("--- 中断前后 1200 字符 ---")
+            print("PASS: 场景一（归因/存活/快照恢复）+ 场景二（tty-exec 信号归属）")
+        print("== Windows 真控制台：! --tty 期间 Ctrl-C ==")
+        for k in ("ready", "first_eval", "nested_ready", "child_sigint",
+                  "host_alive", "prompt_back", "next_eval", "clean_exit"):
+            print("  %-18s %s" % (k, res2.get("steps", {}).get(k)))
+        print("  exit=%s" % res2.get("exit"))
+        print("--- 场景二输出 ---")
+        print(res2.get("segment", ""))
+        print("--- 场景一中断前后 ---")
         print(res.get("segment", ""))
     return 0 if not fails else 1
 

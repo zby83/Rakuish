@@ -46,14 +46,33 @@ sub opaque-repr(Str $r --> Bool) {
 
 # 单值上限：超过就当失效。REPL 里真的会有 50MB 的数组，
 # 每格把它 `.raku` 一遍再写盘，手感会直接烂掉。
-our constant MAX-VALUE-CHARS = 1_000_000;
+#
+# 0.87.0：默认值仍是 1e6，但**可配置**（`RAKUISH_SNAPSHOT_MAX`）。
+# 理由：上限是「手感 vs 能救回多少」的取舍，不同人差很多 ——
+# 有人整天摆弄几十万元素的数组，1e6 字符全判失效等于快照没意义；
+# 也有人希望快照永远别超过几 KB。硬编码一个数字就是把我的取舍
+# 当成所有人的。
+our constant DEFAULT-MAX-VALUE-CHARS = 1_000_000;
+
+# 运行时上限。`0` / `off` / `none` / `unlimited` = 不限制。
+# 非法值（负数、非数字）**回落到默认**而不是当成 0 —— 「写错了」不该
+# 变成「关掉保护」，那是最糟的失败方向。
+our sub max-value-chars(--> Int) {
+    my Str $raw = (%*ENV<RAKUISH_SNAPSHOT_MAX> // '').Str.trim.lc;
+    return DEFAULT-MAX-VALUE-CHARS unless $raw.chars;
+    return 0 if $raw (elem) <0 off none unlimited no-limit>;
+    my $n = try { $raw.Int };
+    return DEFAULT-MAX-VALUE-CHARS unless $n.defined && $n >= 0;
+    $n;
+}
 
 # 快照格式版本：结构性变更（字段增删/语义变化）才 +1。
 our sub snapshot-version(--> Int) { 1 }
 
 # 判定一个值能不能进快照。
 # 返回 %( kind => 'nil' | 'value' | 'invalid', raku => Str, type => Str, reason => Str )
-our sub classify($v --> Hash) {
+# `:max` 是单值字符上限，0 = 不限制（由 capture 统一传，classify 本身不读环境）。
+our sub classify($v, Int :$max = DEFAULT-MAX-VALUE-CHARS --> Hash) {
     return %( kind => 'nil', raku => 'Any', type => 'Any', reason => '' )
         unless $v.defined;
 
@@ -78,21 +97,21 @@ our sub classify($v --> Hash) {
         return %( kind => 'invalid', raku => '', type => $type,
                  reason => '`.raku` 没有可重建的表示' );
     }
-    if $repr.chars > MAX-VALUE-CHARS {
+    if $max > 0 && $repr.chars > $max {
         return %( kind => 'invalid', raku => '', type => $type,
-                 reason => "值过大（{ $repr.chars } 字符 > {MAX-VALUE-CHARS}）" );
+                 reason => "值过大（{ $repr.chars } 字符 > {$max}）" );
     }
     %( kind => 'value', raku => $repr.Str, type => $type, reason => '' );
 }
 
 # 捕获一份快照。`@decls` 是 Session 的纯声明缓存（key / src / name / is-type）。
 our sub capture(%state, @decls,
-                Str :$cwd = '', Str :$session = '', Str :$rakuish = ''
-                --> Hash) {
+                Str :$cwd = '', Str :$session = '', Str :$rakuish = '',
+                Int :$max = max-value-chars() --> Hash) {
     my %values;
     my @invalid;
     for %state.keys.sort -> $k {
-        my %c = classify(%state{$k});
+        my %c = classify(%state{$k}, :$max);
         %values{$k} = %c;
         @invalid.push($k) if %c<kind> eq 'invalid';
     }

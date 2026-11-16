@@ -54,9 +54,55 @@ sub cleanup() { $snap.unlink if $snap.e; $snap.parent.add($snap.basename ~ '.tmp
     is %sup<kind>, 'invalid', 'Supply 判为 invalid';
 
     # 超大值：避免每格写一个几十 MB 的 JSON
-    my %big = Rakuish::Snapshot::classify('x' x (Rakuish::Snapshot::MAX-VALUE-CHARS + 10));
+    my %big = Rakuish::Snapshot::classify(
+        'x' x (Rakuish::Snapshot::DEFAULT-MAX-VALUE-CHARS + 10));
     is %big<kind>, 'invalid', '超大值判为 invalid';
     like %big<reason>, /过大/, '失效原因说明是过大';
+}
+
+# ── ①b 单值上限可配置（0.87.0）────────────────────────────────
+# 上限是「手感 vs 能救回多少」的取舍，硬编码一个数字等于把我的取舍
+# 当成所有人的。这里是这条设计的环境变量契约。
+{
+    my %*ENV = %*ENV.Hash;          # 本块内改环境，出块自动还原
+    %*ENV<RAKUISH_SNAPSHOT_MAX> = '';
+
+    is Rakuish::Snapshot::max-value-chars(),
+       Rakuish::Snapshot::DEFAULT-MAX-VALUE-CHARS, '未设置时用默认上限';
+
+    %*ENV<RAKUISH_SNAPSHOT_MAX> = '10';
+    is Rakuish::Snapshot::max-value-chars(), 10, '数字直接生效';
+    # 走真实路径 env → capture → classify：classify 本身是纯函数，
+    # 不读环境（谁读环境谁就不该被单测依赖）。
+    my %m = Rakuish::Snapshot::capture(
+        %( '$ok' => 'x' x 5, '$big' => 'x' x 20 ), []);
+    is %m<state>{'$ok'}<kind>,  'value',   '小于上限的值仍可存';
+    is %m<state>{'$big'}<kind>, 'invalid', '大于上限的值判失效';
+    like %m<state>{'$big'}<reason>, /'10'/, '失效原因带上实际上限（不是写死的 1e6）';
+    is %m<invalid>.List, ('$big',), 'invalid 只列出超限的那个';
+
+    # 0 / off 都表示不限制
+    %*ENV<RAKUISH_SNAPSHOT_MAX> = '0';
+    is Rakuish::Snapshot::max-value-chars(), 0, '0 = 不限制';
+    %*ENV<RAKUISH_SNAPSHOT_MAX> = 'off';
+    is Rakuish::Snapshot::max-value-chars(), 0, 'off = 不限制';
+    my %free = Rakuish::Snapshot::capture(%( '$a' => 'x' x 5000 ), []);
+    is %free<state>{'$a'}<kind>, 'value', '不限制时长值可存';
+
+    # 写错不能变成「关掉保护」
+    %*ENV<RAKUISH_SNAPSHOT_MAX> = 'abc';
+    is Rakuish::Snapshot::max-value-chars(),
+       Rakuish::Snapshot::DEFAULT-MAX-VALUE-CHARS, '非法值回落到默认，不是当成 0';
+    %*ENV<RAKUISH_SNAPSHOT_MAX> = '-5';
+    is Rakuish::Snapshot::max-value-chars(),
+       Rakuish::Snapshot::DEFAULT-MAX-VALUE-CHARS, '负数同样回落';
+
+    # capture 用 :max 覆盖（不依赖环境，方便程序内控制）
+    %*ENV<RAKUISH_SNAPSHOT_MAX> = '';
+    my %snap = Rakuish::Snapshot::capture(
+        %( '$a' => 'x' x 50 ), [], :max(10));
+    is %snap<state>{'$a'}<kind>, 'invalid', 'capture 的 :max 生效';
+    is %snap<invalid>.List, ('$a',), 'invalid 列表列出该变量';
 }
 
 # ── ② capture 的结构 ───────────────────────────────────────────

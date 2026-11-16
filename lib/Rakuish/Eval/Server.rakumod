@@ -133,6 +133,10 @@ sub serve-engine(--> Nil) is export {
                 # banner / prompt / 高亮开关都在它那边读）。
                 $session.config = %msg<config>.Hash if %msg<config>.defined;
                 $session.set-color(?(%msg<color> // False));
+                # 0.87.0：真实终端是不是 TTY 由父进程告知。**不能**让引擎
+                # 自己看 `$*OUT.t` —— 它的 stdout 是协议管道，恒 False。
+                $session.set-tty(?(%msg<tty> // $session.tty))
+                    if %msg<tty>:exists;
                 my Str $line = (%msg<line> // '').Str;
                 my Instant $t0 = now;
                 my $r = $session.eval-line($line);

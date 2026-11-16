@@ -167,6 +167,23 @@ nok $client.cwd.contains("\n"), 'ready 的 cwd 是单行（协议按行切帧）
     $pc.shutdown;
 }
 
+# ── ⑥ tty 必须由父进程告知（0.87.0）──────────────────────────────
+# 引擎的 `$*OUT` 是协议管道，自己探测恒 False。不传就会让 `clear` 静默、
+# shell 彩色全灭 —— 这正是 0.83 引入的回归，用户报了「clear 不清屏」。
+{
+    my $c = Rakuish::Eval::Client.new(:lib($libdir));
+    $c.start;
+    my $px = Rakuish::Eval::Proxy.new(:client($c));
+
+    is $px.eval-line('clear').out, '', '默认（非 TTY）clear 无输出';
+    $px.set-tty(True);
+    is $px.eval-line('clear').out, "\e[2J\e[H", '父进程说 TTY，引擎的 clear 才发 ANSI';
+    $px.set-tty(False);
+    is $px.eval-line('clear').out, '', '关掉后又无输出（tty 每格同步，不是一次性）';
+
+    $c.shutdown;
+}
+
 # ── ⑤ 引擎退出要能被显式关闭 ────────────────────────────────────
 {
     my $c = Rakuish::Eval::Client.new(:lib($libdir));

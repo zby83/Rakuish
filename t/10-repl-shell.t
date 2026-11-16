@@ -50,6 +50,20 @@ like out('ls a.txt b.md'), /'a.txt'/, 'ls 支持多个路径（1）';
 like out('ls a.txt b.md'), /'b.md'/, 'ls 支持多个路径（2）';
 is out('clear'), '', 'clear 在非 TTY 下不输出控制码';
 
+# 0.87.0：TTY 由入口注入，不再让 Shell 看 `$*OUT.t`。引擎子进程的 stdout
+# 是协议管道，那份探测恒 False —— `clear` 曾在 REPL 里静默失效（用户报的 bug）。
+{
+    my $t = Rakuish::REPL::Session.new;
+    nok $t.tty, '新会话在管道下 tty=False';
+    is $t.eval-line('clear').out, '', 'tty=False 时 clear 无输出';
+    $t.set-tty(True);
+    ok $t.tty, 'set-tty 生效';
+    is $t.shell.tty, True, 'set-tty 同步给 Shell（否则 clear 与 ls 判定不一致）';
+    is $t.eval-line('clear').out, "\e[2J\e[H", 'tty=True 时 clear 发 ANSI 清屏';
+    $t.set-tty(False);
+    is $t.eval-line('clear').out, '', '再关掉又回到无输出（不是单向开关）';
+}
+
 # ── 结构化 open / ls --json ───────────────────────────────────────────
 like out('open data.json'), /'name'/ && /'x'/, 'open json 渲染为表格';
 like out('open --raw data.json'), /'"name"'/, 'open --raw 保留原始文本';
