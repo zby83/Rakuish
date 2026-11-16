@@ -21,6 +21,7 @@ use Rakuish::Result;
 use Rakuish::Command;
 use Rakuish::DSL;
 use Rakuish::Data::Table;
+use Rakuish::Data::Stream;
 use Rakuish::Data::Pager;
 # 必须只加载、不导入：Rakuish::Data 也导出 open-data/save-data，但那是带
 # $sys 的底层签名。若用 use 会覆盖 DSL 的同名导出，使 EVAL 里文档示例的
@@ -1542,6 +1543,12 @@ method render(Result $r --> Str) {
         }
         elsif $v ~~ Rakuish::Data::Table {
             @lines.push($v.to-text);
+        }
+        elsif $v ~~ Rakuish::Data::Stream {
+            # 0.91.0：流的默认展示就是它自己的表格形态（与 Table 一致）。
+            # 这里会真的消费一次；一次性来源（游标）被展示后再取会明确报错，
+            # 所以 Out[n] 里存的是「已经渲染过的流」，不是可以反复读的东西。
+            @lines.push($v.text);
         }
         elsif $r.op eq 'ls' && $v ~~ Positional && $v.elems == 0 {
             # 空目录：shell ls 不打印任何东西

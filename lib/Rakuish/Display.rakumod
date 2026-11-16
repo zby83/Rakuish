@@ -3,6 +3,7 @@ unit module Rakuish::Display;
 use JSON::Fast;
 use Rakuish::Result;
 use Rakuish::Data::Table;
+use Rakuish::Data::Stream;
 
 # Rakuish::Display —— 结果的**内容级**展示包（0.78.0 / SPEC V-184 / ADR-0016）。
 #
@@ -99,6 +100,10 @@ our sub bundle-from(Result $r, Int :$max-rows = 200 --> Bundle) is export {
     }
 
     my $v = $r.value;
+
+    # ③-0 流（0.91.0）：先物化成 Table，再走同一条表格渲染 —— 展示层只有
+    # 一套排版，不因为「管道」多出第二种表格。
+    $v = $v.table if $v ~~ Rakuish::Data::Stream;
 
     # ③ 表格：三种格式都是原生支持的，直接借 Table 的实现。
     if $v ~~ Rakuish::Data::Table {

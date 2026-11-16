@@ -166,20 +166,7 @@ our sub from-csv-data(Str $text --> Rakuish::Data::Table) is export {
 }
 
 our sub to-csv-data(Rakuish::Data::Table $table --> Str) is export {
-    my sub cell($v --> Str) {
-        my Str $s = $v.defined ?? $v.Str !! '';
-        my Bool $need-quote = $s.contains(',') || $s.contains('"')
-            || $s.contains("\n") || $s.contains("\r");
-        $need-quote ?? '"' ~ $s.subst('"', '""', :g) ~ '"' !! $s;
-    }
-    my @headers = $table.columns.map(*.Str);
-    return '' unless @headers.elems;
-    my @lines;
-    @lines.push(@headers.map({ cell($_) }).join(','));
-    for $table.rows -> $row {
-        @lines.push(@headers.map({ cell($row{$_}) }).join(','));
-    }
-    @lines.join("\n") ~ "\n";
+    $table.to-csv;      # 0.91.0：实现在 Table，这里只保留旧名字
 }
 
 our sub open-data(Rakuish::Sys $sys, Str $path, Bool :$raw = False,

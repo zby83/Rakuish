@@ -1412,6 +1412,77 @@ Windows 上的注意点（实测，写在这里省一次排查）：`\x03` 只�
 
 ---
 
+## 3.18 结构化管道（V-237…V-244，0.91.0 / ADR-0026）
+
+**V-237**：`stream(...)` 是结构化管道的**唯一入口**，返回
+`Rakuish::Data::Stream`（惰性 `Seq` of `Hash`）。
+
+| 入参 | 行为 |
+|---|---|
+| `Str` | 按 `:format` 解析，默认 `lines` |
+| `IO::Path` | 读文件后同 `Str`（文件不存在抛 `X::Rakuish::NotFound`） |
+| `Result` | 取 `out` 按行；**失败 Result 抛 `X::Rakuish::CommandFailed`** |
+| `Table` | 逐行展开 |
+| `Cursor` | 真惰性；标记为一次性（V-240） |
+| `Positional` | 元素是 Hash 就展开，否则包成 `value` 列 |
+| `Hash` | 单行 |
+
+- `:format` 取值固定六种：`lines` / `csv` / `tsv` / `json` / `jsonl` / `pattern`；
+  其它值抛 `X::Rakuish::Unsupported`，**不静默回落 lines**。
+- `pattern` 必须给 `:pattern`（Regex），否则抛 `X::Rakuish::Unsupported`。
+- `json` 只接受对象数组；`jsonl` 逐行解析，坏行报出**行号**。
+- 抛出的 `CommandFailed` 必须同时带 `:detail`：`X::Rakuish::V3` 族的 `detail`
+  是 required 属性，只给 `:result` 会变成 `X::Attribute::Required`（实测）。
+
+**V-238**：文本解析的**列顺序由解析器给出**，不依赖 Hash 键顺序。
+
+- `lines` 的列是 `n, line`（行号从 1 起）；`csv` 用表头顺序（复用
+  `Rakuish::Data::from-csv-data`，不写第二份引号状态机）；`tsv` 同理；
+  `pattern` 是 `n` + 给定 `:names`，不给名字时用 `c0 / c1…` 与正则具名捕获。
+- 列顺序错了会直接体现在 `select` / `to-text` 上，所以这条是契约不是实现细节。
+
+**V-239**：惰性边界必须写明，不许假装。
+
+- 惰性：`where` / `select` / `drop` / `map` / `add-column` / `limit` / `skip`。
+- 物化：`sort-by` / `unique` / `count-by` / `group-by`（排序 / 去重 / 分组本来
+  就要看完全部记录）。
+- 断言方式：上游是生成器时，`limit(3).count` 只允许拉 3 行（`t/46` 用计数器守）。
+
+**V-240**：一次性来源只能消费一次。
+
+- `repeatable=False` 的流（Cursor / 进程通道）第二次取会抛 `X::Rakuish::Data`，
+  错误信息要指回来源；**不许**返回空流（空流会被误读成「没有数据」）。
+- 文本 / Table / List 来源可重复消费；`$!taken` 只在 `repeatable` 为假时生效。
+
+**V-241**：数字口径。`sum` / `mean` / `min` / `max` 先收 `Numeric`，再收
+字面量数字字符串 `/^ '-'? \d+ [ '.' \d+ ]? $/`；不做进制 / 千分位 /
+科学计数法（那些归数据引擎）。
+
+**V-242**：`.exec($exe, *@args, :format<lines|csv|tsv|json>, :column)` 把记录写成
+子进程 **stdin**，返回 `Result`。
+
+- 必须走 `$*RAKUISH-SYS` 的 `Sys.exec`（cwd / env / 超时 / 审计与 `!` 同一条路）；
+  没有会话上下文时抛 `X::Rakuish::Unsupported`，**不许**自己起进程绕过审计。
+- `:format<lines>` 取 `:column` 或第一列，每行一个值；`csv` / `tsv` / `json`
+  使用对应序列化（CSV 复用 `Table.to-csv`）。
+- 子进程的 stdout/stderr 仍是 `Result.out` / `Result.err`，可以再喂给 `stream`。
+
+**V-243**：**不新增管道语法**。
+
+- `|` / `>` / `&&` / `$?` 仍属 V-901「永不支持」。
+- `|>` 在 Raku 语法里不可定义（实测 `sub infix:<|>` 报
+  "Preceding context expects a term, but found infix >"），因此不作为候选。
+- 管道 = 方法链；`==>` 是原生 feed（左值作为**最后一个**参数），可用于把流喂给
+  自定义阶段 sub。
+
+**V-244**：展示只有一套排版。
+
+- `Session.render` 与 `Display.bundle-from` 遇到 Stream 一律先 `.table`，再走
+  现有 Table 渲染 / 序列化；不许为流写第二套表格。
+- 展示会消费一次流；一次性来源展示后再取按 V-240 报错。
+
+---
+
 ## 4. Sys API（V-20x）
 
 **V-201**：路径一律 `IO::Path`，不自建 `Platform::Path`。

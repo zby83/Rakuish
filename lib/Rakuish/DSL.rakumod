@@ -17,6 +17,7 @@ use Rakuish::Result;
 use Rakuish::Command;
 need Rakuish::Data;
 need Rakuish::Data::Table;
+need Rakuish::Data::Stream;
 need Rakuish::Data::Engine::DuckDB;
 need Rakuish::Data::Engine::SQLite;
 
@@ -56,6 +57,21 @@ our sub open-data($path, Bool :$raw = False,
                   :%csv-options = {}) is export {
     Rakuish::Data::open-data(session(), $path.Str, :$raw,
                              :$allow-external, :%csv-options);
+}
+
+# 0.91.0 / ADR-0026：结构化管道的入口。传入什么就按什么取记录：
+#   · Str / IO::Path → 文本解析（:format 决定 lines / csv / tsv / json / jsonl / pattern）
+#   · Result（`!` 的输出）→ 按行
+#   · Table / Cursor / Positional / Hash → 直接展开成记录流
+# 其余的格式选项只对文本有意义；对值传了就是调用方写错了，直接忽略会掩盖 bug，
+# 所以这里只在文本分支接受它们。
+our sub stream($x, Str :$format = '', Regex :$pattern, :@names,
+               :%csv-options = {} --> Rakuish::Data::Stream) is export {
+    if $x ~~ Str | IO::Path {
+        return Rakuish::Data::Stream.from($x, :$format, :$pattern,
+                                          :@names, :%csv-options);
+    }
+    Rakuish::Data::Stream.from($x);
 }
 our sub save-data($path, $value, Bool :$pretty = True,
                   Bool :$allow-external = False,

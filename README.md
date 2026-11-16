@@ -18,13 +18,14 @@ Raku 源码直接求值，`!` 直接起进程——同一用户能做的事，Ra
 > CSV 方言 / describe / 补全增强见 [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md)，
 > 交互式子进程 TTY 直通见 [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)，
 > 输入中断与 SQL 补全形态见 [`docs/ADR-0008-input-interrupt-sql-forms.md`](docs/ADR-0008-input-interrupt-sql-forms.md)，
-> 25 份 ADR 的决策索引见 [`docs/ADR-INDEX.md`](docs/ADR-INDEX.md)，
+> 26 份 ADR 的决策索引见 [`docs/ADR-INDEX.md`](docs/ADR-INDEX.md)，
 全权限 shell 后的策略收敛见 [`docs/ADR-0020-policy-slim.md`](docs/ADR-0020-policy-slim.md)，
 求值引擎子进程见 [`docs/ADR-0021-eval-worker.md`](docs/ADR-0021-eval-worker.md)，
 会话快照见 [`docs/ADR-0022-session-snapshot.md`](docs/ADR-0022-session-snapshot.md)，
 求值中断见 [`docs/ADR-0023-interrupt.md`](docs/ADR-0023-interrupt.md)，
 `!` 流式输出与超时见 [`docs/ADR-0024-exec-stream.md`](docs/ADR-0024-exec-stream.md)，
 启动文件 / prompt / `set -o` 见 [`docs/ADR-0025-startup-layer.md`](docs/ADR-0025-startup-layer.md)，
+结构化管道与 `stream` 见 [`docs/ADR-0026-structured-pipe.md`](docs/ADR-0026-structured-pipe.md)，
 > §6 方向（权限交给系统 + 常驻引擎）的两条探针报告见
 > [`docs/PROBE-2026-11-15-persistent-engine.md`](docs/PROBE-2026-11-15-persistent-engine.md)、
 > [`docs/PROBE-2026-11-16-rakupp-integration.md`](docs/PROBE-2026-11-16-rakupp-integration.md)、
@@ -34,7 +35,7 @@ Raku 源码直接求值，`!` 直接起进程——同一用户能做的事，Ra
 > 审计关闭状态见 [`docs/AUDIT-STATUS-2026-11-11.md`](docs/AUDIT-STATUS-2026-11-11.md)，
 > **完整使用手册见 [`docs/MANUAL.md`](docs/MANUAL.md)**。
 
-当前版本：**`0.90.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.91.0`**（以 `META6.json` 为准，`api = 3`）。
 本地复核：`bash tools/ci.sh`（套件 + 真终端两层，报告 `tmp/ci-report.txt`）；
 云端 CI 自动触发未启用，见 [`docs/CI.md`](docs/CI.md)。
 
@@ -425,6 +426,24 @@ ls **/*.rakumod
 `select` / `where` / `join` 等操作会保留/合并类型；`$t.schema` 返回
 `name/type/nullable` 表。
 
+**结构化管道（0.91 / ADR-0026）**：`stream(...)` 把文本 / `!` 的输出 / Table /
+Cursor 变成**惰性记录流**，阶段是方法链，出口是表格、JSON、CSV，或者回灌给
+子进程的 stdin——`!` 单独做不到的那一半。
+
+```raku
+stream(cmd-result('! find . -name "*.raku"'))   # 文本 → 记录（n/line）
+    .where({ .<line> ~~ /Result/ })             # 惰性
+    .limit(5)
+    .table;                                     # 出口
+
+stream('a,b' ~ "\n" ~ '1,2', :format<csv>)
+    .exec('wc', '-l', :format<csv>);            # 记录 → 子进程 stdin
+```
+
+惰性：`where` / `select` / `map` / `limit` / `skip` / `add-column` / `drop`；
+物化：`sort-by` / `unique` / `count-by` / `group-by`。来源是 Cursor 时只能读一次，
+第二次明确报错而不是给空流。没有 `|`，也没有 `|>`（后者在 Raku 语法里不可定义）。
+
 结构化分页：
 
 ```text
@@ -708,6 +727,7 @@ lib/Rakuish/
   Data.rakumod         open/save + JSON/CSV/Parquet（显式 :allow-external）
   Data/Table.rakumod   Table（值方法/schema/types/describe/渲染/batches）
   Data/Cursor.rakumod  惰性查询游标（batches/rows/take/close）
+  Data/Stream.rakumod  结构化管道（惰性记录流 / 文本桥 / exec stdin）
   Data/CsvOptions.rakumod CSV 方言白名单 / 绑定与字面量生成（纯函数）
   Data/Engine.rakumod  引擎角色（query/cursor/describe/read-write parquet·csv）
   Data/Engine/DuckDB.rakumod / SQLite.rakumod  可选引擎
@@ -735,7 +755,7 @@ lib/Rakuish/
   Eval/Proxy.rakumod   冒充 REPL::Session，让 Kernel 与审计不感知进程边界
   Snapshot.rakumod     会话快照：可序列化判定 / 捕获 / 原子落盘（0.84，ADR-0022）
   Incomplete.rakumod   纯 Raku 的多行续行判定
-t/01…53                语义、入口、shell 观感、数据层、分页、界面与计时、Parquet、类型持久/glob、模态/hints/插件、Cursor、CSV、SQL 补全、CSV 方言、describe/补全增强、嵌套 REPL、Ctrl-C、PTY 捕获与能力探测、`tty-exec` 期间 SIGINT 归属与 termios 快照、进程组交接、结果着色与输入行高亮、选项补全与 doc/目录栈/日志、内核与策略、Windows 控制台编码、命令表与格记账、展示包、统一审计、引擎子进程、会话快照、求值中断与真终端验收、`!` 流式/超时、rc/prompt/`set -o`、行尾护栏（双平台）
+t/01…53                语义、入口、shell 观感、数据层、分页、界面与计时、Parquet、类型持久/glob、模态/hints/插件、Cursor、CSV、SQL 补全、CSV 方言、describe/补全增强、嵌套 REPL、Ctrl-C、PTY 捕获与能力探测、`tty-exec` 期间 SIGINT 归属与 termios 快照、进程组交接、结果着色与输入行高亮、选项补全与 doc/目录栈/日志、内核与策略、Windows 控制台编码、命令表与格记账、展示包、统一审计、引擎子进程、会话快照、求值中断与真终端验收、`!` 流式/超时、rc/prompt/`set -o`、结构化管道、行尾护栏（双平台）
 t/51 / t/52            元数据护栏、全模块 require 冒烟
 tools/tty-check.py      真 TTY 交互自检（Linux/WSL；驱动 REPL + 嵌套子进程）
 tools/tty-termios-win.py Windows 控制台模式快照/恢复自查（真 ConPTY；无控制台时自动经 winpty 重启）

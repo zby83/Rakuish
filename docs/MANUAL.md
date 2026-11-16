@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**0.90.0**（API v3）
+适用版本：**0.91.0**（API v3）
 
 本文是使用手册；规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
 [`HANDOFF.md`](../HANDOFF.md)。Rakuish 不是 bash 兼容层：**命令是 Raku，
@@ -804,6 +804,10 @@ sub files($t) { $t.where({ .<type> eq 'file' }) }
 cmd('ls --json .') ==> files();
 ```
 
+流也一样：`sub only-raku($s) { $s.where({ .<line> ~~ /\.raku$/ }) }`，
+`stream($r) ==> only-raku()` 合法；`... ==> .table` **不合法**（右边必须是例程调用），
+所以 feed 之后仍要回到方法链。
+
 ---
 
 ## 6. 脚本与 DSL
@@ -867,6 +871,77 @@ $t.to-markdown;
 $t.column-type('size');   # int
 $t.schema.to-text;        # name/type/nullable
 ```
+
+### 结构化管道（0.91 / ADR-0026）
+
+`Table` 是急值，`Cursor` 只从数据库来；两者都不接「`!` 的输出」。`stream` 是
+缺的那一节：**惰性记录流**。它不引入新语法，就是方法链。
+
+```raku
+# 文本 → 记录 → 过滤 → 表格
+stream(cmd-result('! find . -name "*.raku"'))
+    .where({ .<line> ~~ /Result/ })
+    .limit(5)
+    .table;
+
+# CSV → 分组计数
+stream('region,amount' ~ "\n" ~ 'east,10' ~ "\n" ~ 'west,20', :format<csv>)
+    .count-by('region');
+```
+
+入口：
+
+| 传什么 | 得到什么 |
+|---|---|
+| `Str` / `IO::Path` | 按 `:format<lines\|csv\|tsv\|json\|jsonl\|pattern>` 解析；默认 `lines` |
+| `Result`（`!` 的产物） | 按行；**失败的 Result 直接抛**，不会被当成空数据 |
+| `Table` / `Cursor` | 逐行；Cursor 是真惰性，但只能读一次 |
+| `List` / `Hash` | 直接展开 |
+
+```text
+! find . -name '*.raku'    → 文本
+stream(cmd-result('! ...')) → 记录（n / line 两列）
+```
+
+阶段与惰性：
+
+| 阶段 | 惰性 | 说明 |
+|---|---|---|
+| `.where({...})` | 是 | `$_` 是行 Hash |
+| `.select('a','b')` / `.drop('c')` | 是 | 列裁剪 |
+| `.map({...})` / `.add-column('x', {...})` | 是 | 返回非 Hash 时包成 `value` 列 |
+| `.limit(n)` / `.skip(n)` | 是 | 上游只被拉需要的行数（`t/46` 用计数器守） |
+| `.sort-by('col', :reverse)` | **否** | 排序要看完 |
+| `.unique` / `.count-by('col')` / `.group-by('col')` | **否** | 去重 / 分组要看完 |
+
+出口：
+
+```raku
+$s.table;  $s.text;  $s.json;  $s.csv;
+$s.lines;            # 默认 line 列；没有就取第一列
+$s.count;  $s.sum('amount');  $s.mean('amount');  $s.min('amount');  $s.max('amount');
+$s.each({ .say });   # 返回处理行数
+```
+
+**把记录喂回子进程**（shell 管道的另一半，`!` 单独做不到）：
+
+```raku
+stream('a,b' ~ "\n" ~ '1,2', :format<csv>)
+    .exec('wc', '-l', :format<csv>);     # 走会话 Sys，不是另起一套进程
+```
+
+`.exec` 的 `:format` 是写给子进程的格式（`lines` / `csv` / `tsv` / `json`）；
+返回 `Result`，可以再 `stream(...)` 接着用。
+
+三条边界：
+
+- **一次性来源只能读一次**。Cursor / 子进程通道的流第二次取会报错（不是空流）；
+  `Out[n]` 里存的流在展示时已被消费，要重读就重新取源。
+- **数字字符串能算**：CSV 里的 `"10"` 参与 `sum` / `mean`，口径是纯字面量数字。
+- **regex 里的空格在 Raku 中不生效**：`/(\w+) (\d+)/` 等价 `(\w+)(\d+)`，
+  写 `:pattern` 要用 `\s+`（这不是 Rakuish 的规则，是 Raku 的）。
+
+`help stream` / `doc stream` 能查到同一条摘要。
 
 ### JSON / CSV
 
@@ -1418,6 +1493,13 @@ RAKUISH_SNAPSHOT / RAKUISH_NO_SNAPSHOT / RAKUISH_SNAPSHOT_MAX
 ~/.rakuish/rc.raku · RAKUISH_RC / RAKUISH_NO_RC
 repl.prompt = -> { ... } / repl.options
 set -o NAME / set +o NAME / set -o
+
+# 结构化管道（0.91）
+stream($text|$result|$table|$cursor, :format<lines|csv|tsv|json|jsonl|pattern>)
+Stream: where/select/drop/map/add-column/limit/skip（惰性）
+        sort-by/unique/count-by/group-by（物化）
+        table/text/json/csv/lines/count/sum/mean/min/max/each
+        exec(程序, 参数, :format<lines|csv|tsv|json>)   # 写子进程 stdin
 ```
 
 更完整的条款和测试对应关系见 [`SPEC.md`](../SPEC.md) 与 [`HANDOFF.md`](../HANDOFF.md)。
