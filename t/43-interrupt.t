@@ -16,9 +16,12 @@ use Rakuish::Eval::Proxy;
 #   · 行编辑器同时记了一个 take-interrupt，把**下一格输入**吞掉。
 # 所以断言分三组：归因（op/code/文案）、后续可用、不吞下一格。
 #
-# SIGINT 无法跨平台稳定投递（Windows 的控制台组语义不同），
 # 这一份用 `kill -INT <测试进程>` 触发父进程自己的 handler ——
-# 与真实 Ctrl-C 走的是同一条 handler 路径。
+# 与真实 Ctrl-C 走的是同一条 handler 路径，但它依赖 POSIX 的 kill，
+# Windows 上跑不了。真终端下的 Ctrl-C（含 Windows ConPTY）由
+# tools/ctrl-c-{posix,win}.py 覆盖，两者是不同层的验收：
+#   · 这一份：handler 逻辑（能不能抢到信号、归因、清标志）
+#   · 那两个：真终端里的字节流（`\x03` 会不会变成 SIGINT / CTRL_C_EVENT）
 
 %*ENV<RAKUISH_NO_SNAPSHOT> = '1';   # 这一份不测快照恢复（t/42 负责）
 
@@ -91,7 +94,7 @@ if $posix {
 }
 }
 else {
-    skip 'Windows：SIGINT 投递依赖控制台进程组语义，未在真控制台验证', 12;
+    skip 'Windows：本测试用 POSIX kill 投递信号；真控制台行为见 tools/ctrl-c-win.py', 12;
 }
 
 # ── ④ 与崩溃的区分：同一套重启，不同归因 ─────────────────────────

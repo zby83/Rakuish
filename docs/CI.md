@@ -1,4 +1,4 @@
-# 持续集成（0.80.1）
+# 持续集成（0.86.0）
 
 > 状态：**本地 CI 入口已接并双平台实测；云端自动触发未启用。**
 > 远端是 `https://gitee.com/skyter10086/rakuish.git`（Gitee），不是 GitHub。
@@ -37,22 +37,35 @@ bash tools/ci.sh          # Linux / WSL / Windows(Git Bash) 通用
 产物：
 
 - `tmp/ci-report.txt` —— `key=value` 机器可读报告
-- `tmp/ci-runner.log` —— runner 原始输出（失败时末尾 20 行打到 stderr）
+- `tmp/ci-runner.log` —— 套件原始输出（失败时末尾 20 行打到 stderr）
+- `tmp/console.log` —— 真终端层原始输出（失败时末尾 25 行打到 stderr）
 
-实测（0.81.0，2026-11-16）：
+两层验收（0.86.0 起）：
+
+| 层 | 内容 | 为什么单列 |
+|---|---|---|
+| 套件 | `prove6 -Ilib t` / `run-all.sh` | 常规回归 |
+| **真终端** | `tools/ctrl-c-posix.py`（真 PTY）/ `tools/ctrl-c-win.py`（真 ConPTY） | 信号投递依赖真终端：套件里用 `kill -INT` 只能验 handler 逻辑，验不了「`\x03` 会不会变成 SIGINT / `CTRL_C_EVENT`」 |
+
+实测（0.86.0，2026-11-16）：
 
 ```
-version=0.81.0          platform=windows     runner_exit=0
-files=42                assertions=2075      not_ok=0     result=PASS
-version=0.81.0          platform=linux       runner_exit=0
-files=42                assertions=2075      not_ok=0     result=PASS
+version=0.86.0  platform=windows  runner_exit=0  files=41  assertions=1891
+not_ok=0        console=pass      result=PASS
+version=0.86.0  platform=linux    runner_exit=0  files=41  assertions=1891
+not_ok=0        console=pass      result=PASS
 ```
 
-## 3. 失败判据（三条独立，任一即 FAIL）
+## 3. 失败判据（四条独立，任一即 FAIL）
 
 1. **runner 退出码非 0** —— 含 `127`（`prove6` 不存在）、`2`（`env.sh` 找不到 raku）。
 2. **输出里有** `not ok` / `# Failed test` / `Result: FAIL` / `[FAIL]`。
 3. **防空跑**：`files` 或 `assertions` 为 0 直接 FAIL。
+4. **真终端层失败**：探针退出码非 0 且非 2。
+
+真终端层的 `2` 是「环境不具备」（没有控制台且找不到 winpty，或没有
+python），记 `console=skip`、**不算失败也不算出绿**——报告里能看见，
+不会被当成通过。
 
 只看 `not ok` 会漏判：测试崩在中途时计数可能是 0 而退出码非 0
 （`tools/run-all.sh` 头部注释记过这个坑）。只看退出码也不够，所以三条并列。
@@ -94,9 +107,12 @@ Gitee 公共构建机没有预装 Rakudo，需要先准备安装步骤或自定�
 - Windows 云端 runner 未验证；本地 Windows 是 Git Bash + 本机 Rakudo Star 2026.09。
 - `assertions` 是 TAP `^ok ` 行数（或 prove6 的 `Tests=`），
   不是独立重算的断言真值；与 `t/51` 守的 provides、`t/52` 的模块冒烟是互补关系。
-- CI 只跑回归，**不跑** `tools/tty-check.py`（真 PTY）、
-  `tools/tty-termios-win.py` / `tools/tty-cjk-win.py`（真 ConPTY）
-  与 `zef install` —— 这三项需要真终端或安装动作，仍按 HANDOFF 的验收清单手工跑。
+- CI 的 `console` 层只覆盖 **Ctrl-C 中断**这一条真终端契约；
+  `tools/tty-check.py`、`tools/tty-termios-win.py`、`tools/tty-cjk-win.py`
+  与 `zef install` 仍按 HANDOFF 的验收清单**手工**跑。
+- Windows 的 `console` 层需要 winpty（Git for Windows 自带）：`ci.sh` 在
+  Git Bash 里跑时自身没有控制台，探针会自己用 winpty 重启一次；找不到
+  winpty 时记 `console=skip`，不会伪装成通过。
 - 报告落在 `tmp/`（`.gitignore` 已忽略），不是长期存档；要留档得另接制品库。
 
 ## 7. 建议的停止条件

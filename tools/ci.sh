@@ -1,16 +1,25 @@
 #!/usr/bin/env bash
 # tools/ci.sh —— 平台无关的最小 CI 入口（0.80.1 / 发布工程化 A 路线）
 #
-# 目标：把「42 文件 / 2075 断言全绿」从**仓库自述**变成「任何人一条命令可复核」。
+# 目标：把「41 文件 / 1891 断言 + 真终端契约全绿」从**仓库自述**变成
+#       「任何人一条命令可复核」。
 #   Linux / WSL : bash tools/ci.sh   → bash tools/run-all.sh
 #   Windows     : bash tools/ci.sh   → prove6 -Ilib t
 # 产出 tmp/ci-report.txt（key=value，机器可读）与 tmp/ci-runner.log；
 # 退出码 0 才代表 PASS，CI 直接看退出码。
 #
-# 三条**独立**失败判据（任一即 FAIL）：
+# 两层验收，前一层失败不影响后一层跑完（都要看到结果）：
+#   ① 单元/契约套件（prove6 或 run-all.sh）
+#   ② 真终端层：tools/ctrl-c-{posix,win}.py —— 在真 PTY / 真 ConPTY 里
+#      敲 `loop { }` 再按 Ctrl-C，验归因、REPL 存活、快照恢复。
+#      这一层**测不了**套件里能测的东西（信号投递依赖真终端），所以单列。
+#      退出码 2 = 环境不具备（无控制台且无 winpty），记 skip 不算失败。
+#
+# 四条**独立**失败判据（任一即 FAIL）：
 #   ① runner 退出码非 0（含 127 = prove6 不存在、2 = 找不到 raku）
 #   ② 输出里出现 not ok / Failed test / Result: FAIL
 #   ③ 防空跑：文件数或断言数为 0 —— 不能让「什么都没跑」冒充通过
+#   ④ 真终端层失败（探针退出码既非 0 也非 2）
 # 只数 not ok 是不够的：测试崩在中途时 not ok 计数可能是 0 而退出码非 0
 # （tools/run-all.sh 头部注释记过这个坑）。
 #
@@ -50,6 +59,30 @@ else
     rc=$?
 fi
 
+# ── 真终端层：Ctrl-C 中断 ────────────────────────────────────────
+console_log=tmp/console.log
+console=skip
+if [ "$platform" = windows ]; then
+    probe_py="$(command -v python || command -v py || true)"
+    probe_cmd="python tools/ctrl-c-win.py"
+    probe_script=tools/ctrl-c-win.py
+else
+    probe_py="$(command -v python3 || command -v python || true)"
+    probe_cmd="python3 tools/ctrl-c-posix.py"
+    probe_script=tools/ctrl-c-posix.py
+fi
+if [ -n "$probe_py" ] && [ -f "$probe_script" ]; then
+    # shellcheck disable=SC2086
+    $probe_cmd > "$console_log" 2>&1
+    case $? in
+        0) console=pass ;;
+        2) console=skip ;;
+        *) console=fail ;;
+    esac
+else
+    echo "SKIP: 找不到 python，真终端层未跑" > "$console_log"
+fi
+
 not_ok="$(grep -cE '^not ok|^# Failed test|Result: FAIL|\[FAIL\]' "$runner_log" 2>/dev/null || true)"
 [ -n "$not_ok" ] || not_ok=0
 
@@ -77,6 +110,7 @@ result=PASS
 [ "$not_ok" -gt 0 ]      && result=FAIL
 [ "$files" -eq 0 ]       && result=FAIL
 [ "$assertions" -eq 0 ]  && result=FAIL
+[ "$console" = fail ]    && result=FAIL
 
 {
     echo "ci_entry=tools/ci.sh"
@@ -88,15 +122,17 @@ result=PASS
     echo "files=$files"
     echo "assertions=$assertions"
     echo "not_ok=$not_ok"
+    echo "console=$console"
     echo "result=$result"
 } >> "$report"
 
 cat "$report"
 echo "-----------------------------------------"
 if [ "$result" != PASS ]; then
-    echo "CI FAIL：详情见 $runner_log 末尾" >&2
+    echo "CI FAIL：套件见 $runner_log 末尾，真终端层见 $console_log" >&2
+    [ "$console" = fail ] && tail -25 "$console_log" >&2
     tail -20 "$runner_log" >&2
     exit 1
 fi
-echo "CI PASS：报告 $report / 原始输出 $runner_log"
+echo "CI PASS：报告 $report / 套件 $runner_log / 真终端 $console_log（console=$console）"
 exit 0

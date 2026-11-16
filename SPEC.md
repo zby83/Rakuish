@@ -1232,9 +1232,38 @@ Rakuish 里都能做，这是设计目标而不是缺口。
   被当成「输入中断」执行 `next`，吞掉用户输入的下一格。
 - 条件：仅当结果 `op=interrupted` 时消费，其余情况保持既有语义（V-168）。
 
-**平台**：Linux / WSL 已验证（`t/43` 18 断言 + 真 PTY 探针）；
-**Windows 未在真控制台验证**，`t/43` 在该平台 skip 12 条，不得在
-文档中宣称支持。
+**V-225**：中断契约必须有一层**真终端**验收，不能只有单测（0.86.0）。
+
+- 位置：`tools/ctrl-c-posix.py`（真 PTY）/ `tools/ctrl-c-win.py`（真 ConPTY）。
+- 两者的步骤与断言名**保持一致**，便于跨平台比对：
+  `ready` / `baseline` / `control_input_intr` / `control_no_eval_intr` /
+  `cell_started` / `spinning` / `alive_after_ctrlc` / `says_interrupted` /
+  `says_crashed` / `says_input_intr` / `prompt_back` / `state_survived`。
+- **两条必备的反假绿措施**：
+  1. 用 `note 'SPIN'` 作门闩，看到它才发 Ctrl-C —— 否则测到的是输入中断；
+  2. 不在求值时先按一次 Ctrl-C 作对照，必须得到「已中断当前输入」。
+- 由 `tools/ci.sh` 的 `console` 层执行：退出码 0 = pass，2 = skip（环境不具备），
+  其余 = FAIL。`skip` **不算通过**，报告里单独一行可见。
+- 单测（`t/43`）与真终端层**不是替代关系**：前者验 handler 逻辑与归因字段，
+  后者验「`\x03` 到底会不会变成信号」。
+
+**平台**：Linux / WSL 与 **Windows 真控制台（ConPTY）** 均已验证（0.86.0）。
+
+- 单测层：`t/43` 18 断言（POSIX 用 `kill -INT` 触发父进程 handler；
+  Windows 用不了 `kill`，skip 12 条）。
+- 真终端层：`tools/ctrl-c-posix.py` / `tools/ctrl-c-win.py`，在真 PTY / 真
+  ConPTY 里敲 `note 'SPIN'; loop { }` 再按 Ctrl-C，断言四件事：
+  归因是「已中断当前求值」、`code=130`、REPL 存活、`$keep` 经快照恢复。
+- 两侧都带**对照**：不在求值时按 Ctrl-C 必须是「已中断当前输入」——
+  没有这一步，「出现『已中断当前求值』」可能只是文案恒真。
+- 两个探针由 `tools/ci.sh` 的 `console` 层调用，退出码 2（无控制台且无
+  winpty）记 `skip`，其余非 0 记 FAIL。
+
+Windows 上的注意点（实测，写在这里省一次排查）：`\x03` 只有在控制台输入
+模式为 cooked 时才会变成 `CTRL_C_EVENT`。行编辑器在 `prompt` 返回时恢复
+模式，所以「求值中」这个窗口里是对的；但探针若在格子还没开始时就发
+`\x03`，会落到行编辑器手里、表现为「输入中断」——这是**假阴性**，
+不是平台不支持。
 
 ---
 
