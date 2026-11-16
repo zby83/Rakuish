@@ -25,11 +25,12 @@ use Rakuish::Eval;          # 0.83：引擎子进程客户端（ADR-0021）
 use Rakuish::Eval::Proxy;   # 0.83：引擎的 Session 形状门面
 use Rakuish::Result;          # Proxy 的 TTY 回传需要真正的 Result
 use Rakuish::Sys::Console;   # 0.77：Windows 控制台码页（中文输入/输出）
+use Rakuish::Sys::Term;      # 0.88：终端尺寸（POSIX ioctl / Windows CSBI）
 use Rakuish::Audit;          # 0.80：每次操作一条的统一审计
 use Terminal::LineEditor;
 use Terminal::LineEditor::RawTerminalInput;
 
-my constant FALLBACK_VERSION = '0.87.0';   # 与 META6.json 同步（t/51 守护）
+my constant FALLBACK_VERSION = '0.88.0';   # 与 META6.json 同步（t/51 守护）
 
 # 0.80.0：**默认开启**的统一审计。落盘路径按
 #   RAKUISH_AUDIT 环境变量 → $*HOME/.rakuish/audit.jsonl → 纯内存（都不可用时）
@@ -379,6 +380,12 @@ loop {
     # 且当格生效（`config set color off` 之后下一格就该没有颜色）。
     $sess.set-color($color);
     $sess.set-tty($tty-out) if $sess.^can('set-tty');
+    # 0.88.0：尺寸也是终端事实，每格查一次（ioctl/CSBI 是微秒级），
+    # 这样 `resize` 之后下一格就按新宽度排版。
+    if $sess.^can('set-size') {
+        my %sz = $tty-out ?? term-size() !! %(cols => 0, rows => 0);
+        $sess.set-size(:width(%sz<cols>.Int), :height(%sz<rows>.Int));
+    }
     set-highlight($color);
 
     # config set edit-mode vi|helix|emacs 当格生效：重建行编辑器并迁移历史。

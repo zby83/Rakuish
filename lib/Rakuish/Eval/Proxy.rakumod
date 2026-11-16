@@ -16,6 +16,8 @@ use Rakuish::Result;
 has $.client is required;
 has Bool $.color is rw = False;
 has Bool $.tty   is rw = False;   # 0.87.0：真实终端是不是 TTY（引擎据此决定 clear/彩色）
+has Int  $.width  is rw = 0;      # 0.88.0：真实终端列数（0 = 未知，排版回落 80）
+has Int  $.height is rw = 0;
 has %.config  is rw;
 has Int  $.index is rw = 0;
 has Bool $.exit-requested is rw = False;
@@ -49,6 +51,11 @@ method plugin-names(--> List) { @!plugin-names.List }
 method history(--> List) { ().List }
 method set-color(Bool $on --> Nil) { $!color = $on; Nil }
 method set-tty(Bool $on --> Nil)   { $!tty   = $on; Nil }
+method set-size(Int :$width = 0, Int :$height = 0 --> Nil) {
+    $!width  = $width  if $width  > 0;
+    $!height = $height if $height > 0;
+    Nil
+}
 
 # 启动 hook 已经在引擎启动时跑过了；这里必须返回空，
 # 否则前端会把它们跑第二遍（`use` / 声明就会被执行两次）。
@@ -78,7 +85,8 @@ method eval-line(Str $line --> Result) {
                     :rendered('引擎通信失败: ' ~ $ex.message));
             }
         }
-        %h = $!client.eval($line, :color($!color), :tty($!tty), config => %!config);
+        %h = $!client.eval($line, :color($!color), :tty($!tty),
+                           :width($!width), :height($!height), config => %!config);
     }
 
     $!index = (%h<index> // $!index).Int;

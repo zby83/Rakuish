@@ -79,6 +79,10 @@ has Bool $.color is rw = False;
 # `$*OUT` 是协议管道 —— `$*OUT.t` 恒为 False，于是 `clear` 静默、shell 彩色
 # 全灭。探测权收归入口，引擎只接受结论。
 has Bool $.tty   is rw = False;
+# 0.88.0 / V-227：终端尺寸同样是「终端事实」，由入口查好再下发。
+# 0 表示未知（管道 / 无控制台），排版时回落到 80 列。
+has Int  $.width  is rw = 0;
+has Int  $.height is rw = 0;
 has Bool $.bt    is rw = False;
 has @.perf-hist is rw;
 has Int  $.index is rw = 0;
@@ -1167,8 +1171,10 @@ method !render-path-list(@paths --> Str) {
 
     return @items.map(&shown).join("\n") unless $tty && @items.elems > 1;
 
-    my Int $width = (%*ENV<COLUMNS> // 0).Int;
-    $width = 80 if $width <= 0;
+    # 0.88.0：尺寸来自入口查到的真实终端（V-227）。以前读 `%*ENV<COLUMNS>`，
+    # 而它不是终端属性：bash 只在交互 shell 里赋值、默认不导出，`resize`
+    # 之后还会变陈旧 —— 40 列终端里按 80 列排，输出直接乱序换行。
+    my Int $width = $!width > 0 ?? $!width !! 80;
     my Int $max = @items.map({ .<plain>.chars }).max;
     my Int $cols = (($width + 2) div ($max + 2)) max 1;
     return @items.map(&shown).join("\n") if $cols <= 1;
@@ -1259,6 +1265,17 @@ method set-color(Bool $on --> Nil) {
 method set-tty(Bool $on --> Nil) {
     $!tty = $on;
     $!shell.tty = $on if $!shell.defined;
+}
+
+# 尺寸每格同步一次（和 tty / color 同一趟）：用户 `resize` 之后下一格就生效，
+# 不需要 SIGWINCH 状态机。0 = 未知，保留上一份有效值。
+method set-size(Int :$width = 0, Int :$height = 0 --> Nil) {
+    $!width  = $width  if $width  > 0;
+    $!height = $height if $height > 0;
+    if $!shell.defined {
+        $!shell.width  = $!width  if $width  > 0;
+        $!shell.height = $!height if $height > 0;
+    }
 }
 
 method render(Result $r --> Str) {

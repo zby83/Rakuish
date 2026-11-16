@@ -50,9 +50,9 @@ bash tools/ci.sh          # Linux / WSL / Windows(Git Bash) 通用
 实测（0.86.0，2026-11-16）：
 
 ```
-version=0.87.0  platform=windows  runner_exit=0  files=42  assertions=1917
+version=0.87.0  platform=windows  runner_exit=0  files=42  assertions=1928
 not_ok=0        console=pass      result=PASS
-version=0.87.0  platform=linux    runner_exit=0  files=42  assertions=1917
+version=0.87.0  platform=linux    runner_exit=0  files=42  assertions=1928
 not_ok=0        console=pass      result=PASS
 ```
 

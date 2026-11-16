@@ -19,6 +19,8 @@ has Rakuish::Sys $.sys is required;
 has Bool $.color is rw = False;
 # 0.87.0：同 Session.tty —— 引擎里 `$*OUT` 是管道，必须由入口告知。
 has Bool $.tty   is rw = False;
+has Int  $.width  is rw = 0;   # 0 = 未知（由 Session.set-size 下发）
+has Int  $.height is rw = 0;
 has IO::Path $.prev-cwd;
 # 0.75.0 / ADR-0012 §4：目录栈与书签。和 cd 放一起，避免 Session/Shell 两处状态漂移。
 has @!dir-stack;

@@ -137,6 +137,8 @@ sub serve-engine(--> Nil) is export {
                 # 自己看 `$*OUT.t` —— 它的 stdout 是协议管道，恒 False。
                 $session.set-tty(?(%msg<tty> // $session.tty))
                     if %msg<tty>:exists;
+                $session.set-size(:width((%msg<width>  // 0).Int),
+                                  :height((%msg<height> // 0).Int));
                 my Str $line = (%msg<line> // '').Str;
                 my Instant $t0 = now;
                 my $r = $session.eval-line($line);

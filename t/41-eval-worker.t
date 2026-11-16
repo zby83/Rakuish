@@ -184,6 +184,37 @@ nok $client.cwd.contains("\n"), 'ready 的 cwd 是单行（协议按行切帧）
     $c.shutdown;
 }
 
+# ── ⑦ 终端尺寸也要过协议（0.88.0 / V-227）─────────────────────────
+# 引擎自己查不到宽度（stdout 是管道，COLUMNS 也不可靠），所以尺寸和 tty
+# 一样由父进程下发。这里验的是「下发生效」而不是具体数字。
+{
+    my $d = $*TMPDIR.add("worker-width-{$*PID}");
+    $d.mkdir unless $d.e;
+    $d.add("file-{$_}.txt").spurt('x') for 1..24;
+
+    my $c = Rakuish::Eval::Client.new(:lib($libdir));
+    $c.start;
+    my $px = Rakuish::Eval::Proxy.new(:client($c));
+    $px.set-tty(True);
+    $px.eval-line("cd " ~ $d.Str.subst('\\', '/', :g));
+
+    my &lines = -> Int $w {
+        $px.set-size(:width($w), :height(30));
+        my $r = $px.eval-line("dir('.').list");
+        $px.render($r).lines.grep({ .chars && !.contains('Out[') });
+    };
+
+    my @narrow = lines(40);
+    my @wide   = lines(120);
+    ok @narrow.elems > @wide.elems,
+       "尺寸过协议：40 列 {@narrow.elems} 行 > 120 列 {@wide.elems} 行";
+    ok @narrow.map(*.chars).max <= 40, '窄宽度下没有超宽行';
+
+    $c.shutdown;
+    @narrow = ();
+    @wide = ();
+}
+
 # ── ⑤ 引擎退出要能被显式关闭 ────────────────────────────────────
 {
     my $c = Rakuish::Eval::Client.new(:lib($libdir));

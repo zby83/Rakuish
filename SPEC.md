@@ -1104,7 +1104,7 @@ Rakuish 里都能做，这是设计目标而不是缺口。
 
 ---
 
-## 3.13 求值引擎子进程（V-212…V-216、V-226，0.83.0 / 0.87.0 / ADR-0021）
+## 3.13 求值引擎子进程（V-212…V-216、V-226…V-227，0.83.0 / 0.87.0 / 0.88.0 / ADR-0021）
 
 **V-212**：**交互式 REPL 的 `EVAL` 跑在 `raku` 子进程里**（0.83.0）。
 
@@ -1169,6 +1169,20 @@ Rakuish 里都能做，这是设计目标而不是缺口。
   shell 彩色全灭；多列 `ls` 退化成单列。回归见 `t/10`、`t/41`。
 - 管道 / `-e` / 脚本仍是进程内 `Session`，其 `tty` 由自己的 `$*OUT.t` 判定，
   输出契约（V-116）不变。
+
+**V-227**：**终端尺寸与 TTY 同源，也必须由入口下发**（0.88.0）。
+
+- `Session.width` / `Session.height` / `Shell.width` / `Shell.height`，
+  经 `Client.eval(:width, :height)` 每格推送；`0` 表示未知，**不覆盖**已知值。
+- 取数来源是**问终端**，不是读环境：POSIX `ioctl(TIOCGWINSZ)`（stdout，
+  失败再用 stderr），Windows `GetConsoleScreenBufferInfo`。
+- `%*ENV<COLUMNS>` 只作最后兜底：它是 shell 变量，bash 只在交互式 shell
+  里赋值且默认不导出，`resize` 之后还会陈旧。实测过的错误：40 列终端里
+  `ls` 按 80 列排出 76 字符宽的行。
+- 未知宽度时排版回落 80 列 —— 这是**渲染策略**，所以放在 Session，
+  不放在 `Rakuish::Sys::Term`（后者只回答事实，不知道默认值该是多少）。
+- 已知未覆盖：不做 SIGWINCH 订阅（每格查一次已足够，ioctl 是微秒级）；
+  `COLUMNS` 若被用户显式覆盖，仍以真实终端为准。
 
 ---
 

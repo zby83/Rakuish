@@ -147,4 +147,39 @@ is out('cat $vp'), 'v', '带 $var 的 cat 交回 Raku 变量';
 $s.eval-line('my $ev = "hello-var";');
 is out('echo $ev'), 'hello-var', '带 $var 的 echo 交回 Raku 变量';
 
+# ── 终端尺寸注入（0.88.0 / V-227）────────────────────────────────
+# `COLUMNS` 不是终端属性：bash 只在交互 shell 里赋值、默认不导出，
+# `resize` 之后还会变陈旧。40 列终端里按 80 列排，输出会乱序换行。
+{
+    my $d = $*TMPDIR.add("width-{$*PID}");
+    $d.mkdir unless $d.e;
+    $d.add("file-{$_}.txt").spurt('x') for 1..24;
+
+    my $t = Rakuish::REPL::Session.new;
+    is $t.width, 0, '默认宽度未知（0）';
+    $t.set-size(:width(40), :height(20));
+    is $t.width, 40, 'set-size 生效';
+    is $t.height, 20, '高度同样生效';
+    is $t.shell.width, 40, '尺寸同步给 Shell（与 tty 同理）';
+    $t.set-size(:width(0), :height(0));
+    is $t.width, 40, '0 表示「未知」，不覆盖已知尺寸';
+
+    $t.set-tty(True);                       # 多列只在 TTY 下成立
+    is $t.eval-line("cd " ~ $d.Str.subst('\\', '/', :g)).ok, True, '切到夹具目录';
+
+    my &rendered = -> Int $w {
+        $t.set-size(:width($w));
+        my $r = $t.eval-line("dir('.').list");
+        $t.render($r).lines.grep({ .chars && !.contains('Out[') });
+    };
+
+    my @narrow = rendered(40);
+    my @wide   = rendered(120);
+    ok @narrow.elems > @wide.elems,
+       "窄终端行数更多（40 列 {@narrow.elems} 行 vs 120 列 {@wide.elems} 行）";
+    ok @narrow.map(*.chars).max <= 40,
+       "40 列下没有超宽行（最宽 {@narrow.map(*.chars).max}）";
+
+}
+
 done-testing;
