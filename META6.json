@@ -1,6 +1,6 @@
 {
   "name": "Rakuish",
-  "version": "0.93.0",
+  "version": "0.94.0",
   "api": "3",
   "auth": "zef:skyter10086",
   "description": "Raku 原生的命令与脚本环境（API v3）：Raku 表达式 + `!` argv、会话级 Sys 文件 / 进程 API、DSL 短命令、可扩展 Command 注册表、无 magic 的 REPL、全权限本地执行与统一审计。v2 的 bash 子集 / %magic / 独立 shell 引擎已于 0.34.0 整体删除，只剩一套语义。",

@@ -218,42 +218,86 @@ method distinct(*@cols --> Rakuish::Data::Table) {
     Rakuish::Data::Table.new(:columns(@!columns), :rows(@rows), :types(%!types));
 }
 
-method join(Rakuish::Data::Table $other, Str :$on!,
-            Str :$left-on = $on, Str :$right-on = $on
-            --> Rakuish::Data::Table) {
-    my @left = @!rows;
-    my @right = $other.rows;
-    my %idx;
-    for @right -> $r {
-        my Str $k = ($r{$right-on} // '').Str;
-        %idx{$k} //= [];
-        %idx{$k}.push($r);
+# 列合并规则：左列在前、右列其次；右列与已有列重名时加 :suffix（默认 _right），
+# **不丢列**。只做纯计算，不碰行 —— Table.join / Stream.join / Stream.zip 共用，
+# 免得三处各有一套后缀规则（0.94 / ADR-0029）。
+# 返回：columns（输出列名）与 right-map（右列名 → 输出列名）。
+method join-columns(@left-cols, @right-cols, Str :$suffix = '_right' --> Hash) {
+    my @cols = @left-cols.map(*.Str);
+    my %seen = @cols.map({ $_ => True });
+    my @map;
+    for @right-cols.map(*.Str) -> $c {
+        my Str $name = %seen{$c} ?? $c ~ $suffix !! $c;
+        %seen{$name} = True;
+        @cols.push($name);
+        @map.push($c => $name);
     }
+    %( columns => @cols.List, right-map => @map.List );
+}
+
+# 把一条右行按 right-map 并进左行；$r 未定义时只输出左行
+# （left / outer 的未匹配分支）。两侧都不改原 Hash。
+method join-merge($l, $r, @right-map --> Hash) {
+    my %row = $l.Hash;
+    return %row unless $r.defined;
+    for @right-map -> $p { %row{$p.value} = $r{$p.key} }
+    %row;
+}
+
+# 关系连接。**默认 left**，与本项目 0.6x 起的 Table.join 行为一致；
+# 想要 SQL / POSIX join 的语义写 :how<inner> —— 两个默认值不同的 API 比
+# 一个会静默改变既有脚本行为的 API 更糟，所以这里选择「保持历史默认」。
+method join(Rakuish::Data::Table $other, Str :$on,
+            Str :$left-on = $on, Str :$right-on = $on,
+            Str :$how = 'left', Str :$suffix = '_right'
+            --> Rakuish::Data::Table) {
+
+    X::Rakuish::Unsupported.new(
+        :detail('join 需要 :on（或同时给 :left-on 与 :right-on）')
+    ).throw unless $left-on.defined && $right-on.defined;
+
+    my Str $mode = $how.lc;
+    X::Rakuish::Unsupported.new(
+        :detail("join 的 :how 只支持 inner / left / right / outer，收到 '{$how}'")
+    ).throw unless $mode (elem) ('inner', 'left', 'right', 'outer');
+
+    my %plan = self.join-columns(@!columns, $other.columns, :$suffix);
+    my @cols = %plan<columns>.List;
+    my @rmap = %plan<right-map>.List;
+
+    my %idx;
+    my @order;
+    for $other.rows -> $r {
+        my Str $k = ($r{$right-on} // '').Str;
+        my %slot = %( row => $r, hit => False );
+        %idx{$k}.push(%slot);
+        @order.push(%slot);
+    }
+
     my @rows;
-    for @left -> $l {
+    for @!rows -> $l {
         my Str $k = ($l{$left-on} // '').Str;
-        if %idx{$k}:exists {
-            for %idx{$k}.List -> $r {
-                my %merged = $l.Hash;
-                for $r.keys -> $c {
-                    my Str $name = $c.Str;
-                    $name ~= '_right' if %merged{$name}:exists;
-                    %merged{$name} = $r{$c};
-                }
-                @rows.push(%merged);
+        my $slots = %idx{$k};
+        if $slots.defined && $slots.elems {
+            for $slots.list -> %slot {
+                %slot<hit> = True;
+                @rows.push(self.join-merge($l, %slot<row>, @rmap));
             }
         }
-        else {
-            @rows.push($l.Hash);
+        elsif $mode eq 'left' || $mode eq 'outer' {
+            @rows.push(self.join-merge($l, Nil, @rmap));
         }
     }
-    my @cols = @!columns.map(*.Str);
+    if $mode eq 'right' || $mode eq 'outer' {
+        for @order -> %slot {
+            next if %slot<hit>;
+            @rows.push(self.join-merge(%(), %slot<row>, @rmap));
+        }
+    }
+
     my %types = %!types;
-    for $other.columns -> $c {
-        my Str $name = $c.Str;
-        $name ~= '_right' if @cols.grep(* eq $name).elems;
-        @cols.push($name) unless @cols.grep(* eq $name);
-        %types{$name} = $other.column-type($c.Str);
+    for @rmap -> $p {
+        %types{$p.value} = $other.column-type($p.key);
     }
     Rakuish::Data::Table.new(:columns(@cols), :rows(@rows), :types(%types));
 }

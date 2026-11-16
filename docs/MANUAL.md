@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**0.93.0**（API v3）
+适用版本：**0.94.0**（API v3）
 
 本文是使用手册；规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
 [`HANDOFF.md`](../HANDOFF.md)。Rakuish 不是 bash 兼容层：**命令是 Raku，
@@ -946,7 +946,29 @@ stream(cmd-result('! find . -name "*.rakumod"'))   # 20 万行也不怕
   `.json` 那个是缩进版。要字节完全一致就别走 json。
 - 只流式**喂** stdin；子进程的输出仍然收完再给（要实时看输出用 `!`）。
 
-三条边界：
+**两条流对着看**（0.94 / ADR-0029）：
+
+```raku
+$logs.zip($marks);                       # 按位置配对，取较短的一条
+$logs.zip($marks, :longest);             # 补齐到长的那个
+$logs.join($names, :on<user_id>);        # 默认 left；右表是「字典」
+$logs.join($names, :on<user_id>, :how<inner>);   # inner / left / right / outer
+$stream.tee('out.csv');                  # 边流边写一份 CSV，行照常往下走
+```
+
+三条代价必须知道：
+
+- `join` 把**右表**建成哈希索引（右表必须物化），左表保持惰性。大表放左边、
+  小表放右边；写反了会吃内存。
+- 列名冲突时右列加 `_right` 后缀（`:suffix` 可改）；右表没有列元数据时，
+  右列**统一**加后缀 —— 判断不了冲突，宁可多改也不让右值覆盖左值。
+- `tee` 写多少取决于下游读多少。要「只写前 N 行」就把 `limit` 放在**上游**：
+  `stream(...).limit(N).tee('x.csv')`，它会正常收尾并关文件；
+  `tee(...).limit(N)` 会留下半截、尚未关闭的文件。
+
+`tee` 不是 fan-out（不把一条流同时给两个消费者）：真要分流就先 `.table` 再各处理。
+
+四条边界：
 
 - **一次性来源只能读一次**。Cursor / 子进程通道的流第二次取会报错（不是空流）；
   `Out[n]` 里存的流在展示时已被消费，要重读就重新取源。
@@ -1526,6 +1548,8 @@ Stream: where/select/drop/map/add-column/limit/skip（惰性）
         sort-by/unique/count-by/group-by（物化）
         table/text/json/csv/lines/count/sum/mean/min/max/each
         exec(程序, 参数, :format<lines|csv|tsv|json>)   # 边算边写子进程 stdin
+        zip(另一条流, :longest) / join(另一条流, :on<列>, :how<inner>)
+        tee('out.csv')                                  # 边流边写（写多少看下游）
 ```
 
 更完整的条款和测试对应关系见 [`SPEC.md`](../SPEC.md) 与 [`HANDOFF.md`](../HANDOFF.md)。

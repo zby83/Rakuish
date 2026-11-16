@@ -31,7 +31,7 @@ use Rakuish::Audit;          # 0.80：每次操作一条的统一审计
 use Terminal::LineEditor;
 use Terminal::LineEditor::RawTerminalInput;
 
-my constant FALLBACK_VERSION = '0.93.0';   # 与 META6.json 同步（t/51 守护）
+my constant FALLBACK_VERSION = '0.94.0';   # 与 META6.json 同步（t/51 守护）
 
 # 0.80.0：**默认开启**的统一审计。落盘路径按
 #   RAKUISH_AUDIT 环境变量 → $*HOME/.rakuish/audit.jsonl → 纯内存（都不可用时）
@@ -212,6 +212,8 @@ sub help-text(--> Str) {
       出口：.table .text .json .csv .lines .count .sum .mean .min .max .each
       喂回子进程：stream(...).exec('wc', '-l', :format<csv>)  边算边写 stdin
         （子进程提前退出时上游立刻停；Result.value<in-early> 可查）
+      两条流：.zip(另一条) / .join(另一条, :on<列>, :how<inner|left|right|outer>)
+      边流边存：.tee('out.csv')  写多少取决于下游读多少（limit 放上游）
       没有 | 也没有 |>：管道就是方法链（| 属 V-901，|> 在 Raku 里不可定义）
 
     嵌套 REPL / 交互式子进程（0.70，ADR-0007）

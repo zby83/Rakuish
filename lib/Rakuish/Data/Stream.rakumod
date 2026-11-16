@@ -459,9 +459,35 @@ method each(&f --> Int) {
     $n;
 }
 
+# ── 行格式化：exec 与 tee 共用一份（0.94 / ADR-0029）──────────────────
+# csv 的引号 / 表头 / 换行规则原本只在 Table 里；0.93 的 exec 调它，
+# 0.94 的 tee 也要用 —— 这里再抽一层「一行怎么变成文本」，两处只调一个方法。
+method !fmt-head(Str $fmt, @cols --> Str) {
+    return '' unless $fmt eq 'csv' || $fmt eq 'tsv';
+    return '' unless @cols.elems;
+    $fmt eq 'csv' ?? Rakuish::Data::Table.csv-header(@cols) ~ "\n"
+                  !! @cols.join("\t") ~ "\n";
+}
+
+method !fmt-row(Str $fmt, @cols, Str $col, $r, Bool $first --> Str) {
+    given $fmt {
+        when 'csv'  { Rakuish::Data::Table.csv-line(@cols, $r) ~ "\n" }
+        when 'tsv'  { @cols.map({ ($r{$_} // '').Str }).join("\t") ~ "\n" }
+        when 'json' {
+            # 数组的 `[` `]` 由调用方负责；`:!pretty` 是刻意的（逐元素缩进版
+            # 会变成一堆错位的换行）。键序不作承诺，见 ADR-0028 §2.3。
+            (($first ?? '' !! ',') ~ JSON::Fast::to-json($r.Hash, :!pretty))
+        }
+        default { ($r{$col} // '').Str ~ "\n" }
+    }
+}
+
+# 列元数据。**可能为空**：json 来源、map 之后、join 的右侧未知时都是空表。
+# 展示不靠它 —— `.table` 会从第一行推断；这里只给「已经知道的那部分」。
+method columns(--> List) { @!columns.List }
+
 # ── 把记录喂给外部命令的 stdin（shell 管道的另一半）─────────────────
 # 走会话级 Sys：cwd / 环境 / 超时 / 审计与 `!` 完全同一条路。
-# :column 默认取第一列（文本行来源就是 line 列）。
 # 出口的**流式版**：一个真正的生成器，`.exec` 靠它边算边写子进程 stdin（0.93）。
 # csv / tsv 与 `.csv` 逐字节相同（转义复用 Table.csv-line，不写第二份）；
 # json 只保证语义等价：逐元素紧凑序列化，键序不作承诺。
@@ -486,30 +512,18 @@ method !chunk-seq(Str $format, $column, $rows --> Seq) {
             last if $r ~~ IterationEnd;
             unless $header-done {
                 @cols = $r.keys.sort.map(*.Str).List;
-                take Rakuish::Data::Table.csv-header(@cols) ~ "\n" if $fmt eq 'csv';
-                take @cols.join("\t") ~ "\n" if $fmt eq 'tsv';
+                my Str $head = self!fmt-head($fmt, @cols);
+                take $head if $head.chars;
                 $header-done = True;
             }
-            given $fmt {
-                when 'csv'  { take Rakuish::Data::Table.csv-line(@cols, $r) ~ "\n" }
-                when 'tsv'  { take @cols.map({ ($r{$_} // '').Str }).join("\t") ~ "\n" }
-                when 'json' {
-                    # 数组得自己拼 `[` … `]`：JSON::Fast 一次只吐一个值。
-                    # `:!pretty` 是刻意的 —— 逐元素序列化的缩进版会变成一堆
-                    # 错位的换行；紧凑版仍是合法 JSON 数组。
-                    # 键序由 Hash 决定，与 `.json` 一样**不作承诺**（Raku 的
-                    # Hash 没有插入序，`%o<k>` 后写 `%o<v>` 出来可能是 v,k）。
-                    take (($first ?? '' !! ',') ~ JSON::Fast::to-json($r.Hash, :!pretty));
-                }
-                default     { take ($r{$col} // '').Str ~ "\n" }
-            }
+            take self!fmt-row($fmt, @cols, $col, $r, $first);
             $first = False;
         }
 
         # 零行 + 有列元数据：`.to-csv` 会给表头，这里保持一致。
         unless $header-done {
-            take Rakuish::Data::Table.csv-header(@cols) ~ "\n" if $fmt eq 'csv' && @cols.elems;
-            take @cols.join("\t") ~ "\n" if $fmt eq 'tsv' && @cols.elems;
+            my Str $head = self!fmt-head($fmt, @cols);
+            take $head if $head.chars;
         }
         take ']' if $fmt eq 'json';
     }
@@ -539,6 +553,229 @@ method exec($exe, *@args, Str :$column,
     # 退出（head -1 / grep -q）时，生成器停在被拉到的位置，不会白跑整条流。
     $sys.exec($exe.Str, |@args,
               :in-chunks(-> { self!chunk-seq($fmt, $column, $rows) }), |%opts);
+}
+
+# ── 两条流对着看：zip / join / tee（0.94 / ADR-0029）─────────────────
+# 三者的共同事实：**都必须动到「另一方」**，所以都绕不开一个代价 ——
+# zip 逐条对齐（可以全惰性），join 要把右表建成索引（右表必须物化），
+# tee 要往磁盘写（写多少取决于下游读多少）。这些代价写在每个方法上。
+
+# 把「另一条流」的入参统一成 Seq of Hash。支持 Stream / Table / 记录列表；
+# 其它类型明确报错，不猜（猜错会得到一份「看起来像」的空结果）。
+method !rows-of($other --> Seq) {
+    given $other {
+        when Rakuish::Data::Stream { $other.rows }
+        when Rakuish::Data::Table  { $other.rows.Seq }
+        when Positional            { $other.list.map(-> $r { self!coerce-row($r) }).Seq }
+        default {
+            X::Rakuish::Unsupported.new(
+                :detail("需要 Stream / Table / 记录列表，收到 {$other.^name}")
+            ).throw;
+        }
+    }
+}
+
+method !other-columns($other --> List) {
+    given $other {
+        when Rakuish::Data::Stream { $other.columns }
+        when Rakuish::Data::Table  { $other.columns.map(*.Str).List }
+        default { () }
+    }
+}
+
+method !other-repeatable($other --> Bool) {
+    $other ~~ Rakuish::Data::Stream ?? $other.repeatable !! True;
+}
+
+# 按位置配对：左 1 配右 1、左 2 配右 2……
+# 默认取**较短**的那条（和 Raku 的 `Z` 一致）；`:longest` 用空行补齐。
+# 两边列名冲突时右列加 :suffix；右表没有列元数据时，右列**统一**加后缀 ——
+# 判断不了冲突时宁可多改，也不让右值悄悄覆盖左值。
+method zip($other, Str :$suffix = '_right', Bool :$longest = False
+           --> Rakuish::Data::Stream) {
+    my @other-cols = self!other-columns($other);
+    my @rmap;
+    my @out-cols;
+    if @!columns.elems && @other-cols.elems {
+        my %plan = Rakuish::Data::Table.join-columns(@!columns, @other-cols, :$suffix);
+        @rmap = %plan<right-map>.List;
+        @out-cols = %plan<columns>.List;
+    }
+
+    Rakuish::Data::Stream.new(
+        :make(-> {
+            my $left  = self!seq;
+            my $right = self!rows-of($other);
+            gather {
+                my $il = $left.iterator;
+                my $ir = $right.iterator;
+                my @map = @rmap;
+                loop {
+                    my $l = $il.pull-one;
+                    my $r = $ir.pull-one;
+                    my Bool $el = $l ~~ IterationEnd;
+                    my Bool $er = $r ~~ IterationEnd;
+                    last if $el && $er;
+                    last if ($el || $er) && !$longest;
+                    my $lv = $el ?? Nil !! $l;
+                    my $rv = $er ?? Nil !! $r;
+                    if !@map.elems && $rv.defined {
+                        @map = $rv.keys.sort.map({ (my Str $k = $_.Str) => $k ~ $suffix }).List;
+                    }
+                    take Rakuish::Data::Table.join-merge($lv, $rv, @map);
+                }
+            }
+        }),
+        :source("{$!source} zip " ~ ($other ~~ Rakuish::Data::Stream ?? $other.source !! 'other')),
+        :repeatable($!repeatable && self!other-repeatable($other)),
+        :columns(@out-cols),
+    );
+}
+
+# 关系连接。**默认 left**，与 Table.join 的历史行为一致；要 SQL / POSIX join
+# 的语义写 `:how<inner>`。同一个动词在本项目里只能有一个默认值 ——
+# 「两个 API 各有一个默认」比「默认不是 SQL 那个」更坑。
+method join($other,
+            Str :$on, Str :$left-on = $on, Str :$right-on = $on,
+            Str :$how = 'left', Str :$suffix = '_right'
+            --> Rakuish::Data::Stream) {
+
+    X::Rakuish::Unsupported.new(
+        :detail('join 需要 :on（或同时给 :left-on 与 :right-on）')
+    ).throw unless $left-on.defined && $right-on.defined;
+
+    my Str $mode = $how.lc;
+    X::Rakuish::Unsupported.new(
+        :detail("join 的 :how 只支持 inner / left / right / outer，收到 '{$how}'")
+    ).throw unless $mode (elem) ('inner', 'left', 'right', 'outer');
+
+    my @other-cols = self!other-columns($other);
+    my @rmap;
+    my @out-cols;
+    if @!columns.elems && @other-cols.elems {
+        my %plan = Rakuish::Data::Table.join-columns(@!columns, @other-cols, :$suffix);
+        @rmap = %plan<right-map>.List;
+        @out-cols = %plan<columns>.List;
+    }
+
+    Rakuish::Data::Stream.new(
+        :make(-> {
+            # 右表在第一次消费时才物化（hash join 的代价）。左表保持惰性，
+            # 所以「大左表 × 小右表」是唯一划算的用法 —— 反过来写请先 swap。
+            my %idx;
+            my @order;
+            my @map = @rmap;
+            my $rit = self!rows-of($other).iterator;
+            loop {
+                my $r = $rit.pull-one;
+                last if $r ~~ IterationEnd;
+                if !@map.elems {
+                    @map = $r.keys.sort.map({ (my Str $k = $_.Str) => $k ~ $suffix }).List;
+                }
+                my Str $k = ($r{$right-on} // '').Str;
+                my %slot = %( row => $r, hit => False );
+                %idx{$k}.push(%slot);
+                @order.push(%slot);
+            }
+
+            my $left = self!seq;
+            gather {
+                my $it = $left.iterator;
+                loop {
+                    my $l = $it.pull-one;
+                    last if $l ~~ IterationEnd;
+                    my Str $k = ($l{$left-on} // '').Str;
+                    my $slots = %idx{$k};
+                    if $slots.defined && $slots.elems {
+                        # 一对多就是笛卡尔积：同键的右行有几条就出几行（SQL 如此）。
+                        for $slots.list -> %slot {
+                            %slot<hit> = True;
+                            take Rakuish::Data::Table.join-merge($l, %slot<row>, @map);
+                        }
+                    }
+                    elsif $mode eq 'left' || $mode eq 'outer' {
+                        take Rakuish::Data::Table.join-merge($l, Nil, @map);
+                    }
+                }
+                if $mode eq 'right' || $mode eq 'outer' {
+                    for @order -> %slot {
+                        next if %slot<hit>;
+                        take Rakuish::Data::Table.join-merge(Nil, %slot<row>, @map);
+                    }
+                }
+            }
+        }),
+        :source("{$!source} ⋈" ~ $mode ~ " " ~
+                ($other ~~ Rakuish::Data::Stream ?? $other.source !! 'other')),
+        :repeatable($!repeatable && self!other-repeatable($other)),
+        :columns(@out-cols),
+    );
+}
+
+# 边往下流边写一份副本（Unix `tee`）。写文件走会话 Sys 的 resolve ——
+# root 约束与 `!` / `save` 同一条路，不另开一个绕过检查的口子。
+# 格式与 `.exec` 完全共用（`!fmt-head` / `!fmt-row`），所以 `:format<csv>`
+# 得到的字节与 `.csv` 一致。
+# **边界**：写多少取决于下游读多少。要「只写前 N 行」就把截断放在上游
+# （`stream(...).limit(N).tee('x.csv')`），那样 tee 会正常收尾并关文件；
+# 反过来 `tee(...).limit(N)` 会留下一个写到一半、且尚未 close 的文件。
+method tee($path, Str :$format = 'csv', :$column, Bool :$append = False
+           --> Rakuish::Data::Stream) {
+    my $sys = $*RAKUISH-SYS;
+    X::Rakuish::Unsupported.new(
+        :detail('Stream.tee 需要 Rakuish 会话（找不到 $*RAKUISH-SYS）；请在 REPL 或 Session 里用')
+    ).throw unless $sys.defined;
+
+    my Str $fmt = $format.lc;
+    X::Rakuish::Unsupported.new(
+        :detail("Stream.tee 的 :format 只支持 lines / csv / tsv / json，收到 '{$format}'")
+    ).throw unless $fmt (elem) ('lines', 'csv', 'tsv', 'json');
+
+    my Str $abs = $sys.resolve($path).Str;
+    my Str $col = $column.defined ?? $column.Str
+                                 !! (@!columns.elems ?? @!columns[0].Str !! 'line');
+
+    Rakuish::Data::Stream.new(
+        :make(-> {
+            my $rows = self!seq;
+            gather {
+                # 建流不碰磁盘：文件在第一次真正 pull 时才打开。
+                my Bool $has-body = so ($abs.IO.e && ($abs.IO.s // 0) > 0);
+                # 追加用 :a —— `open(:w, :append)` 里 :w 会先把文件截断（实测）。
+                my $h = $append ?? $abs.IO.open(:a) !! $abs.IO.open(:w);
+                my @cols = @!columns.map(*.Str).List;
+                my Bool $header-done = $fmt ne 'csv' && $fmt ne 'tsv';
+                my Bool $first = True;
+                $h.print('[') if $fmt eq 'json';
+
+                my $it = $rows.iterator;
+                loop {
+                    my $r = $it.pull-one;
+                    last if $r ~~ IterationEnd;
+                    unless $header-done {
+                        @cols = $r.keys.sort.map(*.Str).List;
+                        my Str $head = self!fmt-head($fmt, @cols);
+                        # 追加模式不重写表头：否则 CSV 中间会插一行表头。
+                        $h.print($head) if $head.chars && !($append && $has-body);
+                        $header-done = True;
+                    }
+                    $h.print(self!fmt-row($fmt, @cols, $col, $r, $first));
+                    $first = False;
+                    take $r;
+                }
+                unless $header-done {
+                    my Str $head = self!fmt-head($fmt, @cols);
+                    $h.print($head) if $head.chars && !($append && $has-body);
+                }
+                $h.print(']') if $fmt eq 'json';
+                # 正常收尾（含上游 limit）一定会走到这里：落盘 + 释放句柄。
+                $h.close;
+            }
+        }),
+        :source("{$!source} ▷ tee({$abs})"),
+        :repeatable(False),
+        :columns(@!columns.List),
+    );
 }
 
 method gist(--> Str) {

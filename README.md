@@ -18,7 +18,7 @@ Raku 源码直接求值，`!` 直接起进程——同一用户能做的事，Ra
 > CSV 方言 / describe / 补全增强见 [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md)，
 > 交互式子进程 TTY 直通见 [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)，
 > 输入中断与 SQL 补全形态见 [`docs/ADR-0008-input-interrupt-sql-forms.md`](docs/ADR-0008-input-interrupt-sql-forms.md)，
-> 28 份 ADR 的决策索引见 [`docs/ADR-INDEX.md`](docs/ADR-INDEX.md)，
+> 29 份 ADR 的决策索引见 [`docs/ADR-INDEX.md`](docs/ADR-INDEX.md)，
 全权限 shell 后的策略收敛见 [`docs/ADR-0020-policy-slim.md`](docs/ADR-0020-policy-slim.md)，
 求值引擎子进程见 [`docs/ADR-0021-eval-worker.md`](docs/ADR-0021-eval-worker.md)，
 会话快照见 [`docs/ADR-0022-session-snapshot.md`](docs/ADR-0022-session-snapshot.md)，
@@ -26,6 +26,7 @@ Raku 源码直接求值，`!` 直接起进程——同一用户能做的事，Ra
 `!` 流式输出与超时见 [`docs/ADR-0024-exec-stream.md`](docs/ADR-0024-exec-stream.md)，
 启动文件 / prompt / `set -o` 见 [`docs/ADR-0025-startup-layer.md`](docs/ADR-0025-startup-layer.md)，
 结构化管道与 `stream` 见 [`docs/ADR-0026-structured-pipe.md`](docs/ADR-0026-structured-pipe.md)、
+`zip` / `join` / `tee` 见 [`docs/ADR-0029-zip-join-tee.md`](docs/ADR-0029-zip-join-tee.md)，
 `stream.exec` 的流式 stdin 见 [`docs/ADR-0028-streaming-exec-stdin.md`](docs/ADR-0028-streaming-exec-stdin.md)，
 前端分页见 [`docs/ADR-0027-frontend-pager.md`](docs/ADR-0027-frontend-pager.md)，
 > §6 方向（权限交给系统 + 常驻引擎）的两条探针报告见
@@ -37,7 +38,7 @@ Raku 源码直接求值，`!` 直接起进程——同一用户能做的事，Ra
 > 审计关闭状态见 [`docs/AUDIT-STATUS-2026-11-11.md`](docs/AUDIT-STATUS-2026-11-11.md)，
 > **完整使用手册见 [`docs/MANUAL.md`](docs/MANUAL.md)**。
 
-当前版本：**`0.93.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.94.0`**（以 `META6.json` 为准，`api = 3`）。
 本地复核：`bash tools/ci.sh`（套件 + 真终端两层，报告 `tmp/ci-report.txt`）；
 云端 CI 自动触发未启用，见 [`docs/CI.md`](docs/CI.md)。
 
@@ -445,6 +446,19 @@ stream('a,b' ~ "\n" ~ '1,2', :format<csv>)
 惰性：`where` / `select` / `map` / `limit` / `skip` / `add-column` / `drop`；
 物化：`sort-by` / `unique` / `count-by` / `group-by`。来源是 Cursor 时只能读一次，
 第二次明确报错而不是给空流。没有 `|`，也没有 `|>`（后者在 Raku 语法里不可定义）。
+
+**两条流（0.94 / ADR-0029）**：`zip` 按位置配对，`join` 做 hash join（右表物化、
+左表惰性，`:how<inner|left|right|outer>`，默认 left 与 `Table.join` 一致），
+`tee` 边流边写一份副本。
+
+```raku
+$logs.join($names, :on<user_id>, :how<inner>);   # 右表是字典
+$logs.zip($marks, :longest);                     # 按位置对齐
+$logs.tee('out.csv');                            # 写多少看下游读多少
+```
+
+列名冲突时右列加 `_right`（`:suffix` 可改）。`tee` 要「只写前 N 行」就把 `limit`
+放上游；它不是 fan-out。
 
 结构化分页：
 

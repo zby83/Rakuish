@@ -1565,6 +1565,58 @@ Windows 上的注意点（实测，写在这里省一次排查）：`\x03` 只�
 
 ---
 
+## 3.21 两条流：zip / join / tee（V-255…V-260，0.94.0 / ADR-0029）
+
+**V-255**：`Stream.zip($other, :$suffix, :$longest)` 按**位置**配对。
+
+- 默认取较短的一条（与 Raku 的 `Z` 一致）；`:longest` 补齐，缺的一侧留空。
+- 右列与左列重名时加 `:suffix`（默认 `_right`）；不冲突不改名。
+- 两侧都有列元数据时，结果列顺序 = 左列 + 右列；否则留给 `.table` 推断。
+- `$other` 可以是 `Stream` / `Table` / 记录列表（`Positional` of `Hash`）。
+
+**V-256**：`Stream.join($other, :$on | :$left-on/:$right-on, :$how, :$suffix)`
+是 hash join：**右表物化**、左表流式。
+
+- `:how` 取值 `inner` / `left` / `right` / `outer`，**默认 `left`** ——
+  与 `Table.join` 的历史行为一致；两个同名 API 不允许有两个默认值。
+- 一对多出笛卡尔积；`right` / `outer` 在左表耗尽后补出右表的未匹配行。
+- 键比较 `(值 // '').Str`：CSV 的 `"1"` 与 `1` 必须能对上；缺失当空串。
+- 右表只物化**一次**（不是每来一条左行重建索引），`t/49` 用计数器守。
+
+**V-257**：列合并规则只有一份实现 —— `Table.join-columns`（纯函数）。
+
+- 左列在前、右列其次、重名右列加 `:suffix`，**不丢列**。
+- `Table.join` / `Stream.join` / `Stream.zip` 三处都调它，不许各写一套后缀规则。
+- 右表没有列元数据（json 来源 / `map` 之后 / 行列表）时**右列统一加后缀**：
+  判断不了冲突时宁可多改，也不让右值覆盖左值。
+
+**V-258**：`Stream.tee($path, :$format, :$column, :$append)` 是 Unix `tee`：
+写一份副本并照常把行送下去。
+
+- **不是** fan-out（不把一条流同时喂给两个消费者）。
+- 路径经 `$*RAKUISH-SYS.resolve` 解析（root 约束同 `!` / `save`）；无会话时抛
+  `X::Rakuish::Unsupported`。
+- 格式与 `Stream.exec` **共用** `!fmt-head` / `!fmt-row`：`:format<csv>` 的字节
+  与 `.csv` 一致（含引号转义）。
+- `:append` 用 `open(:a)`（`:w` 会截断），且**不重写表头**。
+- 写多少取决于下游读多少：`limit` 放在 tee **上游**才会得到「正好 N 行且已 close」
+  的文件；放在下游会留下半截未关闭的文件（手册写明）。
+- 结果恒为一次性（有副作用）。
+
+**V-259**：入参错误必须当场抛，不许猜。
+
+- `join` 缺 `:on`（且未同时给 `:left-on` / `:right-on`）→ `X::Rakuish::Unsupported`。
+- `:how` / `:format` 取值非法 → `X::Rakuish::Unsupported`。
+- `$other` 不是 `Stream` / `Table` / 记录列表 → `X::Rakuish::Unsupported`。
+- 路径越出 root → `X::Rakuish::Bound`（与 `Sys.resolve` 同一道门）。
+
+**V-260**：`repeatable` 取两侧的与。
+
+- 任一侧是一次性来源（游标 / 进程通道）→ 结果一次性；`tee` 恒一次性。
+- 第二次消费给出「已经读过一次」，不得静默重写文件或返回空流（V-240 的延伸）。
+
+---
+
 ## 4. Sys API（V-20x）
 
 **V-201**：路径一律 `IO::Path`，不自建 `Platform::Path`。
