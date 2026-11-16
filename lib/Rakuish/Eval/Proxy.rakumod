@@ -18,6 +18,12 @@ has Bool $.color is rw = False;
 has Bool $.tty   is rw = False;   # 0.87.0：真实终端是不是 TTY（引擎据此决定 clear/彩色）
 has Int  $.width  is rw = 0;      # 0.88.0：真实终端列数（0 = 未知，排版回落 80）
 has Int  $.height is rw = 0;
+# 0.90.0 / ADR-0024：`!` 要不要边跑边出。判据是父进程的 stdout 是不是终端；
+# 引擎自己的 `live-out` 恒 False（stdout 是协议管道），不能拿来判。
+has Bool $.stream-out is rw = False;
+# 0.90.0 / ADR-0025：启动文件路径。崩溃重启后要**重新执行**它 ——
+# 新引擎只恢复了声明与纯值，而 rc 里的 prompt / set -o / alias 是会话策略。
+has Str $.rc-path is rw = '';
 has %.config  is rw;
 has Int  $.index is rw = 0;
 has Bool $.exit-requested is rw = False;
@@ -51,6 +57,7 @@ method plugin-names(--> List) { @!plugin-names.List }
 method history(--> List) { ().List }
 method set-color(Bool $on --> Nil) { $!color = $on; Nil }
 method set-tty(Bool $on --> Nil)   { $!tty   = $on; Nil }
+method set-stream-out(Bool $on --> Nil) { $!stream-out = $on; Nil }
 method set-size(Int :$width = 0, Int :$height = 0 --> Nil) {
     $!width  = $width  if $width  > 0;
     $!height = $height if $height > 0;
@@ -86,7 +93,8 @@ method eval-line(Str $line --> Result) {
             }
         }
         %h = $!client.eval($line, :color($!color), :tty($!tty),
-                           :width($!width), :height($!height), config => %!config);
+                           :width($!width), :height($!height),
+                           :stream($!stream-out), config => %!config);
     }
 
     $!index = (%h<index> // $!index).Int;
@@ -107,6 +115,7 @@ method eval-line(Str $line --> Result) {
         :err((%h<err> // '').Str),
         :rendered((%h<text> // '').Str),
         :no-newline(?%h<no-newline>),
+        :streamed(?%h<streamed>),
     );
 }
 
@@ -116,10 +125,20 @@ method !revive($ex, Bool :$interrupted = False --> Result) {
     my Str $why = $ex.message;
     my Bool $ok = True;
     my Str $more = '';
+    my Str $rc-err = '';
+    my Bool $rc-exists = so ($!rc-path.chars && $!rc-path.IO.e);
     {
         CATCH { default { $ok = False; $more = .message } }
         # 0.84.0 / ADR-0022：重启时让新引擎从快照恢复声明与纯值。
         $!client.restart(:restore(True));
+        # 0.90.0 / ADR-0025：rc 不恢复，**重新执行**。它定义的是会话策略
+        # （prompt / set -o / alias），重放一次才是 shell 的语义。
+        if $rc-exists {
+            my $rch = try { self.run-rc($!rc-path) };
+            if $rch.defined && $rch ~~ Hash {
+                $rc-err = ($rch<err> // '').Str;
+            }
+        }
     }
     my Str $text;
     if $ok {
@@ -148,6 +167,10 @@ method !revive($ex, Bool :$interrupted = False --> Result) {
         else {
             $text ~= "  · **会话状态已丢失**：跨格变量 / Out[n] / 打开的数据引擎连接\n";
         }
+        if $rc-exists {
+            $text ~= "  · 已重新执行启动文件：{$!rc-path}\n";
+            $text ~= "  · 启动文件有错误：\n{$rc-err}\n" if $rc-err.chars;
+        }
         $text ~= "  · 输入历史与配置仍在（它们在父进程侧）";
     }
     else {
@@ -174,6 +197,25 @@ method render(Result $r --> Str) {
 method completions(Str $line, Int $pos --> List) {
     my $items = try { $!client.complete($line, $pos) };
     $items.defined ?? $items.List !! ().List;
+}
+
+# 0.90.0 / ADR-0025：rc 里 `repl.prompt = -> {...}` 定义的 prompt。
+# 引擎死了 / 计算抛异常时退回空串，让入口用默认样式 —— 不能让 prompt
+# 把整个 REPL 卡住。
+method prompt-text(--> Str) {
+    my $t = try { $!client.prompt-text };
+    $t.defined && $t ~~ Str ?? $t !! '';
+}
+
+# 0.90.0 / ADR-0025：rc 会改 alias / config / cwd，三个都必须回收到父侧，
+# 否则下一格把旧 config 推下去就会**把 rc 里的 alias 冲掉**（0.90 实测）。
+method run-rc(Str $path --> Hash) {
+    my %h = $!client.run-rc($path);
+    %!config = %h<config>.Hash if %h<config>.defined;
+    $!client.cwd = (%h<cwd> // $!client.cwd).Str if %h<cwd>.defined;
+    $!sys = self!make-sys;
+    $!index = (%h<index> // 0).Int;
+    %h;
 }
 
 method handle-key(Str $key, Str :$query = '', Int :$at --> Result) {

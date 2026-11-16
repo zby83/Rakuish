@@ -1,6 +1,6 @@
 # Rakuish 交接文档
 
-- **版本**：`0.89.1`（API v3）
+- **版本**：`0.90.0`（API v3）
 - **日期**：2026-11-16
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → ~~ADR-0002（Agent 服务，**已撤销**）~~ → [`docs/ADR-0019-local-full-privilege-shell.md`](docs/ADR-0019-local-full-privilege-shell.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
@@ -31,20 +31,20 @@ raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # Linux / WSL 全套
 bash tools/ci.sh             # 平台无关 CI 入口 → tmp/ci-report.txt
 zef install . --force-install
-rakuish --version            # 0.89.1
-git tag --list 'v0.8*'       # v0.80.0 / v0.80.1 … v0.89.1
+rakuish --version            # 0.90.0
+git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.90.0
 ```
 
 | 项 | 当前值 |
 |---|---|
-| Windows 测试 | 42 个文件 / 1946 条断言（t/43 在该平台 skip 12 条）+ `console=pass` |
-| Linux 测试 | WSL `bash tools/ci.sh` 42 文件 / 1946 断言，`not ok` = 0，`console=pass` |
+| Windows 测试 | 44 个文件 / 2025 条断言（t/43 在该平台 skip 12 条）+ `console=pass` |
+| Linux 测试 | WSL `bash tools/ci.sh` 44 文件 / 2025 断言，`not ok` = 0，`console=pass` |
 | `META6.api` | 3 |
 | 模块 provides | 35 |
 | 入口 | `bin/rakuish`（唯一） |
 | 可选依赖 | `DB::DuckDB`、`DB::SQLite` |
 | 核心依赖 | `JSON::Fast`、`Terminal::LineEditor`、`Terminal::API` |
-| 最新 tag | `v0.89.1`（手册补齐进程架构 / 快照 / 中断，引擎崩溃文案去重） |
+| 最新 tag | `v0.90.0`（`!` 流式输出 + 超时选项；rc / 可编程 prompt / `set -o`） |
 | CI | `tools/ci.sh` 双平台实测；**云端自动触发未启用**（`docs/CI.md`） |
 
 **安装时如果 precomp 或 `rakuish.exe` 被锁**：先结束残留 `rakuish` / `rakudo`
@@ -60,12 +60,14 @@ bin/rakuish
   │                  │                             └─ Rakuish::REPL::Session（真的那个）
   │                  │                                ├─ 输入分类（! / Shell 薄层 / Raku）
   │                  │                                ├─ 当前格 EVAL + 顶层状态扫描
+  │                  │                                ├─ rc / prompt / set -o（0.90）
   │                  │                                └─ 渲染 / 历史 / 配置 / hooks
   │                  ├─ 行编辑 / prompt / banner / 补全 UI
   │                  ├─ Kernel.execute（Policy + 审计）
+  │                  ├─ `!` 的 chunk 帧 → 终端（0.90，ADR-0024）
   │                  └─ `! --tty` 的真实执行（父进程持终端）
   ├─ -e / 脚本 / 管道 ──> 进程内 Rakuish::REPL::Session（整份源码一个 cell）
-  └─ 引擎崩溃 ──> Eval::Proxy 重启子进程 + 从快照恢复 + 如实报告（ADR-0021 / 0022）
+  └─ 引擎崩溃 ──> Eval::Proxy 重启子进程 + 从快照恢复 + 重跑 rc + 如实报告
 
 lib/Rakuish/
   Sys                  会话 cwd/env/root + resolve + try-op + jobs
@@ -390,7 +392,7 @@ Parser → AST → Executor → Builtin
   `t/18` 另含 0.69.1 失败格 stderr 回归；
 - `t/51` provides/版本、`t/52` 全模块加载。
 - `tools/ci.sh`（可复核的 CI 入口）、`docs/CI.md`（CI 状态与启用配方）、
-  `docs/ADR-INDEX.md`（23 份 ADR 的仓库内决策索引与品类变更登记）
+  `docs/ADR-INDEX.md`（25 份 ADR 的仓库内决策索引与品类变更登记）
   均为 0.80.1 新增；**云端自动触发未启用**，见 `docs/CI.md`。
 
 ---
@@ -442,8 +444,8 @@ zef install . --force-install
 | 项 | 现状 | 风险 |
 |---|---|---|
 | ~~Agent OS 级硬取消~~ | 已随 Agent 线删除（0.81.0） | 需要硬取消时按 ADR-0019 §5 重开；`exec` 自身的超时仍会终止直接子进程（V-148） |
-| 多客户端 daemon | `--serve` 常驻 + 连接数上限（0.63） | 无开机自启 / 速率限制 / 跨进程 Engine |
-| worker 模式 | 默认关闭；配置经 stdin、审计集中父进程（0.67） | 每连接付一次 Rakudo 启动；不是 daemon |
+| 多客户端 daemon | 已随 Agent 线删除（0.81.0） | 现在没有任何监听端口；需要远程执行时按 ADR-0019 §5 重开 |
+| ~~worker 模式~~ | 0.67 的 `--worker` 已删除（0.81.0）；0.83 起是**求值引擎子进程** | 引擎子进程不是 daemon：一会话一进程，协议串行 |
 | CSV 外部读写 | 与 Parquet 共用 `:allow-external`（0.68）+ 7 项方言白名单（0.69，V-162） | 不做编码 / 多行字段精细控制 / 分区写出；方言只在 Raku 层 |
 | describe 值 API | Table.describe + Engine.describe 默认实现（0.69，V-163） | 大表 count(distinct) 不承诺性能；不做直方图 |
 | SQL 上下文补全 | 纯函数 + 别名/前缀列/大小写（0.68 / 0.69） | 只识别 '...'/"..."；**不做 SQL AST 解析**（V-908） |
@@ -454,7 +456,7 @@ zef install . --force-install
 | Vi/Helix 模态 | 已实现（0.66，ADR-0003）；0.70 `tools/tty-check.py` 自动验收 | 真实终端光标手感仍需人工确认；子类依赖 LineEditor 0.0.23 内部 |
 | 交互式子进程 | 0.70 `tty-exec` / `! --tty` 显式 TTY 直通（V-167 / ADR-0007） | 输出不进 `_`；无超时需自行结束；行编辑器挂起读理论上可能吞首字符（PTY 测试已验证未发生） |
 | PTY 捕获 | 0.72 `pty-exec`；0.72.2 版本+isatty 双检、先剥离后截断（V-170 / V-172） | 只捕获 stdout，stderr 合流（`value<stderr-merged>`）；**没有 stdin 写入**，跑交互式 REPL 会挂到超时（要真交互用 `tty-exec`）；超时 kill 直接子进程、不承诺杀孙进程；需 Rakudo ≥ 2025.12，旧版返回 `code=127` 而非静默降级 |
-| Ctrl-C 中断 | 0.71 `InterruptCLIInput` + `take-interrupt`，Ctrl-C 只清输入 / 续行缓冲（V-168 / ADR-0008） | 只作用于输入阶段；求值中的 SIGINT 仍按 Rakudo 默认；子类构造失败回退原生 `CLIInput` 时是 0.70 行为 |
+| Ctrl-C 中断 | 0.71 输入中断（V-168）；0.85 起求值中由 `Eval::Client` 接管 SIGINT，归因 `op=interrupted` / `code=130`（V-221…V-225 / ADR-0023） | 输入阶段仍是行编辑器；求值中是 kill 引擎 + 重启 + 快照恢复（状态可能不完整）；子类构造失败回退原生 `CLIInput` 时是 0.70 行为 |
 | `tty-exec` 期间 Ctrl-C | 0.72.3 真 PTY 契约（V-173 / ADR-0009）；0.73.0 起由进程组交接实现，Ctrl-C 由终端驱动直接投给前台子进程组 | SIGINT tap 只剩交接窗口；Windows 与降级路径仍是同组 + tap；子进程忽略 SIGINT 时按无超时边界一直等 |
 | job control / 进程组切换 | **0.73.0 已实施**（V-175 / ADR-0010 §6）：`posix_spawnp` + `SETPGROUP` + `tcsetpgrp` + 自建 `waitpid`，真 PTY 11 断言（`t/32`） | 只做前台交接：**不做 `&` / `jobs` / `fg` / `bg` / Ctrl-Z 作业管理**，Ctrl-Z 会把子进程停住而 REPL 等在那儿；不做 SIGWINCH 转发与孙进程树回收（V-905）；Windows 无对应语义（`CTRL_C_EVENT` 不能投递给进程组）；`cwd` 依赖 `posix_spawn_file_actions_addchdir_np`，缺失时降级并标 `job-control=False` |
 | 结果着色 | 0.74.0：`Session` 按入口的颜色能力着色路径列表 / `ls -l` / `Out[n]` / 错误行 / `help()` / `env()` / `stat` / 写入结果（V-176 / ADR-0011） | 列宽按纯文本算，颜色只插零宽转义；`Result.render-result(text)` 与 Table 仍不掺 ANSI。**0.77.0 修**：`IO::Path.x` 在本版 Rakudo 的 Win32 上会抛、被 `try` 吞成 False，Windows 因此从未把 exe 标绿；现改为 POSIX 看执行位、Windows 看扩展名。**0.79.0 修**：`.l`/`.d` 对不存在的路径返回的是 Failure（不抛），`try` 挡不住，最后在 DESTROY 往 stderr 吐 unhandled Failure；**0.79.1 真修**：链式 `.so` 里的 Failure 仍是临时值、GC 时照样吐；改为先落到标量再 `.defined` 消费 |
@@ -470,6 +472,8 @@ zef install . --force-install
 | 真终端验收 | 0.86.0：`tools/ctrl-c-posix.py`（真 PTY）+ `tools/ctrl-c-win.py`（真 ConPTY）；两侧都带「不在求值时按 Ctrl-C 必须走输入中断」的对照；接进 `tools/ci.sh` 的 `console` 层，报告里 `console=pass`（V-225 / ADR-0023 §8）。**0.87.0：Windows 侧加场景二**——`! --tty` 期间 Ctrl-C 必须落到子进程、不带走宿主（t/30 的 Windows 对应物） | 只覆盖 Ctrl-C / tty-exec 这两条真终端契约；`tty-check.py` / `tty-termios-win.py` / `tty-cjk-win.py` / `zef install` 仍是手工项；无控制台且无 winpty 时记 `console=skip`（不算绿） |
 | TTY 判定 | 0.87.0：**真实终端是不是 TTY 由入口注入**（V-226 / ADR-0021 §10）：`Session.tty` / `Shell.tty` + `Client.eval(:tty)` 每格推送。修掉了 0.83 引入的静默回归——`clear` 不输出、shell 彩色全灭、多列 `ls` 退化成单列（引擎的 `$*OUT` 是协议管道，`.t` 恒 False） | 凡是终端事实（TTY / 宽高 / 颜色）都必须由前端下发，引擎不许自己看 fd 属性；`RAKUISH_PAGER` 等环境在会话中改动仍以每格推送为准 |
 | 分页 / 流式与协议 | 0.89.0：拆出 `live-out`（本进程 stdout 是不是终端），分页器与 `ls -R` 流式分支改判它（V-228 / ADR-0021 §12）。修掉 0.87 的事故：`explore` 大表会把表格写进 JSON 协议流并吞掉下一个请求，整个 REPL 卡死；`t/41` ⑧⑨ 用真子进程守住「操作后协议仍健康」 | **引擎侧不做分页**：多于一屏的输出一次性回传（父进程不接管分页）；`-- more --` 只在进程内 TTY 时出现，而当前 TTY 模式都走 worker，所以实际看不到分页 —— 这是已知的功能缺口，不是 bug |
+| `!` 流式输出 | 0.90.0：把 0.79 就存在的 `Handle.wait(:&on-out,:&on-err)` 真正接到 `exec`；Session 按 `stream-out` 分流，引擎发 `chunk` 帧、父进程实时打印；新增 `--capture` / `--timeout-ms` / `--no-timeout`（V-229…V-231 / ADR-0024）；`t/44` 32 断言 | 子进程 stdout 仍是**管道**不是 TTY（颜色 / 进度条不按终端走）；只在父进程 stdout 是终端时流式；捕获上限仍 1 MiB；块边界不保证整行 |
+| 启动层 | 0.90.0：`~/.rakuish/rc.raku` 在引擎里逐格执行、不占 `Out[n]`，崩溃重启后重跑；`repl.prompt` 每格求值且吞掉噪声；`set -o` 五个有执行点的选项（V-232…V-236 / ADR-0025）；`t/45` 48 断言 | rc 只对交互式 REPL 生效（`-e` / 脚本不读）；不支持 bash 语法 / per-dir rc / 登录分层；prompt 是同步调用，里面跑外部命令会拖慢提示符；选项只在会话内有效，跨会话要写 rc |
 | 终端尺寸 | 0.88.0：`Rakuish::Sys::Term::term-size()` —— POSIX `ioctl(TIOCGWINSZ)`、Windows `GetConsoleScreenBufferInfo`，经 `Client.eval(:width,:height)` 每格下发（V-227 / ADR-0021 §11）；`t/10` 9 条 + `t/41` 2 条覆盖「注入 + 排版随宽度变化」；真终端实测 40 列 → 每行 ≤40 | 不做 SIGWINCH 订阅（每格查一次，ioctl 是微秒级）；只问 stdout（重定向时返回 0，回落 80 列）；`COLUMNS` 仅在两种探测都失败时兜底，且可能是陈旧值 |
 | 快照上限 | 0.87.0：单值上限可配 `RAKUISH_SNAPSHOT_MAX`（默认 1e6 字符，`0`/`off`/`none`/`unlimited` = 不限制，非法值回落默认）（V-218 修订） | 只限单值，**没有**整份快照总大小上限；不限制时大数组会让每格写盘变慢（用户自担）；不做增量快照 |
 | 会话快照 | 0.84.0：每成功格写 `%!state` + `@!decls`（V-217…V-220 / ADR-0022）；崩溃重启重放声明与纯值，`t/42` 45 断言（含「副作用不重放」）；资源 / 闭包 / 超大值明确标失效并列出名字 | **语句格不重放**（副作用不幂等）；不承诺引用语义（`my $a := $b` 变两份拷贝）；格式不迁移（版本不符即忽略）；快照含变量值，仅 chmod 600，不加密 |

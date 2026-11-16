@@ -91,6 +91,10 @@ class Result is export {
     has Duration $.elapsed;
     # shell 层的 echo -n：调用方打印时不要追加换行（不影响 value/out）。
     has Bool $.no-newline = False;
+    # 0.90.0 / ADR-0024：输出已经在执行过程中实时写给了用户。
+    # 此时 out / err 里即使还有副本，render 也不能再打印一遍 —— 否则
+    # `! make` 会在结束时把整段输出重放一次。
+    has Bool $.streamed = False;
     # 内置命令统一预渲染的 text 结果。空串表示“还没有缓存”，由 text 方法
     # 按需用 render('text') 计算；结构化 value/out/err 仍然保留。
     has Str  $.rendered = '';
@@ -103,6 +107,7 @@ class Result is export {
         %h<value>   = $!value   if $!value.defined;
         %h<op>      = $!op      if $!op.chars;
         %h<elapsed> = ~$!elapsed if $!elapsed.defined;
+        %h<streamed> = True if $!streamed;
         %h
     }
 

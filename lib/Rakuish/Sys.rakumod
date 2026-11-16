@@ -240,9 +240,9 @@ method !proc-opts(%opts --> Hash) {
     %o
 }
 
-method exec(Str $exe, *@args, *%opts --> Result) {
+method exec(Str $exe, *@args, :&on-out, :&on-err, *%opts --> Result) {
     my %o = self!proc-opts(%opts);
-    $!proc.exec($exe, |@args, |%o)
+    $!proc.exec($exe, |@args, |%o, :&on-out, :&on-err)
 }
 
 # 0.70 / ADR-0007：交互式子进程（嵌套 REPL / 编辑器）走 TTY 直通。

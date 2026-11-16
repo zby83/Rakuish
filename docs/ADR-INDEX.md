@@ -1,10 +1,10 @@
-# ADR 决策索引（0.89.1）
+# ADR 决策索引（0.90.0）
 
-> **本文件是仓库内 23 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
+> **本文件是仓库内 25 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
 > 逐条理由看各 ADR 原文。资料库另有一篇《Rakuish 0.80.0 状态与决策索引》，
 > 它是外部分析文档，**不作为仓库真值源**。
 >
-> 更新：2026-11-16 · 版本：0.89.1 · 条目数：23
+> 更新：2026-11-16 · 版本：0.90.0 · 条目数：25
 
 ## 1. 决策总表
 
@@ -33,6 +33,8 @@
 | [0021](ADR-0021-eval-worker.md) | 求值引擎住子进程 | 0.83.0 | **Accepted** | 交互式 REPL 的 `EVAL` 在 `raku` 子进程里；`exit` / 段错误 / 死循环只带走引擎，父进程重启并如实告知状态丢失；`! --tty` 交回父进程 |
 | [0022](ADR-0022-session-snapshot.md) | 会话快照：声明与纯值跨崩溃存活 | 0.84.0 | **Accepted** | 每成功格写 `%!state` + `@!decls`；崩溃重启重放声明与纯值；**语句格不重放**（副作用不幂等）；资源/闭包/超大值明确标失效 |
 | [0023](ADR-0023-interrupt.md) | 求值期间的 Ctrl-C | 0.85.0 | **Accepted** | `Eval::Client` 在等响应时接管 SIGINT、主动 kill 引擎；归因为 `op=interrupted` / `code=130`（不是「引擎崩溃」）；清掉行编辑器的 `take-interrupt` 以免吞掉下一格 |
+| [0024](ADR-0024-exec-stream.md) | `!` 的流式输出与超时选项 | 0.90.0 | **Accepted** | 终端里 `! cmd` 边跑边出（引擎发 chunk 帧、父进程打印）；`--capture` / `--timeout-ms` / `--no-timeout`；`Result.streamed` 保证不重放 |
+| [0025](ADR-0025-startup-layer.md) | 启动文件 / 可编程 prompt / `set -o` | 0.90.0 | **Accepted** | `~/.rakuish/rc.raku` 在引擎里逐格执行且不占 `Out[n]`；`repl.prompt = -> {...}` 每格求值；5 个有执行点的选项（errexit / histexpand / noglob / noexpand / xtrace） |
 
 ## 2. 决策演变链
 
@@ -47,6 +49,8 @@
 | 0.80.2 | 按《愿景溯源》§6 重开方向议题 | 两条最小探针实测（Sandbox 短路 / rakupp 常驻求值），报告 `PROBE-2026-11-15-persistent-engine.md` | **结论待定**，未动主干，未改 V-906 |
 | 0.80.3 | 判断 B 第二层验证 | 6 个新探针 + 报告 `PROBE-2026-11-16-rakupp-integration.md`；34/34 模块、双引擎一格一致、全套件 27/42、并发 SIGSEGV | **结论待定**，仍未动主干 |
 | 0.80.4 | 判断 B 第三层适配归因 | `rakupp-diff.raku` + `rakupp-adapt.sh` + 报告 `PROBE-2026-11-16-rakupp-adaptation.md`；副本改两处即 27→30/42，七类归因，上限 36/42 | **结论待定**，仍未动主干 |
+| 0.83–0.85 | 崩溃隔离 | 引擎子进程 + 会话快照 + 求值中 Ctrl-C（ADR-0021 / 0022 / 0023） | 交互式 REPL 开始有「重启后继续」语义 |
+| 0.90.0 | shell 差距清单 | `!` 流式 + 超时选项 + rc / prompt / `set -o`（ADR-0024 / 0025） | 长任务可见、会话可配置 |
 
 ## 3. 一次「品类变更」的补登记（0.80.1）
 

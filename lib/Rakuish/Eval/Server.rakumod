@@ -62,6 +62,8 @@ my sub result-frame($session, $r, Str $line, Str $text, Duration $dt --> Hash) {
         exit-code  => $session.exit-code,
         hint       => $session.next-hint($line, $r),
         no-newline => ?$r.no-newline,
+        # 0.90.0 / ADR-0024：输出已经通过 chunk 帧实时送走，父进程不要再打印 text。
+        streamed   => ?$r.streamed,
     )
 }
 
@@ -92,6 +94,12 @@ sub serve-engine(--> Nil) is export {
             :out((%t<out> // '').Str),
             :err((%t<err> // '无 TTY 结果：父进程未回传').Str),
         );
+    };
+
+    # 0.90.0 / ADR-0024：`!` 的流式输出。本进程的 stdout 是协议管道，
+    # 所以块不能直接打印 —— 写成 chunk 帧，由持有终端的父进程实时写出。
+    $session.chunk-handler = -> Str $ch, Str $text {
+        emit %( seq => $*SEQ, event => 'chunk', ch => $ch, text => $text );
     };
 
     # 启动 hook 属于会话初始化，跑在引擎里（它可能要 `use` / 定义变量）。
@@ -139,6 +147,9 @@ sub serve-engine(--> Nil) is export {
                     if %msg<tty>:exists;
                 $session.set-size(:width((%msg<width>  // 0).Int),
                                   :height((%msg<height> // 0).Int));
+                # 0.90.0：要不要边跑边出由父进程决定（只有它知道 stdout 是不是终端）。
+                $session.set-stream-out(?(%msg<stream> // False))
+                    if %msg<stream>:exists;
                 my Str $line = (%msg<line> // '').Str;
                 my Instant $t0 = now;
                 my $r = $session.eval-line($line);
@@ -169,6 +180,49 @@ sub serve-engine(--> Nil) is export {
                         plugins => $session.plugins.names.elems,
                         plugin-names => $session.plugins.names.List,
                         history => $session.history.elems );
+            }
+            when 'prompt' {
+                emit %( seq => $*SEQ, event => 'prompt',
+                        text => $session.render-prompt );
+            }
+            when 'rc' {
+                # 0.90.0 / ADR-0025：启动文件。路径由父进程解析（RAKUISH_RC /
+                # $*HOME/.rakuishrc / RAKUISH_NO_RC），引擎只负责执行 ——
+                # 「读哪个文件」是会话策略，不是解释器的事。
+                my Str $path = (%msg<path> // '').Str;
+                my Str $src  = '';
+                my Str $err  = '';
+                if !$path.chars {
+                    $err = '没有指定 rc 路径';
+                }
+                elsif !$path.IO.e {
+                    $err = "启动文件不存在: {$path}";
+                }
+                else {
+                    {
+                        CATCH { default { $err = .message } }
+                        $src = $path.IO.slurp(:enc<utf-8>);
+                    }
+                }
+                if $err.chars {
+                    emit %( seq => $*SEQ, event => 'rc', ok => False,
+                            out => '', err => $err, failed => 1, lines => 0,
+                            prompt => '',
+                            config => $session.config,
+                            cwd => $session.sys.cwd.Str,
+                            index => $session.index );
+                }
+                else {
+                    my %h = $session.run-rc($src, :label($path));
+                    emit %( seq => $*SEQ, event => 'rc',
+                            ok => ?(%h<failed> == 0),
+                            out => %h<out>, err => %h<err>,
+                            failed => %h<failed>, lines => %h<lines>,
+                            prompt => $session.render-prompt,
+                            config => $session.config,
+                            cwd => $session.sys.cwd.Str,
+                            index => $session.index );
+                }
             }
             when 'restore' {
                 # `snapshot-on` 同时管读写：关掉快照的会话不该去翻磁盘上

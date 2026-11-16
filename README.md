@@ -18,11 +18,13 @@ Raku 源码直接求值，`!` 直接起进程——同一用户能做的事，Ra
 > CSV 方言 / describe / 补全增强见 [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md)，
 > 交互式子进程 TTY 直通见 [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)，
 > 输入中断与 SQL 补全形态见 [`docs/ADR-0008-input-interrupt-sql-forms.md`](docs/ADR-0008-input-interrupt-sql-forms.md)，
-> 23 份 ADR 的决策索引见 [`docs/ADR-INDEX.md`](docs/ADR-INDEX.md)，
+> 25 份 ADR 的决策索引见 [`docs/ADR-INDEX.md`](docs/ADR-INDEX.md)，
 全权限 shell 后的策略收敛见 [`docs/ADR-0020-policy-slim.md`](docs/ADR-0020-policy-slim.md)，
 求值引擎子进程见 [`docs/ADR-0021-eval-worker.md`](docs/ADR-0021-eval-worker.md)，
 会话快照见 [`docs/ADR-0022-session-snapshot.md`](docs/ADR-0022-session-snapshot.md)，
 求值中断见 [`docs/ADR-0023-interrupt.md`](docs/ADR-0023-interrupt.md)，
+`!` 流式输出与超时见 [`docs/ADR-0024-exec-stream.md`](docs/ADR-0024-exec-stream.md)，
+启动文件 / prompt / `set -o` 见 [`docs/ADR-0025-startup-layer.md`](docs/ADR-0025-startup-layer.md)，
 > §6 方向（权限交给系统 + 常驻引擎）的两条探针报告见
 > [`docs/PROBE-2026-11-15-persistent-engine.md`](docs/PROBE-2026-11-15-persistent-engine.md)、
 > [`docs/PROBE-2026-11-16-rakupp-integration.md`](docs/PROBE-2026-11-16-rakupp-integration.md)、
@@ -32,7 +34,7 @@ Raku 源码直接求值，`!` 直接起进程——同一用户能做的事，Ra
 > 审计关闭状态见 [`docs/AUDIT-STATUS-2026-11-11.md`](docs/AUDIT-STATUS-2026-11-11.md)，
 > **完整使用手册见 [`docs/MANUAL.md`](docs/MANUAL.md)**。
 
-当前版本：**`0.89.1`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.90.0`**（以 `META6.json` 为准，`api = 3`）。
 本地复核：`bash tools/ci.sh`（套件 + 真终端两层，报告 `tmp/ci-report.txt`）；
 云端 CI 自动触发未启用，见 [`docs/CI.md`](docs/CI.md)。
 
@@ -100,6 +102,12 @@ rakuish> read('a.txt')            # 直接显示内容
 `tty-exec('rakupp')`。`! -- --tty foo` 让 `--tty` 成为字面 argv。
 输出不进 `_` / `Out[n]`，非 TTY 明确拒绝。设计见 ADR-0007 / SPEC V-167。
 
+**流式输出与超时（0.90）**：交互式 REPL 里 `! make` 边跑边出（引擎发 `chunk`
+帧，父进程实时打印）；管道 / `-e` / 脚本仍「收完再显示」。长任务用
+`! --timeout-ms 600000 make` 或 `! --no-timeout make`，要旧的捕获行为用
+`! --capture ...`。子进程 stdout 仍是管道（不是 TTY），需要终端语义用 `--tty`。
+设计见 ADR-0024 / SPEC V-229…V-231。
+
 **纯声明格跨格持久**（0.65）：`class` / `role` / `grammar` / `sub` / `use`
 单独成格时，后续格可直接使用；混合语句格不缓存。glob 支持反斜杠转义与
 嵌套 brace：`glob('{a,{b,c}}.txt')`、`glob('\{a,b\}.txt')`。边界见 SPEC V-153。
@@ -124,6 +132,14 @@ set +e     # 关闭
 
 `set -e` 对 shell 命令、`!` 外部命令和 Raku 求值失败同样生效；它在 REPL 里也是
 “下一个失败就退出”，不要和普通的交互式试错混用。
+
+**启动文件 / prompt / `set -o`（0.90）**：交互式 REPL 启动时执行
+`~/.rakuish/rc.raku`（`RAKUISH_RC` 改路径、`RAKUISH_NO_RC=1` 关闭；`-e` / 脚本不读；v2 的 `~/.rakuishrc` 不读）。
+rc 逐行执行，变量 / `use` / `alias` / `set` 都能写，且**不占 `Out[n]`**。
+`repl.prompt = -> { "{sys.cwd.basename} ❯ " }` 可编程提示符（每格重新求值，
+异常回退默认样式）。`set -o` 支持 `errexit` / `histexpand` / `noglob` /
+`noexpand` / `xtrace`，`set -o NAME` 开、`set +o NAME` 关；未知选项明确报错。
+设计见 ADR-0025 / SPEC V-232…V-236。
 
 历史替换与查找：
 
@@ -719,7 +735,7 @@ lib/Rakuish/
   Eval/Proxy.rakumod   冒充 REPL::Session，让 Kernel 与审计不感知进程边界
   Snapshot.rakumod     会话快照：可序列化判定 / 捕获 / 原子落盘（0.84，ADR-0022）
   Incomplete.rakumod   纯 Raku 的多行续行判定
-t/01…53                语义、入口、shell 观感、数据层、分页、界面与计时、Parquet、类型持久/glob、模态/hints/插件、Cursor、CSV、SQL 补全、CSV 方言、describe/补全增强、嵌套 REPL、Ctrl-C、PTY 捕获与能力探测、`tty-exec` 期间 SIGINT 归属与 termios 快照、进程组交接、结果着色与输入行高亮、选项补全与 doc/目录栈/日志、内核与策略、Windows 控制台编码、命令表与格记账、展示包、统一审计、引擎子进程、会话快照、求值中断与真终端验收、行尾护栏（双平台）
+t/01…53                语义、入口、shell 观感、数据层、分页、界面与计时、Parquet、类型持久/glob、模态/hints/插件、Cursor、CSV、SQL 补全、CSV 方言、describe/补全增强、嵌套 REPL、Ctrl-C、PTY 捕获与能力探测、`tty-exec` 期间 SIGINT 归属与 termios 快照、进程组交接、结果着色与输入行高亮、选项补全与 doc/目录栈/日志、内核与策略、Windows 控制台编码、命令表与格记账、展示包、统一审计、引擎子进程、会话快照、求值中断与真终端验收、`!` 流式/超时、rc/prompt/`set -o`、行尾护栏（双平台）
 t/51 / t/52            元数据护栏、全模块 require 冒烟
 tools/tty-check.py      真 TTY 交互自检（Linux/WSL；驱动 REPL + 嵌套子进程）
 tools/tty-termios-win.py Windows 控制台模式快照/恢复自查（真 ConPTY；无控制台时自动经 winpty 重启）

@@ -1,15 +1,15 @@
 # Rakuish Manual
 
-适用版本：**0.89.1**（API v3）
+适用版本：**0.90.0**（API v3）
 
 本文是使用手册；规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
 [`HANDOFF.md`](../HANDOFF.md)。Rakuish 不是 bash 兼容层：**命令是 Raku，
 外部命令只接 argv，Shell 薄层只负责日常文件操作的观感**。
 
 0.83 起交互式 REPL 是**两个进程**（前端 + 求值引擎），0.84 起带会话快照，
-0.85 起求值中可按 Ctrl-C 中断。手册里凡涉及「崩溃 / 重启 / 恢复 / 中断」
-的条款都以当前进程模型为准，不再按 0.81 之前的单进程描述。见 §3
-「进程架构」。
+0.85 起求值中可按 Ctrl-C 中断，0.90 起 `!` 在终端里边跑边出、并支持
+`~/.rakuish/rc.raku` / 可编程 prompt / `set -o`。手册里凡涉及「崩溃 / 重启 /
+恢复 / 中断 / 启动」的条款都以当前实现为准。见 §3「进程架构」。
 
 ---
 
@@ -87,7 +87,7 @@ Windows 上若 `rakuish.exe` / precomp 文件被残留 `raku` 进程占用，先
 
 ## 3. REPL 基本模型
 
-### 进程架构（0.83–0.89）
+### 进程架构（0.83–0.90）
 
 交互式 REPL 有**两个进程**，边界只有一条：**求值在引擎里，其余都在前端**。
 
@@ -106,13 +106,15 @@ Windows 上若 `rakuish.exe` / precomp 文件被残留 `raku` 进程占用，先
 | 交互 REPL（stdin 是 TTY） | 引擎子进程 | 崩了自动重启；`Out[n]` / `_` 在引擎里 |
 | `-e` / 脚本 / 管道 | 当前进程 | 不重启、不快照、不接管 SIGINT |
 
-三条协议事实：
+四条协议事实：
 
 - **一行一个 JSON 帧**，请求/响应**串行**（同一时刻只有一条在飞）。
 - 父进程只拿**渲染好的文本**，不拿 Raku 值 —— 把 DuckDB 连接、自定义
   对象跨进程传过去既不可能也不必要。`_` / `Out[n]` 留在引擎里。
 - 用户代码的 `say` 被收进结果的 `out` 字段，不会混进协议流；`$*ERR`
   走子进程 stderr，父进程原样转发。
+- `!` 的流式输出走 **`chunk` 帧**（0.90）：父进程收到就写终端，终帧用
+  `streamed` 标记，避免结束时重放（§5）。
 
 **终端事实由前端下发**（0.87 / 0.88 / 0.89）：引擎的 `$*IN` / `$*OUT` 是
 协议管道，自己探测只会得到 False / 0。所以「是不是 TTY」「多少列多少行」
@@ -271,6 +273,69 @@ REPL；NativeCall 乱指针 / 深递归的段错误会带走进程；`while 1 { 
 已知边界：快照只有单值上限、**没有总量上限**；重启期间不能提交新格
 （协议串行）；恢复摘要里的数字是「声明 + 变量」，不是历史格数。
 
+### 启动文件、prompt 与选项（0.90 / ADR-0025）
+
+交互式 REPL 启动时会执行一个启动文件，位置：
+
+| 优先级 | 路径 |
+|---|---|
+| 1 | `RAKUISH_RC=<path>` |
+| 2 | `$*HOME/.rakuish/rc.raku` |
+| — | `RAKUISH_NO_RC=1` 关闭（任意非空值） |
+
+> **不是 `~/.rakuishrc`**：那是 v2 的 `KEY=VALUE` 配置（`color=true` 之类），
+> v3 不读它 —— 同一路径当 Raku 执行只会在每个会话开头刷「Undeclared routine」。
+> 迁移时把 Raku 写进 `~/.rakuish/rc.raku`，或显式 `RAKUISH_RC` 指过去。
+
+`-e` / 脚本 / 管道**不执行** rc —— 它们必须可重复，不受 HOME 影响。
+
+rc 是**逐行**执行的普通会话输入：Raku 与薄层命令都能写。
+
+```raku
+# ~/.rakuish/rc.raku
+my $project = 'demo';
+alias ll=ls -alh
+set -o noglob
+
+repl.prompt = -> {
+    my $r = try { sys.exec('git', 'rev-parse', '--abbrev-ref', 'HEAD') };
+    my $branch = $r.defined && $r.ok ?? $r.out.trim !! '';
+    "{sys.cwd.basename}{$branch.chars ?? " [$branch]" !! ''} ❯ "
+};
+```
+
+- rc 的输出照常显示；但 rc 的格**不占** `Out[n]` / `history` / `perf` ——
+  打开 REPL 第一个成功格仍是 `Out[1]`。
+- 一行失败不会中断后面的行；错误按 `路径:行号:` 报出来。
+- 崩溃重启后 rc **重新执行**（prompt / 选项 / alias 是策略，不是数据）。
+- 续行结构（`class {` … `}`）受支持；文件结束时仍有未闭合结构会明确报错。
+
+**可编程 prompt**：`repl.prompt` 接受一个无参 Callable，返回值就是完整
+prompt（含箭头）。每次取提示符都会重新调用，所以时间 / git 分支是当下的。
+函数里 `say` 的内容会被吞掉；异常时回退默认样式（坏 prompt 不会卡住 REPL）。
+续行期间仍显示默认的 `···`，不会用你的 prompt（免得看不出还在输入半个块）。
+提示符里的目录请用 `sys.cwd` —— `cd` 只改会话目录，不改引擎进程的 `$*CWD`。
+
+**`set -o`**（0.90 起；`set` 或 `set -o` 列出现状）：
+
+| 选项 | 默认 | 作用 |
+|---|---|---|
+| `errexit` | off | 失败格请求退出；`set -e` / `set +e` 是别名 |
+| `histexpand` | on | 是否认整行 `!!` / `!$` / `!n` |
+| `noglob` | off | Shell 薄层不展开 `* ?`（`glob` 命令不受影响） |
+| `noexpand` | off | Shell 薄层不展开 `$NAME` / `~` |
+| `xtrace` | off | 求值前把 `+ <源码>` 写到 stderr |
+
+```text
+set -o                 # 列出全部
+set -o noglob          # 打开
+set +o noglob          # 关闭
+set -o nonsense        # 明确报错并列出可用项
+```
+
+选项只在会话内有效；要跨会话写进 rc。`xtrace` 走 stderr，不进
+`Result.out` / `Out[n]`；rc 里打开后，后续 rc 行也会被 trace。
+
 ### 编辑模式与 hints（0.66 / ADR-0003）
 
 默认 `emacs` 键位，完全不改 `Terminal::LineEditor` 的原生行为。想用 Vi/Helix：
@@ -381,11 +446,12 @@ TTY 下的 banner 是**极简字标**（`  Rakuish` + 细分割线，不用字�
 ### strict
 
 ```text
-set -e     # 下一个失败请求退出
+set -e     # 下一个失败请求退出（等价 set -o errexit）
 set +e     # 关闭
 ```
 
-适用于 shell、`!` 外部命令、Raku 求值失败。
+适用于 shell、`!` 外部命令、Raku 求值失败。完整选项见 §3「启动文件、
+prompt 与选项」。
 
 ### 历史替换
 
@@ -465,7 +531,7 @@ set +e     # 关闭
 | `describe [表名]` | 列摘要 Table；无参数摘要上一格 Table，表名需 `open-db(...)` |
 | `hint [输入行]` | 上下文提示；不带参数查上一格 |
 | `plugin list\|load PATH\|unload NAME\|info NAME` | 本地 Raku 插件（默认关闭，见下文） |
-| `set -e/+e` | strict |
+| `set [-e\|+e]` / `set [-o\|+o] NAME` | strict / 选项（见 §3） |
 | `alias` / `unalias` / `config` / `hook` | 见 §10 |
 
 ### 路径与展开
@@ -608,10 +674,32 @@ argv-only：
 - 启动失败 `127`、超时 `124`、取消 `137`
 - `Result` 永不抛，失败看 `ok/code/err`
 
+### 输出流式与超时（0.90 / ADR-0024）
+
+交互式 REPL 里 `!` 是**边跑边出**：引擎把 stdout / stderr 分块经协议
+送回，父进程立刻写终端。管道 / 脚本 / `-e` 仍保持「收完再显示」，
+`Result.out` 契约不变。
+
+```text
+! --capture make             # 强制收完再显示
+! --timeout-ms 300000 make   # 本次 5 分钟；0 = 不超时
+! --no-timeout make          # 等价于 --timeout-ms 0
+! -- make --version          # -- 之后全部是字面 argv
+```
+
+- 元选项与 `--tty` 同层，只解析开头的 token；子进程仍只收到 argv 数组。
+- 非数字 / 负数 / 缺参数明确报 `code=127`，不静默回落到默认。
+- 流式完成时 `Result.streamed=True`，输出不会在结束时重放；
+  启动失败（没有任何块）仍保留 `err` 文本。
+- 子进程 stdout 仍是**管道**，不是终端：`git` 不会自动上色、进度条可能
+  退化成整块输出；需要 TTY 语义请用 `! --tty`。
+- 捕获上限仍是 1 MiB（`max-bytes`）；流式不放大它，也不承诺无限内存。
+
 ### 交互式子进程（0.70 / ADR-0007）
 
-默认 `!` 会捕获输出并在 30s 后超时，跑 `rakupp` / `python` / 编辑器这类
-「自己不结束」的程序会卡住并被杀成 `code=124`。显式请求 TTY 直通：
+默认 `!` 会捕获输出并在 30s 后超时（终端里同时流式显示）；跑 `rakupp` /
+`python` / 编辑器这类「自己不结束」的程序仍会被杀成 `code=124`。
+显式请求 TTY 直通：
 
 ```text
 ! --tty rakupp                  # 也可写 ! -t rakupp
@@ -1183,6 +1271,14 @@ Rakudo；本版不放一个永不触发的 YAML 冒充已接 CI。完整状态�
 - 协议串行：引擎重启 / 中断期间不能提交新格
 - 快照只限单值大小（`RAKUISH_SNAPSHOT_MAX`），**没有**总量上限；
   `RAKUISH_NO_SNAPSHOT=1` 同时停读停写
+- `!` 的流式只在**父进程 stdout 是终端**时开启；子进程 stdout 仍是管道，
+  不是 TTY（要终端语义用 `--tty`）。块边界是读到的字节块，不保证整行
+- 流式不改变捕获上限（`max-bytes` 仍为 1 MiB），也不承诺输出无限内存
+- rc **只对交互式 REPL** 生效，逐行执行；不支持 bash 语法、登录 shell
+  分层、per-directory rc。rc 里的 `exit` 会被复位，不会关掉会话
+- `repl.prompt` 是同步调用：里面跑外部命令会拖慢每一次提示符；续行期间
+  不调用它（固定用 `···`）
+- `set -o` 只有五个选项；未知名字明确报错，不做静默接受
 - `tty-exec` / `! --tty` 的输出不可捕获、不进 `_` / `Out[n]`；没有超时保护，
   必须自己结束子进程；不自动探测交互式程序（V-167 / ADR-0007）
 - `tty-exec` 期间 Ctrl-C 的归属契约见 V-173 / ADR-0009：0.73.0 起 POSIX 上
@@ -1207,6 +1303,28 @@ Rakudo；本版不放一个永不触发的 YAML 冒充已接 CI。完整状态�
 这通常是想跑交互式程序（REPL / 编辑器 / 分页器）。默认 `!` 会捕获输出并设
 30s 超时；改用 `! --tty <exe>` 或 `tty-exec('<exe>')`，输出会实时出现且不再
 超时，退出后回到 Rakuish。非 TTY 环境两者都会明确拒绝（V-167）。
+
+长任务别用 `--tty`：它会拿走终端、也拿不回输出。用
+`! --timeout-ms 600000 make`（或 `--no-timeout`），输出仍然会流式显示。
+
+### 命令没有实时输出
+
+流式只在**交互式 REPL**（父进程 stdout 是终端）开启。以下情况是有意的
+「收完再出」：
+
+- `rakuish -e '! cmd'`、`rakuish script.raku`、`echo ... | rakuish`；
+- 显式 `! --capture cmd`；
+- 输出被重定向到文件 / 管道（此时本来就是流给下游，不需要终端实时性）。
+
+### rc 没生效 / prompt 没变
+
+- rc **只对交互式 REPL** 生效；`-e` / 脚本 / 管道不读它。
+- 检查 `RAKUISH_NO_RC` 是否被设过；`RAKUISH_RC` 只接受一个路径。
+- rc 的失败会带 `路径:行号:` 打印出来，但不会中断后续行 —— 先看有没有
+  这一行。
+- `repl.prompt` 抛异常会**静默回退**默认样式（不让坏 prompt 卡住输入）；
+  先在 REPL 里手动调用一次 `repl.prompt()` 看错误。
+- 崩溃重启会重新执行 rc；如果重启后 prompt 还在，说明 rc 路径没变。
 
 ### `zef install .` 报 precomp / exe locked
 
@@ -1294,6 +1412,12 @@ tty-exec('rakupp') / ! --tty rakupp
 # 引擎 / 快照（0.83–0.85）
 Ctrl-C 求值中 → op=interrupted / code=130（自动重启 + 快照恢复）
 RAKUISH_SNAPSHOT / RAKUISH_NO_SNAPSHOT / RAKUISH_SNAPSHOT_MAX
+
+# 流式与启动层（0.90）
+! --capture cmd / ! --timeout-ms N cmd / ! --no-timeout cmd
+~/.rakuish/rc.raku · RAKUISH_RC / RAKUISH_NO_RC
+repl.prompt = -> { ... } / repl.options
+set -o NAME / set +o NAME / set -o
 ```
 
 更完整的条款和测试对应关系见 [`SPEC.md`](../SPEC.md) 与 [`HANDOFF.md`](../HANDOFF.md)。

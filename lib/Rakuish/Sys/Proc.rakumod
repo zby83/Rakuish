@@ -262,7 +262,9 @@ method spawn(Str $exe, *@args,
     $handle
 }
 
-method exec(Str $exe, *@args, *%opts --> Result) {
+# 0.90.0 / ADR-0024：`&on-out` / `&on-err` 把块在**进程还在跑时**交给调用方
+# （`!` 的流式输出）。不传时行为与 0.89 完全一致：全部收完再返回。
+method exec(Str $exe, *@args, :&on-out, :&on-err, *%opts --> Result) {
     my $handle;
     my Str $start-err = '';
     {
@@ -272,7 +274,7 @@ method exec(Str $exe, *@args, *%opts --> Result) {
     return Result.new(:!ok, :code(127), :op<exec>, :err($start-err),
                       :value({ exe => $exe, argv => @args.List }))
         unless $handle.defined;
-    $handle.wait
+    $handle.wait(:&on-out, :&on-err)
 }
 
 # ── 交互式子进程直通（0.70 / ADR-0007）──────────────────────────────

@@ -30,7 +30,7 @@ use Rakuish::Audit;          # 0.80：每次操作一条的统一审计
 use Terminal::LineEditor;
 use Terminal::LineEditor::RawTerminalInput;
 
-my constant FALLBACK_VERSION = '0.89.1';   # 与 META6.json 同步（t/51 守护）
+my constant FALLBACK_VERSION = '0.90.0';   # 与 META6.json 同步（t/51 守护）
 
 # 0.80.0：**默认开启**的统一审计。落盘路径按
 #   RAKUISH_AUDIT 环境变量 → $*HOME/.rakuish/audit.jsonl → 纯内存（都不可用时）
@@ -69,6 +69,25 @@ sub meta-version(--> Str) {
     FALLBACK_VERSION;
 }
 
+# 0.90.0 / ADR-0025：启动文件路径。只对交互式 REPL 生效 —— `-e` / 脚本
+# 必须保持可重复，不能被用户 HOME 里的 rc 影响。
+sub rc-path(--> Str) {
+    return '' if (%*ENV<RAKUISH_NO_RC> // '').Str.chars;
+    my Str $p = (%*ENV<RAKUISH_RC> // '').Str;
+    unless $p.chars {
+        my $home = try { $*HOME };
+        # 不用 `~/.rakuishrc`：v2 曾把 KEY=VALUE 配置写在那里
+        # （color=true / auto-shell=true …），v3 把同一路径当 Raku 源码执行
+        # 会在每个会话开头刷一屏「Undeclared routine」。改到自己的目录下，
+        # 旧文件原样保留；想继续用它就显式 RAKUISH_RC=~/.rakuishrc（并改成 Raku）。
+        $p = $home.add('.rakuish').add('rc.raku').Str if $home.defined;
+    }
+    # 相对路径按**父进程**的启动目录解析：引擎 cwd 是它自己的进程目录，
+    # 而 rc 的「相对」不应该随钩子里的 cd 漂移。
+    $p = $p.IO.absolute.Str if $p.chars;
+    $p;
+}
+
 sub help-text(--> Str) {
     q:to/END/;
     Rakuish · Raku 原生命令与脚本环境（API v3）
@@ -83,6 +102,13 @@ sub help-text(--> Str) {
       ! git status             argv 分词 → sys.exec（| > $ * && 原样当参数）
       其它全部                 Raku 表达式（%foo<a> 就是哈希访问，不是魔法命令）
       没有 %magic、没有 auto-shell、没有反引号 shellq、没有 bash 语法
+
+    外部命令的输出与超时（0.90）
+      终端里 ! cmd 边跑边出；管道/脚本仍「收完再出」，保持 Result.out 契约
+      ! --capture cmd ...      强制收完再显示
+      ! --timeout-ms N cmd ... 单次超时（毫秒；0 = 不超时）
+      ! --no-timeout cmd ...   同上，显式关掉默认 30s
+      ! --tty cmd ...          交给真终端直通（无捕获、无超时）
 
     REPL 对象与短命令（表达式里直接可用）
       sys.read('a.txt') / sys.ls('docs') / sys.exec('git','status')
@@ -109,6 +135,14 @@ sub help-text(--> Str) {
       快照默认 $*HOME/.rakuish/session-<cwd指纹>.json
       RAKUISH_SNAPSHOT=PATH 改路径 · RAKUISH_NO_SNAPSHOT=1 关闭（同时停读停写）
       RAKUISH_SNAPSHOT_MAX=N 单值上限字符数（默认 1000000；0/off/none=不限制）
+
+    启动文件与选项（0.90）
+      $*HOME/.rakuish/rc.raku  引擎启动后逐格执行（变量 / use / alias / set 都能写）
+      RAKUISH_RC=PATH 改路径 · RAKUISH_NO_RC=1 关闭；崩溃重启后会重新执行
+      repl.prompt = -> { "..." }   可编程 prompt，返回什么就显示什么
+      set                      列出选项；set -o NAME 开 / set +o NAME 关
+        errexit / histexpand / noglob / noexpand / xtrace
+      set -o noglob            薄层不展开 * ?；set +o noexpand 恢复 $NAME 展开
 
     中断（0.85）
       求值中按 Ctrl-C：引擎被 kill 并重启，从快照恢复后继续
@@ -220,6 +254,9 @@ if @a.elems {
             }
             my $sess = Rakuish::REPL::Session.new(
                 :color(color-mode('auto', :tty(so try { $*OUT.t }))));
+            # 0.90.0：stdout 是终端时 `!` 边跑边出；管道 / 测试保持「收完再出」，
+            # 免得把 `Result.out` 契约和断言一起改掉。
+            $sess.set-stream-out(so try { $*OUT.t });
             run-start-hooks($sess);
             my $kernel = make-kernel($sess);
             my $r = $kernel.execute(
@@ -256,6 +293,9 @@ if @a.elems {
             @*ARGS = @a.skip(1);
             my $sess = Rakuish::REPL::Session.new(
                 :color(color-mode('auto', :tty(so try { $*OUT.t }))));
+            # 0.90.0：stdout 是终端时 `!` 边跑边出；管道 / 测试保持「收完再出」，
+            # 免得把 `Result.out` 契约和断言一起改掉。
+            $sess.set-stream-out(so try { $*OUT.t });
             run-start-hooks($sess);
             my $kernel = make-kernel($sess);
             my $r = $kernel.execute(
@@ -303,10 +343,24 @@ if $tty {
         }),
     );
     $engine.start;
-    $sess = Rakuish::Eval::Proxy.new(:client($engine));
+    # 0.90.0：rc 路径要在建 Proxy 之前算好 —— 崩溃重启时 Proxy 会重新执行它。
+    my Str $rc = rc-path();
+    $sess = Rakuish::Eval::Proxy.new(:client($engine), :rc-path($rc));
     # 启动 hook 跑在引擎里，输出随 ready 帧回来。
     print $engine.startup-out if $engine.startup-out.chars;
     $*ERR.print($engine.startup-err) if $engine.startup-err.chars;
+    # 0.90.0 / ADR-0025：启动文件在 hook 之后执行，所以 rc 能覆盖 hook 里的
+    # 设置与别名。rc 的输出照常显示，但**不占格号**（Session.run-rc 会清零）。
+    if $rc.chars && $rc.IO.e {
+        my $rc-out = try { $sess.run-rc($rc) };
+        if $rc-out.defined {
+            print $rc-out<out> if ($rc-out<out> // '').Str.chars;
+            $*ERR.print($rc-out<err>) if ($rc-out<err> // '').Str.chars;
+        }
+        else {
+            $*ERR.say: "rakuish: 启动文件执行失败（{$rc}）";
+        }
+    }
     END { $engine.shutdown if $engine.defined }
 }
 else {
@@ -381,6 +435,9 @@ loop {
     # 且当格生效（`config set color off` 之后下一格就该没有颜色）。
     $sess.set-color($color);
     $sess.set-tty($tty-out) if $sess.^can('set-tty');
+    # 0.90.0 / ADR-0024：`!` 的流式判据是**父进程**的 stdout 是不是终端。
+    # 引擎自己的 live-out 恒 False（协议管道），不能拿来判。
+    $sess.set-stream-out($tty-out) if $sess.^can('set-stream-out');
     # 0.88.0：尺寸也是终端事实，每格查一次（ioctl/CSBI 是微秒级），
     # 这样 `resize` 之后下一格就按新宽度排版。
     if $sess.^can('set-size') {
@@ -415,16 +472,25 @@ loop {
         ?? git-branch($sess.sys, $sess.sys.cwd) !! '';
     my Str  $mode-badge = $edit-mode eq 'emacs'
         ?? '' !! $edit-mode.uc ~ '·' ~ vi-state().mode-label;
-    my Str  $prompt  = prompt-text(
-        :$cwd,
-        :index($sess.index),
-        :elapsed($last-elapsed),
-        :ok($last-ok), :code($last-code),
-        :$branch, :$color,
-        :clock(on('clock')), :timing(on('timing')),
-        :$continuing, :style(conf('prompt-style', 'full')),
-        :mode($mode-badge),
-    );
+    # 0.90.0 / ADR-0025：rc 里 `repl.prompt = -> {...}` 定义的 prompt。
+    # 每格问一次引擎，时间 / git 才是当下的；返回空串就用默认样式。
+    my Str  $custom-prompt = '';
+    if $tty && !$continuing && $sess.^can('prompt-text') {
+        my $got = try { $sess.prompt-text };
+        $custom-prompt = $got.defined && $got ~~ Str ?? $got !! '';
+    }
+    my Str  $prompt  = $custom-prompt.chars
+        ?? $custom-prompt
+        !! prompt-text(
+            :$cwd,
+            :index($sess.index),
+            :elapsed($last-elapsed),
+            :ok($last-ok), :code($last-code),
+            :$branch, :$color,
+            :clock(on('clock')), :timing(on('timing')),
+            :$continuing, :style(conf('prompt-style', 'full')),
+            :mode($mode-badge),
+        );
 
     my $line;
     if $tty && $cli.defined {

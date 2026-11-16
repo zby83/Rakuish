@@ -24,6 +24,10 @@ has Int  $.width  is rw = 0;   # 0 = 未知（由 Session.set-size 下发）
 # 引擎里是协议管道 → False，必须退回「攒成文本交给父进程打印」。
 has Bool $.live-out = False;
 has Int  $.height is rw = 0;
+# 0.90.0 / ADR-0025：`set -o noglob` / `set -o noexpand` 的执行点。
+# 选项本身在 Session 里持有，这里只是缓存——Shell 是薄层，不另开一套配置。
+has Bool $.noglob   is rw = False;
+has Bool $.noexpand is rw = False;
 has IO::Path $.prev-cwd;
 # 0.75.0 / ADR-0012 §4：目录栈与书签。和 cd 放一起，避免 Session/Shell 两处状态漂移。
 has @!dir-stack;
@@ -139,6 +143,7 @@ method !split(Str $s --> List) {
 }
 
 method !expand-home(Str $arg --> Str) {
+    return $arg if $!noexpand;
     return $arg unless $arg eq '~'
         || $arg.starts-with('~/') || $arg.starts-with('~\\');
     my Str $home = (try { $*HOME.Str }) // '';
@@ -147,6 +152,7 @@ method !expand-home(Str $arg --> Str) {
 }
 
 method !expand-env(@args --> List) {
+    return @args.List if $!noexpand;
     my @out;
     for @args -> $a {
         my Str $s = $a.Str;
@@ -170,6 +176,7 @@ method !is-glob(Str $s --> Bool) {
 # 模式语法（见 t/18），Shell 薄层不猜参数：含 { } [ ] 的参数会交回 Raku，
 # 且 !split 会把 '\' 当转义前缀吃掉。要用完整语法请写 Raku glob('...')。
 method !expand-globs(@args --> List) {
+    return @args.List if $!noglob;
     my @out;
     for @args -> $a {
         my Str $s = $a.Str;
@@ -651,7 +658,7 @@ method usage(Str $cmd --> Str) {
         when 'config' { "用法: config [get KEY|set KEY VALUE|unset KEY]\n  查看/修改会话配置" }
         when 'hook' { "用法: hook [add EVENT CODE|clear EVENT|run EVENT]\n  管理启动等事件 hook（写入配置）" }
         when 'explore' { "用法: explore [路径]\n  分页查看上一格 Table，或从 JSON/CSV/目录加载" }
-        when 'set' { "用法: set [-e|+e]\n  -e 失败时请求退出（errexit）；+e 关闭" }
+        when 'set' { "用法: set [-e|+e] | set -o NAME | set +o NAME | set -o\n  errexit（同 -e）· histexpand · noglob · noexpand · xtrace\n  不带参数或 -o 单独出现时列出全部选项" }
         when 'jobs' { "用法: jobs\n  列出本会话通过 sys.spawn 启动的后台进程" }
         when 'ls' {
             q:to/USAGE/
@@ -1157,7 +1164,9 @@ method handle(Str $line --> Result) {
     return Nil unless $cmd (elem) COMMANDS;
 
     # 未展开的 $NAME 仍是 Raku 变量，交回 Raku；已由会话 env 展开的没有 $。
-    return Nil if @args.elems && @args.grep({ .Str.contains('$') }).elems;
+    # `set -o noexpand` 是用户显式要求「别展开」，此时字面 $ 必须当参数传下去。
+    return Nil if !$!noexpand && @args.elems
+                  && @args.grep({ .Str.contains('$') }).elems;
 
     if @args.grep({ .Str eq '--help' || .Str eq '-?' }).elems {
         my Str $usage = self.usage($cmd);

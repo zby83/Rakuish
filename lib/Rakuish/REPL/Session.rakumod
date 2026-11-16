@@ -59,6 +59,30 @@ has $.engine is rw;               # 当前会话数据引擎（open-db 注册，
 # `Sys.tty-exec` 同形状的 Result。未注入（默认）时行为与 0.82 完全一致。
 has &.tty-handler is rw;
 
+# 0.90.0 / ADR-0024：`!` 的流式输出。
+#   · stream-out    = 本次会话要不要边跑边给用户看（由入口按 stdout 是否终端决定）
+#   · chunk-handler = 引擎子进程用：把块写成协议帧（父进程负责真正打印）
+# 两者都不在时完全退回 0.89 的「收完再显示」。
+has Bool $.stream-out is rw = False;
+has &.chunk-handler is rw;
+
+# 0.90.0 / ADR-0025：`set -o` 的选项。每一个都必须有执行点，否则就是
+# 一个「被存起来的布尔值」（V-211 同一条尺子）。
+#   errexit     → 失败格请求退出（复用 strict）
+#   xtrace      → 求值前把源码打到 stderr
+#   noglob      → Shell 薄层不展开 * ?
+#   noexpand    → Shell 薄层不展开 $NAME / ~
+#   histexpand  → 是否认整行 !! / !$ / !n
+has Bool $.xtrace     is rw = False;
+has Bool $.noglob     is rw = False;
+has Bool $.noexpand   is rw = False;
+has Bool $.histexpand is rw = True;
+
+# 0.90.0 / ADR-0025：可编程 prompt。rc 里写
+#   repl.prompt = -> { "..." }
+# 后每次取 prompt 都会调用它；返回空串 / Nil 则退回默认样式。
+has &.prompt is rw;
+
 method set-engine($e --> Nil) { $!engine = $e; Nil }
 
 # 插件名单：前端只需要数量与名字，不必拿到 PluginManager 本身。
@@ -179,6 +203,43 @@ method !save-config(--> Nil) {
     try { $p.parent.mkdir unless $p.parent.d; $p.spurt(to-json(%!config, :pretty)); }
     Nil
 }
+
+# ── set -o 选项（0.90.0 / ADR-0025）──────────────────────────────────
+# 每个选项都必须有执行点；这张表同时是 `set -o` 的列表输出与测试的真值源。
+method !option-names(--> List) {
+    <errexit histexpand noglob noexpand xtrace>.List;
+}
+
+method !option-table(--> Hash) {
+    %(
+        errexit    => $!strict,
+        histexpand => $!histexpand,
+        noglob     => $!noglob,
+        noexpand   => $!noexpand,
+        xtrace     => $!xtrace,
+    );
+}
+
+method !set-option(Str $name, Bool $on --> Bool) {
+    given $name.lc {
+        when 'errexit'    { $!strict     = $on }
+        when 'histexpand' { $!histexpand = $on }
+        when 'noglob' {
+            $!noglob = $on;
+            $!shell.noglob = $on if $!shell.defined;
+        }
+        when 'noexpand' {
+            $!noexpand = $on;
+            $!shell.noexpand = $on if $!shell.defined;
+        }
+        when 'xtrace'     { $!xtrace = $on }
+        default           { return False }
+    }
+    True
+}
+
+# 公开只读视图：`repl.options` 可在 Rc / 插件里查，不必再猜。
+method options(--> Hash) { self!option-table }
 
 method !aliases(--> Hash) {
     my $a = %!config<aliases>;
@@ -938,9 +999,91 @@ method !strict-result(Result $r --> Result) {
 # 里有十几处 return（会话命令、`!` 前缀、shell 薄层、Raku 求值…）；
 # 逐个补 `@!history.push` 正是以前漏掉一半的原因。包一层，让记账只有一处。
 method eval-line(Str $line --> Result) {
+    # 0.90.0 / ADR-0025：`set -o xtrace` 的执行点。打在求值之前、走 stderr，
+    # 不参与 Out/值 —— 与 shell 的 `+ cmd` 同义。
+    if $!xtrace && $line.trim.chars {
+        $*ERR.say('+ ' ~ $line);
+        try { $*ERR.flush };
+    }
     my Result $r = self!eval-line-body($line);
     self!finish($line, $r);
     $r;
+}
+
+# ── 启动文件（0.90.0 / ADR-0025）────────────────────────────────────
+# 逐**格**执行 rc：既能写 Raku（`my $x = 1` / `use Foo`），也能写薄层命令
+# （`alias ll=ls -alh` / `set -o xtrace`）—— 后者只有 eval-line 认识。
+# 空行与续行中间态不记账；整份跑完后把格号 / 历史 / perf 清零，让用户的
+# 第一个格仍然是 Out[1]。
+method run-rc(Str $src, Str :$label = 'rc' --> Hash) {
+    my @out;
+    my @err;
+    my Int $failed = 0;
+    my Int $n = 0;
+    my Bool $pending = False;
+
+    # 一行一行喂给 eval-line：续行缓冲由 Session 自己持有（@!pending），
+    # 这里再拼一遍会把同一行喂两次 —— 0.90 开发中实测 class 因此永远不完整。
+    for $src.lines -> $l {
+        $n++;
+        my $r = self.eval-line($l);
+        if $r.op eq 'more' {
+            $pending = True;
+            next;
+        }
+        $pending = False;
+        @out.push($r.out.chomp) if $r.out.chars;
+        if !$r.ok && $r.op ne 'skip' && $r.err.chars {
+            $failed++;
+            @err.push("{$label}:{$n}: {$r.err.trim}");
+        }
+    }
+    if $pending {
+        $failed++;
+        @err.push("{$label}:{$n}: 文件结束时仍有未闭合结构");
+    }
+
+    self!reset-counters;
+    %(
+        out    => @out.join("\n"),
+        err    => @err.join("\n"),
+        failed => $failed,
+        lines  => $n,
+    );
+}
+
+# rc 里的命令不该占用 Out[n] / history / perf：它们不是用户敲的格。
+method !reset-counters(--> Nil) {
+    $!index = 0;
+    @!out = ();
+    @!history = ();
+    @!perf-hist = ();
+    $!exit-requested = False;
+    $!exit-code = 0;
+    @!pending = ();
+    $!cell-source = '';
+    Nil
+}
+
+# ── 可编程 prompt（0.90.0 / ADR-0025）────────────────────────────────
+# 返回值就是用户看到的整个 prompt（含箭头）。函数里 `say` 的内容会被
+# 吞掉：prompt 计算不能污染结果流 / 协议流。任何异常都退回空串，由前端
+# 使用默认样式 —— 一个坏 prompt 不该让 REPL 无法输入。
+method render-prompt(--> Str) {
+    return '' unless &!prompt.defined;
+    my Str $text = '';
+    my Bool $ok = True;
+    {
+        CATCH { default { $ok = False } }
+        my $cap = CapturingOut.new;
+        temp $*OUT = $cap;
+        temp $*ERR = $cap;
+        my $v = &!prompt();
+        $text = $v.defined ?? $v.Str !! '';
+    }
+    return '' unless $ok;
+    # prompt 必须是单行：行编辑器按行计算光标位置。
+    $text.subst(:g, /<[\r\n]>/, ' ');
 }
 
 # 唯一记账点：输入序（history）在这里增长，与格号（index）彻底解耦。
@@ -965,11 +1108,30 @@ method !eval-line-body(Str $line --> Result) {
 
     my Str $t = $line.trim-leading;
 
-    # set -e / set +e：失败格请求退出（脚本/REPL 的 strict 模式）。
-    if $t.trim ~~ /^ 'set' \s+ <[-+]> 'e' ';'? $/ {
-        $!strict = $t.trim.contains('-e');
-        my Str $msg = $!strict ?? 'errexit on' !! 'errexit off';
-        return Result.new(:ok, :op<set>, :value($!strict), :out($msg));
+    # `set`：0.90.0 起是一个真的选项系统（ADR-0025）。只实现有执行点的
+    # 五个选项；不认识的明确报错，不做「存下来但没人读」的 inert 键。
+    if $t.trim eq 'set' || $t.trim ~~ /^ 'set' \s+ <[-+]> 'o' $/ {
+        my %opts = self!option-table;
+        my Str $text = %opts.keys.sort
+            .map({ "{$_} " ~ (%opts{$_} ?? 'on' !! 'off') }).join("\n");
+        return Result.new(:ok, :op<set>, :value(%opts), :out($text));
+    }
+    if $t.trim ~~ /^ 'set' \s+ (<[-+]>) 'o' \s+ (\w+) ';'? $/ {
+        my Bool $on   = ~$0 eq '-';
+        my Str  $name = ~$1;
+        unless self!set-option($name, $on) {
+            return Result.new(:!ok, :code(1), :op<set>,
+                :err("未知选项: {$name}（可用: {self!option-names.join(', ')}）"));
+        }
+        return Result.new(:ok, :op<set>, :value(self!option-table),
+                          :out("{$name} " ~ ($on ?? 'on' !! 'off')));
+    }
+    # 兼容 shell 习惯：set -e / set +e 就是 errexit 的别名。
+    if $t.trim ~~ /^ 'set' \s+ (<[-+]>) 'e' ';'? $/ {
+        my Bool $on = ~$0 eq '-';
+        self!set-option('errexit', $on);
+        my Str $msg = $on ?? 'errexit on' !! 'errexit off';
+        return Result.new(:ok, :op<set>, :value($on), :out($msg));
     }
 
     # shell 习惯的 history：显示本会话已执行行。
@@ -1021,7 +1183,10 @@ method !eval-line-body(Str $line --> Result) {
         return self!cmd-explore($t);
     }
     # 历史替换只认整行 !! / !$ / !n；`!cmd` 仍是外部命令。
-    if !$!expanding && $t.trim ~~ /^ '!' ('!' | '$' | '-'? \d+) $/ {
+    # `set +o histexpand` 关闭后，`!!` 会落回外部命令（不存在 → 127），
+    # 这是显式选项，不是静默退化。
+    if !$!expanding && $!histexpand
+       && $t.trim ~~ /^ '!' ('!' | '$' | '-'? \d+) $/ {
         return Result.new(:!ok, :code(127), :op<history>,
                           :err('历史为空')) unless @!history.elems;
         my Str $spec = $t.trim;
@@ -1064,15 +1229,36 @@ method !eval-line-body(Str $line --> Result) {
             my @argv = self!split-argv($cmdline);
             # 0.70 / ADR-0007：`! --tty` / `! -t` 是显式 TTY 直通的元选项，
             # 只认首个 token；`! -- ...` 之后全部按字面 argv，不再解析元选项。
-            # 这不是第二套语法：`--tty` 属于 rakuish 的 ! 分发层，子进程
-            # 收到的仍然只有 argv 数组。
+            # 0.90.0 / ADR-0024：同一层新增 `--capture` / `--timeout-ms` /
+            # `--no-timeout`。它们仍属于 rakuish 的分发层，子进程只收到 argv。
             my Bool $tty-mode = False;
-            if @argv.elems && (@argv[0].Str eq '--tty' || @argv[0].Str eq '-t') {
-                $tty-mode = True;
-                @argv.shift;
-            }
-            elsif @argv.elems && @argv[0].Str eq '--' {
-                @argv.shift;
+            my Bool $capture  = False;
+            my Int  $timeout-ms = -1;          # -1 = 用 Sys 的默认（30s）
+            while @argv.elems {
+                my Str $head = @argv[0].Str;
+                if $head eq '--' { @argv.shift; last }
+                if $head eq '--tty' || $head eq '-t' {
+                    $tty-mode = True; @argv.shift; next;
+                }
+                if $head eq '--capture' {
+                    $capture = True; @argv.shift; next;
+                }
+                if $head eq '--no-timeout' {
+                    $timeout-ms = 0; @argv.shift; next;
+                }
+                if $head eq '--timeout-ms' {
+                    @argv.shift;
+                    my $raw = @argv.shift;
+                    my $n = $raw.defined ?? (try { $raw.Str.Int }) !! Nil;
+                    unless $n.defined && $n >= 0 {
+                        return self!strict-result(Result.new(
+                            :!ok, :code(127), :op<exec>,
+                            :err('! --timeout-ms 需要一个非负整数（毫秒；0 = 不超时）')));
+                    }
+                    $timeout-ms = $n.Int;
+                    next;
+                }
+                last;
             }
             return self!strict-result(Result.new(:!ok, :code(127), :op<exec>,
                               :err('! 后面没有命令'))) unless @argv.elems;
@@ -1099,7 +1285,26 @@ method !eval-line-body(Str $line --> Result) {
                 }
             }
             else {
-                $r = $!sys.exec($exe, |@argv);
+                my %to = $timeout-ms >= 0 ?? ('timeout-ms' => $timeout-ms) !! %();
+                my Bool $want-stream = $!stream-out && !$capture;
+                if $want-stream {
+                    my &emit-out = -> Str $t { self!emit-chunk('out', $t) };
+                    my &emit-err = -> Str $t { self!emit-chunk('err', $t) };
+                    $r = $!sys.exec($exe, |@argv, |%to,
+                                    :on-out(&emit-out), :on-err(&emit-err));
+                    # 启动失败时没有任何 chunk，err 必须留给 render；
+                    # 正常结束则输出已经实时写过，不能再由 render 重放一遍。
+                    my %v = ($r.value ~~ Hash) ?? %($r.value) !! %();
+                    unless ?(%v<start-failed> // False) {
+                        $r = Result.new(:ok($r.ok), :code($r.code), :op($r.op),
+                                        :out(''), :err(''),
+                                        :value($r.value), :elapsed($r.elapsed),
+                                        :streamed(True));
+                    }
+                }
+                else {
+                    $r = $!sys.exec($exe, |@argv, |%to);
+                }
             }
             self!remember($r);
             return self!strict-result($r);
@@ -1279,6 +1484,28 @@ method set-tty(Bool $on --> Nil) {
     $!shell.tty = $on if $!shell.defined;
 }
 
+# 0.90.0 / ADR-0024：流式开关由入口决定（stdout 是不是真终端）。
+# 引擎里恒为 False 的 `live-out` 解决不了这个问题：引擎没有终端，但
+# **父进程有** —— 所以「要不要流式」由父进程下发，块通过 chunk-handler 走协议。
+method set-stream-out(Bool $on --> Nil) {
+    $!stream-out = $on;
+    Nil
+}
+
+# 把一块输出交给「能看到用户的那一层」：引擎用协议帧，进程内直接打印。
+# 两边都不在（测试 / 管道）时静默丢弃 —— 调用方只有在 stream-out 时才走这里。
+method !emit-chunk(Str $ch, Str $text --> Nil) {
+    return unless $text.chars;
+    if &!chunk-handler.defined {
+        try { &!chunk-handler($ch, $text) };
+    }
+    elsif $!stream-out {
+        my $handle = $ch eq 'err' ?? $*ERR !! $*OUT;
+        try { $handle.print($text); $handle.flush };
+    }
+    Nil
+}
+
 # 尺寸每格同步一次（和 tty / color 同一趟）：用户 `resize` 之后下一格就生效，
 # 不需要 SIGWINCH 状态机。0 = 未知，保留上一份有效值。
 # 每页行数由终端高度推出（留 2 行给提示符与 "-- more --"）。
@@ -1298,7 +1525,8 @@ method set-size(Int :$width = 0, Int :$height = 0 --> Nil) {
 
 method render(Result $r --> Str) {
     my @lines;
-    @lines.push($r.out.chomp) if $r.out.chars;
+    # 0.90.0 / ADR-0024：流式输出的字节已经实时写过，不能再重放。
+    @lines.push($r.out.chomp) if !$r.streamed && $r.out.chars;
     # Shell 薄层的 Result 也按普通值展示；exec 的 value 是审计 Hash，不能套。
     # 0.77.0：op 名单从 Shell 的命令表取，不再在这里另抄一份 —— 抄写版漏过
     # doc / pushd / popd / dirs / bookmark（它们的 out 已经自带文本，所以之前

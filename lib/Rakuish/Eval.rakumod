@@ -219,6 +219,17 @@ class Client is export {
                     self!answer-tty(%h);
                     next;
                 }
+                when 'chunk' {
+                    # 0.90.0 / ADR-0024：引擎的 stdout 是协议管道，用户看到
+                    # 的终端在这里。块到就写，别攒着 —— 攒就是 0.89 的卡死感。
+                    if (%h<seq> // 0) == $!seq {
+                        my Str $text = (%h<text> // '').Str;
+                        my $handle = (%h<ch> // 'out').Str eq 'err'
+                                     ?? $*ERR !! $*OUT;
+                        try { $handle.print($text); $handle.flush };
+                    }
+                    next;
+                }
                 when 'fatal' {
                     self!shutdown;
                     X::Rakuish::Eval::Dead.new(
@@ -261,14 +272,28 @@ class Client is export {
 
     # ── 便捷方法（一一对应 Server 的 cmd）───────────────────────────
     method eval(Str $line, Bool :$color = False, Bool :$tty = False,
-                Int :$width = 0, Int :$height = 0,
+                Int :$width = 0, Int :$height = 0, Bool :$stream = False,
                 Hash :$config = %() --> Hash) {
         # `tty` / `width` / `height` 必须显式传：引擎的 `$*IN` `$*OUT` 是
         # 协议管道，自己探测只会得到 False / 0 —— 那会让 `clear` 静默、
         # shell 彩色全灭、多列 `ls` 按 80 列排（0.87 / 0.88 修复）。
+        # `stream` 同理：引擎没有终端，但父进程有，「要不要边跑边出」
+        # 也必须由前端下发（0.90 / ADR-0024）。
         self.request(%( cmd => 'eval', line => $line, color => ?$color,
                         tty => ?$tty, width => $width, height => $height,
-                        config => $config ));
+                        stream => ?$stream, config => $config ));
+    }
+
+    # 0.90.0 / ADR-0025：可编程 prompt。每次取都问一次引擎，时间 / git 这类
+    # 动态信息才是「当下」；计算成本由 rc 里的函数自己控制。
+    method prompt-text(--> Str) {
+        my %h = self.request(%( cmd => 'prompt' ));
+        (%h<text> // '').Str;
+    }
+
+    # 启动文件：读与路径解析在父进程，执行在引擎（它才持有 %STATE / alias）。
+    method run-rc(Str $path --> Hash) {
+        self.request(%( cmd => 'rc', path => $path ));
     }
 
     method complete(Str $line, Int $pos --> List) {
