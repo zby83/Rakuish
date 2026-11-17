@@ -1798,6 +1798,33 @@ inotify/kqueue——一个实现跨平台）。只吐完整行（`\n` 结尾）�
 收益）。公共辅助（`common-prefix` / `subsequence-rank` / `fuzzy-words` /
 `suggest-suffix`）收在 `Rakuish::REPL::Complete`。
 
+## 3.26 手感后续清单（V-283…V-286，0.101.0 / ADR-0035）
+
+ADR-0034 §4 五项后续落地四项；第五项（鱼式模态增量搜索 + Tab-Tab 菜单）
+仍推迟——需 fork 上游 `read-input`（0.0.23 里 170 行词法闭包），依赖升级
+即漂移，与「不叠补丁」相悖，与 V-155 一起留待「拥有输入循环」的改造。
+
+**V-283**：逐词接受建议——`Alt-CursorRight` 绑定
+`edit-accept-suggestion-word`，吞掉灰字建议的前导空白 + 第一个词，剩余
+留待再按；无建议时退化为 `move-word-forward`（不吞键）。`→`/Ctrl-F 整句
+接受语义不变。上游 `decode-keyname` 对 CSI 修饰方向键（`\e[1;3C` →
+`Alt-CursorRight`）有解，键名零障碍。
+
+**V-284**：建议来源扩展——灰字建议除历史外，历史无命中时退到补全候选
+（含路径，来自 Shell.completions）。用 `(buf,pos) → 候选` 缓存避免每键
+扫盘 / 引擎往返；仍只进 padding 区，ADR-0011 宽度账本不变式不动。
+
+**V-285**：`In[n]` / `Out[n]` 结果引用补全——光标前 prefix 形如
+`(In|Out)[数字*` 时补出完整替换行候选（编号 1…结果历史长度，上限 50），
+边界 `In`/`Out` 前不紧跟标识符字符。在引擎侧 Session 读 `@!out`，走既有
+`complete` RPC，不扩协议。
+
+**V-286**：命令不存在的引擎侧精确判定——`Session.error-marks` 的
+`known-command` 回调加一层名字可见性：跨格 `sub`/`class`/`use` 声明
+（`@!decls` 的 `<name>`）与跨格 `my` 变量（`%!state` 带 sigil 键）视为
+已知，不标红。只消除误报，不把任意名字当命令补进表；判定在引擎内完成，
+走既有 `error-marks` RPC，无新增往返。
+
 ---
 
 ## 4. Sys API（V-20x）
@@ -1976,4 +2003,7 @@ try-op / timed / help / recent`。
 - `t/59`：交互手感真 PTY 冒烟（V-277 / V-279…V-281）：灰字建议出现且
   → 接受、ShiftTab 菜单打印在输入行下方、未知命令标红、Ctrl-R 拉回
   历史、干净退出；Windows 整段 skip（t/58 覆盖渲染与动作契约）。
+- `t/60`：手感后续清单引擎侧集成（V-285 / V-286）：真实 `@!out` 历史喂
+  `Session.completions` 的 `In[`/`Out[` 引用补全（含边界与上限）、跨格
+  `sub`/`my` 声明消除命令误标（真未知命令仍标红）。
 - 每个条款有对应断言；正向（必须含 Y）与反向（不得含 X）成对出现。

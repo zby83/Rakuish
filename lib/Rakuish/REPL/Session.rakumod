@@ -1833,6 +1833,11 @@ method !cmd-plugin(Str $raw --> Result) {
 }
 
 method completions(Str $line, Int $pos --> List) {
+    # In[n] / Out[n] 结果引用补全（V-285）：引擎侧持有 @!out，命中此形态
+    # 就接管；纯函数 + 结果历史长度，无额外 IO。
+    my @refs = in-out-completions($line, $pos, @!out.elems);
+    return @refs.List if @refs.elems;
+
     # SQL 字符串上下文优先（纯函数、engine 缺失/异常时返回空），
     # 否则原样交给 Shell；这样 0.68 之前的所有补全行为不变。
     my @sql = sql-completions($line, $pos, :engine($!engine));
@@ -1880,11 +1885,23 @@ method !path-names(--> Set) {
     %path-names-cache{$path} = set %names.keys;
 }
 
+# 引擎侧名字可见性（V-286）：跨格 sub/class/use 声明（@!decls 的 <name>）
+# 与跨格 my 变量（%!state 的带 sigil 键）。消除「上一格定义的无括号
+# listop（foo bar）被当成未知命令标红」的误报——这些名字只有引擎知道。
+method !known-name(Str $w --> Bool) {
+    return True if @!decls.first({ (.<name> // '') eq $w });
+    for '$', '@', '%', '&' -> $sigil {
+        return True if %!state{"$sigil$w"}:exists;
+    }
+    False
+}
+
 method error-marks(Str $line --> List) {
     error-marks($line,
         known-command => sub (Str $w --> Bool) {
             return True if $!shell.defined && $!shell.usage($w).chars;
             return True if $!commands.defined && $!commands.has($w);
+            return True if self!known-name($w);
             so self!path-names(){$w.lc}:exists;
         },
         path-exists => sub (Str $w --> Bool) {

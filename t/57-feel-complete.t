@@ -1,8 +1,9 @@
 use Test;
 
-# 57-feel-complete.t —— 交互手感纯函数层（0.100.0 / ADR-0034）
+# 57-feel-complete.t —— 交互手感纯函数层（0.100.0 / ADR-0034；0.101.0 / ADR-0035）
 #
-# Complete：公共前缀（V-278）、子序列模糊回退（V-282）、建议后缀（V-277）。
+# Complete：公共前缀（V-278）、子序列模糊回退（V-282）、建议后缀（V-277）、
+# In/Out 引用补全纯函数（V-285）。
 # Highlight.error-marks：括号失配 / 命令不存在 / 路径不存在（V-280），
 # 以及 highlight-line :@marks 的段级换色 + 纯文本等价不变式。
 #
@@ -143,5 +144,22 @@ my $m1 = %(start => 0, end => 2, kind => 'command');
 my $m2 = %(start => 6, end => 7, kind => 'bracket');
 is strip-ansi(highlight-line('lss x )', :marks([$m1, $m2]))), 'lss x )',
     '多标记不变式成立';
+
+# ── In[n] / Out[n] 引用补全（V-285 / ADR-0035）───────────────────────
+{
+    is in-out-completions('Out[', 5, 3).List.raku,
+       ('Out[1]', 'Out[2]', 'Out[3]').List.raku,
+       'Out[ 后列出全部编号（完整替换行）';
+    is in-out-completions('In[2', 4, 5).List.raku, ('In[2]',).List.raku,
+       'In[2 只补以 2 开头的编号';
+    is in-out-completions('say Out[1', 9, 3).List.raku, ('say Out[1]',).List.raku,
+       '带前缀时补出整行替换';
+    is in-out-completions('fooOut[', 7, 3).elems, 0,
+       '标识符紧跟时不误命中（fooOut[）';
+    is in-out-completions('Out[', 4, 0).elems, 0,
+       '无结果历史时无候选';
+    is in-out-completions('Out[', 4, 200).elems, 50,
+       '候选数封顶 50';
+}
 
 done-testing;

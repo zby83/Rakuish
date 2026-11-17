@@ -1,11 +1,11 @@
-# 持续集成（0.100.0）
+# 持续集成（0.101.0）
 
 > 状态：**本地 CI 入口已接并双平台实测；云端自动触发未启用。**
 > 远端是 `https://gitee.com/skyter10086/rakuish.git`（Gitee），不是 GitHub。
 
 ## 1. 为什么是这样
 
-`A` 路线要的是「把 55 文件 / 2426 断言从仓库自述变成**可复核**」（数字随每次发布更新）。
+`A` 路线要的是「把 56 文件 / 2453 断言从仓库自述变成**可复核**」（数字随每次发布更新）。
 这一条由 `tools/ci.sh` 达成：任何人 clone 后跑一条命令，得到机器可读报告
 与严格退出码。
 
@@ -62,18 +62,18 @@ CI 脚本里请把「依赖安装」与「应用测试」分成两个步骤记�
 | 套件 | `prove6 -Ilib t` / `run-all.sh` | 常规回归 |
 | **真终端** | `tools/ctrl-c-posix.py`（真 PTY）/ `tools/ctrl-c-win.py`（真 ConPTY）/ `tools/pager-posix.py`（真 PTY，0.92 分页） | 信号投递依赖真终端：套件里用 `kill -INT` 只能验 handler 逻辑，验不了「`\x03` 会不会变成 SIGINT / `CTRL_C_EVENT`」。Windows 版还多一个 `! --tty` 场景（t/30 的对应物）。分页探针验的是「行编辑器交还终端之后，回车真的到得了分页器」——这条在套件里测不出来 |
 
-实测（0.100.0，2026-11-17）：
+实测（0.101.0，2026-11-17）：
 
 ```
-version=0.100.0  platform=windows  runner_exit=0  files=55  assertions=2426
+version=0.101.0  platform=windows  runner_exit=0  files=56  assertions=2453
 not_ok=0         console=pass      result=PASS
-version=0.100.0  platform=linux    runner_exit=0  files=55  assertions=2426
+version=0.101.0  platform=linux    runner_exit=0  files=56  assertions=2453
 not_ok=0         console=pass      result=PASS
 ```
 
-（0.100.0 备注：交互手感层 t/57/58/59 入套件；两进程链路的
-`error-marks` RPC 在 RC 期曾缺 Proxy 方法把行编辑器打回 `.get`——
-t/56/t/59 的真 PTY 就是抓这个的，见 ADR-0034 §2.7 注记。）
+（0.101.0 备注：手感后续四项入套件——t/60 引擎侧集成
+（In/Out 引用补全 + 名字精确判定），t/57/58 扩 V-283…V-286 断言；
+WSL run-all 问题总数 0（t/56/t/59 真 PTY 全绿）。）
 
 ## 3. 失败判据（四条独立，任一即 FAIL）
 

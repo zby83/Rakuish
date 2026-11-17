@@ -1,6 +1,6 @@
 # Rakuish 交接文档
 
-- **版本**：`0.100.0`（API v3）
+- **版本**：`0.101.0`（API v3）
 - **日期**：2026-11-17
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → ~~ADR-0002（Agent 服务，**已撤销**）~~ → [`docs/ADR-0019-local-full-privilege-shell.md`](docs/ADR-0019-local-full-privilege-shell.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
@@ -31,8 +31,8 @@ raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # Linux / WSL 全套（首选入口）
 bash tools/ci.sh             # 平台无关 CI 入口 → tmp/ci-report.txt
 zef install . --force-install
-rakuish --version            # 0.100.0
-git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.100.0
+rakuish --version            # 0.101.0
+git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.101.0
 ```
 
 无 TTY 的构建机：`Terminal::API` 上游测试会中断 `zef install .`，按
@@ -40,14 +40,14 @@ git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.100.0
 
 | 项 | 当前值 |
 |---|---|
-| Windows 测试 | 55 个文件 / 2426 条断言（t/43 在该平台 skip 12 条，t/56 / t/59 整段 skip）+ `console=pass` |
-| Linux 测试 | WSL `bash tools/run-all.sh` 55 文件，`not ok` = 0、问题总数 0（t/56 / t/59 真 PTY 全绿） |
+| Windows 测试 | 56 个文件 / 2453 条断言（t/43 在该平台 skip 12 条，t/56 / t/59 整段 skip）+ `console=pass` |
+| Linux 测试 | WSL `bash tools/run-all.sh` 56 文件，`not ok` = 0、问题总数 0（t/56 / t/59 真 PTY 全绿） |
 | `META6.api` | 3 |
 | 模块 provides | 36 |
 | 入口 | `bin/rakuish`（唯一） |
 | 可选依赖 | `DB::DuckDB`、`DB::SQLite` |
 | 核心依赖 | `JSON::Fast`、`Terminal::LineEditor`、`Terminal::API` |
-| 最新 tag | `v0.100.0`（交互手感层：灰字建议、ShiftTab 候选菜单、错误态高亮、模糊补全回退、Ctrl-R 循环检索，ADR-0034 / V-277…V-282；0.99.0 是 `tail -f` 跟随） |
+| 最新 tag | `v0.101.0`（手感后续四项：Alt-→ 逐词接受、补全候选做建议来源、In/Out 引用补全、引擎侧名字精确判定，ADR-0035 / V-283…V-286；0.100.0 是交互手感层、0.99.0 是 `tail -f`） |
 | CI | `tools/ci.sh` 双平台实测；**云端自动触发未启用**（`docs/CI.md`） |
 
 **安装时如果 precomp 或 `rakuish.exe` 被锁**：先结束残留 `rakuish` / `rakudo`
@@ -396,7 +396,7 @@ Parser → AST → Executor → Builtin
   `t/18` 另含 0.69.1 失败格 stderr 回归；
 - `t/51` provides/版本、`t/52` 全模块加载。
 - `tools/ci.sh`（可复核的 CI 入口）、`docs/CI.md`（CI 状态与启用配方）、
-  `docs/ADR-INDEX.md`（34 份 ADR 的仓库内决策索引与品类变更登记）
+  `docs/ADR-INDEX.md`（35 份 ADR 的仓库内决策索引与品类变更登记）
   均为 0.80.1 新增；**云端自动触发未启用**，见 `docs/CI.md`。
 
 ---

@@ -71,6 +71,31 @@ our sub fuzzy-words(Str $frag, @cands, Int :$limit = 50 --> List) is export {
           .List
 }
 
+# In[n] / Out[n] 结果引用补全（V-285）：光标前的 prefix 形如
+# `(In|Out)[数字*` 时，从 count 个结果历史里生成完整替换行候选。
+# 纯函数、无 IO；count 由调用方传（引擎侧 @!out.elems）。
+# 边界：`In`/`Out` 前不能紧跟标识符字符（避免 fooOut[ 误命中）。
+our sub in-out-completions(Str $line, Int $pos, Int $count --> List) is export {
+    return () unless $count > 0;
+    my Int $at = $pos min $line.chars;
+    my Str $prefix = $line.substr(0, $at);
+    return () unless $prefix ~~ /(In|Out) '[' (\d*) $/;
+    my Str $kind    = ~$0;
+    my Str $digits  = ~$1;
+    my Int $start   = $/.from;
+    return () if $start > 0 && $prefix.substr($start - 1, 1) ~~ /\w/;
+
+    my Str $head = $prefix.substr(0, $start);
+    my Str $typed = $kind ~ '[' ~ $digits;
+    my @c;
+    for 1 .. $count -> $n {
+        my Str $ref = $kind ~ '[' ~ $n;
+        next unless $ref.starts-with($typed);
+        @c.push($head ~ $ref ~ ']');
+    }
+    @c.head(50).List
+}
+
 # autosuggestion 后缀：历史（近者优先）→ 补全候选。只取单行、且候选
 # 必须是当前行的真前缀（比当前行长）。空行不给建议。
 our sub suggest-suffix(Str $line, @history, @completions --> Str) is export {

@@ -18,7 +18,7 @@ Raku 源码直接求值，`!` 直接起进程——同一用户能做的事，Ra
 > CSV 方言 / describe / 补全增强见 [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md)，
 > 交互式子进程 TTY 直通见 [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)，
 > 输入中断与 SQL 补全形态见 [`docs/ADR-0008-input-interrupt-sql-forms.md`](docs/ADR-0008-input-interrupt-sql-forms.md)，
-> 34 份 ADR 的决策索引见 [`docs/ADR-INDEX.md`](docs/ADR-INDEX.md)，
+> 35 份 ADR 的决策索引见 [`docs/ADR-INDEX.md`](docs/ADR-INDEX.md)，
 全权限 shell 后的策略收敛见 [`docs/ADR-0020-policy-slim.md`](docs/ADR-0020-policy-slim.md)，
 求值引擎子进程见 [`docs/ADR-0021-eval-worker.md`](docs/ADR-0021-eval-worker.md)，
 会话快照见 [`docs/ADR-0022-session-snapshot.md`](docs/ADR-0022-session-snapshot.md)，
@@ -41,7 +41,7 @@ TTY 后台作业 API 见 [`docs/ADR-0031-job-control-api.md`](docs/ADR-0031-job-
 > **最新复核见 [`docs/AUDIT-2026-11-17.md`](docs/AUDIT-2026-11-17.md)**，
 > **完整使用手册见 [`docs/MANUAL.md`](docs/MANUAL.md)**。
 
-当前版本：**`0.100.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.101.0`**（以 `META6.json` 为准，`api = 3`）。
 本地复核：`bash tools/ci.sh`（套件 + 真终端两层，报告 `tmp/ci-report.txt`）；
 云端 CI 自动触发未启用，见 [`docs/CI.md`](docs/CI.md)。
 
@@ -809,8 +809,9 @@ t/01…t/50（有间隔）  语义、入口、shell 观感、数据层、分页�
 t/51 / t/52 / t/53    元数据护栏、全模块 require 冒烟、行尾护栏（双平台）
 t/54                  TTY 后台作业 API（bg-exec/fg/bg/bg-jobs，POSIX）
 t/55 / t/56           tail -f 跟随循环与交互契约（should-stop 驱动 + 真 PTY）
-t/57 / t/58 / t/59    交互手感：纯函数（模糊/建议/错误态标记）、字段渲染与
-                      动作（灰字/菜单/Ctrl-R）、真 PTY 冒烟（POSIX）
+t/57 / t/58 / t/59    交互手感：纯函数（模糊/建议/错误态标记、In/Out 引用）、
+                      字段渲染与动作（灰字/逐词接受/菜单/Ctrl-R）、真 PTY 冒烟（POSIX）
+t/60                  手感后续引擎侧集成：In/Out 引用补全、跨格声明消除命令误标
 tools/tty-check.py      真 TTY 交互自检（Linux/WSL；驱动 REPL + 嵌套子进程）
 tools/tty-termios-win.py Windows 控制台模式快照/恢复自查（真 ConPTY；无控制台时自动经 winpty 重启）
 tools/tty-cjk-win.py   Windows 中文输入自检（真 ConPTY：中文回显 / ls 中文目录 / say 中文，0.76.1）

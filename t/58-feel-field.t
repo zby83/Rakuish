@@ -1,6 +1,7 @@
 use Test;
 
-# 58-feel-field.t —— HlField 渲染管线与交互动作（0.100.0 / ADR-0034）
+# 58-feel-field.t —— HlField 渲染管线与交互动作（0.100.0 / ADR-0034；0.101.0 / ADR-0035）
+# 追加：逐词接受（V-283）、补全候选建议来源（V-284）。
 #
 # 不经 TTY：直接构造 input-class 字段 + 桩 provider，覆盖——
 #   · 灰字建议渲染（V-277）与宽度不变式（strip 后宽度 == display-width）
@@ -138,10 +139,44 @@ sub fresh-field(:$mask --> Any) {
     is $f.do-edit('complete-list'), '', '掩码输入无菜单';
 }
 
-# ── 7. 键绑定（V-277/V-279/V-281 接线）────────────────────────────
+# ── 7. 键绑定（V-277/V-279/V-281/V-283 接线）────────────────────────
 {
     my Int $n = bind-interaction-keys($cli);
-    ok $n >= 4, "交互键绑定成功（$n 个）";
+    ok $n >= 5, "交互键绑定成功（$n 个，含 Alt-CursorRight 逐词接受）";
+}
+
+# ── 8. 逐词接受建议（V-283 / ADR-0035）──────────────────────────────
+{
+    my $f = fresh-field;
+    $f.do-edit('insert-string', 'say hello wor');
+    $cli.add-history('say hello world again');
+    $f.visible-input-field-string;               # 刷新建议
+    $f.do-edit('accept-suggestion-word');
+    is $f.buffer.contents, 'say hello world',
+       '第一次 Alt-→ 吞前导空白+第一个词（ld → world）';
+    $f.visible-input-field-string;               # 重算剩余建议
+    $f.do-edit('accept-suggestion-word');
+    is $f.buffer.contents, 'say hello world again',
+       '第二次 Alt-→ 吞下一个词（ again）';
+    $f.visible-input-field-string;
+    $f.do-edit('accept-suggestion-word');
+    is $f.buffer.contents, 'say hello world again',
+       '无建议时 Alt-→ 不吞键';
+}
+
+# ── 9. 补全候选作为建议来源（V-284）──────────────────────────────────
+{
+    # 用独立 cli（桩 provider 对 op 给候选，且该行不在历史里）
+    my &gc = -> $l, $p { $l eq 'op' ?? ('open-data ', 'open-db ') !! () };
+    my &gm = -> $l { () };
+    my $c2 = make-cli(:get-completions(&gc), :get-marks(&gm));
+    my $f = $c2.input-class.new(:display-width($W), :field-start(0));
+    $f.do-edit('insert-string', 'op');
+    my $r = $f.visible-input-field-string;
+    ok $r.contains('en-data'), '历史无命中时退到补全候选做灰字建议';
+    is strip-ansi($r).chars, $W, '补全来源建议不破坏宽度不变式';
+    $f.do-edit('accept-suggestion');
+    is $f.buffer.contents, 'open-data ', '补全来源建议可整句接受';
 }
 
 done-testing;

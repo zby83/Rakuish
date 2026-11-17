@@ -33,6 +33,10 @@ my &GET-MARKS       = -> $line { () };         # 行 → (start,end,kind) 区间
 my &GET-HISTORY     = -> { () };               # → 历史条目（旧 → 新）
 my Str $PROMPT      = '';                      # 最近一次 prompt 文本（菜单重画用）
 my Str $SUGGEST     = '';                      # 当前灰字建议（render 刷新 / accept 消费）
+# 建议来源缓存（V-284）：(buf, pos) → 补全候选列表。补全 provider 可能扫盘 /
+# 引擎往返，同一行重绘反复调用代价大；内容一变就失效。
+my Str $SUG-CACHE-KEY = '';
+my List $SUG-CACHE-VAL = ().List;
 my Bool $SEARCH-ACTIVE = False;                # Ctrl-R 检索态（V-281）
 my Str $SEARCH-QUERY = '';                     # 检索查询串（首按存入，可为空）
 my Int  $SEARCH-DEPTH = 0;                     # 第几条匹配（1 = 最近）
@@ -275,7 +279,17 @@ my class HlField is Terminal::LineEditor::ScrollingSingleLineInput::ANSI {
         my Str $sug   = '';
         my Int $sug-w = 0;
         if $.insert-cursor.pos == $end && $last == $end {
+            # V-284：历史优先；历史无命中才查补全候选（provider 可能扫盘 /
+            # 引擎往返），并按 (buf, pos) 缓存到内容变化为止。
             my Str $suffix = suggest-suffix($buf, GET-HISTORY().List, ());
+            unless $suffix.chars {
+                my Str $key = $buf ~ "\x0" ~ $.insert-cursor.pos.Str;
+                if $key ne $SUG-CACHE-KEY {
+                    $SUG-CACHE-VAL = (try { GET-COMPLETIONS($buf, $.insert-cursor.pos).List } // ()).List;
+                    $SUG-CACHE-KEY = $key;
+                }
+                $suffix = suggest-suffix($buf, (), $SUG-CACHE-VAL);
+            }
             if $suffix.chars {
                 my Int $max-w = $avail - $shown-w;
                 for $suffix.comb -> $ch {
@@ -306,6 +320,22 @@ my class HlField is Terminal::LineEditor::ScrollingSingleLineInput::ANSI {
             return self.edit-insert-string($s);
         }
         self.edit-move-char-forward;
+    }
+
+    # ── 动作：逐词接受建议（V-283 / Alt-→）──────────────────────────
+    # 只吞建议的第一个「词」（连续非空白），剩余留在 $SUGGEST 供再按接下
+    # 一词；整句语义仍归 →/Ctrl-F。无建议时退化为 move-word-forward。
+    method edit-accept-suggestion-word(--> Bool) {
+        my Str $s = $SUGGEST;
+        unless $s.chars && $.insert-cursor.pos == $.insert-cursor.end {
+            return self.edit-move-word-forward;
+        }
+        # 吞掉前导空白 + 其后的第一个词：第二次 Alt-→ 不该停在分隔符上。
+        my Int $i = 0;
+        $i++ while $i < $s.chars && $s.substr($i, 1) ~~ /\s/;
+        $i++ while $i < $s.chars && $s.substr($i, 1) !~~ /\s/;
+        $SUGGEST = $s.substr($i) // '';
+        self.edit-insert-string($s.substr(0, $i));
     }
 
     # ── 动作：Ctrl-R 循环历史检索（V-281）────────────────────────────
@@ -558,10 +588,11 @@ sub bind-interaction-keys($cli --> Int) is export {
     return 0 unless $cli.defined && $cli.^can('bind-key');
     my Int $n = 0;
     my %binds = (
-        'CursorRight' => 'accept-suggestion',
-        'Ctrl-F'      => 'accept-suggestion',
-        'Ctrl-R'      => 'history-search',
-        'ShiftTab'    => 'complete-list',
+        'CursorRight'      => 'accept-suggestion',
+        'Ctrl-F'           => 'accept-suggestion',
+        'Alt-CursorRight'  => 'accept-suggestion-word',   # V-283 逐词接受
+        'Ctrl-R'           => 'history-search',
+        'ShiftTab'         => 'complete-list',
     );
     for %binds.kv -> $k, $v {
         try { $cli.bind-key($k, $v); $n++ }
