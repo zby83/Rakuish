@@ -1,10 +1,14 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.81.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.98.2）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
 > 使用说明见 [`docs/MANUAL.md`](docs/MANUAL.md)。
+>
+> 正文含 0.81 之前 Agent / Sandbox 时代的条款：Agent 线已随 0.81.0 整体删除
+> （ADR-0019），那些条款标了历史语境，**不作为现行契约**；现行契约看
+> 各节里带「当前」标注的条目与 `docs/ADR-INDEX.md` 的状态列。
 >
 > 方向依据：[ADR-0001](docs/ADR-0001-raku-native.md) · 原始设计：[DESIGN-RAKU-NATIVE.md](docs/DESIGN-RAKU-NATIVE.md)。
 > `META6.api` 为 `3`，与实际宣称一致。

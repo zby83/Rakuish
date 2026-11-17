@@ -134,7 +134,10 @@ $err-cap.unlink;
 
 # ── 五、Session：非 TTY 下即使 color=True 也不输出 ANSI ───────────
 # 这一条守的是 SPEC V-116：管道里的 stdout 只能是求值结果。
+# 显式 set-tty(False)：断言的是「非 TTY 代码路径」，不依赖宿主 stdout 形态
+# （Windows NUL 会把 $*OUT.t 误判成 True，见 Rakuish::Sys::Term）。
 my $cs = Rakuish::REPL::Session.new(:color(True));
+$cs.set-tty(False);
 my $rr = $cs.eval-line('ls');
 my Str $rendered = $cs.render($rr);
 nok $rendered.contains("\e["), '非 TTY：ls 结果不含 ANSI（即使 color=True）';
@@ -151,6 +154,7 @@ nok $cs.render($re).contains("\e["), '非 TTY：Out[n] 标签不含 ANSI';
 
 # ── 六、默认构造（未传 color）也必须是纯文本 ─────────────────────
 my $plain = Rakuish::REPL::Session.new;
+$plain.set-tty(False);
 my $pr = $plain.eval-line('ls');
 nok $plain.render($pr).contains("\e["), '默认 Session 不带颜色（安全的默认值）';
 nok $plain.color, '默认 color 为假（安全的默认值，别改成 True）';

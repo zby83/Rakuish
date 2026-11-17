@@ -117,6 +117,8 @@ my class Sink {
     ok $r.ok, '引擎流式格成功';
     ok $r.streamed, '终帧带回 streamed';
     is $r.rendered, '', '终帧 text 为空（不重放）';
+    is $p.render($r), '', '流式格 render 也不 dump Result 字段（0.98.2）';
+    nok $p.render($r).contains('ok:'), '流式格不出现 ok: 字段';
     like $sink.text, /L1/ & /L3/, '父进程在等待期间就打印了块';
 
     $p.set-stream-out(False);

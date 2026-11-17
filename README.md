@@ -18,7 +18,7 @@ Raku 源码直接求值，`!` 直接起进程——同一用户能做的事，Ra
 > CSV 方言 / describe / 补全增强见 [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md)，
 > 交互式子进程 TTY 直通见 [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)，
 > 输入中断与 SQL 补全形态见 [`docs/ADR-0008-input-interrupt-sql-forms.md`](docs/ADR-0008-input-interrupt-sql-forms.md)，
-> 31 份 ADR 的决策索引见 [`docs/ADR-INDEX.md`](docs/ADR-INDEX.md)，
+> 32 份 ADR 的决策索引见 [`docs/ADR-INDEX.md`](docs/ADR-INDEX.md)，
 全权限 shell 后的策略收敛见 [`docs/ADR-0020-policy-slim.md`](docs/ADR-0020-policy-slim.md)，
 求值引擎子进程见 [`docs/ADR-0021-eval-worker.md`](docs/ADR-0021-eval-worker.md)，
 会话快照见 [`docs/ADR-0022-session-snapshot.md`](docs/ADR-0022-session-snapshot.md)，
@@ -41,7 +41,7 @@ TTY 后台作业 API 见 [`docs/ADR-0031-job-control-api.md`](docs/ADR-0031-job-
 > **最新复核见 [`docs/AUDIT-2026-11-17.md`](docs/AUDIT-2026-11-17.md)**，
 > **完整使用手册见 [`docs/MANUAL.md`](docs/MANUAL.md)**。
 
-当前版本：**`0.98.1`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.98.2`**（以 `META6.json` 为准，`api = 3`）。
 本地复核：`bash tools/ci.sh`（套件 + 真终端两层，报告 `tmp/ci-report.txt`）；
 云端 CI 自动触发未启用，见 [`docs/CI.md`](docs/CI.md)。
 
@@ -59,6 +59,9 @@ rakuish --version
 运行期依赖：`JSON::Fast`、`Terminal::LineEditor`（REPL 行编辑/历史）、
 `Terminal::API`（0.72.4 起的宿主 termios 快照；原本是 LineEditor 的传递依赖，
 现在显式声明）。测试用 `Test`（Rakudo 自带）。
+
+> 无 TTY 的构建机 / 容器：`Terminal::API` 的上游测试会失败并中断安装，
+> 按 `docs/CI.md` §2.1 的顺序用 `--force-test --force-install` 先装依赖。
 
 ## 快速开始
 
@@ -799,8 +802,9 @@ lib/Rakuish/
   Eval/Proxy.rakumod   冒充 REPL::Session，让 Kernel 与审计不感知进程边界
   Snapshot.rakumod     会话快照：可序列化判定 / 捕获 / 原子落盘（0.84，ADR-0022）
   Incomplete.rakumod   纯 Raku 的多行续行判定
-t/01…53                语义、入口、shell 观感、数据层、分页、界面与计时、Parquet、类型持久/glob、模态/hints/插件、Cursor、CSV、SQL 补全、CSV 方言、describe/补全增强、嵌套 REPL、Ctrl-C、PTY 捕获与能力探测、`tty-exec` 期间 SIGINT 归属与 termios 快照、进程组交接、结果着色与输入行高亮、选项补全与 doc/目录栈/日志、内核与策略、Windows 控制台编码、命令表与格记账、展示包、统一审计、引擎子进程、会话快照、求值中断与真终端验收、`!` 流式/超时、rc/prompt/`set -o`、结构化管道、行尾护栏（双平台）
-t/51 / t/52            元数据护栏、全模块 require 冒烟
+t/01…t/50（有间隔）  语义、入口、shell 观感、数据层、分页、界面与计时、Parquet、类型持久/glob、模态/hints/插件、Cursor、CSV、SQL 补全、CSV 方言、describe/补全增强、嵌套 REPL、Ctrl-C、PTY 捕获与能力探测、`tty-exec` 期间 SIGINT 归属与 termios 快照、进程组交接、结果着色与输入行高亮、选项补全与 doc/目录栈/日志、内核与策略、Windows 控制台编码、命令表与格记账、展示包、统一审计、引擎子进程、会话快照、求值中断与真终端验收、`!` 流式/超时、rc/prompt/`set -o`、结构化管道
+t/51 / t/52 / t/53    元数据护栏、全模块 require 冒烟、行尾护栏（双平台）
+t/54                  TTY 后台作业 API（bg-exec/fg/bg/bg-jobs，POSIX）
 tools/tty-check.py      真 TTY 交互自检（Linux/WSL；驱动 REPL + 嵌套子进程）
 tools/tty-termios-win.py Windows 控制台模式快照/恢复自查（真 ConPTY；无控制台时自动经 winpty 重启）
 tools/tty-cjk-win.py   Windows 中文输入自检（真 ConPTY：中文回显 / ls 中文目录 / say 中文，0.76.1）
@@ -812,10 +816,14 @@ tools/ctrl-c-win.py    同上，Windows 真 ConPTY 版（无控制台时自动�
 
 ```bash
 raku -Ilib t/01-sys-fs.t            # 单文件
-bash tools/run-all.sh               # 全套（退出码 = 是否有问题）
+bash tools/run-all.sh               # 首选全套入口（退出码 = 是否有问题）
 python3 tools/tty-check.py          # 真 TTY 交互自检（需 Linux/WSL + python3）
 python3 tools/tty-termios-win.py    # Windows 控制台模式自查（真 ConPTY，需 winpty 兜底）
 ```
+
+`tools/run-all.sh` 是全量测试的首选入口（Linux / WSL 原生；Windows 在
+Git Bash / WSL 下跑）。`prove6 -Ilib t` 仅在显式安装了 prove6 时作为备选；
+逐文件 `raku -Ilib t/xx.t` 是可移植的最小方式。
 
 Windows 与 Linux 都跑同一套断言。Windows 侧的部分差异是**如实反映**而非缺陷：
 符号链接创建需要权限（对应用例 SKIP），`IO::Path.modified` 可能返回 1969 年假值，

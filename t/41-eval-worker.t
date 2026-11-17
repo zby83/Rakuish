@@ -294,5 +294,20 @@ nok $client.cwd.contains("\n"), 'ready 的 cwd 是单行（协议按行切帧）
     $c.shutdown;
 }
 
+# ── ⑦ 安静成功格不 dump Result 字段（0.98.2，Proxy.render 只信 rendered）─
+# cd / mkdir 这类 shell 命令 out=''、value 不展示，引擎 rendered=''。
+# 0.97.1 之前 Proxy.render 对空串 fallback 到 render('text')，
+# 屏幕上会多出 "ok: true / op: mkdir / code: 0"。
+{
+    my $c = Rakuish::Eval::Client.new(:lib($libdir));
+    $c.start;
+    my $px = Rakuish::Eval::Proxy.new(:client($c));
+    my $r = $px.eval-line('mkdir tmp/r41-' ~ $*PID ~ '-' ~ now.Int);
+    is $px.render($r), '', '安静成功格渲染为空串（不 dump ok/op/code）';
+    nok $px.render($r).contains('ok:'), '安静成功不出现 ok: 字段';
+    nok $px.render($r).contains('op:'), '安静成功不出现 op: 字段';
+    $c.shutdown;
+}
+
 $client.shutdown;
 done-testing;

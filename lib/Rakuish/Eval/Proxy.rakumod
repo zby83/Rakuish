@@ -191,13 +191,14 @@ method !revive($ex, Bool :$interrupted = False --> Result) {
 }
 
 method render(Result $r --> Str) {
-    # 引擎已经把最终文本算好并放在 rendered 里。注意 rendered='' 有两种
-    # 含义：op=more/exit/skip 是「本格刻意不展示」（续行只给 ··· 提示符），
-    # 而通信失败兜底那种 Result 才是「压根没渲染」。后者要 fallback 到 text，
-    # 前者绝不能 fallback —— 否则续行会把 Result 的 ok/op/code 字段 dump
-    # 到屏幕上（一串 ok: true / op: more / code: 0，观感极差，且已有人踩到）。
-    return '' if $r.op eq 'more' | 'exit' | 'skip';
-    $r.rendered.chars ?? $r.rendered !! $r.render('text');
+    # 0.98.2：只信引擎算好的 rendered —— 空串就是「刻意不展示」，不再
+    # fallback 到 render('text')。0.74～0.97.1 那个回退把 ok/op/code 字段
+    # dump 到屏幕：续行（op=more）踩过、`!` 流式（streamed=True、out 已
+    # 实时输出）踩过、cd / mkdir 这类安静成功（out=''）也踩过。「没渲染」
+    # 的情形已不存在：通信失败与引擎重启的兜底 Result 自带非空 rendered
+    # （见 eval-line 的 CATCH 与 !revive），只有引擎回传的文本才是展示
+    # 事实来源。0.97.1 用 more/exit/skip 白名单挡了一类，这里把口子收完。
+    $r.rendered
 }
 
 method completions(Str $line, Int $pos --> List) {

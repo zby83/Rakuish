@@ -1,10 +1,10 @@
-# ADR 决策索引（0.98.1）
+# ADR 决策索引（0.98.2）
 
-> **本文件是仓库内 31 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
+> **本文件是仓库内 32 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
 > 逐条理由看各 ADR 原文。资料库另有一篇《Rakuish 0.80.0 状态与决策索引》，
 > 它是外部分析文档，**不作为仓库真值源**。
 >
-> 更新：2026-11-17 · 版本：0.98.1 · 条目数：31
+> 更新：2026-11-17 · 版本：0.98.2 · 条目数：32
 
 ## 1. 决策总表
 
@@ -41,6 +41,7 @@
 | [0029](ADR-0029-zip-join-tee.md) | 两条流：`zip` / `join` / `tee` | 0.94.0 | **Accepted** | `zip` 按位置（默认短、`:longest` 补齐）；`join` 是 hash join（右表物化、左表惰性），`:how` 四档但**默认 left**（与 `Table.join` 一致）；`tee` 是 Unix 语义（写文件 + 透传），路径过会话 root，格式与 `exec` 共用。列命名只有 `Table.join-columns` 一份 |
 | [0030](ADR-0030-interleave-append.md) | 按顺序收拢两条流：`interleave` / `append` | 0.95.0 | **Accepted** | `interleave` 交替（默认吐完长侧、`:shortest` 取短）；`append` 首尾接（同构契约，左读完才碰右）。两者每行原样、**不改列名**，不调用 `Table.join-columns`（那是合成一行时用的） |
 | [0031](ADR-0031-job-control-api.md) | MoarVM 下的作业控制 API | 0.96.0 | **Accepted** | `bg-exec` / `bg-jobs` / `fg` / `bg` 是**普通 Raku 函数**，不碰 V-901；作业表建在父进程（引擎重启不丢孤儿），DSL 经 job 帧转过去；复用 ADR-0010 原语 + `wait-state`(WUNTRACED)/`signal-group`；Ctrl-Z 时 fg 归还前台不卡死；POSIX-only |
+| [0032](ADR-0032-exit-linger-and-render-contract.md) | 退出残留线程消解与展示契约收口 | 0.98.2 | **Accepted** | linger guard（看门狗 `trap '' HUP` + 父子核验 + `kill -9`，退出码仍 `exit(N)`）；`Proxy.render` 只信 `rendered`（空串=刻意不展示，不再 dump 字段）；Windows NUL 的 `$*OUT.t` 误判改 CSBI 探真控制台 |
 
 ## 2. 决策演变链
 
@@ -63,6 +64,7 @@
 | 0.94.0 | 同一清单的优先级 3 之后 | `zip` / `join` / `tee`（ADR-0029） | 两条流的合并与落地：字典连接、按位对齐、边流边存 |
 | 0.95.0 | 两条流的收尾 | `interleave` / `append`（ADR-0030） | 交替与首尾接：不合成行、不改列名，收拢而非配对 |
 | 0.96.0 | 「只用 MoarVM 能否做作业控制」重开 ADR-0010 | B 档：`bg-exec`/`bg-jobs`/`fg`/`bg`（ADR-0031） | 纠正前提：ADR-0010 本就是 MoarVM 实测；障碍是 V-901 + 双进程架构，不是运行时。作业表落父进程，Ctrl-Z 不再卡死 REPL |
+| 0.98.2 | 复核报告 P0/P1 修复集 | linger guard + 展示契约收口 + Windows NUL TTY 判定（ADR-0032） | 退出残留线程用看门狗消解（不绕开 `exit()`）；`Proxy.render` 只信 `rendered`；`$*OUT.t` 的 NUL 误判改 CSBI 探测 |
 
 ## 3. 一次「品类变更」的补登记（0.80.1）
 

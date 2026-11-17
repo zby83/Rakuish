@@ -1,7 +1,7 @@
 # Rakuish 交接文档
 
-- **版本**：`0.98.1`（API v3）
-- **日期**：2026-11-16
+- **版本**：`0.98.2`（API v3）
+- **日期**：2026-11-17
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → ~~ADR-0002（Agent 服务，**已撤销**）~~ → [`docs/ADR-0019-local-full-privilege-shell.md`](docs/ADR-0019-local-full-privilege-shell.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
 
@@ -28,23 +28,26 @@ Rakuish 是一个 **Raku 原生的命令、脚本与数据环境**：
 git clone <repo>
 cd rakuish
 raku -Ilib t/01-sys-fs.t     # 单文件
-bash tools/run-all.sh        # Linux / WSL 全套
+bash tools/run-all.sh        # Linux / WSL 全套（首选入口）
 bash tools/ci.sh             # 平台无关 CI 入口 → tmp/ci-report.txt
 zef install . --force-install
-rakuish --version            # 0.98.1
-git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.98.1
+rakuish --version            # 0.98.2
+git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.98.2
 ```
+
+无 TTY 的构建机：`Terminal::API` 上游测试会中断 `zef install .`，按
+`docs/CI.md` §2.1 先 `--force-test --force-install` 装依赖再装本包。
 
 | 项 | 当前值 |
 |---|---|
-| Windows 测试 | 48 个文件 / 2182 条断言（t/43 在该平台 skip 12 条）+ `console=pass` |
-| Linux 测试 | WSL `bash tools/ci.sh` 48 文件 / 2182 断言，`not ok` = 0，`console=pass` |
+| Windows 测试 | 50 个文件 / 2300 条断言（t/43 在该平台 skip 12 条）+ `console=pass` |
+| Linux 测试 | WSL `bash tools/ci.sh` 50 文件 / 2300 断言，`not ok` = 0，`console=pass` |
 | `META6.api` | 3 |
 | 模块 provides | 36 |
 | 入口 | `bin/rakuish`（唯一） |
 | 可选依赖 | `DB::DuckDB`、`DB::SQLite` |
 | 核心依赖 | `JSON::Fast`、`Terminal::LineEditor`、`Terminal::API` |
-| 最新 tag | `v0.98.1`（跨行高亮 + 大文件 head/tail 流式读；0.97.1 修续行格误 dump Result 字段；0.97.2 让可选 DuckDB 缺失时 t/25 skip；0.98.0 新 DSL 命令登记进帮助/Tab/hints；0.98.1 文档数字与补全说明订正） |
+| 最新 tag | `v0.98.2`（t/30 干净退出契约修复：退出残留线程 linger guard；Proxy.render 空文本不再 dump 字段；Windows NUL 的 TTY 误判修正；文档版本/测试地图同步） |
 | CI | `tools/ci.sh` 双平台实测；**云端自动触发未启用**（`docs/CI.md`） |
 
 **安装时如果 precomp 或 `rakuish.exe` 被锁**：先结束残留 `rakuish` / `rakudo`
@@ -392,7 +395,7 @@ Parser → AST → Executor → Builtin
   `t/18` 另含 0.69.1 失败格 stderr 回归；
 - `t/51` provides/版本、`t/52` 全模块加载。
 - `tools/ci.sh`（可复核的 CI 入口）、`docs/CI.md`（CI 状态与启用配方）、
-  `docs/ADR-INDEX.md`（29 份 ADR 的仓库内决策索引与品类变更登记）
+  `docs/ADR-INDEX.md`（32 份 ADR 的仓库内决策索引与品类变更登记）
   均为 0.80.1 新增；**云端自动触发未启用**，见 `docs/CI.md`。
 
 ---

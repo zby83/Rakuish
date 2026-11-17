@@ -31,7 +31,41 @@ use Rakuish::Audit;          # 0.80：每次操作一条的统一审计
 use Terminal::LineEditor;
 use Terminal::LineEditor::RawTerminalInput;
 
-my constant FALLBACK_VERSION = '0.98.1';   # 与 META6.json 同步（t/51 守护）
+# 0.98.2：退出后的残留线程消解（linger guard，POSIX-only）。
+#
+# 现象：退出调用完成后，行编辑器的输入解析线程偶发卡在 9p 文件 RPC
+# （WSL /mnt/c 检出）里，进程最后一步「变 zombie」迟迟完不成 —— 外部
+# waitpid 不返回，t/30 契约 5（干净退出 rc=0）因此挂住。逐帧插桩证明
+# 所有收尾（END 块、history 落盘、VM teardown）都已完成、退出码也已按
+# exit(N) 记账；只是残留线程咽不下最后一口气。外部 kill -9 实测 0.1s
+# 收割，且 waitpid 报告的仍是 exit(N) 的退出码（不是信号码）—— 因为
+# do_exit 记账在前。对输入时序极敏感（换一个轮询写法就能翻转）。
+#
+# 处置：退出前起一个看门狗子进程，0.5s 后核验「我是否还是它的父进程」：
+# 不是 → 进程已正常回收，什么都不做；是 → kill -9 消解残留线程。
+# 正常路径只多一次 sh spawn（毫秒级），退出码语义不变；Windows 无此现象。
+# 详见 docs/PROBE-2026-11-17-exit-teardown-9p.md。
+sub arm-linger-guard(--> Nil) {
+    return if $*DISTRO.is-win;
+    my Str $script = q:to/SH/;
+        trap '' HUP
+        PP=$PPID
+        sleep 0.5
+        CUR=$(ps -o ppid= -p $$ 2>/dev/null | tr -d ' ')
+        [ "$CUR" = "$PP" ] && kill -9 $PP 2>/dev/null
+        exit 0
+        SH
+    try {
+        my $wd = Proc::Async.new('sh', '-c', $script);
+        $wd.stdout.tap(-> | {});
+        $wd.stderr.tap(-> | {});
+        $wd.start;
+        True;
+    };
+    Nil
+}
+
+my constant FALLBACK_VERSION = '0.98.2';   # 与 META6.json 同步（t/51 守护）
 
 # 0.80.0：**默认开启**的统一审计。落盘路径按
 #   RAKUISH_AUDIT 环境变量 → $*HOME/.rakuish/audit.jsonl → 纯内存（都不可用时）
@@ -280,10 +314,10 @@ if @a.elems {
                 exit 2;
             }
             my $sess = Rakuish::REPL::Session.new(
-                :color(color-mode('auto', :tty(so try { $*OUT.t }))));
+                :color(color-mode('auto', :tty(Rakuish::Sys::Term::stdout-is-console()))));
             # 0.90.0：stdout 是终端时 `!` 边跑边出；管道 / 测试保持「收完再出」，
             # 免得把 `Result.out` 契约和断言一起改掉。
-            $sess.set-stream-out(so try { $*OUT.t });
+            $sess.set-stream-out(Rakuish::Sys::Term::stdout-is-console());
             run-start-hooks($sess);
             my $kernel = make-kernel($sess);
             my $r = $kernel.execute(
@@ -319,10 +353,10 @@ if @a.elems {
             }
             @*ARGS = @a.skip(1);
             my $sess = Rakuish::REPL::Session.new(
-                :color(color-mode('auto', :tty(so try { $*OUT.t }))));
+                :color(color-mode('auto', :tty(Rakuish::Sys::Term::stdout-is-console()))));
             # 0.90.0：stdout 是终端时 `!` 边跑边出；管道 / 测试保持「收完再出」，
             # 免得把 `Result.out` 契约和断言一起改掉。
-            $sess.set-stream-out(so try { $*OUT.t });
+            $sess.set-stream-out(Rakuish::Sys::Term::stdout-is-console());
             run-start-hooks($sess);
             my $kernel = make-kernel($sess);
             my $r = $kernel.execute(
@@ -343,7 +377,7 @@ if @a.elems {
 # ── 交互式 REPL ─────────────────────────────────────────────────────
 # 管道下不打印 banner / prompt，保证 stdout 只有求值结果（SPEC V-116）。
 my Bool $tty     = so try { $*IN.t };
-my Bool $tty-out = so try { $*OUT.t };
+my Bool $tty-out = Rakuish::Sys::Term::stdout-is-console();
 
 # 0.83.0 / ADR-0021：交互式 REPL 的**求值引擎跑在子进程**里。
 #
@@ -632,4 +666,5 @@ loop {
 if $cli.defined && $history-file.defined {
     try { $cli.save-history($history-file.Str) };
 }
+arm-linger-guard();
 exit $sess.exit-code;

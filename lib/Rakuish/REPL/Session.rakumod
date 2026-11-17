@@ -17,6 +17,7 @@ unit class Rakuish::REPL::Session;
 # 见 key-bindings() / handle-key()。本对象**不提供文件 / 进程的旁路**。
 
 use Rakuish::Sys;
+use Rakuish::Sys::Term;   # 0.98.2：stdout-is-console（Windows NUL 误判修正）
 use Rakuish::Result;
 use Rakuish::Command;
 use Rakuish::DSL;
@@ -160,8 +161,9 @@ has %!hinted;                   # hints 去重：同一首词只提示一次
 submethod TWEAK() {
     # 进程内构造（管道 / -e / 测试）就按自己的 stdout 判定；引擎里由
     # `set-tty` 覆盖成父进程的结论（见 Server 的 eval 分支）。
-    $!tty = so try { $*OUT.t };
-    $!live-out = so try { $*OUT.t };
+    # 0.98.2：不用 `$*OUT.t` —— Windows 上它对 NUL 误报 True（见 Term）。
+    $!tty = Rakuish::Sys::Term::stdout-is-console();
+    $!live-out = Rakuish::Sys::Term::stdout-is-console();
     unless $!sys.defined {
         # REPL/脚本是可信的本地环境：默认 root 是文件系统根，而不是启动 cwd。
         # 否则用户连 `cd ..` / 读绝对路径都做不到；Agent 入口仍要求显式 root。

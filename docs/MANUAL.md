@@ -46,6 +46,9 @@ rakuish --version
 - 核心依赖：`JSON::Fast`、`Terminal::LineEditor`、`Terminal::API`
 - 可选：`DB::DuckDB`（分析引擎）、`DB::SQLite`（事务型小库）
 
+无 TTY 的构建机 / 容器：`Terminal::API` 的上游测试会失败并中断 `zef install .`，
+先按 `CI.md` §2.1 用 `--force-test --force-install` 装依赖，再装本包。
+
 源码运行：
 
 ```bash
