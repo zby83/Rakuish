@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.98.2）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.101.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -70,7 +70,9 @@
 调用（V-127），这是**命令别名层**，不是第三套语法；带 Raku 表达式或复杂引号的
 输入仍交回 Raku。
 
-**V-122**：`%foo<a>` / `%STORE{...}` 是 Raku 哈希访问，不是魔法命令。
+**V-122**：`%foo<a>` / `%STATE{...}` 是 Raku 哈希访问，不是魔法命令。
+（`%STATE` 是跨格变量的底层哈希，可直接读写；v2 时代的 `%STORE` / `%RC`
+已随 0.34.0 删除，`%STORE` 现在会报「未声明变量」。）
 V3 没有 `kind-of` 的 `%` 分支、没有 magic handler、没有 magic help 表。
 
 **V-123**：`!` 的分词只处理空格与引号；`$()`、反引号、`;`、`|`、`>`、`*`、`&&`、
@@ -1825,6 +1827,23 @@ ADR-0034 §4 五项后续落地四项；第五项（鱼式模态增量搜索 + T
 已知，不标红。只消除误报，不把任意名字当命令补进表；判定在引擎内完成，
 走既有 `error-marks` RPC，无新增往返。
 
+## 3.27 结果渲染的 junction 边界（V-287，0.101.1 / 审计发现）
+
+**V-287**：junction（`1|2` / `any(...)` / `all(...)`）是合法 Raku 值，
+REPL 必须能承载，**不得崩在结果构造或渲染层**（0.101.0 及之前会崩）：
+
+- `Result.value` 类型是 **`Mu`**（不是 `Any`）——`Junction` 是 `Mu` 的
+  子类型、不是 `Any` 的子类型，用 `Any` 会在 `Result.new` 处抛 Type check。
+- 「有没有值」用 `Result.value-defined`（junction 恒 True）；**不用**
+  `.defined`（对 junction 会 autothread，在布尔上下文 splat）。
+- 三种渲染格式（text / json / markdown）与 `Session.render` 都把 junction
+  显示为它的 `.raku`（`any(1, 2)`）；`_` / `Out[n]` 里**保留 junction
+  原对象**，不降级成字符串。
+- 检测必须在**调用点**做：Raku 对 junction 参数会逐分支调用函数体，
+  函数内部看到的已是分支值（`$v.WHAT` 是 `Int` 而非 `Junction`），
+  `$v ~~ Junction` / `.isa` 在函数内一律失效；只有 `$v.WHAT === Junction`
+  在调用点才可靠。
+
 ---
 
 ## 4. Sys API（V-20x）
@@ -2006,4 +2025,7 @@ try-op / timed / help / recent`。
 - `t/60`：手感后续清单引擎侧集成（V-285 / V-286）：真实 `@!out` 历史喂
   `Session.completions` 的 `In[`/`Out[` 引用补全（含边界与上限）、跨格
   `sub`/`my` 声明消除命令误标（真未知命令仍标红）。
+- `t/61`：junction 结果契约（V-287）：Result 能装 `1|2`、`value-defined`、
+  text/json/markdown/to-hash 均渲染为 `any(...)`、Session 求值与 `_`/`Out[n]`
+  保留原对象、普通标量渲染不变。
 - 每个条款有对应断言；正向（必须含 Y）与反向（不得含 X）成对出现。

@@ -38,6 +38,9 @@ sub norm-path(Str $s --> Str) { $s.subst('\\', '/', :g) }
 # Result → to-hash（Result 的 value 再递归）；其余对象兜底成 Str。
 # 该函数导出给 Agent 等其他“需要纯 JSON 值”的边界复用。
 our sub json-value($v) is export {
+    # ⚠ junction（`1|2`）不能在**函数内部**检测：Raku 会把 junction 参数
+    # 逐分支喂进来，这里看到的已是 Int 之类的分支。调用方负责先转成
+    # `.raku` 字符串（见 render-text / render-markdown / Result.to-hash）。
     return Nil unless $v.defined;
 
     given $v {
@@ -66,7 +69,15 @@ our sub json-value($v) is export {
         my %h = $v.to-hash;
         if $v.^can('value') {
             my $nested = $v.value;
-            %h<value> = json-value($nested) if $nested.defined;
+            # junction 必须先转字符串：传进 json-value 会被逐分支分发，
+            # 而 `.defined` 也会 autothread。to-hash 已经转好，这里只是
+            # 兜住「有 value 方法但 to-hash 不含该项」的实现。
+            if $nested.WHAT === Junction {
+                %h<value> = $nested.raku;
+            }
+            elsif $nested.defined {
+                %h<value> = json-value($nested);
+            }
         }
         my %out;
         for %h.keys.sort({ .Str }) -> $k {
@@ -84,6 +95,7 @@ our sub json-value($v) is export {
 
 # ── 结构化值 → 人读文本 ─────────────────────────────────────────────
 sub text-value($v, Int $indent = 0 --> Str) {
+    # 同 json-value：junction 由调用点转字符串，函数内检测不到。
     return '' unless $v.defined;
     my Str $pad = ' ' x $indent;
 
@@ -141,9 +153,12 @@ sub render-text($r, *%_ --> Str) {
         @lines.push('err:');
         @lines.push($r.err.chomp);
     }
-    if $r.value.defined {
+    if $r.value-defined {
         @lines.push('value:');
-        @lines.push(text-value($r.value));
+        # junction 必须在**调用点**转字符串：Raku 会把 junction 参数逐分支
+        # 喂给函数体，函数内部看到的已是 Int 之类的分支，检测不到 Junction。
+        my $v = $r.value;
+        @lines.push($v.WHAT === Junction ?? $v.raku !! text-value($v));
     }
 
     @lines.join("\n");
@@ -154,6 +169,7 @@ sub render-text($r, *%_ --> Str) {
 # 同一结果渲染两次可能出现不同的键序，diff / 审计 / 测试都会抖。
 # 这里用 JSON::Fast 只负责标量转义，容器自己按 key 排序输出。
 sub json-text($v, Bool :$pretty = False, Int :$depth = 0 --> Str) {
+    # 同 json-value：junction 由调用点（Result.to-hash）先转字符串。
     return 'null' unless $v.defined;
 
     if $v ~~ Associative {
@@ -228,9 +244,11 @@ sub render-markdown($r, *%_ --> Str) {
     if $r.err.chars {
         @l.push('', '## stderr', '', fence($r.err.chomp, 'text'));
     }
-    if $r.value.defined {
+    if $r.value-defined {
+        my $v = $r.value;
+        my $safe = $v.WHAT === Junction ?? $v.raku !! $v;
         @l.push('', '## value', '',
-                fence(markdown-value($r.value), markdown-value-lang($r.value)));
+                fence(markdown-value($safe), markdown-value-lang($safe)));
     }
 
     @l.join("\n");

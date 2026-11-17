@@ -7,7 +7,7 @@ unit class Rakuish::REPL::Session;
 #   · 其余全部（含 `%` 开头）        → Raku 表达式，直接 EVAL
 #
 # 明确**不做**的事（这是 Phase 3 的产品决策，别再加回来）：
-#   · 没有 %magic 分流：`%STORE{...}` / `%RC<...>` 就是 Raku 哈希访问；
+#   · 没有 %magic 分流：`%STATE{...}` 就是 Raku 哈希访问（v2 的 %STORE / %RC 已删）；
 #   · 没有 auto-shell：Raku 求值失败就是失败，不偷偷转交外部程序；
 #   · 没有反引号 shellq / 管道 / 重定向 / 变量展开 / glob 展开；
 #   · 求值器自带，不复用 v2 的 eval-cell（它内置 expand-backticks）。
@@ -1546,8 +1546,11 @@ method render(Result $r --> Str) {
     my Bool $value-op = $r.op eq 'eval' || ($r.op (elem) $shell-ops);
     my Bool $shell-op = ($r.op (elem) $shell-ops);
     my Bool $shell-value = $r.op eq 'ls' && $r.out.chars == 0;
-    if $r.ok && $r.value.defined && $value-op && (!$shell-op || $shell-value) {
+    if $r.ok && $r.value-defined && $value-op && (!$shell-op || $shell-value) {
         my $v = $r.value;
+        # junction 不能进 fmt / smartmatch：Raku 会把参数逐分支喂给函数体。
+        # 展示用它自己的 `.raku`（`any(1, 2)`），`_` / `Out[n]` 里仍是原对象。
+        $v = $v.raku if $v.WHAT === Junction;
         if $v ~~ Result {
             @lines.push($v.display);
         }

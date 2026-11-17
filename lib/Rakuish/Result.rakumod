@@ -84,7 +84,10 @@ class WriteResult is export {
 class Result is export {
     has Bool $.ok is required;
     has Int  $.code = 0;
-    has Any  $.value;
+    # 0.101.1：`Mu` 而不是 `Any` —— Raku 的 junction（`1|2` / `any(...)`）
+    # 是 Mu 的子类型、不是 Any 的子类型，用 Any 会让合法表达式的求值**崩在
+    # Result 构造处**（真机审计发现）。取值语义见 `value-defined`。
+    has Mu   $.value;
     has Str  $.out  = '';
     has Str  $.err  = '';
     has Str  $.op   = '';
@@ -102,9 +105,21 @@ class Result is export {
     method Bool(--> Bool) { $!ok }                 # Raku 的 && / || 直接可用
     method lines(--> List) { $!out.lines.List }
 
+    # 「有没有值」不能用 `$!value.defined`：junction（`1|2`）的 `.defined`
+    # 会逐分支求值、在布尔上下文里 splat 并抛异常。junction 本身就是值。
+    method value-defined(--> Bool) {
+        # `~~ Junction` / `.isa` 都会对 junction 逐分支求值（autothread），
+        # 只有比对类型对象本身才不会。
+        return True if $!value.WHAT === Junction;
+        $!value.defined;
+    }
+
     method to-hash(--> Hash) {
         my %h = ok => $!ok, code => $!code, out => $!out, err => $!err;
-        %h<value>   = $!value   if $!value.defined;
+        # 结构化出口里 junction 转成 `.raku` 字符串：它不是可 JSON 化的
+        # 标量，而任何渲染函数收到 junction 参数都会被 Raku 逐分支调用。
+        %h<value> = $!value.WHAT === Junction ?? $!value.raku !! $!value
+            if self.value-defined;
         %h<op>      = $!op      if $!op.chars;
         %h<elapsed> = ~$!elapsed if $!elapsed.defined;
         %h<streamed> = True if $!streamed;

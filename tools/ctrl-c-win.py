@@ -266,6 +266,12 @@ def run_scenario():
             res["tail"] = p.text()[-800:]
             return res
 
+        # prompt 打印 ≠ 行编辑器可接收输入：read-input 进入 raw mode 后还要
+        # await DSR / 终端尺寸探测，`react whenever` 建立前到达的按键会丢
+        # （整行变空行 → 快照从未写出 → state_survived 假失败）。
+        # 真机实测：不等则 4 次里 3 次失败；留出建立时间后稳定。
+        p.settle(1.0, 10)
+
         def send(line, quiet=1.2):
             """发一行并等它收尾（回显 + 求值 + 重绘都结束）。"""
             p.type_line(line, 0.5)

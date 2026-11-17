@@ -55,6 +55,13 @@ def run_scenario():
             res["tail"] = t.text()[-800:]
             return res
 
+        # prompt 打印 ≠ 行编辑器可接收输入：read-input 进入 raw mode 后还要
+        # await detect-cursor-pos / detect-terminal-size，`react whenever` 建立
+        # 之前到达的按键会丢。整行丢失时首格变成空行，后续 `say $keep` 报
+        # 未声明，快照从未写出 —— 表现出来就是「50% 概率 state_survived=False」。
+        # 这一步给事件循环留出建立时间（真机实测：不等则 6 次里 3 次失败）。
+        t.settle(1.0, 10)
+
         t.send("my $keep = 99")
         res["steps"]["baseline"] = "99" in t.send("say $keep")
 

@@ -144,6 +144,11 @@ def check():
         if "中文目录".encode("utf-8") in p.raw:
             passes += 1
             print("PASS  中文在输入行正常回显")
+        elif os.environ.get(RELAUNCH_ENV):
+            # winpty 降级路径：它自己做 UTF-8 ↔ 控制台码页转换，回显字节
+            # 不保证仍是 UTF-8（但命令能正确送达 —— 下面 ls 会证明）。
+            # 这一条只有真控制台才能判定，降级下记 skip，不冒充失败。
+            print("SKIP  winpty 降级：回显经 winpty 转码，不判定（真控制台下才有效）")
         else:
             fails.append("输入行没有回显中文（码页没切到 UTF-8？）")
 
