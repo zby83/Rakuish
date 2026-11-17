@@ -31,6 +31,11 @@ sub cells($x, Str $col) {
     my $t = $x ~~ Rakuish::Data::Stream ?? $x.table !! $x;
     $t.get($col).List;
 }
+# 缺列的地方归一成可见字符串：直接把 Nil / Any 放进 is 的操作数会让
+# Test 在生成诊断时字符串化它们，刷一屏 uninitialized warning（zef 里尤其脏）。
+sub shown($x, Str $col) {
+    cells($x, $col).map({ $_.defined ?? $_.Str !! '<nil>' }).List;
+}
 
 my $L = s("k,v\na,1\nb,2\nc,3");
 my $R = s("k,w\nA,X\nB,Y");
@@ -41,9 +46,9 @@ my $R = s("k,w\nA,X\nB,Y");
     is $z.count, 5, 'interleave：默认吐完长侧（3+2=5，不丢记录）';
     is cells($z, 'k').List, ('a', 'A', 'b', 'B', 'c'),
         'interleave：严格按位置交替';
-    is cells($z, 'v').List, ('1', Nil, '2', Nil, '3'),
+    is shown($z, 'v'), ('1', '<nil>', '2', '<nil>', '3'),
         'interleave：每行保持自己的列（右行没有 v）';
-    is cells($z, 'w').List, (Nil, 'X', Nil, 'Y', Nil),
+    is shown($z, 'w'), ('<nil>', 'X', '<nil>', 'Y', '<nil>'),
         'interleave：右行列也不被搬走';
     is $z.table.columns.List, <k v w>,
         'interleave：列取两侧并集、同名 k 不改名（与 zip 不同）';
@@ -55,8 +60,8 @@ my $R = s("k,w\nA,X\nB,Y");
 
     # 等长时两种口径一致
     my $eq = s("n\n1\n2").interleave(s("m\n3\n4"));
-    is cells($eq, 'n').List, ('1', Nil, '2', Nil), 'interleave：等长时先左后右';
-    is cells($eq, 'm').List, (Nil, '3', Nil, '4'), 'interleave：等长时右侧跟着交替';
+    is shown($eq, 'n'), ('1', '<nil>', '2', '<nil>'), 'interleave：等长时先左后右';
+    is shown($eq, 'm'), ('<nil>', '3', '<nil>', '4'), 'interleave：等长时右侧跟着交替';
 
     # 右表可以是 Table / 记录列表
     my $tb = Rakuish::Data::Table.from-rows([{ k => 'Z', w => 9 }]);
