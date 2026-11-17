@@ -100,6 +100,41 @@ is out('tail -n 2 huge.txt'), 'line119999' ~ "\n" ~ 'line120000',
 my $big-read = $s.eval-line('read huge.txt');
 nok $big-read.ok, 'read：整份读超大文件仍失败（保护不删）';
 like $big-read.err, /'read-lines'/, 'read：超限错误给出 read-lines 出路';
+
+# 0.99.0：tail -f 的解析与路由（跟随循环本身在 t/55，这里只验命令层）。
+# mock job-dispatch：记录路由参数，返回一个假的跟随结果。
+{
+    my @route;
+    my $sys2 = Rakuish::Sys.new(:root($base), :cwd($base));
+    my $s2 = Rakuish::REPL::Session.new(:sys($sys2));
+    $sys2.job-dispatch = -> Str $op, *@a {
+        @route.push([$op, |@a.map(*.Str)]);
+        Rakuish::Result::Result.new(:ok, :code(130), :op('tail'),
+            :out('已停止跟随（Ctrl-C）· 输出 0 行'));
+    };
+    my Str $r1 = $s2.render($s2.eval-line('tail -f a.txt'));
+    is-deeply @route[0].List, ('tail-follow', 'a.txt', '10').List,
+        'tail -f 路由为 tail-follow（默认 10 行）';
+    like $r1, /'已停止跟随'/, '跟随结果的摘要正常渲染';
+
+    @route = ();
+    $s2.render($s2.eval-line('tail -5f a.txt'));
+    is-deeply @route[0].List, ('tail-follow', 'a.txt', '5').List,
+        'tail -5f 解析紧凑计数 + 跟随';
+
+    @route = ();
+    $s2.render($s2.eval-line('tail --follow -n 3 a.txt'));
+    is-deeply @route[0].List, ('tail-follow', 'a.txt', '3').List,
+        'tail --follow -n 3 解析长短两种选项';
+
+    @route = ();
+    my $rh = $s2.eval-line('head -f a.txt');
+    nok $rh.ok, 'head -f 明确失败';
+    like $rh.err, /'head 不支持'/, 'head -f 指路 tail -f';
+    is @route.elems, 0, 'head -f 不发起跟随';
+
+    like out('help tail'), /'-f'/, 'help tail 列出 -f';
+}
 is out('echo hello world'), 'hello world', 'echo 输出参数';
 is out('echo -n hi'), 'hi', 'echo -n 不追加换行';
 is out('echo "a;b"'), 'a;b', '引号内标点作为字面参数';

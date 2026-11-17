@@ -55,6 +55,14 @@ class Client is export {
     has Bool $!in-request  = False;   # 正在等响应（只有这时才接管 SIGINT）
     has Bool $!interrupted = False;
     has Bool $.signal-armed is rw = False;
+    # 0.99.0 / tail -f：父侧长操作（job 帧的 tail-follow）期间 Ctrl-C 的
+    # 归属是「停止跟随」，不是「杀引擎」。$!job-interactive 期间信号置
+    # $!job-stop，跟随循环轮询它退出；引擎完好无损（重启会丢会话现场）。
+    has Bool $!job-interactive = False;
+    has Bool $!job-stop        = False;
+
+    # 跟随循环的停止判据（bin 注入给 Sys.job-op 的 should-stop 闭包读它）。
+    method job-stop(--> Bool) { $!job-stop }
 
     method start(Bool :$restore = False --> Nil) {
         self!arm-signal;
@@ -148,7 +156,11 @@ class Client is export {
         # 它的词法 Routine 那时已经返回，会抛「Attempt to return outside of
         # immediately-enclosing Routine」。只用一个 if 分支。
         $sup.act: -> $sig {
-            if $!in-request && $!alive {
+            if $!job-interactive {
+                # tail -f 之类的父侧长操作：Ctrl-C 只置停止标志（0.99.0）。
+                $!job-stop = True;
+            }
+            elsif $!in-request && $!alive {
                 $!interrupted = True;
                 if $!proc.defined {
                     try { $!proc.kill(SIGKILL) };
@@ -286,6 +298,12 @@ class Client is export {
         my @args = ($h<args> // []).List;
         my $hook = self.job-dispatch;
         my %payload;
+
+        # 0.99.0：tail-follow 是父侧长操作（跟随循环在这里跑）——期间
+        # Ctrl-C 只应停止跟随（信号处理器置 $!job-stop），不能杀引擎。
+        $!job-stop = False;
+        $!job-interactive = $op eq 'tail-follow';
+        LEAVE { $!job-interactive = False }
 
         if $hook.defined {
             my $got = try { $hook($op, @args) };

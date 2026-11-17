@@ -683,7 +683,7 @@ method usage(Str $cmd --> Str) {
         when 'open' { "用法: open [--raw] [--external] 文件\n  .json → Record/Table；.csv → Table；.parquet/.pq → Table（必须 --external）；其它按文本\n  CSV 方言参数只在 Raku 层：open-data(path, :allow-external, :csv-options(...))" }
         when 'cat' { "用法: cat 文件...\n  原样输出文件内容" }
         when 'head' { "用法: head [-n N] 文件\n  输出前 N 行（默认 10）" }
-        when 'tail' { "用法: tail [-n N] 文件\n  输出后 N 行（默认 10）" }
+        when 'tail' { "用法: tail [-n N] [-f|--follow] 文件\n  输出后 N 行（默认 10；-n 0 只看新增）\n  -f 轮询跟随新增内容，Ctrl-C 停止；截断 / 轮转替换后从新内容继续\n  跟随的行实时显示，不重复进结果" }
         when 'echo' { "用法: echo [-n] 文字...\n  输出参数，空格分隔；参数中的 \$NAME 按会话 env 展开" }
         when 'mkdir' { "用法: mkdir [-p] 目录...\n  创建目录" }
         when 'touch' { "用法: touch 文件...\n  文件不存在时创建空文件" }
@@ -849,26 +849,52 @@ method !cmd-echo(@args --> Result) {
 method !cmd-head-tail(Str $op, @args --> Result) {
     my Int $n = 10;
     my Str $file = '';
+    my Bool $follow = False;
     my Int $i = 0;
     while $i < @args.elems {
         my Str $a = @args[$i].Str;
         if $a eq '-n' {
-            return self!err($op, '用法: head|tail [-n N] 文件') if $i + 1 >= @args.elems;
+            return self!err($op, '用法: head|tail [-n N] [-f] 文件') if $i + 1 >= @args.elems;
             $n = @args[$i + 1].Int;
             $i += 2;
+        }
+        elsif $a eq '-f' || $a eq '--follow' {
+            return self!err($op, 'head 不支持 -f（跟随请用 tail -f）') if $op ne 'tail';
+            $follow = True;
+            $i++;
+        }
+        elsif $a ~~ /^ '-' [ (\d+) 'f' | 'f' (\d+) ] $/ {
+            return self!err($op, 'head 不支持 -f（跟随请用 tail -f）') if $op ne 'tail';
+            $n = ($0 // $1).Int;
+            $follow = True;
+            $i++;
         }
         elsif $a ~~ /^ '-' (<[0..9]>+) $/ {
             $n = $0.Int;
             $i++;
         }
         else {
-            return self!err($op, '用法: head|tail [-n N] 文件') if $file.chars;
+            return self!err($op, '用法: head|tail [-n N] [-f] 文件') if $file.chars;
             $file = $a;
             $i++;
         }
     }
-    return self!err($op, '用法: head|tail [-n N] 文件')
+    return self!err($op, '用法: head|tail [-n N] [-f] 文件')
         unless $file.chars && $n >= 0;
+
+    # 0.99.0：跟随走 job-op('tail-follow') —— 引擎模式转给持有真终端的
+    # 父进程跑循环（Ctrl-C 只停跟随、不杀引擎），单进程模式本地跑。
+    # 行经 emit 实时显示；Result 只带停止摘要（out），不重复行内容。
+    if $follow {
+        my $r;
+        {
+            CATCH { default { return self!err('tail', .message) } }
+            $r = $!sys.job-op('tail-follow', $file, $n);
+        }
+        return $r if $r ~~ Result;
+        return self!err('tail', '跟随执行器返回了非 Result: ' ~ ($r // 'Any').raku);
+    }
+
     # 0.97.0：流式按行读，不再走 read() 的整文件 max-bytes 上限 ——
     # head/tail 只读 n 行，跟文件多大无关（大文件也能 head/tail）。
     my Str $read-err = '';

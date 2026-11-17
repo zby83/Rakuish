@@ -108,6 +108,98 @@ method read-lines($p, Int :$head, Int :$tail --> List) {
     @lines.List;
 }
 
+# ── follow（tail -f，0.99.0）────────────────────────────────────────
+# 轮询式跟随：定时看文件有没有长出新字节。为什么不用 inotify/kqueue：
+# 一个实现跨平台（Windows / POSIX 同一条路径），0.2s 轮询对日志场景足够
+# 跟手；且跟随发生在**持有真终端的父进程**里（引擎经 job 帧转过来，同
+# tty-exec / bg-exec 的道理），Windows 也能用。
+# 语义（与 GNU tail -f 对齐的部分）：
+#   · 先打末 N 行（默认 10；:lines(0) 表示只看新增）；
+#   · 只吐完整行（\n 结尾），半行进缓冲，补齐后再吐（跨 poll 的多字节
+#     UTF-8 也安全：缓冲按字节拼，整行才解码）；
+#   · 文件变小（截断 / 轮转替换）→ 当作新文件从 0 重读；
+#   · 文件消失 → 等它回来，回来后按上条处理；
+#   · should-stop() 为 True 时停下（交互层用它实现 Ctrl-C 停跟随）。
+# 行经 &emit 逐行吐出（带尾换行），**不进 Result.out** —— 实时输出走
+# 专用通道，render 不重放。返回 Result：ok=True；停止时 code=130
+# （128+SIGINT，用户意图不是故障，同 Proxy 中断口径）；value=%(lines, stopped)。
+method follow($p, Int :$lines = 10, :&should-stop, :&emit --> Result) {
+    my IO::Path $f = self!resolve($p);
+    X::Rakuish::NotFound.new(:detail("文件不存在: {$f.Str}")).throw
+        unless $f.e || $f.l;
+    X::Rakuish::Path.new(:detail("不是普通文件: {$f.Str}")).throw
+        unless $f.f;
+    X::Rakuish::Path.new(:detail('follow 的行数不能为负')).throw if $lines < 0;
+
+    my &stop = &should-stop.defined ?? &should-stop !! -> { False };
+    my &out  = &emit.defined ?? &emit
+        !! -> Str $t { $*OUT.print($t); $*OUT.flush };
+
+    my Int $printed = 0;
+    if $lines > 0 {
+        for self.read-lines($p, :tail($lines)) -> $ln {
+            out($ln ~ "\n");
+            $printed++;
+        }
+    }
+
+    my Int $offset = (try { $f.s } // 0).Int;
+    my Buf $rest = Buf.new;
+    my Bool $was-missing = False;
+    my Bool $stopped = False;
+
+    loop {
+        if stop() { $stopped = True; last }
+
+        my $size = try { (($f.e || $f.l) && $f.f) ?? $f.s.Int !! Nil };
+        without $size {
+            # 文件暂时消失：等它回来；重现后按新文件处理（轮转）。
+            $was-missing = True;
+            sleep 0.2;
+            next;
+        }
+        if $was-missing || $size < $offset {
+            $offset = 0;
+            $rest = Buf.new;
+            $was-missing = False;
+        }
+        if $size > $offset {
+            my $chunk;
+            {
+                CATCH { default { $offset = 0; $rest = Buf.new; } }
+                my $fh = $f.open(:bin);
+                LEAVE { try $fh.close }
+                $fh.seek($offset, SeekFromBeginning);
+                $chunk = $fh.read($size - $offset);
+            }
+            if $chunk.defined {
+                $offset += $chunk.elems;
+                my Buf $buf = $rest ~ $chunk;
+                my Int $start = 0;
+                for $buf.list.kv -> $i, $byte {
+                    if $byte == 0x0A {
+                        my $seg = $buf.subbuf($start, $i - $start);
+                        $start = $i + 1;
+                        my Str $line = (try { $seg.decode('utf-8') })
+                            // $seg.decode('latin1');
+                        $line ~~ s/ \r $ //;
+                        out($line ~ "\n");
+                        $printed++;
+                    }
+                }
+                $rest = $start > 0 ?? $buf.subbuf($start) !! $buf;
+            }
+        }
+        sleep 0.2;
+    }
+
+    my Str $summary = $stopped
+        ?? "已停止跟随（Ctrl-C）· 输出 {$printed} 行"
+        !! "跟随结束 · 输出 {$printed} 行";
+    Result.new(:ok, :code($stopped ?? 130 !! 0), :op('tail'), :out($summary),
+               :value(%(lines => $printed, stopped => $stopped)))
+}
+
 # ── write / append ────────────────────────────────────────────────────
 # :atomic 走「同目录临时文件 + rename」；Windows 上目标已存在时 rename 无法覆盖，
 # 会降级为先 unlink 再 rename，并把 WriteResult.atomic 如实标成 False —— 不撒谎。

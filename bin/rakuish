@@ -65,7 +65,7 @@ sub arm-linger-guard(--> Nil) {
     Nil
 }
 
-my constant FALLBACK_VERSION = '0.98.2';   # 与 META6.json 同步（t/51 守护）
+my constant FALLBACK_VERSION = '0.99.0';   # 与 META6.json 同步（t/51 守护）
 
 # 0.80.0：**默认开启**的统一审计。落盘路径按
 #   RAKUISH_AUDIT 环境变量 → $*HOME/.rakuish/audit.jsonl → 纯内存（都不可用时）
@@ -404,13 +404,16 @@ if $tty {
         }),
         # 0.96.0 / ADR-0031：作业控制在持有真终端 + 作业表的父进程执行。
         # 与 tty-exec 同一个 CATCH 形状：hook 不抛异常，异常收敛成 Result/Table。
+        # 0.99.0：should-stop 把「Ctrl-C 停跟随」的判据带给 tail-follow
+        # （Eval::Client 的 job-interactive 期间信号置 job-stop）。
         :job-dispatch(-> Str $op, @args {
             {
                 CATCH { default {
                     return Rakuish::Result::Result.new(
                         :!ok, :code(127), :op($op), :err(.message));
                 } }
-                $sess.sys.job-op($op, |@args);
+                $sess.sys.job-op($op, |@args,
+                                 :should-stop(-> { $engine.job-stop }));
             }
         }),
     );

@@ -233,6 +233,12 @@ method read(|c)   { $!fs.read(|c) }
 
 # 0.97.0：head/tail 的流式按行读（不受 max-bytes 全文上限，只读 n 行）。
 method read-lines(|c) { $!fs.read-lines(|c) }
+# 0.99.0：tail -f 的跟随循环（轮询 + 半行缓冲 + 截断/轮转处理）。
+# 交互层经 job-op('tail-follow') 把它放到持有真终端的父进程执行（引擎
+# 模式）；单进程模式 job-op 回落到本地（自装 SIGINT tap 当停止信号）。
+method tail-follow($p, Int $n = 10, :&should-stop, :&emit --> Result) {
+    $!fs.follow($p, :lines($n), :&should-stop, :&emit)
+}
 method write(|c)  { $!fs.write(|c) }
 method append(|c) { $!fs.append(|c) }
 method ls(|c)     { $!fs.ls(|c) }
@@ -297,8 +303,10 @@ method bg-jobs(--> Rakuish::Data::Table) {
 }
 
 # DSL 的统一入口：有父进程 hook 就转过去（引擎子进程模式），否则本地执行。
-# $op ∈ bg-exec / fg / bg / bg-jobs。
-method job-op(Str $op, *@args --> Any) {
+# $op ∈ bg-exec / fg / bg / bg-jobs / tail-follow。
+# :should-stop 只对 tail-follow 有意义（停止跟随的判据，由持有 SIGINT 的
+# 父层注入）；其余 op 忽略。hook 转发路径不需要它（停止语义在父侧闭环）。
+method job-op(Str $op, *@args, :&should-stop --> Any) {
     if &.job-dispatch.defined {
         return &!job-dispatch($op, |@args);
     }
@@ -307,6 +315,20 @@ method job-op(Str $op, *@args --> Any) {
         when 'fg'      { self.fg(|@args) }
         when 'bg'      { self.bg(|@args) }
         when 'bg-jobs' { self.bg-jobs }
+        when 'tail-follow' {
+            if &should-stop.defined {
+                self.tail-follow(|@args, :&should-stop)
+            }
+            else {
+                # 单进程模式：自己接管 SIGINT 当停止信号（引擎模式由父层
+                # 的信号处理器置标志，见 Eval::Client 的 job-interactive）。
+                my Bool $flag = False;
+                my $tap = try { signal(SIGINT).tap(-> $ { $flag = True }) };
+                my $r = self.tail-follow(|@args, :should-stop({ $flag }));
+                try { $tap.close if $tap.defined };
+                $r
+            }
+        }
         default {
             X::Rakuish::Unsupported.new(
                 :detail("未知的作业操作: {$op}")

@@ -100,9 +100,14 @@ sub serve-engine(--> Nil) is export {
     # 0.96.0 / ADR-0031：作业控制帧。与 tty-handler 同理 —— 引擎的 stdout
     # 是协议管道、也没有真终端，bg-exec/fg/bg 必须由父进程执行。DSL 的四个
     # 函数走 Sys.job-op → job-dispatch → 这里 → 父进程 → resume 帧。
+    # 0.99.0：等待父侧结果期间吞掉终端 Ctrl-C —— tail-follow 之类的父侧
+    # 长操作里，SIGINT 属于跟随循环（父进程置停止标志），worker 必须活着
+    # 接结果；否则 SIGINT 的默认处置会把 worker 直接打死（t/54 时代实测）。
     $session.sys.job-dispatch = -> Str $op, *@args {
         emit %( seq => $*SEQ, event => 'job', op => $op, args => @args.List );
+        my $tap = try { signal(SIGINT).tap(-> $ {}) };
         my %res = read-msg();
+        try { $tap.close if $tap.defined };
         my %p = (%res<job> // %());
         if (%p<kind> // '') eq 'table' {
             Rakuish::Data::Table.new(
