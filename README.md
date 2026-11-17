@@ -37,7 +37,8 @@ TTY 后台作业 API 见 [`docs/ADR-0031-job-control-api.md`](docs/ADR-0031-job-
 > [`docs/PROBE-2026-11-16-rakupp-adaptation.md`](docs/PROBE-2026-11-16-rakupp-adaptation.md)，
 > 下一阶段路线见 [`docs/ROADMAP-2026-11-11.md`](docs/ROADMAP-2026-11-11.md)，
 > 数据引擎设计见 [`docs/DESIGN-DATA-ENGINE.md`](docs/DESIGN-DATA-ENGINE.md)，
-> 审计关闭状态见 [`docs/AUDIT-STATUS-2026-11-11.md`](docs/AUDIT-STATUS-2026-11-11.md)，
+> 审计关闭状态见 [`docs/AUDIT-STATUS-2026-11-11.md`](docs/AUDIT-STATUS-2026-11-11.md)（0.61 历史记录），
+> **最新复核见 [`docs/AUDIT-2026-11-17.md`](docs/AUDIT-2026-11-17.md)**，
 > **完整使用手册见 [`docs/MANUAL.md`](docs/MANUAL.md)**。
 
 当前版本：**`0.98.1`**（以 `META6.json` 为准，`api = 3`）。
