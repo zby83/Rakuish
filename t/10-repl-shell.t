@@ -89,6 +89,17 @@ is out('cat a.txt'), "one\ntwo\nthree", 'cat 原样输出（显示层去掉末�
 is out('read ADR-0001.md'), 'adr text', 'read 按 shell 路径读取（带连字符）';
 is out('head -n 2 a.txt'), "one\ntwo", 'head -n 输出前两行';
 is out('tail -n 1 a.txt'), 'three', 'tail -n 输出最后一行';
+
+# 0.97.0：大文件（>1MB 上限）head/tail 仍可读，read 报错但给出路。
+my Str $huge = (1 .. 120_000).map({ "line{$_}" }).join("\n");   # > 1MB
+$base.add('huge.txt').spurt($huge);
+is out('head -n 2 huge.txt'), 'line1' ~ "\n" ~ 'line2',
+    'head -n 2：超过 1MB 的大文件仍能读前两行';
+is out('tail -n 2 huge.txt'), 'line119999' ~ "\n" ~ 'line120000',
+    'tail -n 2：超过 1MB 的大文件仍能读末两行';
+my $big-read = $s.eval-line('read huge.txt');
+nok $big-read.ok, 'read：整份读超大文件仍失败（保护不删）';
+like $big-read.err, /'read-lines'/, 'read：超限错误给出 read-lines 出路';
 is out('echo hello world'), 'hello world', 'echo 输出参数';
 is out('echo -n hi'), 'hi', 'echo -n 不追加换行';
 is out('echo "a;b"'), 'a;b', '引号内标点作为字面参数';

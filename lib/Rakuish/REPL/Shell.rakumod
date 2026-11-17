@@ -856,10 +856,17 @@ method !cmd-head-tail(Str $op, @args --> Result) {
     }
     return self!err($op, '用法: head|tail [-n N] 文件')
         unless $file.chars && $n >= 0;
-    my $text = try { $!sys.read($file) };
-    return self!err($op, $!.message) unless $text.defined;
-    my @lines = $text.Str.lines;
-    my @selected = $op eq 'head' ?? @lines.head($n) !! @lines.tail($n);
+    # 0.97.0：流式按行读，不再走 read() 的整文件 max-bytes 上限 ——
+    # head/tail 只读 n 行，跟文件多大无关（大文件也能 head/tail）。
+    my Str $read-err = '';
+    my @selected;
+    {
+        CATCH { default { $read-err = .message } }
+        @selected = $op eq 'head'
+            ?? $!sys.read-lines($file, :head($n))
+            !! $!sys.read-lines($file, :tail($n));
+    }
+    return self!err($op, $read-err) if $read-err.chars;
     my Str $out = @selected.join("\n");
     self!ok($op, $out, :out($out));
 }

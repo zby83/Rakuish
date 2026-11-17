@@ -738,6 +738,29 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
   各 token 命中）；`tools/tty-check.py` 在 raw 上断言真 PTY 输入
   `say "hi"` 时字符串与关键字确实着色。
 
+**V-270**：跨行引号高亮（0.97.0）。
+
+- 词法范围扩到**跨行引号**：Session 判定续行（`is-incomplete`）时，把已提交
+  的续行源码经 `Highlight.set-continuation($src)` 传给高亮器；下一行开头若
+  仍在未闭合的 `"..."` / `q[...]` / `qq(...)` 内，整段染成字符串色，遇闭合
+  记号后恢复正常 token 着色。提交完成 / 清空续行 / Ctrl-C 时置空状态。
+- 这是**轻量**跨行：只回答「在哪个引号里、等什么闭合」，复用单行那套闭合
+  与 `q[...]` 同类嵌套规则；**仍不做**正则字面量 / heredoc / pod / 插值块
+  `{$x}` 里的代码着色（需真正的 Raku 词法器）。
+- **硬不变式在跨行下同样成立**：着色只走 `seg`（零宽 ANSI），
+  `strip-ansi(highlight-line($s)) eq $s` 恒成立（`t/33` 10 断言守）。
+
+**V-271**：大文件的 `head` / `tail`（0.97.0）。
+
+- `head -n N` / `tail -n N` 走 `Sys.read-lines(:head/:tail)` 流式按行读，
+  只留 N 行、不 slurp 全文，**不受 `read` 的 `max-bytes` 全文上限**——
+  读的量与文件总大小无关，大日志也能看首尾。
+- 路径仍过 `Sys.resolve`（root 校验与 `read` 同一条路），不另开口子。
+- `read` 整份读的 1 MiB 上限**保留**（防 slurp 吃爆内存）；超限错误给出
+  三条出路：`read-lines` / `head`·`tail` / `stream('路径')`，或显式
+  `:max-bytes(N)` 自行承担内存。
+- `tail` 仍扫到文件尾（内存只留 N 行）；O(n) 尾部 seek 不做。
+
 **V-178**：命令选项的 Tab 补全（0.75.0，
 [ADR-0012](docs/ADR-0012-userland-commands.md) §2）：
 
@@ -1832,8 +1855,10 @@ try-op / timed / help / recent`。
   「不支持 PTY」的失败路径，不需要真的安装旧 Rakudo。
 - `t/32`：进程组交接（V-175）的真 controlling terminal 回归，Windows
   整段 skip（POSIX-only）。
-- `t/33`：结果着色与输入行高亮（V-176 / V-177）：着色纯文本等价、
-  `:!color` 逐字节相同、非 TTY 零 ANSI。
+- `t/33`：结果着色与输入行高亮（V-176 / V-177 / V-270）：着色纯文本等价、
+  `:!color` 逐字节相同、非 TTY 零 ANSI、跨行引号染色与不变式。
+- `t/10`：日常 shell 观感（含 V-271）：大文件 head/tail 流式读、
+  `read` 超限的三条出路提示。
 - `t/34`：用户层命令（V-178…V-181）与 P0 三处订正：选项补全、`doc` 零 EVAL、
   目录栈、会话日志；反向断言覆盖「日志不含 ANSI」「未绑定键必须失败」
   「`doc 1+1` / `doc a;rm -rf` 必须失败」。

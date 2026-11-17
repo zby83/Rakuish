@@ -230,6 +230,9 @@ method try-op(Str $op, &body --> Result) {
 
 # ── 委托给 Sys::FS ───────────────────────────────────────────────────
 method read(|c)   { $!fs.read(|c) }
+
+# 0.97.0：head/tail 的流式按行读（不受 max-bytes 全文上限，只读 n 行）。
+method read-lines(|c) { $!fs.read-lines(|c) }
 method write(|c)  { $!fs.write(|c) }
 method append(|c) { $!fs.append(|c) }
 method ls(|c)     { $!fs.ls(|c) }

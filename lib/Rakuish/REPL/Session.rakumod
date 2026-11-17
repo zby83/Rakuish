@@ -30,6 +30,7 @@ need Rakuish::Data;
 use Rakuish::REPL::Shell;
 use Rakuish::REPL::Chrome;        # banner/prompt/耗时格式化（纯展示层）
 use Rakuish::REPL::Keymap;        # Vi/Helix 模态与键位预设（ADR-0003）
+use Rakuish::REPL::Highlight;     # 0.97：续行时把多行引号状态传给输入高亮器
 use Rakuish::REPL::Hints;         # 上下文提示（纯函数）
 use Rakuish::REPL::Plugins;       # 显式本地 Raku 插件
 use Rakuish::REPL::SqlComplete;   # SQL 字符串上下文补全（ADR-0005，纯函数）
@@ -1062,6 +1063,7 @@ method !reset-counters(--> Nil) {
     $!exit-requested = False;
     $!exit-code = 0;
     @!pending = ();
+    set-continuation('');
     $!cell-source = '';
     Nil
 }
@@ -1337,14 +1339,19 @@ method !eval-line-body(Str $line --> Result) {
         $!exit-requested = True;
         $!exit-code = $trim eq 'exit' ?? 0 !! $trim.split(/\s+/)[*-1].Int;
         @!pending = ();
+        set-continuation('');
         return Result.new(:ok, :op<exit>, :value<exit>);
     }
 
     if is-incomplete($src) {
         @!pending = @parts;
+        # 0.97.0：把已提交的续行源码交给高亮器——它据此算出「本行开头是否
+        # 还在上一行的引号里」，用户敲下一行时才能整行染对色（跨行字符串）。
+        set-continuation($src);
         return Result.new(:ok, :op<more>, :value(@parts.elems));
     }
     @!pending = ();
+    set-continuation('');
     $!cell-source = $src;      # 供 !finish 记完整多行源码
     self!strict-result(self!eval-raku($src))
 }
@@ -1850,6 +1857,7 @@ method handle-key(Str $key, Str :$query = '', Int :$at --> Result) {
         when 'Ctrl-C' {
             $!interrupt-requested = True;
             @!pending = ();
+            set-continuation('');
             Result.new(:ok, :op<key>, :value<interrupted>)
         }
         when 'Ctrl-D' {

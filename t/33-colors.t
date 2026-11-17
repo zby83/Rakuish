@@ -155,4 +155,52 @@ my $pr = $plain.eval-line('ls');
 nok $plain.render($pr).contains("\e["), '默认 Session 不带颜色（安全的默认值）';
 nok $plain.color, '默认 color 为假（安全的默认值，别改成 True）';
 
+# ── 七、跨行高亮（0.97.0 / ADR-0031 延伸）───────────────────────────
+# set-continuation 把已提交的续行源码交给高亮器：下一行开头若还在上一行的
+# 未闭合引号里，整段染成字符串色。核心不变式（纯文本等价）在跨行下同样成立。
+{
+    set-continuation('');
+    is strip-ansi(highlight-line('abc"')), 'abc"',
+        '跨行：无 continuation 时纯文本等价';
+
+    # 未闭合双引号延续到下一行
+    set-continuation('my $s = "hello');
+    my Str $l1 = highlight-line('world"');
+    ok $l1.contains(%CLR<green>), '跨行："..." 未闭合，下一行开头是字符串色';
+    is strip-ansi($l1), 'world"', '跨行：字符串染色保持纯文本等价';
+
+    # 闭合后余下按正常 token 染（关键字应出现蓝色）
+    set-continuation('say "abc');
+    my Str $l2 = highlight-line('def" say 1');
+    is strip-ansi($l2), 'def" say 1', '跨行：闭合后余下纯文本等价';
+    ok $l2.contains(%CLR<green>), '跨行：闭合记号前是字符串色';
+    ok $l2.contains(%CLR{'b-blue'}), '跨行：闭合后的关键字恢复染色';
+
+    # q[...] 定界符跨行
+    set-continuation('my $s = q[line one');
+    my Str $l3 = highlight-line('line two]');
+    ok $l3.contains(%CLR<green>), '跨行：q[...] 未闭合，下一行是字符串色';
+    is strip-ansi($l3), 'line two]', '跨行：q[] 染色保持纯文本等价';
+
+    # 续行已闭合 → 下一行回到正常代码态
+    set-continuation('say "done"');
+    my Str $l4 = highlight-line('say 1');
+    nok $l4.contains(%CLR<green>), '跨行：引号已闭合则下一行不是字符串色';
+    ok $l4.contains(%CLR{'b-blue'}), '跨行：已闭合后关键字正常染';
+
+    set-continuation('');
+}
+
+# Session 续行分支真的把状态传给了高亮器：eval 一行未闭合的引号 → incomplete，
+# 此时 continuation 应已设置；下一行开头会被染成字符串色。
+{
+    my $ss = Rakuish::REPL::Session.new(:color(True));
+    set-continuation('');
+    my $r1 = $ss.eval-line('my $s = "abc');
+    is $r1.op, 'more', 'Session：未闭合引号判为续行';
+    my Str $hl = highlight-line('def"');
+    ok $hl.contains(%CLR<green>), 'Session 续行后：下一行开头染成字符串色';
+    set-continuation('');
+}
+
 done-testing;

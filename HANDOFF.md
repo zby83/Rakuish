@@ -1,6 +1,6 @@
 # Rakuish 交接文档
 
-- **版本**：`0.96.0`（API v3）
+- **版本**：`0.97.0`（API v3）
 - **日期**：2026-11-16
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → ~~ADR-0002（Agent 服务，**已撤销**）~~ → [`docs/ADR-0019-local-full-privilege-shell.md`](docs/ADR-0019-local-full-privilege-shell.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
@@ -31,8 +31,8 @@ raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # Linux / WSL 全套
 bash tools/ci.sh             # 平台无关 CI 入口 → tmp/ci-report.txt
 zef install . --force-install
-rakuish --version            # 0.96.0
-git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.96.0
+rakuish --version            # 0.97.0
+git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.97.0
 ```
 
 | 项 | 当前值 |
@@ -44,7 +44,7 @@ git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.96.0
 | 入口 | `bin/rakuish`（唯一） |
 | 可选依赖 | `DB::DuckDB`、`DB::SQLite` |
 | 核心依赖 | `JSON::Fast`、`Terminal::LineEditor`、`Terminal::API` |
-| 最新 tag | `v0.96.0`（TTY 后台作业 API：`bg-exec` / `bg-jobs` / `fg` / `bg`，POSIX-only） |
+| 最新 tag | `v0.97.0`（跨行高亮 + 大文件 head/tail 流式读） |
 | CI | `tools/ci.sh` 双平台实测；**云端自动触发未启用**（`docs/CI.md`） |
 
 **安装时如果 precomp 或 `rakuish.exe` 被锁**：先结束残留 `rakuish` / `rakudo`
@@ -460,7 +460,8 @@ zef install . --force-install
 | `tty-exec` 期间 Ctrl-C | 0.72.3 真 PTY 契约（V-173 / ADR-0009）；0.73.0 起由进程组交接实现，Ctrl-C 由终端驱动直接投给前台子进程组 | SIGINT tap 只剩交接窗口；Windows 与降级路径仍是同组 + tap；子进程忽略 SIGINT 时按无超时边界一直等 |
 | job control / 进程组切换 | **0.73.0 已实施**（V-175 / ADR-0010 §6）：`posix_spawnp` + `SETPGROUP` + `tcsetpgrp` + 自建 `waitpid`，真 PTY 11 断言（`t/32`） | 只做前台交接：**不做 `&` / `jobs` / `fg` / `bg` / Ctrl-Z 作业管理**，Ctrl-Z 会把子进程停住而 REPL 等在那儿；不做 SIGWINCH 转发与孙进程树回收（V-905）；Windows 无对应语义（`CTRL_C_EVENT` 不能投递给进程组）；`cwd` 依赖 `posix_spawn_file_actions_addchdir_np`，缺失时降级并标 `job-control=False` |
 | 结果着色 | 0.74.0：`Session` 按入口的颜色能力着色路径列表 / `ls -l` / `Out[n]` / 错误行 / `help()` / `env()` / `stat` / 写入结果（V-176 / ADR-0011） | 列宽按纯文本算，颜色只插零宽转义；`Result.render-result(text)` 与 Table 仍不掺 ANSI。**0.77.0 修**：`IO::Path.x` 在本版 Rakudo 的 Win32 上会抛、被 `try` 吞成 False，Windows 因此从未把 exe 标绿；现改为 POSIX 看执行位、Windows 看扩展名。**0.79.0 修**：`.l`/`.d` 对不存在的路径返回的是 Failure（不抛），`try` 挡不住，最后在 DESTROY 往 stderr 吐 unhandled Failure；**0.79.1 真修**：链式 `.so` 里的 Failure 仍是临时值、GC 时照样吐；改为先落到标量再 `.defined` 消费 |
-| 输入行高亮 | 0.74.0：覆盖 `visible-input-field-string`（`HlField`），emacs / vi / helix 共用（V-177 / ADR-0011 §4） | 只做单行词法，不碰 `q[...]` / heredoc / 多行字符串；**依赖 LineEditor 内部**（scroll-cursor / available-width）；回退到原生 `CLIInput` 时无高亮 |
+| 输入行高亮 | 0.74.0：覆盖 `visible-input-field-string`（`HlField`），emacs / vi / helix 共用（V-177 / ADR-0011 §4）；**0.97.0 补跨行引号**：Session 续行时经 `set-continuation` 传已提交源码，下一行开头若在未闭合 `"..."` / `q[...]` 内则整段染字符串色（`t/33` 10 断言，纯文本等价仍成立） | 仍不染正则字面量 / heredoc / pod / 插值块 `{$x}` 里的代码（要真词法器）；**依赖 LineEditor 内部**（scroll-cursor / available-width）；回退到原生 `CLIInput` 时无高亮 |
+| 大文件读 | 0.97.0：`head -n` / `tail -n` 走 `sys.read-lines(:head/:tail)` 流式按行读，不受 `read` 的 1 MiB 全文上限；`read` 超限报错给出 `read-lines` / `stream` / `:max-bytes` 三条出路（`t/10`） | `tail` 仍需扫到文件尾（只在内存留 n 行，不物化全文）；真正 O(n) 的尾部 seek 未做 |
 | 展示包 | 0.78.0：`Display::Bundle`（text 必有 + markdown/json 可选 + 协商），`Kernel.bundle` / `present`（V-184 / ADR-0016）；**0.81.0**：Agent 的 `display` 字段随 Agent 线撤销，bundle 本身保留 | **不提供 `html`**（没有任何渲染路径能产出）；markdown 只对表格类内容（table / records）原生，其余降级为 text 并在 `format` 里如实标注；`Result.render('markdown')` 渲染的仍是 Result 外壳，与 bundle 不是一回事 |
 | op 通道 | 0.78.0：`kind=op` 只开 `capabilities`（V-186 / ADR-0016 §6）；0.81.0 起它是 `Kernel` 的自描述接口，**没有第二个前端在用** | 文件/进程类 op 仍 501；`sandbox` 相关的 403 / root 越界语义随 Agent 删除 |
 | 统一审计 | 0.80.0：`Rakuish::Audit` 唯一写入函数（V-194…V-196 / ADR-0018），默认落盘、`RAKUISH_AUDIT` 覆盖、`RAKUISH_NO_AUDIT` 关闭；`t/40` | **不防篡改**（同用户可写日志文件）、**不是事前阻止**；`Audit` / `log-line` / `trail` / `display` 四者刻意不合并 |

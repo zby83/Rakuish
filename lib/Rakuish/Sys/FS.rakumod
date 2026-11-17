@@ -46,8 +46,17 @@ method read($p, Str :$enc = 'utf-8', Bool :$bin = False,
 
     my Int $cap = $max-bytes // $!max-bytes;
     my Int $sz  = (try { $f.s } // 0);
-    X::Rakuish::Limit.new(:detail("读取超限: {$sz} > {$cap} 字节 ({$f.Str})")).throw
-        if $cap > 0 && $sz > $cap;
+    if $cap > 0 && $sz > $cap {
+        # 0.97.0：报错要给**出路**，别让用户对着 "超限" 干瞪眼。
+        # 大文件整份 slurp 会吃爆内存，所以上限保留；但告诉用户三条可读的路：
+        # 按行流式读 / 只看首尾 / 显式抬高上限（自己承担内存）。
+        X::Rakuish::Limit.new(
+            :detail("读取超限: {$sz} > {$cap} 字节 ({$f.Str})；"
+                    ~ "大文件请用 read-lines(:head/:tail) 或 head -n / tail -n，"
+                    ~ "或 stream('路径') 惰性记录流；"
+                    ~ "确实要整份读就 read(..., :max-bytes(N)) 显式抬高上限")
+        ).throw;
+    }
 
     X::Rakuish::Path.new(:detail("offset 不能为负: {$offset}")).throw
         if $offset.defined && $offset < 0;
@@ -71,6 +80,32 @@ method read($p, Str :$enc = 'utf-8', Bool :$bin = False,
     my Int $avail = $text.chars - $start;
     my Int $len = $limit.defined ?? ($limit min $avail) !! $avail;
     $text.substr($start, $len)
+}
+
+# ── 流式按行读（head / tail，0.97.0）────────────────────────────────
+# 为什么单独开一个入口，不让 head/tail 调 read()：
+#   read() 用**整份文件大小**对比 max-bytes，超了就抛 Limit —— 那是为了
+#   防止「一次性 slurp 把内存吃爆」。但 head -n 10 只要前 10 行、tail -n 10
+#   只要末 10 行，跟文件多大无关；拿整文件大小卡它们是把保护用错了地方。
+# 这里逐行流式读、只留 n 行，不 slurp 全文，因此**不受 max-bytes 约束**
+# （这是刻意的豁免：读的量与文件总大小无关）。路径仍走 !resolve，root 校验
+# 与 read() 完全同一条路，不另开口子。
+method read-lines($p, Int :$head, Int :$tail --> List) {
+    my IO::Path $f = self!resolve($p);
+    X::Rakuish::NotFound.new(:detail("文件不存在: {$f.Str}")).throw
+        unless $f.e || $f.l;
+    X::Rakuish::Path.new(:detail("不是普通文件: {$f.Str}")).throw
+        unless $f.f;
+    X::Rakuish::Path.new(:detail('head / tail 必须给正的 n')).throw
+        unless ($head.defined || $tail.defined) && ($head // $tail) > 0;
+
+    my Int $n = ($head // $tail).Int;
+    # IO::Path.lines 是惰性 Seq：head($n) 读够就停（早停，大文件只读前面一点）。
+    # tail($n) 仍需扫到文件尾，但只在内存里留 n 行 —— 不物化整份。
+    my @lines = $head.defined
+        ?? $f.lines.head($n).List
+        !! $f.lines.tail($n).List;
+    @lines.List;
 }
 
 # ── write / append ────────────────────────────────────────────────────
