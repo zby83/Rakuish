@@ -20,6 +20,12 @@ my constant SESSION-HINTS = %(
     'describe' => 'describe [表名] 返回列摘要 Table；无参数摘要上一格 Table，表名需先 open-db(...)',
     'open-data' => 'open-data 文件 :allow-external :csv-options({ delimiter => ";" })；方言只在 Raku 层',
     'log' => 'log [start [路径]|stop|show] 会话日志；默认 ~/.rakuish-session.log',
+    'bg-exec' => 'bg-exec(命令, 参数...) 后台起作业立即返回；job id 在 .value<job>（POSIX-only）',
+    'bg-jobs' => 'bg-jobs() 列后台作业 Table；与文本命令 jobs（捕获式）不同',
+    'fg' => 'fg(job-id) 带回前台并等待；job id 来自 bg-exec().value<job>',
+    'bg' => 'bg(job-id) 让 stopped 的作业后台继续',
+    'open-db' => 'open-db(\":memory:\") 注册会话 Engine；duckdb/sqlite 引擎是可选依赖，需先 zef install',
+    'tty-exec' => 'tty-exec(命令) TTY 直通、无超时；适合嵌套 REPL / 编辑器（! --tty 是它的命令形式）',
 );
 
 sub hint-for(Str $line, :$shell, :$registry --> Str) is export {

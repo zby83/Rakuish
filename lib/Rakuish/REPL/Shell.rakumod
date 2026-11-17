@@ -60,7 +60,11 @@ my constant COMMAND-GROUPS = %(
         history set alias unalias config hook explore perf hint plugin log describe
     >,
     # 只有 Raku 侧 API、没有同名文本命令的名字；列进 help 供发现
-    api => < write append exec env ls-table open-data save-data stream >,
+    # 0.97.3：补登记后来新增、此前只在 DSL 里导出导致 help 查不到 / Tab 补不出
+    # 的名字（作业 API、受控数据入口、并行/历史工具）。每个都必须有 usage()，
+    # t/37 §2.2 守着这条不变量。
+    api => < write append exec env ls-table open-data save-data stream
+             bg-exec bg-jobs fg bg open-db tty-exec pty-exec peach recent >,
 );
 
 my constant COMMANDS = (|COMMAND-GROUPS<shell>, |COMMAND-GROUPS<session>, |COMMAND-GROUPS<api>);
@@ -705,6 +709,15 @@ method usage(Str $cmd --> Str) {
         when 'open-data' { "用法: open-data 文件 [--raw] [:allow-external] [:csv-options]\n  .parquet/.pq 需 :allow-external；.csv + :allow-external 可传 delimiter/quote/escape/header/skip/all-varchar/nullstr" }
         when 'save-data' { "用法: save-data 文件 值 [:allow-external] [:csv-options]\n  按扩展名写 JSON/CSV/Parquet；写出方言仅支持 delimiter/quote/escape/header/nullstr" }
         when 'stream' { "用法: stream 值 [:format<lines|csv|tsv|json|jsonl|pattern>] [:pattern(正则)] [:names(...)]\n  结构化管道的入口：文本 / Result / Table / Cursor → 惰性记录流\n  阶段：.where .select .sort-by .unique .count-by .group-by .limit .skip .add-column .drop .map\n  两条流：.zip(另一条) .join(另一条, :on<列>, :how<inner|left|right|outer>)\n  收拢：.interleave(另一条, :shortest) .append(另一条)（每行原样、不改列名）\n  出口：.table .text .json .csv .lines .count .sum .exec（边算边写 stdin） .tee(路径)" }
+        when 'bg-exec' { "用法: bg-exec('命令', 参数...)\n  POSIX-only：后台起作业并立即返回 Result，job id 在 .value<job>。\n  子进程继承真终端、自成进程组；Windows 返回 code=127。" }
+        when 'bg-jobs' { "用法: bg-jobs()\n  列出当前后台作业，返回 Table（id/state/exe/cmd/pid/pgid/exit/since）。\n  注意与文本命令 `jobs`（捕获式后台）区分。" }
+        when 'fg' { "用法: fg(job-id)\n  把后台作业带回前台并等待；Ctrl-Z 停住时归还前台并返回 state=stopped，不卡死。\n  job-id 来自 bg-exec().value<job>。" }
+        when 'bg' { "用法: bg(job-id)\n  让已挂起（stopped）的作业在后台继续（SIGCONT），不切前台。" }
+        when 'open-db' { "用法: open-db(':memory:'|:file:', :engine<duckdb|sqlite>, :!read-only, :!safe)\n  注册会话 Engine 供 describe / SQL 补全用；duckdb 需 zef install DB::DuckDB，\n  sqlite 需 DB::SQLite。受控引擎默认只读、禁外部文件。" }
+        when 'tty-exec' { "用法: tty-exec('命令', 参数...)\n  TTY 直通运行交互式子进程：继承真终端、前台进程组交接、无 30s 超时。\n  POSIX 用 tcsetpgrp 切前台；适合嵌套 REPL / 编辑器。" }
+        when 'pty-exec' { "用法: pty-exec('命令', 参数...)\n  在伪终端里跑子进程并捕获输出（与 tty-exec 的直通不同）。\n  返回 Result，stdout 在 .out，适合要看 TTY 行为的程序。" }
+        when 'peach' { "用法: peach(@items, &code, :degree(4))\n  并行 map：按 degree 并发处理列表，保持输入顺序返回结果。" }
+        when 'recent' { "用法: recent(7, 'md', :path('.'))\n  列出指定路径下最近改动过的 .md 文件（按扩展名过滤），返回路径列表。" }
         when 'describe' { "用法: describe [表名]\n  返回结构化 Table（name/type/nullable/non_null/distinct/total/sample）\n  无参数摘要上一格 Table；有参数需先 open-db(...)" }
         when 'perf' { "用法: perf [N]\n  显示最近 N 格耗时（默认 10，上限 200）与平均/最慢；耗时由 prompt 同源数据记录" }
         when 'help' { "用法: help [命令]\n  不带参数列出全部内置命令；带命令显示该命令帮助" }

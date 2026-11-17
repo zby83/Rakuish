@@ -44,6 +44,17 @@ for <hint plugin> -> $n {
        "help 的二级补全能补出 $n";
 }
 
+# 0.97.3：后来新增的 DSL 函数此前只在 DSL 里导出，没登记进命令表，
+# 于是 help 查不到、Tab 补不出、help 列表里也没有。这里逐名守护。
+my Str $help-index = $sh.handle('help').out;
+for <bg-exec bg-jobs fg bg open-db tty-exec pty-exec peach recent> -> $n {
+    ok @all.first({ $_ eq $n }).defined, "$n 在总名单里（0.97.3 前漏登记）";
+    ok $sh.usage($n).chars > 0, "$n 有用法文本";
+    ok $sh.completions($n.substr(0, 2), 2).grep({ $_ eq "$n " }).elems == 1,
+       "Tab 能补出 $n";
+    ok $help-index.contains($n), "help 列表含 $n";
+}
+
 # ── §2.2 名单 ↔ usage：不能有「在表里但查不到用法」 ─────────────────
 my @no-usage = @all.grep({ $sh.usage($_).chars == 0 });
 is @no-usage.elems, 0, "每个登记的命令都有用法（缺: {@no-usage.join(', ')}）" or diag @no-usage;
