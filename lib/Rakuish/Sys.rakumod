@@ -10,6 +10,7 @@ unit class Rakuish::Sys;
 
 use Rakuish::Sys::FS;
 use Rakuish::Sys::Proc;
+use Rakuish::Sys::JobTable;
 use Rakuish::Result;
 use Rakuish::Data::Table;
 
@@ -21,8 +22,17 @@ has Bool $.all-drives = False;
 has %.env    = %*ENV.Hash;
 has Int  $.max-bytes = 1024 * 1024;
 has Int  $.max-entries = 100_000;
-has Rakuish::Sys::FS   $.fs;
-has Rakuish::Sys::Proc $.proc;
+has Rakuish::Sys::FS        $.fs;
+has Rakuish::Sys::Proc      $.proc;
+# 0.96.0 / ADR-0031：TTY 后台作业表。与下面的 %.jobs（捕获式 spawn 的
+# Handle/Promise 表）**是两套东西**：这张管真终端的进程组作业（fg / bg /
+# SIGCONT），那张管带输出的后台任务（wait 收 Result）。不要合并。
+has Rakuish::Sys::JobTable $.jobs-tty;
+
+# 0.96.0 / ADR-0031：引擎子进程里 DSL 的 bg-exec/fg/bg/bg-jobs 必须转给
+# 持有真终端的父进程（同 tty-exec 的道理）。注入后 DSL 一律走它；未注入
+# （单进程 -e / 脚本 / 直接调用）时回落到本地方法。签名 (Str $op, *@args)。
+has &.job-dispatch is rw;
 has Int  $.job-seq = 0;
 has %.jobs;                 # job-id => { handle, exe, argv, started }
 has %.job-of;               # Handle.WHICH => job-id
@@ -39,6 +49,7 @@ submethod TWEAK() {
         :max-entries($!max-entries),
     );
     $!proc = Rakuish::Sys::Proc.new(:max-bytes($!max-bytes));
+    $!jobs-tty = Rakuish::Sys::JobTable.new;
 }
 
 # ── 路径解析 / 沙箱 ───────────────────────────────────────────────────
@@ -251,6 +262,54 @@ method exec(Str $exe, *@args, :&on-out, :&on-err, *%opts --> Result) {
 method tty-exec(Str $exe, *@args, *%opts --> Result) {
     my %o = self!proc-opts(%opts);
     $!proc.tty-exec($exe, |@args, |%o)
+}
+
+# 0.96.0 / ADR-0031：TTY 后台作业（fg / bg / jobs），POSIX-only。
+# 与上面的 spawn()/jobs()（捕获式后台、Promise/Handle）分工明确：
+#   bg-exec  起真终端后台作业，立即返回带 job id 的 Result；
+#   fg / bg  带回前台 / 后台继续；
+#   bg-jobs  列出作业表（先收割已退出的）。
+# 作业表在 Sys 上持有，引擎崩溃重启也不丢（父进程 Session 长生命周期）。
+method bg-exec(Str $exe, *@args, *%opts --> Result) {
+    my %o = self!proc-opts(%opts);
+    $!proc.bg-exec($exe, |@args, |%o, :job-table($!jobs-tty))
+}
+
+method fg(Int $id, *%opts --> Result) {
+    $!proc.fg($id, |%opts, :job-table($!jobs-tty))
+}
+
+method bg(Int $id, *%opts --> Result) {
+    $!proc.bg($id, |%opts, :job-table($!jobs-tty))
+}
+
+method bg-jobs(--> Rakuish::Data::Table) {
+    my @rows = $!jobs-tty.list.map(-> %j {
+        %( id => %j<id>, state => %j<state>, exe => %j<exe>,
+           cmd => %j<cmd>, pid => %j<pid>, pgid => %j<pgid>,
+           exit => %j<exit>, since => %j<since> )
+    });
+    Rakuish::Data::Table.from-rows(
+        @rows, :columns<id state exe cmd pid pgid exit since>);
+}
+
+# DSL 的统一入口：有父进程 hook 就转过去（引擎子进程模式），否则本地执行。
+# $op ∈ bg-exec / fg / bg / bg-jobs。
+method job-op(Str $op, *@args --> Any) {
+    if &.job-dispatch.defined {
+        return &!job-dispatch($op, |@args);
+    }
+    given $op {
+        when 'bg-exec' { self.bg-exec(|@args) }
+        when 'fg'      { self.fg(|@args) }
+        when 'bg'      { self.bg(|@args) }
+        when 'bg-jobs' { self.bg-jobs }
+        default {
+            X::Rakuish::Unsupported.new(
+                :detail("未知的作业操作: {$op}")
+            ).throw;
+        }
+    }
 }
 
 # PTY 捕获：子进程看到终端，父进程拿回 stdout；Agent 只在显式开关下使用。

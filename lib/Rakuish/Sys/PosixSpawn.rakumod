@@ -177,7 +177,72 @@ our sub wait-exit(Int $pid --> Hash) {
        signaled => so $sig != 0 )
 }
 
-# ── 前台进程组 ───────────────────────────────────────────────────────
+# ── 作业控制原语（0.96 / ADR-0031）──────────────────────────────────
+# 后台作业要回答两个 waitpid 问不出口的问题：「它现在还在跑吗」「它被 Ctrl-Z
+# 停了吗」。用 WNOHANG|WUNTRACED|WCONTINUED 轮询即可，不必起 SIGCHLD handler
+# —— 那样会和 Rakudo 自己的子进程回收抢信号（V-175 已踩过 waitpid 的坑）。
+constant WNOHANG    = 0x01;
+constant WUNTRACED  = 0x02;
+constant WCONTINUED = 0x08;
+
+sub c-kill(int32 $pid, int32 $sig --> int32) is native is symbol<kill> { * }
+
+# 非阻塞查一个子进程的状态。返回 Hash：
+#   state  running / stopped / exited / signaled / gone
+#   exit / sig / raw   同 wait-exit 的口径（仅 state 为 exited/signaled 时有效）
+#   stopped-by         state=stopped 时的停止信号号（通常是 SIGTSTP=20）
+#
+# **不用 WNOWAIT**：作业表要真正回收退出码，查到就把进程收掉。绝不能出现
+# 「查完还在、下次 fg 再等一次」——那会让 zombie 堆在表里。
+our sub wait-state(Int $pid --> Hash) {
+    my $status = CArray[int32].new;
+    $status[0] = 0;
+    my Int $rc = -1;
+    my Int $tries = 0;
+    loop {
+        $rc = waitpid($pid, nativecast(Pointer[int32], $status),
+                      WNOHANG +| WUNTRACED +| WCONTINUED);
+        last if $rc >= 0 || $rc == -1;   # 返回 0 = 没变化，也在下面按 running 处理
+        last if $tries >= 200;
+        $tries++;
+        sleep 0.01;
+    }
+    return %( state => 'gone', exit => -1, sig => 0, raw => 0, stopped-by => 0 )
+        if $rc == -1;
+    return %( state => 'running', exit => -1, sig => 0, raw => 0, stopped-by => 0 )
+        if $rc == 0;
+
+    my Int $raw = $status[0];
+    my Int $sig = $raw +& 0x7f;
+    my Hash $r = %( raw => $raw, sig => $sig,
+                    exit => ($sig == 0 ?? (($raw +> 8) +& 0xff) !! -1),
+                    stopped-by => 0 );
+    # WIFSTOPPED: 低 7 位是 0x7f，高 8 位才是停止信号。
+    if $sig == 0x7f {
+        $r<state> = 'stopped';
+        $r<stopped-by> = ($raw +> 8) +& 0xff;
+    }
+    elsif $sig == 0xff {
+        # WIFCONTINUED：状态刚从 stopped 回来，进程仍在跑。
+        $r<state> = 'running';
+    }
+    elsif $sig != 0 {
+        $r<state> = 'signaled';
+    }
+    else {
+        $r<state> = 'exited';
+    }
+    $r;
+}
+
+# 给进程组发信号（pid = -pgid）。fg/bg 的 SIGCONT、终止作业的 SIGTERM/
+# SIGKILL 都走这里。返回 Bool（kill 返回 0 即成功）。
+our sub signal-group(Int $pgid, Int $sig --> Bool) {
+    return False if $pgid <= 0;
+    (try { c-kill(-$pgid, $sig) } // -1) == 0
+}
+
+# 前台进程组 ─────────────────────────────────────────────────────────
 
 our sub set-foreground(Int $fd, Int $pgid --> Bool) {
     return False if $fd < 0 || $pgid <= 0;

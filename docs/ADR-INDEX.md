@@ -1,10 +1,10 @@
-# ADR 决策索引（0.95.1）
+# ADR 决策索引（0.96.0）
 
 > **本文件是仓库内 30 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
 > 逐条理由看各 ADR 原文。资料库另有一篇《Rakuish 0.80.0 状态与决策索引》，
 > 它是外部分析文档，**不作为仓库真值源**。
 >
-> 更新：2026-11-17 · 版本：0.95.1 · 条目数：30
+> 更新：2026-11-17 · 版本：0.96.0 · 条目数：31
 
 ## 1. 决策总表
 
@@ -40,6 +40,7 @@
 | [0028](ADR-0028-streaming-exec-stdin.md) | `Stream.exec` 的 stdin 流式化 | 0.93.0 | **Accepted** | `spawn` 新增 `:&in-chunks`（与 `:in` 互斥）；写一块 await 一块 = 背压，攒 16 KiB；子进程提前关 stdin 记 `in-early`、生成器抛记 `feed-error`；一次性来源的二次消费在 `exec` 调用点同步抛 |
 | [0029](ADR-0029-zip-join-tee.md) | 两条流：`zip` / `join` / `tee` | 0.94.0 | **Accepted** | `zip` 按位置（默认短、`:longest` 补齐）；`join` 是 hash join（右表物化、左表惰性），`:how` 四档但**默认 left**（与 `Table.join` 一致）；`tee` 是 Unix 语义（写文件 + 透传），路径过会话 root，格式与 `exec` 共用。列命名只有 `Table.join-columns` 一份 |
 | [0030](ADR-0030-interleave-append.md) | 按顺序收拢两条流：`interleave` / `append` | 0.95.0 | **Accepted** | `interleave` 交替（默认吐完长侧、`:shortest` 取短）；`append` 首尾接（同构契约，左读完才碰右）。两者每行原样、**不改列名**，不调用 `Table.join-columns`（那是合成一行时用的） |
+| [0031](ADR-0031-job-control-api.md) | MoarVM 下的作业控制 API | 0.96.0 | **Accepted** | `bg-exec` / `bg-jobs` / `fg` / `bg` 是**普通 Raku 函数**，不碰 V-901；作业表建在父进程（引擎重启不丢孤儿），DSL 经 job 帧转过去；复用 ADR-0010 原语 + `wait-state`(WUNTRACED)/`signal-group`；Ctrl-Z 时 fg 归还前台不卡死；POSIX-only |
 
 ## 2. 决策演变链
 
@@ -61,6 +62,7 @@
 | 0.93.0 | 结构化管道的收尾 | `.exec` 的 stdin 流式化（ADR-0028） | 管道两端都真惰性：大流不吃内存，子进程提前走就不白算 |
 | 0.94.0 | 同一清单的优先级 3 之后 | `zip` / `join` / `tee`（ADR-0029） | 两条流的合并与落地：字典连接、按位对齐、边流边存 |
 | 0.95.0 | 两条流的收尾 | `interleave` / `append`（ADR-0030） | 交替与首尾接：不合成行、不改列名，收拢而非配对 |
+| 0.96.0 | 「只用 MoarVM 能否做作业控制」重开 ADR-0010 | B 档：`bg-exec`/`bg-jobs`/`fg`/`bg`（ADR-0031） | 纠正前提：ADR-0010 本就是 MoarVM 实测；障碍是 V-901 + 双进程架构，不是运行时。作业表落父进程，Ctrl-Z 不再卡死 REPL |
 
 ## 3. 一次「品类变更」的补登记（0.80.1）
 

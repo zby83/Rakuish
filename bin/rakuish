@@ -31,7 +31,7 @@ use Rakuish::Audit;          # 0.80：每次操作一条的统一审计
 use Terminal::LineEditor;
 use Terminal::LineEditor::RawTerminalInput;
 
-my constant FALLBACK_VERSION = '0.95.1';   # 与 META6.json 同步（t/51 守护）
+my constant FALLBACK_VERSION = '0.96.0';   # 与 META6.json 同步（t/51 守护）
 
 # 0.80.0：**默认开启**的统一审计。落盘路径按
 #   RAKUISH_AUDIT 环境变量 → $*HOME/.rakuish/audit.jsonl → 纯内存（都不可用时）
@@ -224,6 +224,11 @@ sub help-text(--> Str) {
       输出实时可见但不进 _ / Out[n]；非 TTY 明确拒绝（管道/脚本请用 exec）
       普通 ! 命令仍受 30s 超时与输出捕获约束，超时会给提示
 
+    后台作业（0.96，ADR-0031，POSIX-only）
+      bg-exec('cmd', ...)     起后台作业，Result.value<job> 是 id
+      bg-jobs()               列作业（Table）；fg(id) / bg(id) 切换前后台
+      Ctrl-Z 停住时 fg 归还前台不卡死；与 spawn()/jobs()（捕获式后台）不同
+
     输入中断与求值中断（0.71 / 0.85，ADR-0008 / ADR-0023）
       Ctrl-C 中断当前输入 / 清空续行缓冲，重画 prompt（不退出、不产生空 Out）
       求值中按 Ctrl-C：杀掉并重启引擎，从快照恢复（op=interrupted / code=130）
@@ -361,6 +366,17 @@ if $tty {
                         :!ok, :code(127), :op<tty-exec>, :err(.message));
                 } }
                 $sess.sys.tty-exec($exe, |@argv);
+            }
+        }),
+        # 0.96.0 / ADR-0031：作业控制在持有真终端 + 作业表的父进程执行。
+        # 与 tty-exec 同一个 CATCH 形状：hook 不抛异常，异常收敛成 Result/Table。
+        :job-dispatch(-> Str $op, @args {
+            {
+                CATCH { default {
+                    return Rakuish::Result::Result.new(
+                        :!ok, :code(127), :op($op), :err(.message));
+                } }
+                $sess.sys.job-op($op, |@args);
             }
         }),
     );

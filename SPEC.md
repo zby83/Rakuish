@@ -1652,6 +1652,53 @@ Windows 上的注意点（实测，写在这里省一次排查）：`\x03` 只�
 
 ---
 
+## 3.23 TTY 后台作业 API（V-265…V-269，0.96.0 / ADR-0031）
+
+**V-265**：四个普通 Raku 函数 `bg-exec($exe, *@args)` / `bg-jobs()` / `fg($id)` /
+`bg($id)` 提供作业控制，**不引入 shell 语法**（V-901 不松动）。
+
+- 返回真值：`bg-exec` / `fg` / `bg` 给 `Result`，`bg-jobs` 给 `Table`。
+- 不解析 shell 字符串，argv-only，与 `exec()` 同一类东西。
+- 不做 `&` 后缀、不做 `jobs` 保留字。
+
+**V-266**：`bg-exec` 起一个自成进程组的后台作业并**立即返回** job id。
+
+- 复用 `spawn-in-group`（SETPGROUP，无竞态），但**不**调 `tcsetpgrp`——
+  前台仍是宿主，子进程继承 fd 0/1/2 直接写终端。
+- 登记进父进程的 `JobTable`（id → pid/pgid/cmd/state/时间）。
+- cwd / env 走会话 `Sys`，与 `!` 同一条路。
+
+**V-267**：作业表建在**父进程**，不建在引擎。
+
+- 引擎会因 Ctrl-C / 崩溃重启（ADR-0021 / 0023）；表若在引擎，后台进程重启后
+  成孤儿。父进程持有真终端 + 作业表，是唯一落点。
+- 引擎侧 DSL 函数经 `Sys.job-op` → `job-dispatch` hook → `event => 'job'` 帧
+  转到父进程（与 `tty-exec` hook 同构，同一条请求/响应管道）。
+- hook 未注入时（`-e` / 脚本 / 单进程）回落到本地方法。
+- 与 `Sys.spawn()/jobs()`（捕获式后台、Promise/Handle）**分工不合并**：
+  新 API 叫 `bg-jobs()`，不覆盖 `jobs()`，`!cmd-jobs` 不动。
+
+**V-268**：`fg(id)` / `bg(id)` 的语义与 Ctrl-Z 边界。
+
+- `fg`：切前台 → `SIGCONT` → 轮询等待 → 退出或再次被停 → **收回前台**。
+  用 `wait-state`（`WNOHANG|WUNTRACED|WCONTINUED`）非阻塞轮询，**不装 SIGCHLD
+  handler**（避免和 Rakudo 的回收抢信号，V-175）。
+- Ctrl-Z（SIGTSTP）停住时返回 `state=stopped` 并立即归还前台，**不让 REPL
+  卡死**（补 ADR-0010 §6.4 的已知边界）；不放行 `\x1a`、不改行编辑器。
+- `bg`：只发 `SIGCONT`，前台不动。
+- `fg` 的 `ok` 表示「带回动作成功」，不是「子进程 exit 0」；后者在
+  `code` / `value<exit>`。
+
+**V-269**：POSIX-only 与错误口径。
+
+- Windows 上四个方法返回 `code=127` + 明确错误（无前台进程组，ADR-0010 §3），
+  不退化成捕获式后台——那是 `spawn()` 的职责。
+- 非法 id / 已结束作业 / 启动失败都返回失败 `Result`，不抛异常穿透。
+- `repeatable` / 一次性来源语义不适用（作业表是父进程长生命周期对象）。
+- 不做 SIGWINCH 转发、不做孙进程树回收（V-905 不变）。
+
+---
+
 ## 4. Sys API（V-20x）
 
 **V-201**：路径一律 `IO::Path`，不自建 `Platform::Path`。

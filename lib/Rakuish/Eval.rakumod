@@ -16,6 +16,7 @@ unit module Rakuish::Eval;
 # 不承诺**求值中**中断（`while 1 {}` 仍需外部 kill），见 ADR-0021 §6。
 
 use Rakuish::Result;
+use Rakuish::Data::Table;
 use JSON::Fast;
 
 class X::Rakuish::Eval::Dead is Exception is export {
@@ -35,6 +36,9 @@ class Client is export {
     has Str $.raku = $*EXECUTABLE.Str;
     has IO::Path $.lib;              # 开发环境的 -I 路径；已安装时不必给
     has &.tty-exec;                  # (Str $exe, @argv --> Result)，父进程执行
+    # 0.96.0 / ADR-0031：作业控制也在父进程执行（持有真终端 + 作业表）。
+    # 签名 (Str $op, @args --> Any)，$op ∈ bg-exec / fg / bg / bg-jobs。
+    has &.job-dispatch;
     has $.proc is rw;
     has Channel $!ch;
     has Bool $.alive is rw = False;
@@ -219,6 +223,10 @@ class Client is export {
                     self!answer-tty(%h);
                     next;
                 }
+                when 'job' {
+                    self!answer-job(%h);
+                    next;
+                }
                 when 'chunk' {
                     # 0.90.0 / ADR-0024：引擎的 stdout 是协议管道，用户看到
                     # 的终端在这里。块到就写，别攒着 —— 攒就是 0.89 的卡死感。
@@ -267,6 +275,43 @@ class Client is export {
                 err  => $r.err,
             ),
         ));
+        Nil
+    }
+
+    # 0.96.0 / ADR-0031：作业控制帧的父侧执行。与 !answer-tty 同形状，
+    # 但多一种返回：bg-jobs 给的是 Table，不是 Result —— 用 rows+columns
+    # 传回，引擎侧重建（Table 本身跨不过协议）。
+    method !answer-job(Hash $h --> Nil) {
+        my Str $op = ($h<op> // '').Str;
+        my @args = ($h<args> // []).List;
+        my $hook = self.job-dispatch;
+        my %payload;
+
+        if $hook.defined {
+            my $got = try { $hook($op, @args) };
+            if $got ~~ Rakuish::Result::Result {
+                %payload = %( kind => 'result',
+                    ok   => ?$got.ok, code => $got.code, op => $got.op,
+                    out  => $got.out, err  => $got.err );
+            }
+            elsif $got ~~ Rakuish::Data::Table {
+                %payload = %( kind => 'table',
+                    columns => $got.columns.map(*.Str).List,
+                    rows    => $got.rows.map({ .Hash }).List );
+            }
+            else {
+                %payload = %( kind => 'result', :!ok, :code(127),
+                    :op($op),
+                    :err("作业执行器返回了无法序列化的值: " ~
+                         (($got // Any).^name)) );
+            }
+        }
+        else {
+            %payload = %( kind => 'result', :!ok, :code(127), :op($op),
+                :err('引擎请求作业控制，但父进程没有注册执行器') );
+        }
+
+        self!send(%( seq => $!seq, cmd => 'resume', job => %payload ));
         Nil
     }
 

@@ -23,6 +23,7 @@ unit module Rakuish::Eval::Server;
 use Rakuish::REPL::Session;
 use Rakuish::Snapshot;
 use Rakuish::Result;
+use Rakuish::Data::Table;
 use JSON::Fast;
 
 # 只有这一处写协议流。任何 `say` 都会污染 stdout，所以统一走 emit。
@@ -94,6 +95,28 @@ sub serve-engine(--> Nil) is export {
             :out((%t<out> // '').Str),
             :err((%t<err> // '无 TTY 结果：父进程未回传').Str),
         );
+    };
+
+    # 0.96.0 / ADR-0031：作业控制帧。与 tty-handler 同理 —— 引擎的 stdout
+    # 是协议管道、也没有真终端，bg-exec/fg/bg 必须由父进程执行。DSL 的四个
+    # 函数走 Sys.job-op → job-dispatch → 这里 → 父进程 → resume 帧。
+    $session.sys.job-dispatch = -> Str $op, *@args {
+        emit %( seq => $*SEQ, event => 'job', op => $op, args => @args.List );
+        my %res = read-msg();
+        my %p = (%res<job> // %());
+        if (%p<kind> // '') eq 'table' {
+            Rakuish::Data::Table.new(
+                :columns((%p<columns> // []).List),
+                :rows((%p<rows> // []).List));
+        }
+        else {
+            Rakuish::Result::Result.new(
+                :ok(?(%p<ok> // False)),
+                :code((%p<code> // 127).Int),
+                :op((%p<op> // $op).Str),
+                :out((%p<out> // '').Str),
+                :err((%p<err> // '').Str));
+        }
     };
 
     # 0.90.0 / ADR-0024：`!` 的流式输出。本进程的 stdout 是协议管道，

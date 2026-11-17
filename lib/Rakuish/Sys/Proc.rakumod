@@ -556,6 +556,170 @@ method tty-exec(Str $exe, *@args,
                :err($run-err), :value(%info), :elapsed($d))
 }
 
+# ── 后台作业 / 前台带回（0.96 / ADR-0031，POSIX-only）────────────────
+# 与 tty-exec 的差别只在「谁持有终端、什么时候返回」：
+#   tty-exec  切前台 → 同步等 → 收回前台（一个整块）
+#   bg-exec   不切前台 → 立即返回 job id（子进程继承终端 fd，直接写）
+#   fg(id)    切前台 → SIGCONT → 等到退出或再次被停 → 收回前台
+#   bg(id)    SIGCONT，前台不动
+# 三者共用 posix_spawn 的进程组语义，共用 SIGTTOU 真忽略的坑（ADR-0010 §2.3）。
+# Windows 没有前台进程组：这些方法一律返回 code=127 + 明确原因，绝不退化成
+# 「看起来能跑」的捕获式后台（那是 Sys.spawn 的职责，语义不同）。
+
+method !jc-unavailable(Str $op --> Result) {
+    Result.new(:!ok, :code(127), :op($op),
+               :err("作业控制是 POSIX-only：Windows 没有前台进程组（ADR-0010 §3）。"
+                    ~ "要后台捕获输出请用 spawn()/jobs()"))
+}
+
+# 起一个后台作业：进程组切好、**前台不交给它**，立即返回。
+# 子进程继承 fd 0/1/2，输出直接进终端（shell 的 `cmd &` 语义）。
+# :job-table 由 Sys 注入；登记后调用方用 fg/bg 操作。
+method bg-exec(Str $exe, *@args, :$job-table, IO::Path :$cwd,
+               :%env, Str :$op = 'bg-exec', *%_ --> Result) {
+    return self!jc-unavailable($op) if $*DISTRO.is-win;
+    X::Rakuish::Path.new(:detail('bg-exec: 可执行文件不能为空')).throw
+        unless $exe.chars;
+    X::Rakuish::Unsupported.new(
+        :detail('bg-exec 需要作业表（父进程 Session 注入）')
+    ).throw unless $job-table.defined;
+
+    my Str $child-cwd = $cwd.defined ?? $cwd.Str !! $*CWD.Str;
+    my %child-env = %env.elems ?? %env.Hash !! %*ENV.Hash;
+    my Bool $need-chdir = False;
+    my Str $abs-want = (try { $child-cwd.IO.absolute.Str }) // $child-cwd;
+    my Str $abs-now  = (try { $*CWD.absolute.Str }) // $*CWD.Str;
+    $need-chdir = $abs-want ne $abs-now;
+
+    if $need-chdir
+       && !(try { Rakuish::Sys::PosixSpawn::addchdir-available } // False) {
+        return Result.new(:!ok, :code(127), :op($op),
+            :err('posix_spawn_file_actions_addchdir_np 不可用，无法在 spawn 时切 cwd'));
+    }
+
+    my $sp = try {
+        Rakuish::Sys::PosixSpawn::spawn-in-group(
+            $exe, @args.List, %child-env, $child-cwd, $need-chdir)
+    };
+    unless $sp.defined && $sp<rc> == 0 {
+        my Int $rc = ($sp // %())<rc> // -1;
+        return Result.new(:!ok, :code(127), :op($op),
+            :err("后台作业启动失败: posix_spawnp rc={$rc}" ~
+                 ($rc == 2 ?? "（找不到 $exe）" !! '')));
+    }
+
+    my Int $pid  = $sp<pid>.Int;
+    my Int $pgid = Rakuish::Sys::PosixSpawn::group-of($pid);
+    my Str $cmd = ($exe, |@args).join(' ');
+    my Int $id  = $job-table.add(:$pid, :$pgid, :$cmd, :$exe);
+
+    Result.new(:ok, :code(0), :op($op),
+               :out("[$id] {$pid} {$exe}\n"),
+               :value({ job => $id, pid => $pid, pgid => $pgid,
+                        cmd => $cmd, state => 'running' }))
+}
+
+# 把作业带回前台并等待。Ctrl-Z（SIGTSTP）停住时**不卡死**：收回前台、
+# 把作业标记为 stopped 返回，调用者可以再 fg 或 bg 它。
+# 轮询 wait-state 而不是装 SIGCHLD handler —— 后者会和 Rakudo 的回收抢信号。
+method fg(Int $id, :$job-table, Str :$op = 'fg', *%_ --> Result) {
+    return self!jc-unavailable($op) if $*DISTRO.is-win;
+    X::Rakuish::Unsupported.new(:detail('fg 需要作业表')).throw
+        unless $job-table.defined;
+    my %j = $job-table.get($id);
+    return Result.new(:!ok, :code(127), :op($op), :err("没有这个作业: [$id]"))
+        unless %j<id>:exists;
+    return Result.new(:!ok, :code(127), :op($op),
+                      :err("作业 [$id] 已结束"))
+        if $job-table.state($id) eq 'done';
+
+    my Int $pgid = %j<pgid>.Int;
+    my Int $pid  = %j<pid>.Int;
+    my Int $tty-fd = (try { $*IN.native-descriptor } // -1);
+    my Int $my-pgid = Rakuish::Sys::PosixSpawn::group-of(0);
+
+    # 真 SIG_IGN：后台调 tcsetpgrp 会吃 SIGTTOU（ADR-0010 §2.3）。
+    my $ttou-old = Rakuish::Sys::PosixSpawn::ignore-sigttou();
+    my Bool $fg-done = False;
+    my Bool $took-fg = False;
+    LEAVE {
+        # 无论退出、Ctrl-Z、异常，前台都要还给宿主。
+        Rakuish::Sys::PosixSpawn::set-foreground($tty-fd, $my-pgid)
+            if $took-fg && !$fg-done;
+        Rakuish::Sys::PosixSpawn::restore-sigttou($ttou-old);
+    }
+
+    unless Rakuish::Sys::PosixSpawn::set-foreground($tty-fd, $pgid) {
+        return Result.new(:!ok, :code(127), :op($op),
+                          :err("切前台失败（pgid=$pgid），作业未带回"));
+    }
+    $took-fg = True;
+    Rakuish::Sys::PosixSpawn::signal-group($pgid, SIGCONT.Int);
+    $job-table.set-state($id, 'running');
+
+    my Str $final = 'running';
+    my Int $exit-code = -1;
+    my Int $sig = 0;
+    loop {
+        my %w = Rakuish::Sys::PosixSpawn::wait-state($pid);
+        given %w<state> {
+            when 'stopped' {
+                $final = 'stopped';
+                $job-table.set-state($id, 'stopped');
+                last;
+            }
+            when 'exited' | 'signaled' {
+                $final  = %w<state>;
+                $exit-code = %w<exit>;
+                $sig = %w<sig>;
+                $job-table.set-state($id, 'done');
+                $job-table.remove($id);
+                last;
+            }
+            when 'gone' {
+                $final = 'done';
+                $job-table.remove($id);
+                last;
+            }
+        }
+        sleep 0.05;
+    }
+
+    $fg-done = True;
+    Rakuish::Sys::PosixSpawn::set-foreground($tty-fd, $my-pgid);
+    my Int $code = $final eq 'stopped' ?? 0
+                 !! ($sig != 0 ?? 128 + $sig !! ($exit-code < 0 ?? 1 !! $exit-code));
+    my Str $out = $final eq 'stopped'
+        ?? "[$id] 已挂起，回到前台。用 fg($id) 继续或 bg($id) 后台跑\n"
+        !! "[$id] 已结束 · code={$code}\n";
+    # ok 表示「fg 这个动作成功完成」，不是「子进程退出码为 0」——
+    # 后者在 code 字段里，由调用方判断。作业 exit 7 时 fg 依然成功。
+    Result.new(:ok, :$code, :op($op),
+               :$out, :value({ job => $id, state => $final,
+                               exit => $exit-code, signal => $sig,
+                               'fg-restored' => True }))
+}
+
+# 让挂起的作业在后台继续跑，不动前台。
+method bg(Int $id, :$job-table, Str :$op = 'bg', *%_ --> Result) {
+    return self!jc-unavailable($op) if $*DISTRO.is-win;
+    X::Rakuish::Unsupported.new(:detail('bg 需要作业表')).throw
+        unless $job-table.defined;
+    my %j = $job-table.get($id);
+    return Result.new(:!ok, :code(127), :op($op), :err("没有这个作业: [$id]"))
+        unless %j<id>:exists;
+    return Result.new(:!ok, :code(127), :op($op),
+                      :err("作业 [$id] 已结束"))
+        if $job-table.state($id) eq 'done';
+
+    my Bool $ok = Rakuish::Sys::PosixSpawn::signal-group(%j<pgid>.Int, SIGCONT.Int);
+    $job-table.set-state($id, 'running') if $ok;
+    Result.new(:ok($ok), :code($ok ?? 0 !! 127), :op($op),
+               :out($ok ?? "[$id] 已在后台继续\n" !! ''),
+               :err($ok ?? '' !! "SIGCONT 失败（pgid={%j<pgid>}）"),
+               :value({ job => $id, state => $ok ?? 'running' !! %j<state> }))
+}
+
 # ── PTY 能力探测（0.72.2 / R-1）──────────────────────────────────────
 # `Proc::Async.new` 用 `*%_` 吞掉未知命名参数：旧 Rakudo 传 :pty 不报错、
 # 不生效。只靠 META6 拦不住（zef 没有可靠的 Rakudo 下限字段），所以做

@@ -142,6 +142,15 @@ our sub tty-exec(|c) is export { session().tty-exec(|c) }
 # PTY 捕获：子进程看到终端，调用方拿回输出；与 tty-exec 的“直通”不同。
 our sub pty-exec(|c) is export { session().pty-exec(|c) }
 
+# 0.96.0 / ADR-0031：TTY 后台作业（POSIX-only）。不是 shell 语法，是普通
+# Raku 函数 —— 不碰 V-901。与上面的 spawn()/jobs()（捕获式后台）分工：
+# bg-exec 起真终端作业并立即返回 job id，fg/bg 切换，bg-jobs 列表。
+# 引擎里这些函数经 Sys.job-dispatch 转到持有终端的父进程。
+our sub bg-exec(|c) is export { session().job-op('bg-exec', |c) }
+our sub fg(|c)      is export { session().job-op('fg', |c) }
+our sub bg(|c)      is export { session().job-op('bg', |c) }
+our sub bg-jobs(|c) is export { session().job-op('bg-jobs', |c) }
+
 # ── shell 文本 → 结构化值：给 `==>` / 方法链用的桥 ───────────────────
 our sub cmd-result(Str $line) is export {
     my $repl = $*RAKUISH-SESSION;

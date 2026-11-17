@@ -28,6 +28,7 @@ Raku 源码直接求值，`!` 直接起进程——同一用户能做的事，Ra
 结构化管道与 `stream` 见 [`docs/ADR-0026-structured-pipe.md`](docs/ADR-0026-structured-pipe.md)、
 `zip` / `join` / `tee` 见 [`docs/ADR-0029-zip-join-tee.md`](docs/ADR-0029-zip-join-tee.md)，
 `interleave` / `append` 见 [`docs/ADR-0030-interleave-append.md`](docs/ADR-0030-interleave-append.md)，
+TTY 后台作业 API 见 [`docs/ADR-0031-job-control-api.md`](docs/ADR-0031-job-control-api.md)，
 `stream.exec` 的流式 stdin 见 [`docs/ADR-0028-streaming-exec-stdin.md`](docs/ADR-0028-streaming-exec-stdin.md)，
 前端分页见 [`docs/ADR-0027-frontend-pager.md`](docs/ADR-0027-frontend-pager.md)，
 > §6 方向（权限交给系统 + 常驻引擎）的两条探针报告见
@@ -39,7 +40,7 @@ Raku 源码直接求值，`!` 直接起进程——同一用户能做的事，Ra
 > 审计关闭状态见 [`docs/AUDIT-STATUS-2026-11-11.md`](docs/AUDIT-STATUS-2026-11-11.md)，
 > **完整使用手册见 [`docs/MANUAL.md`](docs/MANUAL.md)**。
 
-当前版本：**`0.95.1`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.96.0`**（以 `META6.json` 为准，`api = 3`）。
 本地复核：`bash tools/ci.sh`（套件 + 真终端两层，报告 `tmp/ci-report.txt`）；
 云端 CI 自动触发未启用，见 [`docs/CI.md`](docs/CI.md)。
 
@@ -471,6 +472,19 @@ $a.append($b);                # a 全部 + b 全部（同构流）
 ```
 
 `append` 的列取左侧（同构是契约）；`interleave` 取两侧并集但不改名。
+
+**后台作业（0.96 / ADR-0031，POSIX-only）**：普通 Raku 函数，不是 shell 语法。
+
+```raku
+my $r   = bg-exec('/usr/bin/slow-job');  # 起后台作业，立即返回带 job id 的 Result
+bg-jobs();                                # 列出作业（Table）
+fg($r.value<job>);                        # 带回前台并等待；Ctrl-Z 停住则归还前台
+bg($r.value<job>);                        # 挂起的作业在后台继续
+```
+
+作业表在父进程，引擎崩溃重启也不丢；`fg` 的 `ok` 是「带回成功」，退出码看
+`code`。Windows 上返回 `code=127` 明确降级。与 `spawn()/jobs()`（捕获式后台）
+是两套语义，不合并。
 
 结构化分页：
 

@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**0.95.1**（API v3）
+适用版本：**0.96.0**（API v3）
 
 本文是使用手册；规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
 [`HANDOFF.md`](../HANDOFF.md)。Rakuish 不是 bash 兼容层：**命令是 Raku，
@@ -997,6 +997,27 @@ $a.append($b);                # a 全部 + b 全部（Unix cat 对同构流）
 
 `help stream` / `doc stream` 能查到同一条摘要。
 
+### 后台作业（0.96 / ADR-0031，POSIX-only）
+
+普通 Raku 函数，**不是 shell 语法**（不碰 V-901）：
+
+```raku
+my $r = bg-exec('/usr/bin/slow-job');   # 起后台作业，立即返回 Result
+bg-jobs();                               # Table：id / state / exe / pid …
+fg($r.value<job>);                       # 带回前台并等待
+bg($r.value<job>);                       # 挂起的作业后台继续
+```
+
+- `bg-exec` 不起前台交接：子进程自成进程组、继承终端 fd 直接写，前台仍是宿主。
+- `fg` 切前台 + `SIGCONT` + 等待；**Ctrl-Z 停住时归还前台并返回 `state=stopped`**，
+  不会像 0.73 那样把 REPL 卡在那儿。可以再 `fg(id)` 或 `bg(id)`。
+- `fg` 的 `ok` 表示「带回成功」，子进程退出码看 `code` / `value<exit>`——
+  作业 exit 7 时 fg 依然成功。
+- 作业表在**父进程**：引擎崩溃重启后作业不丢。DSL 函数经协议帧转过去。
+- 与 `spawn()` / `jobs()`（捕获输出、`wait()` 收 Result）是**两套语义**：
+  那套给「要拿回输出」的后台任务，这套给「占用真终端」的作业。
+- Windows 没有前台进程组：四个方法返回 `code=127` + 明确原因，不假装能用。
+
 ### JSON / CSV
 
 ```raku
@@ -1570,6 +1591,10 @@ Stream: where/select/drop/map/add-column/limit/skip（惰性）
         zip(另一条流, :longest) / join(另一条流, :on<列>, :how<inner>)
         tee('out.csv')                                  # 边流边写（写多少看下游）
         interleave(另一条流, :shortest) / append(另一条流)  # 交替 / 首尾接（不改列名）
+
+# 后台作业（0.96，POSIX-only）
+bg-exec(程序, 参数) → Result.value<job> / bg-jobs() → Table
+fg(job id) / bg(job id)   # 带回前台 / 后台继续（Ctrl-Z 停住时 fg 归还前台）
 ```
 
 更完整的条款和测试对应关系见 [`SPEC.md`](../SPEC.md) 与 [`HANDOFF.md`](../HANDOFF.md)。
