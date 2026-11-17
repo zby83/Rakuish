@@ -10,6 +10,7 @@ unit class Rakuish::REPL::Shell;
 use Rakuish::Sys;
 use Rakuish::Result;
 use Rakuish::REPL::Chrome;   # 色表与 paint（0.74.0 / ADR-0011）
+use Rakuish::REPL::Complete; # 模糊回退 / 公共前缀（0.100.0 / ADR-0034 §2.5）
 use Rakuish::Data;
 use Rakuish::Data::Table;
 use Rakuish::REPL::Introspect;   # 对象内省（0.75.0 / ADR-0012 §3）
@@ -1124,9 +1125,9 @@ method completions(Str $line, Int $pos --> List) {
     return () if $prefix ~~ /<[$@%&()\[\]{};|<>]>/;
 
     # 命令名补全：还没输入空格，或刚输入 help。
+    # 前缀优先（排序不变），零前缀命中时子序列回退（V-282）。
     if $prefix !~~ /\s/ {
-        return COMMANDS.grep({ .starts-with($prefix) })
-            .sort.map({ $_ ~ ' ' }).List;
+        return fuzzy-words($prefix, COMMANDS.List).map({ $_ ~ ' ' }).List;
     }
 
     my Str $cmd = ($prefix.split(/\s+/))[0] // '';

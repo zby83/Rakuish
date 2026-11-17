@@ -364,6 +364,13 @@ class Client is export {
         (%h<items> // []).List;
     }
 
+    # 0.100.0 / ADR-0034：输入行错误态标记（V-280）。计算在引擎侧的
+    # Session（它持有 Shell 命令表 / 注册表 / PATH 视角），前端只拿区间。
+    method error-marks(Str $line --> List) {
+        my %h = self.request(%( cmd => 'error-marks', line => $line ));
+        (%h<items> // []).List;
+    }
+
     method key(Str $key --> Hash) {
         self.request(%( cmd => 'key', key => $key ));
     }

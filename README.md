@@ -18,7 +18,7 @@ Raku 源码直接求值，`!` 直接起进程——同一用户能做的事，Ra
 > CSV 方言 / describe / 补全增强见 [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md)，
 > 交互式子进程 TTY 直通见 [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)，
 > 输入中断与 SQL 补全形态见 [`docs/ADR-0008-input-interrupt-sql-forms.md`](docs/ADR-0008-input-interrupt-sql-forms.md)，
-> 33 份 ADR 的决策索引见 [`docs/ADR-INDEX.md`](docs/ADR-INDEX.md)，
+> 34 份 ADR 的决策索引见 [`docs/ADR-INDEX.md`](docs/ADR-INDEX.md)，
 全权限 shell 后的策略收敛见 [`docs/ADR-0020-policy-slim.md`](docs/ADR-0020-policy-slim.md)，
 求值引擎子进程见 [`docs/ADR-0021-eval-worker.md`](docs/ADR-0021-eval-worker.md)，
 会话快照见 [`docs/ADR-0022-session-snapshot.md`](docs/ADR-0022-session-snapshot.md)，
@@ -41,7 +41,7 @@ TTY 后台作业 API 见 [`docs/ADR-0031-job-control-api.md`](docs/ADR-0031-job-
 > **最新复核见 [`docs/AUDIT-2026-11-17.md`](docs/AUDIT-2026-11-17.md)**，
 > **完整使用手册见 [`docs/MANUAL.md`](docs/MANUAL.md)**。
 
-当前版本：**`0.99.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.100.0`**（以 `META6.json` 为准，`api = 3`）。
 本地复核：`bash tools/ci.sh`（套件 + 真终端两层，报告 `tmp/ci-report.txt`）；
 云端 CI 自动触发未启用，见 [`docs/CI.md`](docs/CI.md)。
 
@@ -129,9 +129,12 @@ rakuish> read('a.txt')            # 直接显示内容
 对象的 Raku 文件，**加载即执行本地代码**——只加载你自己的文件。
 边界见 ADR-0003 / SPEC V-154…156。
 
-TTY 下使用 `Terminal::LineEditor`：Up/Down 翻历史、Ctrl-R 搜索、Ctrl-A/E 行首行尾、
-**Ctrl-C 中断当前输入（0.71 起不再退出会话）**、Ctrl-D 退出，Tab 补全命令名、
-路径和 `help <命令>`；历史保存在 `~/.rakuish-history`。管道下仍走普通逐行输入。
+TTY 下使用 `Terminal::LineEditor`：Up/Down 翻历史、Ctrl-R 循环历史检索、
+Ctrl-A/E 行首行尾、`→`/Ctrl-F 接受灰字建议（0.100 起，历史前缀自动建议）、
+ShiftTab 列出补全候选、**Ctrl-C 中断当前输入（0.71 起不再退出会话）**、
+Ctrl-D 退出，Tab 补全命令名、路径和 `help <命令>`（0.100 起前缀零命中时
+子序列回退、未知命令 / 缺失路径 / 括号失配标红）；历史保存在
+`~/.rakuish-history`。管道下仍走普通逐行输入。
 
 严格模式：
 
@@ -805,6 +808,9 @@ lib/Rakuish/
 t/01…t/50（有间隔）  语义、入口、shell 观感、数据层、分页、界面与计时、Parquet、类型持久/glob、模态/hints/插件、Cursor、CSV、SQL 补全、CSV 方言、describe/补全增强、嵌套 REPL、Ctrl-C、PTY 捕获与能力探测、`tty-exec` 期间 SIGINT 归属与 termios 快照、进程组交接、结果着色与输入行高亮、选项补全与 doc/目录栈/日志、内核与策略、Windows 控制台编码、命令表与格记账、展示包、统一审计、引擎子进程、会话快照、求值中断与真终端验收、`!` 流式/超时、rc/prompt/`set -o`、结构化管道
 t/51 / t/52 / t/53    元数据护栏、全模块 require 冒烟、行尾护栏（双平台）
 t/54                  TTY 后台作业 API（bg-exec/fg/bg/bg-jobs，POSIX）
+t/55 / t/56           tail -f 跟随循环与交互契约（should-stop 驱动 + 真 PTY）
+t/57 / t/58 / t/59    交互手感：纯函数（模糊/建议/错误态标记）、字段渲染与
+                      动作（灰字/菜单/Ctrl-R）、真 PTY 冒烟（POSIX）
 tools/tty-check.py      真 TTY 交互自检（Linux/WSL；驱动 REPL + 嵌套子进程）
 tools/tty-termios-win.py Windows 控制台模式快照/恢复自查（真 ConPTY；无控制台时自动经 winpty 重启）
 tools/tty-cjk-win.py   Windows 中文输入自检（真 ConPTY：中文回显 / ls 中文目录 / say 中文，0.76.1）

@@ -194,6 +194,11 @@ sub serve-engine(--> Nil) is export {
                 emit %( seq => $*SEQ, event => 'completions',
                         items => $session.completions($line, $pos).List );
             }
+            when 'error-marks' {
+                my Str $line = (%msg<line> // '').Str;
+                emit %( seq => $*SEQ, event => 'marks',
+                        items => $session.error-marks($line).List );
+            }
             when 'key' {
                 my $r = $session.handle-key((%msg<key> // '').Str);
                 emit %( seq => $*SEQ, event => 'key',

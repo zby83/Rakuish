@@ -259,7 +259,7 @@ ok $tr.ok, 'repl 状态可在 EVAL 内赋值';
 ok $s4.trace, 'repl.trace 真的被改了';
 
 # ── 快捷键：纯交互动作不占文本命令 ─────────────────────────────────
-is $s4.key-bindings.elems, 6, '按键绑定表 6 项（0.75 删掉未接线的 Ctrl-X Ctrl-E）';
+is $s4.key-bindings.elems, 9, '按键绑定表 9 项（0.100 加建议/菜单/检索键）';
 is $s4.handle-key('Ctrl-C').value, 'interrupted', 'Ctrl-C 中断';
 ok $s4.interrupt-requested, '中断标记置位';
 is $s4.handle-key('Ctrl-D').value, 'exit', 'Ctrl-D 退出';

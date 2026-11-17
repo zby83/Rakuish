@@ -35,6 +35,7 @@ use Rakuish::REPL::Highlight;     # 0.97：续行时把多行引号状态传给�
 use Rakuish::REPL::Hints;         # 上下文提示（纯函数）
 use Rakuish::REPL::Plugins;       # 显式本地 Raku 插件
 use Rakuish::REPL::SqlComplete;   # SQL 字符串上下文补全（ADR-0005，纯函数）
+use Rakuish::REPL::Complete;      # 公共前缀 / suggest-suffix（0.100.0 / ADR-0034）
 use Rakuish::Incomplete;          # 纯 Raku 多行续行，设计 §5.1 允许复用
 use Rakuish::Audit;               # 0.84：快照路径用同一个 FNV 指纹
 use Rakuish::Snapshot;            # 0.84：会话快照（ADR-0022）
@@ -1835,8 +1836,66 @@ method completions(Str $line, Int $pos --> List) {
     # SQL 字符串上下文优先（纯函数、engine 缺失/异常时返回空），
     # 否则原样交给 Shell；这样 0.68 之前的所有补全行为不变。
     my @sql = sql-completions($line, $pos, :engine($!engine));
-    return @sql.List if @sql.elems;
-    $!shell.completions($line, $pos);
+    my @c = @sql.elems ?? @sql.List !! $!shell.completions($line, $pos).List;
+
+    # 公共前缀优先（V-278）：多候选共享更长前缀时，Tab 序列首位放前缀
+    # 补全（首位无尾随空格），其后才是逐个候选——等价 fish 的「先补最长
+    # 公共前缀」。上游 do-complete 按序循环，不动它的循环逻辑。
+    if @c.elems > 1 {
+        my Str $cp = common-prefix(@c);
+        my Str $typed = $line.substr(0, $pos min $line.chars);
+        @c = ($cp, |@c) if $cp.chars > $typed.chars;
+    }
+    @c.List;
+}
+
+# ── 错误态标记（0.100.0 / ADR-0034 §2.4 / V-280）────────────────────────
+# 纯扫描在 Highlight.error-marks（回调注入）；这里提供真实判定：
+# 命令是否已知（usage / 用户层注册表 / PATH 缓存）与路径是否存在。
+my %path-names-cache;
+
+method !path-names(--> Set) {
+    my Str $path = (%*ENV<PATH> // '').Str;
+    return %path-names-cache{$path} if %path-names-cache{$path}:exists;
+    my Str $sep = $*DISTRO.is-win ?? ';' !! ':';
+    my @exts = $*DISTRO.is-win
+        ?? (%*ENV<PATHEXT> // '.COM;.EXE;.BAT;.CMD').split(';')
+                .map(*.lc).grep(*.chars).List
+        !! ();
+    my %names;
+    for $path.split($sep) -> $dir {
+        next unless $dir.chars;
+        my @entries = try { $dir.IO.dir } // ();
+        for @entries -> $e {
+            my Str $n = $e.basename.lc;
+            %names{$n} = True;
+            for @exts -> $x {
+                if $n.chars > $x.chars && $n.ends-with($x) {
+                    %names{$n.substr(0, $n.chars - $x.chars)} = True;
+                    last;
+                }
+            }
+        }
+    }
+    %path-names-cache{$path} = set %names.keys;
+}
+
+method error-marks(Str $line --> List) {
+    error-marks($line,
+        known-command => sub (Str $w --> Bool) {
+            return True if $!shell.defined && $!shell.usage($w).chars;
+            return True if $!commands.defined && $!commands.has($w);
+            so self!path-names(){$w.lc}:exists;
+        },
+        path-exists => sub (Str $w --> Bool) {
+            my Str $p = $w;
+            if $p.starts-with('~') && $*HOME.defined {
+                $p = $*HOME.Str ~ $p.substr(1);
+            }
+            my $v = try { $p.IO.e };
+            return False unless $v.defined;
+            so $v;
+        });
 }
 
 # ── 快捷键：纯交互动作不占文本命令 ────────────────────────────────────
@@ -1847,10 +1906,13 @@ method key-bindings(--> Hash) {
     {
         'Up'          => '历史上一格',
         'Down'        => '历史下一格',
-        'Ctrl-R'      => '搜索历史（带 :query）',
+        'Ctrl-R'      => '循环历史检索（首按以当前行为查询串，连按走向更旧的匹配）',
+        'CursorRight' => '接受灰字建议（无建议时右移一格）',
+        'Ctrl-F'      => '同 CursorRight',
+        'ShiftTab'    => '列出补全候选（分栏菜单）',
         'Ctrl-C'      => '中断当前输入 / 清空续行缓冲（不退出）',
         'Ctrl-D'      => '退出会话（EOF）',
-        'Tab'         => '补全（Raku 名字 / 路径 / 命令 spec）',
+        'Tab'         => '补全（命令名 / 选项 / 路径 / SQL 上下文）',
     }
 }
 

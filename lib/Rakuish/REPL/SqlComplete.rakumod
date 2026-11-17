@@ -1,5 +1,7 @@
 unit module Rakuish::REPL::SqlComplete;
 
+use Rakuish::REPL::Complete;   # 模糊回退（0.100.0 / ADR-0034 §2.5）
+
 # Rakuish::REPL::SqlComplete —— SQL 字符串上下文补全
 # （0.68 / ADR-0005 §3；0.69 增强 / ADR-0006 §4；
 #  0.71 调用形态扩展 / ADR-0008 §3.2）。
@@ -236,12 +238,8 @@ our sub sql-completions(Str $line, Int $pos, :$engine --> List) is export {
 
     my Str $head = $line.substr(0, %c<word-start>);
     my Str $tail = %c<tail>;
-    @cand.grep({ .defined })
-         .map(*.Str)
-         .grep({ .lc.starts-with($frag.lc) })
-         .unique
-         .sort
-         .head(50)
-         .map({ $head ~ $_ ~ $tail })
-         .List
+    # 前缀优先（原行为与排序不变），零前缀命中时子序列回退（V-282）。
+    fuzzy-words($frag, @cand.grep({ .defined }).map(*.Str).List)
+        .map({ $head ~ $_ ~ $tail })
+        .List
 }

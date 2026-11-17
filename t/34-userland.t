@@ -27,7 +27,7 @@ my $sh  = Rakuish::REPL::Shell.new(:sys($sys));
 my $s   = Rakuish::REPL::Session.new(:sys($sys));
 
 # ── P0 A1：Ctrl-X Ctrl-E 不再被宣称，也不再返回值 API ──────────────
-is $s.key-bindings.elems, 6, '按键表 6 项（0.75 删除未接线的外部编辑器）';
+is $s.key-bindings.elems, 9, '按键表 9 项（0.100 加建议/菜单/检索键）';
 nok $s.key-bindings{'Ctrl-X Ctrl-E'}:exists, '按键表无 Ctrl-X Ctrl-E';
 nok $s.handle-key('Ctrl-X Ctrl-E').ok, '未绑定按键返回失败 Result';
 nok 'bin/rakuish'.IO.slurp.contains('Ctrl-X Ctrl-E'), '入口 help 不再宣称外部编辑器';

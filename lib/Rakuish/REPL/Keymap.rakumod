@@ -17,11 +17,29 @@ unit module Rakuish::REPL::Keymap;
 
 use Terminal::LineEditor;
 use Rakuish::REPL::Highlight;   # 输入行着色（0.74.0 / ADR-0011 §4）
+use Rakuish::REPL::Chrome;      # %CLR 色表（建议串灰字）
+use Rakuish::REPL::Complete;    # suggest-suffix 等纯函数（0.100.0 / ADR-0034）
 
 # 高亮开关：入口按颜色能力每格刷新。默认开，但非 TTY 时入口会关掉。
 my Bool $HL-ON = True;
 our sub set-highlight(Bool $on --> Nil) is export { $HL-ON = $on }
 use Terminal::LineEditor::RawTerminalInput;
+
+# ── provider 槽位（0.100.0 / ADR-0034 §2.7）────────────────────────────
+# 行编辑器字段层不直接认识 Session：make-cli 捕获闭包放进这里，HlField
+# 只读槽位。缺省空实现——不接线时建议 / 标记 / 菜单自然静默，单测注入桩。
+my &GET-COMPLETIONS = -> $line, $pos { () };   # (行, 光标) → 完整替换行列表
+my &GET-MARKS       = -> $line { () };         # 行 → (start,end,kind) 区间
+my &GET-HISTORY     = -> { () };               # → 历史条目（旧 → 新）
+my Str $PROMPT      = '';                      # 最近一次 prompt 文本（菜单重画用）
+my Str $SUGGEST     = '';                      # 当前灰字建议（render 刷新 / accept 消费）
+my Bool $SEARCH-ACTIVE = False;                # Ctrl-R 检索态（V-281）
+my Str $SEARCH-QUERY = '';                     # 检索查询串（首按存入，可为空）
+my Int  $SEARCH-DEPTH = 0;                     # 第几条匹配（1 = 最近）
+
+our sub set-completion-provider(&f --> Nil) is export { &GET-COMPLETIONS = &f }
+our sub set-marks-provider(&f --> Nil)       is export { &GET-MARKS = &f }
+our sub set-history-provider(&f --> Nil)     is export { &GET-HISTORY = &f }
 
 # ── 会话级模态状态（单例；一个 REPL 进程只有一个行编辑器）─────────────
 class ViState is export {
@@ -221,6 +239,10 @@ sub vi-state(--> ViState) is export { $VI }
 # 不变式：着色串的**纯文本部分**必须与不染色时逐字符相同。父类用
 # display-width（对 buffer 内容算出的显示宽度）定位光标与清屏，多一个可见
 # 字符就会错位。
+#
+# 0.100.0 / ADR-0034：内容段产出固定为「词法着色 → 语义标记 → 右侧灰字
+# 建议」三段管线。建议只出现在 padding 区（宽度借自 padding，总宽恒等于
+# display-width）；光标定位仍由父类按 buffer 几何独立计算。
 my class HlField is Terminal::LineEditor::ScrollingSingleLineInput::ANSI {
     method visible-input-field-string() {
         # 关掉高亮、或这是掩码输入（密码）时，原样交给父类。
@@ -235,13 +257,122 @@ my class HlField is Terminal::LineEditor::ScrollingSingleLineInput::ANSI {
         ++$last while $last < $end && self.substring-width($sp, $last) < $avail;
         --$last if self.substring-width($sp, $last) > $avail;
 
-        my Str $shown = highlight-line(substr($buf, $sp, $last - $sp));
+        # 语义标记（V-280）：区间对整行计算，平移 / 裁剪到可视切片。
+        # provider 任何异常都不得打死渲染（0.100.0：Proxy 缺方法曾把整个
+        # 行编辑器打回 .get）——标记是增强，拿不到就不标。
+        my Int $slice = $last - $sp;
+        my @marks = (try { GET-MARKS($buf).List } // ()).map(-> $m {
+            my Int $s = (($m<start> // 0) - $sp) max 0;
+            my Int $e = (($m<end>   // $buf.chars) - $sp) min $slice;
+            $e > $s ?? %(start => $s, end => $e, kind => $m<kind> // '') !! Empty
+        });
+
+        my Str  $shown   = highlight-line(substr($buf, $sp, $slice), :@marks);
+        my Int  $shown-w = self.substring-width($sp, $last);
+
+        # 灰字建议（V-277）：光标在行尾、尾段整段可见时才出现；宽度截进
+        # padding 区（凑不够一个字符就不显示）。
+        my Str $sug   = '';
+        my Int $sug-w = 0;
+        if $.insert-cursor.pos == $end && $last == $end {
+            my Str $suffix = suggest-suffix($buf, GET-HISTORY().List, ());
+            if $suffix.chars {
+                my Int $max-w = $avail - $shown-w;
+                for $suffix.comb -> $ch {
+                    my Int $cw = self.char-width($ch);
+                    last if $sug-w + $cw > $max-w;
+                    $sug ~= $ch;
+                    $sug-w += $cw;
+                }
+            }
+        }
+        $SUGGEST = $sug;
 
         my Str $string = $sp ?? $.left-scroll-mark !! $.left-no-scroll-mark;
         $string ~= $shown;
-        $string ~= ' ' x ($avail - self.substring-width($sp, $last));
+        $string ~= %CLR<gray> ~ $sug ~ %CLR<reset> if $sug.chars;
+        $string ~= ' ' x ($avail - $shown-w - $sug-w);
         $string ~= $last < $end ?? $.right-scroll-mark !! $.right-no-scroll-mark;
         $string;
+    }
+
+    # ── 动作：接受灰字建议（V-277）──────────────────────────────────
+    # 有建议且光标在行尾 → 插入；否则退化为右移一格（不改 CursorRight 的
+    # 既有键义）。绑定见 bind-interaction-keys。
+    method edit-accept-suggestion(--> Bool) {
+        my Str $s = $SUGGEST;
+        $SUGGEST = '';
+        if $s.chars && $.insert-cursor.pos == $.insert-cursor.end {
+            return self.edit-insert-string($s);
+        }
+        self.edit-move-char-forward;
+    }
+
+    # ── 动作：Ctrl-R 循环历史检索（V-281）────────────────────────────
+    # 首次按下把当前缓冲区内容存为查询串（可能为空 = 匹配一切），替换为
+    # 「最近一条包含查询串」的历史；连按逐次走向更旧的匹配（到头回绕）。
+    # 任何其它编辑动作清空查询态（do-edit 统一入口）。
+    method edit-history-search(--> Bool) {
+        unless $SEARCH-ACTIVE {
+            $SEARCH-ACTIVE = True;
+            $SEARCH-QUERY  = $.buffer.contents;
+            $SEARCH-DEPTH  = 0;
+        }
+        my @hits = GET-HISTORY().List
+                   .grep({ .Str.contains($SEARCH-QUERY) }).map(*.Str);
+        return False unless @hits.elems;
+        $SEARCH-DEPTH++;
+        $SEARCH-DEPTH = 1 if $SEARCH-DEPTH > @hits.elems;
+        self.buffer.replace(0, self.buffer.contents.chars,
+                            @hits[@hits.elems - $SEARCH-DEPTH]);
+        True
+    }
+
+    # ── 候选菜单（V-279）────────────────────────────────────────────
+    # ShiftTab → 把候选分栏打印在输入行下方，重画 prompt + 输入区（新行）。
+    # 走 do-edit 拦截返回整段输出串（edit-* 契约只回 Bool，装不下菜单）。
+    method edit-complete-list(--> True) { True }   # bind-key 的 ^can 探针
+
+    method complete-list-string(--> Str) {
+        return '' if $.mask.defined;
+        my Str $buf = $.buffer.contents;
+        my Int $pos = $.insert-cursor.pos;
+        # 显示去重按「去掉尾随空格」归一——公共前缀候选（无尾空格）与
+        # 同词候选（有尾空格）在菜单里不该出现两次。provider 异常 → 空菜单。
+        my @cands = (try { GET-COMPLETIONS($buf, $pos).List } // ())
+                       .map(*.Str)
+                       .map({ .subst(/ \s+ $/, '') })
+                       .grep(*.chars).unique.List;
+        return '' unless @cands.elems;
+
+        my &dw = -> Str $s { [+] $s.comb.map({ self.char-width($_) }) };
+        my Int $cols = (self.display-width + self.field-start) max 20;
+        my Int $wid  = @cands.map({ &dw($_) }).max min 40;
+        my Int $per  = ($cols div ($wid + 2)) max 1;
+        my Int $show = $per * 6;                 # 最多 6 行
+        my @visible  = @cands.head($show);
+        my Str @lines;
+        for @visible.rotor($per, :partial) -> @row {
+            @lines.push(@row.map({ $_ ~ ' ' x ($wid - &dw($_)) }).join('  '));
+        }
+        my Int $rest = @cands.elems - @visible.elems;
+        @lines.push("…(+$rest)") if $rest > 0;
+
+        # 菜单之后重画 prompt + 输入区：绕开「底部滚屏后存盘光标错位」
+        # （ADR-0034 §2.3），等价 bash/readline 的列表行为。
+        my Str $out = "\r\n" ~ @lines.join("\r\n") ~ "\r\n" ~ $PROMPT;
+        self.force-pos-to-start;
+        $out ~= self.refresh-string(True);
+        $out
+    }
+
+    # ── do-edit 统一入口：菜单拦截 + 检索态清理 ──────────────────────
+    method do-edit($action, $insert?) {
+        if $action eq 'complete-list' {
+            return self.complete-list-string();
+        }
+        $SEARCH-ACTIVE = False unless $action eq 'history-search';
+        callsame();
     }
 }
 
@@ -263,6 +394,8 @@ my class InterruptCLIInput is Terminal::LineEditor::CLIInput {
 
     method prompt(Str:D $prompt = '', Str :$mask --> Str) {
         $!interrupted = False;
+        # 菜单重画要用 prompt（ADR-0034 §2.3）；密码行不记，菜单也不该出现。
+        $PROMPT = $prompt unless $mask.defined;
         my $in = callsame();
         $in.defined ?? $in !! ($!interrupted ?? '' !! Str)
     }
@@ -270,6 +403,14 @@ my class InterruptCLIInput is Terminal::LineEditor::CLIInput {
     # 0.74.0：CLIInput 的 input-class 是个属性（默认原生字段类），这里用方法
     # 覆盖掉，让 emacs 模式也走带高亮的字段类。三种 edit-mode 表现一致。
     method input-class() { HlField }
+
+    # 0.100.0：complete-list 走 do-edit 拦截（回 Bool 的 edit-* 装不下菜单），
+    # 但 bind-key 的合法性检查要求动作在 special-actions 或 edit-* 里。
+    method special-actions() {
+        my %s = callsame().keys.map({ $_ => True });
+        %s<complete-list> = True;
+        set(%s.keys)
+    }
 }
 
 # ── 真实行编辑器接线 ─────────────────────────────────────────────────
@@ -410,11 +551,33 @@ sub bind-vi-keys($cli --> Int) is export {
     $n
 }
 
+# 0.100.0 / ADR-0034 §2.7：交互手感键（CursorRight/Ctrl-F 接受建议、
+# Ctrl-R 循环检索、ShiftTab 候选菜单）。全部 try 包裹——回退到原生
+# CLIInput 时动作不存在，bind-key 抛异常被吞，键保持上游默认（优雅降级）。
+sub bind-interaction-keys($cli --> Int) is export {
+    return 0 unless $cli.defined && $cli.^can('bind-key');
+    my Int $n = 0;
+    my %binds = (
+        'CursorRight' => 'accept-suggestion',
+        'Ctrl-F'      => 'accept-suggestion',
+        'Ctrl-R'      => 'history-search',
+        'ShiftTab'    => 'complete-list',
+    );
+    for %binds.kv -> $k, $v {
+        try { $cli.bind-key($k, $v); $n++ }
+    }
+    $n
+}
+
 # 构造行编辑器：vi/helix 用子类；任何异常都回退到原生 CLIInput。
 sub make-cli(Str :$style = 'emacs', Str :$start-mode = 'insert',
-             :&get-completions --> Any) is export {
+             :&get-completions, :&get-marks --> Any) is export {
     vi-state().start-mode = $start-mode.lc eq 'normal' ?? 'normal' !! 'insert';
     vi-state().set-mode(vi-state().start-mode);
+
+    # provider 槽位（建议 / 标记 / 历史）；缺省保持空实现
+    &GET-COMPLETIONS = &get-completions if &get-completions.defined;
+    &GET-MARKS       = &get-marks       if &get-marks.defined;
 
     my $cli;
     if $style.lc eq 'vi' || $style.lc eq 'helix' {
@@ -435,5 +598,9 @@ sub make-cli(Str :$style = 'emacs', Str :$start-mode = 'insert',
         $cli = try { Terminal::LineEditor::CLIInput.new(:&get-completions) };
     }
     apply-keymap($cli, $style) if $cli.defined;
+    if $cli.defined {
+        &GET-HISTORY = { $cli.history.List } if $cli.can('history');
+        bind-interaction-keys($cli);
+    }
     $cli
 }

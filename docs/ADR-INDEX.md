@@ -1,10 +1,10 @@
-# ADR 决策索引（0.99.0）
+# ADR 决策索引（0.100.0）
 
-> **本文件是仓库内 33 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
+> **本文件是仓库内 34 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
 > 逐条理由看各 ADR 原文。资料库另有一篇《Rakuish 0.80.0 状态与决策索引》，
 > 它是外部分析文档，**不作为仓库真值源**。
 >
-> 更新：2026-11-17 · 版本：0.99.0 · 条目数：33
+> 更新：2026-11-17 · 版本：0.100.0 · 条目数：34
 
 ## 1. 决策总表
 
@@ -43,6 +43,7 @@
 | [0031](ADR-0031-job-control-api.md) | MoarVM 下的作业控制 API | 0.96.0 | **Accepted** | `bg-exec` / `bg-jobs` / `fg` / `bg` 是**普通 Raku 函数**，不碰 V-901；作业表建在父进程（引擎重启不丢孤儿），DSL 经 job 帧转过去；复用 ADR-0010 原语 + `wait-state`(WUNTRACED)/`signal-group`；Ctrl-Z 时 fg 归还前台不卡死；POSIX-only |
 | [0032](ADR-0032-exit-linger-and-render-contract.md) | 退出残留线程消解与展示契约收口 | 0.98.2 | **Accepted** | linger guard（看门狗 `trap '' HUP` + 父子核验 + `kill -9`，退出码仍 `exit(N)`）；`Proxy.render` 只信 `rendered`（空串=刻意不展示，不再 dump 字段）；Windows NUL 的 `$*OUT.t` 误判改 CSBI 探真控制台 |
 | [0033](ADR-0033-tail-follow.md) | `tail -f` 跟随：循环放父进程 | 0.99.0 | **Accepted** | 轮询跟随（0.2s，半行缓冲，截断/轮转重读）走 job 帧 `tail-follow` 在父进程跑；Ctrl-C 只停跟随（job-interactive 置停止标志，code=130），引擎不重启；`head -f` 拒绝 |
+| [0034](ADR-0034-interaction-handfeel.md) | 交互手感层：建议/菜单/错误态/模糊/Ctrl-R | 0.100.0 | **Accepted** | 渲染管线「词法→语义标记→灰字建议」压在 `visible-input-field-string` 单点（宽度不变式不动）；ShiftTab 菜单打印后重画 prompt；Ctrl-R 循环历史检索（鱼式模态搜索推迟，需拥有输入循环）；补全前缀优先、零命中子序列回退 |
 
 ## 2. 决策演变链
 
@@ -67,6 +68,7 @@
 | 0.96.0 | 「只用 MoarVM 能否做作业控制」重开 ADR-0010 | B 档：`bg-exec`/`bg-jobs`/`fg`/`bg`（ADR-0031） | 纠正前提：ADR-0010 本就是 MoarVM 实测；障碍是 V-901 + 双进程架构，不是运行时。作业表落父进程，Ctrl-Z 不再卡死 REPL |
 | 0.98.2 | 复核报告 P0/P1 修复集 | linger guard + 展示契约收口 + Windows NUL TTY 判定（ADR-0032） | 退出残留线程用看门狗消解（不绕开 `exit()`）；`Proxy.render` 只信 `rendered`；`$*OUT.t` 的 NUL 误判改 CSBI 探测 |
 | 0.99.0 | 内置 tail 缺 -f | `tail -f` 跟随（ADR-0033） | 轮询循环放父进程（job 帧同构 tty-exec）；Ctrl-C 归属是「停跟随」不是「中断求值」 |
+| 0.100.0 | 补全 / 交互弱于 fish | 交互手感层（ADR-0034） | 灰字建议 / 候选菜单 / 错误态高亮 / 模糊回退 / Ctrl-R 循环检索一次落地；鱼式模态搜索仍为边界（需拥有输入循环） |
 
 ## 3. 一次「品类变更」的补登记（0.80.1）
 

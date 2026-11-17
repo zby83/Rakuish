@@ -206,6 +206,14 @@ method completions(Str $line, Int $pos --> List) {
     $items.defined ?? $items.List !! ().List;
 }
 
+# 0.100.0 / ADR-0034 §2.7：错误态标记走引擎 RPC（Session.error-marks）。
+# 引擎忙 / 重启窗口返回空——标记是增强不是正确性，宁可暂时不标也不能
+# 让渲染抛异常（0.100.0-RC 曾因这里缺方法把整个行编辑器打回 .get）。
+method error-marks(Str $line --> List) {
+    my $items = try { $!client.error-marks($line) };
+    $items.defined ?? $items.List !! ().List;
+}
+
 # 0.90.0 / ADR-0025：rc 里 `repl.prompt = -> {...}` 定义的 prompt。
 # 引擎死了 / 计算抛异常时退回空串，让入口用默认样式 —— 不能让 prompt
 # 把整个 REPL 卡住。
