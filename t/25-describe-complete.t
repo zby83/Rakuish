@@ -125,14 +125,24 @@ my $e4 = $sess.eval-line('describe sales');
 nok $e4.ok, '没有 Engine 时 describe 表名明确失败';
 ok $e4.err.contains('open-db'), '错误提示给出下一步';
 
-my $e5 = $sess.eval-line(
-    q{my $db = open-db(':memory:', :!read-only, :!safe); $db.execute('create table sales (id int, region text)')});
-ok $e5.ok, '注册会话 Engine 并建表成功';
-my $e6 = $sess.eval-line(q{describe('sales')});
-ok $e6.ok, 'DSL.describe(表名) 求值成功';
-isa-ok $e6.value, Rakuish::Data::Table, '表名形态返回 Table';
-my $e7 = $sess.eval-line('describe sales');
-ok $e7.ok, '会话命令 describe 表名成功';
+# open-db 注册链路需要 DB::DuckDB（运行时可选依赖，新 rakudo 的 site 里可能
+# 没有）。没有就 skip 这 4 条，别让可选引擎缺失把整份测试挂掉 —— 否则
+# `zef install` 在干净的新运行时上会失败（2026-11-17 切 2026.11 踩过）。
+my $reg-mod = try { require ::('DB::DuckDB') };
+my Bool $have-reg-duck = try { $reg-mod.^name eq 'DB::DuckDB' } // False;
+if !$have-reg-duck {
+    skip 'DB::DuckDB 未安装，跳过 open-db 注册链路', 4;
+}
+else {
+    my $e5 = $sess.eval-line(
+        q{my $db = open-db(':memory:', :!read-only, :!safe); $db.execute('create table sales (id int, region text)')});
+    ok $e5.ok, '注册会话 Engine 并建表成功';
+    my $e6 = $sess.eval-line(q{describe('sales')});
+    ok $e6.ok, 'DSL.describe(表名) 求值成功';
+    isa-ok $e6.value, Rakuish::Data::Table, '表名形态返回 Table';
+    my $e7 = $sess.eval-line('describe sales');
+    ok $e7.ok, '会话命令 describe 表名成功';
+}
 my $e8 = $sess.eval-line(q{describe(42)});
 nok $e8.ok, 'describe 不接受无关类型';
 ok $e8.err.contains('Table'), '错误说明可接受的类型';
