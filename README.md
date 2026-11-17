@@ -27,6 +27,7 @@ Raku 源码直接求值，`!` 直接起进程——同一用户能做的事，Ra
 启动文件 / prompt / `set -o` 见 [`docs/ADR-0025-startup-layer.md`](docs/ADR-0025-startup-layer.md)，
 结构化管道与 `stream` 见 [`docs/ADR-0026-structured-pipe.md`](docs/ADR-0026-structured-pipe.md)、
 `zip` / `join` / `tee` 见 [`docs/ADR-0029-zip-join-tee.md`](docs/ADR-0029-zip-join-tee.md)，
+`interleave` / `append` 见 [`docs/ADR-0030-interleave-append.md`](docs/ADR-0030-interleave-append.md)，
 `stream.exec` 的流式 stdin 见 [`docs/ADR-0028-streaming-exec-stdin.md`](docs/ADR-0028-streaming-exec-stdin.md)，
 前端分页见 [`docs/ADR-0027-frontend-pager.md`](docs/ADR-0027-frontend-pager.md)，
 > §6 方向（权限交给系统 + 常驻引擎）的两条探针报告见
@@ -38,7 +39,7 @@ Raku 源码直接求值，`!` 直接起进程——同一用户能做的事，Ra
 > 审计关闭状态见 [`docs/AUDIT-STATUS-2026-11-11.md`](docs/AUDIT-STATUS-2026-11-11.md)，
 > **完整使用手册见 [`docs/MANUAL.md`](docs/MANUAL.md)**。
 
-当前版本：**`0.94.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.95.0`**（以 `META6.json` 为准，`api = 3`）。
 本地复核：`bash tools/ci.sh`（套件 + 真终端两层，报告 `tmp/ci-report.txt`）；
 云端 CI 自动触发未启用，见 [`docs/CI.md`](docs/CI.md)。
 
@@ -459,6 +460,17 @@ $logs.tee('out.csv');                            # 写多少看下游读多少
 
 列名冲突时右列加 `_right`（`:suffix` 可改）。`tee` 要「只写前 N 行」就把 `limit`
 放上游；它不是 fan-out。
+
+**按顺序收拢两条流（0.95 / ADR-0030）**：`interleave` 交替取、`append` 首尾接；
+两者都保持每行原样、不改列名（与 `zip` 合成一行不同）。
+
+```raku
+$a.interleave($b);            # a1,b1,a2,b2…（默认吐完长侧）
+$a.interleave($b, :shortest); # 任一侧耗尽即停
+$a.append($b);                # a 全部 + b 全部（同构流）
+```
+
+`append` 的列取左侧（同构是契约）；`interleave` 取两侧并集但不改名。
 
 结构化分页：
 

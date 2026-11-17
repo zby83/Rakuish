@@ -778,6 +778,102 @@ method tee($path, Str :$format = 'csv', :$column, Bool :$append = False
     );
 }
 
+# ── 按顺序收拢两条流：interleave / append（0.95 / ADR-0030）─────────
+# 与 zip 的分水岭：zip 把两侧**合成一行**（所以同名列必须改后缀）；
+# 这里让每一行**保持原样**，只改它们出现的顺序。既然不存在「同一行里两列
+# 撞名」，就**不调用** Table.join-columns —— 给行改列名只会把本来对的数据
+# 改坏。这是两个动作不共用列规则的原因，写在这里免得后人以为是漏了。
+
+# 两侧列元数据的并集：左列在前，右列里没出现过的追加在后，保序、不改名。
+# 任一侧列未知（json 来源 / map 之后 / 行列表）→ 返回空，交给 `.table`
+# 从实际行推断。与 zip 对「未知 schema」的保守态度一致。
+method !concat-union-columns($other --> List) {
+    my @left  = @!columns.map(*.Str);
+    my @right = self!other-columns($other).map(*.Str);
+    return () unless @left.elems && @right.elems;
+    my @cols = @left;
+    my %seen = @left.map({ $_ => True });
+    for @right -> $c {
+        next if %seen{$c}:exists;
+        %seen{$c} = True;
+        @cols.push($c);
+    }
+    @cols.List;
+}
+
+# 按位置交替：左1、右1、左2、右2……（`roundrobin` 语义，不是 zip 的配对）。
+#
+# 默认**不截断**：一方先尽就继续把另一方的剩余吐完。理由是「收拢」不是
+# 「配对」，长出来的一半依然是有用的记录，丢掉没有任何好处 —— 这也正是
+# 它和 zip 默认取短的分界。要取短就写 `:shortest`。
+#
+# 完全惰性：每轮只从两侧各拉一行。短侧耗尽后仍会 pull 它（已耗尽的
+# iterator 返回 IterationEnd 是幂等的，zip :longest 已验证过这一点）。
+method interleave($other, Bool :$shortest = False
+                  --> Rakuish::Data::Stream) {
+    my @cols = self!concat-union-columns($other);
+    Rakuish::Data::Stream.new(
+        :make(-> {
+            my $il = self!seq.iterator;
+            my $ir = self!rows-of($other).iterator;
+            gather {
+                loop {
+                    my $l = $il.pull-one;
+                    my $r = $ir.pull-one;
+                    my Bool $el = $l ~~ IterationEnd;
+                    my Bool $er = $r ~~ IterationEnd;
+                    last if $shortest ?? ($el || $er) !! ($el && $er);
+                    take $l unless $el;
+                    take $r unless $er;
+                }
+            }
+        }),
+        :source("{$!source} ⇄ " ~
+                ($other ~~ Rakuish::Data::Stream ?? $other.source !! 'other')),
+        :repeatable($!repeatable && self!other-repeatable($other)),
+        :columns(@cols),
+    );
+}
+
+# 首尾相接：先吐完左流，再吐右流（Unix `cat` 对同构流的语义）。
+#
+# 「同构」是**契约**：列元数据取左侧，左侧未知才取右侧。故意不取并集 ——
+# 若接错了两条异构流，并集会让结果看起来有多个列、好像没事；沿用左列的
+# 话，右侧多出来的列在 `.table` 里自然显示为缺值，问题一眼可见。
+# 这与 interleave 不改名是同一个原则：不制造「看着对、其实错」的数据。
+#
+# 完全惰性：左流耗尽之前**不碰**右流（init 顺序也保证如此）。
+method append($other --> Rakuish::Data::Stream) {
+    my @left = @!columns.map(*.Str);
+    my @cols = @left.elems
+        ?? @left
+        !! self!other-columns($other).map(*.Str).List;
+    Rakuish::Data::Stream.new(
+        :make(-> {
+            gather {
+                my $it = self!seq.iterator;
+                loop {
+                    my $r = $it.pull-one;
+                    last if $r ~~ IterationEnd;
+                    take $r;
+                }
+                # 到这里才取右流：一次性来源若已被消费过，此刻才报错；
+                # 这也让「只取左流第一行」永远不会动到右流。
+                my $it2 = self!rows-of($other).iterator;
+                loop {
+                    my $r = $it2.pull-one;
+                    last if $r ~~ IterationEnd;
+                    take $r;
+                }
+            }
+        }),
+        :source("{$!source} ++ " ~
+                ($other ~~ Rakuish::Data::Stream ?? $other.source !! 'other')),
+        :repeatable($!repeatable && self!other-repeatable($other)),
+        :columns(@cols),
+    );
+}
+
 method gist(--> Str) {
     "Stream<{$!source}>（用 .table / .text / .count 取值）";
 }

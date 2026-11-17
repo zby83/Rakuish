@@ -1617,6 +1617,41 @@ Windows 上的注意点（实测，写在这里省一次排查）：`\x03` 只�
 
 ---
 
+## 3.22 按顺序收拢两条流：interleave / append（V-261…V-264，0.95.0 / ADR-0030）
+
+**V-261**：`Stream.interleave($other, :$shortest = False)` 按**位置**交替取
+左1、右1、左2、右2……（round-robin，不是 zip 的配对）。
+
+- 默认**吐完长侧**：一方耗尽后继续把另一方剩余吐完（收拢不是配对，不丢记录）；
+  `:shortest` 才在任一侧耗尽时停。这是与 V-255 `zip` 默认取短的分界。
+- 完全惰性：每轮两侧各 `pull-one` 一行；短侧耗尽后继续 pull 靠 `IterationEnd`
+  的幂等性跳过。
+- `$other` 可以是 `Stream` / `Table` / 记录列表（`Positional` of `Hash`）。
+
+**V-262**：`Stream.append($other)` 先吐完左流再吐右流（Unix `cat` 对同构流）。
+
+- 完全惰性，且左流耗尽之前**不碰**右流：`!rows-of($other)` 在左侧循环之后才
+  调用。一次性右来源若被提前标记已消费，`limit` 左流就会无故毁掉右流。
+- 列元数据取左侧，左侧未知（json / `map` 之后）才取右侧；**不取并集** ——
+  异构流并集会让「接错流」隐形，沿用左列则让右侧多出的列显成缺值。
+
+**V-263**：两个动作都**不改行、不改名**，与 `zip` 的合成一行分道扬镳。
+
+- `zip` 合成一行 → 同名列加 `_right`（`Table.join-columns`）。
+- `interleave` / `append` 每行保持原样 → 不存在同一行里的撞名，**不调用**
+  `Table.join-columns`。`interleave` 列取两侧并集（保序、不改名），`append`
+  取左侧。任意一侧列未知时留空，交给 `.table` 从实际行推断。
+
+**V-264**：一次性来源传播与错误口径与 V-260 / V-259 一致。
+
+- `repeatable` 取两侧的与；二次消费给「已经读过一次」，不静默给空。
+- `$other` 类型非法与 `zip` / `join` 一样在**消费时**由 `!rows-of` 抛
+  `X::Rakuish::Unsupported`，不猜、不回落（SPEC V-259 的「当场」指不回落，
+  不是构造期）。
+- 不引入 shell 管道语法（V-901）。
+
+---
+
 ## 4. Sys API（V-20x）
 
 **V-201**：路径一律 `IO::Path`，不自建 `Platform::Path`。

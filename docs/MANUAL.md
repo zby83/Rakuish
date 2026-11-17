@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**0.94.0**（API v3）
+适用版本：**0.95.0**（API v3）
 
 本文是使用手册；规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
 [`HANDOFF.md`](../HANDOFF.md)。Rakuish 不是 bash 兼容层：**命令是 Raku，
@@ -968,6 +968,25 @@ $stream.tee('out.csv');                  # 边流边写一份 CSV，行照常往
 
 `tee` 不是 fan-out（不把一条流同时给两个消费者）：真要分流就先 `.table` 再各处理。
 
+**按顺序收拢两条流**（0.95 / ADR-0030）：
+
+```raku
+$a.interleave($b);            # a1,b1,a2,b2…：默认吐完长侧，不丢记录
+$a.interleave($b, :shortest); # 任一侧耗尽即停（对齐 zip 的默认取短）
+$a.append($b);                # a 全部 + b 全部（Unix cat 对同构流）
+```
+
+两条都是**每行保持原样、不改列名**——它们不像 `zip` 那样把两行合成一行，
+不存在「同一行里两列撞名」。所以：
+
+- `interleave` 的列取两侧并集、保序、同名列**不改名**；任一侧列未知就留空
+  让 `.table` 从实际行推断。
+- `append` 的列**取左侧**（同构是契约），左侧未知才取右侧；故意不取并集——
+  接错异构流时，并集会让结果看着有全部列、好像没事，沿用左列则让右侧多出的
+  列显成缺值，一眼可见。
+- `append` 完全惰性，左流读完之前**不碰**右流：`stream(...).append($b).limit(2)`
+  不会消费 `$b` 的任何记录（一次性来源也不会因此被毁）。
+
 四条边界：
 
 - **一次性来源只能读一次**。Cursor / 子进程通道的流第二次取会报错（不是空流）；
@@ -1550,6 +1569,7 @@ Stream: where/select/drop/map/add-column/limit/skip（惰性）
         exec(程序, 参数, :format<lines|csv|tsv|json>)   # 边算边写子进程 stdin
         zip(另一条流, :longest) / join(另一条流, :on<列>, :how<inner>)
         tee('out.csv')                                  # 边流边写（写多少看下游）
+        interleave(另一条流, :shortest) / append(另一条流)  # 交替 / 首尾接（不改列名）
 ```
 
 更完整的条款和测试对应关系见 [`SPEC.md`](../SPEC.md) 与 [`HANDOFF.md`](../HANDOFF.md)。
