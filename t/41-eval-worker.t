@@ -272,5 +272,27 @@ nok $client.cwd.contains("\n"), 'ready 的 cwd 是单行（协议按行切帧）
     nok $c.alive, 'shutdown 后 alive=False';
 }
 
+# ── ⑥ 续行格不展示 Result 字段（跨行编辑观感回归）────────────────
+# rendered='' 有两种含义：more/exit/skip 是「刻意不展示」，通信失败兜底
+# 是「没渲染」。Proxy.render 不能对空串一律 fallback 到 text —— 那样
+# 续行会把 ok/op/code dump 到屏幕（ok: true / op: more / code: 0）。
+{
+    my $c = Rakuish::Eval::Client.new(:lib($libdir));
+    $c.start;
+    my $px = Rakuish::Eval::Proxy.new(:client($c));
+
+    my $r = $px.eval-line('my $a = [ 1,');
+    is $r.op, 'more', '不完整输入返回 op=more';
+    is $px.render($r), '', '续行格渲染为空串（不 dump Result 字段）';
+    nok $px.render($r).contains('ok:'), '续行不出现 ok: 字段';
+    nok $px.render($r).contains('op:'), '续行不出现 op: 字段';
+
+    # 喂完让它闭合，确认后续格仍健康
+    ok $px.eval-line('2,').op eq 'more', '第二行仍是续行';
+    ok $px.eval-line('];').ok, '闭合行求值成功';
+    ok $px.render($px.eval-line('$a')).contains('[1, 2]'), '闭合后能取到数组';
+    $c.shutdown;
+}
+
 $client.shutdown;
 done-testing;

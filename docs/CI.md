@@ -1,11 +1,11 @@
-# 持续集成（0.97.0）
+# 持续集成（0.97.1）
 
 > 状态：**本地 CI 入口已接并双平台实测；云端自动触发未启用。**
 > 远端是 `https://gitee.com/skyter10086/rakuish.git`（Gitee），不是 GitHub。
 
 ## 1. 为什么是这样
 
-`A` 路线要的是「把 50 文件 / 2252 断言从仓库自述变成**可复核**」（数字随每次发布更新）。
+`A` 路线要的是「把 50 文件 / 2259 断言从仓库自述变成**可复核**」（数字随每次发布更新）。
 这一条由 `tools/ci.sh` 达成：任何人 clone 后跑一条命令，得到机器可读报告
 与严格退出码。
 
@@ -47,12 +47,12 @@ bash tools/ci.sh          # Linux / WSL / Windows(Git Bash) 通用
 | 套件 | `prove6 -Ilib t` / `run-all.sh` | 常规回归 |
 | **真终端** | `tools/ctrl-c-posix.py`（真 PTY）/ `tools/ctrl-c-win.py`（真 ConPTY）/ `tools/pager-posix.py`（真 PTY，0.92 分页） | 信号投递依赖真终端：套件里用 `kill -INT` 只能验 handler 逻辑，验不了「`\x03` 会不会变成 SIGINT / `CTRL_C_EVENT`」。Windows 版还多一个 `! --tty` 场景（t/30 的对应物）。分页探针验的是「行编辑器交还终端之后，回车真的到得了分页器」——这条在套件里测不出来 |
 
-实测（0.97.0，2026-11-17）：
+实测（0.97.1，2026-11-17）：
 
 ```
-version=0.97.0  platform=windows  runner_exit=0  files=50  assertions=2252
+version=0.97.1  platform=windows  runner_exit=0  files=50  assertions=2259
 not_ok=0        console=pass      result=PASS
-version=0.97.0  platform=linux    runner_exit=0  files=50  assertions=2252
+version=0.97.1  platform=linux    runner_exit=0  files=50  assertions=2259
 not_ok=0        console=pass      result=PASS
 ```
 

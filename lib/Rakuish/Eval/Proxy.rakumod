@@ -191,6 +191,12 @@ method !revive($ex, Bool :$interrupted = False --> Result) {
 }
 
 method render(Result $r --> Str) {
+    # 引擎已经把最终文本算好并放在 rendered 里。注意 rendered='' 有两种
+    # 含义：op=more/exit/skip 是「本格刻意不展示」（续行只给 ··· 提示符），
+    # 而通信失败兜底那种 Result 才是「压根没渲染」。后者要 fallback 到 text，
+    # 前者绝不能 fallback —— 否则续行会把 Result 的 ok/op/code 字段 dump
+    # 到屏幕上（一串 ok: true / op: more / code: 0，观感极差，且已有人踩到）。
+    return '' if $r.op eq 'more' | 'exit' | 'skip';
     $r.rendered.chars ?? $r.rendered !! $r.render('text');
 }
 
