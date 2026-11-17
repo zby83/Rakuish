@@ -396,7 +396,7 @@ Parser → AST → Executor → Builtin
   `t/18` 另含 0.69.1 失败格 stderr 回归；
 - `t/51` provides/版本、`t/52` 全模块加载。
 - `tools/ci.sh`（可复核的 CI 入口）、`docs/CI.md`（CI 状态与启用配方）、
-  `docs/ADR-INDEX.md`（35 份 ADR 的仓库内决策索引与品类变更登记）
+  `docs/ADR-INDEX.md`（36 份 ADR 的仓库内决策索引与品类变更登记）
   均为 0.80.1 新增；**云端自动触发未启用**，见 `docs/CI.md`。
 
 ---
