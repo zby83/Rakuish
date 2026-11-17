@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**0.98.0**（API v3）
+适用版本：**0.98.1**（API v3）
 
 本文是使用手册；规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
 [`HANDOFF.md`](../HANDOFF.md)。Rakuish 不是 bash 兼容层：**命令是 Raku，
@@ -198,6 +198,9 @@ TTY 下使用 `Terminal::LineEditor`：
   重画 prompt，不产生一格输出；退出仍用 Ctrl-D 或 `exit`
 - Ctrl-D 退出
 - Tab 补全命令、路径、`help <cmd>`
+- 0.98.0 起新登记的 Raku API 名字（`bg-exec` / `bg-jobs` / `fg` / `bg` /
+  `open-db` / `tty-exec` / `pty-exec` / `peach` / `recent`）也进 Tab 补全与
+  `help` 索引——此前它们只在 DSL 里导出，`help` 查不到、Tab 补不出
 - 0.68 起在 `$db.query('...')` / `$db.cursor('...')` 的 SQL 字符串里，
   Tab 还会补关键字 / 表名 / 列名（见下「SQL 上下文补全」）
 - 0.69 起支持表别名前缀（`s.am` → `s.amount`）与关键字大小写跟随
@@ -1577,6 +1580,7 @@ query/execute/tables/schema/begin/commit/rollback/close
 _ / Out[n] / cmd / cmd-result / explore
 alias / unalias / config / hook / which / help --find
 perf [N] / timed { ... } / bench({ ... }) / repl.perf-hist
+peach(@items, &code, :degree(4)) / recent(N, 'ext', :path('.'))
 tty-exec('rakupp') / ! --tty rakupp
 
 # 引擎 / 快照（0.83–0.85）
