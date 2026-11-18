@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**0.102.0**（API v3）
+适用版本：**0.103.0**（API v3）
 
 本文是使用手册；规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
 [`HANDOFF.md`](../HANDOFF.md)。Rakuish 不是 bash 兼容层：**命令是 Raku，
@@ -209,6 +209,9 @@ TTY 下使用 `Terminal::LineEditor`：
 - Tab 补全命令、路径、`help <cmd>`
 - `!` 模式下同样补：`! ls tmp/<Tab>`、`! raku script/<Tab>` 都补路径；
   首词可以是外部程序（`raku` / `python`），不要求是内置命令（0.102.0）
+- 0.103.0 起首词本身也补：`! git<Tab>` 会给 PATH 里的外部程序（Windows 下
+  去掉 `.exe` 后缀）；`! --tty <Tab>` 的第二词同样补程序名。第一次会后台
+  预热 PATH 扫描，之后按 Tab 即时
 - 0.98.0 起新登记的 Raku API 名字（`bg-exec` / `bg-jobs` / `fg` / `bg` /
   `open-db` / `tty-exec` / `pty-exec` / `peach` / `recent`）也进 Tab 补全与
   `help` 索引——此前它们只在 DSL 里导出，`help` 查不到、Tab 补不出

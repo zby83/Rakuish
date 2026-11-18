@@ -296,6 +296,25 @@ is out('echo $ev'), 'hello-var', '带 $var 的 echo 交回 Raku 变量';
     ok @opt.elems > 0, '! 模式选项补全仍可用';
     is $s.completions('!', 1).elems, 0, '只有 ! 时不猜';
     is $s.completions('cat a.t', 7).elems > 0, True, '非 ! 模式行为不变';
+
+    # 0.103.0：PATH 里的外部命令本身也要补（首词 + `--tty` 第二词）。
+    # 取一个字母开头的候选，避开 `$` 之类被补全器视为 Raku 语法的字符。
+    my @ex = Rakuish::REPL::Shell::path-executables();
+    ok @ex.elems > 0, 'PATH 可执行文件扫描非空';
+    my Str $name = @ex.first({ $_ ~~ /^<[a..zA..Z]>/ }) // '';
+    ok $name.chars > 0, '能取到字母开头的外部命令名';
+    if $name.chars {
+        my Str $frag = $name.substr(0, 2);
+        my @c1 = $s.completions('! ' ~ $frag, 2 + $frag.chars);
+        ok @c1.grep({ $_ eq '! ' ~ $name ~ ' ' }).elems > 0,
+            '! 首词补 PATH 外部命令（保留 ! 前缀）';
+        my @c2 = $s.completions('! --tty ' ~ $frag, 8 + $frag.chars);
+        ok @c2.grep({ $_ eq '! --tty ' ~ $name ~ ' ' }).elems > 0,
+            '! --tty 第二词补外部命令';
+        my @c3 = $s.completions($frag, $frag.chars);
+        is @c3.grep({ $_ eq $name ~ ' ' }).elems, 0,
+            '非 ! 模式不把 PATH 命令混进内置命令候选';
+    }
 }
 
 done-testing;

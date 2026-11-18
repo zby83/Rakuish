@@ -1187,6 +1187,49 @@ method !cmd-help(@args --> Result) {
     self!ok('help', $cmd, :out($usage));
 }
 
+# 0.103.0：`!` 模式的首词补全要包含 PATH 里的外部程序。
+# PATH 扫描是按 Tab 才发生的热路径，按 PATH 字符串缓存；口径与 V-288 一致
+# ——Windows 用扩展名白名单（is-executable），不碰会抛异常的 IO::Path.x。
+my %PATH-EXE-CACHE;
+
+our sub path-executables(--> List) is export {
+    my Str $path = (%*ENV<PATH> // '').Str;
+    return %PATH-EXE-CACHE{$path} if %PATH-EXE-CACHE{$path}:exists;
+    my Str $sep = $*DISTRO.is-win ?? ';' !! ':';
+    my Bool $is-win = $*DISTRO.is-win;
+    # 目录之间有天然并行性：串行遍历本机 100+ 个 PATH 目录实测约 2.2 s，
+    # 首次按 Tab 会卡住；并行后落到几十毫秒量级。每个目录独立收集，
+    # 顺序由 PATH 决定（去重取先出现的那个）。
+    my @lists = await $path.split($sep).grep(*.chars).map(-> $dir {
+        start {
+            my @n;
+            for (try { $dir.IO.dir } // ()) -> $e {
+                next unless is-executable($e);
+                my Str $n = $e.basename;
+                if $is-win {
+                    # Windows 下 `! raku` 就能跑（CreateProcess 会补 .exe），
+                    # 所以候选去掉后缀、避免 `raku` / `raku.exe` 两条噪声。
+                    my Str $ext = $e.extension;
+                    $n = $n.substr(0, $n.chars - $ext.chars - 1) if $ext.chars;
+                }
+                @n.push($n) if $n.chars;
+            }
+            @n.List
+        }
+    });
+    my %seen;
+    my @names;
+    for @lists -> @dir-names {
+        for @dir-names -> $n {
+            next if %seen{$n.lc}++;
+            @names.push($n);
+        }
+    }
+    my @sorted = @names.sort({ $^a.lc cmp $^b.lc });
+    %PATH-EXE-CACHE{$path} = @sorted.List;
+    @sorted.List;
+}
+
 method completions(Str $line, Int $pos --> List) {
     my Int $at = $pos min $line.chars;
     my Str $prefix = $line.substr(0, $at);
@@ -1209,7 +1252,11 @@ method completions(Str $line, Int $pos --> List) {
     # 命令名补全：还没输入空格，或刚输入 help。
     # 前缀优先（排序不变），零前缀命中时子序列回退（V-282）。
     if $prefix !~~ /\s/ {
-        return fuzzy-words($prefix, COMMANDS.List).map({ $bang ~ $_ ~ ' ' }).List;
+        my @words = COMMANDS.List;
+        # 0.103.0：`!` 的首词还包括 PATH 里的外部程序（Grep / 去重后交给
+        # fuzzy-words，零命中时的子序列回退同样生效）。
+        @words = (|@words, |path-executables()).unique if $bang.chars;
+        return fuzzy-words($prefix, @words).map({ $bang ~ $_ ~ ' ' }).List;
     }
 
     my Str $cmd = ($prefix.split(/\s+/))[0] // '';
@@ -1230,6 +1277,14 @@ method completions(Str $line, Int $pos --> List) {
     my Str $before = $prefix.substr(0, $start);
     my Str $frag = $prefix.substr($start);
     return () if $frag.contains('$');
+
+    # 0.103.0：`! --tty <Tab>` / `! -t <Tab>` 的第二词也是外部程序名，
+    # 不是文件路径；带 / 或 \ 时才当作路径片段交给下面的路径补全。
+    if $bang.chars && ($cmd eq '--tty' || $cmd eq '-t')
+       && $frag.chars && !$frag.contains('/') && !$frag.contains('\\') {
+        return fuzzy-words($frag, path-executables())
+            .map({ $bang ~ $before ~ $_ ~ ' ' }).List;
+    }
 
     # 0.75.0 / ADR-0012 §2：`-` / `--` 前缀补该命令的选项，别拿去当文件名找。
     # 返回「完整替换行」，与路径补全的约定一致。

@@ -19,6 +19,7 @@
 use lib $?FILE.IO.parent.parent.add('lib');
 use Rakuish::REPL::Session;
 use Rakuish::REPL::Chrome;
+use Rakuish::REPL::Shell;    # 0.103.0：`!` 的 PATH 补全预热
 use Rakuish::REPL::Keymap;
 use Rakuish::Kernel;   # 0.76：前端只构造 Request，执行全走 Kernel
 use Rakuish::Eval;          # 0.83：引擎子进程客户端（ADR-0021）
@@ -65,7 +66,7 @@ sub arm-linger-guard(--> Nil) {
     Nil
 }
 
-my constant FALLBACK_VERSION = '0.102.0';   # 与 META6.json 同步（t/51 守护）
+my constant FALLBACK_VERSION = '0.103.0';   # 与 META6.json 同步（t/51 守护）
 
 # 0.80.0：**默认开启**的统一审计。落盘路径按
 #   RAKUISH_AUDIT 环境变量 → $*HOME/.rakuish/audit.jsonl → 纯内存（都不可用时）
@@ -525,6 +526,11 @@ sub page-result($r, Str $text, Bool :$tty, Int :$rows --> Bool) {
     $pager.paginate($text, &read-line, &emit-line, :$size);
     True;
 }
+
+# 0.103.0：PATH 里外部程序名的首次扫描在本机实测约 1.6 s（100+ 目录）。
+# 启动 REPL 前后台预热：用户敲到第一个 `! ...<Tab>` 时通常已经缓存好了。
+# `start` 不阻塞进程退出（实测），失败也无所谓（补全会再试一次）。
+start { try { Rakuish::REPL::Shell::path-executables() } };
 
 loop {
     my Bool $color   = color-mode(conf('color', 'auto'), :tty($tty-out));
