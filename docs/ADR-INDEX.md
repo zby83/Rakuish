@@ -1,10 +1,10 @@
-# ADR 决策索引（0.103.0）
+# ADR 决策索引（0.104.0）
 
 > **本文件是仓库内 36 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
 > 逐条理由看各 ADR 原文。资料库另有一篇《Rakuish 0.80.0 状态与决策索引》，
 > 它是外部分析文档，**不作为仓库真值源**。
 >
-> 更新：2026-11-18 · 版本：0.103.0 · 条目数：36
+> 更新：2026-11-18 · 版本：0.104.0 · 条目数：36
 
 ## 1. 决策总表
 
@@ -78,6 +78,7 @@
 | 0.101.4 | 真机反馈（`! --tty` + Ctrl-C） | tty 直通的信号归属（V-289） | 宿主 SIGINT handler 在 `in-request` 分支 SIGKILL 引擎，导致「引擎进程已退出 → 重启」+ 光标错位/回车无响应；新增 `tty-interactive` 状态（Ctrl-C 归前台子进程），引擎侧 tty-handler 加纵深 tap；探针加 `engine_survived` 并反证 |
 | 0.102.0 | 外部评测跟进 + `!` 补全 | 上限就地抬高 / 异常族归位 / shell 补全（V-290、V-291） | 1 MiB 默认值不变；`cat`/`read` 加 `--max-bytes=N`（K/M/G）、`write`/`append` 加单次 `:max-bytes`；二进制当文本读改抛 `X::Rakuish::Encoding` 并给 `:bin`/`:enc`/`read-lines` 三条出路；`!` 前缀走同一套 argv 补全（路径/选项，首词可为外部程序） |
 | 0.103.0 | `!` 的 PATH 命令补全 | 外部程序名入补全（V-292） | 首词补 PATH 可执行文件（Windows 去 .exe 后缀、按 V-288 口径判可执行），`! --tty` 第二词同样；PATH 扫描并行 + 按 PATH 缓存 + 入口后台预热 |
+| 0.104.0 | 中文编码别名 | `gbk`/`cp936` → `gb18030`（V-293） | Rakudo 内建 gb18030 被外部评测漏查；read/write/read-lines 加别名映射，shell `cat`/`read` 加 `--enc`；GBK 不再是「无解」，big5/shift-jis 仍须 `:bin` |
 
 ## 3. 一次「品类变更」的补登记（0.80.1）
 

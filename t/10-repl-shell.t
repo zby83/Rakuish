@@ -22,6 +22,8 @@ $base.add('sub').mkdir;
 $base.add('sub/c.txt').spurt('c');
 $base.add('data.json').spurt('[{"name":"x","size":1}]');
 $base.add('ADR-0001.md').spurt('adr text');
+# 0.104.0：GBK 字节样本（Rakudo 内建 gb18030 编码，跨平台一致）
+$base.add('gbk.txt').spurt('GBK 中文'.encode('gb18030'));
 
 # ── cd / pwd / ls ────────────────────────────────────────────────────
 is out('pwd').subst('\\', '/', :g),
@@ -315,6 +317,15 @@ is out('echo $ev'), 'hello-var', '带 $var 的 echo 交回 Raku 变量';
         is @c3.grep({ $_ eq $name ~ ' ' }).elems, 0,
             '非 ! 模式不把 PATH 命令混进内置命令候选';
     }
+}
+
+# ── 中文编码别名（0.104.0 / V-293）：shell 层 --enc ───────────────────
+{
+    is out('cat --enc=gbk gbk.txt'), 'GBK 中文',
+       'cat --enc=gbk 能读 GBK 文件';
+    is out('read --enc gbk gbk.txt'), 'GBK 中文',
+       'read --enc gbk（空格写法）也能读';
+    like out('help cat'), /'--enc=编码'/, 'help cat 说明 --enc 选项';
 }
 
 done-testing;

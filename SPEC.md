@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.103.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.104.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -1929,6 +1929,24 @@ concrete string, but got null`（`try` 兜住会静默成假值）。
 - 非 `!` 模式不补 PATH 命令（内置命令表不变）；只有 `!` 时不猜。
 - 测试：t/10 从真实 `path-executables()` 取一个字母开头的命令名做正向断言，
   并反向断言非 `!` 模式不会把它混进内置命令候选。
+
+## 3.33 中文编码别名（V-293，0.104.0）
+
+**V-293**：`Sys::FS` 的 `read` / `write` / `read-lines` 支持编码别名归一化——
+`gbk` / `cp936` / `windows-936` / `ms936` → `gb18030`（GB18030 向下兼容 GBK /
+GB2312），`gb2312` 原样；其余编码名交给 Rakudo 自行判断。Rakudo 内建确实
+支持 `gb18030` / `gb2312`（外部评测 §3.4 说「GBK 无解」是查漏了），但**不**
+支持 `big5` / `shift-jis`。
+
+- shell 层 `cat` / `read` 增 `--enc=编码`（也吃 `--enc 编码`），默认 utf-8；
+  `help cat` / `help read` 说明 `gbk` 用法。
+- `X::Rakuish::Encoding` 的消息在 V-290 三条出路之外，补一句「Rakudo 内建
+  不含 big5 / shift-jis；这类只能 `:bin` 后自行转码」，并把换编码示例从
+  `:enc<utf-16>` 改成 `:enc<gb18030>`（中文用户最高频）。
+- `read-lines` 保持 head 惰性（`$f.lines(:enc)`），加 `:enc` 不破坏早停。
+- 测试：t/01 用 `encode('gb18030')` 造 GBK 字节，验五种写法解码 + GBK
+  写读往返 + `read-lines :enc` + big5 抛 `X::Encoding`；t/10 验 shell `--enc`。
+- 边界：不引入 iconv / NativeCall / 外部依赖；big5 / shift-jis 仍须 `:bin`。
 
 ---
 

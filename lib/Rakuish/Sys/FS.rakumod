@@ -38,10 +38,29 @@ method !resolve($p --> IO::Path) {
     $r
 }
 
+# 0.104.0：编码别名归一化。Rakudo 内建支持 gb18030 / gb2312（GB18030
+# 向下兼容 GBK/GB2312），但**不认** gbk / cp936 / windows-936 这些常见写法。
+# 外部评测（RESEARCH-rakuish-fs.md §3.4）据此说「GBK 无解」，其实是查漏了。
+# 这里把常见的中文编码别名映射到 Rakudo 真认识的编码名；其余原样交给
+# Rakudo 自己判断（它会对真正不支持的 big5 / shift-jis 报错）。
+my sub normalize-enc(Str $enc --> Str) {
+    state %alias = (
+        gbk          => 'gb18030',
+        'gbk-18030'  => 'gb18030',
+        gb2312       => 'gb2312',   # Rakudo 原生支持，显式列出便于对照
+        cp936        => 'gb18030',
+        'windows-936'=> 'gb18030',
+        ms936        => 'gb18030',
+    );
+    my Str $key = $enc.lc.trim;
+    %alias{$key} // $enc
+}
+
 method !bytes($data, Str $enc --> Blob) {
     return $data if $data ~~ Blob;
-    return $data.encode($enc) if $data ~~ Str;
-    $data.Str.encode($enc)
+    my Str $e = normalize-enc($enc);
+    return $data.encode($e) if $data ~~ Str;
+    $data.Str.encode($e)
 }
 
 method !random-token(--> Str) {
@@ -94,21 +113,26 @@ method read($p, Str :$enc = 'utf-8', Bool :$bin = False,
     # bytes 7e 7f 80 ...」）——不在 Rakuish 异常族里，也没给用户任何出路。
     # 包成 X::Rakuish::Encoding，并把三条可走的路直接写进消息。
     # 只拦「解码类」失败：文件在 resolve 之后被删之类的 IO 错误原样抛。
+    # 0.104.0：先把别名（gbk / cp936）归一到 Rakudo 认识的编码名。
+    my Str $enc-use = normalize-enc($enc);
     my Str $text;
     {
         CATCH {
             default {
                 my Str $m = .message;
-                .rethrow unless $m ~~ /:i 'malformed' | 'encoding' | 'decode' | 'utf-'/;
+                .rethrow unless $m ~~ /:i 'malformed' | 'encoding' | 'decode' | 'utf-'
+                                     | 'unknown' | 'not.*support' /;
                 X::Rakuish::Encoding.new(
-                    :detail("无法按 {$enc} 解码 {$f.Str}（可能是二进制文件）：{$m}\n"
+                    :detail("无法按 {$enc} 解码 {$f.Str}（可能是二进制文件或编码不支持）：{$m}\n"
                             ~ "  · 读原始字节：read(路径, :bin)\n"
-                            ~ "  · 换编码读取：read(路径, :enc<utf-16>)\n"
-                            ~ "  · 只看能否按行处理：read-lines(路径) / head -n")
+                            ~ "  · 换编码读取：read(路径, :enc<gb18030>)（GBK/GB2312）"
+                            ~ " / :enc<utf-16> / :enc<latin-1>\n"
+                            ~ "  · 只看能否按行处理：read-lines(路径) / head -n\n"
+                            ~ "  · Rakudo 内建不含 big5 / shift-jis；这类只能 :bin 后自行转码")
                 ).throw;
             }
         }
-        $text = $f.slurp(:enc($enc));
+        $text = $f.slurp(:enc($enc-use));
     }
     return $text unless $offset.defined || $limit.defined;
     return '' if $start >= $text.chars;
@@ -125,7 +149,7 @@ method read($p, Str :$enc = 'utf-8', Bool :$bin = False,
 # 这里逐行流式读、只留 n 行，不 slurp 全文，因此**不受 max-bytes 约束**
 # （这是刻意的豁免：读的量与文件总大小无关）。路径仍走 !resolve，root 校验
 # 与 read() 完全同一条路，不另开口子。
-method read-lines($p, Int :$head, Int :$tail --> List) {
+method read-lines($p, Int :$head, Int :$tail, Str :$enc = 'utf-8' --> List) {
     my IO::Path $f = self!resolve($p);
     X::Rakuish::NotFound.new(:detail("文件不存在: {$f.Str}")).throw
         unless $f.e || $f.l;
@@ -135,11 +159,13 @@ method read-lines($p, Int :$head, Int :$tail --> List) {
         unless ($head.defined || $tail.defined) && ($head // $tail) > 0;
 
     my Int $n = ($head // $tail).Int;
+    # 0.104.0：:enc 别名归一（gbk→gb18030），$f.lines(:enc) 保持惰性。
+    my Str $enc-use = normalize-enc($enc);
     # IO::Path.lines 是惰性 Seq：head($n) 读够就停（早停，大文件只读前面一点）。
     # tail($n) 仍需扫到文件尾，但只在内存里留 n 行 —— 不物化整份。
     my @lines = $head.defined
-        ?? $f.lines.head($n).List
-        !! $f.lines.tail($n).List;
+        ?? $f.lines(:enc($enc-use)).head($n).List
+        !! $f.lines(:enc($enc-use)).tail($n).List;
     @lines.List;
 }
 

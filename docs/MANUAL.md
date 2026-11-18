@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**0.103.0**（API v3）
+适用版本：**0.104.0**（API v3）
 
 本文是使用手册；规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
 [`HANDOFF.md`](../HANDOFF.md)。Rakuish 不是 bash 兼容层：**命令是 Raku，
@@ -214,7 +214,7 @@ TTY 下使用 `Terminal::LineEditor`：
 - Tab 补全命令、路径、`help <cmd>`
 - `!` 模式下同样补：`! ls tmp/<Tab>`、`! raku script/<Tab>` 都补路径；
   首词可以是外部程序（`raku` / `python`），不要求是内置命令（0.102.0）
-- 0.103.0 起首词本身也补：`! git<Tab>` 会给 PATH 里的外部程序（Windows 下
+- 0.104.0 起首词本身也补：`! git<Tab>` 会给 PATH 里的外部程序（Windows 下
   去掉 `.exe` 后缀）；`! --tty <Tab>` 的第二词同样补程序名。第一次会后台
   预热 PATH 扫描，之后按 Tab 即时
 - 0.98.0 起新登记的 Raku API 名字（`bg-exec` / `bg-jobs` / `fg` / `bg` /
@@ -545,8 +545,8 @@ prompt 与选项」。
 | `pwd [-L|-P]` | 当前会话目录 |
 | `cd [dir|-]` | 切换会话 cwd；不 `chdir` 进程 |
 | `ls [-a -A -l -h -F -p -R -t -S -r -d -1 --json] [paths]` | 目录列表；`-l` 长格式，`--json` 返回 `Table` |
-| `cat 文件...` | 原样输出 |
-| `read 文件...` | 与 `cat` 同源；二进制用 `sys.read(..., :bin)` |
+| `cat [--max-bytes=N] [--enc=编码] 文件...` | 原样输出；`--enc=gbk` 读 GBK/GB2312 |
+| `read [--max-bytes=N] [--enc=编码] 文件...` | 与 `cat` 同源；二进制用 `sys.read(..., :bin)` |
 | `head [-n N]` / `tail [-n N] [-f\|--follow]` | 前/后 N 行（0.97 流式读，大文件也能用）；`tail -f` 轮询跟随新增（0.99） |
 | `mkdir [-p]` | 建目录 |
 | `touch` | 建空文件 |
@@ -1354,10 +1354,14 @@ my $r = $sys.exec('git', 'status', '--short');
 | `cp` / `mv` | 目标已存在时**默认拒绝**（`X::Rakuish::Exists`），与 POSIX 的默认覆盖相反 | API 传 `:overwrite`；shell 层 `cp` / `mv` **没有 `-f`**（只有 `rm` 有） |
 | `glob` | 大小写**敏感**（Windows 上 `*.TXT` 与 `*.txt` 结果不同） | 没有大小写开关；按真实大小写写模式，或自己用 Raku `glob(...)` 过滤 |
 
-另外：shell 层的 `cat` / `read` 只按 UTF-8 解码。拿文本接口读二进制会抛
-`X::Rakuish::Encoding`，消息里直接给三条路（`:bin` 读字节 / 换 `:enc` /
-`read-lines` 按行）；UTF-16 走 API 的 `:enc<utf-16>`，GBK 等 Rakudo 不带的
-编码只能 `:bin` 后自己转码。
+**编码**：默认 UTF-8；Rakudo 内建还认识 `utf-16` / `latin-1` / `gb18030` /
+`gb2312` 等。**GBK / GB2312 / CP936 直接可用**——0.104.0 起别名自动映射到
+`gb18030`（GB18030 向下兼容），API 用 `read(路径, :enc<gbk>)`，shell 用
+`cat --enc=gbk 文件` / `read --enc gbk 文件`；写同理 `write(路径, $s, :enc<gbk>)`。
+`read-lines(路径, :enc<gbk>)` 也能按行解码（保持 head 惰性）。
+**big5 / shift-jis** Rakudo 确实不支持，只能 `:bin` 读字节后自行转码——
+拿文本接口读这类文件或二进制会抛 `X::Rakuish::Encoding`，消息给出
+`:bin` / 换 `:enc` / `read-lines` 三条路。
 
 ### 错误模型
 

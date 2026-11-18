@@ -452,8 +452,9 @@ my sub parse-size(Str $s --> Int) {
     -1;   # 非法：让调用方报用法，不要静默当成“没有上限”
 }
 
-method !split-max-bytes(@args --> List) {
+    method !split-read-opts(@args --> List) {
     my Int $cap;
+    my Str $enc;
     my @rest;
     my @a = @args.List;
     my Int $i = 0;
@@ -469,22 +470,33 @@ method !split-max-bytes(@args --> List) {
             $i++;
             next;
         }
+        # 0.104.0：--enc 走 Sys 的编码别名（gbk→gb18030 等）。
+        if $s eq '--enc' && $i + 1 < @a.elems {
+            $enc = @a[$i + 1].Str;
+            $i += 2;
+            next;
+        }
+        if $s ~~ /^'--enc='(.+)$/ {
+            $enc = $0.Str;
+            $i++;
+            next;
+        }
         @rest.push(@a[$i]);
         $i++;
     }
-    ($cap, @rest.List);
+    ($cap, $enc, @rest.List);
 }
 
 method !cmd-cat(@args --> Result) {
-    my ($cap, @files) = self!split-max-bytes(@args);
-    return self!err('cat', '用法: cat [--max-bytes=N] 文件...') unless @files.elems;
+    my ($cap, $enc, @files) = self!split-read-opts(@args);
+    return self!err('cat', '用法: cat [--max-bytes=N] [--enc=编码] 文件...') unless @files.elems;
     return self!err('cat', '--max-bytes 需要正整数（支持 K/M/G）')
         if $cap.defined && $cap <= 0;
     my Str $text = '';
     for self!expand-globs(@files) -> $p {
         my $v = $cap.defined
-            ?? (try { $!sys.read($p, :max-bytes($cap)) })
-            !! (try { $!sys.read($p) });
+            ?? (try { $!sys.read($p, :max-bytes($cap), :enc($enc // 'utf-8')) })
+            !! (try { $!sys.read($p, :enc($enc // 'utf-8')) });
         unless $v.defined {
             my Str $msg = $!.message;
             # 0.102.0：底层只说 Raku 调用（read(..., :max-bytes(N))），但用户敲的是
@@ -499,15 +511,15 @@ method !cmd-cat(@args --> Result) {
 }
 
 method !cmd-read(@args --> Result) {
-    my ($cap, @files) = self!split-max-bytes(@args);
-    return self!err('read', '用法: read [--max-bytes=N] 文件...') unless @files.elems;
+    my ($cap, $enc, @files) = self!split-read-opts(@args);
+    return self!err('read', '用法: read [--max-bytes=N] [--enc=编码] 文件...') unless @files.elems;
     return self!err('read', '--max-bytes 需要正整数（支持 K/M/G）')
         if $cap.defined && $cap <= 0;
     my Str $text = '';
     for self!expand-globs(@files) -> $p {
         my $v = $cap.defined
-            ?? (try { $!sys.read($p, :max-bytes($cap)) })
-            !! (try { $!sys.read($p) });
+            ?? (try { $!sys.read($p, :max-bytes($cap), :enc($enc // 'utf-8')) })
+            !! (try { $!sys.read($p, :enc($enc // 'utf-8')) });
         unless $v.defined {
             my Str $msg = $!.message;
             $msg ~= "\n  · 本命令也能抬：read --max-bytes=64M {$p}"
@@ -746,7 +758,7 @@ method usage(Str $cmd --> Str) {
         USAGE
         }
         when 'open' { "用法: open [--raw] [--external] 文件\n  .json → Record/Table；.csv → Table；.parquet/.pq → Table（必须 --external）；其它按文本\n  CSV 方言参数只在 Raku 层：open-data(path, :allow-external, :csv-options(...))" }
-        when 'cat' { "用法: cat [--max-bytes=N] 文件...\n  原样输出文件内容；N 支持 K/M/G（默认上限 1 MiB）" }
+        when 'cat' { "用法: cat [--max-bytes=N] [--enc=编码] 文件...\n  原样输出文件内容；N 支持 K/M/G（默认上限 1 MiB）。\n  编码默认 utf-8；GBK/GB2312 用 --enc=gbk（内部按 gb18030 解码）" }
         when 'head' { "用法: head [-n N] 文件\n  输出前 N 行（默认 10）" }
         when 'tail' { "用法: tail [-n N] [-f|--follow] 文件\n  输出后 N 行（默认 10；-n 0 只看新增）\n  -f 轮询跟随新增内容，Ctrl-C 停止；截断 / 轮转替换后从新内容继续\n  跟随的行实时显示，不重复进结果" }
         when 'echo' { "用法: echo [-n] 文字...\n  输出参数，空格分隔；参数中的 \$NAME 按会话 env 展开" }
@@ -765,7 +777,7 @@ method usage(Str $cmd --> Str) {
         }
         when 'grep' { "用法: grep [-inv] [-F|-E] 模式 文件...\n  -i 忽略大小写\n  -n 行号\n  -v 反向匹配\n  -F 字面量，-E 正则（默认）" }
         when 'wc' { "用法: wc [-l] [-w] [-c] 文件...\n  -l 行数，-w 词数，-c 字符数" }
-        when 'read' { "用法: read [--max-bytes=N] 文件...\n  原样读取文本文件（与 cat 同源）；N 支持 K/M/G。\n  二进制请用 sys.read(路径, :bin)" }
+        when 'read' { "用法: read [--max-bytes=N] [--enc=编码] 文件...\n  原样读取文本文件（与 cat 同源）；N 支持 K/M/G。\n  编码默认 utf-8；GBK/GB2312 用 --enc=gbk。二进制请用 sys.read(路径, :bin)" }
         when 'write' { "用法: write(路径, 数据) [:append] [:mkdir] [:backup] [:atomic]\n  Raku 调用（不是 shell 命令，不支持 > 重定向）；写入文件，默认原子替换" }
         when 'append' { "用法: append(路径, 数据)\n  Raku 调用；追加写入，不宣称原子" }
         when 'exec' { "用法: exec 程序 [参数...]\n  argv-only，不经过 shell；返回 Result" }

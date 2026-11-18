@@ -262,4 +262,31 @@ my $bare = Rakuish::Sys::FS.new;
 is $bare.read($base.add('a.txt')), $sys.read('a.txt'),
    'Sys::FS 可脱离 Sys 独立使用（默认 resolver）';
 
+# ── 中文编码别名（0.104.0 / V-293）─────────────────────────────────────
+# Rakudo 内建 gb18030 向下兼容 GBK/GB2312，但不认 gbk/cp936 这些写法。
+# 用 encode('gb18030') 造真 GBK 字节，验证别名映射与读回。
+{
+    my Str $src = '中文测试 汉字';
+    my $gbk-bytes = $src.encode('gb18030');
+    $base.add('gbk.txt').spurt($gbk-bytes);
+
+    for <gbk cp936 windows-936 gb18030 gb2312> -> $enc {
+        is $sys.read('gbk.txt', :enc($enc)), $src,
+           ":enc<$enc> 能解码 GBK 字节（别名→gb18030）";
+    }
+
+    # 写 GBK 再读回：字节数与别名解码都对
+    my $w = $sys.write('gbk-out.txt', $src, :enc<gbk>);
+    is $w.bytes, $gbk-bytes.elems, 'write :enc<gbk> 写出真实 GBK 字节数';
+    is $base.add('gbk-out.txt').slurp(:bin).list, $gbk-bytes.list,
+       'write :enc<gbk> 落盘字节与 gb18030 编码一致';
+    is $sys.read('gbk-out.txt', :enc<gbk>), $src, 'GBK 写→读往返正确';
+    is $sys.read-lines('gbk.txt', :head(1), :enc<gbk>)[0], $src,
+       'read-lines :enc<gbk> 按行解码正确';
+
+    # 真不支持的编码抛 X::Encoding，且消息给出 gb18030 出路（V-290 原则）
+    throws-like { $sys.read('gbk.txt', :enc<big5>) }, X::Rakuish::Encoding,
+        'Rakudo 不支持的 big5 抛 X::Rakuish::Encoding';
+}
+
 done-testing;
