@@ -154,6 +154,11 @@ rakuish> ! git status --short    # 外部命令，argv-only
 rakuish> help ls                 # 命令帮助
 ```
 
+**路径参数要加引号**：非 `!` 行按 Raku 表达式解析，裸写的斜杠路径会被拆成
+表达式（`save-data(tmp/a.csv, $t)` 报 `Undeclared routine: tmp`）；写成
+`save-data("tmp/a.csv", $t)` 即可。脚本模式同理——DSL 函数的路径参数一律是
+字符串。
+
 ### `_` / `Out[n]`
 
 - `_`：上一成功格的值
@@ -927,6 +932,21 @@ $t.to-text;
 $t.to-json;
 $t.to-markdown;
 ```
+
+**从内存数据建表**：DSL 只导出 `ls-table`（列目录）和 `open-data`（读文件），
+**没有 `table()` 函数**；手写数据要先 `use Rakuish::Data::Table`，用
+`from-rows` 把 Hash / Pair 列表归一化成行：
+
+```raku
+use Rakuish::Data::Table;
+my $t = Rakuish::Data::Table.from-rows(
+    [{ name => 'a', size => 1 }, { name => 'b', size => 2 }]);
+$t.elems;    # 2
+```
+
+注意 `Table.new(:rows(...))` 直接收的是**已归一化**的行，传位置列表
+（`:rows((1, 'x'), (2, 'y'))`）会得到 0 行且无报错——手写数据一律走
+`from-rows`。
 
 类型：
 
