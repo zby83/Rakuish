@@ -15,6 +15,22 @@ has Callable $.resolver = -> $p { $p ~~ IO::Path ?? $p !! $p.Str.IO };
 has Int $.max-bytes = 1024 * 1024;
 has Int $.max-entries = 100_000;
 
+# Windows 上 `IO::Path.x` 在 Rakudo 2026.11 对**存在的文件**也会抛
+# 「rindex search target requires a concrete string, but got null」；
+# 不处理的话 `try { $f.x }` 静默成 False，`stat.executable` 在 Windows
+# 恒为假。NTFS 本来没有执行位，用扩展名白名单代替。白名单与
+# `Rakuish::REPL::Chrome` 的同名常量保持一致（两处各自私有，避免
+# Sys 层反向依赖 REPL 层）。
+my constant WIN-EXEC-EXT = <exe bat cmd com ps1 msi>;
+
+my sub exec-p(IO::Path $f --> Bool) {
+    if $*DISTRO.is-win {
+        my Str $ext = $f.extension.lc;
+        return $ext.chars > 0 && WIN-EXEC-EXT.first({ $_ eq $ext }).defined;
+    }
+    so try { $f.x };   # POSIX：x 位有意义；异常（竞态删除）按不可执行
+}
+
 method !resolve($p --> IO::Path) {
     my $r = $!resolver.($p);
     X::Rakuish::Path.new(:detail("resolver 必须返回 IO::Path，实际 {$r.^name}")).throw
@@ -365,7 +381,7 @@ method stat($p --> Stat) {
         is-symlink => so($f.l),
         readable   => so(try { $f.r }),
         writable   => so(try { $f.w }),
-        executable => so(try { $f.x }),
+        executable => exec-p($f),
         mode       => ((try { $f.mode.Int } // 0)),
         modified   => (try { $f.modified } // Instant),
     )

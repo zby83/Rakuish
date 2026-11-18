@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**0.101.2**（API v3）
+适用版本：**0.101.3**（API v3）
 
 本文是使用手册；规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
 [`HANDOFF.md`](../HANDOFF.md)。Rakuish 不是 bash 兼容层：**命令是 Raku，
@@ -1312,6 +1312,20 @@ my $r = $sys.exec('git', 'status', '--short');
 | `resolve` | canonical + root 校验 |
 | `jobs / job` | 后台任务 |
 | `try-op` | 异常收敛为 Result |
+
+### 文件语义的几个反直觉点（0.101.3 补记）
+
+默认值会咬人，先把四条写清楚：
+
+| 行为 | 实际 | 怎么办 |
+|---|---|---|
+| 读写大小 | 默认上限 **1 MiB**（`max-bytes`） | API：`Rakuish::Sys.new(:max-bytes(64MiB))` 或 `read(..., :max-bytes(N))`；shell 层 `cat` / `read` **没有开关** |
+| 换行 | **写保真、读归一化**：写 `"a\r\nb"` 落盘仍是 CRLF，`read` 文本返回 `"a\nb"` | 要字节精确用 `:bin` |
+| `cp` / `mv` | 目标已存在时**默认拒绝**（`X::Rakuish::Exists`），与 POSIX 的默认覆盖相反 | API 传 `:overwrite`；shell 层 `cp` / `mv` **没有 `-f`**（只有 `rm` 有） |
+| `glob` | 大小写**敏感**（Windows 上 `*.TXT` 与 `*.txt` 结果不同） | 没有大小写开关；按真实大小写写模式，或自己用 Raku `glob(...)` 过滤 |
+
+另外：shell 层的 `cat` / `read` 只按 UTF-8 解码（二进制会报 `Malformed UTF-8`）；
+UTF-16 走 API 的 `:enc<utf-16>`，GBK 等 Rakudo 不带的编码只能 `:bin` 后自己转码。
 
 ### 错误模型
 

@@ -701,9 +701,9 @@ method usage(Str $cmd --> Str) {
         }
         when 'grep' { "用法: grep [-inv] [-F|-E] 模式 文件...\n  -i 忽略大小写\n  -n 行号\n  -v 反向匹配\n  -F 字面量，-E 正则（默认）" }
         when 'wc' { "用法: wc [-l] [-w] [-c] 文件...\n  -l 行数，-w 词数，-c 字符数" }
-        when 'read' { "用法: read 文件...\n  原样读取文本文件（与 cat 同源；二进制请用 sys.read :bin）" }
-        when 'write' { "用法: write 路径 数据 [:append] [:mkdir] [:backup] [:atomic]\n  写入文件，默认原子替换" }
-        when 'append' { "用法: append 路径 数据\n  追加写入；不宣称原子" }
+        when 'read' { "用法: read(文件)\n  原样读取文本文件（与 cat 同源；二进制请用 sys.read :bin）。\n  这是 Raku 调用，不是 shell 命令——没有重定向/管道" }
+        when 'write' { "用法: write(路径, 数据) [:append] [:mkdir] [:backup] [:atomic]\n  Raku 调用（不是 shell 命令，不支持 > 重定向）；写入文件，默认原子替换" }
+        when 'append' { "用法: append(路径, 数据)\n  Raku 调用；追加写入，不宣称原子" }
         when 'exec' { "用法: exec 程序 [参数...]\n  argv-only，不经过 shell；返回 Result" }
         when 'env' { "用法: env\n  显示会话环境变量（KEY=VALUE）" }
         when 'ls-table' { "用法: ls-table [路径]\n  返回 Rakuish::Data::Table（name/type/size/modified/path）" }
@@ -1088,9 +1088,14 @@ method !cmd-which(@args --> Result) {
     for $path.split($sep) -> $dir {
         next unless $dir.chars;
         my $candidate = IO::Path.new($dir).add($name ~ $suffix);
-        if $candidate.e && ($candidate.x || $*DISTRO.is-win) {
-            return self!ok('which', $candidate.Str, :out($candidate.Str));
-        }
+        # 不用 `$candidate.x`：Windows 上 Rakudo 2026.11 的 IO::Path.x 对
+        # 存在的文件也抛「rindex search target requires a concrete string,
+        # but got null」，异常会穿透 handle 中止整段输入（0.101.3 修，
+        # 见 docs/RESEARCH 的外部评测 §4.1）。is-executable 在 Windows 走
+        # 扩展名白名单、POSIX 走 x 位，两平台都安全。
+        next unless $candidate.f;
+        return self!ok('which', $candidate.Str, :out($candidate.Str))
+            if is-executable($candidate);
     }
     self!err('which', "未找到: {$name}");
 }

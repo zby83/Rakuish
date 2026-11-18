@@ -1,11 +1,11 @@
-# 持续集成（0.101.2）
+# 持续集成（0.101.3）
 
 > 状态：**本地 CI 入口已接并双平台实测；云端自动触发未启用。**
 > 远端是 `https://gitee.com/skyter10086/rakuish.git`（Gitee），不是 GitHub。
 
 ## 1. 为什么是这样
 
-`A` 路线要的是「把 57 文件 / 2473 断言从仓库自述变成**可复核**」（数字随每次发布更新）。
+`A` 路线要的是「把 57 文件 / 2478 断言从仓库自述变成**可复核**」（数字随每次发布更新）。
 这一条由 `tools/ci.sh` 达成：任何人 clone 后跑一条命令，得到机器可读报告
 与严格退出码。
 
@@ -62,19 +62,19 @@ CI 脚本里请把「依赖安装」与「应用测试」分成两个步骤记�
 | 套件 | `prove6 -Ilib t` / `run-all.sh` | 常规回归 |
 | **真终端** | `tools/ctrl-c-posix.py`（真 PTY）/ `tools/ctrl-c-win.py`（真 ConPTY）/ `tools/pager-posix.py`（真 PTY，0.92 分页） | 信号投递依赖真终端：套件里用 `kill -INT` 只能验 handler 逻辑，验不了「`\x03` 会不会变成 SIGINT / `CTRL_C_EVENT`」。Windows 版还多一个 `! --tty` 场景（t/30 的对应物）。分页探针验的是「行编辑器交还终端之后，回车真的到得了分页器」——这条在套件里测不出来 |
 
-实测（0.101.2，2026-11-18）：
+实测（0.101.3，2026-11-18）：
 
 ```
-version=0.101.2  platform=windows  runner_exit=0  files=57  assertions=2473
+version=0.101.3  platform=windows  runner_exit=0  files=57  assertions=2478
 not_ok=0         console=pass      result=PASS
-version=0.101.2  platform=linux    runner_exit=0  files=57  assertions=2473
+version=0.101.3  platform=linux    runner_exit=0  files=57  assertions=2478
 not_ok=0         console=pass      result=PASS
 ```
 
-（0.101.2 备注：真机 + SPEC 审计修复的收尾——t/61 钉住 junction 结果契约
-（V-287），含 `Result.display` 这处 0.101.1 漏掉的出口；ctrl-c 探针的输入
-竞态已修（POSIX 8/8、Windows 4/4），cjk 的 winpty 回显断言改记 skip；
-详见 `AUDIT-2026-11-18.md`。）
+（0.101.3 备注：外部评测（针对 0.101.2）发现 Windows 上 `IO::Path.x` 对
+存在的文件也抛 `rindex ... got null`——`which` 因此崩并中止输入、
+`stat.executable` 恒假；改走跨平台可执行判定（V-288），`write` / `append` /
+`read` 的帮助文案改成 Raku 调用形式。0.101.2 是 junction 的 `display` 出口。）
 
 ## 3. 失败判据（四条独立，任一即 FAIL）
 

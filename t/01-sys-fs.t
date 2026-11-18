@@ -107,6 +107,17 @@ isa-ok $st.mode, Int, 'stat.mode 是 Int（Windows 可为 0）';
 is $st.to-hash<path>, $st.path.Str, 'Stat.to-hash 含 path';
 is $sys.stat('sub').type, 'dir', 'stat.type = dir';
 
+# stat.executable（0.101.3）：Windows 上 IO::Path.x 对存在的文件也会抛
+# 「rindex ... got null」，旧实现 `so(try { $f.x })` 静默成 False 让
+# executable 恒假。现在 Windows 走扩展名白名单、POSIX 走 x 位。
+nok $sys.stat('a.txt').executable, '普通文本不是可执行';
+$base.add('fake.exe').spurt('x');
+if $*DISTRO.is-win {
+    ok $sys.stat('fake.exe').executable, 'Windows：.exe 判为可执行（白名单）';
+} else {
+    nok $sys.stat('fake.exe').executable, 'POSIX：无 x 位判为不可执行';
+}
+
 # ── mkdir / cp / mv / glob ────────────────────────────────────────────
 ok $sys.mkdir('mvdir').ok, 'mkdir 返回 ok Result';
 ok $base.add('mvdir').d, 'mkdir 真的建出了目录';

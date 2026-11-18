@@ -80,6 +80,18 @@ like out('help read'), /^ '用法: read'/, 'help read 覆盖 Raku API';
 like out('help --find 读取'), /'read'/, 'help --find 搜索用法';
 like out('which ls'), /'shell: ls'/, 'which 查 Shell 内置';
 like out('which definitely-missing'), /'未找到'/, 'which 未找到报错';
+
+# ── which 在 PATH 里查找（0.101.3）：不再走 IO::Path.x ───────────────
+# Windows 上 Rakudo 2026.11 的 IO::Path.x 对**存在的文件**也会抛
+# 「rindex search target requires a concrete string, but got null」，
+# 而 which 当时用 `.x` 判定可执行，异常穿透 handle 会中止后续输入。
+{
+    my Str $real = $*DISTRO.is-win ?? 'cmd' !! 'sh';
+    my $r = $s.eval-line("which {$real}");
+    ok $r.ok, "which {$real} 不崩（PATH 命中不再走 .x）";
+    like $s.render($r), /:i $real/, "which {$real} 给出路径";
+    ok $s.eval-line('pwd').ok, 'which 之后会话仍可继续求值';
+}
 like out('read --help'), /^ '用法: read'/, 'read --help 也可用';
 like out('env --help'), /^ '用法: env'/, 'env --help 也可用';
 nok out('ls --help').contains('IO::Path'), '帮助不显示对象结构';
