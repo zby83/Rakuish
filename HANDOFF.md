@@ -1,6 +1,6 @@
 # Rakuish 交接文档
 
-- **版本**：`0.101.4`（API v3）
+- **版本**：`0.102.0`（API v3）
 - **日期**：2026-11-17
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → ~~ADR-0002（Agent 服务，**已撤销**）~~ → [`docs/ADR-0019-local-full-privilege-shell.md`](docs/ADR-0019-local-full-privilege-shell.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
@@ -31,8 +31,8 @@ raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # Linux / WSL 全套（首选入口）
 bash tools/ci.sh             # 平台无关 CI 入口 → tmp/ci-report.txt
 zef install . --force-install
-rakuish --version            # 0.101.4
-git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.101.4
+rakuish --version            # 0.102.0
+git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.102.0
 ```
 
 无 TTY 的构建机：`Terminal::API` 上游测试会中断 `zef install .`，按
@@ -40,14 +40,14 @@ git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.101.4
 
 | 项 | 当前值 |
 |---|---|
-| Windows 测试 | 57 个文件 / 2478 条断言（t/43 在该平台 skip 12 条，t/56 / t/59 整段 skip）+ `console=pass` |
+| Windows 测试 | 57 个文件 / 2495 条断言（t/43 在该平台 skip 12 条，t/56 / t/59 整段 skip）+ `console=pass` |
 | Linux 测试 | WSL `bash tools/run-all.sh` 57 文件，`not ok` = 0、问题总数 0（t/56 / t/59 真 PTY 全绿） |
 | `META6.api` | 3 |
 | 模块 provides | 36 |
 | 入口 | `bin/rakuish`（唯一） |
 | 可选依赖 | `DB::DuckDB`、`DB::SQLite` |
 | 核心依赖 | `JSON::Fast`、`Terminal::LineEditor`、`Terminal::API` |
-| 最新 tag | `v0.101.4`（真机反馈修复：V-289 tty 直通期间 Ctrl-C 不再 SIGKILL 引擎——「引擎进程已退出 + 光标错位/回车无响应」；0.101.3 外部评测 V-288 可执行判定，0.101.2 junction display，0.101.1 真机+SPEC 审计，0.101.0 手感后续四项） |
+| 最新 tag | `v0.102.0`（外部评测跟进 + `!` 模式补全：V-290 读写上限就地抬高（`cat --max-bytes=N`、`write :max-bytes`）+ 二进制读改抛 `X::Rakuish::Encoding` 并给三条出路；V-291 `!` 前缀走同一套 argv 补全（路径/选项，首词可为外部程序）；0.101.4 tty 直通 Ctrl-C 不再杀引擎，0.101.3 可执行判定，0.101.2 junction display，0.101.1 真机+SPEC 审计，0.101.0 手感后续四项） |
 | CI | `tools/ci.sh` 双平台实测；**云端自动触发未启用**（`docs/CI.md`） |
 
 **安装时如果 precomp 或 `rakuish.exe` 被锁**：先结束残留 `rakuish` / `rakudo`

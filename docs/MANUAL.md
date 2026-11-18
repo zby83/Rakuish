@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**0.101.4**（API v3）
+适用版本：**0.102.0**（API v3）
 
 本文是使用手册；规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
 [`HANDOFF.md`](../HANDOFF.md)。Rakuish 不是 bash 兼容层：**命令是 Raku，
@@ -207,6 +207,8 @@ TTY 下使用 `Terminal::LineEditor`：
   重画 prompt，不产生一格输出；退出仍用 Ctrl-D 或 `exit`
 - Ctrl-D 退出
 - Tab 补全命令、路径、`help <cmd>`
+- `!` 模式下同样补：`! ls tmp/<Tab>`、`! raku script/<Tab>` 都补路径；
+  首词可以是外部程序（`raku` / `python`），不要求是内置命令（0.102.0）
 - 0.98.0 起新登记的 Raku API 名字（`bg-exec` / `bg-jobs` / `fg` / `bg` /
   `open-db` / `tty-exec` / `pty-exec` / `peach` / `recent`）也进 Tab 补全与
   `help` 索引——此前它们只在 DSL 里导出，`help` 查不到、Tab 补不出
@@ -1324,13 +1326,15 @@ my $r = $sys.exec('git', 'status', '--short');
 
 | 行为 | 实际 | 怎么办 |
 |---|---|---|
-| 读写大小 | 默认上限 **1 MiB**（`max-bytes`） | API：`Rakuish::Sys.new(:max-bytes(64MiB))` 或 `read(..., :max-bytes(N))`；shell 层 `cat` / `read` **没有开关** |
+| 读写大小 | 默认上限 **1 MiB**（`max-bytes`） | `cat` / `read` 加 `--max-bytes=64M`（K/M/G）；API 用 `write(..., :max-bytes(N))` / `read(..., :max-bytes(N))` 单次抬，或 `Sys.new(:max-bytes(...))` |
 | 换行 | **写保真、读归一化**：写 `"a\r\nb"` 落盘仍是 CRLF，`read` 文本返回 `"a\nb"` | 要字节精确用 `:bin` |
 | `cp` / `mv` | 目标已存在时**默认拒绝**（`X::Rakuish::Exists`），与 POSIX 的默认覆盖相反 | API 传 `:overwrite`；shell 层 `cp` / `mv` **没有 `-f`**（只有 `rm` 有） |
 | `glob` | 大小写**敏感**（Windows 上 `*.TXT` 与 `*.txt` 结果不同） | 没有大小写开关；按真实大小写写模式，或自己用 Raku `glob(...)` 过滤 |
 
-另外：shell 层的 `cat` / `read` 只按 UTF-8 解码（二进制会报 `Malformed UTF-8`）；
-UTF-16 走 API 的 `:enc<utf-16>`，GBK 等 Rakudo 不带的编码只能 `:bin` 后自己转码。
+另外：shell 层的 `cat` / `read` 只按 UTF-8 解码。拿文本接口读二进制会抛
+`X::Rakuish::Encoding`，消息里直接给三条路（`:bin` 读字节 / 换 `:enc` /
+`read-lines` 按行）；UTF-16 走 API 的 `:enc<utf-16>`，GBK 等 Rakudo 不带的
+编码只能 `:bin` 后自己转码。
 
 ### 错误模型
 

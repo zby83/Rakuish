@@ -27,6 +27,10 @@ class X::Rakuish::Limit   is X::Rakuish::V3 is export { }
 class X::Rakuish::Bound is X::Rakuish::V3 is export { }
 class X::Rakuish::Exists  is X::Rakuish::V3 is export { }
 class X::Rakuish::Unsupported is X::Rakuish::V3 is export { }
+# 0.102.0：内容与编码不符（典型是拿文本接口读二进制）。
+# 以前这里冒的是 X::AdHoc「Malformed UTF-8 near bytes ...」——既不在
+# Rakuish 异常族里，也不告诉用户出路。
+class X::Rakuish::Encoding  is X::Rakuish::V3 is export { }
 # 数据引擎错误统一门面：不把驱动堆栈原样抛给 REPL / Agent（0.64）。
 class X::Rakuish::Data is X::Rakuish::V3 is export { }
 

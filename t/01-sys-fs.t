@@ -118,6 +118,28 @@ if $*DISTRO.is-win {
     nok $sys.stat('fake.exe').executable, 'POSIX：无 x 位判为不可执行';
 }
 
+# ── 0.102.0：大文件上限与二进制读的报错出路 ──────────────────────────
+{
+    my Str $big = 'x' x (1024 * 1024 + 16);
+    my $lim;
+    try { $sys.write('big.txt', $big); CATCH { default { $lim = $_ } } }
+    isa-ok $lim, X::Rakuish::Limit, '默认 1 MiB：写大字符串抛 Limit';
+
+    my $ok = try { $sys.write('big.txt', $big, :max-bytes(4 * 1024 * 1024)) };
+    ok $ok.defined, 'write 可用 :max-bytes 单次抬高（不必重建 Sys）';
+    is $base.add('big.txt').s, 1024 * 1024 + 16, '单次抬高后确实写全';
+    try { $base.add('big.txt').unlink };
+}
+{
+    $base.add('bin.dat').spurt(Blob.new(0x7e, 0x7f, 0x80, 0x00));
+    my $enc;
+    try { $sys.read('bin.dat'); CATCH { default { $enc = $_ } } }
+    isa-ok $enc, X::Rakuish::Encoding,
+        '二进制当文本读抛 Rakuish::Encoding（不再是 X::AdHoc）';
+    like $enc.message, /':bin'/, '错误消息给出「用 :bin」的出路';
+    is $sys.read('bin.dat', :bin).elems, 4, ':bin 仍能读原始字节';
+}
+
 # ── mkdir / cp / mv / glob ────────────────────────────────────────────
 ok $sys.mkdir('mvdir').ok, 'mkdir 返回 ok Result';
 ok $base.add('mvdir').d, 'mkdir 真的建出了目录';

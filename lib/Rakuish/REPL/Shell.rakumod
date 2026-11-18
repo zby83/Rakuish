@@ -433,23 +433,87 @@ method !cmd-ls(@args --> Result) {
     self!ok('ls', @entries.List, :out($text));
 }
 
+# 0.102.0：`cat` / `read` 也接受 `--max-bytes=N`（K/M/G 后缀，1024 进制）。
+# 以前只有 API 能抬上限，shell 用户看到「读取超限」后只能改用 Raku 调用；
+# 而 `cat` / `read` 恰恰是最可能撞上大文件的两个入口。
+my sub parse-size(Str $s --> Int) {
+    my Str $t = $s.trim;
+    return $t.Int if $t ~~ /^\d+$/;
+    if $t.chars >= 2 {
+        my Str $unit = $t.substr(* - 1).lc;
+        my Str $num  = $t.substr(0, * - 1);
+        if $unit ~~ /^<[kmg]>$/ && $num ~~ /^\d+ ['.' \d+]?$/ {
+            my Int $mul = $unit eq 'k' ?? 1024
+                        !! $unit eq 'm' ?? 1024 * 1024
+                        !!                 1024 * 1024 * 1024;
+            return ($num.Num * $mul).Int;
+        }
+    }
+    -1;   # 非法：让调用方报用法，不要静默当成“没有上限”
+}
+
+method !split-max-bytes(@args --> List) {
+    my Int $cap;
+    my @rest;
+    my @a = @args.List;
+    my Int $i = 0;
+    while $i < @a.elems {
+        my Str $s = @a[$i].Str;
+        if $s eq '--max-bytes' && $i + 1 < @a.elems {
+            $cap = parse-size(@a[$i + 1].Str);
+            $i += 2;
+            next;
+        }
+        if $s ~~ /^'--max-bytes='(.+)$/ {
+            $cap = parse-size($0.Str);
+            $i++;
+            next;
+        }
+        @rest.push(@a[$i]);
+        $i++;
+    }
+    ($cap, @rest.List);
+}
+
 method !cmd-cat(@args --> Result) {
-    return self!err('cat', '用法: cat 文件...') unless @args.elems;
+    my ($cap, @files) = self!split-max-bytes(@args);
+    return self!err('cat', '用法: cat [--max-bytes=N] 文件...') unless @files.elems;
+    return self!err('cat', '--max-bytes 需要正整数（支持 K/M/G）')
+        if $cap.defined && $cap <= 0;
     my Str $text = '';
-    for self!expand-globs(@args) -> $p {
-        my $v = try { $!sys.read($p) };
-        return self!err('cat', $!.message) unless $v.defined;
+    for self!expand-globs(@files) -> $p {
+        my $v = $cap.defined
+            ?? (try { $!sys.read($p, :max-bytes($cap)) })
+            !! (try { $!sys.read($p) });
+        unless $v.defined {
+            my Str $msg = $!.message;
+            # 0.102.0：底层只说 Raku 调用（read(..., :max-bytes(N))），但用户敲的是
+            # cat/read，直接告诉他本命令也能抬。
+            $msg ~= "\n  · 本命令也能抬：cat --max-bytes=64M {$p}"
+                if $msg.contains('读取超限');
+            return self!err('cat', $msg);
+        }
         $text ~= $v.Str;
     }
     self!ok('cat', $text, :out($text));
 }
 
 method !cmd-read(@args --> Result) {
-    return self!err('read', '用法: read 文件...') unless @args.elems;
+    my ($cap, @files) = self!split-max-bytes(@args);
+    return self!err('read', '用法: read [--max-bytes=N] 文件...') unless @files.elems;
+    return self!err('read', '--max-bytes 需要正整数（支持 K/M/G）')
+        if $cap.defined && $cap <= 0;
     my Str $text = '';
-    for self!expand-globs(@args) -> $p {
-        my $v = try { $!sys.read($p) };
-        return self!err('read', $!.message) unless $v.defined;
+    for self!expand-globs(@files) -> $p {
+        my $v = $cap.defined
+            ?? (try { $!sys.read($p, :max-bytes($cap)) })
+            !! (try { $!sys.read($p) });
+        unless $v.defined {
+            my Str $msg = $!.message;
+            $msg ~= "\n  · 本命令也能抬：read --max-bytes=64M {$p}"
+                if $msg.contains('读取超限');
+            return self!err('read', $msg);
+        }
         $text ~= $v.Str;
     }
     self!ok('read', $text, :out($text));
@@ -682,7 +746,7 @@ method usage(Str $cmd --> Str) {
         USAGE
         }
         when 'open' { "用法: open [--raw] [--external] 文件\n  .json → Record/Table；.csv → Table；.parquet/.pq → Table（必须 --external）；其它按文本\n  CSV 方言参数只在 Raku 层：open-data(path, :allow-external, :csv-options(...))" }
-        when 'cat' { "用法: cat 文件...\n  原样输出文件内容" }
+        when 'cat' { "用法: cat [--max-bytes=N] 文件...\n  原样输出文件内容；N 支持 K/M/G（默认上限 1 MiB）" }
         when 'head' { "用法: head [-n N] 文件\n  输出前 N 行（默认 10）" }
         when 'tail' { "用法: tail [-n N] [-f|--follow] 文件\n  输出后 N 行（默认 10；-n 0 只看新增）\n  -f 轮询跟随新增内容，Ctrl-C 停止；截断 / 轮转替换后从新内容继续\n  跟随的行实时显示，不重复进结果" }
         when 'echo' { "用法: echo [-n] 文字...\n  输出参数，空格分隔；参数中的 \$NAME 按会话 env 展开" }
@@ -701,7 +765,7 @@ method usage(Str $cmd --> Str) {
         }
         when 'grep' { "用法: grep [-inv] [-F|-E] 模式 文件...\n  -i 忽略大小写\n  -n 行号\n  -v 反向匹配\n  -F 字面量，-E 正则（默认）" }
         when 'wc' { "用法: wc [-l] [-w] [-c] 文件...\n  -l 行数，-w 词数，-c 字符数" }
-        when 'read' { "用法: read(文件)\n  原样读取文本文件（与 cat 同源；二进制请用 sys.read :bin）。\n  这是 Raku 调用，不是 shell 命令——没有重定向/管道" }
+        when 'read' { "用法: read [--max-bytes=N] 文件...\n  原样读取文本文件（与 cat 同源）；N 支持 K/M/G。\n  二进制请用 sys.read(路径, :bin)" }
         when 'write' { "用法: write(路径, 数据) [:append] [:mkdir] [:backup] [:atomic]\n  Raku 调用（不是 shell 命令，不支持 > 重定向）；写入文件，默认原子替换" }
         when 'append' { "用法: append(路径, 数据)\n  Raku 调用；追加写入，不宣称原子" }
         when 'exec' { "用法: exec 程序 [参数...]\n  argv-only，不经过 shell；返回 Result" }
@@ -1126,22 +1190,37 @@ method !cmd-help(@args --> Result) {
 method completions(Str $line, Int $pos --> List) {
     my Int $at = $pos min $line.chars;
     my Str $prefix = $line.substr(0, $at);
-    return () if $prefix.starts-with('!');
+
+    # 0.102.0：`!` 模式也要补全。以前这里直接 `return ()`，于是
+    # `! ls tmp/fi<Tab>` / `! raku script/<Tab>` 什么都不会发生。
+    # 现在剥掉感叹号（连同其后的空白，原样记在 $bang 里），走同一套
+    # argv 补全；返回值是「完整替换行」，所以每处结果都要把 $bang 加回。
+    my Str $bang = '';
+    if $prefix.starts-with('!') {
+        my Str $rest = $prefix.substr(1);
+        my Str $lead = $rest ~~ /^(\s+)/ ?? ~$0 !! '';
+        $bang = '!' ~ $lead;
+        $prefix = $rest.substr($lead.chars);
+        return () unless $prefix.chars;   # 只有 `!`：不猜，等用户继续敲
+    }
+
     return () if $prefix ~~ /<[$@%&()\[\]{};|<>]>/;
 
     # 命令名补全：还没输入空格，或刚输入 help。
     # 前缀优先（排序不变），零前缀命中时子序列回退（V-282）。
     if $prefix !~~ /\s/ {
-        return fuzzy-words($prefix, COMMANDS.List).map({ $_ ~ ' ' }).List;
+        return fuzzy-words($prefix, COMMANDS.List).map({ $bang ~ $_ ~ ' ' }).List;
     }
 
     my Str $cmd = ($prefix.split(/\s+/))[0] // '';
-    return () unless $cmd (elem) COMMANDS;
+    # `!` 模式下首词是任意外部程序（或 `--tty` 这类元选项），不要求是内置
+    # 命令；参数位置照常补路径。
+    return () unless $bang.chars || $cmd (elem) COMMANDS;
 
     if $cmd eq 'help' && $prefix ~~ /^ 'help' \s+ (\S*)$/ {
         my Str $frag = ~$0;
         return COMMANDS.grep({ .starts-with($frag) })
-            .sort.map({ 'help ' ~ $_ ~ ' ' }).List;
+            .sort.map({ $bang ~ 'help ' ~ $_ ~ ' ' }).List;
     }
 
     my Int $start = $prefix.chars;
@@ -1158,7 +1237,7 @@ method completions(Str $line, Int $pos --> List) {
         my @opts = (OPTIONS{$cmd} // []).list;
         @opts.push('--help', '-?');
         return @opts.grep({ .Str.starts-with($frag) }).map(*.Str).sort.unique
-                   .map({ $before ~ $_ ~ ' ' }).List;
+                   .map({ $bang ~ $before ~ $_ ~ ' ' }).List;
     }
 
     my Str $dir = '';
@@ -1175,7 +1254,7 @@ method completions(Str $line, Int $pos --> List) {
     for @entries -> $e {
         my Str $name = $e.basename;
         next unless $name.starts-with($base);
-        @out.push($before ~ $dir ~ $name ~ ($e.d ?? '/' !! ''));
+        @out.push($bang ~ $before ~ $dir ~ $name ~ ($e.d ?? '/' !! ''));
     }
     @out.sort.List;
 }

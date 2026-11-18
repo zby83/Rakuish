@@ -90,7 +90,26 @@ method read($p, Str :$enc = 'utf-8', Bool :$bin = False,
         return $blob.subbuf($start, $len);
     }
 
-    my Str $text = $f.slurp(:enc($enc));
+    # 0.102.0：`slurp(:enc)` 的失败以前是 X::AdHoc（「Malformed UTF-8 near
+    # bytes 7e 7f 80 ...」）——不在 Rakuish 异常族里，也没给用户任何出路。
+    # 包成 X::Rakuish::Encoding，并把三条可走的路直接写进消息。
+    # 只拦「解码类」失败：文件在 resolve 之后被删之类的 IO 错误原样抛。
+    my Str $text;
+    {
+        CATCH {
+            default {
+                my Str $m = .message;
+                .rethrow unless $m ~~ /:i 'malformed' | 'encoding' | 'decode' | 'utf-'/;
+                X::Rakuish::Encoding.new(
+                    :detail("无法按 {$enc} 解码 {$f.Str}（可能是二进制文件）：{$m}\n"
+                            ~ "  · 读原始字节：read(路径, :bin)\n"
+                            ~ "  · 换编码读取：read(路径, :enc<utf-16>)\n"
+                            ~ "  · 只看能否按行处理：read-lines(路径) / head -n")
+                ).throw;
+            }
+        }
+        $text = $f.slurp(:enc($enc));
+    }
     return $text unless $offset.defined || $limit.defined;
     return '' if $start >= $text.chars;
     my Int $avail = $text.chars - $start;
@@ -221,14 +240,21 @@ method follow($p, Int :$lines = 10, :&should-stop, :&emit --> Result) {
 # 会降级为先 unlink 再 rename，并把 WriteResult.atomic 如实标成 False —— 不撒谎。
 method write($p, $data, Bool :$append = False, Bool :$atomic = True,
              Bool :$mkdir = False, Bool :$backup = False,
-             Bool :$bin = False, Str :$enc = 'utf-8' --> WriteResult) {
+             Bool :$bin = False, Str :$enc = 'utf-8',
+             Int :$max-bytes --> WriteResult) {
 
     my IO::Path $f = self!resolve($p);
     my $bytes = self!bytes($data, $enc);
     my Int $n = $bytes.elems;
 
-    X::Rakuish::Limit.new(:detail("写入超限: {$n} > {$!max-bytes} 字节 ({$f.Str})")).throw
-        if $!max-bytes > 0 && $n > $!max-bytes;
+    # 0.102.0：单次调用也能抬上限 —— 否则想写一个 2 MB 字符串只能重建
+    # 整个 Sys（`Rakuish::Sys.new(:max-bytes(...))`），代价与意图不成比例。
+    my Int $cap = $max-bytes // $!max-bytes;
+    X::Rakuish::Limit.new(
+        :detail("写入超限: {$n} > {$cap} 字节 ({$f.Str})；"
+                ~ "可传 :max-bytes(N) 单次抬高，或 Rakuish::Sys.new(:max-bytes(N))")
+    ).throw
+        if $cap > 0 && $n > $cap;
 
     self!ensure-parent($f.parent) if $mkdir;
     X::Rakuish::NotFound.new(:detail("父目录不存在: {$f.parent.Str}（需要 :mkdir）")).throw
@@ -303,8 +329,9 @@ method write($p, $data, Bool :$append = False, Bool :$atomic = True,
                     :backup($backup-path))
 }
 
-method append($p, $data, Bool :$mkdir = False, Str :$enc = 'utf-8' --> WriteResult) {
-    self.write($p, $data, :append, :$mkdir, :$enc)
+method append($p, $data, Bool :$mkdir = False, Str :$enc = 'utf-8',
+              Int :$max-bytes --> WriteResult) {
+    self.write($p, $data, :append, :$mkdir, :$enc, :$max-bytes)
 }
 
 # ── ls / stat ─────────────────────────────────────────────────────────

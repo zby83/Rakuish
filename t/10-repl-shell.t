@@ -93,6 +93,25 @@ like out('which definitely-missing'), /'未找到'/, 'which 未找到报错';
     ok $s.eval-line('pwd').ok, 'which 之后会话仍可继续求值';
 }
 like out('read --help'), /^ '用法: read'/, 'read --help 也可用';
+
+# ── cat / read 的 --max-bytes（0.102.0）──────────────────────────────
+# 以前 shell 层没有这个开关：`cat` 撞上 1 MiB 上限后，错误只说
+# 「read(..., :max-bytes(N))」，用户敲的是 cat，等于没有出路。
+{
+    my $big = $base.add('big.txt');
+    my Int $n = 1024 * 1024 + 100;
+    $big.spurt('y' x $n);
+    like out('cat big.txt'), /'读取超限'/, 'cat 默认上限拒绝大文件';
+    like out('cat big.txt'), /'--max-bytes'/, '超限消息提示本命令也能抬';
+    is $s.eval-line('cat --max-bytes=2M big.txt').out.chars, $n,
+        'cat --max-bytes 抬上限生效';
+    is $s.eval-line('read --max-bytes=2M big.txt').out.chars, $n,
+        'read --max-bytes 同样生效';
+    is $s.eval-line('cat --max-bytes 2M big.txt').out.chars, $n,
+        '也支持空格分隔的写法';
+    like out('cat --max-bytes=abc big.txt'), /'需要正整数'/, '非法值报用法';
+    try { $big.unlink };
+}
 like out('env --help'), /^ '用法: env'/, 'env --help 也可用';
 nok out('ls --help').contains('IO::Path'), '帮助不显示对象结构';
 
@@ -261,6 +280,22 @@ is out('echo $ev'), 'hello-var', '带 $var 的 echo 交回 Raku 变量';
     ok @narrow.map(*.chars).max <= 40,
        "40 列下没有超宽行（最宽 {@narrow.map(*.chars).max}）";
 
+}
+
+# ── `!` 模式的补全（0.102.0）────────────────────────────────────────
+# 以前 Shell.completions 对 `!` 开头直接 return ()，`! cat a.t<Tab>` 无反应。
+{
+    $s.eval-line('cd ' ~ $base.Str);
+    my @c = $s.completions('! cat a.t', 9);
+    ok @c.grep({ $_ eq '! cat a.txt' }).elems > 0,
+        '! 模式补出文件路径（保留 ! 前缀）';
+    my @u = $s.completions('! raku a.t', 10);
+    ok @u.grep({ $_ eq '! raku a.txt' }).elems > 0,
+        '! 模式首词不是内置命令时也补路径';
+    my @opt = $s.completions('! ls --', 7);
+    ok @opt.elems > 0, '! 模式选项补全仍可用';
+    is $s.completions('!', 1).elems, 0, '只有 ! 时不猜';
+    is $s.completions('cat a.t', 7).elems > 0, True, '非 ! 模式行为不变';
 }
 
 done-testing;
