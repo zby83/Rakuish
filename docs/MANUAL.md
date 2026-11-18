@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**0.101.1**（API v3）
+适用版本：**0.101.2**（API v3）
 
 本文是使用手册；规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
 [`HANDOFF.md`](../HANDOFF.md)。Rakuish 不是 bash 兼容层：**命令是 Raku，
@@ -159,7 +159,9 @@ rakuish> help ls                 # 命令帮助
 - `_`：上一成功格的值
 - `Out[1]`：第一个成功结果；`Out[2]` 第二个……
 - 失败格不增加 `Out` 编号
-- 值可以是 `Table`、`List[IO::Path]`、`Str`、`Stat` 等
+- 值可以是 `Table`、`List[IO::Path]`、`Str`、`Stat`、`Junction` 等；
+  junction（`1|2`）显示为 `any(1, 2)`，`_` 与 `Out[n]` 保留原 junction，
+  不会被折叠成单个分支（0.101.1 起 / 0.101.2 补齐 display，V-287）
 
 ```raku
 ls --json .

@@ -38,10 +38,10 @@ TTY 后台作业 API 见 [`docs/ADR-0031-job-control-api.md`](docs/ADR-0031-job-
 > 下一阶段路线见 [`docs/ROADMAP-2026-11-11.md`](docs/ROADMAP-2026-11-11.md)，
 > 数据引擎设计见 [`docs/DESIGN-DATA-ENGINE.md`](docs/DESIGN-DATA-ENGINE.md)，
 > 审计关闭状态见 [`docs/AUDIT-STATUS-2026-11-11.md`](docs/AUDIT-STATUS-2026-11-11.md)（0.61 历史记录），
-> **最新复核见 [`docs/AUDIT-2026-11-17.md`](docs/AUDIT-2026-11-17.md)**，
+> **最新复核见 [`docs/AUDIT-2026-11-18.md`](docs/AUDIT-2026-11-18.md)**（真机 + SPEC 审计，0.101.1 / 0.101.2；前次为 [`docs/AUDIT-2026-11-17.md`](docs/AUDIT-2026-11-17.md)），
 > **完整使用手册见 [`docs/MANUAL.md`](docs/MANUAL.md)**。
 
-当前版本：**`0.101.1`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.101.2`**（以 `META6.json` 为准，`api = 3`）。
 本地复核：`bash tools/ci.sh`（套件 + 真终端两层，报告 `tmp/ci-report.txt`）；
 云端 CI 自动触发未启用，见 [`docs/CI.md`](docs/CI.md)。
 
@@ -812,7 +812,7 @@ t/55 / t/56           tail -f 跟随循环与交互契约（should-stop 驱动 +
 t/57 / t/58 / t/59    交互手感：纯函数（模糊/建议/错误态标记、In/Out 引用）、
                       字段渲染与动作（灰字/逐词接受/菜单/Ctrl-R）、真 PTY 冒烟（POSIX）
 t/60                  手感后续引擎侧集成：In/Out 引用补全、跨格声明消除命令误标
-t/61                  junction 结果契约：`1|2` 的构造 / 三格式渲染 / `_` 与 `Out[n]`
+t/61                  junction 结果契约：`1|2` 的构造 / 三格式 + display 渲染 / `_` 与 `Out[n]`
 tools/tty-check.py      真 TTY 交互自检（Linux/WSL；驱动 REPL + 嵌套子进程）
 tools/tty-termios-win.py Windows 控制台模式快照/恢复自查（真 ConPTY；无控制台时自动经 winpty 重启）
 tools/tty-cjk-win.py   Windows 中文输入自检（真 ConPTY：中文回显 / ls 中文目录 / say 中文，0.76.1）

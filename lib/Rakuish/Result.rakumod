@@ -162,6 +162,9 @@ class Result is export {
             return $s;
         }
         return $!err.chomp if !$!ok && $!err.chars;
+        # junction 不能落到下面的 `.defined` / `~~ Str|Int|...`：两者都会
+        # autothread，随后在 `my Str $v = ...` 处抛 Type check。
+        return $!value.raku if $!value.WHAT === Junction;
         if $!value.defined && ($!value ~~ Str | Int | Num | Bool | IO::Path) {
             my Str $v = $!value.Str;
             return $v if $v.chars;

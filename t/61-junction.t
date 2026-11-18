@@ -9,7 +9,7 @@ use Test;
 #
 # 本文件钉住三层：
 #   ① Result 能装 junction，`.raku` / `value-defined` 正确；
-#   ② 三种渲染格式都不崩，且展示为 `any(...)`；
+#   ② 三格式渲染 + `display` 都不崩，且展示为 `any(...)`；
 #   ③ Session 求值 + `_` / `Out[n]` 保留 junction 语义。
 
 use Rakuish::Result;
@@ -45,6 +45,17 @@ use Rakuish::Result;
 {
     my $r = Result.new(:ok(True), :value(all(1, 2)));
     like $r.render('text'), / 'all(1, 2)' /, 'all() 也能渲染';
+}
+{
+    # display 是内置命令的展示口径（.out 优先 → .err → 简单 value → text），
+    # 它的标量分支用 `.defined` + `~~ Str|Int|...`，对 junction 会 autothread 后
+    # 在 `my Str $v` 处抛 Type check——必须在那之前单列一条 junction 出口。
+    my $r = Result.new(:ok(True), :value(1|2), :op<eval>);
+    is $r.display, 'any(1, 2)', 'display 对 junction 不崩、给 .raku';
+    is Result.new(:ok(True), :value('x')).display, 'x',
+       'display 的标量路径不变';
+    is Result.new(:ok(True), :out("hi\n")).display, 'hi',
+       'display 仍优先用 stdout';
 }
 
 # ── 3. Session 层（求值与结果引用）──────────────────────────────────
