@@ -1,10 +1,10 @@
-# ADR 决策索引（0.101.3）
+# ADR 决策索引（0.101.4）
 
 > **本文件是仓库内 36 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
 > 逐条理由看各 ADR 原文。资料库另有一篇《Rakuish 0.80.0 状态与决策索引》，
 > 它是外部分析文档，**不作为仓库真值源**。
 >
-> 更新：2026-11-18 · 版本：0.101.3 · 条目数：36
+> 更新：2026-11-18 · 版本：0.101.4 · 条目数：36
 
 ## 1. 决策总表
 
@@ -75,6 +75,7 @@
 | 0.101.1 | 真机 + SPEC 审计 | junction 结果契约（V-287）+ 文档订正 | `Result.value` 改 `Mu`、渲染在调用点转字符串、`value-defined`；SPEC 头部版本与 V-122 的 `%STORE` 订正；ctrl-c 探针输入竞态、cjk winpty 误报（详见 AUDIT-2026-11-18） |
 | 0.101.2 | 0.101.1 文档核对复检 | junction 结果契约补齐 `Result.display` | 同一 bug 的第三处出口（`display` 的标量分支用 `.defined`/`~~`，对 junction autothread 后在 `my Str` 处抛 Type check）；t/61 17→20 断言，SPEC V-287 同步 |
 | 0.101.3 | 外部评测（Windows 文件读写） | 跨平台可执行判定（V-288） | Windows 上 `IO::Path.x` 对存在文件也抛 `rindex ... got null`：`which` 崩且中止输入、`stat.executable` 恒假；改走扩展名白名单（Win）/ x 位（POSIX），`write/append/read` 帮助文案改成 Raku 调用形式 |
+| 0.101.4 | 真机反馈（`! --tty` + Ctrl-C） | tty 直通的信号归属（V-289） | 宿主 SIGINT handler 在 `in-request` 分支 SIGKILL 引擎，导致「引擎进程已退出 → 重启」+ 光标错位/回车无响应；新增 `tty-interactive` 状态（Ctrl-C 归前台子进程），引擎侧 tty-handler 加纵深 tap；探针加 `engine_survived` 并反证 |
 
 ## 3. 一次「品类变更」的补登记（0.80.1）
 

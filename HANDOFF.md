@@ -1,6 +1,6 @@
 # Rakuish 交接文档
 
-- **版本**：`0.101.3`（API v3）
+- **版本**：`0.101.4`（API v3）
 - **日期**：2026-11-17
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → ~~ADR-0002（Agent 服务，**已撤销**）~~ → [`docs/ADR-0019-local-full-privilege-shell.md`](docs/ADR-0019-local-full-privilege-shell.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
@@ -31,8 +31,8 @@ raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # Linux / WSL 全套（首选入口）
 bash tools/ci.sh             # 平台无关 CI 入口 → tmp/ci-report.txt
 zef install . --force-install
-rakuish --version            # 0.101.3
-git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.101.3
+rakuish --version            # 0.101.4
+git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.101.4
 ```
 
 无 TTY 的构建机：`Terminal::API` 上游测试会中断 `zef install .`，按
@@ -47,7 +47,7 @@ git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.101.3
 | 入口 | `bin/rakuish`（唯一） |
 | 可选依赖 | `DB::DuckDB`、`DB::SQLite` |
 | 核心依赖 | `JSON::Fast`、`Terminal::LineEditor`、`Terminal::API` |
-| 最新 tag | `v0.101.3`（外部评测修复：V-288 跨平台可执行判定——`which` 在 Windows 崩、`stat.executable` 恒假；`write/append/read` 帮助文案改为 Raku 调用形式；0.101.2 是 junction display 出口，0.101.1 真机+SPEC 审计，0.101.0 手感后续四项，ADR-0035） |
+| 最新 tag | `v0.101.4`（真机反馈修复：V-289 tty 直通期间 Ctrl-C 不再 SIGKILL 引擎——「引擎进程已退出 + 光标错位/回车无响应」；0.101.3 外部评测 V-288 可执行判定，0.101.2 junction display，0.101.1 真机+SPEC 审计，0.101.0 手感后续四项） |
 | CI | `tools/ci.sh` 双平台实测；**云端自动触发未启用**（`docs/CI.md`） |
 
 **安装时如果 precomp 或 `rakuish.exe` 被锁**：先结束残留 `rakuish` / `rakudo`

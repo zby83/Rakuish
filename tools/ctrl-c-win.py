@@ -388,6 +388,11 @@ def run_tty_exec():
         res["steps"]["child_sigint"] = "NESTED-SIGINT" in t
         res["steps"]["host_alive"] = p.poll() is None
         res["steps"]["prompt_back"] = t.count("\u276f") >= 2
+        # 0.101.4：Ctrl-C 属于前台子进程，**不能把引擎打死**。此前父进程的
+        # SIGINT handler 在 tty 直通期走 `in-request` 分支 SIGKILL 引擎，
+        # REPL 虽活着但会打印「引擎进程已退出 → 重启」，终端半坏后卡死。
+        # 探针之前只看「下一格能不能求值」，所以一直假绿。
+        res["steps"]["engine_survived"] = "引擎进程已退出" not in t
 
         if p.poll() is None:
             before = len(t)
@@ -427,6 +432,9 @@ def decide_tty_exec(res):
         fails.append("场景二：子进程没收到 SIGINT —— 信号没进前台进程组")
     if not s.get("host_alive"):
         fails.append("场景二：同一个 SIGINT 把宿主 REPL 带走了")
+    if not s.get("engine_survived"):
+        fails.append("场景二：Ctrl-C 把引擎打死了（出现「引擎进程已退出」——"
+                     "重启后终端易进光标错位/输入无响应的死角）")
     if not s.get("prompt_back"):
         fails.append("场景二：交接结束后 prompt 没回来")
     if not s.get("next_eval"):

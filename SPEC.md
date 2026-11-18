@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.101.3）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.101.4）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -630,6 +630,9 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
   终端状态恢复 0.72.4 起单独由 V-174 覆盖（0.72.3 曾误判为「本驱动不可观测」）。
 - 测试：`t/30-tty-exec-sigint.t`（Linux/WSL 真 PTY，5 条契约断言；
   Windows skip）、`tools/tty-check.py` 增 2 项。
+- **0.101.4 补充**：双进程架构（ADR-0021）下「父进程存活」还必须包括
+  **引擎子进程存活**——宿主自己的 SIGINT handler 曾在 `in-request` 分支
+  SIGKILL 引擎，Ctrl-C 后显示「引擎进程已退出 → 重启」。见 V-289。
 
 **V-174**：`tty-exec` 交接期的宿主 termios 快照恢复（0.72.4，
 [ADR-0009 §0](docs/ADR-0009-tty-exec-sigint-contract.md)）：
@@ -1856,6 +1859,27 @@ concrete string, but got null`（`try` 兜住会静默成假值）。
 - 受影响的两处：`Sys.stat.executable`（旧实现静默恒假）、shell `which`
   （异常穿透 `handle` 会中止整段输入）。`ls` 上色早已走白名单，不受影响。
 - shell `which` 只认普通文件（`.f`），不把同名目录当命令。
+
+## 3.29 tty 直通期间 Ctrl-C 不得杀引擎（V-289，0.101.4 / 真机反馈）
+
+**V-289**：双进程架构（ADR-0021）下，V-173 的「父进程存活」还必须包括
+**引擎子进程存活**。
+
+- 宿主（父进程）的 SIGINT handler 在 `in-request` 期间按「中断求值」处理，
+  会 `kill(SIGKILL)` 引擎——这是为了让 `while 1 {}` 这类打不断的循环有出路。
+  但 `! --tty` 恰好长期处于该状态：Ctrl-C 先把**引擎**打死，于是用户看到
+  「引擎进程已退出 → 重启」，而终端刚被直通交接改过状态（raw / 光标 /
+  排队输入），容易落进**光标错位、回车无响应**的死角。
+- 修复：把「tty 直通」单列为一种信号归属状态（`tty-interactive`）——
+  期间 Ctrl-C 只归属前台子进程，宿主与引擎都不动；直通结束立刻复位。
+- 归属顺序（`arm-signal`）：`job-interactive`（停止跟随）→
+  `tty-interactive`（直通）→ `in-request`（中断求值）→ 其余（输入中断）。
+- 引擎侧 `tty-handler` 在等父侧 resume 期间也挂 SIGINT tap，作为纵深防御：
+  Windows 的 `CTRL_C_EVENT` 发给整个控制台，没有 POSIX 的前台组隔离。
+- 回归：`tools/ctrl-c-win.py` 场景二新增 `engine_survived`（输出里不得出现
+  「引擎进程已退出」）。**反证过**：撤掉修复该检查必 FAIL——旧探针只验
+  「下一格能否求值」，引擎被重启后仍能求值，所以一直假绿。
+- POSIX 侧契约不变：有进程组交接，引擎本来就不在前台组；t/30 五条照旧。
 
 ---
 

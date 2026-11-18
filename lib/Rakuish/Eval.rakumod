@@ -60,6 +60,11 @@ class Client is export {
     # $!job-stop，跟随循环轮询它退出；引擎完好无损（重启会丢会话现场）。
     has Bool $!job-interactive = False;
     has Bool $!job-stop        = False;
+    # 0.101.4 / tty 直通：`! --tty` 期间 Ctrl-C 属于前台子进程，既不是
+    # 「中断求值」也不是「停止跟随」。不单列这个状态的话，arm-signal 会
+    # 落进 `in-request` 分支把引擎 SIGKILL —— 用户看到「引擎进程已退出 →
+    # 重启」，而终端刚被直通交接改过状态，容易光标错位 / 输入无响应。
+    has Bool $!tty-interactive = False;
 
     # 跟随循环的停止判据（bin 注入给 Sys.job-op 的 should-stop 闭包读它）。
     method job-stop(--> Bool) { $!job-stop }
@@ -159,6 +164,10 @@ class Client is export {
             if $!job-interactive {
                 # tail -f 之类的父侧长操作：Ctrl-C 只置停止标志（0.99.0）。
                 $!job-stop = True;
+            }
+            elsif $!tty-interactive {
+                # tty 直通：Ctrl-C 属于前台子进程（0.101.4）。宿主与引擎
+                # 都不动 —— 引擎一死，重启 + 终端半坏就是用户看到的卡死。
             }
             elsif $!in-request && $!alive {
                 $!interrupted = True;
@@ -264,6 +273,10 @@ class Client is export {
 
     # `! --tty` 的父侧执行。父进程持有真终端，子进程的 stdio 是管道。
     method !answer-tty(Hash $h --> Nil) {
+        # 0.101.4：直通期间 Ctrl-C 归前台子进程。不设这个状态，arm-signal
+        # 会走 `in-request` 分支 SIGKILL 掉引擎（见属性注释）。
+        $!tty-interactive = True;
+        LEAVE { $!tty-interactive = False }
         my $hook = self.tty-exec;
         my $r;
         if $hook.defined {

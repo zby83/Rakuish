@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**0.101.3**（API v3）
+适用版本：**0.101.4**（API v3）
 
 本文是使用手册；规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
 [`HANDOFF.md`](../HANDOFF.md)。Rakuish 不是 bash 兼容层：**命令是 Raku，
@@ -773,6 +773,11 @@ tty-exec('rakupp');             # Raku 原生入口，表达式里可用
   Windows 与降级路径仍走那套。0.72.3 用真 PTY 回归钉住的契约不变：
   子进程退出、宿主存活、下一格仍可输入求值、之后 Ctrl-C 仍是输入中断
   （V-173 / [ADR-0009](ADR-0009-tty-exec-sigint-contract.md)）；
+- **Windows / 降级路径（0.101.4 / V-289）**：没有进程组交接时，Ctrl-C 会
+  同时到达前台子进程、宿主与引擎。归属现在是明确的：子进程退出、宿主重画
+  prompt、**引擎保持存活**。早期版本会把引擎当「中断求值」直接 SIGKILL，
+  随后打印「引擎进程已退出 → 重启」，并可能留下光标错位 / 回车无响应的
+  终端（只能关窗口）。现在直通期间 Ctrl-C 一律归属前台子进程；
 - 进程组交接带来的实际差别：子进程执行 `kill(0, SIGTERM)`（对自己所在
   进程组发信号，现实中清理进程组的工具会这么做）**不再打死宿主 REPL**；
   `Result.value<job-control>` / `<fg-restored>` / `<pgid>` 可查。

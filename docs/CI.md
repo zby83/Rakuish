@@ -1,4 +1,4 @@
-# 持续集成（0.101.3）
+# 持续集成（0.101.4）
 
 > 状态：**本地 CI 入口已接并双平台实测；云端自动触发未启用。**
 > 远端是 `https://gitee.com/skyter10086/rakuish.git`（Gitee），不是 GitHub。
@@ -62,19 +62,20 @@ CI 脚本里请把「依赖安装」与「应用测试」分成两个步骤记�
 | 套件 | `prove6 -Ilib t` / `run-all.sh` | 常规回归 |
 | **真终端** | `tools/ctrl-c-posix.py`（真 PTY）/ `tools/ctrl-c-win.py`（真 ConPTY）/ `tools/pager-posix.py`（真 PTY，0.92 分页） | 信号投递依赖真终端：套件里用 `kill -INT` 只能验 handler 逻辑，验不了「`\x03` 会不会变成 SIGINT / `CTRL_C_EVENT`」。Windows 版还多一个 `! --tty` 场景（t/30 的对应物）。分页探针验的是「行编辑器交还终端之后，回车真的到得了分页器」——这条在套件里测不出来 |
 
-实测（0.101.3，2026-11-18）：
+实测（0.101.4，2026-11-18）：
 
 ```
-version=0.101.3  platform=windows  runner_exit=0  files=57  assertions=2478
+version=0.101.4  platform=windows  runner_exit=0  files=57  assertions=2478
 not_ok=0         console=pass      result=PASS
-version=0.101.3  platform=linux    runner_exit=0  files=57  assertions=2478
+version=0.101.4  platform=linux    runner_exit=0  files=57  assertions=2478
 not_ok=0         console=pass      result=PASS
 ```
 
-（0.101.3 备注：外部评测（针对 0.101.2）发现 Windows 上 `IO::Path.x` 对
-存在的文件也抛 `rindex ... got null`——`which` 因此崩并中止输入、
-`stat.executable` 恒假；改走跨平台可执行判定（V-288），`write` / `append` /
-`read` 的帮助文案改成 Raku 调用形式。0.101.2 是 junction 的 `display` 出口。）
+（0.101.4 备注：真机反馈——Windows 上 `! --tty` 期间按 Ctrl-C 会显示
+「引擎进程已退出 → 重启」，随后光标错位 / 回车无响应。根因是宿主自己的
+SIGINT handler 在 `in-request` 分支 SIGKILL 引擎；现已把「tty 直通」单列
+为信号归属状态（V-289）。`tools/ctrl-c-win.py` 场景二加了 `engine_survived`
+检查，并做过反证（撤掉修复必 FAIL）。0.101.3 是外部评测的可执行判定修复。）
 
 ## 3. 失败判据（四条独立，任一即 FAIL）
 

@@ -86,7 +86,16 @@ sub serve-engine(--> Nil) is export {
     # 有一个请求在飞，所以这里读到的一定是对应的 resume）。
     $session.tty-handler = -> Str $exe, @argv {
         emit %( seq => $*SEQ, event => 'tty', exe => $exe, argv => @argv.List );
+        # 0.101.4：等父侧结果期间吞掉 Ctrl-C（纵深防御）。tty-exec 的前台
+        # 子进程与引擎共享同一个控制台（Windows 的 CTRL_C_EVENT 发给整个
+        # 控制台，没有 POSIX 的前台进程组隔离），引擎收到 SIGINT 且没有
+        # handler 时默认处置就是**直接退出**。0.101.4 已在父进程侧把
+        # tty 直通期间的 Ctrl-C 从「SIGKILL 引擎」改成「归前台子进程」，
+        # 这里再兜一层，免得引擎自己被信号带走。与下面 job-dispatch 的
+        # 同款 tap 一个道理（0.99.0 在 tail-follow 上修过一次）。
+        my $tap = try { signal(SIGINT).tap(-> $ {}) };
         my %res = read-msg();
+        try { $tap.close if $tap.defined };
         my %t = (%res<tty> // %());
         Rakuish::Result::Result.new(
             :ok(?(%t<ok> // False)),
