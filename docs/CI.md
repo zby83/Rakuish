@@ -1,11 +1,11 @@
-# 持续集成（0.106.0）
+# 持续集成（0.106.1）
 
 > 状态：**本地 CI 入口已接并双平台实测；云端自动触发未启用。**
 > 远端是 `https://gitee.com/skyter10086/rakuish.git`（Gitee），不是 GitHub。
 
 ## 1. 为什么是这样
 
-`A` 路线要的是「把 57 文件 / 2535 断言从仓库自述变成**可复核**」（数字随每次发布更新）。
+`A` 路线要的是「把 57 文件 / 2537 断言从仓库自述变成**可复核**」（数字随每次发布更新）。
 这一条由 `tools/ci.sh` 达成：任何人 clone 后跑一条命令，得到机器可读报告
 与严格退出码。
 
@@ -62,21 +62,20 @@ CI 脚本里请把「依赖安装」与「应用测试」分成两个步骤记�
 | 套件 | `prove6 -Ilib t` / `run-all.sh` | 常规回归 |
 | **真终端** | `tools/ctrl-c-posix.py`（真 PTY）/ `tools/ctrl-c-win.py`（真 ConPTY）/ `tools/pager-posix.py`（真 PTY，0.92 分页） | 信号投递依赖真终端：套件里用 `kill -INT` 只能验 handler 逻辑，验不了「`\x03` 会不会变成 SIGINT / `CTRL_C_EVENT`」。Windows 版还多一个 `! --tty` 场景（t/30 的对应物）。分页探针验的是「行编辑器交还终端之后，回车真的到得了分页器」——这条在套件里测不出来 |
 
-实测（0.106.0，2026-11-19）：
+实测（0.106.1，2026-11-19）：
 
 ```
-version=0.106.0  platform=windows  runner_exit=0  files=57  assertions=2535
+version=0.106.1  platform=windows  runner_exit=0  files=57  assertions=2537
 not_ok=0         console=pass      result=PASS
-version=0.106.0  platform=linux    runner_exit=0  files=57  assertions=2535
+version=0.106.1  platform=linux    runner_exit=0  files=57  assertions=2537
 not_ok=0         console=pass      result=PASS
 ```
 
-（0.106.0 备注：性能收口（V-295）——CSV 无引号行走行级切分、`where` 未定义
-列值告警只提示一次、已知行数不重扫。t/46 +11、t/11 +3 断言；rakupp 上
-t/46 仍有 3 条历史差异（上游惰性拉取 / exec stdin），HEAD 基线一致。
-0.105.0 是文件锁 `with-lock`（V-294）——锁独立 `路径.lock` 伴生文件，
-Raku 内建 `IO::Handle.lock` 跨平台；0.104.0 是中文编码别名
-`gbk`→`gb18030`。）
+（0.106.1 备注：入口启动成本（V-296）——`bin/rakuish` 变薄启动器，
+`Rakuish::CLI` 走预编译缓存，`--version` 直读 META6，Kernel 构造走
+`Rakuish::Kernel::Factory`。`-e '1+1'` 1.35s → 0.69s。0.106.0 是管道
+与 CSV 收口（V-295）——CSV 行级切分、`where` 告警抑制、已知行数不重扫；
+0.105.0 是文件锁 `with-lock`（V-294）。）
 
 ## 3. 失败判据（四条独立，任一即 FAIL）
 

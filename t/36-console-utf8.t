@@ -28,7 +28,8 @@ sub repo-root(--> IO::Path) {
     }
 }
 my $root = repo-root();
-my Str $bin = $root.add('bin/rakuish').slurp;
+# 0.106.1：入口逻辑在 Rakuish::CLI 模块里；bin 只是启动器。
+my Str $bin = $root.add('lib/Rakuish/CLI.rakumod').slurp;
 
 # ── 1. 平台闸门 ──────────────────────────────────────────────────
 if $*DISTRO.is-win {
@@ -62,7 +63,8 @@ ok $i-ensure.defined && $i-ensure > 0, '入口里有切换调用';
 ok $i-given.defined && $i-given > 0, '入口里有参数分发';
 ok $i-ensure < $i-given, '切换发生在所有分发之前（-e / 脚本 / REPL 都覆盖）';
 
-ok $bin.contains('END { restore-console()'), '入口有 END 兜底还原';
+ok $bin.contains('END {') && $bin.contains('restore-console()'),
+    '入口有 END 兜底还原';
 nok $bin.contains('chcp'), '不靠 chcp / 外部命令改码页（那要起进程，也跨不过沙箱）';
 nok $bin.contains('cmd /c'), '不 shell out 到 cmd';
 

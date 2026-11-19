@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**0.106.0**（API v3）
+适用版本：**0.106.1**（API v3）
 
 本文是使用手册；规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
 [`HANDOFF.md`](../HANDOFF.md)。Rakuish 不是 bash 兼容层：**命令是 Raku，
@@ -71,6 +71,11 @@ Windows 上若 `rakuish.exe` / precomp 文件被残留 `raku` 进程占用，先
 
 **启动参数必须在 shell 里传给 `rakuish`**；REPL 内敲 `--help` 是 Raku 的 `--`
 运算符，不是启动参数。
+
+启动成本（0.106.1）：`bin/rakuish` 是极薄启动器，入口逻辑在 `Rakuish::CLI`
+模块里走预编译缓存；`--version` 直读 `META6.json`，`-e` / 脚本只加载求值
+必需模块。实测 `-e '1+1'` 约 1.35s → 0.69s，`--version` 约 1.2s → 0.3s；
+冷启动剩下的主要是 Rakudo 自身与 Session 加载。
 
 进程模型（0.83 / ADR-0021）：只有**交互式** REPL 把求值放进引擎子进程；
 `-e`、脚本、管道都在当前进程里求值 —— 它们没有「会话要继续」这回事，

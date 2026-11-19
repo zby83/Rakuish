@@ -76,7 +76,10 @@ is-deeply @bin.List, ('rakuish',), 'bin 下只有 rakuish 一个入口脚本';
 
 # ── ② 入口源码里没有 v2 痕迹 ─────────────────────────────────────
 my $main-src = $BIN.slurp;
-ok $main-src.contains('Rakuish::REPL::Session'), '入口装载 Raku 原生会话';
+# 0.106.1：入口拆成「薄启动器 + Rakuish::CLI 模块」，会话装载在后者。
+ok $main-src.contains('Rakuish::CLI')
+   && $root.add('lib/Rakuish/CLI.rakumod').slurp.contains('REPL::Session'),
+   '入口装载 Raku 原生会话';
 nok $main-src.contains('Rakuish::Loop'),          '入口不再装载 v2 Loop';
 nok $main-src.contains('daemon'),                 '入口不再有 daemon 概念';
 nok $main-src.contains("'--v2'"),                 '入口不再提供 --v2 开关';

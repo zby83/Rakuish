@@ -132,8 +132,9 @@ nok $dump.contains('"token"'), '审计条目不含 token 字段';
 
 # ── 7. 入口静态护栏：唯一入口的三个模式共用一本账 ──────────────────
 {
-    my $rakuish = $*CWD.add('bin').add('rakuish').slurp;
-    ok $rakuish.contains(':audit(shared-audit())'),
+    # 0.106.1：入口逻辑在 Rakuish::CLI 模块；bin 只是启动器。
+    my $rakuish = $*CWD.add('lib').add('Rakuish').add('CLI.rakumod').slurp;
+    ok $rakuish.contains('make-kernel($sess, shared-audit())'),
         'REPL / -e / 脚本共用 make-kernel 的共享审计';
     ok $rakuish.contains("use Rakuish::Audit"), 'REPL 入口加载 Audit';
     # ADR-0019：Agent 入口已删除，不再有第二个注入点。

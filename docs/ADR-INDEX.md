@@ -1,10 +1,10 @@
-# ADR 决策索引（0.106.0）
+# ADR 决策索引（0.106.1）
 
 > **本文件是仓库内 36 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
 > 逐条理由看各 ADR 原文。资料库另有一篇《Rakuish 0.80.0 状态与决策索引》，
 > 它是外部分析文档，**不作为仓库真值源**。
 >
-> 更新：2026-11-19 · 版本：0.106.0 · 条目数：36
+> 更新：2026-11-19 · 版本：0.106.1 · 条目数：36
 
 ## 1. 决策总表
 
@@ -81,6 +81,7 @@
 | 0.104.0 | 中文编码别名 | `gbk`/`cp936` → `gb18030`（V-293） | Rakudo 内建 gb18030 被外部评测漏查；read/write/read-lines 加别名映射，shell `cat`/`read` 加 `--enc`；GBK 不再是「无解」，big5/shift-jis 仍须 `:bin` |
 | 0.105.0 | 文件锁 with-lock | 劝告锁（V-294） | 锁独立 `.lock` 伴生文件（不锁数据文件，避免 rename 换 inode 失效）；Raku 内建 IO::Handle.lock 跨平台；异常自动解锁；`:shared`/`:non-blocking`（冲突抛 X::Rakuish::LockConflict，名字避开内建 Lock） |
 | 0.106.0 | 性能审计的一、二项 | 管道与 CSV 收口（V-295） | `where` 未定义列值告警只提示一次（用户 `warn` 透传）；已知行数不重扫、Hash 行免重复 coerce；CSV 无引号行走行级切分，20 万行错列名从 77s → 5s |
+| 0.106.1 | `-e` / 单行模式启动慢 | 入口预编译 + 按模式懒加载（V-296） | `bin/rakuish` 薄启动器 + `Rakuish::CLI` 预编译模块；`--version` 直读 META6；Kernel 构造走 `Rakuish::Kernel::Factory`；`-e '1+1'` 1.35s → 0.69s |
 
 ## 3. 一次「品类变更」的补登记（0.80.1）
 

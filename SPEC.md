@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.106.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.106.1）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -1995,6 +1995,27 @@ POSIX/Windows 同一 API，不引入模块）：
   `limit(1000)→table` 约 7.7s → 3.7s。冷启动与 RPC 往返不在本条范围内。
 - 测试：t/46 验行数推算 / 外部 `:make` 的 coerce 兼容 / 警告只提示一次 /
   用户 `warn` 透传；t/11 验 BOM + CRLF + 引号内换行 + 行尾空字段。
+
+## 3.36 入口启动成本（V-296，0.106.1）
+
+**V-296**：`-e` / 脚本 / `--version` 不再为 REPL 前端付全价：
+
+- **入口脚本极小化**：`bin/rakuish` 只加 lib 路径、`require Rakuish::CLI`、
+  调 `Rakuish::CLI::run()`。原来 700 行入口每次启动都要重新编译（Rakudo
+  不缓存脚本），实测固定成本约 0.7s；现在入口逻辑在 `Rakuish::CLI`
+  模块里，走预编译缓存。
+- **`--version` 直读 META6.json**，不加载 CLI 模块。
+- **按模式 require**：`Rakuish::CLI` 内部只在对应分支加载 Session /
+  Kernel / Chrome / Sys::Term / Sys::Console / Audit；交互式才加载
+  Eval / Eval::Proxy / Keymap / Pager / LineEditor。
+- **Kernel 构造放到 `Rakuish::Kernel::Factory`**：`require Rakuish::Kernel`
+  拿到的是与导出类同名的模块桩，不能 `.new`；Factory 用正常的 `use`
+  导入后再以工厂函数交给入口，只有 `-e` / 脚本 / REPL 才加载。
+- 实测（Windows 2026.11，热缓存）：`rakuish -e '1+1'` 1.35s → 0.69s，
+  `rakuish --version` 1.2s → 约 0.3s；冷启动仍在 1s 量级，属于 Rakudo 启动
+  与 Session 加载的固有成本。
+- 边界：不引入 daemon、不改 `-e` 的语义（仍是「跑一个 REPL 格」并打印
+  `Out[1] =`，`say` 照常只出 stdout，退出码规则不变）。
 
 ---
 

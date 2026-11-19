@@ -34,9 +34,10 @@ my @missing = @files.grep({ !%have{$_} });
 is @missing.join(','), '',
     "以下模块未登记进 META6 provides（zef 安装后会缺文件）: {@missing.join(', ')}";
 
-# bin 里的版本回退常量必须与 META6.json 一致（防止安装后 --version 漂移）
+# 0.106.1：入口逻辑移到 lib/Rakuish/CLI.rakumod（bin 只做 require）。
+# 版本回退常量跟着走；两处版本必须与 META6.json 一致，防止安装后 --version 漂移。
 my $metav = ~@lines.grep({ .contains('"version"') })[0].match(/ '"version"' \s* ':' \s* '"' (<-["]>+) '"' /)[0];
-my $binv  = ~'bin/rakuish'.IO.slurp.match(/ 'FALLBACK_VERSION' \s* '=' \s* "'" (<-["']>+) "'" /)[0];
-is $binv, $metav, "bin/rakuish 的 FALLBACK_VERSION({$binv}) 与 META6 版本({$metav}) 一致";
+my $cliv  = ~'lib/Rakuish/CLI.rakumod'.IO.slurp.match(/ 'FALLBACK_VERSION' \s* '=' \s* "'" (<-["']>+) "'" /)[0];
+is $cliv, $metav, "Rakuish::CLI 的 FALLBACK_VERSION({$cliv}) 与 META6 版本({$metav}) 一致";
 
 done-testing;

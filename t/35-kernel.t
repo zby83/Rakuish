@@ -144,13 +144,14 @@ is %last<kind>, 'source', 'trail 记录 kind';
 ok %last<origin>.defined, 'trail 记录 origin';
 
 # ── 7. 前端不得直连 eval-line（V-182 的静态护栏）─────────────────
-my Str $bin = $*CWD.add('bin/rakuish').slurp;
+# 0.106.1：入口逻辑移到 Rakuish::CLI 模块，bin 只剩启动器。
+my Str $front = $*CWD.add('lib/Rakuish/CLI.rakumod').slurp;
 # 只禁「调用」，不禁注释里提这个名字 —— 注释正是要解释为什么不许调。
-nok $bin.contains('.eval-line('), 'TTY 前端不再直接调 eval-line';
-ok $bin.contains('kernel.execute'), 'TTY 前端经 kernel.execute';
-ok $bin.contains('Request.new'), 'TTY 前端构造 Request';
+nok $front.contains('.eval-line('), 'TTY 前端不再直接调 eval-line';
+ok $front.contains('kernel.execute'), 'TTY 前端经 kernel.execute';
+ok $front.contains('make-request('), 'TTY 前端构造 Request';
 
 # ── 8. 三个入口共用同一构造点（否则 policy 会各写一套）────────────
-is $bin.comb('make-kernel($sess)').elems, 3, '三个入口都用 make-kernel';
+is $front.comb('make-kernel($sess').elems, 3, '三个入口都用 make-kernel';
 
 done-testing;
