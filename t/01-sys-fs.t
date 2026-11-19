@@ -289,4 +289,35 @@ is $bare.read($base.add('a.txt')), $sys.read('a.txt'),
         'Rakudo 不支持的 big5 抛 X::Rakuish::Encoding';
 }
 
+# ── 文件锁 with-lock（0.105.0 / V-294）────────────────────────────────
+{
+    my Str $p = 'lockme.txt';
+    is $sys.with-lock($p, { 42 }), 42, 'with-lock 透传回调返回值';
+    ok $base.add("$p.lock").e, '创建独立 .lock 伴生文件（不锁数据文件本身）';
+
+    # 锁内写数据（原子替换）+ 读回：锁文件 inode 不受 rename 影响
+    $sys.with-lock($p, { $sys.write($p, 'in-lock') });
+    is $sys.read($p), 'in-lock', '锁内 write 后可读回';
+
+    # 异常路径：回调抛异常后锁照常释放（LEAVE），下一把仍拿得到
+    throws-like { $sys.with-lock($p, { die 'boom' }) }, Exception,
+        '回调异常原样抛出';
+    is $sys.with-lock($p, { 'after-exception' }), 'after-exception',
+        '异常后锁自动释放，下一把可拿';
+
+    # 共享锁
+    is $sys.with-lock($p, { 'shared' }, :shared), 'shared', ':shared 共享锁可用';
+
+    # :non-blocking 无冲突路径（跨平台稳定）
+    is $sys.with-lock('contend.txt', { 'free' }, :non-blocking), 'free',
+        '无冲突时 :non-blocking 正常拿到锁';
+
+    # non-blocking 冲突抛 X::Rakuish::LockConflict **只做手工验证**：
+    # 同进程两句柄在 POSIX flock 下不冲突、Windows 冲突（平台差异），跨进程
+    # 持锁又要靠子进程握手（stdout tap / 旗标轮询都试过，跨平台不稳）。
+    # 真并发两进程抢锁已手工验证无丢失更新；单测只锁稳定的语义，不塞时序。
+    ok X::Rakuish::LockConflict.^name.ends-with('X::Rakuish::LockConflict'),
+        '锁冲突异常类存在（避免与 Raku 内建 Lock 撞名）';
+}
+
 done-testing;

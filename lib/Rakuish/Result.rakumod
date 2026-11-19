@@ -31,6 +31,10 @@ class X::Rakuish::Unsupported is X::Rakuish::V3 is export { }
 # 以前这里冒的是 X::AdHoc「Malformed UTF-8 near bytes ...」——既不在
 # Rakuish 异常族里，也不告诉用户出路。
 class X::Rakuish::Encoding  is X::Rakuish::V3 is export { }
+# 0.105.0：文件锁冲突（with-lock :non-blocking 拿不到锁时抛）
+# 名字不能叫 X::Rakuish::Lock——会遮蔽 Raku 内建 Lock 类，让 Proc 里的
+# `my Lock $PTY-LOCK .= new` 编译失败（缺 required detail）。
+class X::Rakuish::LockConflict is X::Rakuish::V3 is export { }
 # 数据引擎错误统一门面：不把驱动堆栈原样抛给 REPL / Agent（0.64）。
 class X::Rakuish::Data is X::Rakuish::V3 is export { }
 

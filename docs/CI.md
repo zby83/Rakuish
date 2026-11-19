@@ -1,11 +1,11 @@
-# 持续集成（0.104.0）
+# 持续集成（0.105.0）
 
 > 状态：**本地 CI 入口已接并双平台实测；云端自动触发未启用。**
 > 远端是 `https://gitee.com/skyter10086/rakuish.git`（Gitee），不是 GitHub。
 
 ## 1. 为什么是这样
 
-`A` 路线要的是「把 57 文件 / 2513 断言从仓库自述变成**可复核**」（数字随每次发布更新）。
+`A` 路线要的是「把 57 文件 / 2521 断言从仓库自述变成**可复核**」（数字随每次发布更新）。
 这一条由 `tools/ci.sh` 达成：任何人 clone 后跑一条命令，得到机器可读报告
 与严格退出码。
 
@@ -62,19 +62,20 @@ CI 脚本里请把「依赖安装」与「应用测试」分成两个步骤记�
 | 套件 | `prove6 -Ilib t` / `run-all.sh` | 常规回归 |
 | **真终端** | `tools/ctrl-c-posix.py`（真 PTY）/ `tools/ctrl-c-win.py`（真 ConPTY）/ `tools/pager-posix.py`（真 PTY，0.92 分页） | 信号投递依赖真终端：套件里用 `kill -INT` 只能验 handler 逻辑，验不了「`\x03` 会不会变成 SIGINT / `CTRL_C_EVENT`」。Windows 版还多一个 `! --tty` 场景（t/30 的对应物）。分页探针验的是「行编辑器交还终端之后，回车真的到得了分页器」——这条在套件里测不出来 |
 
-实测（0.104.0，2026-11-19）：
+实测（0.105.0，2026-11-19）：
 
 ```
-version=0.104.0  platform=windows  runner_exit=0  files=57  assertions=2513
+version=0.105.0  platform=windows  runner_exit=0  files=57  assertions=2521
 not_ok=0         console=pass      result=PASS
-version=0.104.0  platform=linux    runner_exit=0  files=57  assertions=2513
+version=0.105.0  platform=linux    runner_exit=0  files=57  assertions=2521
 not_ok=0         console=pass      result=PASS
 ```
 
-（0.104.0 备注：中文编码别名（V-293）——Rakudo 内建 `gb18030` 支持被外部评测
-漏查，`gbk`/`cp936`/`windows-936` 归一到它，GBK 文件现在能直接读写；
-shell `cat`/`read` 加 `--enc`，`read-lines` 加 `:enc`；big5/shift-jis 仍须 `:bin`。
-0.103.0 是 `!` 的 PATH 外部命令补全；0.102.0 是读写上限就地抬高与二进制错误出路。）
+（0.105.0 备注：文件锁 `with-lock`（V-294）——锁独立 `路径.lock` 伴生文件
+而非数据文件（后者被原子 rename 换 inode 会让锁失效），Raku 内建
+`IO::Handle.lock` 跨平台、无需模块；异常自动解锁，`:shared` / `:non-blocking`
+（冲突抛 `X::Rakuish::LockConflict`）。t/01 +8 断言；两进程抢锁无丢失更新
+已手工验证。0.104.0 是中文编码别名 `gbk`→`gb18030`。）
 
 ## 3. 失败判据（四条独立，任一即 FAIL）
 

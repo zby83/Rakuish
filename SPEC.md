@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.104.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.105.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -1947,6 +1947,27 @@ GB2312），`gb2312` 原样；其余编码名交给 Rakudo 自行判断。Rakudo
 - 测试：t/01 用 `encode('gb18030')` 造 GBK 字节，验五种写法解码 + GBK
   写读往返 + `read-lines :enc` + big5 抛 `X::Encoding`；t/10 验 shell `--enc`。
 - 边界：不引入 iconv / NativeCall / 外部依赖；big5 / shift-jis 仍须 `:bin`。
+
+## 3.34 文件锁 with-lock（V-294，0.105.0）
+
+**V-294**：`Sys.with-lock(路径, &block, Bool :$shared = False,
+Bool :$non-blocking = False)` 提供**劝告锁**（Raku 内建 `IO::Handle.lock`，
+POSIX/Windows 同一 API，不引入模块）：
+
+- 锁的是**独立伴生文件 `路径.lock`**，不是数据文件本身——`write` 是
+  `.tmp` + rename 换 inode，锁数据文件会把锁留在旧 inode 上失效；锁文件
+  inode 稳定。`锁文件故意不删除`（删了会让两个进程各锁一个 inode，互斥失效）。
+- `LEAVE { $fh.close }` 确保正常返回与 `&block` 抛异常**都解锁**；回调返回值
+  与异常原样透传。
+- `:$shared` 共享读锁 / 默认独占写锁；`:$non-blocking` 拿不到锁抛
+  `X::Rakuish::LockConflict`（异常族；名字避开 Raku 内建 `Lock`，否则遮蔽
+  内建类使 `Proc` 里的 `my Lock $PTY-LOCK .= new` 编译失败）。
+- DSL 导出 `with-lock`；shell 层不暴露（编程 API，非命令）。
+- 边界：劝告锁——只有同样调用 `with-lock` 的进程互相等待，直接读写文件的
+  进程不受拦；不做强制锁、记录锁、死锁检测、超时参数。
+- 测试：t/01 验返回值 / 锁文件生成 / 锁内原子写 / 异常后解锁 / 共享锁 /
+  non-blocking 冲突与释放；两进程抢锁无丢失更新已手工验证（真并发时序
+  脆弱，不塞进单测）。
 
 ---
 

@@ -241,6 +241,8 @@ method tail-follow($p, Int $n = 10, :&should-stop, :&emit --> Result) {
 }
 method write(|c)  { $!fs.write(|c) }
 method append(|c) { $!fs.append(|c) }
+# 0.105.0：文件锁（独立 .lock 伴生文件 + IO::Handle.lock）
+method with-lock(|c) { $!fs.with-lock(|c) }
 method ls(|c)     { $!fs.ls(|c) }
 method ls-table(|c) { $!fs.ls-table(|c) }
 method stat(|c)   { $!fs.stat(|c) }

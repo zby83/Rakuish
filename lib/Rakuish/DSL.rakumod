@@ -128,6 +128,8 @@ our sub peach(@items, &code, Int :$degree = 4) is export {
 
 our sub write(|c)  is export { session().write(|c) }
 our sub append(|c) is export { session().append(|c) }
+# 0.105.0：with-lock(路径, { ... }) —— 劝告锁，异常/正常都自动解锁
+our sub with-lock(|c) is export { session().with-lock(|c) }
 our sub stat(|c)   is export { session().stat(|c) }
 our sub rm(|c)     is export { session().rm(|c) }
 our sub cp(|c)     is export { session().cp(|c) }

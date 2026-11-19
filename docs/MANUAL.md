@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**0.104.0**（API v3）
+适用版本：**0.105.0**（API v3）
 
 本文是使用手册；规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
 [`HANDOFF.md`](../HANDOFF.md)。Rakuish 不是 bash 兼容层：**命令是 Raku，
@@ -214,7 +214,7 @@ TTY 下使用 `Terminal::LineEditor`：
 - Tab 补全命令、路径、`help <cmd>`
 - `!` 模式下同样补：`! ls tmp/<Tab>`、`! raku script/<Tab>` 都补路径；
   首词可以是外部程序（`raku` / `python`），不要求是内置命令（0.102.0）
-- 0.104.0 起首词本身也补：`! git<Tab>` 会给 PATH 里的外部程序（Windows 下
+- 0.105.0 起首词本身也补：`! git<Tab>` 会给 PATH 里的外部程序（Windows 下
   去掉 `.exe` 后缀）；`! --tty <Tab>` 的第二词同样补程序名。第一次会后台
   预热 PATH 扫描，之后按 Tab 即时
 - 0.98.0 起新登记的 Raku API 名字（`bg-exec` / `bg-jobs` / `fg` / `bg` /
@@ -1355,13 +1355,36 @@ my $r = $sys.exec('git', 'status', '--short');
 | `glob` | 大小写**敏感**（Windows 上 `*.TXT` 与 `*.txt` 结果不同） | 没有大小写开关；按真实大小写写模式，或自己用 Raku `glob(...)` 过滤 |
 
 **编码**：默认 UTF-8；Rakudo 内建还认识 `utf-16` / `latin-1` / `gb18030` /
-`gb2312` 等。**GBK / GB2312 / CP936 直接可用**——0.104.0 起别名自动映射到
+`gb2312` 等。**GBK / GB2312 / CP936 直接可用**——0.105.0 起别名自动映射到
 `gb18030`（GB18030 向下兼容），API 用 `read(路径, :enc<gbk>)`，shell 用
 `cat --enc=gbk 文件` / `read --enc gbk 文件`；写同理 `write(路径, $s, :enc<gbk>)`。
 `read-lines(路径, :enc<gbk>)` 也能按行解码（保持 head 惰性）。
 **big5 / shift-jis** Rakudo 确实不支持，只能 `:bin` 读字节后自行转码——
 拿文本接口读这类文件或二进制会抛 `X::Rakuish::Encoding`，消息给出
 `:bin` / 换 `:enc` / `read-lines` 三条路。
+
+### 文件锁（0.105.0）
+
+多进程写同一文件时用 `with-lock` 协调（Raku 内建 `IO::Handle.lock`，
+跨平台，无需装模块）：
+
+```raku
+with-lock('data.json', {
+    my %d = open-data('data.json') // {};
+    %d<count>++;
+    save-data('data.json', %d);
+});
+```
+
+- 锁的是独立 `data.json.lock` 伴生文件（**不锁数据文件本身**——`write`
+  是原子 rename 换 inode，锁数据文件会让锁失效）；锁文件保留不删。
+- 回调正常返回或抛异常，锁都会自动释放；返回值原样透传。
+- `:shared` 共享读锁（默认独占写锁）；`:non-blocking` 拿不到锁抛
+  `X::Rakuish::LockConflict`（默认会阻塞等待）。
+- 这是**劝告锁**：只有同样调用 `with-lock` 的进程互相等待；绕过锁直接读写
+  文件的进程不受拦。无强制锁 / 记录锁 / 死锁检测 / 超时参数。
+- 典型用途：计数器、配置更新、多脚本协同的日志汇总——"读-改-写"序列
+  放进回调里就避免丢失更新。
 
 ### 错误模型
 

@@ -360,6 +360,45 @@ method append($p, $data, Bool :$mkdir = False, Str :$enc = 'utf-8',
     self.write($p, $data, :append, :$mkdir, :$enc, :$max-bytes)
 }
 
+# ── with-lock（0.105.0 / V-294）─────────────────────────────────────
+# 用**独立伴生锁文件**（路径.lock）做劝告锁，而不是锁数据文件本身。
+# 原因：write 是 .tmp + rename 换 inode——若锁在数据文件上，rename 后锁就
+# 留在旧 inode 上，对新的数据文件不再生效。锁文件 inode 稳定，不受影响。
+# 锁文件故意不删除：删了会让两个进程各锁一个 inode，互斥失效（经典锁文件坑）。
+method with-lock($p, &block, Bool :$shared = False,
+                 Bool :$non-blocking = False) {
+    my IO::Path $f = self!resolve($p);
+    X::Rakuish::Path.new(:detail("路径不能为空: {$f.Str}")).throw
+        unless $f.Str.chars;
+    my IO::Path $lock = IO::Path.new($f.Str ~ '.lock');
+    X::Rakuish::Path.new(:detail("锁文件是符号链接，拒绝: {$lock.Str}")).throw
+        if $lock.l;
+
+    my $fh = try { $lock.open(:rw) };
+    unless $fh.defined {
+        # 不存在则创建（空文件即锁载体），再加锁。
+        try { $lock.spurt('', :bin) };
+        $fh = try { $lock.open(:rw) };
+    }
+    X::Rakuish::Path.new(:detail("无法打开锁文件: {$lock.Str}")).throw
+        unless $fh.defined;
+    LEAVE { try $fh.close }   # 关句柄即解锁；&block 抛异常也照常释放
+
+    my Bool $got = so try {
+        $fh.lock(:$shared, :$non-blocking);
+        True;
+    };
+    unless $got {
+        my Str $msg = $!.defined ?? $!.message !! '未知原因';
+        X::Rakuish::LockConflict.new(
+            :detail("无法获取{$shared ?? '共享' !! '独占'}锁: {$lock.Str}（{$msg}）；"
+                    ~ "另一个进程正持有它，稍后重试或去掉 :non-blocking 等待")
+        ).throw;
+    }
+    $! = Nil;   # 清掉 try 遗留的 $!
+    block()
+}
+
 # ── ls / stat ─────────────────────────────────────────────────────────
 method ls($p = '.', Bool :$all = False, Bool :$recursive = False,
           Int :$max-depth, Bool :$follow-symlinks = False --> List) {
