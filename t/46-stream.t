@@ -178,4 +178,51 @@ my Str $raku = $*EXECUTABLE.Str;
     like $s.render($q), /'= 1'/, 'REPL：CSV → where → count';
 }
 
+# ── ⑥ 0.106.0 性能与告警回归 ───────────────────────────────────────
+{
+    my $s = Rakuish::Data::Stream.from("a,b\n1,10\n2,20", :format<csv>);
+    is $s.count, 2, '源头行数已知：count 直接返回，不逐行造 Hash';
+    is $s.limit(1).count, 1, 'limit 能推算行数';
+    is $s.skip(1).count, 1, 'skip 能推算行数';
+    is $s.where({ .<b>.Int > 5 }).count, 2, 'where 之后行数仍真消费';
+    is $s.map({ %( v => 1 ) }).count, 2, 'map 产出 Hash 的快速通道仍可 count';
+    my $raw = Rakuish::Data::Stream.new(
+        :make(-> { ((a => 1), (b => 2)).Seq }));
+    is $raw.rows.List[0]<a>, 1, '外部 :make 来源默认仍走 coerce-row';
+}
+
+# 列名写错时 20 万行会打 20 万条 stderr 警告（实测 77s）；现在只提示一次。
+class ErrSink {
+    has @.lines;
+    method say($x = '') { @!lines.push($x.Str) }
+    method print($x) { @!lines.push($x.Str) }
+}
+{
+    my $sink = ErrSink.new;
+    my $n;
+    {
+        temp $*ERR = $sink;
+        $n = Rakuish::Data::Stream
+            .from("a,b\n1,10\n2,20\n3,30", :format<csv>)
+            .where({ .<2>.Int > 5 }).count;
+    }
+    is $n, 0, '错误列名不再逐行抛警告，谓词按未定义求值为假';
+    is $sink.lines.join('').comb('未定义列值').elems, 1,
+        '未定义列值提示只出现一次';
+    like $sink.lines.join(''), /\.columns/, '提示给出用 .columns 核对列名的出路';
+}
+{
+    my $sink = ErrSink.new;
+    my $n;
+    {
+        temp $*ERR = $sink;
+        $n = Rakuish::Data::Stream
+            .from("a,b\n1,10\n2,20", :format<csv>)
+            .where({ warn 'USER-WARN-KEPT'; True }).limit(2).count;
+    }
+    is $n, 2, '用户 warn 不影响 where 结果';
+    ok $sink.lines.join('').contains('USER-WARN-KEPT'),
+        '用户自己的 warn 不被当成列值警告吞掉';
+}
+
 done-testing;

@@ -64,6 +64,13 @@ is $ct.get('note').List, ('x,y', 'he said "hi"'), 'CSV 引号/逗号';
 my Str $round = Rakuish::Data::to-csv-data($ct);
 is Rakuish::Data::from-csv-data($round).get('name').List, ('a', 'b'),
     'CSV 写回可再解析';
+# 0.106.0 行级快速通道的边界：BOM / CRLF / 引号内换行 / 行尾空字段
+is Rakuish::Data::from-csv-data("\x[FEFF]a,b\r\n1,\"x\ny\"\r\n").get('b').List,
+    ("x\r\ny",), 'CSV：BOM + CRLF + 字段内换行（保留原状态机的 CRLF）';
+is Rakuish::Data::from-csv-data("a,b,c\n1,2,\n").get('c').List, ('',),
+    'CSV：行尾空字段保留';
+is Rakuish::Data::from-csv-data("a,b\n\"x\"\"y\",\"p,q\"\n").get('b').List,
+    ('p,q',), 'CSV：双写引号与字段内逗号';
 
 # ── open-data / save-data ───────────────────────────────────────────
 my $base = $*TMPDIR.IO.add("rakuish-data-{$*PID}");

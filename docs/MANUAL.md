@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**0.105.0**（API v3）
+适用版本：**0.106.0**（API v3）
 
 本文是使用手册；规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
 [`HANDOFF.md`](../HANDOFF.md)。Rakuish 不是 bash 兼容层：**命令是 Raku，
@@ -987,6 +987,17 @@ stream('region,amount' ~ "\n" ~ 'east,10' ~ "\n" ~ 'west,20', :format<csv>)
 ! find . -name '*.raku'    → 文本
 stream(cmd-result('! ...')) → 记录（n / line 两列）
 ```
+
+**性能与排错（0.106.0）**：
+
+- 列名写错时（例如 `.<2>` 而实际列叫 `val`），`where` 谓词原本会为每行
+  打一条 `Use of uninitialized value` 到 stderr——20 万行就是 20 万条，
+  实测把 5 秒的过滤拖成 77 秒。现在只给一次提示并抑制后续同类警告；
+  提示会给出 `.columns` 核对列名的出路。**你自己写的 `warn` 不受影响**。
+- 来源已知行数时（文本 / CSV / Table / List），`count` 直接返回，
+  `limit` / `skip` 也能推算；派生阶段（如 `where` 之后）仍按真实消费计数。
+- CSV 无引号行走行级切分，含引号（可跨行）的行仍走原状态机；BOM、
+  CRLF、双写引号、字段内逗号/换行与行尾空字段语义不变。
 
 阶段与惰性：
 

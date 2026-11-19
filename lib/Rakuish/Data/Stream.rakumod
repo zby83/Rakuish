@@ -37,13 +37,19 @@ has Str  $.source     = '';          # 诊断用：来源与阶段链
 has Bool $.repeatable = True;        # False = 只能消费一次（游标 / 进程通道）
 has      $!taken      = False;
 has      @!columns;
+# 0.106.0 性能：已知行数（-1 = 未知），以及「来源行已经是 Hash」标志。
+# 两者都只由源头 / 少数能推算的阶段（limit / skip）设置；派生阶段一律不猜。
+has Int  $!rows-known  = -1;
+has Bool $!hash-rows   = False;
 
 submethod BUILD(:&make!, Str :$source = '', Bool :$repeatable = True,
-                :@columns) {
+                :@columns, Int :$rows-known = -1, Bool :$hash-rows = False) {
     $!make       = &make;
     $!source     = $source;
     $!repeatable = $repeatable;
     @!columns    = @columns.List if @columns;
+    $!rows-known = $rows-known;
+    $!hash-rows  = $hash-rows;
 }
 
 # ── 构造 ─────────────────────────────────────────────────────────────
@@ -55,14 +61,15 @@ multi method from(Rakuish::Data::Table $t --> Rakuish::Data::Stream) {
     my @rows = $t.rows.List;
     self.new(:make(-> { @rows.Seq }),
              :source("table({$t.elems}×{$t.columns.elems})"),
-             :columns($t.columns.List));
+             :columns($t.columns.List),
+             :rows-known(@rows.elems), :hash-rows);
 }
 
 multi method from(Rakuish::Data::Cursor $c --> Rakuish::Data::Stream) {
     self.new(:make(-> { $c.rows }),
              :source("cursor({$c.columns.join(',')})"),
              :repeatable(False),
-             :columns($c.columns.List));
+             :columns($c.columns.List), :hash-rows);
 }
 
 # 文本行是**最常见的来源**：`!` 的输出就是 Result.out。
@@ -79,14 +86,15 @@ multi method from(Result $r --> Rakuish::Data::Stream) {
 multi method from(Associative $h --> Rakuish::Data::Stream) {
     my %row = $h.Hash;
     self.new(:make(-> { (%row,).Seq }), :source('record(1)'),
-             :columns(%row.keys.List));
+             :columns(%row.keys.List), :rows-known(1), :hash-rows);
 }
 
 multi method from(Positional $list --> Rakuish::Data::Stream) {
     my @rows = $list.List.map(-> $x {
         $x ~~ Associative ?? $x.Hash !! %( value => $x );
     }).List;
-    self.new(:make(-> { @rows.Seq }), :source("list({@rows.elems})"));
+    self.new(:make(-> { @rows.Seq }), :source("list({@rows.elems})"),
+             :rows-known(@rows.elems), :hash-rows);
 }
 
 multi method from(IO::Path $p, Str :$format = 'lines',
@@ -116,7 +124,8 @@ multi method from(Str $text, Str :$format = 'lines',
     my @cols = (%parsed<columns> // ()).List;
     my Str $src = $fmt eq 'lines' ?? "{$source}:lines({@rows.elems})"
                                   !! "{$source}:{$fmt}({@rows.elems})";
-    self.new(:make(-> { @rows.Seq }), :source($src), :columns(@cols));
+    self.new(:make(-> { @rows.Seq }), :source($src), :columns(@cols),
+             :rows-known(@rows.elems), :hash-rows);
 }
 
 method !parse-text(Str $text, Str $fmt, $pattern, @names, %csv-options --> Hash) {
@@ -207,14 +216,18 @@ method !parse-text(Str $text, Str $fmt, $pattern, @names, %csv-options --> Hash)
 
 # ── 惰性阶段 ─────────────────────────────────────────────────────────
 
-method !derive(&f, Str $label, :@columns --> Rakuish::Data::Stream) {
+method !derive(&f, Str $label, :@columns, Int :$rows-known = -1,
+               Bool :$hash-rows --> Rakuish::Data::Stream) {
     my Str $src = $!source.chars ?? "{$!source} → {$label}" !! $label;
     my @cols = @columns.defined ?? @columns.List !! @!columns.List;
+    my Bool $hr = $hash-rows.defined ?? $hash-rows !! $!hash-rows;
     Rakuish::Data::Stream.new(
         :make(-> { f(self!seq) }),
         :source($src),
         :repeatable($!repeatable),
         :columns(@cols),
+        :rows-known($rows-known),
+        :hash-rows($hr),
     );
 }
 
@@ -225,13 +238,14 @@ method !seq(--> Seq) {
         ).throw;
     }
     $!taken = True;
-    # 行必须是 Hash：Raku 里 `{ a => 1 }` 在块位置可能给出 Pair 列表，
-    # 后续 where / select 再按 $r{...} 取值就会静默拿不到（0.91 开发中踩过）。
-    # 这里统一收口，用户 .map 返回 Pairs 列表也能继续用。
-    $!make.().map(-> $r { self!coerce-row($r) });
+    my $rows = $!make.();
+    # 0.106.0：源头（以及产出 Hash 的阶段）已经保证行是 Hash 时直接放行，
+    # 不再为每行付一次类型判定；外部 :make 来源默认仍走 coerce 收口。
+    $!hash-rows ?? $rows.Seq !! $rows.map(-> $r { self!coerce-row($r) });
 }
 
 method !coerce-row($r --> Hash) {
+    return $r if $r ~~ Hash;
     return $r.Hash if $r ~~ Associative;
     if $r ~~ Positional && $r.elems && $r.all ~~ Pair {
         my %h;
@@ -241,8 +255,39 @@ method !coerce-row($r --> Hash) {
     %( value => $r );
 }
 
+# 列名写错时 `.<2>.Int` 每行都会打一条 "Use of uninitialized value" 到
+# stderr（20 万行 = 20 万条，实测 77s vs 8.5s）。Rakuish 不吞用户的 warn：
+# 只拦这一类警告，第一次给一条可操作的提示，其余抑制。
 method where(&pred --> Rakuish::Data::Stream) {
-    self!derive(-> $s { $s.grep(-> $r { so pred($r) }) }, 'where');
+    self!derive(-> $s {
+        my Bool $warned = False;
+        $s.grep(-> $r {
+            my Bool $keep = False;
+            {
+                CONTROL {
+                    when CX::Warn {
+                        # MoarVM 的消息带 %r{'col'}，rakupp 只说 "of type Any"；
+                        # 两种都要拦，列名能抓到就带上，抓不到给通用提示。
+                        if .message.starts-with('Use of uninitialized value') {
+                            unless $warned {
+                                $warned = True;
+                                my $m = .message.match(
+                                    /'value' \s+ \S+ '{' (<-[}]>+) '}' /);
+                                my Str $col = $m ?? ~$m[0] !! '';
+                                note "Rakuish: where 谓词取到未定义列值"
+                                   ~ ($col.chars ?? "（列 $col）" !! '')
+                                   ~ "；后续同类警告已抑制，可用 .columns 核对列名";
+                            }
+                        }
+                        else { note .gist; .resume; }
+                    }
+                    default { .resume; }
+                }
+                $keep = so pred($r);
+            }
+            $keep
+        })
+    }, 'where');
 }
 
 method select(*@cols --> Rakuish::Data::Stream) {
@@ -255,7 +300,7 @@ method select(*@cols --> Rakuish::Data::Stream) {
                 %h;
             })
         },
-        "select({@keep.join(',')})", :columns(@keep));
+        "select({@keep.join(',')})", :columns(@keep), :hash-rows);
 }
 
 method drop(*@cols --> Rakuish::Data::Stream) {
@@ -270,7 +315,7 @@ method drop(*@cols --> Rakuish::Data::Stream) {
                 %h;
             })
         },
-        "drop({@gone.join(',')})", :columns(@keep));
+        "drop({@gone.join(',')})", :columns(@keep), :hash-rows);
 }
 
 # map 之后列可能全变，所以**清空**列元数据、让出口重新推断；
@@ -282,7 +327,7 @@ method map(&f --> Rakuish::Data::Stream) {
                 my $v = f($r);
                 $v ~~ Associative ?? $v.Hash !! %( value => $v );
             })
-        }, 'map', :columns(()));
+        }, 'map', :columns(()), :hash-rows);
 }
 
 method add-column(Str $name, &f --> Rakuish::Data::Stream) {
@@ -293,17 +338,20 @@ method add-column(Str $name, &f --> Rakuish::Data::Stream) {
                 %h{$name} = f($r);
                 %h;
             })
-        }, "add-column({$name})", :columns((@!columns.List, $name).flat.List));
+        }, "add-column({$name})", :columns((@!columns.List, $name).flat.List),
+        :hash-rows);
 }
 
 method limit(Int $n --> Rakuish::Data::Stream) {
     my Int $k = $n max 0;
-    self!derive(-> $s { $s.head($k) }, "limit({$k})");
+    my Int $known = $!rows-known < 0 ?? -1 !! ($!rows-known min $k);
+    self!derive(-> $s { $s.head($k) }, "limit({$k})", :rows-known($known));
 }
 
 method skip(Int $n --> Rakuish::Data::Stream) {
     my Int $k = $n max 0;
-    self!derive(-> $s { $s.skip($k) }, "skip({$k})");
+    my Int $known = $!rows-known < 0 ?? -1 !! (($!rows-known - $k) max 0);
+    self!derive(-> $s { $s.skip($k) }, "skip({$k})", :rows-known($known));
 }
 
 # 排序 / 去重 / 分组必须看完全部记录：这三处是**物化边界**，注释与手册都说清楚。
@@ -350,7 +398,7 @@ method count-by(Str $col --> Rakuish::Data::Stream) {
                 %n{$k}++;
             }
             @order.map(-> $k { %( $col => $k, count => %n{$k} ) }).Seq;
-        }, "count-by({$col})", :columns(($col, 'count')));
+        }, "count-by({$col})", :columns(($col, 'count')), :hash-rows);
 }
 
 method group-by(Str $col --> Rakuish::Data::Stream) {
@@ -364,7 +412,7 @@ method group-by(Str $col --> Rakuish::Data::Stream) {
                 %g{$k}.push($r);
             }
             @order.map(-> $k { %( $col => $k, rows => %g{$k}.List ) }).Seq;
-        }, "group-by({$col})", :columns(($col, 'rows')));
+        }, "group-by({$col})", :columns(($col, 'rows')), :hash-rows);
 }
 
 # ── 出口 ─────────────────────────────────────────────────────────────
@@ -419,7 +467,9 @@ method lines($col? --> List) {
     @rows.map({ $_{$c} }).List;
 }
 
-method count(--> Int)      { self!seq.elems }
+# 源头已物化时行数已知，直接返回：不必为每行造 Hash 再数一遍（20 万行
+# 从 ~19s 降到 0）。派生阶段不可推算，仍走真实消费。
+method count(--> Int)      { $!rows-known >= 0 ?? $!rows-known !! self!seq.elems }
 method first-row(--> Any)  { self!seq.head(1).List.head }
 
 # 数值口径：CSV / `!` 输出里的数字是**字符串**，`~~ Numeric` 会全过滤掉

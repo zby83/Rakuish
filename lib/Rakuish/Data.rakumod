@@ -98,56 +98,78 @@ our sub tableify($value) {
 }
 
 our sub from-csv-data(Str $text --> Rakuish::Data::Table) is export {
-    my @ch = $text.subst(/^ "\x[FEFF]"/, '').comb;
-    my Int $n = @ch.elems;
-    my Int $i = 0;
+    # 0.106.0：原来把整份文本 .comb 成 Str 数组再逐字符 ~=，4MB / 20 万行
+    # 实测要 16s。绝大多数 CSV 行没有引号，直接按行 .split(',') 走 C 级
+    # 切分；只有含引号（可能跨行）的行才进原来的状态机。语义保持一致：
+    # BOM、CRLF、双写引号、字段内逗号/换行、行尾空字段都照旧。
+    my Str $src = $text.subst(/^ "\x[FEFF]"/, '');
     my @records;
     my @row;
     my Str $cur = '';
     my Bool $quoted = False;
+    # 引号内跨行时要把原状态机看到的换行补回去；CRLF 文件保留 \r。
+    my Str $eol = $src.contains("\r\n") ?? "\r\n" !! "\n";
 
-    while $i < $n {
-        my Str $c = @ch[$i];
-        if $quoted {
-            if $c eq '"' {
-                if $i + 1 < $n && @ch[$i + 1] eq '"' {
-                    $cur ~= '"';
-                    $i += 2;
+    for $src.lines -> $line {
+        unless $quoted || $line.contains('"') {
+            @records.push($line.split(',').List);
+            next;
+        }
+        my Str $chunk = $quoted ?? "{$eol}{$line}" !! $line;
+        my @ch = $chunk.comb;
+        my Int $n = @ch.elems;
+        my Int $i = 0;
+        while $i < $n {
+            my Str $c = @ch[$i];
+            if $quoted {
+                if $c eq '"' {
+                    if $i + 1 < $n && @ch[$i + 1] eq '"' {
+                        $cur ~= '"';
+                        $i += 2;
+                        next;
+                    }
+                    $quoted = False;
+                    $i++;
                     next;
                 }
-                $quoted = False;
+                $cur ~= $c;
+                $i++;
+                next;
+            }
+            if $c eq '"' {
+                $quoted = True;
+                $i++;
+                next;
+            }
+            if $c eq ',' {
+                @row.push($cur);
+                $cur = '';
+                $i++;
+                next;
+            }
+            if $c eq "\r" {
+                $i++;
+                next;
+            }
+            if $c eq "\n" {
+                @row.push($cur);
+                @records.push(@row.List);
+                @row = ();
+                $cur = '';
                 $i++;
                 next;
             }
             $cur ~= $c;
             $i++;
-            next;
         }
-        if $c eq '"' {
-            $quoted = True;
-            $i++;
-            next;
-        }
-        if $c eq ',' {
-            @row.push($cur);
-            $cur = '';
-            $i++;
-            next;
-        }
-        if $c eq "\r" {
-            $i++;
-            next;
-        }
-        if $c eq "\n" {
+        # .lines 吃掉了行尾的 \n；引号已闭合时在这里补上原状态机的收行动作。
+        # 引号仍开着则跨到下一行，不能提前记录。
+        unless $quoted {
             @row.push($cur);
             @records.push(@row.List);
             @row = ();
             $cur = '';
-            $i++;
-            next;
         }
-        $cur ~= $c;
-        $i++;
     }
     @row.push($cur) if $cur.chars || @row.elems;
     @records.push(@row.List) if @row.elems;
@@ -162,7 +184,10 @@ our sub from-csv-data(Str $text --> Rakuish::Data::Table) is export {
         }
         @rows.push(%r);
     }
-    Rakuish::Data::Table.new(:columns(@headers), :rows(@rows));
+    # CSV 单元格都是 Str，显式给出类型可省掉 Table 对每列再扫一遍 20 万行
+    # 做推断（结果本来也只会是 str）。
+    my %types = @headers.map({ $_.Str => 'str' }).Hash;
+    Rakuish::Data::Table.new(:columns(@headers), :rows(@rows), :%types);
 }
 
 our sub to-csv-data(Rakuish::Data::Table $table --> Str) is export {
