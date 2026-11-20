@@ -36,6 +36,7 @@ use Rakuish::REPL::Hints;         # 上下文提示（纯函数）
 use Rakuish::REPL::Plugins;       # 显式本地 Raku 插件
 use Rakuish::REPL::SqlComplete;   # SQL 字符串上下文补全（ADR-0005，纯函数）
 use Rakuish::REPL::Complete;      # 公共前缀 / suggest-suffix（0.100.0 / ADR-0034）
+use Rakuish::REPL::Methods;       # 0.107.0：`$obj.` / `Type::Name.` 的方法名补全
 use Rakuish::Incomplete;          # 纯 Raku 多行续行，设计 §5.1 允许复用
 use Rakuish::Audit;               # 0.84：快照路径用同一个 FNV 指纹
 use Rakuish::Snapshot;            # 0.84：会话快照（ADR-0022）
@@ -147,6 +148,7 @@ has Str $.accum is rw = '';      # 兼容旧字段；不再用于整份重 EVAL
 has Int $.shown is rw = 0;       # 已展示过的 stdout 长度（当前格）
 has %.state;                    # 跨格持久化的顶层 my/our/state 变量
 has @!decls;                    # 跨格持久化的纯 sub/class/use 声明
+has %!type-cache;               # 0.107.0：补全时按名字解析出的类型对象
 
 # ── 会话快照（0.84.0 / ADR-0022）──────────────────────────────────────
 # 每格成功后把 `%!state` + `@!decls` 写到磁盘，崩溃重启时可以重放。
@@ -962,7 +964,8 @@ method !eval-raku(Str $src --> Result) {
     my @saved-decls = @!decls.List;
     # 0.106.2：混着其它语句的 cell（`use X; say 1`）不算纯声明格，
     # 但里面的顶层 `use` 必须留下 —— 它只是加载 + 导入，重放无副作用。
-    for self!collect-uses($cell-code) -> $u {
+    my @uses = self!collect-uses($cell-code);
+    for @uses -> $u {
         next if @!decls.first({ .<key> eq $u<key> });
         @!decls.push($u);
     }
@@ -1044,6 +1047,8 @@ method !eval-raku(Str $src --> Result) {
     $!shown = $all.chars;
 
     if $ok {
+        # 新的 use 可能带来新类型；类型补全缓存整块作废（重建一次约 4ms）。
+        %!type-cache = %() if @uses.elems;
         if %decl<key> && !$is-type {
             if $slot >= 0 && $slot <= @!decls.elems {
                 @!decls.splice($slot, 0, %decl);
@@ -1927,6 +1932,11 @@ method completions(Str $line, Int $pos --> List) {
     my @refs = in-out-completions($line, $pos, @!out.elems);
     return @refs.List if @refs.elems;
 
+    # 0.107.0 / V-298：`$obj.` / `Type::Name.` 的方法名补全。命中就接管，
+    # 不再往 Shell 走（Shell 对含 `$` 的前缀本来就返回空）。
+    my @meth = self!method-completions($line, $pos);
+    return @meth.List if @meth.elems;
+
     # SQL 字符串上下文优先（纯函数、engine 缺失/异常时返回空），
     # 否则原样交给 Shell；这样 0.68 之前的所有补全行为不变。
     my @sql = sql-completions($line, $pos, :engine($!engine));
@@ -1941,6 +1951,76 @@ method completions(Str $line, Int $pos --> List) {
         @c = ($cp, |@c) if $cp.chars > $typed.chars;
     }
     @c.List;
+}
+
+# ── 方法名补全（0.107.0 / V-298）─────────────────────────────────────
+# `$db.` / `DB::DuckDB.` 之后 Tab 出方法名。解析规则在 Methods（纯函数），
+# 取值和类型解析在这里：只有会话知道 %!state、@!out 和已 use 的模块。
+method !method-completions(Str $line, Int $pos --> List) {
+    my %ctx = method-context($line, $pos);
+    return () unless %ctx<target>:exists;
+
+    my Str $target = %ctx<target>.Str;
+    my $obj = self!completion-value($target);
+    my @names = method-names($obj);
+    return () unless @names.elems;
+
+    # 类型对象本身 `.defined` 为假，但方法表是有效的；只有 Any / Mu 这种
+    # 「没有值」的占位才不该给补全（否则 `$未赋值.` 会刷一屏 Mu 的方法）。
+    unless $obj.defined {
+        my Str $tn = (try { $obj.^name.Str }) // '';
+        return () if $tn eq 'Any' || $tn eq 'Mu';
+    }
+
+    @names = filter-names(@names, %ctx<frag>.Str);
+    return () unless @names.elems;
+
+    my Str $base = (%ctx<head>.Str) ~ $target ~ '.';
+    my @out = @names.head(120).map({ $base ~ $_ });
+
+    # 与 Shell 的口径一致：多候选时把公共前缀放首位（V-278）；
+    # 前缀恰好等于某个候选时不重复塞一份。
+    if @out.elems > 1 {
+        my Str $cp = common-prefix(@out);
+        my Str $typed = $line.substr(0, $pos min $line.chars);
+        @out = ($cp, |@out) if $cp.chars > $typed.chars
+                            && !@out.first({ .Str eq $cp });
+    }
+    @out.List;
+}
+
+# 目标值：跨格变量 / 结果引用走会话状态，类型名走 !resolve-type。
+method !completion-value(Str $target --> Any) {
+    return %!state{$target} if %!state{$target}:exists;
+    return (@!out.elems ?? @!out[*-1] !! Any) if $target eq '_';
+    # 与显示口径一致：显示 `Out[n]` 对应 @!out[n-1]（EVAL 里给用户看到的
+    # `Out` 是 `(Any, |@!out)`，前面的 Any 只是占位）。
+    # `In[n]` 是输入历史、没有值，不参与方法补全。
+    if $target ~~ /^ 'Out' '[' (\d+) ']' $/ {
+        my Int $n = +$0;
+        return ($n >= 1 && $n <= @!out.elems) ?? @!out[$n - 1] !! Any;
+    }
+    self!resolve-type($target);
+}
+
+# 名字 → 类型对象。必须在 EVAL 里解析：`::("DB::DuckDB")` 是**相对包名**
+# 查找，方法自身的编译单元看不到 EVAL 里 use 进来的符号（实测返回 Nil）。
+# 所以把已有的 use 行连同名字一起 EVAL 一次；结果按名字缓存（约 4ms/次），
+# 新增 use 时整块清缓存。
+method !resolve-type(Str $name --> Any) {
+    return %!type-cache{$name} if %!type-cache{$name}:exists;
+    my $v = Any;
+    if $name ~~ /^ <[A..Z]> <[\w-]>* [ '::' <[\w-]>+ ]* $/ {
+        my Str $uses = @!decls.map({ (.<src> // '').Str })
+                              .grep({ .starts-with('use ') })
+                              .join("\n");
+        # 不能用 `//` 兜底：类型对象本身 `.defined` 为假，会被直接吞成 Any。
+        my $r = Any;
+        try { $r = EVAL "no worries; do \{ $uses \n do \{ $name } \n }" }
+        $v = $r unless $r.WHAT.^name eq 'Nil';
+    }
+    %!type-cache{$name} = $v;
+    $v;
 }
 
 # ── 错误态标记（0.100.0 / ADR-0034 §2.4 / V-280）────────────────────────
