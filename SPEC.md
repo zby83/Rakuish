@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.106.1）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.106.2）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -2016,6 +2016,28 @@ POSIX/Windows 同一 API，不引入模块）：
   与 Session 加载的固有成本。
 - 边界：不引入 daemon、不改 `-e` 的语义（仍是「跑一个 REPL 格」并打印
   `Out[1] =`，`say` 照常只出 stdout，退出码规则不变）。
+
+## 3.37 `use` 的跨格可见性（V-297，0.106.2）
+
+**V-297**：REPL 里的 `use` 必须像脚本里一样「导入即生效」，且对后续格有效：
+
+- **背景**：EVAL 在包 `Rakuish::REPL::Session` 里编译，`Foo::Bar` 会先按
+  `Rakuish::REPL::Session::Foo::Bar` 解析；只有同一编译单元里出现过
+  `use Foo::Bar`，编译器才把这个名字连到 GLOBAL 下的类型。跨格时 prelude
+  重放 `use` 本是为此，但被下一条的解析行为抵消了。
+- **Rakudo 行为（2026.09 实测）**：`do { use X⏎X::Y }` 里 `use` 不带分号时，
+  同一编译单元也认不到导入名（`Could not find symbol '&Y' in '<pkg>::X'`）；
+  写成 `use X;⏎X::Y` 就正常。rakuish 的 prelude 用换行拼接，于是重放的
+  `use` 形同虚设 —— 真实报障是 `use DB::DuckDB` 之后 `DB::DuckDB.new`
+  报 `assign requires a concrete object (got a VMNull type object instead)`。
+- **修法**：`!scan-cell` 在顶层遇到 `use` 语句就补 `;`（括号未闭合的多行
+  `use` 不动；`use X # 注释` 的分号补在注释之前）；prelude 重放时对旧快照
+  里没分号的 `use` 再补一次，老会话恢复后同样可用。
+- **混合格**：`use X; say 1` 不算纯声明格（副作用不缓存），但其中的顶层
+  `use` 由 `!collect-uses` 单独收进 prelude —— `use` 只是加载 + 导入，
+  重放无副作用。其它语句的「只执行一次」语义不变。
+- **测试**：t/62 覆盖跨格类型、同格换行写法、混合格、行内注释、导出 sub、
+  重复 `use`、带引号的 `use lib`，以及 `my` / `sub` 的原有跨格行为。
 
 ---
 

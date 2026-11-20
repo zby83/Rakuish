@@ -570,6 +570,59 @@ method !scan-cell(Str $src --> Hash) {
 
         if $stmt-start && $brace == 0 && $paren == 0 && $bracket == 0 {
             my Str $rest = $src.substr($i);
+
+            # 0.106.2：`use Foo` 不带分号、后面直接换行时，同一编译单元里
+            # 看不到它导入的名字（Rakudo 2026.09 实测：`do { use X⏎X::Y }` 报
+            # "Could not find symbol '&Y' in '<pkg>::X'"）。这里补一个 `;`，
+            # 让「用户敲 use X」和「prelude 重放 use X」都等价于 `use X;`。
+            if $rest ~~ /^ use \s / {
+                my Int $mark = $out.chars;
+                my Str $q = '';
+                my Int $hash = -1;
+                my Int $depth = 0;
+                while $i < $n {
+                    my Str $ch = @ch[$i];
+                    if $q ne '' {
+                        $out ~= $ch;
+                        if $q eq '"' && $ch eq '\\' && $i + 1 < $n {
+                            $i++;
+                            $out ~= @ch[$i];
+                        }
+                        elsif $ch eq $q {
+                            $q = '';
+                        }
+                        $i++;
+                        next;
+                    }
+                    if $ch eq q{'} || $ch eq q{"} {
+                        $q = $ch;
+                        $out ~= $ch;
+                        $i++;
+                        next;
+                    }
+                    if $ch eq '#' {
+                        $hash = $out.chars;
+                        last;
+                    }
+                    last if $ch eq "\n";
+                    $depth++ if $ch eq '(' || $ch eq '[' || $ch eq '{';
+                    $depth-- if $ch eq ')' || $ch eq ']' || $ch eq '}';
+                    $out ~= $ch;
+                    $i++;
+                }
+                # 括号没闭合（多行 use）时不动它，维持原行为。
+                if $depth == 0 {
+                    $out ~= ';' unless $out.substr($mark).trim-trailing.ends-with(';');
+                    # `use Foo # 注释`：分号要补在注释之前，注释原样接回。
+                    while $hash >= 0 && $i < $n && @ch[$i] ne "\n" {
+                        $out ~= @ch[$i];
+                        $i++;
+                    }
+                }
+                $stmt-start = True;
+                next;
+            }
+
             my Str $kw = '';
             for <my our state> -> $cand {
                 next unless $rest.starts-with($cand);
@@ -809,8 +862,17 @@ method !pure-decl(Str $src --> Hash) {
     my Str $t = $src.trim;
     return Nil unless $t.chars;
 
-    if $t ~~ /^ use \s+ \S+ \s* ';'? $/ {
-        return %( key => "use:$t", src => $t );
+    # 0.106.2：扫描阶段会给 `use` 补分号，这里按「第一条语句」切，
+    # 允许后面只跟注释；旧快照里没分号的写法也一并收编。
+    if $t ~~ /^ use \s+ \S+ / {
+        my Int $semi = $t.index(';') // -1;
+        my Str $one  = $semi >= 0 ?? $t.substr(0, $semi + 1) !! $t;
+        my Str $tail = $semi >= 0 ?? $t.substr($semi + 1) !! '';
+        return Nil unless $tail.trim ~~ /^ ['#' .*]? $/;
+        $one = $one.subst(/\s* '#' .* $/, '') unless $semi >= 0;
+        $one = $one.trim;
+        $one ~= ';' unless $one.ends-with(';');
+        return %( key => "use:$one", src => $one );
     }
 
     for <BEGIN INIT CHECK END START FIRST> -> $phaser {
@@ -861,6 +923,21 @@ method !pure-decl(Str $src --> Hash) {
        is-type => ($kind eq 'class' || $kind eq 'role' || $kind eq 'grammar') );
 }
 
+# 0.106.2：从任意 cell 里挑出顶层 `use` 语句（每行一条、必须已有 `;`，
+# 扫描阶段保证）。用于「use 和其它语句混在一格」时也不丢导入。
+method !collect-uses(Str $code --> List) {
+    my @found;
+    for $code.lines -> $ln {
+        next unless $ln ~~ /^ use \s+ \S+ /;
+        my Str $t = $ln.trim;
+        my Int $semi = $t.index(';') // -1;
+        next if $semi < 0;
+        my Str $one = $t.substr(0, $semi + 1);
+        @found.push(%( key => "use:$one", src => $one ));
+    }
+    @found.List;
+}
+
 # ── Raku 求值：只执行当前格；顶层声明用 %STATE / @decls 持久化 ──────
 method !remember(Result $r --> Nil) {
     return unless $r.ok;
@@ -883,6 +960,12 @@ method !eval-raku(Str $src --> Result) {
     #     否则重定义被继承的类型时，依赖它的声明会排在它前面（编译失败）。
     my Int $slot = -1;
     my @saved-decls = @!decls.List;
+    # 0.106.2：混着其它语句的 cell（`use X; say 1`）不算纯声明格，
+    # 但里面的顶层 `use` 必须留下 —— 它只是加载 + 导入，重放无副作用。
+    for self!collect-uses($cell-code) -> $u {
+        next if @!decls.first({ .<key> eq $u<key> });
+        @!decls.push($u);
+    }
     if %decl<key> {
         $slot = @!decls.first({ .<key> eq %decl<key> }, :k) // -1;
         if $is-type {
@@ -906,7 +989,10 @@ method !eval-raku(Str $src --> Result) {
 
     my @prelude;
     for @!decls -> $d {
-        @prelude.push($d<src>);
+        my Str $s = $d<src>;
+        # 旧快照里可能存着没分号的 `use Foo`，重放时同样补上（见 !scan-cell）。
+        $s ~= ';' if $s ~~ /^ use \s / && !$s.trim-trailing.ends-with(';');
+        @prelude.push($s);
     }
     for %!state.keys.sort -> $name {
         my Str $alias = self!state-alias($name);
