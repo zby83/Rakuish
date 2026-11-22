@@ -26,6 +26,11 @@ has Bool $.want-display is rw = False;
 # 0.90.0 / ADR-0025：启动文件路径。崩溃重启后要**重新执行**它 ——
 # 新引擎只恢复了声明与纯值，而 rc 里的 prompt / set -o / alias 是会话策略。
 has Str $.rc-path is rw = '';
+# 0.113.0 / V-305：引擎生死是**事件**，不是某条请求的副产物。
+# 回调收一个 Hash：kind（restart / interrupted / restart-failed）、ok、reason、
+# restarts、index、restored、rc。notebook 桥把它翻成 `event: engine` 帧；
+# TTY 侧暂不订阅（它本来就把这段文字打在结果里，重复播报反而是噪音）。
+has &.on-engine-event is rw;
 has %.config  is rw;
 has Int  $.index is rw = 0;
 has Bool $.exit-requested is rw = False;
@@ -55,6 +60,8 @@ method !make-sys(--> Rakuish::Sys) {
 }
 
 method sys(--> Rakuish::Sys) { $!sys }
+# 0.113.0：给旁观者（notebook 的看门狗）一个只读的存活判据。
+method alive(--> Bool) { ?$!client.alive }
 method plugin-names(--> List) { @!plugin-names.List }
 method history(--> List) { ().List }
 method set-color(Bool $on --> Nil) { $!color = $on; Nil }
@@ -133,6 +140,7 @@ method !revive($ex, Bool :$interrupted = False --> Result) {
     my Str $more = '';
     my Str $rc-err = '';
     my Bool $rc-exists = so ($!rc-path.chars && $!rc-path.IO.e);
+    my %rec = %();          # 0.113.0：提到块外，事件帧也要看它
     {
         CATCH { default { $ok = False; $more = .message } }
         # 0.84.0 / ADR-0022：重启时让新引擎从快照恢复声明与纯值。
@@ -159,7 +167,7 @@ method !revive($ex, Bool :$interrupted = False --> Result) {
             !! "引擎进程已退出（{$why}）\n"
              ~ "  · 已自动重启：REPL 本身没有退出，可以继续输入\n";
 
-        my %rec = $!client.restored;
+        %rec = $!client.restored;
         if %rec.elems {
             my Str $when = (%rec{'saved-at'} // '').Str;
             $text ~= "  · 已从快照恢复：{%rec<decls>} 条声明、{%rec<vars>} 个变量"
@@ -185,6 +193,34 @@ method !revive($ex, Bool :$interrupted = False --> Result) {
              ~ "  · 请退出后重新启动 rakuish"
             !! "引擎进程已退出（{$why}），重启也失败（{$more}）\n"
              ~ "  · 这次崩溃无法自愈；请退出后重新启动 rakuish";
+    }
+    # 0.113.0 / V-305：把引擎生死广播出去。
+    # 位置在 `$text` 之后：事件要带上重启后的 `index` 与 `restored`，
+    # 而这两个值只有 `if $ok` 分支才更新过。回调是**旁观者** —— 它抛异常
+    # 不能把「已重启」这个事实改写成失败，所以整段包在 try 里。
+    if &!on-engine-event.defined {
+        # `restored` 只挑四个业务字段：`%!restored` 存的是引擎的整条
+        # restore 回复，里面还带着 `event` / `seq` / `path` —— 把它塞进
+        # 事件帧会出现嵌套的 `"event":"restored"`，前端按 event 字段分类
+        # 时会被这条假帧带偏（实测在 0.113 的手工验证里看到过）。
+        my %rest = %rec.elems
+            ?? %( decls    => (%rec<decls> // 0).Int,
+                  vars     => (%rec<vars>  // 0).Int,
+                  failed   => (%rec<failed> // []).List,
+                  saved-at => (%rec{'saved-at'} // '').Str )
+            !! %();
+        try {
+            &!on-engine-event(%(
+                kind     => $interrupted ?? 'interrupted'
+                            !! ($ok ?? 'restart' !! 'restart-failed'),
+                ok       => ?$ok,
+                reason   => $why,
+                index    => $!index,
+                restarts => $!client.restarts,
+                restored => %rest,
+                rc       => ($rc-exists ?? $!rc-path !! ''),
+            ));
+        }
     }
     # 中断用 130（128 + SIGINT）而不是 500：它是用户意图，不是故障。
     Result.new(

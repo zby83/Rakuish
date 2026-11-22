@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**0.112.0**（API v3）
+适用版本：**0.113.0**（API v3）
 
 本文是使用手册；规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
 [`HANDOFF.md`](../HANDOFF.md)。Rakuish 不是 bash 兼容层：**命令是 Raku，
@@ -86,6 +86,20 @@ MIME 表（`text/plain` / `text/markdown` / `text/html` / `application/json`）�
 前端按自己会渲染的类型挑一个即可。`! --tty`、后台作业、`input()` 在 notebook
 里不可用（没有终端），错误会如实返回。
 
+**主动推送**（0.113 / V-305）：协议不再严格一问一答。帧靠字段区分 —— 带 `op`
+的是**响应**，带 `event` 的是**推送**：
+
+| 帧 | 时机 | 字段 |
+|---|---|---|
+| `busy` | 每格 `execute` 开始 | `op` `id?` |
+| `idle` | 该格响应**之后** | `op` `id?` `ms`（耗时毫秒） |
+| `engine` | 引擎死亡 / 自动重启 / 快照恢复 | `kind`(dead/restart/interrupted/restart-failed) `ok` `reason` `restarts` `index` `restored` `rc` |
+
+请求带 `id` 就原样回显到响应与推送帧，前端按 id 认领；不带 id 的旧客户端
+也还能用，只是要多跳过几行。`engine: dead` 是**空闲期**死亡：引擎死在没人
+跑格子的时候，主循环还阻塞在读输入上，靠一条 250ms 的看门狗线程发现并推送
+——否则用户要到下一次执行才知道（那时它已经自动重启，看起来像「刚跑就失败」）。
+
 ### Jupyter kernel（0.111 / V-302）
 
 `tools/jupyter/` 是一个 **ipykernel wrapper**：继承 `ipykernel.kernelbase.Kernel`，
@@ -110,6 +124,7 @@ PYTHONPATH。源码树开发时可用
 | 通道 | execute/complete/inspect/is_complete 走 shell；shutdown 走 control |
 | 输出 | stdout/stderr → iopub `stream`；值 → `execute_result` |
 | 能力 | 清空 `supported_features`（不虚报 debugger / subshells） |
+| 推送 | `busy`/`idle` 只记录不转播（ipykernel 自己发 status）；`engine: dead` 转成 iopub stderr 一行 |
 
 边界：没有流式输出（cell 结束才一次性回 `out`），`input()` 与 `! --tty` 不可用；
 中断等于杀引擎重启、**会丢会话状态**，所以 kernelspec 用

@@ -12,6 +12,10 @@ Design notes
   counter would desynchronise ``In[n]`` / ``Out[n]``.
 * The bridge is a long-lived process, so variables, ``use`` imports and ``Out``
   persist across cells.  A single lock serialises stdio access.
+* Since 0.113.0 the bridge also *pushes* frames (``busy`` / ``idle`` /
+  ``engine``).  Frames are told apart by field: a **reply** carries ``op``, a
+  **push** carries ``event``.  ``_ask`` therefore loops until it sees a reply
+  and hands every push to ``_on_event`` first.
 """
 
 from __future__ import annotations
@@ -65,6 +69,11 @@ class RakuishKernel(Kernel):
 
         self._lock = threading.RLock()
         self._stderr_tail: list[str] = []
+        # Push frames seen so far.  Only deaths discovered *while idle* are
+        # republished (see _on_event); the rest are kept for diagnostics.
+        self._engine_events: list[dict] = []
+        self._bridge_state = "idle"
+        self._closing = False
         threading.Thread(target=self._pump_stderr, name="rakuish-stderr", daemon=True).start()
 
         # The Raku side emits one `ready` frame before any request.
@@ -72,6 +81,7 @@ class RakuishKernel(Kernel):
         if ready.get("event") != "ready":
             raise RuntimeError(f"桥接器首帧不是 ready: {ready!r}")
         self.implementation_version = str(ready.get("version", "0.0.0"))
+        self.engine_pid = int(ready.get("engine_pid") or 0)
         self.banner = (
             f"Rakuish {self.implementation_version} — Raku 交互式内核\n"
             f"  {ready.get('banner') or ''}"
@@ -117,7 +127,45 @@ class RakuishKernel(Kernel):
         with self._lock:
             self.bridge.stdin.write(json.dumps(request, ensure_ascii=False) + "\n")
             self.bridge.stdin.flush()
-            return self._read_frame()
+            while True:
+                frame = self._read_frame()
+                # A reply always has `op`; a push always has `event`.
+                if frame.get("event"):
+                    self._on_event(frame)
+                    continue
+                return frame
+
+    def _on_event(self, frame: dict) -> None:
+        """Handle a push frame coming from the Raku bridge (0.113.0).
+
+        ``busy`` / ``idle`` deliberately are **not** forwarded: ipykernel
+        already publishes its own status messages around ``do_execute``, so
+        republishing would double every transition on iopub.  They are only
+        recorded, which is enough to explain a hang in the logs.
+
+        ``engine`` frames are only republished when they report a death
+        discovered while the kernel was idle — an engine that dies mid-cell is
+        already described by the execute reply's traceback, and saying it twice
+        in two different ways is worse than saying it once.
+        """
+        kind = frame.get("event")
+        if kind in ("busy", "idle"):
+            self._bridge_state = kind
+            return
+        if kind != "engine":
+            return
+
+        self._engine_events.append(frame)
+        del self._engine_events[:-20]
+        if self._closing or frame.get("kind") != "dead":
+            return
+        text = "[rakuish] " + str(frame.get("reason") or "引擎进程已退出") + "\n"
+        try:
+            self.send_response(
+                self.iopub_socket, "stream", {"name": "stderr", "text": text}
+            )
+        except Exception:  # noqa: BLE001 - iopub may already be gone
+            pass
 
     # ── ipykernel hooks ────────────────────────────────────────────────
     def do_execute(
@@ -235,6 +283,7 @@ class RakuishKernel(Kernel):
         }
 
     def do_shutdown(self, restart: bool) -> dict:
+        self._closing = True
         try:
             self._ask({"op": "shutdown"})
         except Exception:

@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.112.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.113.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -2199,6 +2199,42 @@ HMAC 与心跳；`tools/jupyter/` 只写「消息翻译」，Raku 侧一行一 J
   t/67（命令与注入）、t/37（命令表与补全可发现）。
 
 ---
+
+## 3.44 服务端主动推送（V-305，0.113.0）
+
+**V-305**：把 notebook 协议从「一问一答」扩成**双向**：桥可以在两条请求之间
+插帧。分界线是字段 —— **带 `op` 的是响应，带 `event` 的是推送**。
+
+- **两类推送**：`busy` / `idle` 包住每一格 `execute`（带 `op`、`id`、`idle` 另带
+  `ms`）；`engine` 报引擎生死（`dead` / `restart` / `interrupted` / `restart-failed`，
+  带 `ok` / `reason` / `restarts` / `index` / `restored` / `rc`）。
+- **id 认领**：一旦中间会插帧，「下一行就是我的响应」不再成立。请求带 `id`
+  就原样回显（所有 op，不只 execute），前端按 id 归位。不带 id 的旧客户端
+  仍可用 —— 推送帧不影响它们按顺序读响应（它们只是要多跳过几行）。
+- **`busy`/`idle` 只包 execute**：补全与 inspect 是按键触发的，每敲一个字符
+  播一次忙只会让状态栏闪。`idle` 在**响应之后**发，与 Jupyter 的
+  busy → 输出 → reply → idle 同序，前端据此解锁输入。
+- **空闲期死亡必须主动报**：主循环阻塞在读 stdin 上，引擎死在没有请求的
+  时刻，前端要等下一条输入才知道（那时它已自动重启，看起来像「刚跑就失败」）。
+  所以起一条独立 OS 线程（`Thread.start`，不用 `start` —— 别占调度器线程池）
+  每 250ms 读一次 `Client.alive`；`$busy` 期间不报，那一段由 `!revive` 负责。
+- **修掉一个潜伏 bug**：`Client.alive` 从 0.83 起就不会因进程退出而翻假 ——
+  `$!proc =:= $proc` 判的是**容器同一性**，两个变量各装一份引用永远是 False。
+  改成代际计数（`$!generation`），重启时旧进程的回调不会把新进程标成死。
+  t/41 之前能过是因为求值中的崩溃走 `!receive` 的 CATCH 另一条路。
+- **事件载荷只带业务字段**：`%!restored` 存的是引擎整条 restore 回复（含
+  `event` / `seq` / `path`），直接塞进事件帧会让前端看到嵌套的
+  `"event":"restored"` 而分类错；所以挑 `decls` / `vars` / `failed` / `saved-at`。
+- **订阅者是旁观者**：`Proxy.on-engine-event` 抛异常不影响「已重启」这个
+  事实（整段包在 `try` 里）；TTY 侧暂不订阅 —— 它本来就把这段文字打在
+  结果里，再播一次是噪音。
+- **Jupyter 桥的取舍**：`busy`/`idle` 只记录不转播（ipykernel 自己已经发
+  status，转发会让每次忙碌出现两条）；`engine` 只转播 **kind=dead**（空闲期
+  死亡没有 reply 可以携带），执行中的那次已经写在 execute 回复的 traceback 里。
+- **测试**：t/65（105 条，含 id 回显、busy→响应→idle 顺序、杀掉引擎 pid 后
+  的空闲期死亡与重启推送、Proxy 事件载荷与「订阅者炸了也不影响重启」）、
+  t/66（33 条，锁住 Python 侧「按 event 分帧、只转播 dead」的口径）。
+  端到端仍由 `tools/jupyter/smoke.py` 手工验证（真内核 + ZMQ 五通道）。
 
 ---
 

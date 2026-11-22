@@ -45,6 +45,14 @@ ok $kernel.contains('omit_sections'), 'do_inspect 接受 ipykernel 7 的第五�
 ok $kernel.contains('supported_features'), '不虚报 debugger / subshells 能力';
 ok $kernel.contains('do_shutdown'), 'shutdown 走协议而不是 kill';
 
+# 0.113.0 / V-305：桥会主动推帧，wrapper 必须能区分「响应」与「推送」，
+# 否则 busy 帧会被当成某条请求的回复（desync）。
+ok $kernel.contains('if frame.get("event")'), '按 event 字段识别推送帧';
+ok $kernel.contains('def _on_event'), '推送帧有单独的处理器';
+ok $kernel.contains('if kind in ("busy", "idle")'), 'busy/idle 只记录不转播（基类已在发 status）';
+ok $kernel.contains('frame.get("kind") != "dead"'), '只有空闲期死亡才转播（执行中的已写在 traceback 里）';
+ok $kernel.contains('engine_pid'), 'ready 帧的引擎 pid 有落脚处（便于排障）';
+
 # kernelspec 的边界如实写进配置。
 ok $install.contains('"interrupt_mode": "message"'), '不假装支持无损中断';
 ok $install.contains('RAKUISH_NOTEBOOK'), '桥命令可配置（源码树 / 安装版）';
@@ -55,5 +63,9 @@ ok $install.contains('rakuish_kernel'), 'wrapper 包随 kernelspec 一起装';
 ok $root.add('bin/rakuish-notebook').e, 'Raku 侧 stdio 桥存在';
 my $bridge = $root.add('lib/Rakuish/Kernel/Notebook.rakumod').slurp;
 ok $bridge.contains("when 'execute'"), '桥仍走 Notebook 协议层';
+ok $bridge.contains("event => 'busy'"), 'execute 前推 busy';
+ok $bridge.contains("event => 'idle'"), 'execute 后推 idle';
+ok $bridge.contains('Thread.start'), '空闲期死亡由看门狗线程发现（主循环阻塞在读 stdin）';
+ok $bridge.contains('on-engine-event'), '引擎生死接到 Proxy 的事件回调';
 
 done-testing;

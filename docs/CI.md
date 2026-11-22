@@ -1,4 +1,4 @@
-# 持续集成（0.112.0）
+# 持续集成（0.113.0）
 
 > 状态：**本地 CI 入口已接并双平台实测；云端自动触发未启用。**
 > 远端是 `https://gitee.com/skyter10086/rakuish.git`（Gitee），不是 GitHub。
@@ -62,16 +62,21 @@ CI 脚本里请把「依赖安装」与「应用测试」分成两个步骤记�
 | 套件 | `prove6 -Ilib t` / `run-all.sh` | 常规回归 |
 | **真终端** | `tools/ctrl-c-posix.py`（真 PTY）/ `tools/ctrl-c-win.py`（真 ConPTY）/ `tools/pager-posix.py`（真 PTY，0.92 分页） | 信号投递依赖真终端：套件里用 `kill -INT` 只能验 handler 逻辑，验不了「`\x03` 会不会变成 SIGINT / `CTRL_C_EVENT`」。Windows 版还多一个 `! --tty` 场景（t/30 的对应物）。分页探针验的是「行编辑器交还终端之后，回车真的到得了分页器」——这条在套件里测不出来 |
 
-实测（0.112.0，2026-11-23）：
+实测（0.113.0，2026-11-23）：
 
 ```
-version=0.112.0  platform=windows  runner_exit=0  files=63  assertions=2815
+version=0.113.0  platform=windows  runner_exit=0  files=63  assertions=2869
 not_ok=0         console=pass      result=PASS
-version=0.112.0  platform=linux    runner_exit=0  files=63  assertions=2815
+version=0.113.0  platform=linux    runner_exit=0  files=63  assertions=2869
 not_ok=0         console=pass      result=PASS
 ```
 
-（0.112.0 备注：按 origin 分账（V-303）——`valid-origin` 约束 + `x-` escape hatch，
+（0.113.0 备注：notebook 协议主动推送（V-305 / ADR-0037 §9）——`busy`/`idle`
+包住每格 execute（idle 在响应之后），`engine` 帧报崩溃 / 重启 / 快照恢复；
+请求 `id` 原样回显；空闲期死亡由独立看门狗线程（250ms 读 `Client.alive`）发现。
+顺带修掉 `Client.alive` 从 0.83 起就没生效的 `=:=` 判据（容器同一性 ≠ 对象同一性）。
+t/65 60→105、t/66 24→33，共 +54 条断言；`tools/jupyter/smoke.py` 真内核端到端复跑通过。
+0.112.0 备注：按 origin 分账（V-303）——`valid-origin` 约束 + `x-` escape hatch，
 `Audit.by-origin` / `origin-summary` 合并内存与 JSONL，`audit` 命令与 Kernel 注入；
 t/35 + t/40 + t/67 + t/37 共 +43 条断言。0.111.0 备注：Jupyter wrapper kernel（V-302 / ADR-0037 §8）——
 `tools/jupyter/` 用 ipykernel 基类接管 ZMQ，Raku 侧仍是一行一 JSON；

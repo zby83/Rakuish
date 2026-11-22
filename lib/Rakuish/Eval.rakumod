@@ -52,6 +52,7 @@ class Client is export {
     has Str  $.startup-err is rw = '';
     has %.restored is rw;          # 0.84：重启时的恢复摘要（空 = 没恢复）
     has Int  $!seq = 0;
+    has Int  $!generation = 0;     # 0.113.0：进程代际（判「这是不是当前那个」）
     has Bool $!in-request  = False;   # 正在等响应（只有这时才接管 SIGINT）
     has Bool $!interrupted = False;
     has Bool $.signal-armed is rw = False;
@@ -71,6 +72,8 @@ class Client is export {
 
     method start(Bool :$restore = False --> Nil) {
         self!arm-signal;
+        ++$!generation;
+        my Int $gen = $!generation;
         my @cmd = ($!raku,);
         @cmd.push("-I{$!lib.absolute}") if $!lib.defined && $!lib.d;
         @cmd.push('-e', 'use Rakuish::Eval::Server; serve-engine()');
@@ -101,7 +104,12 @@ class Client is export {
         # scheduled on thread N"（0.83 开发中实测），tap 的 on-error 把它接住。
         # 旧进程退出不能把新进程标成 dead，所以要比对象身份。
         my &on-end = -> $p {
-            $!alive = False if $!proc =:= $proc;
+            # 旧进程退出不能把新进程标成 dead —— 判据是**代际**，不是对象。
+            # 0.113.0 实测发现原来那行 `$!proc =:= $proc` 从 0.83 起就没生效：
+            # `=:=` 是「容器同一性」，两个变量各装一份引用永远为 False，
+            # 于是 `alive` 从来不会因为进程退出而翻假（崩溃全靠异常兜住）。
+            # 看门狗要读 `alive` 判空闲期死亡，这行必须真的对。
+            $!alive = False if $gen == $!generation;
             try { $ch.close };
             Nil
         };
@@ -230,7 +238,9 @@ class Client is export {
 
     # 一个请求 → 一个终帧。中间的 `tty` 帧由父进程执行后回 resume。
     method request(%req --> Hash) {
-        X::Rakuish::Eval::Dead.new(detail => '引擎未启动').throw unless $!alive;
+        # 0.113.0：`alive` 现在会因为进程退出而真的翻假（空闲期崩溃由看门狗
+        # 先发现），所以文案要覆盖两种情形：还没起过 / 起过但已经死了。
+        X::Rakuish::Eval::Dead.new(detail => '引擎未启动或已退出').throw unless $!alive;
         ++$!seq;
         %req<seq> = $!seq;
         $!interrupted = False;

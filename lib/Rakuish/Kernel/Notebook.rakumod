@@ -8,10 +8,18 @@ unit module Rakuish::Kernel::Notebook;
 #   · 语义仍然只在 Kernel / Session 里，不出现第二套求值逻辑。
 #
 # 线上形状（一行一个 JSON 对象；由 `serve()` 负责读写）：
-#   → {"op":"execute","code":"1+1","silent":false}
+#   → {"op":"execute","code":"1+1","silent":false,"id":"c1"}
+#   ← {"event":"busy","op":"execute","id":"c1"}          ← 0.113.0 主动推送
 #   ← {"op":"execute","ok":true,"code":0,"out":"","err":"",
 #      "display":{"content":"2","format":"text","formats":["text"],"meta":{...}},
-#      "execution_count":1,"cwd":"..."}
+#      "execution_count":1,"cwd":"...","id":"c1"}
+#   ← {"event":"idle","op":"execute","id":"c1","ms":12}  ← 0.113.0 主动推送
+#
+# 帧分两类，靠字段区分：**带 `op` 的是响应**，**带 `event` 的是推送**。
+# 推送是 0.113.0 加的（V-305）：`busy` / `idle` 包住每一格 execute，
+# `engine` 报引擎生死（dead / restart / interrupted / restart-failed）。
+# 一旦可能有推送插在中间，前端就不能再假设「下一行就是我的响应」——
+# 认领靠请求带的 `id`（原样回显）。
 #
 # 为什么 `display` 单独一份：`text` 是「终端直接打印什么」（含 Out[n] 标签、
 # 颜色），`display` 是「另一个前端拿什么去渲染」（零 ANSI、MIME 分档）。
@@ -32,7 +40,7 @@ use Rakuish::Incomplete;
 use JSON::Fast;
 
 # 与 META6.json 同步（t/51 守护）；只用于 kernel_info 的自我介绍。
-my constant KERNEL-VERSION = '0.112.0';
+my constant KERNEL-VERSION = '0.113.0';
 
 # ── 一条请求 → 一条响应（纯映射，可单测）──────────────────────────
 class Frontend is export {
@@ -56,6 +64,10 @@ class Frontend is export {
             }
         };
         %r<op> = $op unless %r<op>:exists;
+        # 0.113.0 / V-305：请求带 id 就原样回显 —— 一旦协议里出现
+        # **主动推送**帧（busy / idle / engine），一问一答的顺序就不再是
+        # 唯一线索，前端得靠 id 把响应认领回去。
+        %r<id> = %msg<id> if %msg<id>:exists;
         %r;
     }
 
@@ -157,9 +169,17 @@ class Frontend is export {
 }
 
 # ── 协议循环（唯一的 I/O 点）────────────────────────────────────────
+# 0.113.0 / V-305：写端从「主线程独享」变成「主线程 + 看门狗线程」，
+# 一帧必须整体落盘 —— 两条线程各写半行会让前端解析出一坨 JSON 碎片。
+my Lock $out-lock .= new;
+
 my sub emit(%h --> Nil) {
-    $*OUT.print(to-json(%h, :!pretty) ~ "\n");
-    $*OUT.flush;
+    $out-lock.protect: {
+        try {
+            $*OUT.print(to-json(%h, :!pretty) ~ "\n");
+            $*OUT.flush;
+        }
+    };
     Nil
 }
 
@@ -188,6 +208,10 @@ our sub serve(IO::Path :$lib --> Nil) is export {
     # 也不开 stream（引擎的 chunk 帧会写本进程的 stdout，即协议流）。
     $sess.set-color(False);
     $sess.set-display(True);
+    # 0.113.0 / V-305：引擎生死 → 一条 `event: engine` 帧。前端据此挂横幅、
+    # 提示「状态已丢失」；Jupyter 桥只转播**空闲期**死亡（执行中的那次
+    # 已经写在 execute 回复的 traceback 里了，重复播报是噪音）。
+    $sess.on-engine-event = -> %ev { emit %( event => 'engine', |%ev ) };
 
     my Str $rc-out = '';
     my Str $rc-err = '';
@@ -210,7 +234,42 @@ our sub serve(IO::Path :$lib --> Nil) is export {
     );
     my $front = Frontend.new(:kernel($kernel));
 
+    # 0.113.0 / V-305：空闲期死亡的推送。
+    #
+    # 主循环阻塞在 `$*IN.get` 上 —— 引擎死在没有请求的那一刻，前端要等到
+    # 下一条输入才知道（而那时它已经自动重启，前端看到的是「刚跑就失败」）。
+    # 用一条独立的 OS 线程每 250ms 读一次 `alive`：读一个 Bool 的代价可以
+    # 忽略，且它不占用调度器线程池（`Thread.start` 而不是 `start`）。
+    #
+    # `$busy` 的意义：执行中死亡由 `!revive` 负责报告（kind=restart），
+    # 看门狗这时再喊一声「死了」只会让前端闪两条横幅。
+    my Bool $stopping = False;
+    my Bool $busy     = False;
+    my Bool $noted    = False;
+    Thread.start(name => 'rakuish-engine-watch', {
+        loop {
+            sleep 0.25;
+            last if $stopping;
+            my Bool $alive = True;
+            try { $alive = ?$engine.alive };
+            if $alive {
+                $noted = False;
+                next;
+            }
+            next if $busy || $noted;
+            $noted = True;
+            emit %( event => 'engine', kind => 'dead', alive => False,
+                    reason => '引擎进程在空闲时退出（下一条输入会自动重启）' );
+        }
+    });
+
+    # 引擎 pid 也写进 ready：调试与「前端想自己重启它」都得有句柄。
+    # 注意 `Proc::Async.pid` 给的是 **Promise**（不是 Int），必须 `.result`。
+    my Int $ep = 0;
+    try { $ep = $engine.proc.pid.result.Int if $engine.proc.defined };
+
     emit %( event => 'ready', language => 'raku', pid => $*PID,
+            engine_pid => $ep,
             cwd => $sess.sys.cwd.Str,
             version => KERNEL-VERSION,
             startup_out => $rc-out, startup_err => $rc-err );
@@ -220,12 +279,36 @@ our sub serve(IO::Path :$lib --> Nil) is export {
         last unless $line.defined;
         next unless $line.trim.chars;
         my $msg = try { from-json($line) };
-        my %rep = ($msg.defined && $msg ~~ Hash)
-            ?? $front.handle($msg)
+        my Bool $good = so ($msg.defined && $msg ~~ Hash);
+        my %req = $good ?? $msg.Hash !! %( op => '' );
+
+        my Str $op = (%req<op> // '').Str;
+        # busy / idle 只包 execute：补全与 inspect 是**按键**触发的，
+        # 每敲一个字符都播一次忙会让状态栏闪成噪音（Jupyter 也这么划）。
+        my Bool $exec = $op eq 'execute';
+        my %extra = %req<id>:exists ?? %( id => %req<id> ) !! %();
+        my $t0 = now;
+
+        if $exec {
+            $busy = True;
+            emit %( event => 'busy', op => $op, |%extra );
+        }
+
+        my %rep = $good
+            ?? $front.handle(%req)
             !! %( ok => False, error => '请求不是 JSON 对象', op => '' );
+
+        $busy = False if $exec;
         emit(%rep);
+        # idle 在回复**之后**：Jupyter 的次序也是 busy → 输出 → reply → idle，
+        # 前端看到 idle 就知道这一格彻底结束了，可以解锁输入。
+        if $exec {
+            emit %( event => 'idle', op => $op,
+                    ms => ((now - $t0) * 1000).Int, |%extra );
+        }
         last if (%rep<op> // '') eq 'shutdown';
     }
+    $stopping = True;
     try { $engine.shutdown };
     Nil;
 }
