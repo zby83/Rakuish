@@ -1,6 +1,6 @@
 # Rakuish 交接文档
 
-- **版本**：`0.110.0`（API v3）
+- **版本**：`0.111.0`（API v3）
 - **日期**：2026-11-23
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → ~~ADR-0002（Agent 服务，**已撤销**）~~ → [`docs/ADR-0019-local-full-privilege-shell.md`](docs/ADR-0019-local-full-privilege-shell.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
@@ -31,8 +31,8 @@ raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # Linux / WSL 全套（首选入口）
 bash tools/ci.sh             # 平台无关 CI 入口 → tmp/ci-report.txt
 zef install . --force-install
-rakuish --version            # 0.110.0
-git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.110.0
+rakuish --version            # 0.111.0
+git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.111.0
 ```
 
 无 TTY 的构建机：`Terminal::API` 上游测试会中断 `zef install .`，按
@@ -40,14 +40,14 @@ git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.110.0
 
 | 项 | 当前值 |
 |---|---|
-| Windows 测试 | 61 个文件 / 2748 条断言（t/43 在该平台 skip 12 条，t/56 / t/59 整段 skip）+ `console=pass` |
-| Linux 测试 | WSL `bash tools/run-all.sh` 61 文件，`not ok` = 0、问题总数 0（t/56 / t/59 真 PTY 全绿） |
+| Windows 测试 | 62 个文件 / 2772 条断言（t/43 在该平台 skip 12 条，t/56 / t/59 整段 skip）+ `console=pass` |
+| Linux 测试 | WSL `bash tools/run-all.sh` 62 文件，`not ok` = 0、问题总数 0（t/56 / t/59 真 PTY 全绿） |
 | `META6.api` | 3 |
 | 模块 provides | 42 |
 | 入口 | `bin/rakuish`（唯一） |
 | 可选依赖 | `DB::DuckDB`、`DB::SQLite` |
 | 核心依赖 | `JSON::Fast`、`Terminal::LineEditor`、`Terminal::API` |
-| 最新 tag | `v0.110.0`（展示层 HTML 与 MIME 分档 V-301：`Display::Bundle` 增加 `html`，`Table.to-html` + 统一转义，`to-mime` 一次给齐 `text/plain`·`text/markdown`·`text/html`·`application/json`；notebook 的 `display.mime` 用它，`to-hash(:mime)` 默认关。0.109.0 是 Notebook 协议层 V-300 / ADR-0037） |
+| 最新 tag | `v0.111.0`（Jupyter wrapper kernel V-302 / ADR-0037 §8：`tools/jupyter/` 用 ipykernel 接管 ZMQ/HMAC/心跳，Raku 侧仍是一行一 JSON；MIME 直接转发 `display.mime`（json 档 json.loads），格号用会话口径；shutdown 走 control，不虚报 debugger；t/66 24 条 + smoke.py 真内核冒烟。0.110.0 是展示层 HTML / MIME 分档 V-301） |
 | CI | `tools/ci.sh` 双平台实测；**云端自动触发未启用**（`docs/CI.md`） |
 
 **安装时如果 precomp 或 `rakuish.exe` 被锁**：先结束残留 `rakuish` / `rakudo`

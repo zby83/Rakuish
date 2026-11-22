@@ -109,3 +109,22 @@ v1 的 `display` 只有 `text / markdown / json`。加 `text/html` 时守住了�
   实测本机可行（Chrome 约 1 s/张，中文字体正常），但 WSL 侧没有渲染器，
   且 `Display` 的契约是纯函数 —— 放进这里会破坏契约。将来做导出命令时，
   路径应是「HTML → 渲染器 → PNG」，HTML 这一半已经现成。
+
+## 8. 0.111.0：传输层按 wrapper kernel 落地
+
+0.109 的边界写的是「传输层不在本版」。0.111 补上了，但走的是**官方 wrapper
+kernel**而不是自己实现 ZMQ：Python 侧继承 `ipykernel.kernelbase.Kernel`，
+ZMQ / HMAC / heartbeat 全由基类接，Raku 侧的一行一 JSON 协议保持不变。
+这样 ADR 一开始画的「传输与语义分离」才真正闭环：换传输不碰 Kernel。
+
+实施时相对原设计的三处修正：
+
+| 原设计 | 实际实现 | 原因 |
+|---|---|---|
+| Python 侧 `_mime()` 手写映射 | 直接转发 `display.mime` | 0.110 已给齐四档；再写一套会漂移 |
+| `execution_count` 二选一 | 用桥返回的会话格号 | 基类递增会把失败格算进去 |
+| `kernel.json` 里 `interrupt_mode: signal` | 改成 `message` | 我们的中断是杀引擎重启，不能假装无损 |
+
+验收方式是 `tools/jupyter/smoke.py`：用 `BlockingKernelClient` 起真实内核，
+不依赖浏览器就能验证 shell / iopub / control 三条通道。t/66 只锁静态口径，
+端到端不进双平台测试套件——WSL 侧没有 ipykernel，塞进去会让 CI 假失败。

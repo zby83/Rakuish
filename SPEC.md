@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.110.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.111.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -2145,6 +2145,37 @@ POSIX/Windows 同一 API，不引入模块）：
   「导出动作」，与 `Display` 的纯函数约束冲突（ADR-0037 §7 记录了代价）。
 - **测试**：t/38（95 条，含转义 / pick / mime / 默认不带 mime）+ t/65（60 条，
   含 notebook `display.mime` 的四档与表格 HTML）。
+
+---
+
+## 3.42 Jupyter wrapper kernel（V-302，0.111.0）
+
+**V-302**：传输层落地。`ipykernel.kernelbase.Kernel` 的子类负责 ZMQ 五通道、
+HMAC 与心跳；`tools/jupyter/` 只写「消息翻译」，Raku 侧一行一 JSON 的
+`bin/rakuish-notebook` 是 0.109 就做好的，本版不改它的语义。
+
+- **不重写 MIME**：0.110 的 `display.mime` 已经给齐四档，Python 侧直接转发；
+  唯一转换是 `application/json` —— 线上值是 JSON **字符串**，Jupyter 要对象，
+  所以必须 `json.loads`。原先设计稿里的 `_mime()` 删掉，避免两套规则漂移。
+- **格号口径**：`execution_count` 取桥返回的值，不让 ipykernel 自行递增 ——
+  否则失败格会计号，与 `In[n]` / `Out[n]` 不一致（t/65 的既有契约）。
+- **通道分工**：execute / complete / inspect / is_complete 走 shell；
+  `shutdown_request` / `shutdown_reply` 走 **control**（实测，读错通道会超时）。
+  stdout / stderr 是 iopub `stream`，结果是 `execute_result`，二者分开。
+- **能力如实**：ipykernel 7 在 debugpy 存在时会虚报 `debugger`，还默认报
+  `kernel subshells`；覆盖 `kernel_info` 清空 `supported_features`。
+  kernelspec 用 `interrupt_mode: "message"`，不声称无损中断（重启会丢会话）。
+- **首帧握手**：wrapper 启动桥后先读 `event:ready`，用它带回来的 version/banner
+  填 `kernel_info`；首帧不是 ready 就直接报错，不假装内核可用。
+- **安装与验证**：`python tools/jupyter/install_kernel.py` 把 wrapper 包与
+  kernel.json 装进 Jupyter 用户目录；`python tools/jupyter/smoke.py` 用
+  `BlockingKernelClient` 起真内核，覆盖值 / stdout / 跨格状态 / 错误 /
+  complete / inspect / is_complete / shutdown（无需浏览器）。
+- **边界**：无流式输出（cell 结束才一次性回 `out`）；`input()` 与 `! --tty`
+  不支持；中断会丢状态；不提供 debugger，也不自带前端（JupyterLab / Notebook
+  由用户侧安装）。WebSocket 自写前端是另一条路线，不共享传输层。
+- **测试**：t/66（24 条）守护 Python 文件、语法可编译与关键口径不漂；
+  端到端由 smoke 脚本手工验证（依赖 ipykernel，不进双平台 t/ 套件）。
 
 ---
 

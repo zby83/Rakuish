@@ -1,10 +1,10 @@
-# ADR 决策索引（0.110.0）
+# ADR 决策索引（0.111.0）
 
 > **本文件是仓库内 37 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
 > 逐条理由看各 ADR 原文。资料库另有一篇《Rakuish 0.80.0 状态与决策索引》，
 > 它是外部分析文档，**不作为仓库真值源**。
 >
-> 更新：2026-11-23 · 版本：0.110.0 · 条目数：37
+> 更新：2026-11-23 · 版本：0.111.0 · 条目数：37
 
 ## 1. 决策总表
 
@@ -46,7 +46,7 @@
 | [0034](ADR-0034-interaction-handfeel.md) | 交互手感层：建议/菜单/错误态/模糊/Ctrl-R | 0.100.0 | **Accepted** | 渲染管线「词法→语义标记→灰字建议」压在 `visible-input-field-string` 单点（宽度不变式不动）；ShiftTab 菜单打印后重画 prompt；Ctrl-R 循环历史检索（鱼式模态搜索推迟，需拥有输入循环）；补全前缀优先、零命中子序列回退 |
 | [0035](ADR-0035-handfeel-followups.md) | 手感后续：逐词接受/建议来源/In·Out 引用/名字精确判定 | 0.101.0 | **Accepted** | ADR-0034 §4 五项后续落地四项：`Alt-→` 逐词接受、补全候选做灰字建议（历史优先+缓存）、`In[`/`Out[` 引用补全、引擎侧名字判定消除 listop 误标；第五项（鱼式模态+Tab-Tab）仍推迟 |
 | [0036](ADR-0036-input-loop-ownership.md) | 输入循环自研评估：成本 / 触发条件 / 决策 | 0.101.0 | **Accepted（暂不实施）** | "输入循环"= 上游 `read-input` 的 `react whenever` 分发链（词法闭包不可从外部改）；三路线对比（fork / 推上游 / 近似体验），决策维持 ③；重开 ① 的五步清单与三个触发条件钉死，不许当补丁做 |
-| [0037](ADR-0037-notebook-frontend.md) | Notebook 前端：协议层先于传输层 | 0.109.0 | **协议层 Accepted / 传输层未实施** | `Frontend.handle(%msg) → %reply` 与 ZMQ 解耦；`text`（含 Out[n]）与 `display`（MIME 分档）分开，引擎仅按 `display:true` 计算；complete 走整行替换（cursor_start=0）；inspect 复用 `名字?`；v1 不做流式/stdin/tty/富媒体 |
+| [0037](ADR-0037-notebook-frontend.md) | Notebook 前端：协议层先于传输层 | 0.111.0 | **Accepted（协议层 0.109 / 传输层 0.111）** | `Frontend.handle(%msg) → %reply` 与 ZMQ 解耦；`text`（含 Out[n]）与 `display`（MIME 分档）分开，引擎仅按 `display:true` 计算；complete 走整行替换（cursor_start=0）；inspect 复用 `名字?`；v1 不做流式/stdin/tty/富媒体 |
 
 ## 2. 决策演变链
 
@@ -88,6 +88,7 @@
 | 0.108.0 | 「现在有什么 / 刚才跑了什么」查不到 | 会话自省与重跑（V-299） | `who` / `whos` 直读 `%!state` / `@!decls`；`名字?` 接 `doc`（`$x?` 给类型+值摘要，`Box?` 靠重放声明取类型对象）；`rerun [n]` 走真实 `eval-line`，生成新 `Out[n]` 而自身不记历史；prelude 从「只重放 use」扩到「重放全部声明」，顺带修好本会话 class 的 `.<Tab>` |
 | 0.109.0 | 接 Jupyter 要改哪里 | Notebook 协议层（V-300 / ADR-0037） | `Rakuish::Kernel::Notebook` + `bin/rakuish-notebook`（一行一 JSON）；`Result.bundle` 承载 MIME 分档，只有请求 `display:true` 才算；Server/Client/Proxy 增加 `inspect`（复用 `名字?`）；新增 t/65 50 条断言，含真实子进程的 ready / 行协议冒烟 |
 | 0.110.0 | 结果只能给文本 / markdown | 展示层 HTML 与 MIME 分档（V-301） | `Display::Bundle` 增加 `html`，`Table.to-html` + 统一转义；`to-mime` 一次给齐 `text/plain`·`text/markdown`·`text/html`·`application/json`，notebook 的 `display.mime` 用它；`to-hash(:mime)` 默认关，TTY 不付成本；PNG 不做文件（ADR-0037 §7） |
+| 0.111.0 | Jupyter 前端接不上 | Jupyter wrapper kernel（V-302 / ADR-0037 §8） | `tools/jupyter/` 用 ipykernel 基类接管 ZMQ/HMAC/心跳，Raku 侧仍是一行一 JSON；MIME 直接转发 `display.mime`（json 档需 json.loads），格号用会话口径；shutdown 走 control 通道，能力不虚报；t/66 24 条 + smoke.py 真内核冒烟 |
 
 ## 3. 一次「品类变更」的补登记（0.80.1）
 

@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**0.110.0**（API v3）
+适用版本：**0.111.0**（API v3）
 
 本文是使用手册；规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
 [`HANDOFF.md`](../HANDOFF.md)。Rakuish 不是 bash 兼容层：**命令是 Raku，
@@ -85,6 +85,35 @@ echo '{"op":"execute","code":"1+1"}' | rakuish-notebook
 MIME 表（`text/plain` / `text/markdown` / `text/html` / `application/json`）——
 前端按自己会渲染的类型挑一个即可。`! --tty`、后台作业、`input()` 在 notebook
 里不可用（没有终端），错误会如实返回。
+
+### Jupyter kernel（0.111 / V-302）
+
+`tools/jupyter/` 是一个 **ipykernel wrapper**：继承 `ipykernel.kernelbase.Kernel`，
+ZMQ 五通道、HMAC 签名与 heartbeat 全由基类负责；wrapper 只把 Jupyter 的消息
+翻译成 `rakuish-notebook` 的一行一 JSON，再把 `display.mime` 原样交给 Jupyter。
+
+```bash
+python -m pip install ipykernel jupyter_client
+python tools/jupyter/install_kernel.py
+python tools/jupyter/smoke.py     # BlockingKernelClient 端到端自检
+jupyter lab
+```
+
+安装脚本把 wrapper 包和 `kernel.json` 放到 Jupyter 用户目录，因此不用改全局
+PYTHONPATH。源码树开发时可用
+`install_kernel.py --bridge "raku -Ilib bin/rakuish-notebook"` 指向未安装的桥。
+
+| 事项 | 实现 |
+|---|---|
+| MIME | 直接转发 `display.mime` 四档；`application/json` 从字符串解成对象 |
+| 格号 | 用桥返回的 `execution_count`，失败格不占号；不让 ipykernel 自己递增 |
+| 通道 | execute/complete/inspect/is_complete 走 shell；shutdown 走 control |
+| 输出 | stdout/stderr → iopub `stream`；值 → `execute_result` |
+| 能力 | 清空 `supported_features`（不虚报 debugger / subshells） |
+
+边界：没有流式输出（cell 结束才一次性回 `out`），`input()` 与 `! --tty` 不可用；
+中断等于杀引擎重启、**会丢会话状态**，所以 kernelspec 用
+`interrupt_mode: "message"`。没有自带前端——JupyterLab / Notebook 由用户安装。
 
 **启动参数必须在 shell 里传给 `rakuish`**；REPL 内敲 `--help` 是 Raku 的 `--`
 运算符，不是启动参数。

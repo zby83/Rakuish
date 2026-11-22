@@ -41,7 +41,7 @@ TTY 后台作业 API 见 [`docs/ADR-0031-job-control-api.md`](docs/ADR-0031-job-
 > **最新复核见 [`docs/AUDIT-2026-11-18.md`](docs/AUDIT-2026-11-18.md)**（真机 + SPEC 审计，0.101.1 / 0.101.2；前次为 [`docs/AUDIT-2026-11-17.md`](docs/AUDIT-2026-11-17.md)），
 > **完整使用手册见 [`docs/MANUAL.md`](docs/MANUAL.md)**。
 
-当前版本：**`0.110.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.111.0`**（以 `META6.json` 为准，`api = 3`）。
 本地复核：`bash tools/ci.sh`（套件 + 真终端两层，报告 `tmp/ci-report.txt`）；
 云端 CI 自动触发未启用，见 [`docs/CI.md`](docs/CI.md)。
 
@@ -72,9 +72,24 @@ raku bin/rakuish foo.raku a b         # 跑 Raku 脚本（已预加载 DSL）
 raku bin/rakuish-notebook              # notebook 协议入口（一行一 JSON，0.109）
 ```
 
-`rakuish-notebook` 不接 ZMQ：它只说「一行请求 / 一行响应」，传输（Jupyter 的
-ZMQ 桥）留给外部进程。这样语义只有一套，前端可以换。协议见
+`rakuish-notebook` 不接 ZMQ：它只说「一行请求 / 一行响应」，传输留给外部进程。
+这样语义只有一套，前端可以换。协议见
 [`docs/ADR-0037-notebook-frontend.md`](docs/ADR-0037-notebook-frontend.md)。
+
+### 在 Jupyter 里用（0.111）
+
+Python 侧只需要 `ipykernel`（Jupyter 自带），ZMQ / HMAC / 心跳由它的基类处理：
+
+```bash
+python -m pip install ipykernel jupyter_client
+python tools/jupyter/install_kernel.py     # 装 kernelspec 到用户目录
+python tools/jupyter/smoke.py              # 端到端自检（不需要浏览器）
+jupyter lab                                # 或 jupyter console --kernel rakuish
+```
+
+源码树开发时可指定桥命令：
+`python tools/jupyter/install_kernel.py --bridge "raku -Ilib bin/rakuish-notebook"`。
+中断会杀掉求值引擎并丢会话状态，内核不声称 debugger；详见 MANUAL。
 
 ### REPL 输入只有两类
 
