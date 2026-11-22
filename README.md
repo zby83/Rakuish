@@ -41,7 +41,7 @@ TTY 后台作业 API 见 [`docs/ADR-0031-job-control-api.md`](docs/ADR-0031-job-
 > **最新复核见 [`docs/AUDIT-2026-11-18.md`](docs/AUDIT-2026-11-18.md)**（真机 + SPEC 审计，0.101.1 / 0.101.2；前次为 [`docs/AUDIT-2026-11-17.md`](docs/AUDIT-2026-11-17.md)），
 > **完整使用手册见 [`docs/MANUAL.md`](docs/MANUAL.md)**。
 
-当前版本：**`0.109.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.110.0`**（以 `META6.json` 为准，`api = 3`）。
 本地复核：`bash tools/ci.sh`（套件 + 真终端两层，报告 `tmp/ci-report.txt`）；
 云端 CI 自动触发未启用，见 [`docs/CI.md`](docs/CI.md)。
 
@@ -439,7 +439,7 @@ ls **/*.rakumod
 
 `Table` 支持 `where` / `get` / `select` / `sort-by` / `first` / `last` /
 `limit` / `offset` / `each` / `count` / `sum` / `mean` / `min` / `max` /
-`distinct` / `join` / `schema` / `column-type` / `to-text` / `to-json` / `to-markdown`；
+`distinct` / `join` / `schema` / `column-type` / `to-text` / `to-json` / `to-markdown` / `to-html`；
 它是真 Hash 行，不是文本表格。
 
 类型由首行推断（`int` / `num` / `str` / `bool` / `datetime` / `list` / `map` / `any`），
@@ -801,7 +801,7 @@ lib/Rakuish/
   REPL/Introspect.rakumod   doc 的对象内省（纯函数、零 EVAL，0.75 / ADR-0012)
   Kernel.rakumod       前端唯一入口：Request / Policy / execute（0.76，ADR-0013）；
                        op 通道 + present/bundle（0.78）
-  Display.rakumod      内容级展示包：text / markdown / json + 协商（0.78，ADR-0016）
+  Display.rakumod      内容级展示包：text / markdown / html / json + 协商（0.78/0.110）
   Sys/Console.rakumod  Windows 控制台码页收口（0.76.1，ADR-0014）
   REPL/Session.rakumod REPL 会话：求值、续行、渲染、`_`/`Out`、声明持久、配置/hooks
   REPL/Shell.rakumod   日常命令薄层（cd/ls/cat/rm/...，只翻译成 Sys 调用）；

@@ -50,10 +50,14 @@ for %cases.keys.sort -> $k {
     is $b.available[0], 'text', "$k 至少可用 text";
 }
 
-# 表格类：markdown + json 都可用；两列标题必须在 markdown 里出现。
+# 表格类：markdown + html + json 都可用；两列标题必须在 markdown 里出现。
 my $tb = bundle-from(R(:value($table)));
 ok $tb.has('markdown'), 'table 提供 markdown';
+ok $tb.has('html'), 'table 提供 html（0.110.0）';
 ok $tb.has('json'), 'table 提供 json';
+ok $tb.html.contains('<th'), 'html 有表头单元格';
+ok $tb.html.contains('</table>'), 'html 是完整 table';
+nok $tb.html.contains('Out['), 'html 不带终端装饰';
 ok $tb.markdown.contains('| n | name |'), 'markdown 有表头（列序按 Table 的规范序）';
 is $tb.json.elems, 2, 'json 是行数组（不是 Result 外壳）';
 nok $tb.json[0]<ok>:exists, 'json 不含 ok/code 这类外壳字段';
@@ -69,18 +73,40 @@ is $er.text, 'boom', '错误 text 去空白';
 nok $er.has('markdown'), '错误不提供 markdown';
 is $er.meta<code>, 3, '错误保留 code';
 
+# ── 一·五、HTML 与 MIME 分档（0.110.0 / V-301）──────────────────────
+# 错误也要能上网页：唯一要求是**转义**，不能让用户内容变成标签。
+my $esc = bundle-from(R(:!ok, :code(1), :err('bad <x> & "q"')));
+like $esc.html, /'&lt;x&gt;'/, '错误 HTML 转义尖括号';
+like $esc.html, /'&amp;'/, '错误 HTML 转义 &';
+like $esc.html, /'&quot;q&quot;'/, '错误 HTML 转义引号';
+ok $esc.html.contains('<pre'), '错误用 pre 块';
+nok $esc.has('markdown'), '错误仍不提供 markdown';
+
+my $shtml = bundle-from(R(:value(42))).html;
+ok $shtml.contains('<pre'), '标量用 pre 块';
+
+my %mime = $tb.to-mime;
+is %mime.keys.elems, 4, 'table 的 MIME 有 4 档';
+ok %mime<text/plain>.defined, 'MIME 键是 text/plain（不是带引号的）';
+ok %mime<text/html>.contains('<table'), 'MIME 里的 text/html 是真表格';
+ok %mime<application/json>.starts-with('['), 'application/json 是 JSON 文本';
+nok $tb.to-hash.keys.first({ $_ eq 'mime' }).defined, '默认 to-hash 不带 mime（TTY 不付体积）';
+ok $tb.to-hash(:mime)<mime><text/html>, ':mime 时才附全部分档';
+
 # ── 二、协商与降级 ───────────────────────────────────────────────────
 is $tb.pick(['markdown', 'text']), 'markdown', '按客户端偏好顺序挑';
-is $tb.pick(['html', 'markdown']), 'markdown', '跳过不支持的格式';
+is $tb.pick(['html', 'markdown']), 'html', 'html 与 markdown 都在时按给定偏好';
+is $tb.pick(['application/x-foo', 'json']), 'json', '不认识的格式跳过';
 is $sc.pick(['markdown', 'text']), 'text', '标量降级到 text';
 is $sc.render('markdown'), $sc.text, 'render 未知/缺失格式回退 text（不抛）';
 is $tb.render('json').substr(0, 1), '[', 'render json 是 JSON 文本';
-ok $tb.render('html').chars > 0, 'render 完全不认识的格式也给 text';
+ok $tb.render('html').contains('<table'), 'render html 是真标签（不是 text）';
+is $tb.render('application/x-foo'), $tb.text, '完全不认识的格式仍回退 text';
 
 my %wire = $tb.to-hash(:format<markdown>);
 is %wire<format>, 'markdown', 'wire 里 format 说明实际格式';
 is %wire<content>, $tb.markdown, 'wire 的 content 就是选中那份';
-ok %wire<formats>.elems == 3, 'wire 列出所有可用格式';
+ok %wire<formats>.elems == 4, 'wire 列出所有可用格式（text/markdown/html/json）';
 
 my %wire2 = $sc.to-hash(:format<markdown>);
 is %wire2<format>, 'text', '降级时 format 如实写 text';
@@ -109,7 +135,7 @@ is %ph<content>, '42', 'present 内容正确';
 my $cap = $kb.execute(Request.new(
     :kind<op>, :payload(%(op => 'capabilities'))));
 ok $cap.ok, 'op 通道：capabilities 可用';
-ok $cap.value<formats>.elems == 3, 'capabilities 报送格式';
+ok $cap.value<formats>.elems == 4, 'capabilities 报送格式（含 html）';
 ok $cap.value<kinds>.elems == 9, 'capabilities 报送 kind';
 ok $cap.value<ops>.first({ $_ eq 'capabilities' }).defined,
     'capabilities 在 ops 清单里';

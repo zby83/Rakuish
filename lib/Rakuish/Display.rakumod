@@ -24,17 +24,32 @@ use Rakuish::Data::Stream;
 # 刻意**不**包含终端装饰（`Out[n]`、颜色、分页）——那是前端的事。
 
 # 可用的格式，按「信息量递增」排列。text 永远在。
-my constant FORMATS = < text markdown json >;
+# 0.110.0：加 `html` —— notebook / Jupyter 的 `text/html`，也是「导出成网页」
+# 时的正文。它和 markdown 是并列的两条渲染路径，不是谁的降级。
+my constant FORMATS = < text markdown html json >;
+
+# 转义只有 Table 那一份实现（csv-cell 同一个模式：纯函数，可在类型对象上调用）。
+my sub esc($v --> Str) { Rakuish::Data::Table.html-escape($v) }
+
+# 纯文本块：保留换行与空白，前端不必再判断「这段该不该 pre」。
+my sub pre-block(Str $text, Str :$class = '' --> Str) {
+    my Str $cls = $class.chars ?? ' class="' ~ $class ~ '"' !! '';
+    '<pre' ~ $cls ~ ' style="margin:0;font:13px/1.45 '
+        ~ 'ui-monospace,SFMono-Regular,Consolas,monospace;white-space:pre-wrap">'
+        ~ esc($text) ~ '</pre>';
+}
 
 class Bundle is export {
     has Str $.text is required;     # 必有，零 ANSI
     has Str $.markdown = '';        # '' 表示不提供
+    has Str $.html = '';            # 0.110.0：text/html（同样 '' = 不提供）
     has     @.json;                 # 空表示不提供（结构化内容，不是 Result 外壳）
     has     %.meta;                 # kind / ok / code / op / rows / truncated
 
     method available(--> List) {
         my @a = 'text';
         @a.push('markdown') if $!markdown.chars;
+        @a.push('html')     if $!html.chars;
         @a.push('json')     if @!json.elems;
         @a.List;
     }
@@ -42,7 +57,8 @@ class Bundle is export {
     method has(Str $fmt --> Bool) {
         my Str $f = $fmt.lc;
         return $!markdown.chars > 0 if $f eq 'markdown' || $f eq 'md';
-        return @!json.elems > 0     if $f eq 'json';
+        return $!html.chars     > 0 if $f eq 'html';
+        return @!json.elems     > 0 if $f eq 'json';
         return True                 if $f eq 'text' || $f eq 'txt' || $f eq 'plain';
         False;
     }
@@ -53,6 +69,7 @@ class Bundle is export {
         for @accepts -> $want {
             my Str $f = $want.Str.lc;
             return 'markdown' if ($f eq 'markdown' || $f eq 'md') && $!markdown.chars;
+            return 'html'     if $f eq 'html' && $!html.chars;
             return 'json'     if $f eq 'json' && @!json.elems;
             return 'text'     if $f eq 'text' || $f eq 'txt' || $f eq 'plain';
         }
@@ -62,21 +79,39 @@ class Bundle is export {
     method render(Str $fmt = 'text' --> Str) {
         my Str $f = $fmt.lc;
         return $!markdown if ($f eq 'markdown' || $f eq 'md') && $!markdown.chars;
+        return $!html     if $f eq 'html' && $!html.chars;
         return to-json(@!json.Array, :!pretty) if $f eq 'json' && @!json.elems;
         # 未知或不可用：降级到 text（不是抛异常 —— 展示层不该让调用方崩）。
         $!text;
+    }
+
+    # 一次给齐所有可用 MIME（0.110.0）。Jupyter 的 `execute_result` 就是这样：
+    # 前端按自己会渲染的类型挑，而不是让内核猜一个。`text/plain` 永远在。
+    method to-mime(--> Hash) {
+        my %m;
+        # 键必须用花括号：`%m<"text/plain">` 会把引号当成键名的一部分（实测），
+        # 序列化出来是 `"\"text/plain\""`，前端一个 MIME 都对不上。
+        %m{'text/plain'} = $!text;
+        %m{'text/markdown'} = $!markdown if $!markdown.chars;
+        %m{'text/html'}     = $!html     if $!html.chars;
+        %m{'application/json'} = to-json(@!json.Array, :!pretty) if @!json.elems;
+        %m;
     }
 
     # 线上/跨进程表示。只带**实际选中**的那一份，避免把三种格式都塞进响应。
     #
     # 字段叫 `content` 而不是 `text`：当 format 是 markdown 时，内容不是纯文本。
     # 让字段名跟着格式走会逼客户端先判断再取值，容易把 markdown 当纯文本渲染。
-    method to-hash(Str :$format = 'text' --> Hash) {
+    #
+    # `:mime=True` 时再附一份 `mime` 哈希（全部分档）—— 只有 notebook 需要；
+    # TTY / Kernel.present 不传，响应体积与 0.109 一致。
+    method to-hash(Str :$format = 'text', Bool :$mime = False --> Hash) {
         my Str $picked = self.pick([$format]);
         my %h = content => self.render($picked),
                 format  => $picked,
                 formats => self.available,
                 meta    => %!meta.Hash;
+        %h<mime> = self.to-mime if $mime;
         %h;
     }
 }
@@ -91,12 +126,14 @@ our sub bundle-from(Result $r, Int :$max-rows = 200 --> Bundle) is export {
     unless $r.ok {
         my Str $t = $r.err.chars ?? $r.err.trim
                   !! ($r.out.chars ?? $r.out.trim !! '（失败，无错误信息）');
-        return Bundle.new(:text($t), :meta(%(%meta, kind => 'error')));
+        return Bundle.new(:text($t), :html(pre-block($t, :class<err>)),
+                           :meta(%(%meta, kind => 'error')));
     }
 
     # ② 命令自带的 stdout 就是它的展示形式（ls / cat / help / doc …）。
     if $r.out.chars {
-        return Bundle.new(:text($r.out.chomp), :meta(%(%meta, kind => 'text')));
+        return Bundle.new(:text($r.out.chomp), :html(pre-block($r.out.chomp)),
+                           :meta(%(%meta, kind => 'text')));
     }
 
     my $v = $r.value;
@@ -114,6 +151,7 @@ our sub bundle-from(Result $r, Int :$max-rows = 200 --> Bundle) is export {
         return Bundle.new(
             :text($v.to-text(:$max-rows)),
             :markdown($v.to-markdown(:$max-rows)),
+            :html($v.to-html(:$max-rows)),
             :json($v.rows.Array),
             :meta(%m),
         );
@@ -128,6 +166,7 @@ our sub bundle-from(Result $r, Int :$max-rows = 200 --> Bundle) is export {
         return Bundle.new(
             :text($t.to-text(:$max-rows)),
             :markdown($t.to-markdown(:$max-rows)),
+            :html($t.to-html(:$max-rows)),
             :json($v.Array),
             :meta(%m),
         );
@@ -139,6 +178,8 @@ our sub bundle-from(Result $r, Int :$max-rows = 200 --> Bundle) is export {
         return Bundle.new(
             :text(@names.join("\n")),
             :markdown(@names.map({ "- $_" }).join("\n")),
+            :html('<ul style="margin:0;padding-left:1.4em">'
+                  ~ @names.map({ '<li>' ~ esc($_) ~ '</li>' }).join ~ '</ul>'),
             :json(@names),
             :meta(%(%meta, kind => 'paths', rows => @names.elems)),
         );
@@ -150,6 +191,8 @@ our sub bundle-from(Result $r, Int :$max-rows = 200 --> Bundle) is export {
         return Bundle.new(
             :text(@items.join("\n")),
             :markdown(@items.map({ "- $_" }).join("\n")),
+            :html('<ul style="margin:0;padding-left:1.4em">'
+                  ~ @items.map({ '<li>' ~ esc($_) ~ '</li>' }).join ~ '</ul>'),
             :json(@items),
             :meta(%(%meta, kind => 'rows', rows => @items.elems)),
         );
@@ -161,8 +204,14 @@ our sub bundle-from(Result $r, Int :$max-rows = 200 --> Bundle) is export {
         my Str $text = @keys.map({ "{$_.Str}={$v{$_}}" }).join("\n");
         my Str $md = "| key | value |\n| --- | --- |\n"
                    ~ @keys.map({ "| {$_.Str} | {$v{$_}} |" }).join("\n");
+        # 单条记录：转成两列的表再走 Table 的 HTML，别在这里手拼第三遍。
+        my $rt = Rakuish::Data::Table.new(
+            :columns<key value>,
+            :rows(@keys.map({ %(key => $_.Str,
+                               value => $v{$_}.defined ?? $v{$_}.Str !! '') })));
         return Bundle.new(
             :text($text), :markdown($md),
+            :html($rt.to-html),
             :json([$v.Hash]),
             :meta(%(%meta, kind => 'record', rows => 1)),
         );
@@ -172,6 +221,7 @@ our sub bundle-from(Result $r, Int :$max-rows = 200 --> Bundle) is export {
     if $v.defined {
         return Bundle.new(
             :text($v.Str),
+            :html(pre-block($v.Str)),
             :json([$v]),
             :meta(%(%meta, kind => 'scalar')),
         );
@@ -189,6 +239,7 @@ our sub capabilities(--> Hash) is export {
         kinds   => < error text table records paths rows record scalar empty >.List,
         notes   => %(
             markdown => '表格类内容（table / records）原生提供；其余降级为 text',
+            html     => '表格 / 列表 / 文本块都是真标签（0.110.0）；错误与标量给 <pre>',
             json     => '结构化内容本身（不是 Result 外壳）；标量为单元素数组',
             text     => '必有，零 ANSI，任何前端都能显示',
         ),

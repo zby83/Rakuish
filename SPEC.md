@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.109.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.110.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -2118,6 +2118,35 @@ POSIX/Windows 同一 API，不引入模块）：
 - **测试**：t/65（50 条）覆盖内核信息、值 / stdout / 错误的分工、跨格变量、
   补全口径、续行判定、inspect、未知 op，以及真实 `bin/rakuish-notebook` 子进程的
   ready 帧与行协议；t/51 增加 `KERNEL-VERSION` 与 META6 版本一致性的守护。
+
+## 3.41 展示层的 HTML 与 MIME 分档（V-301，0.110.0）
+
+**V-301**：`Display::Bundle` 增加 `html`，并把「一次给齐所有 MIME」做成显式能力。
+这是**展示层**的格式，不是富媒体渲染 —— 内联图片 / HTML 小组件仍按 V-901/902 卡着。
+
+- **格式集**：`text / markdown / html / json`（`FORMATS` 与 `capabilities` 同步，
+  `text` 仍必有）。`available` / `has` / `pick` / `render` 全部认识 `html`；
+  内容协商按调用方给的偏好顺序挑第一个可用项，都不认才回退 `text`。
+- **各 kind 的 HTML**：table / records 走 `Table.to-html`（`<thead>` + `<tbody>`，
+  内联最小样式 —— Jupyter 不会替我们加 CSS，裸 `<table>` 在页面上没有边框）；
+  paths / rows 给 `<ul>`；record 先转成两列表再走同一实现（不手拼第三套）；
+  scalar / text / error 给 `<pre>`（错误带 `class="err"`）。空内容（`cd` 之类）
+  不提供 html —— 空的 `<pre>` 只会让页面多一块空白。
+- **转义只有一份**：`Table.html-escape`（先 `&`→`&amp;`，再 `<` `>` `"`），
+  Display 借用同一个方法。用户内容里的 `<script>` 不会变成标签。
+- **MIME 分档**：`Bundle.to-mime` 给 `text/plain` / `text/markdown` / `text/html` /
+  `application/json`（只含可用项）。键必须用花括号索引 —— `%m<"text/plain">`
+  会把引号写进键名（实测序列化出 `"\"text/plain\""`，前端一个都对不上）。
+- **按需才付成本**：`to-hash(:mime)` 默认关，`Kernel.present` 与 TTY 路径不带；
+  只有 notebook 的 `result-frame` 传 `:mime`。`execute` 的 `display` 因此多一个
+  `mime` 字段，原有 `content` / `format` / `formats` / `meta` 不变 —— 0.109 的
+  客户端不受影响。
+- **不做文件**：本版不写 `.html` / `.png`。PNG 需要浏览器或 rsvg 渲染，属于
+  「导出动作」，与 `Display` 的纯函数约束冲突（ADR-0037 §7 记录了代价）。
+- **测试**：t/38（95 条，含转义 / pick / mime / 默认不带 mime）+ t/65（60 条，
+  含 notebook `display.mime` 的四档与表格 HTML）。
+
+---
 
 ---
 

@@ -1,10 +1,10 @@
-# ADR 决策索引（0.109.0）
+# ADR 决策索引（0.110.0）
 
 > **本文件是仓库内 37 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
 > 逐条理由看各 ADR 原文。资料库另有一篇《Rakuish 0.80.0 状态与决策索引》，
 > 它是外部分析文档，**不作为仓库真值源**。
 >
-> 更新：2026-11-23 · 版本：0.109.0 · 条目数：37
+> 更新：2026-11-23 · 版本：0.110.0 · 条目数：37
 
 ## 1. 决策总表
 
@@ -87,6 +87,7 @@
 | 0.107.0 | `.` 之后没有方法补全 | 方法名补全（V-298） | `method-context` 纯函数解析 `$obj.` / `@arr.` / `%h.` / `_.` / `Out[n].` / `Type::Name.`；Session 侧查 `%!state` / `@!out`，类型名用「已有 use 行 + 名字」EVAL 解析并按名缓存；候选来自 `^methods` + `^can` 补 `new` 等，链式调用不补 |
 | 0.108.0 | 「现在有什么 / 刚才跑了什么」查不到 | 会话自省与重跑（V-299） | `who` / `whos` 直读 `%!state` / `@!decls`；`名字?` 接 `doc`（`$x?` 给类型+值摘要，`Box?` 靠重放声明取类型对象）；`rerun [n]` 走真实 `eval-line`，生成新 `Out[n]` 而自身不记历史；prelude 从「只重放 use」扩到「重放全部声明」，顺带修好本会话 class 的 `.<Tab>` |
 | 0.109.0 | 接 Jupyter 要改哪里 | Notebook 协议层（V-300 / ADR-0037） | `Rakuish::Kernel::Notebook` + `bin/rakuish-notebook`（一行一 JSON）；`Result.bundle` 承载 MIME 分档，只有请求 `display:true` 才算；Server/Client/Proxy 增加 `inspect`（复用 `名字?`）；新增 t/65 50 条断言，含真实子进程的 ready / 行协议冒烟 |
+| 0.110.0 | 结果只能给文本 / markdown | 展示层 HTML 与 MIME 分档（V-301） | `Display::Bundle` 增加 `html`，`Table.to-html` + 统一转义；`to-mime` 一次给齐 `text/plain`·`text/markdown`·`text/html`·`application/json`，notebook 的 `display.mime` 用它；`to-hash(:mime)` 默认关，TTY 不付成本；PNG 不做文件（ADR-0037 §7） |
 
 ## 3. 一次「品类变更」的补登记（0.80.1）
 

@@ -74,7 +74,9 @@ my sub result-frame($session, $r, Str $line, Str $text, Duration $dt,
     if $with-display {
         # 内容级展示（零 ANSI、无 `Out[n]` 标签）：与 `text` 是两种东西，
         # 前者给「另一个前端怎么渲染」，后者给「终端直接打印什么」。
-        %f<display> = Rakuish::Display::bundle-from($r).to-hash;
+        # 0.110.0：`:mime` 让响应带齐 text/plain · text/markdown · text/html ·
+        # application/json 四档 —— Jupyter 的 execute_result 正是这个形状。
+        %f<display> = Rakuish::Display::bundle-from($r).to-hash(:mime);
     }
     %f;
 }

@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**0.109.0**（API v3）
+适用版本：**0.110.0**（API v3）
 
 本文是使用手册；规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
 [`HANDOFF.md`](../HANDOFF.md)。Rakuish 不是 bash 兼容层：**命令是 Raku，
@@ -81,8 +81,10 @@ echo '{"op":"execute","code":"1+1"}' | rakuish-notebook
 支持的 op：`kernel_info` / `execute` / `complete` / `is_complete` / `inspect` /
 `shutdown`；启动先输出一帧 `{"event":"ready",...}`。`execute` 回两份内容：
 `out`/`err`（用户看到的标准流）与 `display`（MIME 分档，零 ANSI、不带 `Out[n]`
-标签）。`! --tty`、后台作业、`input()` 在 notebook 里不可用（没有终端），
-错误会如实返回。
+标签）。`display.formats` 列出可用的抽象格式，`display.mime` 是直接的
+MIME 表（`text/plain` / `text/markdown` / `text/html` / `application/json`）——
+前端按自己会渲染的类型挑一个即可。`! --tty`、后台作业、`input()` 在 notebook
+里不可用（没有终端），错误会如实返回。
 
 **启动参数必须在 shell 里传给 `rakuish`**；REPL 内敲 `--help` 是 Raku 的 `--`
 运算符，不是启动参数。
@@ -1225,7 +1227,7 @@ $t.to-text(:max-rows(20));                             # 展示上限
 | 空值 | 导出时按列类型写成 0 / 0.0 / False / 空串（不写 NULL） |
 
 `:max-rows` 在 DuckDB / SQLite 里都把 `LIMIT` 下推进 SQL，物化前截断；
-`Table.batches` 是惰性分批 `Seq`，`to-text` / `to-markdown` / `to-json(:$max-rows)`
+`Table.batches` 是惰性分批 `Seq`，`to-text` / `to-markdown` / `to-html` / `to-json(:$max-rows)`
 是展示上限（`to-json` 只截行，保持合法 JSON）。**`Table` 本身仍是物化值**；
 0.67 起真正的惰性查询由 `Engine.cursor()` 提供（见 §8「流式 Cursor」）。
 
@@ -1516,11 +1518,16 @@ say $b.render('markdown');     # 实际给到什么格式，$b.render 会如实�
 say $b.available;              # 这个内容支持哪些格式
 ```
 
-- `text` **永远存在**；`markdown` / `json` 视内容而定。
+- `text` **永远存在**；`markdown` / `html` / `json` 视内容而定。
 - **降级必须如实**：内容不支持 markdown 时给 `text`，并把 `format` 写成
   `text` —— 不会把纯文本标成 markdown。
 - 表格类内容（`Table`、记录集、`sql_query` 的行）原生支持 markdown，
   可以直接贴进文档。
+- `html`（0.110）：table / records 给 `<table>`（带最小内联样式），
+  paths / rows 给 `<ul>`，标量与错误给 `<pre>`；用户内容先转义，
+  贴进 notebook 或网页不会变成标签。空内容不提供 html。
+- `to-mime` 一次给齐 `text/plain` / `text/markdown` / `text/html` /
+  `application/json`（只含可用项）—— notebook 的 `display.mime` 就是它。
 - 失败结果（坏语法 / 越界 / 超时）也有 bundle，`kind` 为 `error`。
 
 > 0.81.0：Agent 的 `display` 字段与 `format` 请求参数随协议删除；
@@ -1749,7 +1756,7 @@ $sys.cd / get-env / set-env / env / resolve / try-op
 ls-table / open-data / save-data
 Table: where/get/select/sort-by/first/last/limit/offset/each/count/
        sum/mean/min/max/distinct/join/schema/describe/column-type/
-       to-text/to-json/to-markdown
+       to-text/to-json/to-markdown/to-html
 
 # Engine
 open-db(:engine<duckdb|sqlite>)

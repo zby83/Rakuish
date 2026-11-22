@@ -1,11 +1,11 @@
-# 持续集成（0.109.0）
+# 持续集成（0.110.0）
 
 > 状态：**本地 CI 入口已接并双平台实测；云端自动触发未启用。**
 > 远端是 `https://gitee.com/skyter10086/rakuish.git`（Gitee），不是 GitHub。
 
 ## 1. 为什么是这样
 
-`A` 路线要的是「把 61 文件 / 2720 断言从仓库自述变成**可复核**」（数字随每次发布更新）。
+`A` 路线要的是「把 61 文件 / 2748 断言从仓库自述变成**可复核**」（数字随每次发布更新）。
 这一条由 `tools/ci.sh` 达成：任何人 clone 后跑一条命令，得到机器可读报告
 与严格退出码。
 
@@ -62,16 +62,19 @@ CI 脚本里请把「依赖安装」与「应用测试」分成两个步骤记�
 | 套件 | `prove6 -Ilib t` / `run-all.sh` | 常规回归 |
 | **真终端** | `tools/ctrl-c-posix.py`（真 PTY）/ `tools/ctrl-c-win.py`（真 ConPTY）/ `tools/pager-posix.py`（真 PTY，0.92 分页） | 信号投递依赖真终端：套件里用 `kill -INT` 只能验 handler 逻辑，验不了「`\x03` 会不会变成 SIGINT / `CTRL_C_EVENT`」。Windows 版还多一个 `! --tty` 场景（t/30 的对应物）。分页探针验的是「行编辑器交还终端之后，回车真的到得了分页器」——这条在套件里测不出来 |
 
-实测（0.109.0，2026-11-23）：
+实测（0.110.0，2026-11-23）：
 
 ```
-version=0.109.0  platform=windows  runner_exit=0  files=61  assertions=2720
+version=0.110.0  platform=windows  runner_exit=0  files=61  assertions=2748
 not_ok=0         console=pass      result=PASS
-version=0.109.0  platform=linux    runner_exit=0  files=61  assertions=2720
+version=0.110.0  platform=linux    runner_exit=0  files=61  assertions=2748
 not_ok=0         console=pass      result=PASS
 ```
 
-（0.109.0 备注：Notebook 协议层（V-300 / ADR-0037）——`Rakuish::Kernel::Notebook`
+（0.110.0 备注：展示层 HTML 与 MIME 分档（V-301）——`Display::Bundle` 增加
+`html`，`Table.to-html` + 统一转义；`to-mime` 一次给齐四档，notebook 的
+`display.mime` 用它；`to-hash(:mime)` 默认关。t/38 +17、t/65 +10 断言。
+0.109.0 备注：Notebook 协议层（V-300 / ADR-0037）——`Rakuish::Kernel::Notebook`
 + `bin/rakuish-notebook` 一行一 JSON；`Result.bundle` 承载 MIME 分档（仅请求
 `display:true` 时计算）；Server/Client/Proxy 增加 `inspect`（复用 `名字?`）；
 新增 t/65 50 条断言（含真实子进程 ready / 行协议冒烟）。0.108.0 备注：会话自省与重跑（V-299）——`who` / `whos` / `名字?` / `rerun`；

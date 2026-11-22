@@ -389,6 +389,50 @@ method to-markdown(:$max-rows --> Str) {
     @lines.join("\n") ~ self!truncation-note(:$max-rows);
 }
 
+# ── HTML 出口（0.110.0 / V-301）──────────────────────────────────────
+# 给 notebook / Jupyter 的 `text/html` 用：同一份 rows，换成标签而不是对齐空格。
+# 转义只有 `html-escape` 一份实现，和 to-text / to-markdown 共用 !display-rows
+# 与 !cell —— 不重写取值规则。样式是内联的：Jupyter 不会给我们加 CSS，
+# 裸 <table> 在页面上没有边框，读起来比等宽文本还差。
+#
+# 它是纯函数（不碰属性之外的 IO），所以可以 `Rakuish::Data::Table.html-escape(...)`
+# 在类型对象上调用 —— 与 csv-cell 同一个模式。
+method html-escape($v --> Str) {
+    my Str $s = $v.defined ?? $v.Str !! '';
+    # `&` 必须先换，否则会把后面生成的实体再转一次。
+    $s.subst('&', '&amp;', :g)
+      .subst('<', '&lt;', :g)
+      .subst('>', '&gt;', :g)
+      .subst('"', '&quot;', :g);
+}
+
+method to-html(:$max-rows --> Str) {
+    my @headers = @!columns.map(*.Str);
+    return '' unless @headers.elems;
+    my Str $th = 'border-bottom:1px solid #ccc;padding:4px 10px;'
+               ~ 'text-align:left;background:#f4f4f4;font-weight:600';
+    my Str $td = 'border-bottom:1px solid #ddd;padding:4px 10px;text-align:left';
+    my Str $head = @headers.map({
+        '<th style="' ~ $th ~ '">' ~ self.html-escape($_) ~ '</th>'
+    }).join;
+    my @body;
+    for self!display-rows(:$max-rows) -> $row {
+        @body.push('<tr>' ~ @headers.map({
+            '<td style="' ~ $td ~ '">' ~ self.html-escape(self!cell($row{$_})) ~ '</td>'
+        }).join ~ '</tr>');
+    }
+    my Str $tbl = '<table style="border-collapse:collapse;font:13px/1.45 '
+                ~ 'ui-monospace,SFMono-Regular,Consolas,monospace">'
+                ~ '<thead><tr>' ~ $head ~ '</tr></thead>'
+                ~ '<tbody>' ~ @body.join ~ '</tbody></table>';
+    # 截断说明留在表下面（HTML 里不能像文本那样塞进表尾）。
+    my Str $note = self!truncation-note(:$max-rows).trim;
+    $note.chars
+        ?? $tbl ~ "\n<p style=\"color:#666;font-size:12px;margin:6px 0 0\">"
+                 ~ self.html-escape($note) ~ '</p>'
+        !! $tbl;
+}
+
 # 0.91.0：CSV 序列化下沉到 Table —— Stream 的 `.csv` 出口与
 # `Rakuish::Data::to-csv-data` 共用同一份引号规则，不抄第二遍。
 # CSV 序列化只有这一份实现：`to-csv` 用它拼整份文本，`Stream` 的

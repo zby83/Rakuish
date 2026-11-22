@@ -90,3 +90,22 @@ Jupyter ⇄ 【传输桥：ZMQ ⇄ JSON 行】 ⇄ bin/rakuish-notebook ⇄ Kern
 | 复用 `Jupyter::Kernel` 再塞 rakuish 的 Session | 它有自己的 `$Out`、magic、续行与补全语义，嵌进来等于换掉它的 evaluator；维护面比自己写协议层更大 |
 | 每格起一个 `rakuish -e` 子进程 | 丢跨格状态（`my` / `use` / `Out`），而状态正是这个产品的核心 |
 | 在 `Result` 里直接塞 `Display::Bundle` 对象 | `Display` 已经依赖 `Result`，反向依赖会成环；存 Hash（`to-hash` 的形状）即可 |
+
+## 7. 0.110.0 扩展：`text/html` 与 MIME 分档
+
+v1 的 `display` 只有 `text / markdown / json`。加 `text/html` 时守住了两条线：
+
+- **HTML 属于展示层，不是富媒体**：表格 / 列表 / `<pre>` 都由已有的 `Table` /
+  `Bundle` 数据生成，不引入新的求值或渲染依赖。内联图片、HTML 小组件这类
+  需要外部资源的东西仍是独立议题（V-901/902）。
+- **`Result` 不承载格式选择**：`to-mime` 一次给齐四档，挑哪一档是前端的事。
+  内核不猜「你会渲染什么」，也不因为某个前端支持 HTML 就把 TTY 路径也改成 HTML。
+
+代价与边界：
+
+- 每个带 `display:true` 的格多算一次 HTML（字符串拼接，表格量级可忽略）；
+  TTY 路径不经过它，字节数不变。
+- **PNG 没有一起做**：它需要浏览器 headless 或 rsvg 起一个进程，属于「导出动作」。
+  实测本机可行（Chrome 约 1 s/张，中文字体正常），但 WSL 侧没有渲染器，
+  且 `Display` 的契约是纯函数 —— 放进这里会破坏契约。将来做导出命令时，
+  路径应是「HTML → 渲染器 → PNG」，HTML 这一半已经现成。

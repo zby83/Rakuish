@@ -82,6 +82,24 @@ is %blank<execution_count>, $before, '空码不推进格号';
 my %esil = $front.handle(%(op => 'execute', code => '1', silent => True));
 ok %esil<silent>, 'silent 标记回显';
 
+# 0.110.0 / V-301：MIME 分档 —— Jupyter 的 execute_result 一次拿全，
+# 前端按自己会渲染的类型挑，而不是让内核猜一个。
+my %m1 = %e1<display><mime>.Hash;
+ok %m1.elems > 0, 'display 带 mime 分档';
+is %m1{'text/plain'}, '2', 'text/plain 是值文本';
+ok %m1{'text/html'}.contains('<pre'), '标量的 text/html 是 pre 块';
+nok %m1{'text/plain'}.contains('Out['), 'text/plain 不带 Out[n]';
+
+my %et = $front.handle(%(op => 'execute',
+    code => 'use Rakuish::Data::Table; Rakuish::Data::Table.from-rows([%(name=><a>,n=>1),%(name=><b>,n=>2)])'));
+ok %et<ok>, '表格格执行成功';
+ok %et<display><formats>.list.grep(* eq 'html').elems, 'formats 含 html';
+my %mt = %et<display><mime>.Hash;
+ok %mt{'text/html'}.contains('<table'), '表格给真 table 标签';
+ok %mt{'text/html'}.contains('</td>'), '单元格也渲染出来';
+ok %mt{'application/json'}.starts-with('['), '同时给 application/json';
+ok %mt{'text/markdown'}.contains('|'), '同时给 text/markdown';
+
 # ── 3. complete：整行替换口径 ──────────────────────────────────────
 my %cp = $front.handle(%(op => 'complete', code => '$x.ab', cursor_pos => 5));
 ok %cp<ok>, 'complete 成功';
