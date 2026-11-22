@@ -349,15 +349,19 @@ class Client is export {
     # ── 便捷方法（一一对应 Server 的 cmd）───────────────────────────
     method eval(Str $line, Bool :$color = False, Bool :$tty = False,
                 Int :$width = 0, Int :$height = 0, Bool :$stream = False,
+                Bool :$display = False,
                 Hash :$config = %() --> Hash) {
         # `tty` / `width` / `height` 必须显式传：引擎的 `$*IN` `$*OUT` 是
         # 协议管道，自己探测只会得到 False / 0 —— 那会让 `clear` 静默、
         # shell 彩色全灭、多列 `ls` 按 80 列排（0.87 / 0.88 修复）。
         # `stream` 同理：引擎没有终端，但父进程有，「要不要边跑边出」
         # 也必须由前端下发（0.90 / ADR-0024）。
+        # 0.109.0：`display` 让引擎顺带回一份 MIME 分档（text/markdown/json），
+        # 只有 notebook 这类前端要；TTY 不传，字节数与 0.108 完全一致。
         self.request(%( cmd => 'eval', line => $line, color => ?$color,
                         tty => ?$tty, width => $width, height => $height,
-                        stream => ?$stream, config => $config ));
+                        stream => ?$stream, display => ?$display,
+                        config => $config ));
     }
 
     # 0.90.0 / ADR-0025：可编程 prompt。每次取都问一次引擎，时间 / git 这类
@@ -379,6 +383,11 @@ class Client is export {
 
     # 0.100.0 / ADR-0034：输入行错误态标记（V-280）。计算在引擎侧的
     # Session（它持有 Shell 命令表 / 注册表 / PATH 视角），前端只拿区间。
+    # 0.109.0：文档内省（notebook 的 Shift+Tab）。返回 %(ok, text)。
+    method inspect(Str $name --> Hash) {
+        self.request(%( cmd => 'inspect', name => $name ));
+    }
+
     method error-marks(Str $line --> List) {
         my %h = self.request(%( cmd => 'error-marks', line => $line ));
         (%h<items> // []).List;

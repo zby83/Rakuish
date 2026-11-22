@@ -1,7 +1,7 @@
 # Rakuish 交接文档
 
-- **版本**：`0.108.0`（API v3）
-- **日期**：2026-11-22
+- **版本**：`0.109.0`（API v3）
+- **日期**：2026-11-23
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → ~~ADR-0002（Agent 服务，**已撤销**）~~ → [`docs/ADR-0019-local-full-privilege-shell.md`](docs/ADR-0019-local-full-privilege-shell.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
 
@@ -31,8 +31,8 @@ raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # Linux / WSL 全套（首选入口）
 bash tools/ci.sh             # 平台无关 CI 入口 → tmp/ci-report.txt
 zef install . --force-install
-rakuish --version            # 0.108.0
-git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.108.0
+rakuish --version            # 0.109.0
+git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.109.0
 ```
 
 无 TTY 的构建机：`Terminal::API` 上游测试会中断 `zef install .`，按
@@ -40,14 +40,14 @@ git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.108.0
 
 | 项 | 当前值 |
 |---|---|
-| Windows 测试 | 60 个文件 / 2668 条断言（t/43 在该平台 skip 12 条，t/56 / t/59 整段 skip）+ `console=pass` |
-| Linux 测试 | WSL `bash tools/run-all.sh` 60 文件，`not ok` = 0、问题总数 0（t/56 / t/59 真 PTY 全绿） |
+| Windows 测试 | 61 个文件 / 2720 条断言（t/43 在该平台 skip 12 条，t/56 / t/59 整段 skip）+ `console=pass` |
+| Linux 测试 | WSL `bash tools/run-all.sh` 61 文件，`not ok` = 0、问题总数 0（t/56 / t/59 真 PTY 全绿） |
 | `META6.api` | 3 |
-| 模块 provides | 41 |
+| 模块 provides | 42 |
 | 入口 | `bin/rakuish`（唯一） |
 | 可选依赖 | `DB::DuckDB`、`DB::SQLite` |
 | 核心依赖 | `JSON::Fast`、`Terminal::LineEditor`、`Terminal::API` |
-| 最新 tag | `v0.108.0`（会话自省与重跑 V-299：`who` / `whos` 直读 `%!state` / `@!decls`；`名字?` 接 `doc`，`$x?` 给类型+摘要、`Box?` 靠重放声明列方法；`rerun [n]` 走真实 `eval-line`，生成新 `Out[n]` 而自身不记历史；prelude 扩到全部声明后本会话 class 的方法补全也修好。0.107.0 是方法名补全 V-298） |
+| 最新 tag | `v0.109.0`（Notebook 协议层 V-300 / ADR-0037：`Frontend.handle` 与 ZMQ 解耦，`bin/rakuish-notebook` 一行一 JSON；`text` 与 `display` 分开，`Result.bundle` 只在 `display:true` 时由引擎填；complete 整行替换（cursor_start=0）；inspect 复用 `名字?`。0.108.0 是会话自省 who/whos/rerun V-299） |
 | CI | `tools/ci.sh` 双平台实测；**云端自动触发未启用**（`docs/CI.md`） |
 
 **安装时如果 precomp 或 `rakuish.exe` 被锁**：先结束残留 `rakuish` / `rakudo`

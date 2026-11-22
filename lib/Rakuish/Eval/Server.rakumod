@@ -23,6 +23,7 @@ unit module Rakuish::Eval::Server;
 use Rakuish::REPL::Session;
 use Rakuish::Snapshot;
 use Rakuish::Result;
+use Rakuish::Display;       # 0.109.0：notebook 要的 MIME 分档
 use Rakuish::Data::Table;
 use JSON::Fast;
 
@@ -43,8 +44,12 @@ my sub read-msg(--> Hash) {
 }
 
 # 把 Session 的接口摊平成一个响应。
-my sub result-frame($session, $r, Str $line, Str $text, Duration $dt --> Hash) {
-    %(
+# `:$with-display` 是 0.109.0 加的：Jupyter 之类的前端要 MIME 分档（text /
+# markdown / json），而 TTY 只要 `text`。默认不算是为了不让普通格多付一次
+# markdown/json 的计算与传输 —— 同一格在 TTY 下的字节数与 0.108 完全一致。
+my sub result-frame($session, $r, Str $line, Str $text, Duration $dt,
+                    Bool :$with-display = False --> Hash) {
+    my %f = (
         seq        => $*SEQ,
         event      => 'result',
         ok         => ?$r.ok,
@@ -65,7 +70,13 @@ my sub result-frame($session, $r, Str $line, Str $text, Duration $dt --> Hash) {
         no-newline => ?$r.no-newline,
         # 0.90.0 / ADR-0024：输出已经通过 chunk 帧实时送走，父进程不要再打印 text。
         streamed   => ?$r.streamed,
-    )
+    );
+    if $with-display {
+        # 内容级展示（零 ANSI、无 `Out[n]` 标签）：与 `text` 是两种东西，
+        # 前者给「另一个前端怎么渲染」，后者给「终端直接打印什么」。
+        %f<display> = Rakuish::Display::bundle-from($r).to-hash;
+    }
+    %f;
 }
 
 sub serve-engine(--> Nil) is export {
@@ -195,7 +206,8 @@ sub serve-engine(--> Nil) is export {
                 my Str $text = $session.render($r);
                 # 会话日志要在能同时看到「输入 + Result + 渲染文本」的地方写。
                 $session.log-line($line, $r, $text);
-                emit result-frame($session, $r, $line, $text, $dt);
+                emit result-frame($session, $r, $line, $text, $dt,
+                                  :with-display(?(%msg<display> // False)));
             }
             when 'complete' {
                 my Str $line = (%msg<line> // '').Str;
@@ -213,6 +225,14 @@ sub serve-engine(--> Nil) is export {
                 emit %( seq => $*SEQ, event => 'key',
                         ok => ?$r.ok, op => $r.op, value => $r.value.Str,
                         index => $session.index );
+            }
+            when 'inspect' {
+                # 0.109.0：Jupyter 的 Shift+Tab。与 `名字?` 同一份实现
+                # （Session.inspect-name），只是把结果摊平成 ok/text 两个字段。
+                my Str $name = (%msg<name> // '').Str;
+                my %h = $session.inspect-name($name);
+                emit %( seq => $*SEQ, event => 'inspect',
+                        ok => ?%h<ok>, text => (%h<text> // '').Str );
             }
             when 'info' {
                 emit %( seq => $*SEQ, event => 'info',

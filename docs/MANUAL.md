@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**0.108.0**（API v3）
+适用版本：**0.109.0**（API v3）
 
 本文是使用手册；规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
 [`HANDOFF.md`](../HANDOFF.md)。Rakuish 不是 bash 兼容层：**命令是 Raku，
@@ -68,6 +68,21 @@ Windows 上若 `rakuish.exe` / precomp 文件被残留 `raku` 进程占用，先
 | `rakuish script.raku a b` | 把整份源码当一个 cell 跑；参数进 `@*ARGS` |
 | `rakuish --help` | 启动参数帮助 |
 | `rakuish --version` | 版本 |
+| `rakuish-notebook` | notebook 前端的协议入口（一行一 JSON，0.109） |
+
+notebook 协议（0.109 / ADR-0037）：`rakuish-notebook` 不接 ZMQ，只做「一行一条
+JSON」的请求/响应，传输层由外部桥负责。手动试：
+
+```
+echo '{"op":"execute","code":"1+1"}' | rakuish-notebook
+# {"display":{"content":"2",...},"ok":true,"execution_count":1,...}
+```
+
+支持的 op：`kernel_info` / `execute` / `complete` / `is_complete` / `inspect` /
+`shutdown`；启动先输出一帧 `{"event":"ready",...}`。`execute` 回两份内容：
+`out`/`err`（用户看到的标准流）与 `display`（MIME 分档，零 ANSI、不带 `Out[n]`
+标签）。`! --tty`、后台作业、`input()` 在 notebook 里不可用（没有终端），
+错误会如实返回。
 
 **启动参数必须在 shell 里传给 `rakuish`**；REPL 内敲 `--help` 是 Raku 的 `--`
 运算符，不是启动参数。

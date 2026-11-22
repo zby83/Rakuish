@@ -109,6 +109,11 @@ class Result is export {
     # 内置命令统一预渲染的 text 结果。空串表示“还没有缓存”，由 text 方法
     # 按需用 render('text') 计算；结构化 value/out/err 仍然保留。
     has Str  $.rendered = '';
+    # 0.109.0：内容级展示包（Display::Bundle.to-hash 的形状）。只有前端显式
+    # 要求时才由引擎填（notebook 要 MIME 分档，TTY 不需要），默认空 —— 这样
+    # 普通格不多付一次 markdown/json 的计算与传输。
+    # 名字不能叫 `display`：Result 已有 `method display`（文本摘要），会被遮蔽。
+    has %.bundle;
 
     method Bool(--> Bool) { $!ok }                 # Raku 的 && / || 直接可用
     method lines(--> List) { $!out.lines.List }

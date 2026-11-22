@@ -1,0 +1,17 @@
+#!/usr/bin/env raku
+
+# rakuish-notebook —— notebook 前端的 Raku 侧入口（0.109.0 / V-300）。
+#
+# 这个脚本只做三件事：加 lib 路径、require 适配层、调 serve()。
+# 真正的协议循环在 lib/Rakuish/Kernel/Notebook.rakumod 里，走预编译缓存；
+# 传输层（ZMQ / JSON 行）不在这里 —— 见 docs/ADR-*-notebook-frontend.md。
+#
+# 用法（手动试协议）：
+#   echo '{"op":"execute","code":"1+1"}' | raku bin/rakuish-notebook
+# 每行一条请求，每行一条响应；第一行是 ready 帧。
+
+use lib $?FILE.IO.parent.parent.add('lib');
+require Rakuish::Kernel::Notebook;
+
+my IO::Path $lib = $?FILE.IO.parent.parent.add('lib');
+Rakuish::Kernel::Notebook::serve(:$lib);

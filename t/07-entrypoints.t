@@ -72,7 +72,9 @@ nok $root.add('bin/rakuish-sh').e, 'bin/rakuish-sh 已删除（独立 shell 引�
 nok $root.add('bin/rakuish-agent').e, 'bin/rakuish-agent 已删除（ADR-0019）';
 
 my @bin = $root.add('bin').dir.map(*.basename).sort;
-is-deeply @bin.List, ('rakuish',), 'bin 下只有 rakuish 一个入口脚本';
+# 0.109.0 / ADR-0037：多了 notebook 的协议入口（另一个前端，不是第二种 REPL）。
+is-deeply @bin.List, ('rakuish', 'rakuish-notebook'),
+    'bin 下只有 rakuish + rakuish-notebook 两个入口脚本';
 
 # ── ② 入口源码里没有 v2 痕迹 ─────────────────────────────────────
 my $main-src = $BIN.slurp;

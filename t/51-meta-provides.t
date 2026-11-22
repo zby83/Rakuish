@@ -44,4 +44,9 @@ is $cliv, $metav, "Rakuish::CLI 的 FALLBACK_VERSION({$cliv}) 与 META6 版本({
 my $binv = ~'bin/rakuish'.IO.slurp.match(/ 'my Str $v' \s* '=' \s* "'" (<-["']>+) "'" /)[0];
 is $binv, $metav, "bin/rakuish 的 --version 回退常量({$binv}) 与 META6 版本({$metav}) 一致";
 
+# 0.109.0：notebook 适配层要对外自报版本（kernel_info），同一份约束。
+my $ksrc  = 'lib/Rakuish/Kernel/Notebook.rakumod'.IO.slurp;
+my $kernv = ~$ksrc.match(/ 'KERNEL-VERSION' \s* '=' \s* "'" (<-["']>+) "'" /)[0];
+is $kernv, $metav, "Notebook 的 KERNEL-VERSION({$kernv}) 与 META6 版本({$metav}) 一致";
+
 done-testing;

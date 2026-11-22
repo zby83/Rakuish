@@ -238,6 +238,15 @@ class Rakuish::Kernel is export {
         bundle-from($r, :$max-rows);
     }
 
+    # 0.109.0：文档内省（notebook 的 Shift+Tab）。会话侧的实现在
+    # `Session.inspect-name` / `Proxy.inspect-name`，这里只做转发与保底：
+    # 拿不到方法时给一句明确的话，不让前端收到未处理异常。
+    method inspect(Str $name --> Hash) {
+        my $m = try { $!session.inspect-name($name) };
+        return %(ok => ?$m<ok>, text => ($m<text> // '').Str) if $m.defined;
+        %( ok => False, text => "这个会话不支持 inspect（{$name}）" );
+    }
+
     # 线上表示：只带实际选中的那一种格式（`format` 字段说明降级与否）。
     method present(Result $r, Str :$format = 'text', Int :$max-rows = 200 --> Hash) {
         self.bundle($r, :$max-rows).to-hash(:$format);

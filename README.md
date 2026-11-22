@@ -41,7 +41,7 @@ TTY 后台作业 API 见 [`docs/ADR-0031-job-control-api.md`](docs/ADR-0031-job-
 > **最新复核见 [`docs/AUDIT-2026-11-18.md`](docs/AUDIT-2026-11-18.md)**（真机 + SPEC 审计，0.101.1 / 0.101.2；前次为 [`docs/AUDIT-2026-11-17.md`](docs/AUDIT-2026-11-17.md)），
 > **完整使用手册见 [`docs/MANUAL.md`](docs/MANUAL.md)**。
 
-当前版本：**`0.108.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.109.0`**（以 `META6.json` 为准，`api = 3`）。
 本地复核：`bash tools/ci.sh`（套件 + 真终端两层，报告 `tmp/ci-report.txt`）；
 云端 CI 自动触发未启用，见 [`docs/CI.md`](docs/CI.md)。
 
@@ -69,7 +69,12 @@ rakuish --version
 raku bin/rakuish                      # REPL（TTY 带提示符；管道下逐行求值）
 raku bin/rakuish -e '1 + 1'           # 求值一段 Raku 后退出
 raku bin/rakuish foo.raku a b         # 跑 Raku 脚本（已预加载 DSL）
+raku bin/rakuish-notebook              # notebook 协议入口（一行一 JSON，0.109）
 ```
+
+`rakuish-notebook` 不接 ZMQ：它只说「一行请求 / 一行响应」，传输（Jupyter 的
+ZMQ 桥）留给外部进程。这样语义只有一套，前端可以换。协议见
+[`docs/ADR-0037-notebook-frontend.md`](docs/ADR-0037-notebook-frontend.md)。
 
 ### REPL 输入只有两类
 

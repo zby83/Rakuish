@@ -2010,11 +2010,13 @@ method !cmd-rerun(Str $raw --> Result) {
     $r;
 }
 
-method !cmd-question(Str $name --> Result) {
+# 0.109.0：`名字?` 与 notebook 的 inspect 共用这一份实现。
+# 返回 `%(ok, text)` —— 前端只关心「显示什么」，不关心 Result 的错误码。
+method inspect-name(Str $name --> Hash) {
     # sigil 名只看值：值就在 %!state 里，不需要 EVAL（也不会触发副作用）。
     if $name ~~ /^ ['$' | '@' | '%'] / {
-        return Result.new(:!ok, :code(1), :op<doc>,
-                          :err("没有这个变量: {$name}（用 whos 看现有变量）"))
+        return %(ok => False,
+                 text => "没有这个变量: {$name}（用 whos 看现有变量）")
             unless %!state{$name}:exists;
         my $v = %!state{$name};
         my Str $type = self!value-type($v);
@@ -2029,7 +2031,7 @@ method !cmd-question(Str $name --> Result) {
             $one = $one.substr(0, 160) ~ '…' if $one.chars > 160;
             $text ~= "\n  = {$one}" if $one.chars;
         }
-        return Result.new(:ok, :op<doc>, :out($text));
+        return %(ok => True, text => $text);
     }
     # 非 sigil：完全交给 doc —— 命令走 usage()，类型 / sub 走 Introspect。
     my $r = self!eval-line-body('doc ' ~ $name);
@@ -2062,14 +2064,14 @@ method !cmd-question(Str $name --> Result) {
                     my Str $w = $why.Str.trim;
                     $text ~= "\n  文档: {$w}" if $w.chars;
                 }
-                return Result.new(:ok, :op<doc>, :out($text));
+                return %(ok => True, text => $text);
             }
         }
         # 本会话声明的 sub：同样在 Introspect 之外，但至少别报「找不到」。
         if @!decls.first({ (.<key> // '').Str eq "sub:{$name}" }) {
-            return Result.new(:!ok, :code(1), :op<doc>,
-                :err("{$name} 是本会话声明的 sub；doc 看不到跨格声明"
-                     ~ "（`&{$name}.signature` 仍可在下一格打印签名）"));
+            return %(ok => False,
+                text => "{$name} 是本会话声明的 sub；doc 看不到跨格声明"
+                        ~ "（`&{$name}.signature` 仍可在下一格打印签名）");
         }
         # doc 的 Introspect 是「零 EVAL」，看不到本会话 use 进来的模块（既有边界）。
         # 但 `JSON::Fast?` 这种问法是自然的 —— 至少说清楚它确实已经导入。
@@ -2083,12 +2085,19 @@ method !cmd-question(Str $name --> Result) {
             if $first eq $name { $imported = True; last }
         }
         if $imported {
-            return Result.new(:!ok, :code(1), :op<doc>,
-                :err("{$name} 是本会话 `use` 进来的模块；doc 只认编译期可见的名字，"
-                     ~ "看不到跨格 use（用 `who -l` 确认已导入）"));
+            return %(ok => False,
+                text => "{$name} 是本会话 `use` 进来的模块；doc 只认编译期可见的名字，"
+                        ~ "看不到跨格 use（用 `who -l` 确认已导入）");
         }
     }
-    $r;
+    %(ok => ?$r.ok, text => ($r.ok ?? $r.out !! $r.err));
+}
+
+# `名字?` 的入口：只是把 inspect-name 的哈希包成 Result（走原有渲染路径）。
+method !cmd-question(Str $name --> Result) {
+    my %h = self.inspect-name($name);
+    %h<ok> ?? Result.new(:ok, :op<doc>, :out(%h<text>))
+           !! Result.new(:!ok, :code(1), :op<doc>, :err(%h<text>));
 }
 
 method !cmd-describe(Str $raw --> Result) {

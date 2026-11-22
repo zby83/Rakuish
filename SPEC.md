@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.108.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.109.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -2092,6 +2092,32 @@ POSIX/Windows 同一 API，不引入模块）：
   都不出现（它不是用户 API）。
 - **测试**：t/64（63 条）覆盖变量排序、类型/大小、声明与 use 列表、四种 `?`
   形态、不误伤三元/字符串/正则、`rerun` 的格号与历史语义、help/Tab/doc 同步。
+
+## 3.40 Notebook 协议层（V-300，0.109.0）
+
+**V-300**：把 notebook 前端需要的消息映射成 Kernel 调用，**传输与语义分离**：
+`Rakuish::Kernel::Notebook::Frontend.handle(%msg --> %reply)` 只处理 Hash，
+`bin/rakuish-notebook` 负责「一行一 JSON」的 I/O。ZMQ 桥不在本版（ADR-0037）。
+
+- **协议**：`kernel_info` / `execute` / `complete` / `is_complete` / `inspect` /
+  `shutdown`；启动先发一帧 `event: ready`（带 version / cwd / rc 输出）。
+  任何 `say` 不得进协议流 —— 用户 stdout 由引擎捕获进 `out`。
+- **`text` 与 `display` 分工**：`text` 给 TTY（含 `Out[n]` 与颜色）；`display` 是
+  `Display::Bundle.to-hash`（零 ANSI、text/markdown/json）。执行请求带
+  `display:true` 才算这一份，TTY 路径不付它的成本。承载字段叫 `bundle` ——
+  `Result` 已有 `method display`（文本摘要），同名属性会被遮蔽。
+- **complete**：候选是整行替换 → `cursor_start = 0`、`cursor_end = 光标位`；
+  按单词边界给 start 会让前端把 `$db.` 再拼一次。
+- **is_complete**：本地调 `is-incomplete`（纯函数），不往返引擎；只给
+  complete / incomplete 两态，不猜 invalid。
+- **inspect**：复用 `名字?` 的实现（`Session.inspect-name`），经 Server 的
+  `cmd:'inspect'` → Client → Proxy → `Kernel.inspect` 暴露；`?` 命令与
+  notebook 的 Shift+Tab 是同一份实现。
+- **边界**：无流式（`say` 一次性随 `out` 回来）、无 stdin、`! --tty` 与后台作业
+  一律报错、富 HTML/PNG 不在本版；中断仍是「杀掉重启 + 状态丢失」，与 TTY 一致。
+- **测试**：t/65（50 条）覆盖内核信息、值 / stdout / 错误的分工、跨格变量、
+  补全口径、续行判定、inspect、未知 op，以及真实 `bin/rakuish-notebook` 子进程的
+  ready 帧与行协议；t/51 增加 `KERNEL-VERSION` 与 META6 版本一致性的守护。
 
 ---
 

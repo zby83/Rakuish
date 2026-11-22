@@ -21,6 +21,8 @@ has Int  $.height is rw = 0;
 # 0.90.0 / ADR-0024：`!` 要不要边跑边出。判据是父进程的 stdout 是不是终端；
 # 引擎自己的 `live-out` 恒 False（stdout 是协议管道），不能拿来判。
 has Bool $.stream-out is rw = False;
+# 0.109.0：要不要让引擎顺带算 MIME 分档（notebook 要，TTY 不要）。
+has Bool $.want-display is rw = False;
 # 0.90.0 / ADR-0025：启动文件路径。崩溃重启后要**重新执行**它 ——
 # 新引擎只恢复了声明与纯值，而 rc 里的 prompt / set -o / alias 是会话策略。
 has Str $.rc-path is rw = '';
@@ -58,6 +60,7 @@ method history(--> List) { ().List }
 method set-color(Bool $on --> Nil) { $!color = $on; Nil }
 method set-tty(Bool $on --> Nil)   { $!tty   = $on; Nil }
 method set-stream-out(Bool $on --> Nil) { $!stream-out = $on; Nil }
+method set-display(Bool $on --> Nil) { $!want-display = $on; Nil }
 method set-size(Int :$width = 0, Int :$height = 0 --> Nil) {
     $!width  = $width  if $width  > 0;
     $!height = $height if $height > 0;
@@ -94,7 +97,8 @@ method eval-line(Str $line --> Result) {
         }
         %h = $!client.eval($line, :color($!color), :tty($!tty),
                            :width($!width), :height($!height),
-                           :stream($!stream-out), config => %!config);
+                           :stream($!stream-out),
+                           :display($!want-display), config => %!config);
     }
 
     $!index = (%h<index> // $!index).Int;
@@ -116,6 +120,8 @@ method eval-line(Str $line --> Result) {
         :rendered((%h<text> // '').Str),
         :no-newline(?%h<no-newline>),
         :streamed(?%h<streamed>),
+        # 0.109.0：内容级展示包（引擎按 :display 才回传，空 Hash = 没要）。
+        :bundle((%h<display> // %{}).Hash),
     );
 }
 
@@ -209,6 +215,11 @@ method completions(Str $line, Int $pos --> List) {
 # 0.100.0 / ADR-0034 §2.7：错误态标记走引擎 RPC（Session.error-marks）。
 # 引擎忙 / 重启窗口返回空——标记是增强不是正确性，宁可暂时不标也不能
 # 让渲染抛异常（0.100.0-RC 曾因这里缺方法把整个行编辑器打回 .get）。
+# 0.109.0：文档内省（notebook 的 Shift+Tab），返回 %(ok, text)。
+method inspect-name(Str $name --> Hash) {
+    $!client.inspect($name);
+}
+
 method error-marks(Str $line --> List) {
     my $items = try { $!client.error-marks($line) };
     $items.defined ?? $items.List !! ().List;
