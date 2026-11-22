@@ -125,3 +125,16 @@ Agent：结构化 op ──> Sandbox.audit ────────┘
   `t/38` 的 capabilities）。
 - 双平台：Windows `prove6`、WSL `run-all.sh`、真 TTY 自检、
   `zef install` 安装期测试。
+
+## 0.112.0 扩展：按 origin 分账
+
+原先 `origin` 只是审计记录里的一个字段，写入时取 `Request.origin`，但没有任何
+查询口；而且 `Request.origin` 是自由字符串，拼错也照记不误。0.112 补上两半：
+
+- `Request.origin` 受 `valid-origin` 约束（四种已知值 + `x-` 前缀自定义），
+  非法值在构造时就拒绝，不让脏来源进账本。
+- `Audit.by-origin` / `origin-summary` 合并内存条目与磁盘 JSONL（按 seq 去重），
+  Session 的 `audit` 命令暴露出来。`log` 保持原义（给人看的会话抄本），两者不混。
+
+代价：读盘查询会随日志体积线性增长；账本有 10k 条 / 10MB 轮转上限，所以
+实际查询范围有界。不引入索引 —— 审计是低频排查工具，不为它加一套存储结构。

@@ -58,7 +58,7 @@ my constant COMMAND-GROUPS = %(
     >,
     # 会话级命令：在 Session.eval-line 的早返回分支里处理，不经过 Shell 分发
     session => <
-        history set alias unalias config hook explore perf hint plugin log describe
+        history set alias unalias config hook explore perf hint plugin log audit describe
         who whos rerun
     >,
     # 只有 Raku 侧 API、没有同名文本命令的名字；列进 help 供发现
@@ -808,6 +808,7 @@ method usage(Str $cmd --> Str) {
         when 'dirs' { "用法: dirs\n  列出目录栈与当前目录" }
         when 'bookmark' { "用法: bookmark add NAME [DIR] | list | go NAME | del NAME\n  会话内目录书签，不落盘" }
         when 'log' { "用法: log [start [路径]|stop|show]\n  会话日志：记录每格输入与结果（纯文本，写文件经 Sys）；默认 ~/.rakuish-session.log" }
+        when 'audit' { "用法: audit [summary|ORIGIN|--origin ORIGIN]\n  结构化审计账本按 origin 分账（含其它进程写下的 JSONL）；不带参数列各来源计数" }
         default { '' }
     }
 }

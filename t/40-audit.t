@@ -160,6 +160,28 @@ nok $dump.contains('"token"'), '审计条目不含 token 字段';
     is %e<kind>, 'source', '入口审计 kind=source';
 }
 
+# ── 9. 按 origin 分账（0.112 / V-303）──────────────────────────────
+{
+    my $p = $dir.add('origins.jsonl');
+    $p.unlink if $p.e;
+    my $a = Rakuish::Audit.new(:path($p.Str));
+    $a.record(%(:origin<human>,   :ok(True),  :op<eval>));
+    $a.record(%(:origin<notebook>, :ok(True),  :op<eval>));
+    $a.record(%(:origin<notebook>, :ok(False), :op<eval>));
+    is $a.by-origin('notebook').elems, 2, 'by-origin 拿到本进程记录';
+    is $a.by-origin('script').elems, 0, '没有的来源给空列表，不报错';
+    my %s = $a.origin-summary;
+    is %s<notebook><total>, 2, '按来源汇总 total';
+    is %s<notebook><failed>, 1, '按来源汇总 failed';
+    is %s<human><ok>, 1, 'human 来源的 ok 计数';
+
+    # 新实例只读磁盘：上次 REPL / notebook 进程写的记录也要能查。
+    my $b = Rakuish::Audit.new(:path($p.Str));
+    is $b.by-origin('notebook').elems, 2, '磁盘 JSONL 也能按 origin 查';
+    is $b.by-origin('human').elems, 1, '磁盘里的 human 一条';
+    is $b.origin-summary<notebook><failed>, 1, '磁盘汇总保留失败计数';
+}
+
 # ── 清理 ───────────────────────────────────────────────────────────
 for $dir.dir -> $f { try { $f.unlink } }
 try { $dir.rmdir };

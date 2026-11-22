@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**0.111.0**（API v3）
+适用版本：**0.112.0**（API v3）
 
 本文是使用手册；规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
 [`HANDOFF.md`](../HANDOFF.md)。Rakuish 不是 bash 兼容层：**命令是 Raku，
@@ -1563,6 +1563,12 @@ say $b.available;              # 这个内容支持哪些格式
 > `Display::Bundle` 本身保留。
 
 ### 统一审计（0.80 / ADR-0018）
+
+**按来源分账**（0.112 / V-303）：`audit` 看各来源计数，`audit notebook` 或
+`audit --origin human` 看明细。查的是结构化审计记录（含其它进程写下的
+JSONL），不是 `log` 那份给人看的会话抄本。`Request.origin` 只接受
+`human / agent / notebook / script`，自定义来源用 `x-` 前缀（如 `x-web-ui`）；
+拼错的值在构造请求时就拒绝，不会悄悄进账本。
 
 **每次操作一条结构化记录**。默认开启、默认落盘
 `$*HOME/.rakuish/audit.jsonl`（10k 条 / 10MB 轮转）：

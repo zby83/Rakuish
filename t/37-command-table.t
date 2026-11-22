@@ -44,6 +44,12 @@ for <hint plugin> -> $n {
        "help 的二级补全能补出 $n";
 }
 
+# 0.112 / V-303：审计分账命令和 log 一样是会话级，必须能被发现。
+ok @all.first({ $_ eq 'audit' }).defined, 'audit 在总名单里';
+ok @shell.first({ $_ eq 'audit' }).defined.not, 'audit 不是 shell 内置（是会话命令）';
+ok $sh.usage('audit').chars > 0, 'audit 有用法文本';
+ok $sh.completions('aud', 3).grep({ $_ eq 'audit ' }).elems == 1, 'Tab 能补出 audit';
+
 # 0.97.3：后来新增的 DSL 函数此前只在 DSL 里导出，没登记进命令表，
 # 于是 help 查不到、Tab 补不出、help 列表里也没有。这里逐名守护。
 my Str $help-index = $sh.handle('help').out;

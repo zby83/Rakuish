@@ -17,6 +17,19 @@ is $req.kind, 'source', 'Request 保留 kind';
 nok $req.policy.defined, '未传 policy 时为未定义（表示不收窄）';
 is $req.describe.contains('kind=source'), True, 'Request.describe 含 kind';
 
+# 0.112.0：origin 从注释约定变成真约束，拼错的字不能悄悄进账本。
+for <human agent notebook script> -> $o {
+    ok valid-origin($o), "$o 是合法 origin";
+    lives-ok { Request.new(:kind<source>, :payload('1'), :origin($o)) },
+        "Request 接受 origin=$o";
+}
+ok valid-origin('x-web-ui'), 'x- 前缀是自定义来源的 escape hatch';
+nok valid-origin('x-'), 'x- 后面必须有名字';
+nok valid-origin('numbook'), '拼错的 origin 不被接受';
+throws-like { Request.new(:kind<source>, :payload('1'), :origin<numbook>) },
+    X::Rakuish::Origin, message => /'非法 origin'/,
+    '非法 origin 直接拒绝，并说清楚允许值';
+
 my $local = Policy.new;
 ok $local.allow-source, '默认策略允许源码';
 nok $local.root.defined, '默认策略 root 不限制';

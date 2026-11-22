@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.111.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.112.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -2176,6 +2176,27 @@ HMAC 与心跳；`tools/jupyter/` 只写「消息翻译」，Raku 侧一行一 J
   由用户侧安装）。WebSocket 自写前端是另一条路线，不共享传输层。
 - **测试**：t/66（24 条）守护 Python 文件、语法可编译与关键口径不漂；
   端到端由 smoke 脚本手工验证（依赖 ipykernel，不进双平台 t/ 套件）。
+
+---
+
+## 3.43 按 origin 分账（V-303，0.112.0）
+
+**V-303**：把「notebook 里跑过什么」变成可查的事实，而不是翻日志文件猜。
+
+- **origin 约束**：`valid-origin` 只认 `human / agent / notebook / script`，
+  `x-` 前缀是显式 escape hatch（如 `x-web-ui`）。`Request` 的 `TWEAK` 直接拒绝
+  其它值，错误里列出允许值 —— 拼错一个字母不再悄悄进账本，否则将来按来源
+  查时会永远漏掉那几条。
+- **审计查询**：`Audit.by-origin` / `Audit.origin-summary` 同时看进程内条目与
+  `$path` 的 JSONL（上几个 REPL / `-e` / 脚本进程写的），按 `seq` 去重再按时间
+  排序；汇总按来源给 `total / ok / failed`。
+- **`audit` 命令**：`audit`（各来源计数）/ `audit notebook` / `audit --origin human`
+  / `audit --help`。与 `log` 不是一回事：后者是给人看的文本会话抄本，前者查
+  结构化账本。分账命令本身不记账（和 `history` / `who` 同级）。
+- **注入**：Session 默认有一本纯内存账；Kernel 构造时把共享审计实例交给
+  Session，调用方不必在两个构造点各传一遍。
+- **测试**：t/35（合法 / 非法 origin 与 escape hatch）、t/40（跨进程磁盘分账）、
+  t/67（命令与注入）、t/37（命令表与补全可发现）。
 
 ---
 

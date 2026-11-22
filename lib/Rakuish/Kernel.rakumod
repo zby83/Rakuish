@@ -25,6 +25,21 @@ class X::Rakuish::Kernel::Denied is Exception is export {
     method message(--> Str) { $!detail }
 }
 
+# 0.112.0：origin 从「注释里的约定」变成真约束。之前它是自由 Str，
+# 拼错一个字就悄悄进账本、以后按来源分账时永远查不到那几条。
+# `x-` 前缀是显式 escape hatch：外部前端可以带自己的来源，但必须显式声明。
+my constant ORIGINS = <human agent notebook script>;
+
+our sub valid-origin(Str $origin --> Bool) is export {
+    so ($origin eq any(ORIGINS)
+        || ($origin.starts-with('x-') && $origin.chars > 2));
+}
+
+class X::Rakuish::Origin is Exception is export {
+    has Str $.detail is required;
+    method message(--> Str) { $!detail }
+}
+
 # ── Policy：这一条请求以什么身份执行 ────────────────────────────────
 # 0.82.0 / ADR-0020：**只保留有执行点的字段**。
 #
@@ -96,9 +111,16 @@ sub within(IO::Path $inner, IO::Path $outer --> Bool) {
 class Request is export {
     has Str  $.kind is required;
     has      $.payload;            # source → Str；op → Hash
-    has Str  $.origin = 'human';   # human / agent / notebook / script
+    has Str  $.origin = 'human';   # human / agent / notebook / script（+ x- 自定义）
     has      $.policy;             # Policy | Any（不传 = 不收窄）
     has Str  $.id = '';            # 可选，审计用
+
+    submethod TWEAK() {
+        die X::Rakuish::Origin.new(
+            detail => "非法 origin '{$!origin}'；允许 "
+                      ~ ORIGINS.join('/') ~ "（自定义请用 x- 前缀）")
+            unless valid-origin($!origin);
+    }
 
     method describe(--> Str) {
         my Str $p = $!payload.defined ?? $!payload.WHAT.^name !! 'Any';
@@ -116,6 +138,9 @@ class Rakuish::Kernel is export {
         # 不注入时只建纯内存账本：Kernel 常被测试直接 new，不该往用户目录写。
         $!audit = Rakuish::Audit.new(:default-origin<human>)
             unless $!audit.defined;
+        # 0.112.0：前端的 `audit` 命令要查同一本账。CLI 把共享实例注入 Kernel，
+        # 这里顺手交给 Session —— 调用方不必在两个构造点各传一遍。
+        $!session.audit = $!audit if $!session.^can('audit');
     }
 
     # 调试视图（t/35 的契约）；真正的账本在 $!audit。

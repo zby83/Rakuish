@@ -160,6 +160,9 @@ has      @!restore-failed;      # 恢复失败的变量名
 has @!pending;                  # 多行续行缓冲
 has @!out;                      # 成功结果历史；Out[1] 是第一个成功格
 has %!hinted;                   # hints 去重：同一首词只提示一次
+# 0.112.0：审计账本由 Kernel 注入（同一实例）。独立 Session（测试 / 工具）
+# 默认有一本纯内存账，命令可用但查不到别的进程的记录。
+has $.audit is rw = Rakuish::Audit.new;
 
 submethod TWEAK() {
     # 进程内构造（管道 / -e / 测试）就按自己的 stdout 判定；引擎里由
@@ -1247,6 +1250,11 @@ method !eval-line-body(Str $line --> Result) {
         return self!cmd-log($t);
     }
 
+    # 0.112.0：结构化审计账本（与上面的文本会话日志 log 不是一回事）。
+    if $t.trim eq 'audit' || $t.trim.starts-with('audit ') {
+        return self!cmd-audit($t);
+    }
+
     # 0.66：hints（会话数据查询）与 plugin（显式本地 Raku 插件）。
     # 仍然不是 %magic：它们是普通会话命令，与 config/alias/hook 同级。
     if $t.trim eq 'hint' || $t.trim.starts-with('hint ') {
@@ -1773,6 +1781,60 @@ method log-line(Str $line, Result $r, Str $rendered --> Nil) {
     if $!log-path.chars {
         try { $!sys.append($!log-path, $entry ~ "\n") };
     }
+}
+
+# 0.112.0 / V-303：按来源分账。和 `log` 的区别是这里查结构化审计记录，
+# 不是给人看的会话抄本；账本可能跨进程，所以走 Audit.by-origin / origin-summary。
+method !cmd-audit(Str $raw --> Result) {
+    my @args = $raw.trim.split(/\s+/).skip(1);
+    if @args.grep({ .Str eq '--help' || .Str eq '-?' }).elems {
+        return Result.new(:ok, :op<help>, :value('audit'),
+                          :out($!shell.usage('audit')));
+    }
+    my $audit = $!audit;
+    unless $audit.defined {
+        return Result.new(:!ok, :code(1), :op<audit>,
+                          :err('本会话没有审计账本（Kernel 未注入）'));
+    }
+
+    my Str $arg = @args.elems ?? @args[0].Str !! '';
+    my Bool $flag = $arg.starts-with('--origin');
+    if $flag && @args.elems < 2 {
+        return Result.new(:!ok, :code(2), :op<audit>,
+                          :err('用法: audit --origin ORIGIN'));
+    }
+    my Str $origin = $flag ?? @args[1].Str
+                   !! ($arg eq 'summary' ?? '' !! $arg);
+
+    unless $origin.chars {
+        my %s = $audit.origin-summary;
+        my Str $out = '（审计账本为空）';
+        if %s.elems {
+            my @rows = %s.keys.sort.map(-> Str $o {
+                my %v = %s{$o};
+                sprintf '%-8s %5d %4d %6d', $o, %v<total>, %v<ok>, %v<failed>;
+            });
+            $out = ("origin     total   ok  failed",
+                    '-------  ------  --  ------', |@rows).join("\n");
+        }
+        return Result.new(:ok, :op<audit>, :value(%s), :out($out));
+    }
+
+    my @rows = $audit.by-origin($origin);
+    unless @rows.elems {
+        return Result.new(:ok, :op<audit>, :value([].List),
+                          :out("origin={$origin} 没有记录"));
+    }
+    my @lines = "origin={$origin}（{@rows.elems} 条）";
+    for @rows -> %e {
+        my Str $detail = (%e<detail> // '').Str;
+        $detail = $detail.substr(0, 37) ~ '…' if $detail.chars > 38;
+        @lines.push(sprintf '%4s  %-19s %-10s %-2s %3s  %s',
+            %e<seq> // '?', (%e<ts> // '').Str.substr(0, 19),
+            (%e<op> // '').Str, ?%e<ok> ?? 'ok' !! 'NO',
+            (%e<code> // '?').Str, $detail);
+    }
+    Result.new(:ok, :op<audit>, :value(@rows.List), :out(@lines.join("\n")));
 }
 
 method !cmd-log(Str $raw --> Result) {

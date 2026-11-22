@@ -90,6 +90,46 @@ method record(%e --> Hash) {
 
 method entries(--> List) { $LOCK.protect({ @!entries.List }) }
 
+# ── 0.112.0：按 origin 分账 ────────────────────────────────────────
+# 账本同时存在两处：本进程的 @!entries，和 $!path 指向的 JSONL（可能是
+# 之前几个 REPL / -e / 脚本进程写的）。只查内存会漏掉「上次 notebook 里跑过
+# 什么」，所以要合并。seq 在文件里是连续的（TWEAK 以现有行数为起点），
+# 用它去重；结果按 seq 排序，读起来就是时间顺序。
+method !all-entries(--> List) {
+    my @all = @!entries.List;
+    my %seen = @all.map({ .<seq> => True });
+    if $!path.chars && $!path.IO.e {
+        for $!path.IO.lines -> Str $line {
+            my %e = (try { from-json($line) }) // %();
+            my $seq = %e<seq>;
+            next unless $seq.defined;
+            next if %seen{$seq};
+            %seen{$seq} = True;
+            @all.push(%e);
+        }
+    }
+    @all.sort({ .<seq> // 0 }).List;
+}
+
+method by-origin(Str $origin --> List) {
+    $LOCK.protect({
+        self!all-entries.grep({ (.<origin> // '').Str eq $origin }).List;
+    });
+}
+
+method origin-summary(--> Hash) {
+    $LOCK.protect({
+        my %s;
+        for self!all-entries -> %e {
+            my Str $o = (%e<origin> // 'unknown').Str;
+            %s{$o} //= %( total => 0, ok => 0, failed => 0 );
+            %s{$o}<total>++;
+            ?%e<ok> ?? %s{$o}<ok>++ !! %s{$o}<failed>++;
+        }
+        %s.Hash;
+    });
+}
+
 method summary(--> Hash) {
     { enabled => $!enabled, path => $!path, entries => @!entries.elems,
       'max-entries' => $!max-entries, 'max-bytes' => $!max-bytes }

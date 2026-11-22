@@ -41,7 +41,7 @@ TTY 后台作业 API 见 [`docs/ADR-0031-job-control-api.md`](docs/ADR-0031-job-
 > **最新复核见 [`docs/AUDIT-2026-11-18.md`](docs/AUDIT-2026-11-18.md)**（真机 + SPEC 审计，0.101.1 / 0.101.2；前次为 [`docs/AUDIT-2026-11-17.md`](docs/AUDIT-2026-11-17.md)），
 > **完整使用手册见 [`docs/MANUAL.md`](docs/MANUAL.md)**。
 
-当前版本：**`0.111.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.112.0`**（以 `META6.json` 为准，`api = 3`）。
 本地复核：`bash tools/ci.sh`（套件 + 真终端两层，报告 `tmp/ci-report.txt`）；
 云端 CI 自动触发未启用，见 [`docs/CI.md`](docs/CI.md)。
 
@@ -90,6 +90,7 @@ jupyter lab                                # 或 jupyter console --kernel rakuis
 源码树开发时可指定桥命令：
 `python tools/jupyter/install_kernel.py --bridge "raku -Ilib bin/rakuish-notebook"`。
 中断会杀掉求值引擎并丢会话状态，内核不声称 debugger；详见 MANUAL。
+notebook 里跑过的操作可用 `audit notebook` 查账本（0.112 起）。
 
 ### REPL 输入只有两类
 
