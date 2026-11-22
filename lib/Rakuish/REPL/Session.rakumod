@@ -1263,6 +1263,26 @@ method !eval-line-body(Str $line --> Result) {
         return self!cmd-describe($t);
     }
 
+    # 0.108.0 / V-299：会话状态总览与重跑（IPython 的 who / whos / %rerun）。
+    # 三个都是**纯会话数据**：读 %!state / @!decls / @!history，不 EVAL。
+    if $t.trim eq 'who' || $t.trim.starts-with('who ') {
+        return self!cmd-who($t);
+    }
+    if $t.trim eq 'whos' {
+        return self!cmd-who('who -l');
+    }
+    if $t.trim eq 'rerun' || $t.trim.starts-with('rerun ') {
+        return self!cmd-rerun($t);
+    }
+
+    # 0.108.0 / V-299：`名字?` = doc（IPython 的 `x?`）。Raku 没有后缀 `?`
+    # 运算符，所以「整行只有 名字?」今天本来就是语法错误 —— 接过来不抢语义。
+    # 非 sigil 名交给 doc（命令走 usage，类型/sub 走 Introspect）。
+    if $t.trim ~~ /^ $<n>=( [ '$' | '@' | '%' ]? <[A..Za..z_]> <[A..Za..z0..9_-]>*
+                      ['::' <[A..Za..z_]> <[A..Za..z0..9_-]>*]*) \s* '?' $/ {
+        return self!cmd-question(~$<n>);
+    }
+
     # 配置 / alias：会话级命令，不交给 Shell 参数解析。
     if $t.trim eq 'alias' || $t.trim.starts-with('alias ') {
         return self!cmd-alias($t);
@@ -1855,6 +1875,222 @@ method !cmd-hint(Str $raw --> Result) {
                :out($h.chars ?? $h !! '（该输入没有上下文提示）'))
 }
 
+# ── who / whos / rerun / `名字?`（0.108.0 / V-299）──────────────────────
+# 数据源只有三处：%!state（变量）、@!decls（sub/class/use）、@!history（输入序）。
+# 这一层不 EVAL、不碰 Sys —— 与 history / perf 同级，属于会话自省。
+# 显示只用「名字（ASCII）+ 类型（ASCII）+ 大小（可能在行尾）」三列，
+# 不对齐 CJK 表头：宽字符按 chars 算宽度必然错位，宁可不做那半列。
+method !sigil-rank(Str $name --> Int) {
+    given $name.substr(0, 1) {
+        when '$' { 0 }
+        when '@' { 1 }
+        when '%' { 2 }
+        default  { 3 }
+    }
+}
+
+method !value-type($v --> Str) {
+    # 类型对象本身 `.defined` 为假，但类型名仍是有效信息，不能丢。
+    my $t = try { $v.WHAT.^name };
+    my Str $name = ($t.defined ?? $t.Str !! 'Any');
+    $v.defined ?? $name !! $name ~ '（未赋值）';
+}
+
+method !value-size($v --> Str) {
+    return '—' unless $v.defined;
+    # `elems` 不是所有类型都有；一个怪对象不该让 whos 整条崩掉。
+    my $s = try {
+        if    $v ~~ Str         { "{$v.chars} 字符" }
+        elsif $v ~~ Associative { "{$v.elems} 键" }
+        elsif $v ~~ Positional  { "{$v.elems} 项" }
+        else                    { '—' }
+    };
+    ($s.defined ?? $s.Str !! '—');
+}
+
+method !cmd-who(Str $raw --> Result) {
+    my @p = $raw.trim.split(/\s+/, 2);
+    my Str $flag = (@p[1] // '').trim;
+    my Str $usage = '用法: who [-l]'
+        ~ "\n  不带参数：列出变量名（带 sigil）"
+        ~ "\n  -l（= whos）：变量类型/大小 + 可见的 sub/class/use";
+    if $flag.chars && $flag ne '-l' && $flag ne '--long' {
+        return Result.new(:!ok, :code(2), :op<who>, :err($usage));
+    }
+
+    my @names = %!state.keys.sort(
+        { (self!sigil-rank($^a), $^a) cmp (self!sigil-rank($^b), $^b) });
+
+    if !$flag.chars {
+        my Str $text = @names.elems
+            ?? @names.join('  ')
+            !! '（本会话还没有变量；`my $x = 1` 之后再看）';
+        return Result.new(:ok, :op<who>, :value(@names.List), :out($text));
+    }
+
+    my @var-rows;
+    my Int $w-name = 0;
+    my Int $w-type = 0;
+    for @names -> $name {
+        my Str $type = self!value-type(%!state{$name});
+        my Str $size = self!value-size(%!state{$name});
+        $w-name = $name.chars if $name.chars > $w-name;
+        $w-type = $type.chars if $type.chars > $w-type;
+        @var-rows.push([$name, $type, $size]);
+    }
+
+    my @decl-rows;
+    for @!decls -> $d {
+        my Str $key = ($d<key> // '').Str;
+        next unless $key.chars;
+        if $key ~~ /^ 'use:' $<src>=(.+) $/ {
+            my Str $mod = $<src>.Str
+                .subst(/^ 'use' \s+ /, '')
+                .subst(/\s* ';' \s* $/, '').trim;
+            @decl-rows.push(['use', $mod]);
+        }
+        elsif $key ~~ /^ $<kind>=(\w+) ':' $<name>=(.+) $/ {
+            @decl-rows.push([$<kind>.Str, $<name>.Str]);
+        }
+    }
+
+    my @lines;
+    @lines.push("变量（{@var-rows.elems}）:");
+    if @var-rows.elems {
+        for @var-rows -> $r {
+            @lines.push('  ' ~ $r[0] ~ (' ' x ($w-name - $r[0].chars + 2))
+                             ~ $r[1] ~ (' ' x ($w-type - $r[1].chars + 2))
+                             ~ $r[2]);
+        }
+    }
+    else {
+        @lines.push('  （无）');
+    }
+    if @decl-rows.elems {
+        @lines.push('', "声明（{@decl-rows.elems}）:");
+        for @decl-rows -> $r {
+            @lines.push('  ' ~ $r[0] ~ (' ' x (8 - $r[0].chars)) ~ $r[1]);
+        }
+    }
+    Result.new(:ok, :op<who>, :value(@names.List), :out(@lines.join("\n")));
+}
+
+method !cmd-rerun(Str $raw --> Result) {
+    my @p = $raw.trim.split(/\s+/, 2);
+    my Str $arg = (@p[1] // '').trim;
+    my Str $usage = '用法: rerun [n]'
+        ~ "\n  重跑历史里的第 n 条（负数从末尾算；不带参数 = 上一条）"
+        ~ "\n  编号用 history 查；重跑本身计入 Out[n]，不额外记一条历史";
+    return Result.new(:!ok, :code(127), :op<rerun>,
+                      :err('还没有可重跑的历史')) unless @!history.elems;
+
+    my Int $idx;
+    if !$arg.chars {
+        $idx = @!history.elems - 1;
+    }
+    elsif $arg ~~ /^ '-'? \d+ $/ {
+        my Int $n = $arg.Int;
+        $idx = $n < 0 ?? @!history.elems + $n !! $n - 1;
+    }
+    else {
+        return Result.new(:!ok, :code(2), :op<rerun>, :err($usage));
+    }
+    unless $idx >= 0 && $idx < @!history.elems {
+        return Result.new(:!ok, :code(127), :op<rerun>,
+            :err("没有历史项: {$arg}（当前 {@!history.elems} 条，用 history 查编号）"));
+    }
+
+    my Str $src = @!history[$idx];
+    # 与 `!!` 同一套路：内层照常记账（Out[n] / history 都算这次真的执行了），
+    # 外层 `rerun 3` 这一行不再记 —— 否则历史里会多出「rerun 3」这种假命令。
+    $!expanding = True;
+    my $r = self.eval-line($src);
+    $!expanding = False;
+    $!skip-record = True;
+    $r;
+}
+
+method !cmd-question(Str $name --> Result) {
+    # sigil 名只看值：值就在 %!state 里，不需要 EVAL（也不会触发副作用）。
+    if $name ~~ /^ ['$' | '@' | '%'] / {
+        return Result.new(:!ok, :code(1), :op<doc>,
+                          :err("没有这个变量: {$name}（用 whos 看现有变量）"))
+            unless %!state{$name}:exists;
+        my $v = %!state{$name};
+        my Str $type = self!value-type($v);
+        my Str $size = self!value-size($v);
+        my Str $text = "{$name} : {$type}";
+        $text ~= "（{$size}）" if $size ne '—';
+        if $v.defined {
+            # 只给一行摘要：`$x?` 是「看一眼」，不是 dump。
+            my $g = try { $v.gist };
+            my Str $one = $g.defined ?? $g.Str !! '';
+            $one = $one.subst(:g, /<[\r\n]>/ , ' ');
+            $one = $one.substr(0, 160) ~ '…' if $one.chars > 160;
+            $text ~= "\n  = {$one}" if $one.chars;
+        }
+        return Result.new(:ok, :op<doc>, :out($text));
+    }
+    # 非 sigil：完全交给 doc —— 命令走 usage()，类型 / sub 走 Introspect。
+    my $r = self!eval-line-body('doc ' ~ $name);
+    if !$r.ok {
+        # 本会话声明的 class/role/grammar：Introspect 在自己的编译单元里看不见，
+        # 但类型对象本身能通过「重放声明」取到（!resolve-type），够给一份摘要。
+        my Str $kind = '';
+        for @!decls -> $d {
+            my Str $k = ($d<key> // '').Str;
+            for <class role grammar> -> $c {
+                $kind = $c if $k eq "{$c}:{$name}";
+            }
+            last if $kind.chars;
+        }
+        if $kind.chars {
+            my $t = self!resolve-type($name);
+            # 类型对象本身 `.defined` 为假，不能拿它当「解析失败」的判据。
+            if $t.WHAT.^name ne 'Any' {
+                # POPULATE 是 Rakudo 给新类自动挂上的元方法，不是用户的 API。
+                my $ms = try { $t.^methods.map(*.name.Str)
+                                    .grep({ $_.chars && !$_.starts-with('!')
+                                            && $_ ne 'POPULATE' }) };
+                my @ms = $ms.defined ?? $ms.List.unique.sort !! ();
+                my Str $text = "{$name} : {$kind}（本会话声明）\n  "
+                    ~ "方法（{@ms.elems}）: "
+                    ~ (@ms.elems ?? @ms.head(12).join(', ')
+                                  ~ (@ms.elems > 12 ?? ' …' !! '') !! '（无）');
+                my $why = try { $t.WHY };
+                if $why.defined {
+                    my Str $w = $why.Str.trim;
+                    $text ~= "\n  文档: {$w}" if $w.chars;
+                }
+                return Result.new(:ok, :op<doc>, :out($text));
+            }
+        }
+        # 本会话声明的 sub：同样在 Introspect 之外，但至少别报「找不到」。
+        if @!decls.first({ (.<key> // '').Str eq "sub:{$name}" }) {
+            return Result.new(:!ok, :code(1), :op<doc>,
+                :err("{$name} 是本会话声明的 sub；doc 看不到跨格声明"
+                     ~ "（`&{$name}.signature` 仍可在下一格打印签名）"));
+        }
+        # doc 的 Introspect 是「零 EVAL」，看不到本会话 use 进来的模块（既有边界）。
+        # 但 `JSON::Fast?` 这种问法是自然的 —— 至少说清楚它确实已经导入。
+        my Bool $imported = False;
+        for @!decls -> $d {
+            my Str $k = ($d<key> // '').Str;
+            next unless $k.starts-with('use:use ');
+            # `use Foo :tag;` 也认：只比第一个词（先剥掉结尾分号）。
+            my Str $mod = $k.substr(8).trim.subst(/\s* ';' \s* $/, '');
+            my Str $first = ($mod.words.first // '').Str;
+            if $first eq $name { $imported = True; last }
+        }
+        if $imported {
+            return Result.new(:!ok, :code(1), :op<doc>,
+                :err("{$name} 是本会话 `use` 进来的模块；doc 只认编译期可见的名字，"
+                     ~ "看不到跨格 use（用 `who -l` 确认已导入）"));
+        }
+    }
+    $r;
+}
+
 method !cmd-describe(Str $raw --> Result) {
     my @p = $raw.trim.split(/\s+/, 2);
     my Str $arg = (@p[1] // '').trim;
@@ -2011,12 +2247,16 @@ method !resolve-type(Str $name --> Any) {
     return %!type-cache{$name} if %!type-cache{$name}:exists;
     my $v = Any;
     if $name ~~ /^ <[A..Z]> <[\w-]>* [ '::' <[\w-]>+ ]* $/ {
-        my Str $uses = @!decls.map({ (.<src> // '').Str })
-                              .grep({ .starts-with('use ') })
-                              .join("\n");
+        # 0.108.0：prelude 从「只重放 use」扩到「重放全部声明」——
+        # 本会话里 `class Box {}` 之后，`Box.<Tab>` 和 `Box?` 都要能用。
+        # 失败的声明在 try 里静默，和以前一样退化成 Any（不给候选）。
+        my @pre = @!decls.map({ (.<src> // '').Str }).grep({ .chars });
+        my Str $prelude = @pre.map(-> $s {
+            $s ~~ /^ use \s / && !$s.trim-trailing.ends-with(';') ?? $s ~ ';' !! $s
+        }).join("\n");
         # 不能用 `//` 兜底：类型对象本身 `.defined` 为假，会被直接吞成 Any。
         my $r = Any;
-        try { $r = EVAL "no worries; do \{ $uses \n do \{ $name } \n }" }
+        try { $r = EVAL "no worries; do \{ $prelude \n do \{ $name } \n }" }
         $v = $r unless $r.WHAT.^name eq 'Nil';
     }
     %!type-cache{$name} = $v;

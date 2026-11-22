@@ -64,6 +64,8 @@ our sub method-names($obj --> List) is export {
         my Str $n = (try { $m.name.Str }) // '';
         next unless $n.chars;
         next if $n.starts-with('!');
+        # Rakudo 给新类自动挂的元方法，不是用户能调的 API（0.108.0）。
+        next if $n eq 'POPULATE';
         next if %seen{$n}++;
         @out.push($n);
     }

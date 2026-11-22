@@ -41,7 +41,7 @@ TTY 后台作业 API 见 [`docs/ADR-0031-job-control-api.md`](docs/ADR-0031-job-
 > **最新复核见 [`docs/AUDIT-2026-11-18.md`](docs/AUDIT-2026-11-18.md)**（真机 + SPEC 审计，0.101.1 / 0.101.2；前次为 [`docs/AUDIT-2026-11-17.md`](docs/AUDIT-2026-11-17.md)），
 > **完整使用手册见 [`docs/MANUAL.md`](docs/MANUAL.md)**。
 
-当前版本：**`0.107.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.108.0`**（以 `META6.json` 为准，`api = 3`）。
 本地复核：`bash tools/ci.sh`（套件 + 真终端两层，报告 `tmp/ci-report.txt`）；
 云端 CI 自动触发未启用，见 [`docs/CI.md`](docs/CI.md)。
 
@@ -101,6 +101,9 @@ rakuish> read('a.txt')            # 直接显示内容
 `echo [-n]` / `mkdir [-p]` / `touch` / `cp [-r]` / `mv` / `rm [-r] [-f]` /
 `stat` / `export` / `unset` / `glob` / `grep [-inv]` / `wc [-lwc]` / `which`。
 每个命令支持 `--help`（或 `-?`）查看自己的用法；也可以 `help ls`。
+会话自省另有一组不占 `Out[n]` 的只读命令：`who` / `whos`（变量、类型、大小、
+声明的 sub/class/use）、`$x?` / `Box?` / `ls?`（看一眼文档或类型）、
+`rerun [n]`（重跑历史第 n 条，0.108）。
 它只翻译这些命令，不是第二套 shell：管道、重定向、子 shell 不支持；
 参数里的 `$NAME` 按会话 env 展开，`~` 展开到家目录。
 

@@ -59,6 +59,7 @@ my constant COMMAND-GROUPS = %(
     # 会话级命令：在 Session.eval-line 的早返回分支里处理，不经过 Shell 分发
     session => <
         history set alias unalias config hook explore perf hint plugin log describe
+        who whos rerun
     >,
     # 只有 Raku 侧 API、没有同名文本命令的名字；列进 help 供发现
     # 0.97.3：补登记后来新增、此前只在 DSL 里导出导致 help 查不到 / Tab 补不出
@@ -731,6 +732,9 @@ method usage(Str $cmd --> Str) {
         when 'pwd' { "用法: pwd [-L|-P]\n  显示当前会话目录（当前实现两种都等价）" }
         when 'clear' { "用法: clear\n  清屏；非 TTY 下不输出控制码" }
         when 'history' { "用法: history\n  显示本会话已执行的命令行（带编号）" }
+        when 'who' { "用法: who [-l]\n  列出本会话的变量名；-l 连类型/大小与声明一起看（等价 whos）" }
+        when 'whos' { "用法: whos\n  变量 + 声明的总览表（who -l 的别名）" }
+        when 'rerun' { "用法: rerun [n]\n  重跑历史里的第 n 条（负数从末尾算；不带参数 = 上一条）\n  编号用 history 查；重跑会计入 Out[n]" }
         when 'hint' { "用法: hint [输入行]\n  查看该输入的上下文提示；不带参数查上一格\n  config set hints on|off 控制 TTY 下自动显示" }
         when 'plugin' { "用法: plugin [list|load PATH|unload NAME|info NAME]\n  加载显式本地 Raku 插件（返回 Command 对象）；需 config set plugins on\n  加载即执行本地 Raku 代码，只加载可信文件；Agent 不开放" }
         when 'which' { "用法: which 命令\n  查 Shell 内置或 PATH 上的外部命令" }
@@ -798,7 +802,7 @@ method usage(Str $cmd --> Str) {
         when 'describe' { "用法: describe [表名]\n  返回结构化 Table（name/type/nullable/non_null/distinct/total/sample）\n  无参数摘要上一格 Table；有参数需先 open-db(...)" }
         when 'perf' { "用法: perf [N]\n  显示最近 N 格耗时（默认 10，上限 200）与平均/最慢；耗时由 prompt 同源数据记录" }
         when 'help' { "用法: help [命令]\n  不带参数列出全部内置命令；带命令显示该命令帮助" }
-        when 'doc' { "用法: doc <命令名|Raku 名字>\n  命令名显示 usage()；Raku 名字显示类型/WHY/签名/方法（零 EVAL，看不到跨格 my/our）" }
+        when 'doc' { "用法: doc <命令名|Raku 名字>（也可直接写 `名字?`）\n  命令名显示 usage()；Raku 名字显示类型/WHY/签名/方法（零 EVAL，看不到跨格 my/our）\n  `\$x?` 显示该变量的类型与值摘要" }
         when 'pushd' { "用法: pushd 目录\n  把当前目录压栈后切换；popd 返回" }
         when 'popd' { "用法: popd\n  弹栈顶并切回；栈空时报错" }
         when 'dirs' { "用法: dirs\n  列出目录栈与当前目录" }
