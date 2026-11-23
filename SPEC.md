@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.116.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.117.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -2353,6 +2353,59 @@ HMAC 与心跳；`tools/jupyter/` 只写「消息翻译」，Raku 侧一行一 J
   核对过（含文件与流两种模式、UTF-8、null、时间戳）。t/70 共 68 条断言。
 - **已知边界**：不支持字典编码与压缩；不支持嵌套类型；整份文件读进内存
   （超大文件请走 Parquet + DuckDB 那条路）。
+
+---
+
+## 3.48 Windows 子树回收与 Ctrl 事件更正（V-309，0.117.0）
+
+**V-309**：引擎（`Eval::Client` 起的子进程）被 Ctrl-C 杀掉或崩溃重启时，
+它启动的前台命令与孙进程由 **Job Object** 一并回收；同时更正 ADR-0010 §3
+里「Ctrl 事件不能投递给进程组」这个只对 `CTRL_C_EVENT` 成立的结论。
+
+- **原来的缺口**：Windows 没有 POSIX 进程组，也没有「父进程死了孩子跟着死」。
+  引擎被 kill 时，它 spawn 出来的命令行进程原地变孤儿，谁都不收（ADR-0031
+  的 V-905 当年就是这么写进「不做」的）。
+- **做法**：`Rakuish::Sys::WinJob`（kernel32 三个函数的 NativeCall 薄封装）。
+  `Client.start` 起好引擎立刻 `CreateJobObjectW` + 设
+  `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` + `AssignProcessToJobObject`；之后引擎
+  spawn 的命令、命令 spawn 的孙进程**自动继承 job 归属**，不用逐个登记。
+  杀引擎的三条路（Ctrl-C 中断、`restart`、`shutdown`）统一走
+  `TerminateJobObject` 再关句柄。宿主退出时句柄自动关闭，
+  `KILL_ON_JOB_CLOSE` 兜住最后一种情况——不留孤儿。
+- **不涉及 fg/bg**：这只是回收，不是作业控制。ADR-0031「POSIX-only」的立场
+  不变，两者并列存在。
+- **降级**：非 Windows、32 位 Rakudo、建 job 或归类失败，一律回到旧路径
+  （只 kill 进程），不阻塞引擎启动。t/71 在 POSIX 上整段 skip。
+- **三个坑**（都实测过）：
+  1. **嵌套 CStruct 算错尺寸**：`nativesizeof` 对嵌套 CStruct 报 48 而不是 144，
+     `SetInformationJobObject` 于是静默失败——job 建出来却没有任何限制。
+     改成**平铺**一张表并断言 144 字节。
+  2. **Pointer 判空不能写 `!~~ Pointer`**：Pointer 的实例也满足类型检查，
+     那样会把有效句柄一起拒掉；只判 `.defined`（NULL 回来的是类型对象）。
+  3. **`IsProcessInJob` 要 `PROCESS_QUERY_LIMITED_INFORMATION`**，否则返回 0
+     而不是「不在 job 里」，诊断会一直假阴性；出参得用 `CArray[int32]`，
+     传裸 `int32` 报 "expected CPointer representation, got a NativeRef"。
+- **ADR-0010 §3 的更正（真机实验）**：原结论把两种事件合并了。独立 console 里
+  对照实测：
+
+  | 事件 | 目标 | 子进程 | 结果 |
+  |---|---|---|---|
+  | `CTRL_C_EVENT` | pgid | 无 handler | 存活（没投递） |
+  | `CTRL_C_EVENT` | pgid | 有 handler | 存活，handler 未触发 |
+  | `CTRL_BREAK_EVENT` | pgid | 无 handler | 终止，`0xC000013A` |
+  | `CTRL_BREAK_EVENT` | pgid | 有 handler | handler 触发（`SIGBREAK`），进程继续 |
+
+  即：**`CTRL_BREAK` 能定向投递，语义近 SIGQUIT**（默认终止、可拦截），
+  而 `CTRL_C` 确实不能定向。两种事件下 API 都返回 TRUE、`GetLastError()==0`，
+  所以「调用成功」不能当作「信号送到」的证据。
+  job control 仍然不成立：没有前台组、没有挂起、`Proc::Async` 不暴露
+  `CREATE_NEW_PROCESS_GROUP`（要走原生 `CreateProcess`）。这条能力记作
+  「已验证、未采用」。
+- **resize 仍轮询**：`term-size()` 每格查一次 `GetConsoleScreenBufferInfo`。
+  `WINDOW_BUFFER_SIZE_EVENT` 需要常驻 console 输入监听线程，会和 Ctrl-C 的
+  事件 tap 抢同一个输入队列，代价大于收益——明确不做（ADR-0010 §3.3）。
+- **测试**：t/71（17 条，Windows 真机：结构体尺寸、归类、`TerminateJobObject`、
+  `KILL_ON_JOB_CLOSE`、引擎孙进程在重启后被回收、句柄释放；POSIX 整段 skip）。
 
 ---
 

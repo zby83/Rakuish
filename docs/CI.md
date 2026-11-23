@@ -1,4 +1,4 @@
-# 持续集成（0.116.0）
+# 持续集成（0.117.0）
 
 > 状态：**本地 CI 入口已接并双平台实测；云端自动触发未启用。**
 > 远端是 `https://gitee.com/skyter10086/rakuish.git`（Gitee），不是 GitHub。
@@ -62,7 +62,22 @@ CI 脚本里请把「依赖安装」与「应用测试」分成两个步骤记�
 | 套件 | `prove6 -Ilib t` / `run-all.sh` | 常规回归 |
 | **真终端** | `tools/ctrl-c-posix.py`（真 PTY）/ `tools/ctrl-c-win.py`（真 ConPTY）/ `tools/pager-posix.py`（真 PTY，0.92 分页） | 信号投递依赖真终端：套件里用 `kill -INT` 只能验 handler 逻辑，验不了「`\x03` 会不会变成 SIGINT / `CTRL_C_EVENT`」。Windows 版还多一个 `! --tty` 场景（t/30 的对应物）。分页探针验的是「行编辑器交还终端之后，回车真的到得了分页器」——这条在套件里测不出来 |
 
-实测（0.116.0，2026-11-23）：
+实测（0.117.0，2026-11-23）：
+
+```
+version=0.117.0  platform=windows  runner_exit=0  files=67  assertions=3074
+not_ok=0         console=pass      result=PASS
+version=0.117.0  platform=linux    runner_exit=0  files=67  assertions=3074
+not_ok=0         console=pass      result=PASS
+```
+
+（0.117.0 备注：Windows 子树回收（V-309 / ADR-0039）——`Rakuish::Sys::WinJob`
+把引擎归类进 Job Object，`KILL_ON_JOB_CLOSE` 兜住宿主退出，Ctrl-C / restart /
+shutdown 统一走 `TerminateJobObject`，引擎起的命令与孙进程一并回收（V-905 的
+Windows 侧）。新增 t/71 17 条，POSIX 整段 skip。同版更正 ADR-0010 §3：
+真机实测证明只有 `CTRL_C_EVENT` 不能定向投递，`CTRL_BREAK_EVENT` 可以（语义近
+SIGQUIT）；resize 仍按格轮询，不做 WINDOW_BUFFER_SIZE_EVENT。
+0.116.0 备注：
 
 ```
 version=0.116.0  platform=windows  runner_exit=0  files=66  assertions=3056

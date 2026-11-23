@@ -18,6 +18,9 @@ unit module Rakuish::Eval;
 use Rakuish::Result;
 use Rakuish::Data::Table;
 use JSON::Fast;
+# 0.117.0 / V-309：Windows Job Object。非 Windows 上这个模块只是几条
+# 声明（native 符号调用时才解析），所有调用点都被 `supported()` 挡着。
+use Rakuish::Sys::WinJob;
 
 class X::Rakuish::Eval::Dead is Exception is export {
     has Str $.detail = '引擎进程已退出';
@@ -66,9 +69,20 @@ class Client is export {
     # 落进 `in-request` 分支把引擎 SIGKILL —— 用户看到「引擎进程已退出 →
     # 重启」，而终端刚被直通交接改过状态，容易光标错位 / 输入无响应。
     has Bool $!tty-interactive = False;
+    # 0.117.0 / V-309：引擎所在的 Windows Job。宿主持有句柄，
+    # KILL_ON_JOB_CLOSE 保证「宿主没了，引擎子树跟着没」；
+    # 重启 / Ctrl-C 时主动 TerminateJobObject，把前台命令和孙进程一起收掉
+    # （Windows 上除此之外没有任何回收机制 —— ADR-0031 的 V-905）。
+    has $!job;
+    has Bool $!job-active = False;
 
     # 跟随循环的停止判据（bin 注入给 Sys.job-op 的 should-stop 闭包读它）。
     method job-stop(--> Bool) { $!job-stop }
+
+    # 0.117.0 / V-309：Windows Job 句柄与开关（诊断 / 测试用）。
+    # nil = 没启用（非 Windows，或建 job / 归类失败而降级）。
+    method job(--> Any) { $!job-active ?? $!job !! Nil }
+    method job-active(--> Bool) { $!job-active }
 
     method start(Bool :$restore = False --> Nil) {
         self!arm-signal;
@@ -99,6 +113,7 @@ class Client is export {
 
         my $done = $proc.start;
         $!alive = True;
+        self!enter-job($proc);
         # 用 tap 而不是 `start { await }`：进程非零退出时 Promise 是 broken，
         # `start` 块里没被捕获的异常会变成 "Unhandled exception in code
         # scheduled on thread N"（0.83 开发中实测），tap 的 on-error 把它接住。
@@ -179,9 +194,7 @@ class Client is export {
             }
             elsif $!in-request && $!alive {
                 $!interrupted = True;
-                if $!proc.defined {
-                    try { $!proc.kill(SIGKILL) };
-                }
+                self!kill-tree(:force);
             }
             # 不在求值：什么也不做，把 Ctrl-C 让给行编辑器（输入中断）。
         };
@@ -189,12 +202,59 @@ class Client is export {
         Nil
     }
 
+    # 把刚起来的引擎放进 job。**越早越好**：它之后 spawn 的前台命令、
+    # 命令再 spawn 的孙进程都会继承 job 归属，不需要逐个登记。
+    # 失败一律降级（旧行为），不能因为 job 建不起来就起不了引擎。
+    method !enter-job($proc --> Nil) {
+        self!leave-job;
+        return unless Rakuish::Sys::WinJob::supported();
+        my $job = Rakuish::Sys::WinJob::create();
+        return unless Rakuish::Sys::WinJob::valid($job);
+        my Int $pid = 0;
+        try { $pid = $proc.pid.result.Int }
+        unless $pid > 0 {
+            Rakuish::Sys::WinJob::close($job);
+            return;
+        }
+        if Rakuish::Sys::WinJob::assign($job, $pid) {
+            $!job = $job;
+            $!job-active = True;
+        } else {
+            Rakuish::Sys::WinJob::close($job);
+        }
+        Nil;
+    }
+
+    method !leave-job(--> Nil) {
+        if $!job-active {
+            Rakuish::Sys::WinJob::close($!job);
+            $!job-active = False;
+            $!job = Nil;
+        }
+        Nil;
+    }
+
+    # 连子树一起杀：Windows 上没有别的办法回收引擎留下的孙进程。
+    # 先 TerminateJobObject（一次带走整棵子树），再关句柄；POSIX / 降级
+    # 路径仍然只 `$!proc.kill`。
+    # `:force` 只影响**没有** job 时的进程 kill 力度：中断求值要 SIGKILL
+    # （MoarVM 不在纯 VM 循环里查信号），正常 shutdown 保持原来的 SIGTERM，
+    # 让引擎有机会跑完 LEAVE（关快照文件之类）。
+    method !kill-tree(Bool :$force = False --> Nil) {
+        if $!job-active {
+            try { Rakuish::Sys::WinJob::terminate($!job) };
+            self!leave-job;
+        }
+        try { $force ?? $!proc.kill(SIGKILL) !! $!proc.kill } if $!proc.defined;
+        Nil;
+    }
+
     method !shutdown(--> Nil) {
         $!alive = False;
         if $!proc.defined {
             try { $!proc.close-stdin };
-            try { $!proc.kill };
         }
+        self!kill-tree;
         try { $!ch.close } if $!ch.defined;
         Nil
     }

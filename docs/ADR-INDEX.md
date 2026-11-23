@@ -1,10 +1,10 @@
-# ADR 决策索引（0.116.0）
+# ADR 决策索引（0.117.0）
 
-> **本文件是仓库内 38 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
+> **本文件是仓库内 39 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
 > 逐条理由看各 ADR 原文。资料库另有一篇《Rakuish 0.80.0 状态与决策索引》，
 > 它是外部分析文档，**不作为仓库真值源**。
 >
-> 更新：2026-11-23 · 版本：0.116.0 · 条目数：38
+> 更新：2026-11-23 · 版本：0.117.0 · 条目数：39
 
 ## 1. 决策总表
 
@@ -48,53 +48,55 @@
 | [0036](ADR-0036-input-loop-ownership.md) | 输入循环自研评估：成本 / 触发条件 / 决策 | 0.101.0 | **Accepted（暂不实施）** | "输入循环"= 上游 `read-input` 的 `react whenever` 分发链（词法闭包不可从外部改）；三路线对比（fork / 推上游 / 近似体验），决策维持 ③；重开 ① 的五步清单与三个触发条件钉死，不许当补丁做 |
 | [0037](ADR-0037-notebook-frontend.md) | Notebook 前端：协议层先于传输层 | 0.111.0 | **Accepted（协议层 0.109 / 传输层 0.111）** | `Frontend.handle(%msg) → %reply` 与 ZMQ 解耦；`text`（含 Out[n]）与 `display`（MIME 分档）分开，引擎仅按 `display:true` 计算；complete 走整行替换（cursor_start=0）；inspect 复用 `名字?`；v1 不做流式/stdin/tty/富媒体 |
 | [0038](ADR-0038-arrow-ipc.md) | Arrow IPC 自己解析，不引 DuckDB 依赖 | 0.116.0 | **Accepted** | DuckDB 读不了 IPC 文件、Duckula 要拖原生库，所以自己解 FlatBuffers（读 500 行量级）；支持 int/float/bool/utf8/binary/date/time/timestamp/decimal；字典编码、压缩、嵌套类型一律明确拒绝；`open-data` / `save-data` 按扩展名分发，不需要 `:allow-external` |
+| [0039](ADR-0039-win-job-subtree.md) | Windows 子树回收用 Job Object，不动 fg/bg | 0.117.0 | **Accepted** | 引擎归类进 job + `KILL_ON_JOB_CLOSE`：Ctrl-C / restart 走 `TerminateJobObject` 连子树一起收，宿主退出靠关句柄兜底；与 fg/bg 无关，ADR-0031 的 POSIX-only 立场不变；顺带更正 ADR-0010 §3（`CTRL_BREAK` 可定向、语义近 SIGQUIT） |
 
 ## 2. 决策演变链
 
 | 阶段 | 输入 | 决策 | 结果 |
 |---|---|---|---|
 | v2 → v3 | 两套语言、两套执行栈，7 个 P0 | ADR-0001 整体删双栈 | Raku 唯一命令语言 |
+| 0.117.0 | 引擎被杀后它起的命令与孙进程成孤儿（V-905） | Windows 子树回收（V-309 / ADR-0039） | `Rakuish::Sys::WinJob`：建 job + `KILL_ON_JOB_CLOSE` + `AssignProcessToJobObject`，三条杀引擎的路径统一走 `TerminateJobObject`；平铺 144 字节结构体（嵌套 CStruct 的 nativesizeof 算错会静默失效）；同时更正 ADR-0010 §3 的 Ctrl 事件结论并实测（CTRL_C 不可定向 / CTRL_BREAK 可定向，近 SIGQUIT）；resize 仍轮询；t/71 17 条（POSIX skip） |
+| 0.116.0 | 二进制表格数据没法跟 pandas / polars 交换 | Arrow IPC 读写（V-308 / ADR-0038） | 纯 Raku 解 FlatBuffers（文件 + 流两种模式）；读 int/float/bool/utf8/binary/date/time/timestamp/decimal，写 int64/double/bool/utf8/timestamp[ms]；字典编码与压缩明确报错；`.arrow`/`.feather`/`.ipc` 接进 open-data/save-data，不走 `:allow-external`；t/70 68 条断言（夹具由 pyarrow 生成后提交） |
+| 0.115.0 | 会话跑过什么只有人读的日志，没法重放也没法喂给别的工具 | 格记录与导出（V-307） | `!finish` 是唯一记账点（seq/index/input/ok/op/code/ms），`log-line` 补 rendered；`cells` 不带参数列记录、`--text` 导出可重放脚本（每格补 `;` + `no worries;`，`rakuish 文件` 与 `source 文件` 两种重放都验过）、`--json` 给 `rakuish-cells@1`；名字不叫 `export`（Shell 的 `export FOO=1` 已占，t/10 会红） |
+| 0.114.0 | 想在会话里跑脚本并共享状态，`rakuish 文件` 却是一次性进程 | `source` 命令（V-306） | 逐行喂 `eval-line`（整份当一个 cell 会丢掉脚本里的 `sub` —— 纯声明持久化只在「一格恰好一条声明」时生效）；`@*ARGS` / `$*PROGRAM` 注入后还原；脚本内部的行不占 `Out[n]` / history；错误按 `文件:行` 且不中止；`sub MAIN` 在给参数时按位置参数调用；名字不用 `run`（Raku 自带 sub） |
+| 0.113.0 | notebook 只能一问一答，前端不知道内核死活 | 服务端主动推送（V-305 / ADR-0037 §9） | 帧按字段分：带 `op` 是响应、带 `event` 是推送；`busy`/`idle` 包住 execute（idle 在响应后），`engine` 帧报崩溃/重启/快照恢复；请求 `id` 原样回显；空闲期死亡靠 250ms 看门狗线程；顺带修好 `Client.alive` 的 `=:=`（容器同一性）判据 |
+| 0.112.0 | 说不清某类前端跑过什么 | 按 origin 分账（V-303 / ADR-0018） | `valid-origin` 约束 human/agent/notebook/script + `x-` 前缀，Request 构造即校验；`Audit.by-origin` / `origin-summary` 合并内存与 JSONL；Session `audit` 命令，Kernel 把共享账本注入；t/35 + t/40 + t/67 + t/37 |
+| 0.111.0 | Jupyter 前端接不上 | Jupyter wrapper kernel（V-302 / ADR-0037 §8） | `tools/jupyter/` 用 ipykernel 基类接管 ZMQ/HMAC/心跳，Raku 侧仍是一行一 JSON；MIME 直接转发 `display.mime`（json 档需 json.loads），格号用会话口径；shutdown 走 control 通道，能力不虚报；t/66 24 条 + smoke.py 真内核冒烟 |
+| 0.110.0 | 结果只能给文本 / markdown | 展示层 HTML 与 MIME 分档（V-301） | `Display::Bundle` 增加 `html`，`Table.to-html` + 统一转义；`to-mime` 一次给齐 `text/plain`·`text/markdown`·`text/html`·`application/json`，notebook 的 `display.mime` 用它；`to-hash(:mime)` 默认关，TTY 不付成本；PNG 不做文件（ADR-0037 §7） |
+| 0.109.0 | 接 Jupyter 要改哪里 | Notebook 协议层（V-300 / ADR-0037） | `Rakuish::Kernel::Notebook` + `bin/rakuish-notebook`（一行一 JSON）；`Result.bundle` 承载 MIME 分档，只有请求 `display:true` 才算；Server/Client/Proxy 增加 `inspect`（复用 `名字?`）；新增 t/65 50 条断言，含真实子进程的 ready / 行协议冒烟 |
+| 0.108.0 | 「现在有什么 / 刚才跑了什么」查不到 | 会话自省与重跑（V-299） | `who` / `whos` 直读 `%!state` / `@!decls`；`名字?` 接 `doc`（`$x?` 给类型+值摘要，`Box?` 靠重放声明取类型对象）；`rerun [n]` 走真实 `eval-line`，生成新 `Out[n]` 而自身不记历史；prelude 从「只重放 use」扩到「重放全部声明」，顺带修好本会话 class 的 `.<Tab>` |
+| 0.107.0 | `.` 之后没有方法补全 | 方法名补全（V-298） | `method-context` 纯函数解析 `$obj.` / `@arr.` / `%h.` / `_.` / `Out[n].` / `Type::Name.`；Session 侧查 `%!state` / `@!out`，类型名用「已有 use 行 + 名字」EVAL 解析并按名缓存；候选来自 `^methods` + `^can` 补 `new` 等，链式调用不补 |
+| 0.106.2 | `use` 之后带 `::` 的名字跨格失效 | `use` 补分号 + 跨格重放（V-297） | EVAL 在 Session 包里编译，`DB::DuckDB` 被当相对包名；Rakudo 里 `use X` 不带分号换行时同单元也认不到导入名。扫描阶段给顶层 `use` 补 `;`，旧快照重放时同样补；混合格的顶层 `use` 由 `!collect-uses` 收进 prelude |
+| 0.106.1 | `-e` / 单行模式启动慢 | 入口预编译 + 按模式懒加载（V-296） | `bin/rakuish` 薄启动器 + `Rakuish::CLI` 预编译模块；`--version` 直读 META6；Kernel 构造走 `Rakuish::Kernel::Factory`；`-e '1+1'` 1.35s → 0.69s |
+| 0.106.0 | 性能审计的一、二项 | 管道与 CSV 收口（V-295） | `where` 未定义列值告警只提示一次（用户 `warn` 透传）；已知行数不重扫、Hash 行免重复 coerce；CSV 无引号行走行级切分，20 万行错列名从 77s → 5s |
+| 0.105.0 | 文件锁 with-lock | 劝告锁（V-294） | 锁独立 `.lock` 伴生文件（不锁数据文件，避免 rename 换 inode 失效）；Raku 内建 IO::Handle.lock 跨平台；异常自动解锁；`:shared`/`:non-blocking`（冲突抛 X::Rakuish::LockConflict，名字避开内建 Lock） |
+| 0.104.0 | 中文编码别名 | `gbk`/`cp936` → `gb18030`（V-293） | Rakudo 内建 gb18030 被外部评测漏查；read/write/read-lines 加别名映射，shell `cat`/`read` 加 `--enc`；GBK 不再是「无解」，big5/shift-jis 仍须 `:bin` |
+| 0.103.0 | `!` 的 PATH 命令补全 | 外部程序名入补全（V-292） | 首词补 PATH 可执行文件（Windows 去 .exe 后缀、按 V-288 口径判可执行），`! --tty` 第二词同样；PATH 扫描并行 + 按 PATH 缓存 + 入口后台预热 |
+| 0.102.0 | 外部评测跟进 + `!` 补全 | 上限就地抬高 / 异常族归位 / shell 补全（V-290、V-291） | 1 MiB 默认值不变；`cat`/`read` 加 `--max-bytes=N`（K/M/G）、`write`/`append` 加单次 `:max-bytes`；二进制当文本读改抛 `X::Rakuish::Encoding` 并给 `:bin`/`:enc`/`read-lines` 三条出路；`!` 前缀走同一套 argv 补全（路径/选项，首词可为外部程序） |
+| 0.101.4 | 真机反馈（`! --tty` + Ctrl-C） | tty 直通的信号归属（V-289） | 宿主 SIGINT handler 在 `in-request` 分支 SIGKILL 引擎，导致「引擎进程已退出 → 重启」+ 光标错位/回车无响应；新增 `tty-interactive` 状态（Ctrl-C 归前台子进程），引擎侧 tty-handler 加纵深 tap；探针加 `engine_survived` 并反证 |
+| 0.101.3 | 外部评测（Windows 文件读写） | 跨平台可执行判定（V-288） | Windows 上 `IO::Path.x` 对存在文件也抛 `rindex ... got null`：`which` 崩且中止输入、`stat.executable` 恒假；改走扩展名白名单（Win）/ x 位（POSIX），`write/append/read` 帮助文案改成 Raku 调用形式 |
+| 0.101.2 | 0.101.1 文档核对复检 | junction 结果契约补齐 `Result.display` | 同一 bug 的第三处出口（`display` 的标量分支用 `.defined`/`~~`，对 junction autothread 后在 `my Str` 处抛 Type check）；t/61 17→20 断言，SPEC V-287 同步 |
+| 0.101.1 | 真机 + SPEC 审计 | junction 结果契约（V-287）+ 文档订正 | `Result.value` 改 `Mu`、渲染在调用点转字符串、`value-defined`；SPEC 头部版本与 V-122 的 `%STORE` 订正；ctrl-c 探针输入竞态、cjk winpty 误报（详见 AUDIT-2026-11-18） |
+| 0.101.0 | ADR-0034 §4 后续清单 | 手感后续四项（ADR-0035） | 逐词接受 / 补全候选建议 / In·Out 引用补全 / 引擎侧名字精确判定；均走既有 RPC，不扩协议；鱼式模态仍推迟 |
+| 0.100.0 | 补全 / 交互弱于 fish | 交互手感层（ADR-0034） | 灰字建议 / 候选菜单 / 错误态高亮 / 模糊回退 / Ctrl-R 循环检索一次落地；鱼式模态搜索仍为边界（需拥有输入循环） |
+| 0.99.0 | 内置 tail 缺 -f | `tail -f` 跟随（ADR-0033） | 轮询循环放父进程（job 帧同构 tty-exec）；Ctrl-C 归属是「停跟随」不是「中断求值」 |
+| 0.98.2 | 复核报告 P0/P1 修复集 | linger guard + 展示契约收口 + Windows NUL TTY 判定（ADR-0032） | 退出残留线程用看门狗消解（不绕开 `exit()`）；`Proxy.render` 只信 `rendered`；`$*OUT.t` 的 NUL 误判改 CSBI 探测 |
+| 0.96.0 | 「只用 MoarVM 能否做作业控制」重开 ADR-0010 | B 档：`bg-exec`/`bg-jobs`/`fg`/`bg`（ADR-0031） | 纠正前提：ADR-0010 本就是 MoarVM 实测；障碍是 V-901 + 双进程架构，不是运行时。作业表落父进程，Ctrl-Z 不再卡死 REPL |
+| 0.95.0 | 两条流的收尾 | `interleave` / `append`（ADR-0030） | 交替与首尾接：不合成行、不改列名，收拢而非配对 |
+| 0.94.0 | 同一清单的优先级 3 之后 | `zip` / `join` / `tee`（ADR-0029） | 两条流的合并与落地：字典连接、按位对齐、边流边存 |
+| 0.93.0 | 结构化管道的收尾 | `.exec` 的 stdin 流式化（ADR-0028） | 管道两端都真惰性：大流不吃内存，子进程提前走就不白算 |
+| 0.92.0 | 同一清单的优先级 3 的前置 | 前端分页（ADR-0027） | `explore` 在交互式 REPL 里真的能分页；`-- more --` 不再只在进程内出现 |
+| 0.91.0 | 同一清单的优先级 2 | 结构化管道 `Stream`（ADR-0026） | 文本↔记录↔子进程 stdin 打通；不加 shell 语法 |
+| 0.90.0 | shell 差距清单 | `!` 流式 + 超时选项 + rc / prompt / `set -o`（ADR-0024 / 0025） | 长任务可见、会话可配置 |
+| 0.80.4 | 判断 B 第三层适配归因 | `rakupp-diff.raku` + `rakupp-adapt.sh` + 报告 `PROBE-2026-11-16-rakupp-adaptation.md`；副本改两处即 27→30/42，七类归因，上限 36/42 | **结论待定**，仍未动主干 |
+| 0.80.3 | 判断 B 第二层验证 | 6 个新探针 + 报告 `PROBE-2026-11-16-rakupp-integration.md`；34/34 模块、双引擎一格一致、全套件 27/42、并发 SIGSEGV | **结论待定**，仍未动主干 |
+| 0.80.2 | 按《愿景溯源》§6 重开方向议题 | 两条最小探针实测（Sandbox 短路 / rakupp 常驻求值），报告 `PROBE-2026-11-15-persistent-engine.md` | **结论待定**，未动主干，未改 V-906 |
+| 0.80.1 | 发布工程化 | 打 `v0.80.0` tag、`tools/ci.sh`、清残留、收敛文档真值 | 无新能力，不改任何对外语义 |
 | 0.71–0.72 | 代码审计 4 高 / 11 中 / 11 工程项 | 逐条修，写 8 份 `AUDIT-FIXES` | 基本清零，TTY/PTY 层补齐 |
 | 0.73–0.75 | TTY / 进程组 / 交互手感 | 前台交接、着色高亮、用户层命令 | 不碰 `EVAL` 作用域 |
 | 0.76–0.79 | 三份自审（FEATURE-GAP / ARCH-REVIEW / PROPOSAL） | Kernel / Display / stream / cancel 陆续落地 | +8k 行，ADR 8 → 17 |
 | 0.79.2–0.80 | 跨平台 OS 隔离四轮讨论 | V-607 结构性闸门 + V-194…196 统一审计 | `execute` 删除、VM 隔离整体搁置 |
-| 0.80.1 | 发布工程化 | 打 `v0.80.0` tag、`tools/ci.sh`、清残留、收敛文档真值 | 无新能力，不改任何对外语义 |
-| 0.80.2 | 按《愿景溯源》§6 重开方向议题 | 两条最小探针实测（Sandbox 短路 / rakupp 常驻求值），报告 `PROBE-2026-11-15-persistent-engine.md` | **结论待定**，未动主干，未改 V-906 |
-| 0.80.3 | 判断 B 第二层验证 | 6 个新探针 + 报告 `PROBE-2026-11-16-rakupp-integration.md`；34/34 模块、双引擎一格一致、全套件 27/42、并发 SIGSEGV | **结论待定**，仍未动主干 |
-| 0.80.4 | 判断 B 第三层适配归因 | `rakupp-diff.raku` + `rakupp-adapt.sh` + 报告 `PROBE-2026-11-16-rakupp-adaptation.md`；副本改两处即 27→30/42，七类归因，上限 36/42 | **结论待定**，仍未动主干 |
 | 0.83–0.85 | 崩溃隔离 | 引擎子进程 + 会话快照 + 求值中 Ctrl-C（ADR-0021 / 0022 / 0023） | 交互式 REPL 开始有「重启后继续」语义 |
-| 0.90.0 | shell 差距清单 | `!` 流式 + 超时选项 + rc / prompt / `set -o`（ADR-0024 / 0025） | 长任务可见、会话可配置 |
-| 0.91.0 | 同一清单的优先级 2 | 结构化管道 `Stream`（ADR-0026） | 文本↔记录↔子进程 stdin 打通；不加 shell 语法 |
-| 0.92.0 | 同一清单的优先级 3 的前置 | 前端分页（ADR-0027） | `explore` 在交互式 REPL 里真的能分页；`-- more --` 不再只在进程内出现 |
-| 0.93.0 | 结构化管道的收尾 | `.exec` 的 stdin 流式化（ADR-0028） | 管道两端都真惰性：大流不吃内存，子进程提前走就不白算 |
-| 0.94.0 | 同一清单的优先级 3 之后 | `zip` / `join` / `tee`（ADR-0029） | 两条流的合并与落地：字典连接、按位对齐、边流边存 |
-| 0.95.0 | 两条流的收尾 | `interleave` / `append`（ADR-0030） | 交替与首尾接：不合成行、不改列名，收拢而非配对 |
-| 0.96.0 | 「只用 MoarVM 能否做作业控制」重开 ADR-0010 | B 档：`bg-exec`/`bg-jobs`/`fg`/`bg`（ADR-0031） | 纠正前提：ADR-0010 本就是 MoarVM 实测；障碍是 V-901 + 双进程架构，不是运行时。作业表落父进程，Ctrl-Z 不再卡死 REPL |
-| 0.98.2 | 复核报告 P0/P1 修复集 | linger guard + 展示契约收口 + Windows NUL TTY 判定（ADR-0032） | 退出残留线程用看门狗消解（不绕开 `exit()`）；`Proxy.render` 只信 `rendered`；`$*OUT.t` 的 NUL 误判改 CSBI 探测 |
-| 0.99.0 | 内置 tail 缺 -f | `tail -f` 跟随（ADR-0033） | 轮询循环放父进程（job 帧同构 tty-exec）；Ctrl-C 归属是「停跟随」不是「中断求值」 |
-| 0.100.0 | 补全 / 交互弱于 fish | 交互手感层（ADR-0034） | 灰字建议 / 候选菜单 / 错误态高亮 / 模糊回退 / Ctrl-R 循环检索一次落地；鱼式模态搜索仍为边界（需拥有输入循环） |
-| 0.101.0 | ADR-0034 §4 后续清单 | 手感后续四项（ADR-0035） | 逐词接受 / 补全候选建议 / In·Out 引用补全 / 引擎侧名字精确判定；均走既有 RPC，不扩协议；鱼式模态仍推迟 |
-| 0.101.1 | 真机 + SPEC 审计 | junction 结果契约（V-287）+ 文档订正 | `Result.value` 改 `Mu`、渲染在调用点转字符串、`value-defined`；SPEC 头部版本与 V-122 的 `%STORE` 订正；ctrl-c 探针输入竞态、cjk winpty 误报（详见 AUDIT-2026-11-18） |
-| 0.101.2 | 0.101.1 文档核对复检 | junction 结果契约补齐 `Result.display` | 同一 bug 的第三处出口（`display` 的标量分支用 `.defined`/`~~`，对 junction autothread 后在 `my Str` 处抛 Type check）；t/61 17→20 断言，SPEC V-287 同步 |
-| 0.101.3 | 外部评测（Windows 文件读写） | 跨平台可执行判定（V-288） | Windows 上 `IO::Path.x` 对存在文件也抛 `rindex ... got null`：`which` 崩且中止输入、`stat.executable` 恒假；改走扩展名白名单（Win）/ x 位（POSIX），`write/append/read` 帮助文案改成 Raku 调用形式 |
-| 0.101.4 | 真机反馈（`! --tty` + Ctrl-C） | tty 直通的信号归属（V-289） | 宿主 SIGINT handler 在 `in-request` 分支 SIGKILL 引擎，导致「引擎进程已退出 → 重启」+ 光标错位/回车无响应；新增 `tty-interactive` 状态（Ctrl-C 归前台子进程），引擎侧 tty-handler 加纵深 tap；探针加 `engine_survived` 并反证 |
-| 0.102.0 | 外部评测跟进 + `!` 补全 | 上限就地抬高 / 异常族归位 / shell 补全（V-290、V-291） | 1 MiB 默认值不变；`cat`/`read` 加 `--max-bytes=N`（K/M/G）、`write`/`append` 加单次 `:max-bytes`；二进制当文本读改抛 `X::Rakuish::Encoding` 并给 `:bin`/`:enc`/`read-lines` 三条出路；`!` 前缀走同一套 argv 补全（路径/选项，首词可为外部程序） |
-| 0.103.0 | `!` 的 PATH 命令补全 | 外部程序名入补全（V-292） | 首词补 PATH 可执行文件（Windows 去 .exe 后缀、按 V-288 口径判可执行），`! --tty` 第二词同样；PATH 扫描并行 + 按 PATH 缓存 + 入口后台预热 |
-| 0.104.0 | 中文编码别名 | `gbk`/`cp936` → `gb18030`（V-293） | Rakudo 内建 gb18030 被外部评测漏查；read/write/read-lines 加别名映射，shell `cat`/`read` 加 `--enc`；GBK 不再是「无解」，big5/shift-jis 仍须 `:bin` |
-| 0.105.0 | 文件锁 with-lock | 劝告锁（V-294） | 锁独立 `.lock` 伴生文件（不锁数据文件，避免 rename 换 inode 失效）；Raku 内建 IO::Handle.lock 跨平台；异常自动解锁；`:shared`/`:non-blocking`（冲突抛 X::Rakuish::LockConflict，名字避开内建 Lock） |
-| 0.106.0 | 性能审计的一、二项 | 管道与 CSV 收口（V-295） | `where` 未定义列值告警只提示一次（用户 `warn` 透传）；已知行数不重扫、Hash 行免重复 coerce；CSV 无引号行走行级切分，20 万行错列名从 77s → 5s |
-| 0.106.1 | `-e` / 单行模式启动慢 | 入口预编译 + 按模式懒加载（V-296） | `bin/rakuish` 薄启动器 + `Rakuish::CLI` 预编译模块；`--version` 直读 META6；Kernel 构造走 `Rakuish::Kernel::Factory`；`-e '1+1'` 1.35s → 0.69s |
-| 0.106.2 | `use` 之后带 `::` 的名字跨格失效 | `use` 补分号 + 跨格重放（V-297） | EVAL 在 Session 包里编译，`DB::DuckDB` 被当相对包名；Rakudo 里 `use X` 不带分号换行时同单元也认不到导入名。扫描阶段给顶层 `use` 补 `;`，旧快照重放时同样补；混合格的顶层 `use` 由 `!collect-uses` 收进 prelude |
-| 0.107.0 | `.` 之后没有方法补全 | 方法名补全（V-298） | `method-context` 纯函数解析 `$obj.` / `@arr.` / `%h.` / `_.` / `Out[n].` / `Type::Name.`；Session 侧查 `%!state` / `@!out`，类型名用「已有 use 行 + 名字」EVAL 解析并按名缓存；候选来自 `^methods` + `^can` 补 `new` 等，链式调用不补 |
-| 0.108.0 | 「现在有什么 / 刚才跑了什么」查不到 | 会话自省与重跑（V-299） | `who` / `whos` 直读 `%!state` / `@!decls`；`名字?` 接 `doc`（`$x?` 给类型+值摘要，`Box?` 靠重放声明取类型对象）；`rerun [n]` 走真实 `eval-line`，生成新 `Out[n]` 而自身不记历史；prelude 从「只重放 use」扩到「重放全部声明」，顺带修好本会话 class 的 `.<Tab>` |
-| 0.109.0 | 接 Jupyter 要改哪里 | Notebook 协议层（V-300 / ADR-0037） | `Rakuish::Kernel::Notebook` + `bin/rakuish-notebook`（一行一 JSON）；`Result.bundle` 承载 MIME 分档，只有请求 `display:true` 才算；Server/Client/Proxy 增加 `inspect`（复用 `名字?`）；新增 t/65 50 条断言，含真实子进程的 ready / 行协议冒烟 |
-| 0.110.0 | 结果只能给文本 / markdown | 展示层 HTML 与 MIME 分档（V-301） | `Display::Bundle` 增加 `html`，`Table.to-html` + 统一转义；`to-mime` 一次给齐 `text/plain`·`text/markdown`·`text/html`·`application/json`，notebook 的 `display.mime` 用它；`to-hash(:mime)` 默认关，TTY 不付成本；PNG 不做文件（ADR-0037 §7） |
-| 0.111.0 | Jupyter 前端接不上 | Jupyter wrapper kernel（V-302 / ADR-0037 §8） | `tools/jupyter/` 用 ipykernel 基类接管 ZMQ/HMAC/心跳，Raku 侧仍是一行一 JSON；MIME 直接转发 `display.mime`（json 档需 json.loads），格号用会话口径；shutdown 走 control 通道，能力不虚报；t/66 24 条 + smoke.py 真内核冒烟 |
-| 0.115.0 | 会话跑过什么只有人读的日志，没法重放也没法喂给别的工具 | 格记录与导出（V-307） | `!finish` 是唯一记账点（seq/index/input/ok/op/code/ms），`log-line` 补 rendered；`cells` 不带参数列记录、`--text` 导出可重放脚本（每格补 `;` + `no worries;`，`rakuish 文件` 与 `source 文件` 两种重放都验过）、`--json` 给 `rakuish-cells@1`；名字不叫 `export`（Shell 的 `export FOO=1` 已占，t/10 会红） |
-| 0.116.0 | 二进制表格数据没法跟 pandas / polars 交换 | Arrow IPC 读写（V-308 / ADR-0038） | 纯 Raku 解 FlatBuffers（文件 + 流两种模式）；读 int/float/bool/utf8/binary/date/time/timestamp/decimal，写 int64/double/bool/utf8/timestamp[ms]；字典编码与压缩明确报错；`.arrow`/`.feather`/`.ipc` 接进 open-data/save-data，不走 `:allow-external`；t/70 68 条断言（夹具由 pyarrow 生成后提交） |
-| 0.114.0 | 想在会话里跑脚本并共享状态，`rakuish 文件` 却是一次性进程 | `source` 命令（V-306） | 逐行喂 `eval-line`（整份当一个 cell 会丢掉脚本里的 `sub` —— 纯声明持久化只在「一格恰好一条声明」时生效）；`@*ARGS` / `$*PROGRAM` 注入后还原；脚本内部的行不占 `Out[n]` / history；错误按 `文件:行` 且不中止；`sub MAIN` 在给参数时按位置参数调用；名字不用 `run`（Raku 自带 sub） |
-| 0.113.0 | notebook 只能一问一答，前端不知道内核死活 | 服务端主动推送（V-305 / ADR-0037 §9） | 帧按字段分：带 `op` 是响应、带 `event` 是推送；`busy`/`idle` 包住 execute（idle 在响应后），`engine` 帧报崩溃/重启/快照恢复；请求 `id` 原样回显；空闲期死亡靠 250ms 看门狗线程；顺带修好 `Client.alive` 的 `=:=`（容器同一性）判据 |
-| 0.112.0 | 说不清某类前端跑过什么 | 按 origin 分账（V-303 / ADR-0018） | `valid-origin` 约束 human/agent/notebook/script + `x-` 前缀，Request 构造即校验；`Audit.by-origin` / `origin-summary` 合并内存与 JSONL；Session `audit` 命令，Kernel 把共享账本注入；t/35 + t/40 + t/67 + t/37 |
 
 ## 3. 一次「品类变更」的补登记（0.80.1）
 

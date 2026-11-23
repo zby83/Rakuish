@@ -14,7 +14,8 @@ ADR-0010 当年把作业管理划出范围，理由写的是「那是 shell 语�
 从来不是运行时能力，而是三条产品/架构约束：
 
 1. `&` / `fg` / `bg` 是 shell 语法，V-901 明写「永不支持」；
-2. Windows 没有前台进程组（MSDN：`CTRL_C_EVENT` 不能投递给进程组）；
+2. Windows 没有前台进程组（`CTRL_C_EVENT` 不能投递给进程组 —— 注意
+   `CTRL_BREAK_EVENT` **可以**，0.117.0 真机实测并更正，见 ADR-0010 §3.1）；
 3. 双进程架构下，真终端与作业表只在父进程手里（引擎的 stdio 是协议管道）。
 
 ## 2. 决策
@@ -70,15 +71,20 @@ Result、Promise/Handle 语义）。新表是**真终端作业**（继承 fd、�
   后台启动立即返回、子进程自成进程组、前台不交给后台、后台真的在跑、
   `bg-jobs` 状态、退出码带回、前台收回、作业移除、stopped/bg 恢复、
   Ctrl-Z 时 `fg` 不卡死、非法 id 报错。
-- Windows：整段 skip（POSIX-only 边界，与 ADR-0010 §3 一致）。
+- Windows：整段 skip（POSIX-only 边界，与 ADR-0010 §3 一致）；但**子树回收**
+  在 Windows 上是另一条路（Job Object，t/71），两者不冲突。
 - 双平台 CI：50 文件 / 2236 断言 / `console=pass`。
 
 ## 4. 边界
 
 - **POSIX-only**：Windows 上四个方法都返回 `code=127` + 明确错误，不退化成
   捕获式后台（那是 `spawn()` 的职责）。
-- 不做 `&` 语法、不做 `Ctrl-Z` 键绑定、不做 SIGWINCH 转发、不做孙进程树回收
-  （V-905 不变）。
+- 不做 `&` 语法、不做 `Ctrl-Z` 键绑定、不做 SIGWINCH 转发。
+- **孙进程树回收（V-905）在 Windows 侧已落地**（0.117.0 / V-309）：只解决
+  「引擎死了，它起的命令行与孙进程没人收」这个问题，与 fg/bg 语义无关 ——
+  用 Job Object + `KILL_ON_JOB_CLOSE`，引擎归类进 job，重启 / Ctrl-C 时
+  `TerminateJobObject` 连子树一起收（`Rakuish::Sys::WinJob`，t/71）。
+  POSIX 侧本来就靠进程组，V-905 的剩余部分仍然不做。
 - `fg` 的 `ok` 表示「带回动作成功」，不是「子进程退出码为 0」；后者在
   `code` / `value<exit>` 里。
 - `bg-jobs` 返回 `Table`，`bg-exec` / `fg` / `bg` 返回 `Result`。

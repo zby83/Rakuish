@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**0.116.0**（API v3）
+适用版本：**0.117.0**（API v3）
 
 本文是使用手册；规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
 [`HANDOFF.md`](../HANDOFF.md)。Rakuish 不是 bash 兼容层：**命令是 Raku，
@@ -942,6 +942,27 @@ tty-exec('rakupp');             # Raku 原生入口，表达式里可用
 - `cwd` 仍过 `Sys.resolve` root 校验，`env` 仍是会话属性；
 - 非 TTY（管道 / 脚本）明确报错 `code=127`，提示改用 `exec(...)`；
 - 普通 `!` 超时（`code=124`）时 hints 会提示改用 `tty-exec(...)`。
+
+### Windows 的孤儿进程：Job Object（0.117 / V-309）
+
+Windows 没有 POSIX 进程组，也没有「父进程死了孩子跟着死」。引擎被 Ctrl-C 杀掉
+或崩溃重启时，它启动的命令行进程原本会变成孤儿，谁都不收。
+
+现在引擎一起床就被放进一个 **Job Object**（`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`）：
+
+- 引擎 spawn 的前台命令、命令再 spawn 的孙进程**自动继承** job 归属；
+- Ctrl-C 中断 / `restart` / `shutdown` 都走 `TerminateJobObject`，整棵子树一起收；
+- Rakuish 自己退出时句柄自动关闭，job 里的进程跟着结束——不留孤儿。
+
+这跟 fg/bg 无关（那是另一条 POSIX-only 的线），纯粹是回收。非 Windows、
+32 位 Rakudo 或建 job 失败时自动降级成旧行为（只 kill 引擎进程），不影响启动。
+`Eval::Client.job-active` 可以看当前是否启用了 job。
+
+顺带更正一条旧结论：ADR-0010 原来写「Windows 上 Ctrl 事件不能投递给进程组」，
+实测只有 `CTRL_C_EVENT` 成立——`CTRL_BREAK_EVENT` 定向投递是**可以**的，
+语义接近 SIGQUIT（默认终止、装 handler 可拦截）。但它换不来前台组与挂起，
+所以 job control 依然只在 POSIX 上成立。窗口大小变化仍按格轮询，不做
+`WINDOW_BUFFER_SIZE_EVENT` 常驻监听（会和 Ctrl-C 抢 console 输入队列）。
 
 不做自动探测：只有你显式写了 `--tty` / `tty-exec` 才走直通。
 边界见 §12 与 [ADR-0007](ADR-0007-tty-passthrough.md)。

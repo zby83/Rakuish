@@ -1,6 +1,6 @@
 # ADR-0010 · job control（进程组切换 / 前台进程组）可行性评估
 
-- **日期**：2026-11-13
+- **日期**：2026-11-13（§3 重写于 2026-11-23，0.117.0 真机实测）
 - **对象**：`main` @ 0.72.5
 - **状态**：**选项 A 已实施**（0.73.0，见 §6）；评估与实测证据保留在 §1–§4
 - **输入**：[ADR-0007](ADR-0007-tty-passthrough.md) §3.3「不做 tcsetpgrp / 进程组切换」、
@@ -77,20 +77,62 @@
 
 这不是风格问题：同组意味着子进程的一次组信号能带走整个 REPL。
 
-## 3. Windows 侧：没有对应物
+## 3. Windows 侧：没有「前台」，但**有**「定向 Ctrl 事件」
 
-- Windows 没有 POSIX 进程组 / 前台进程组概念。`CreateProcess` 的
-  `CREATE_NEW_PROCESS_GROUP` 只影响 `GenerateConsoleCtrlEvent`，而 MSDN 对
-  `CTRL_C_EVENT` 的说明是：*该信号不能投递给进程组；传非零 groupId 时函数
-  会成功，但组内进程收不到 CTRL+C*。
-- 键盘 Ctrl-C 在 Windows 上是发给**整个 console** 的，没有「前台」可以限定。
-- `Proc::Async` 也不暴露任何创建标志，Rakudo 侧拿不到等价开关。
+这一节原来写的是「`GenerateConsoleCtrlEvent` 不能投递给进程组，本版**未做真机
+实验**」。0.117.0 补了实测，结论要改：**那句话只对 `CTRL_C_EVENT` 成立**，
+`CTRL_BREAK_EVENT` 在 `dwProcessGroupId` 非零时是能投递的。
 
-→ **job control 只能是 POSIX-only**；Windows 继续用现在的 SIGINT tap。
-这一条来自 API 文档的明确语义，本版**未做真机实验**（贸然向宿主 console
-发 Ctrl-C 会波及当前会话），如实标注为「文档结论」。
+原文把两种事件合并成一句，措辞上把「CTRL_C 不能定向」读成了「Ctrl 事件都不能
+定向」。这是评估里的一个实质错误，纠正记录在此。
 
-## 4. 若要实施：范围、改动面、风险
+### 3.1 实测（2026-11-23，独立 console）
+
+harness 用 `CREATE_NEW_CONSOLE` 起在自己的 console 里（**不能**在宿主会话里
+试 —— `CTRL_C_EVENT` 一旦按 console 广播会打死当前会话）；子进程用
+`CREATE_NEW_PROCESS_GROUP` 自成一组，然后对 `pgid = child.pid` 调
+`GenerateConsoleCtrlEvent`。子进程是 Python：一组装了 SIGINT/SIGBREAK handler
+并写标记文件，一组不装。
+
+| 事件 | 方向 | 子进程 | 结果 |
+|---|---|---|---|
+| `CTRL_C_EVENT`(0) | → pgid | 无 handler | **存活**（没被投递） |
+| `CTRL_C_EVENT`(0) | → pgid | 有 handler | **存活，handler 未触发** |
+| `CTRL_BREAK_EVENT`(1) | → pgid | 无 handler | **终止**，退出码 `0xC000013A`（`STATUS_CONTROL_C_EXIT`） |
+| `CTRL_BREAK_EVENT`(1) | → pgid | 有 handler | **handler 触发**（Python 报 `SIGBREAK`=21），进程继续跑 |
+
+两种事件下 `GenerateConsoleCtrlEvent` 的返回值都是 `TRUE`、`GetLastError()==0`
+—— 所以「调用成功」这件事**不能**当作「信号送到了」的证据；必须看子进程的
+实际行为。这也是原文那句「会成功但收不到」的来源。
+
+### 3.2 结论：能定向发信号 ≠ 有 job control
+
+`CTRL_BREAK` 定向投递可以做到，但语义是 **SIGQUIT 那一类**（默认终止、装
+handler 可拦截），不是 SIGINT。而 job control 需要的东西它一个都不提供：
+
+- 没有**前台进程组**：键盘 Ctrl-C 仍然广播给整个 console，没有「只给前台」；
+- 没有**作业挂起**：Ctrl-Z / `SIGTSTP` 无对应物，`fg` / `bg` 无处落地；
+- `Proc::Async` 不暴露 `CREATE_NEW_PROCESS_GROUP`，要用就得换成原生
+  `CreateProcess` —— 那等于再写一条 spawn 路径（POSIX 侧 0.73 已经付过一次）。
+
+所以 §6 的「job control 只能是 POSIX-only」**结论不变**，变的只是理由：
+不是「做不到定向」，而是「定向 `CTRL_BREAK` 换不来前台组与挂起语义，而且
+`! --tty` 期间用户按 Ctrl-C 期待的是中断（SIGINT），换成默认终止（近 SIGQUIT）
+行为差异肉眼可见」。
+
+将来若要收窄 `tty-exec` 在 Windows 上的行为（例如「Ctrl-C 只终止子进程、
+不波及宿主」），定向 `CTRL_BREAK` 是一条**经过验证的**可行路线，前提是接受
+上面那条语义差异。这项能力记在 SPEC V-309 的「已验证、未采用」里。
+
+### 3.3 resize 仍然轮询（不做 WINDOW_BUFFER_SIZE_EVENT）
+
+`term-size()` 每格查一次 `GetConsoleScreenBufferInfo` 就够用：改窗口大小之后
+下一格就按新宽度排版。事件驱动的 `WINDOW_BUFFER_SIZE_EVENT` 看起来更正统，
+但它需要一条**常驻的 console 输入监听线程**，而 `ReadConsoleInput` 与
+Ctrl-C 的事件 tap 争的是同一个 console 输入队列 —— 抢队列的代价（输入丢失 /
+Ctrl-C 归因混乱）远大于「下一格才刷新宽度」这点收益。**明确不做**。
+
+## 4. 若要实施：范围、改动面、风险## 4. 若要实施：范围、改动面、风险
 
 **建议范围（最小可用）**：只做 `tty-exec` 的**进程组交接**——用户界面不变，
 只是语义变正确。**不做** `&` 后台、`jobs` / `fg` / `bg` / Ctrl-Z 作业管理：
@@ -172,7 +214,9 @@
 
 ### 6.4 已知边界
 
-- **Windows 无对应能力**（§3）：走老路径，`value<job-control>=False` 且带原因。
+- **Windows 没有前台进程组**（§3）：走老路径，`value<job-control>=False` 且带原因。
+  定向 `CTRL_BREAK` 是经过实测的可行信号手段（§3.1），但它换不来前台/挂起语义，
+  所以没有采用。
 - **Ctrl-Z 仍无作业管理**：切组后子进程会被 SIGTSTP 停住，但没有 `fg`/`bg`
   能把它捞回来（REPL 会等在那儿）。这是 §4 明确划出去的范围。
 - **只切前台，不做信号转发**：`tty-exec` 期间终端 resize（SIGWINCH）由子进程
