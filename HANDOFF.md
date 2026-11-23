@@ -1,6 +1,6 @@
 # Rakuish 交接文档
 
-- **版本**：`0.118.2`（API v3）
+- **版本**：`0.118.3`（API v3）
 - **日期**：2026-11-23
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → ~~ADR-0002（Agent 服务，**已撤销**）~~ → [`docs/ADR-0019-local-full-privilege-shell.md`](docs/ADR-0019-local-full-privilege-shell.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
@@ -31,8 +31,8 @@ raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # Linux / WSL 全套（首选入口）
 bash tools/ci.sh             # 平台无关 CI 入口 → tmp/ci-report.txt
 zef install . --force-install
-rakuish --version            # 0.118.2
-git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.118.2
+rakuish --version            # 0.118.3
+git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.118.3
 ```
 
 无 TTY 的构建机：`Terminal::API` 上游测试会中断 `zef install .`，按
@@ -40,14 +40,14 @@ git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.118.2
 
 | 项 | 当前值 |
 |---|---|
-| Windows 测试 | 69 个文件 / 3135 条断言（t/43 在该平台 skip 12 条，t/56 / t/59 整段 skip；`prove6` 在**去掉 Git `usr/bin` 的 PATH** 上也复跑过，防夹具依赖 Git 自带 exe） |
-| Linux 测试 | WSL `bash tools/run-all.sh` 69 文件 / 3135 条断言，`not ok` = 0、问题总数 0（t/56 / t/59 真 PTY 全绿） |
+| Windows 测试 | 70 个文件 / 3169 条断言（t/43 在该平台 skip 12 条，t/56 / t/59 整段 skip；`prove6` 在**去掉 Git `usr/bin` 的 PATH** 上也复跑过，防夹具依赖 Git 自带 exe） |
+| Linux 测试 | WSL `bash tools/run-all.sh` 70 文件 / 3169 条断言，`not ok` = 0、问题总数 0（t/56 / t/59 真 PTY 全绿） |
 | `META6.api` | 3 |
 | 模块 provides | 44 |
 | 入口 | `bin/rakuish`（唯一） |
 | 可选依赖 | `DB::DuckDB`、`DB::SQLite` |
 | 核心依赖 | `JSON::Fast`、`Terminal::LineEditor`、`Terminal::API` |
-| 最新 tag | `v0.118.2`（V-312 / SPEC §3.51：`Buf` / `Blob` 在 `Out[n]` 里只显示「类型 + 字节数 + 前 16 字节」，认 `ARROW1` magic 但**不解析**内容，渲染路径不加载任何 Arrow 模块；值本身不截断；新增 t/73 16 条。0.118.1 是 t/72 的 cwd 固定；0.118.0 是脚本模式 MAIN 分派 V-311 / ADR-0040） |
+| 最新 tag | `v0.118.3`（V-313 / ADR-0041：Arrow 读侧改走独立包 `Arrow::IPC`，写侧保留自研。`decode-ipc` 的 names/formats/cols 经约 90 行适配成 `Table`，list/struct/map/字典立刻可读；时刻还原成 DateTime、time 给当天秒数、decimal 给 Rat，还原失败退回字符串并标 `str`。**压缩批读前拦截**——包 0.1.0 不处理 BodyCompression 也不报错（`[1,2,3]` 会解成 24 / 4.6e16）。META6 增依赖 `Arrow::IPC:ver<0.1.0+>`；新增 t/74 34 条。0.118.2 是 Buf/Blob 显示摘要） |
 | CI | `tools/ci.sh` 双平台实测；**云端自动触发未启用**（`docs/CI.md`） |
 
 **安装时如果 precomp 或 `rakuish.exe` 被锁**：先结束残留 `rakuish` / `rakudo`

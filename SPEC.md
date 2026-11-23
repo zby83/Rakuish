@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.118.2）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.118.3）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -2512,6 +2512,37 @@ DSL / 会话 Sys」。文件里有 `sub MAIN` 时，参数解析、类型强转�
   「4 000 字节的值渲染成 75 字符，但值本身仍是 4 000 元素的 Blob」。
 - **测试**：t/73（16 条：长度有界、前 16 字节十六进制、省略号、空缓冲、
   utf8 别名、Blob、ARROW1 标注与真实字节数、值未被截断、整数/数组回归）。
+
+---
+
+## 3.52 Arrow 读侧改走 Arrow::IPC（V-313，0.118.3）
+
+**V-313**：`open-data` 的 `.arrow` / `.feather` / `.ipc` 读侧交给独立包
+`Arrow::IPC`；写侧与内存 `Buf` 读仍由 `Rakuish::Data::Arrow` 负责。
+
+- **为什么换读侧**：0.116.0 自研的那份明确拒绝 `List` / `Struct` / `Map` 与
+  字典编码，而 `Arrow::IPC` 0.1.0 支持这些，且是纯 Raku、**零运行依赖**。
+  读侧 API 是「路径 → names / formats / cols」，适配成 `Table` 约 90 行。
+- **为什么写侧不换**：`write-ipc` 吃 Arrow C Data 视图（`.schema` /
+  `.chunks(&code)`，schema 节点要 `.addr`、chunk 列要能取 `ArrowArray`）。
+  `Table` 没有这套视图；要喂进去得先写 CData 导出器（手工分配指针 + release
+  回调），代码量与崩溃面都超过现有纯 Raku 写入器。等上游提供「普通列数据写入」再合并。
+- **内存 `Buf` 读不换**：`Arrow::IPC` 只提供路径入口，没有 `Buf` 解码 API；
+  `read-ipc($buf)` 继续用自研实现（t/70 仍覆盖它）。
+- **语义还原**：`decode-ipc` 给的是格式化字符串。适配层把 `date` / `timestamp`
+  还原成 `DateTime`（空格换 `T` 再解析）、`time` 换算成当天秒数、`decimal` 还原成
+  `Rat`、`duration` 保留原单位数值；`struct` / `map` 对象转成 `Hash`。
+  **还原失败就把字符串原样留下、列类型退回 `str`**，不伪装成 datetime/num。
+- **压缩必须拦截**：`Arrow::IPC` 0.1.0 完全不处理 `BodyCompression`，也**不报错**
+  —— 实测 `compressed.arrow`（真值 `[1,2,3]`）解出 `24 / 46469901123040552 /
+  844433520156672`。读之前用 `ipc-compressed-file` 扫 Footer 的 block 偏移与
+  RecordBatch 第 4 个字段，命中就抛 `X::Rakuish::Unsupported`。代价是文件读两遍
+  （检测 + 解码）；静默错数据比多读一遍危险。
+- **依赖**：`META6.json` 增 `Arrow::IPC:ver<0.1.0+>`（纯 Raku，不引入原生库）；
+  缺失时 `open-data` 给出 `zef install Arrow::IPC` 的提示，不抛 No such method。
+- **测试**：t/74（34 条：basic / 流格式 / 各类标量 / time·duration·带时区时间·
+  date / list·struct·map·字典 / 空表 / 压缩拦截 / 检测函数 / 写读往返 / `--raw`）。
+  t/70 的 68 条继续覆盖写侧与 `Buf` 读。
 
 ---
 

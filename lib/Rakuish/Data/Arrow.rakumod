@@ -464,6 +464,47 @@ our sub ipc-format(Buf $data --> Str) is export {
     %m<header> == MSG-SCHEMA ?? 'stream' !! '';
 }
 
+# ── 压缩检测（0.118.3 / V-313）──────────────────────────────────────
+# Arrow::IPC 0.1.0 **不处理 BodyCompression，也不报错**：压缩的 body 会被
+# 当成裸 buffer 解成垃圾（实测 compressed.arrow 的真值 [1,2,3] →
+# 24 / 46469901123040552 / 844433520156672）。读侧交给它之前先用这条扫描
+# 拦一次：只看消息元数据（Footer 的 block 偏移 + RecordBatch 的第 4 个字段），
+# 不碰 body，成本 O(批数)。
+our sub ipc-compressed(Buf $data --> Bool) is export {
+    my Str $fmt = ipc-format($data);
+    return False unless $fmt.chars;
+
+    if $fmt eq 'file' {
+        return False if $data.elems < 18;
+        my Int $flen = Reader.new(:buf($data), :pos($data.elems - 10)).u32;
+        return False if $flen <= 0 || $flen + 10 > $data.elems;
+        my $footer = root-table($data, $data.elems - 10 - $flen);
+        my (Int $blen, Int $bstart) = $footer.vec(3, 24, 8);
+        for ^$blen -> $i {
+            my $r = Reader.new(:buf($data), :pos($bstart + 24 * $i));
+            my %m = read-message($data, $r.i64);
+            return True
+                if (%m<header> // 0) == MSG-BATCH && %m<table>.has(3);
+        }
+        return False;
+    }
+
+    my Int $pos = 0;
+    while $pos + 8 <= $data.elems {
+        my $m = try { read-message($data, $pos) };
+        last unless $m.defined && $m ~~ Hash;
+        my %msg = $m.Hash;
+        return True if %msg<header> == MSG-BATCH && %msg<table>.has(3);
+        $pos = %msg<next-pos> + %msg<body-len>;
+        $pos++ while $pos % 8 && $pos < $data.elems;
+    }
+    False;
+}
+
+our sub ipc-compressed-file(Str $path --> Bool) is export {
+    ipc-compressed(slurp($path, :bin));
+}
+
 our sub read-ipc(Buf $data --> Rakuish::Data::Table) is export {
     my Str $fmt = ipc-format($data);
     arrow-fail('不是 Arrow IPC 数据（文件模式缺 ARROW1 头，流模式首条消息也不是 Schema）')

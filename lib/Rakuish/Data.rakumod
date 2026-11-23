@@ -194,6 +194,114 @@ our sub to-csv-data(Rakuish::Data::Table $table --> Str) is export {
     $table.to-csv;      # 0.91.0：实现在 Table，这里只保留旧名字
 }
 
+# ── Arrow IPC 读：交给 Arrow::IPC，这里只做 Table 适配（0.118.3 / V-313）
+# 读侧的 FlatBuffers/类型解码全部由 Arrow::IPC 负责（它是独立包，零运行依赖，
+# 支持 list / struct / map / 字典；自研那份明确拒绝这些）。写侧仍用
+# Rakuish::Data::Arrow —— 那边 Arrow::IPC 要的是 Arrow C Data 视图，
+# Table 喂不进去，改造成本更高（ADR-0038 / V-313）。
+my constant %ARROW-TYPE-OF-TAG = (
+    1  => 'any',        2  => 'int',      3  => 'num',     4  => 'str',
+    5  => 'str',        6  => 'bool',     7  => 'num',     8  => 'datetime',
+    9  => 'num',        10 => 'datetime', 11 => 'num',     12 => 'list',
+    13 => 'map',        15 => 'str',      17 => 'map',     18 => 'num',
+    19 => 'str',        20 => 'str',      21 => 'list',
+);
+
+# `Arrow::IPC` 把「时刻」解码成格式化字符串（"2020-01-01 12:00:00"），
+# 而 Rakuish 的 Table 一直用 DateTime / 秒数 / Rat。这里按旧语义还原；
+# 还原不了就**原样保留字符串**，类型退回 str —— 不假装成功。
+sub arrow-clock-seconds(Str $s --> Any) {
+    my @p = $s.split(':');
+    return $s unless @p.elems == 3;
+    my $sec = try @p[2].Numeric;
+    return $s unless $sec.defined;
+    @p[0].Int * 3600 + @p[1].Int * 60 + $sec;
+}
+
+sub arrow-ipc-value($v, Str $fmt --> Any) {
+    return Any unless $v.defined;
+
+    # 嵌套值在 Arrow::IPC 里是 StructVal / MapVal 对象；Table 只认
+    # Hash / Positional（to-text 会用 JSON 展示，where/select 也能继续组合）。
+    my Str $name = $v.^name;
+    if $name eq 'Arrow::IPC::Read::StructVal' {
+        my %h;
+        my @keys = $v.names.List;
+        my @vals = $v.vals.List;
+        for @keys.kv -> $i, $k {
+            %h{$k.Str} = arrow-ipc-value(@vals[$i], '');
+        }
+        return %h;
+    }
+    if $name eq 'Arrow::IPC::Read::MapVal' {
+        my %h;
+        for $v.pairs.Hash.pairs -> $p {
+            %h{$p.key.Str} = arrow-ipc-value($p.value, '');
+        }
+        return %h;
+    }
+
+    given $fmt {
+        when /^ 'ts' / {
+            # 带时区是 "...+00" / "...+08:00"：空格换成 T 才认。
+            my $d = try DateTime.new($v.Str.subst(' ', 'T'));
+            return $d.defined ?? $d !! $v;
+        }
+        when /^ 'tt' / { return arrow-clock-seconds($v.Str) }
+        when /^ 'tD' $<u>=<[smun]>/ {
+            # duration：Arrow::IPC 给的是「该单位下的整数」，旧语义是秒。
+            my %div = s => 1, m => 1_000, u => 1_000_000, n => 1_000_000_000;
+            my $d = %div{~$<u>} // 1;
+            return $d == 1 ?? $v !! ($v.Numeric / $d);
+        }
+        when /^ 'td' / {
+            my $d = try DateTime.new($v.Str);
+            return $d.defined ?? $d !! $v;
+        }
+        when /^ 'd:' / {
+            my $r = try $v.Str.Rat;
+            return $r.defined ?? $r !! $v;
+        }
+    }
+    $v;
+}
+
+sub arrow-column-type(Str $fmt, @values --> Str) {
+    my $info = try { Arrow::IPC::Format::parse-format($fmt) };
+    my Str $t = %ARROW-TYPE-OF-TAG{($info.defined ?? $info<tag> !! 0)} // 'any';
+    my @def = @values.grep(*.defined);
+    return $t unless @def.elems;
+    # 声明是 datetime / num，但还原失败（值还是 Str）就不要撒谎。
+    given $t {
+        when 'datetime' { return (@def.all ~~ DateTime) ?? 'datetime' !! 'str' }
+        when 'num'      { return (@def.all ~~ Numeric)  ?? 'num'      !! 'str' }
+        default         { return $t }
+    }
+}
+
+sub table-from-arrow-hash(%d --> Rakuish::Data::Table) {
+    my @names = (%d<names> // ()).List.map(*.Str);
+    my @formats = (%d<formats> // ()).List.map(*.Str);
+    my @cols = (%d<cols> // ()).List.map(-> $c { $c.defined ?? $c.List !! () });
+    my Int $n = @cols.elems ?? @cols[0].elems !! 0;
+    my @rows;
+    for ^$n -> $i {
+        my %r;
+        for @names.kv -> $ci, $name {
+            %r{$name} = arrow-ipc-value(@cols[$ci][$i], @formats[$ci] // '');
+        }
+        @rows.push(%r);
+    }
+    my %types;
+    for @names.kv -> $ci, $name {
+        # 类型按**转换后**的值判定：raw 是 Arrow::IPC 的格式化字符串，
+        # 拿它去比对 DateTime/Numeric 永远不成立。
+        my @vals = @rows.map({ $_{$name} });
+        %types{$name} = arrow-column-type(@formats[$ci] // '', @vals);
+    }
+    Rakuish::Data::Table.new(:columns(@names), :rows(@rows), :%types);
+}
+
 our sub open-data(Rakuish::Sys $sys, Str $path, Bool :$raw = False,
                   Bool :$allow-external = False,
                   :%csv-options = {}) is export {
@@ -226,8 +334,21 @@ our sub open-data(Rakuish::Sys $sys, Str $path, Bool :$raw = False,
         X::Rakuish::Unsupported.new(
             :detail('Arrow IPC 是二进制，没有 --raw 的文本形态；要原始字节请用 slurp(:bin) 或 read-ipc')
         ).throw if $raw;
+        my Str $abs = $sys.resolve($path).Str;
+        # 压缩批先拦：Arrow::IPC 0.1.0 不处理 BodyCompression，也**不报错**，
+        # 压缩 body 会被当裸 buffer 解成垃圾（V-313 实测）。扫描只看元数据。
         require Rakuish::Data::Arrow;
-        return Rakuish::Data::Arrow::read-ipc-file($sys.resolve($path).Str);
+        X::Rakuish::Unsupported.new(
+            :detail('压缩的 Arrow IPC（BodyCompression）暂不支持：Arrow::IPC 0.1.0 不解压也不报错，请用未压缩导出')
+        ).throw if Rakuish::Data::Arrow::ipc-compressed-file($abs);
+        # 读侧交给 Arrow::IPC（0.118.3 / V-313）：支持 list / struct / map / 字典。
+        # 注意 `require` 是语句、返回值不是模块对象，别写 `my $m = require ...`
+        # （会被解析成「调用 require 这个 routine」直接编译失败）。
+        my Bool $have-ipc = (try { require Arrow::IPC; True }) // False;
+        X::Rakuish::Unsupported.new(
+            :detail('读取 .arrow 需要 Arrow::IPC 0.1.0+（zef install Arrow::IPC）；写侧不依赖它')
+        ).throw unless $have-ipc;
+        return table-from-arrow-hash(Arrow::IPC::decode-ipc($abs));
     }
 
     my Str $text = $sys.read($path);

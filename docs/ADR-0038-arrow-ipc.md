@@ -2,7 +2,9 @@
 
 - **日期**：2026-11-23
 - **对象**：0.116.0（`Rakuish::Data::Arrow`）
-- **状态**：**已实施**（读写都落地；读用 pyarrow 真实产物验证，写用 pyarrow 读回验证）
+- **状态**：**读写已实施；读侧自 0.118.3 起由 [ADR-0041](ADR-0041-arrow-read-via-package.md)
+  接管**（`open-data` 改用独立包 `Arrow::IPC`，写侧与内存 `Buf` 读仍在本模块）。
+  0.116.0 当时的验证：读用 pyarrow 真实产物，写用 pyarrow 读回
 - **输入**：用户提出「cell 导出和 Arrow IPC」，目标是给数据侧一个能跟 pandas /
   polars / duckdb 交换的二进制格式，顺带为图表准备数据入口
 - **相关**：SPEC V-308、[ADR-0021](ADR-0021-engine-subprocess.md)（引擎子进程）、
