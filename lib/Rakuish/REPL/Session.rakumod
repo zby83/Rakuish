@@ -1591,7 +1591,33 @@ method !eval-line-body(Str $line --> Result) {
 # ── 渲染：值用 .raku，先 decont 避免 Scalar 多打 $ 前缀 ────────────────
 method !fmt($v --> Str) {
     my $x = $v<>;
+    # 二进制必须单独处理：Buf 的 `.raku` 是**完整元素列表**（4000 字节 ≈ 14k
+    # 字符），一格 `slurp(:bin)` 就能把屏幕刷掉，还会被写进 cells 记录。
+    return self!render-bytes($x) if $x ~~ Blob;
     (try { $x.raku } // $x.Str) // ''
+}
+
+# 预览多少个字节。16 足够看出格式，又不至于把提示符挤走。
+my constant BUF-PREVIEW = 16;
+
+# `Buf[uint8] 4000 字节 · Arrow IPC 文件  0x<41 52 52 4F 57 31 …>`
+# 只认 magic、**不做完整解析**：渲染是每格都要走的路，必须 O(1)；
+# 真要读内容让用户 `open-data` / `decode-ipc`，那是显式动作。
+method !render-bytes(Blob $b --> Str) {
+    my Str $type = $b.WHAT.^name;
+    # `'x'.encode` 的 WHAT 是 `utf8` / `utf16` 这种裸别名，直接印出来像在报
+    # 编码名而不是容器；补成 `Buf[utf8]` 才和 `Buf[uint8]` 一个读法。
+    $type = "Buf[$type]" unless $type ~~ /^ ['Buf' | 'Blob'] /;
+    my Int $n = $b.elems;
+    return "$type 空" if $n == 0;
+    my @head = $b.list.head(BUF-PREVIEW).map(* +& 0xFF);
+    my Str $hex = @head.map({ sprintf('%02X', $_) }).join(' ');
+    my Str $more = $n > BUF-PREVIEW ?? ' …' !! '';
+    my Str $tag = '';
+    my Str $magic = (try { $b.subbuf(0, 6).decode('ascii') }) // '';
+    $tag = ' · Arrow IPC 文件（open-data 读，save-data 写）'
+        if $n >= 6 && $magic eq 'ARROW1';
+    "$type $n 字节$tag  0x<$hex$more>";
 }
 
 # `ls` / `glob` / `recent` 返回的是 List[IO::Path]，不能按默认 .raku 展示成

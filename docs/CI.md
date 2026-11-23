@@ -1,4 +1,4 @@
-# 持续集成（0.118.1）
+# 持续集成（0.118.2）
 
 > 状态：**本地 CI 入口已接并双平台实测；云端自动触发未启用。**
 > 远端是 `https://gitee.com/skyter10086/rakuish.git`（Gitee），不是 GitHub。
@@ -62,16 +62,20 @@ CI 脚本里请把「依赖安装」与「应用测试」分成两个步骤记�
 | 套件 | `prove6 -Ilib t` / `run-all.sh` | 常规回归 |
 | **真终端** | `tools/ctrl-c-posix.py`（真 PTY）/ `tools/ctrl-c-win.py`（真 ConPTY）/ `tools/pager-posix.py`（真 PTY，0.92 分页） | 信号投递依赖真终端：套件里用 `kill -INT` 只能验 handler 逻辑，验不了「`\x03` 会不会变成 SIGINT / `CTRL_C_EVENT`」。Windows 版还多一个 `! --tty` 场景（t/30 的对应物）。分页探针验的是「行编辑器交还终端之后，回车真的到得了分页器」——这条在套件里测不出来 |
 
-实测（0.118.1，2026-11-23）：
+实测（0.118.2，2026-11-23）：
 
 ```
-version=0.118.1  platform=windows  runner_exit=0  files=68  assertions=3119
+version=0.118.2  platform=windows  runner_exit=0  files=69  assertions=3135
 not_ok=0         console=未跑      result=套件 PASS
-version=0.118.1  platform=linux    runner_exit=0  files=68  assertions=3119
+version=0.118.2  platform=linux    runner_exit=0  files=69  assertions=3135
 not_ok=0         console=未跑      result=套件 PASS
 ```
 
-（0.118.1 备注：t/72 的 `invoke` 把 cwd 固定到仓库根（否则从 `/tmp` 这类
+（0.118.2 备注：**二进制值的显示摘要（V-312 / SPEC §3.51）**——`Buf` / `Blob`
+不再走 `.raku`（`Buf.new(1..4000)` 是 14 250 字符），改为「类型 + 字节数 +
+前 16 字节」，认 `ARROW1` magic 但**不解析**内容、渲染路径不加载任何 Arrow
+模块；`_` / `Out[n]` 里的值不截断。新增 t/73 16 条（69 / 3135）。
+0.118.1 备注：t/72 的 `invoke` 把 cwd 固定到仓库根（否则从 `/tmp` 这类
 目录手动跑会因 Rakudo 2026.11 的上游 USAGE bug 假红），并在 SPEC §3.50 记录该
 怪癖；断言数不变（68 / 3119）。
 0.118.0 备注：**脚本模式 MAIN 分派（V-311 / ADR-0040）**——`rakuish 文件 参数`

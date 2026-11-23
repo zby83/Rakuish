@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**0.118.1**（API v3）
+适用版本：**0.118.2**（API v3）
 
 本文是使用手册；规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
 [`HANDOFF.md`](../HANDOFF.md)。Rakuish 不是 bash 兼容层：**命令是 Raku，
@@ -244,6 +244,8 @@ rakuish> help ls                 # 命令帮助
 - 值可以是 `Table`、`List[IO::Path]`、`Str`、`Stat`、`Junction` 等；
   junction（`1|2`）显示为 `any(1, 2)`，`_` 与 `Out[n]` 保留原 junction，
   不会被折叠成单个分支（0.101.1 起 / 0.101.2 补齐 display，V-287）
+- `Buf` / `Blob` 只显示摘要：`Buf[uint8] 978 字节 · Arrow IPC 文件  0x<41 52 …>`
+  —— 字节数 + 前 16 字节，不再打印完整元素列表；值本身不变（0.118.2 / V-312）
 
 ```raku
 ls --json .

@@ -1,6 +1,6 @@
 # Rakuish 交接文档
 
-- **版本**：`0.118.1`（API v3）
+- **版本**：`0.118.2`（API v3）
 - **日期**：2026-11-23
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → ~~ADR-0002（Agent 服务，**已撤销**）~~ → [`docs/ADR-0019-local-full-privilege-shell.md`](docs/ADR-0019-local-full-privilege-shell.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
@@ -31,8 +31,8 @@ raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # Linux / WSL 全套（首选入口）
 bash tools/ci.sh             # 平台无关 CI 入口 → tmp/ci-report.txt
 zef install . --force-install
-rakuish --version            # 0.118.1
-git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.118.1
+rakuish --version            # 0.118.2
+git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.118.2
 ```
 
 无 TTY 的构建机：`Terminal::API` 上游测试会中断 `zef install .`，按
@@ -40,14 +40,14 @@ git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.118.1
 
 | 项 | 当前值 |
 |---|---|
-| Windows 测试 | 68 个文件 / 3119 条断言（t/43 在该平台 skip 12 条，t/56 / t/59 整段 skip；`prove6` 在**去掉 Git `usr/bin` 的 PATH** 上也复跑过，防夹具依赖 Git 自带 exe） |
-| Linux 测试 | WSL `bash tools/run-all.sh` 68 文件 / 3119 条断言，`not ok` = 0、问题总数 0（t/56 / t/59 真 PTY 全绿） |
+| Windows 测试 | 69 个文件 / 3135 条断言（t/43 在该平台 skip 12 条，t/56 / t/59 整段 skip；`prove6` 在**去掉 Git `usr/bin` 的 PATH** 上也复跑过，防夹具依赖 Git 自带 exe） |
+| Linux 测试 | WSL `bash tools/run-all.sh` 69 文件 / 3135 条断言，`not ok` = 0、问题总数 0（t/56 / t/59 真 PTY 全绿） |
 | `META6.api` | 3 |
 | 模块 provides | 44 |
 | 入口 | `bin/rakuish`（唯一） |
 | 可选依赖 | `DB::DuckDB`、`DB::SQLite` |
 | 核心依赖 | `JSON::Fast`、`Terminal::LineEditor`、`Terminal::API` |
-| 最新 tag | `v0.118.1`（t/72 的 `invoke` 把 cwd 固定到仓库根，并记录 Rakudo 2026.11「cwd=脚本目录时默认 USAGE 崩」的上游怪癖；0.118.0 是脚本模式 MAIN 分派 V-311 / ADR-0040：`rakuish 文件 参数` 现在与 `raku 文件 参数` 同语义 —— 把 EVAL 里的 `&MAIN` 交给 Rakudo 的 `RUN-MAIN`（尾巴追加在 EVAL 内部，`callframe(1).my` 就是脚本顶层），参数解析 / 强转 / `multi` / `--help` / `sub USAGE` / 退出码全走 Rakudo；`$*PROGRAM-NAME` 用绝对路径绕开 2026.11 的 USAGE 崩溃；脚本输出直通，`exit` 前的 say 不丢；Kernel 新增 `kind<script>`。0.117.1 是 t/65 `!` 夹具修复） |
+| 最新 tag | `v0.118.2`（V-312 / SPEC §3.51：`Buf` / `Blob` 在 `Out[n]` 里只显示「类型 + 字节数 + 前 16 字节」，认 `ARROW1` magic 但**不解析**内容，渲染路径不加载任何 Arrow 模块；值本身不截断；新增 t/73 16 条。0.118.1 是 t/72 的 cwd 固定；0.118.0 是脚本模式 MAIN 分派 V-311 / ADR-0040） |
 | CI | `tools/ci.sh` 双平台实测；**云端自动触发未启用**（`docs/CI.md`） |
 
 **安装时如果 precomp 或 `rakuish.exe` 被锁**：先结束残留 `rakuish` / `rakudo`
