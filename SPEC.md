@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.117.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.117.1）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -2231,7 +2231,7 @@ HMAC 与心跳；`tools/jupyter/` 只写「消息翻译」，Raku 侧一行一 J
 - **Jupyter 桥的取舍**：`busy`/`idle` 只记录不转播（ipykernel 自己已经发
   status，转发会让每次忙碌出现两条）；`engine` 只转播 **kind=dead**（空闲期
   死亡没有 reply 可以携带），执行中的那次已经写在 execute 回复的 traceback 里。
-- **测试**：t/65（105 条，含 id 回显、busy→响应→idle 顺序、杀掉引擎 pid 后
+- **测试**：t/65（108 条，含 id 回显、busy→响应→idle 顺序、杀掉引擎 pid 后
   的空闲期死亡与重启推送、Proxy 事件载荷与「订阅者炸了也不影响重启」）、
   t/66（33 条，锁住 Python 侧「按 event 分帧、只转播 dead」的口径）。
   端到端仍由 `tools/jupyter/smoke.py` 手工验证（真内核 + ZMQ 五通道）。
@@ -2406,6 +2406,27 @@ HMAC 与心跳；`tools/jupyter/` 只写「消息翻译」，Raku 侧一行一 J
   事件 tap 抢同一个输入队列，代价大于收益——明确不做（ADR-0010 §3.3）。
 - **测试**：t/71（17 条，Windows 真机：结构体尺寸、归类、`TerminateJobObject`、
   `KILL_ON_JOB_CLOSE`、引擎孙进程在重启后被回收、句柄释放；POSIX 整段 skip）。
+
+---
+
+## 3.49 `!` 的测试夹具必须是真可执行文件（V-310，0.117.1）
+
+**V-310**：`!` 只执行**真正的可执行文件**（argv-only，不经 shell，也不查
+内置命令表），所以测试与文档示例不能拿 shell 内置命令当夹具。
+
+- **现象**：t/65 用 `! echo hi` 验 notebook 的 `!` 路径。`echo` 在 cmd /
+  PowerShell 里是内置命令、没有 `echo.exe`；只有 Git Bash 的 `usr/bin` 才带。
+  于是同一份代码在 Git Bash 里全绿、在 PowerShell（或任何不含 Git `usr/bin`
+  的 PATH）里 `zef install .` 红两条：`ok=false`、`out=""`。
+- **夹具**：改用 `$*EXECUTABLE`（测试进程自己的 raku 路径）跑 `-e 'say 42'`。
+  路径必须用**单引号**包住 —— `!` 的分词把双引号里的 `\` 当转义，
+  `C:\rakudo\bin\raku.exe` 会被吃成 `C:rakudobinraku.exe`；单引号内不处理转义。
+- **反面也锁住**：名字不是可执行文件时必须 `code=127` + `err` 带命令名
+  （`Failed to spawn process ...: no such file or directory`），不允许出现
+  `ok=true` / `out=""` 的假成功。这条同时说明「`!` 不认 shell 内置命令」
+  是**规格**而不是平台缺陷；日常 `echo` / `cat` / `ls` 走 Shell 薄层的内置实现。
+- **测试**：t/65 105 → 108 条（+3 反面断言）；在没有 Git `usr/bin` 的 PATH 上
+  67 文件 / 3077 断言全绿。
 
 ---
 

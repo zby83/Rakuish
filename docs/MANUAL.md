@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**0.117.0**（API v3）
+适用版本：**0.117.1**（API v3）
 
 本文是使用手册；规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
 [`HANDOFF.md`](../HANDOFF.md)。Rakuish 不是 bash 兼容层：**命令是 Raku，
@@ -876,6 +876,11 @@ argv-only：
 - 参数原样传入，不解释 `$()`、反引号、`|`、`>`、`*`、`&&`
 - 启动失败 `127`、超时 `124`、取消 `137`
 - `Result` 永不抛，失败看 `ok/code/err`
+- **不做 shell 查找，也不认内置命令**：`! echo hi` / `! cat a.txt` 要求
+  PATH 里真有 `echo.exe` / `cat.exe`（Windows 默认没有，只有 Git Bash 的
+  `usr/bin` 才带）——缺了就是 `127`。日常文件操作不用 `!`：`echo hi`、
+  `cat a.txt`、`ls` 这些**不带 `!`** 的写法走 Shell 薄层，是 Rakuish 自己
+  实现的内置命令，不依赖系统里有没有同名 exe。
 
 ### 输出流式与超时（0.90 / ADR-0024）
 

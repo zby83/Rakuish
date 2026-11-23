@@ -68,9 +68,22 @@ is %ee<code>, 1, '错误格 code=1';
 like %ee<err>, /boom/, 'err 带异常消息';
 is %ee<display><meta><kind>, 'error', 'display 标明这是错误';
 
-my %es = $front.handle(%(op => 'execute', code => '! echo hi'));
+# 夹具必须是**真正的可执行文件**。`!` 是 argv-only 的外部执行，不做 shell
+# 解释；`echo` 在 cmd / PowerShell 里是内置命令，没有同名 .exe（只有 Git
+# Bash 的 usr/bin 才带 echo.exe），拿它当夹具会在没有 Git 的 PATH 上假红。
+# 路径用单引号包住：split 里双引号把 `\` 当转义，Windows 路径会被吃掉。
+my Str $bang-code = q{! '} ~ $*EXECUTABLE.Str ~ q{' -e 'say 42'};
+my %es = $front.handle(%(op => 'execute', code => $bang-code));
 ok %es<ok>, '`!` 外部命令在 notebook 里也能跑';
-like %es<out>, /hi/, '命令输出进 out';
+like %es<out>, /42/, '命令输出进 out';
+
+# 反面：名字不是可执行文件时必须明确失败（127 + 带命令名的 err），
+# 不能出现 ok=true / out 空串 这种「看起来跑过了」的结果。0.117.1 的旧夹具
+# `! echo hi` 在缺 Git `usr/bin` 的 PATH 上走的就是这条；把口径锁住。
+my %ex = $front.handle(%(op => 'execute', code => '! rakuish-no-such-cmd-9f3a'));
+nok %ex<ok>, '起不来的可执行文件让格子失败';
+is %ex<code>, 127, '外部命令起不来返回 127';
+ok %ex<err>.contains('rakuish-no-such-cmd-9f3a'), 'err 带上命令名';
 
 # 空码：合法且不占格号
 my Int $before = $sess.index;

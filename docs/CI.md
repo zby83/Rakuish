@@ -1,4 +1,4 @@
-# 持续集成（0.117.0）
+# 持续集成（0.117.1）
 
 > 状态：**本地 CI 入口已接并双平台实测；云端自动触发未启用。**
 > 远端是 `https://gitee.com/skyter10086/rakuish.git`（Gitee），不是 GitHub。
@@ -62,16 +62,27 @@ CI 脚本里请把「依赖安装」与「应用测试」分成两个步骤记�
 | 套件 | `prove6 -Ilib t` / `run-all.sh` | 常规回归 |
 | **真终端** | `tools/ctrl-c-posix.py`（真 PTY）/ `tools/ctrl-c-win.py`（真 ConPTY）/ `tools/pager-posix.py`（真 PTY，0.92 分页） | 信号投递依赖真终端：套件里用 `kill -INT` 只能验 handler 逻辑，验不了「`\x03` 会不会变成 SIGINT / `CTRL_C_EVENT`」。Windows 版还多一个 `! --tty` 场景（t/30 的对应物）。分页探针验的是「行编辑器交还终端之后，回车真的到得了分页器」——这条在套件里测不出来 |
 
-实测（0.117.0，2026-11-23）：
+实测（0.117.1，2026-11-23）：
 
 ```
-version=0.117.0  platform=windows  runner_exit=0  files=67  assertions=3074
-not_ok=0         console=pass      result=PASS
-version=0.117.0  platform=linux    runner_exit=0  files=67  assertions=3074
-not_ok=0         console=pass      result=PASS
+version=0.117.1  platform=windows  runner_exit=0  files=67  assertions=3077
+not_ok=0         console=未跑      result=套件 PASS
+version=0.117.1  platform=linux    runner_exit=0  files=67  assertions=3077
+not_ok=0         console=未跑      result=套件 PASS
 ```
 
-（0.117.0 备注：Windows 子树回收（V-309 / ADR-0039）——`Rakuish::Sys::WinJob`
+（0.117.1 备注：**测试夹具修复（V-310 / SPEC §3.49）**——t/65 原来用
+`! echo hi` 验 notebook 的 `!` 路径，但 `echo` 在 cmd / PowerShell 里是内置
+命令、没有 `echo.exe`（只有 Git Bash 的 `usr/bin` 才带），于是在没有 Git
+`usr/bin` 的 PATH 上 `zef install .` 会红两条。夹具改成
+`! '$*EXECUTABLE' -e 'say 42'`（路径用单引号，双引号里的 `\` 会被分词吃掉），
+并补 3 条反面断言锁「起不来的程序 → 127 + 带命令名的 err」；t/65 105 → 108。
+Windows 套件另外在**去掉 Git `usr/bin` 的 PATH** 上复跑一遍（67 / 3077，
+not_ok=0），确认不再依赖 Git 自带的 exe。本版真终端层未跑：这台机器当前的
+会话没有真控制台，`tools/ctrl-c-win.py` 停在 winpty 的
+`cols > 0 && rows > 0` 断言 / ConPTY 未挂上，属环境限制，与套件无关
+（0.117.0 的 `console=pass` 记录仍是最近一次真终端结论）。
+0.117.0 备注：Windows 子树回收（V-309 / ADR-0039）——`Rakuish::Sys::WinJob`
 把引擎归类进 Job Object，`KILL_ON_JOB_CLOSE` 兜住宿主退出，Ctrl-C / restart /
 shutdown 统一走 `TerminateJobObject`，引擎起的命令与孙进程一并回收（V-905 的
 Windows 侧）。新增 t/71 17 条，POSIX 整段 skip。同版更正 ADR-0010 §3：

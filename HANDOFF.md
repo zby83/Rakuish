@@ -1,6 +1,6 @@
 # Rakuish 交接文档
 
-- **版本**：`0.117.0`（API v3）
+- **版本**：`0.117.1`（API v3）
 - **日期**：2026-11-23
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → ~~ADR-0002（Agent 服务，**已撤销**）~~ → [`docs/ADR-0019-local-full-privilege-shell.md`](docs/ADR-0019-local-full-privilege-shell.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
@@ -31,8 +31,8 @@ raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # Linux / WSL 全套（首选入口）
 bash tools/ci.sh             # 平台无关 CI 入口 → tmp/ci-report.txt
 zef install . --force-install
-rakuish --version            # 0.117.0
-git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.117.0
+rakuish --version            # 0.117.1
+git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.117.1
 ```
 
 无 TTY 的构建机：`Terminal::API` 上游测试会中断 `zef install .`，按
@@ -40,14 +40,14 @@ git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.117.0
 
 | 项 | 当前值 |
 |---|---|
-| Windows 测试 | 67 个文件 / 3074 条断言（t/43 在该平台 skip 12 条，t/56 / t/59 整段 skip）+ `console=pass` |
-| Linux 测试 | WSL `bash tools/run-all.sh` 65 文件 / 2987 条断言，`not ok` = 0、问题总数 0（t/56 / t/59 真 PTY 全绿） |
+| Windows 测试 | 67 个文件 / 3077 条断言（t/43 在该平台 skip 12 条，t/56 / t/59 整段 skip；`prove6` 在**去掉 Git `usr/bin` 的 PATH** 上也复跑过一遍，防夹具依赖 Git 自带 exe） |
+| Linux 测试 | WSL `bash tools/run-all.sh` 67 文件 / 3077 条断言，`not ok` = 0、问题总数 0（t/56 / t/59 真 PTY 全绿） |
 | `META6.api` | 3 |
 | 模块 provides | 44 |
 | 入口 | `bin/rakuish`（唯一） |
 | 可选依赖 | `DB::DuckDB`、`DB::SQLite` |
 | 核心依赖 | `JSON::Fast`、`Terminal::LineEditor`、`Terminal::API` |
-| 最新 tag | `v0.117.0`（Windows 子树回收 V-309 / ADR-0039：`Rakuish::Sys::WinJob` 把引擎放进 Job Object，`KILL_ON_JOB_CLOSE` + 三条杀引擎路径统一 `TerminateJobObject`，引擎的孙进程不再变孤儿；同时真机更正 ADR-0010 §3 的 Ctrl 事件结论（CTRL_C 不可定向 / CTRL_BREAK 可定向，近 SIGQUIT）。0.116.0 是 Arrow IPC V-308） |
+| 最新 tag | `v0.117.1`（测试修复 V-310 / SPEC §3.49：t/65 的 `!` 夹具 `! echo hi` → `! '$*EXECUTABLE' -e 'say 42'`。`echo` 在 cmd / PowerShell 里是内置命令、没有 `echo.exe`，只有 Git Bash 的 `usr/bin` 才带——同一版本因此在 Git Bash 全绿、在 PowerShell 里 `zef install .` 红两条；另加 3 条反面断言锁住「起不来的程序 → `code=127` + 带命令名的 `err`」。0.117.0 是 Windows 子树回收 V-309 / ADR-0039） |
 | CI | `tools/ci.sh` 双平台实测；**云端自动触发未启用**（`docs/CI.md`） |
 
 **安装时如果 precomp 或 `rakuish.exe` 被锁**：先结束残留 `rakuish` / `rakudo`
