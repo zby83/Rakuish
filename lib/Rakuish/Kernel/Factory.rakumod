@@ -11,6 +11,8 @@ our sub make-kernel($sess, $audit) is export {
     Kernel.new(:session($sess), :audit($audit));
 }
 
-our sub make-request(Str $src, Str :$origin = 'human') is export {
-    Request.new(:kind<source>, :payload($src), :$origin);
+# 0.118.0：`kind` 可指定 —— 脚本模式走 `script`（一次性程序，带 MAIN 分派），
+# 其余仍是 `source`（一格）。默认不变，调用点不必全改。
+our sub make-request(Str $src, Str :$origin = 'human', Str :$kind = 'source') is export {
+    Request.new(:$kind, :payload($src), :$origin);
 }

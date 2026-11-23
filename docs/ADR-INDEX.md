@@ -1,10 +1,10 @@
-# ADR 决策索引（0.117.0）
+# ADR 决策索引（0.118.0）
 
-> **本文件是仓库内 39 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
+> **本文件是仓库内 40 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
 > 逐条理由看各 ADR 原文。资料库另有一篇《Rakuish 0.80.0 状态与决策索引》，
 > 它是外部分析文档，**不作为仓库真值源**。
 >
-> 更新：2026-11-23 · 版本：0.117.0 · 条目数：39
+> 更新：2026-11-23 · 版本：0.118.0 · 条目数：40
 
 ## 1. 决策总表
 
@@ -49,12 +49,14 @@
 | [0037](ADR-0037-notebook-frontend.md) | Notebook 前端：协议层先于传输层 | 0.111.0 | **Accepted（协议层 0.109 / 传输层 0.111）** | `Frontend.handle(%msg) → %reply` 与 ZMQ 解耦；`text`（含 Out[n]）与 `display`（MIME 分档）分开，引擎仅按 `display:true` 计算；complete 走整行替换（cursor_start=0）；inspect 复用 `名字?`；v1 不做流式/stdin/tty/富媒体 |
 | [0038](ADR-0038-arrow-ipc.md) | Arrow IPC 自己解析，不引 DuckDB 依赖 | 0.116.0 | **Accepted** | DuckDB 读不了 IPC 文件、Duckula 要拖原生库，所以自己解 FlatBuffers（读 500 行量级）；支持 int/float/bool/utf8/binary/date/time/timestamp/decimal；字典编码、压缩、嵌套类型一律明确拒绝；`open-data` / `save-data` 按扩展名分发，不需要 `:allow-external` |
 | [0039](ADR-0039-win-job-subtree.md) | Windows 子树回收用 Job Object，不动 fg/bg | 0.117.0 | **Accepted** | 引擎归类进 job + `KILL_ON_JOB_CLOSE`：Ctrl-C / restart 走 `TerminateJobObject` 连子树一起收，宿主退出靠关句柄兜底；与 fg/bg 无关，ADR-0031 的 POSIX-only 立场不变；顺带更正 ADR-0010 §3（`CTRL_BREAK` 可定向、语义近 SIGQUIT） |
+| [0040](ADR-0040-script-main-dispatch.md) | 脚本模式的 MAIN 分派交给 RUN-MAIN | 0.118.0 | **Accepted** | 不自己解析 argv，也不起子进程：在 EVAL 末尾追加 `(::('&MAIN') !~~ Failure) && RUN-MAIN(::('&MAIN'), Nil)` —— 尾巴在 EVAL 内部，`RUN-MAIN` 的 `callframe(1).my` 正好是脚本顶层（`sub USAGE` / `%*SUB-MAIN-OPTS` 都还在）；软查找避开 `Failure` 绑定与 sink 爆炸；`$*PROGRAM-NAME` 用绝对路径绕开 Rakudo 2026.11 的 USAGE 崩溃；脚本输出不捕获（否则 `exit` 前的 say 全丢）；Kernel 新增 `kind<script>`，与 `source` 共用 403 门与审计口径 |
 
 ## 2. 决策演变链
 
 | 阶段 | 输入 | 决策 | 结果 |
 |---|---|---|---|
 | v2 → v3 | 两套语言、两套执行栈，7 个 P0 | ADR-0001 整体删双栈 | Raku 唯一命令语言 |
+| 0.118.0 | `rakuish 文件 参数` 只跑顶层语句，`sub MAIN` 永远不被调用 | 脚本模式 MAIN 分派（V-311 / ADR-0040） | 把 EVAL 里的 `&MAIN` 显式交给 Rakudo 的 `RUN-MAIN`（尾巴追加在 EVAL 内部，`callframe(1).my` = 脚本顶层）；参数解析 / 强转 / multi / `--help` / `sub USAGE` / 退出码与 `raku 文件` 一致；`$*PROGRAM-NAME` 用绝对路径绕开 2026.11 的 USAGE 崩溃；脚本输出直通（`exit` 前的 say 不丢）；`source` 不上分派（用法错误会 exit 2 杀掉引擎）；t/72 42 条 |
 | 0.117.0 | 引擎被杀后它起的命令与孙进程成孤儿（V-905） | Windows 子树回收（V-309 / ADR-0039） | `Rakuish::Sys::WinJob`：建 job + `KILL_ON_JOB_CLOSE` + `AssignProcessToJobObject`，三条杀引擎的路径统一走 `TerminateJobObject`；平铺 144 字节结构体（嵌套 CStruct 的 nativesizeof 算错会静默失效）；同时更正 ADR-0010 §3 的 Ctrl 事件结论并实测（CTRL_C 不可定向 / CTRL_BREAK 可定向，近 SIGQUIT）；resize 仍轮询；t/71 17 条（POSIX skip） |
 | 0.116.0 | 二进制表格数据没法跟 pandas / polars 交换 | Arrow IPC 读写（V-308 / ADR-0038） | 纯 Raku 解 FlatBuffers（文件 + 流两种模式）；读 int/float/bool/utf8/binary/date/time/timestamp/decimal，写 int64/double/bool/utf8/timestamp[ms]；字典编码与压缩明确报错；`.arrow`/`.feather`/`.ipc` 接进 open-data/save-data，不走 `:allow-external`；t/70 68 条断言（夹具由 pyarrow 生成后提交） |
 | 0.115.0 | 会话跑过什么只有人读的日志，没法重放也没法喂给别的工具 | 格记录与导出（V-307） | `!finish` 是唯一记账点（seq/index/input/ok/op/code/ms），`log-line` 补 rendered；`cells` 不带参数列记录、`--text` 导出可重放脚本（每格补 `;` + `no worries;`，`rakuish 文件` 与 `source 文件` 两种重放都验过）、`--json` 给 `rakuish-cells@1`；名字不叫 `export`（Shell 的 `export FOO=1` 已占，t/10 会红） |

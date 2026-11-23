@@ -64,7 +64,7 @@ sub arm-linger-guard(--> Nil) {
     Nil
 }
 
-my constant FALLBACK_VERSION = '0.117.1';   # 与 META6.json 同步（t/51 守护）
+my constant FALLBACK_VERSION = '0.118.0';   # 与 META6.json 同步（t/51 守护）
 
 # 0.80.0：**默认开启**的统一审计。落盘路径按
 #   RAKUISH_AUDIT 环境变量 → $*HOME/.rakuish/audit.jsonl → 纯内存（都不可用时）
@@ -363,16 +363,14 @@ if @a.elems {
                 exit 2;
             }
             @*ARGS = @a.skip(1);
-            # 0.114.0：脚本模式的边界要如实说。Rakudo 的 MAIN 分派只对
-            # 「脚本入口」生效，而这里是把整份源码当一个 cell EVAL —— MAIN
-            # 定义了也不会被调用。以前是**静默**什么都不做，最容易让人以为
-            # 脚本坏了；现在给一行提示（不改变执行语义）。
+            # 0.118.0 / V-311：`$*PROGRAM` / `$*PROGRAM-NAME` 指向脚本本身
+            # （独立 `raku 文件` 也是这样）。用**绝对路径**有两个理由：
+            #   · Rakudo 2026.11 的默认 USAGE 生成器在程序名没有目录成分时
+            #     会在 `strip_path_prefix` 里炸掉（rindex null），绝对路径绕开；
+            #   · 脚本里 `$*PROGRAM.parent` / `.basename` 之类不随 cwd 漂移。
             my Str $script-src = try { $file.slurp } // '';
-            if $script-src ~~ /^^ \s* ['multi' \s+]? 'sub' \s+ 'MAIN' <?wb>/ {
-                $*ERR.say: "rakuish: 脚本里有 sub MAIN，但脚本模式只执行顶层语句，"
-                    ~ "不会调用它。（需要 MAIN 分派用 `raku {@a[0]}`，"
-                    ~ "或在 REPL 里 `source {@a[0]}` 带上参数）";
-            }
+            my $*PROGRAM = $file.absolute;
+            my $*PROGRAM-NAME = $file.absolute.Str;
             setup-console();
             require ::("Rakuish")::REPL::Session;
             require Rakuish::REPL::Chrome;
@@ -383,10 +381,16 @@ if @a.elems {
             # 0.90.0：stdout 是终端时 `!` 边跑边出；管道 / 测试保持「收完再出」，
             # 免得把 `Result.out` 契约和断言一起改掉。
             $sess.set-stream-out(stdout-is-console());
+            # 0.118.0 / V-311：脚本直接写 stdout（不进 Out 缓冲）——
+            # 脚本里 `exit` 时已经打印的内容才不会丢。
+            $sess.set-code-stream(True);
             run-start-hooks($sess);
             my $kernel = make-kernel($sess, shared-audit());
+            # 0.118.0：`kind<script>` 让 Session 走「一次性程序」路径 ——
+            # 整份源码一次求值，并把 `&MAIN` 交给 Rakudo 的 RUN-MAIN 做
+            # 参数解析 / 类型强转 / multi 分派 / USAGE（V-311）。
             my $r = $kernel.execute(
-                make-request($script-src, :origin<script>));
+                make-request($script-src, :origin<script>, :kind<script>));
             if $r.op eq 'more' {
                 $*ERR.say: "rakuish: 脚本 {@a[0]} 存在未闭合结构，拒绝静默不执行";
                 exit 2;

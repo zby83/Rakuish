@@ -183,7 +183,7 @@ class Rakuish::Kernel is export {
         return $r if $denied;
 
         $r = do given $req.kind {
-            when 'source' {
+            when 'source' | 'script' {
                 if !$eff.allow-source {
                     self!deny("该策略不允许执行源码（{$eff.describe}）");
                 }
@@ -192,10 +192,15 @@ class Rakuish::Kernel is export {
                     # 那会把「传错了」变成「执行了别的东西」。
                     if !($req.payload ~~ Str) {
                         Result.new(:!ok, :code(2), :op<kernel>,
-                                   :err('source 请求的 payload 必须是 Str'));
+                                   :err("{$req.kind} 请求的 payload 必须是 Str"));
                     }
                     else {
-                        $!session.eval-line($req.payload);
+                        # 0.118.0 / V-311：`script` 是「一次性程序」——整份源码
+                        # 一次求值，并给 `&MAIN` 做真正的命令行分派；`source`
+                        # 仍是「一格」，走续行 / `!` / 会话命令那套。
+                        $req.kind eq 'script'
+                            ?? $!session.eval-script($req.payload)
+                            !! $!session.eval-line($req.payload);
                     }
                 }
             }
@@ -248,7 +253,7 @@ class Rakuish::Kernel is export {
     # 能力矩阵：**只列真的能用**的。前端据此决定怎么请求，别把计划写进来。
     method capabilities(--> Hash) {
         my %c = Rakuish::Display::capabilities();
-        %c<request-kinds> = <source op>.List;
+        %c<request-kinds> = <source script op>.List;
         %c<ops>           = <capabilities>.List;
         %c<profiles>      = <local analyst>.List;  # agent 档随 Agent 线删除
         # 只列 Policy 上真的存在的字段（0.82.0 拆掉四个无执行点的字段）。
@@ -286,7 +291,10 @@ class Rakuish::Kernel is export {
     }
 
     method !record(Request $req, Policy $eff, Result $r, Instant $t0 --> Nil) {
-        my %src = $req.kind eq 'source' && $req.payload ~~ Str
+        # source / script 都是「执行用户源码」，只是前者是一格、后者是整份
+        # 程序；审计口径必须一致（都只留指纹与字节数，不留文本）。
+        my Bool $is-code = $req.kind eq 'source' || $req.kind eq 'script';
+        my %src = $is-code && $req.payload ~~ Str
             ?? %( 'source-hash'  => Rakuish::Audit::fingerprint($req.payload),
                   'source-bytes' => $req.payload.encode('utf-8').elems )
             !! %();
@@ -295,8 +303,8 @@ class Rakuish::Kernel is export {
         my %c = $!audit.record(%(
             origin     => $req.origin,
             kind       => $req.kind,
-            action     => $req.kind eq 'source'
-                          ?? 'source'
+            action     => $is-code
+                          ?? $req.kind
                           !! (($req.payload ~~ Hash ?? ($req.payload<op> // '') !! '').Str),
             session    => 'local',
             policy     => $eff.profile,
@@ -304,9 +312,9 @@ class Rakuish::Kernel is export {
             ok         => $r.ok,
             code       => $r.code,
             elapsed-ms => ((now - $t0) * 1000).Int,
-            # source 失败不记 err：Rakudo 的编译错误常把源码片段带进消息，
-            # 那样「只记指纹」就成了空话。
-            detail     => ($r.ok || $req.kind eq 'source'
+            # source / script 失败不记 err：Rakudo 的编译错误常把源码片段带进
+            # 消息，那样「只记指纹」就成了空话。
+            detail     => ($r.ok || $is-code
                             ?? '' !! ($r.err // '').Str.substr(0, 200)),
             |%src,
         ));

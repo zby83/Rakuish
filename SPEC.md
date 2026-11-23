@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.117.1）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.118.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -2263,8 +2263,10 @@ HMAC 与心跳；`tools/jupyter/` 只写「消息翻译」，Raku 侧一行一 J
   续行态则报「未闭合结构」，并**清空续行缓冲** —— 不清会把后面每一格都毒死。
 - **`exit` 就是退出**：与 shell 一致，但之前的输出照常返回，且不会真的杀掉
   引擎（`exit` / `exit N` / `exit;` 都映射成会话退出请求，0.114 补上了分号）。
-- **脚本模式的边界如实说**：`rakuish 文件 参数` 仍是「整份源码当一个 cell」，
-  MAIN 不会自动调用。0.114 起这种情况下给一行 stderr 提示，不再静默无动作。
+- **与脚本模式的分工**：`source` 是「装库 / 调试」—— 会话里不做完整的
+  RUN-MAIN 分派（用法错误分支会 `exit 2`，那会带走引擎），有参数时只按
+  位置参数调用 `MAIN`。完整的命令行分派属于一次性入口 `rakuish 文件 参数`
+  （0.118.0 / V-311，见 §3.50）。
 - **顺带修掉的两个既有缺陷**（都在 `!scan-cell` / `!pure-decl`）：
   `our sub f {}` 曾被当成变量声明扫描，`sub` 被吃掉后 cell 变成 `f(...) {...}`
   报 infix 错误；`our` 也算不出现在「顶层声明」清单里，下一格看不见它。
@@ -2427,6 +2429,60 @@ HMAC 与心跳；`tools/jupyter/` 只写「消息翻译」，Raku 侧一行一 J
   是**规格**而不是平台缺陷；日常 `echo` / `cat` / `ls` 走 Shell 薄层的内置实现。
 - **测试**：t/65 105 → 108 条（+3 反面断言）；在没有 Git `usr/bin` 的 PATH 上
   67 文件 / 3077 断言全绿。
+
+---
+
+## 3.50 脚本模式的 MAIN 分派（V-311，0.118.0）
+
+**V-311**：`rakuish 文件 参数` 与 `raku 文件 参数` 的差别只剩「预加载了
+DSL / 会话 Sys」。文件里有 `sub MAIN` 时，参数解析、类型强转、`multi MAIN`
+候选、`--help`、`sub USAGE`、退出码全部交给 **Rakudo 自己的 `RUN-MAIN`**，
+不抄第二套 CLI 解析。
+
+- **为什么不用子进程**：`raku 文件` 能天然分派，但那样脚本就看不到 Rakuish
+  预加载的 `sys` / `repl` / DSL（`echo` / `ls` / `open-data` …），还会多一次
+  Rakudo 启动。保持「同一个词法环境」比省事更重要。
+- **怎么拿到 `&MAIN`**：Rakudo 的分派绑在 mainline 上，EVAL 里定义 `MAIN`
+  不会被调用（0.114 起只给一行提示）。但 `RUN-MAIN` 是个普通 sub，把 EVAL
+  里的 `&MAIN` 显式交给它即可 —— 它内部仍然走 `ARGS-TO-CAPTURE` /
+  `GENERATE-USAGE` / `USAGE` 这一整套，语义与真 mainline 逐字段一致。
+- **尾巴必须在 EVAL 内部**：`RUN-MAIN` 用 `callframe(1).my` 取调用者的词法域
+  里的 `&ARGS-TO-CAPTURE` / `&GENERATE-USAGE` / `&USAGE` / `&MAIN`。把
+  `RUN-MAIN(...)` 追加到源码末尾，`callframe(1).my` 正好是脚本顶层 —— 脚本
+  自定义的 `sub USAGE` 会被采用，顶层 `my %*SUB-MAIN-OPTS` 的动态作用域也
+  还在。放到调用方（Session/CLI）就会丢掉这些。
+- **软查找，不硬引用**：`::('&MAIN')` 在没有 MAIN 时返回 `Failure`。不能绑到
+  `my &m`（`Type check failed: expected Callable`），也不能让它闲置 sink
+  （程序结束时冒 "Earlier failure"）。做法是 `(::('&MAIN') !~~ Failure) &&
+  RUN-MAIN(::('&MAIN'), Nil)`：认领 Failure、有才分派。
+- **`$*PROGRAM-NAME` 用绝对路径**：Rakudo 2026.11 的默认 USAGE 生成器在程序名
+  没有目录成分时（`raku foo.raku` 这种）会在 `strip_path_prefix` 里炸
+  （`rindex search target requires a concrete string, but got null`）。脚本
+  模式把 `$*PROGRAM` / `$*PROGRAM-NAME` 设成 `$file.absolute`，既绕开这个
+  坑，也让脚本里以脚本为基准的相对 IO 更明确。
+- **输出不捕获**：脚本的 `$*OUT` 直通终端。捕获模式（REPL 的 `Out[n]`）下，
+  `MAIN` 里先 `say` 再 `exit 3`，退出时缓冲里的内容会一起丢 —— 实测过的坑。
+  `-e` / REPL 仍然捕获，`set-code-stream` 只被 `eval-script` 打开。
+- **Kernel 的 `script` 通道**：`kind<script>` 与 `source` 共用 `allow-source`
+  策略门（拒绝一律 403）与审计口径（只记源码指纹 / 字节数，不记文本），但
+  不走续行 / `!` / 会话命令那套 —— 它是「一次性程序」，不是「一格」。
+  `capabilities` 的 `request-kinds` 增加 `script`。
+- **口径与 `raku` 一致的地方（含不那么直觉的）**：
+  · 顶层语句先执行，MAIN 之后执行，MAIN 能看到顶层 `my`；
+  · 默认**命名参数必须在位置参数之前**（`42 --name=x` 里的 `--name` 会被当成
+    第二个位置参数）；`%*SUB-MAIN-OPTS` 要 `my` 声明才能改这个默认；
+  · 参数不匹配时用法打 stderr、退出码 2；`--help` 打 stdout、退出码 0；
+  · 自定义 `sub USAGE` 会取代默认用法。
+- **`source` 不跟**：会话里跑 `RUN-MAIN` 会因为用法错误直接 `exit 2` 把引擎
+  带走；`source` 保持「按位置参数调用 MAIN」的 0.114 语义（§3.45）。
+- **已知边界：`=finish` / `$=finish` 不可用**。finish 数据段是**编译单元**的
+  属性，而脚本源码是在 `do { }` 里 EVAL 的，`=finish` 在块里直接报
+  "Missing block"（0.118.0 之前就是这样，不是 MAIN 引入的回归）。需要数据段
+  就用 `raku 文件` 或普通文件 IO。
+- **测试**：t/72（42 条：顶层与 MAIN 的顺序 / 词法可见性、强转、命名与默认、
+  命名位置顺序、multi、Bool 标志、缺参 USAGE、`--help`、`sub USAGE`、`exit 3`
+  且输出保留、无 MAIN 回归、未闭合拒绝、DSL 可用、`script` 通道的策略与
+  capabilities）。
 
 ---
 

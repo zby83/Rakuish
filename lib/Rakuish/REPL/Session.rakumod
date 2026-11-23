@@ -126,6 +126,10 @@ has Bool $.exit-requested is rw = False;
 has Int  $.exit-code      is rw = 0;
 has Bool $.interrupt-requested is rw = False;
 has Bool $.strict is rw = False;   # set -e 等价：失败格请求退出
+# 0.118.0 / V-311：脚本模式不捕获 `$*OUT`。脚本里 `exit 3` 会当场结束进程，
+# 捕获模式下已经 say 的内容会**随缓冲区一起丢**（实测：MAIN 里先打印再
+# exit，用户什么都看不到）。REPL 仍捕获（Out[n] / `_` 靠它）。
+has Bool $!code-stream = False;
 has Bool $!expanding = False;      # 防历史替换递归
 # 0.77.0 / ADR-0015 §3：输入序与格号分离。
 #   · $!index  = 格号（成功求值/执行的格），`Out[n]` 与 perf 用它；
@@ -1075,7 +1079,8 @@ method !eval-raku(Str $src --> Result) {
         my $*RAKUISH-SESSION = self;
         my $*RAKUISH-SYS = $!sys;
         my %STATE := %!state;
-        temp $*OUT = $cap;
+        # 脚本模式（V-311）直通：`exit` 不该把已经打印的内容留在捕获缓冲里。
+        temp $*OUT = $cap unless $!code-stream;
         $value = EVAL "no worries; do \{ $code \n }";
     }
 
@@ -1140,6 +1145,42 @@ method eval-line(Str $line --> Result) {
     my Result $r = self!eval-line-body($line);
     self!finish($line, $r);
     $r;
+}
+
+# ── 脚本模式：整份源码 + MAIN 分派（0.118.0 / V-311）─────────────────
+# `rakuish 文件 参数` 与 `raku 文件 参数` 的理想差别只剩「预加载了 DSL 与
+# 会话 Sys」。Rakudo 的 MAIN 分派绑在 **mainline** 上：EVAL 里定义了 MAIN
+# 也不会被调用。但 `RUN-MAIN` 本身只是个普通 sub —— 把 EVAL 里的 `&MAIN`
+# 取出来显式交给它，参数解析 / 类型强转 / multi 分派 / USAGE / 退出码就都是
+# Rakudo 自己那一套，不用抄第二份（抄出来迟早与真 mainline 走偏）。
+#
+# 尾巴放进 EVAL **内部**而不是调用方：这样 RUN-MAIN 的 `callframe(1).my`
+# 正好是脚本的顶层词法域 —— 脚本自定义的 `sub USAGE` / `sub GENERATE-USAGE`
+# / `&MAIN` 都在里面，与真 mainline 一致；顶层 `my %*SUB-MAIN-OPTS` 的动态
+# 作用域也还在（0.118.0 实测：`%*SUB-MAIN-OPTS` 在 EVAL 里可直接读，但赋值
+# 需 `my` 声明，与独立脚本一致）。
+#
+# 用 `::('&MAIN')` 做**软查找**：没有 MAIN 时它返回 `Failure`。不能绑到
+# `my &m`（Type check failed: expected Callable），也不能让它闲置 sink
+# （程序结束时会冒 "Earlier failure"）—— 所以先 `~~ Failure` 认领再判断。
+my constant SCRIPT-MAIN-TRAILER = q<
+; (::('&MAIN') !~~ Failure) && RUN-MAIN(::('&MAIN'), Nil);
+>;
+
+method eval-script(Str $src --> Result) {
+    # 未闭合结构用与 eval-line 相同的判据先拦：脚本模式宁可拒绝执行，
+    # 也不能把「少了个 }」的源码当完整程序跑（更不能用尾巴把它凑完整）。
+    if is-incomplete($src) {
+        return Result.new(:ok, :op<more>, :value(1));
+    }
+    # 不经过 eval-line：脚本不是「一格」，不该进 history / perf，也不该被
+    # `!` 分流或会话命令截胡 —— 它就是一段完整的 Raku 程序。
+    #
+    # 已知边界：`=finish` / `$=finish` 用不了。Raku 的 finish 数据段是
+    # **编译单元**的属性，而这里把源码放进 `do { }` 里 EVAL（0.118.0 之前
+    # 就是这样），`=finish` 在块里会报 "Missing block"。这不是 MAIN 引入的
+    # 回归；需要数据段就写普通 Raku 脚本或用文件 IO。
+    self!eval-raku($src ~ SCRIPT-MAIN-TRAILER);
 }
 
 # ── 启动文件（0.90.0 / ADR-0025）────────────────────────────────────
@@ -1688,6 +1729,13 @@ method set-tty(Bool $on --> Nil) {
 # **父进程有** —— 所以「要不要流式」由父进程下发，块通过 chunk-handler 走协议。
 method set-stream-out(Bool $on --> Nil) {
     $!stream-out = $on;
+    Nil
+}
+
+# 0.118.0 / V-311：脚本模式的输出直通开关（不捕获 `$*OUT`）。
+# 只有 `eval-script` 用；REPL 与 `-e` 必须保留捕获，否则 Out[n] / `_` 就没了。
+method set-code-stream(Bool $on --> Nil) {
+    $!code-stream = $on;
     Nil
 }
 
