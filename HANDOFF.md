@@ -1,6 +1,6 @@
 # Rakuish 交接文档
 
-- **版本**：`0.118.0`（API v3）
+- **版本**：`0.118.1`（API v3）
 - **日期**：2026-11-23
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → ~~ADR-0002（Agent 服务，**已撤销**）~~ → [`docs/ADR-0019-local-full-privilege-shell.md`](docs/ADR-0019-local-full-privilege-shell.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
@@ -31,8 +31,8 @@ raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # Linux / WSL 全套（首选入口）
 bash tools/ci.sh             # 平台无关 CI 入口 → tmp/ci-report.txt
 zef install . --force-install
-rakuish --version            # 0.118.0
-git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.118.0
+rakuish --version            # 0.118.1
+git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.118.1
 ```
 
 无 TTY 的构建机：`Terminal::API` 上游测试会中断 `zef install .`，按
@@ -47,7 +47,7 @@ git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.118.0
 | 入口 | `bin/rakuish`（唯一） |
 | 可选依赖 | `DB::DuckDB`、`DB::SQLite` |
 | 核心依赖 | `JSON::Fast`、`Terminal::LineEditor`、`Terminal::API` |
-| 最新 tag | `v0.118.0`（脚本模式 MAIN 分派 V-311 / ADR-0040：`rakuish 文件 参数` 现在与 `raku 文件 参数` 同语义 —— 把 EVAL 里的 `&MAIN` 交给 Rakudo 的 `RUN-MAIN`（尾巴追加在 EVAL 内部，`callframe(1).my` 就是脚本顶层），参数解析 / 强转 / `multi` / `--help` / `sub USAGE` / 退出码全走 Rakudo；`$*PROGRAM-NAME` 用绝对路径绕开 2026.11 的 USAGE 崩溃；脚本输出直通，`exit` 前的 say 不丢；Kernel 新增 `kind<script>`。0.117.1 是 t/65 `!` 夹具修复） |
+| 最新 tag | `v0.118.1`（t/72 的 `invoke` 把 cwd 固定到仓库根，并记录 Rakudo 2026.11「cwd=脚本目录时默认 USAGE 崩」的上游怪癖；0.118.0 是脚本模式 MAIN 分派 V-311 / ADR-0040：`rakuish 文件 参数` 现在与 `raku 文件 参数` 同语义 —— 把 EVAL 里的 `&MAIN` 交给 Rakudo 的 `RUN-MAIN`（尾巴追加在 EVAL 内部，`callframe(1).my` 就是脚本顶层），参数解析 / 强转 / `multi` / `--help` / `sub USAGE` / 退出码全走 Rakudo；`$*PROGRAM-NAME` 用绝对路径绕开 2026.11 的 USAGE 崩溃；脚本输出直通，`exit` 前的 say 不丢；Kernel 新增 `kind<script>`。0.117.1 是 t/65 `!` 夹具修复） |
 | CI | `tools/ci.sh` 双平台实测；**云端自动触发未启用**（`docs/CI.md`） |
 
 **安装时如果 precomp 或 `rakuish.exe` 被锁**：先结束残留 `rakuish` / `rakudo`

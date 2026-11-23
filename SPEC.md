@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.118.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.118.1）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -2479,6 +2479,11 @@ DSL / 会话 Sys」。文件里有 `sub MAIN` 时，参数解析、类型强转�
   属性，而脚本源码是在 `do { }` 里 EVAL 的，`=finish` 在块里直接报
   "Missing block"（0.118.0 之前就是这样，不是 MAIN 引入的回归）。需要数据段
   就用 `raku 文件` 或普通文件 IO。
+- **上游怪癖（Rakudo 2026.11）**：**cwd 恰好是脚本所在目录**时，默认 USAGE
+  生成器会抛 `rindex search target requires a concrete string, but got null`
+  —— plain `raku 文件` 用同一个脚本、同一个目录同样复现（实测），所以
+  Rakuish 不拦、不改写，保持与 `raku` 一致。绕开办法：换个目录运行，或在
+  脚本里自带 `sub USAGE`。t/72 的 `invoke` 因此把 cwd 固定在仓库根。
 - **测试**：t/72（42 条：顶层与 MAIN 的顺序 / 词法可见性、强转、命名与默认、
   命名位置顺序、multi、Bool 标志、缺参 USAGE、`--help`、`sub USAGE`、`exit 3`
   且输出保留、无 MAIN 回归、未闭合拒绝、DSL 可用、`script` 通道的策略与

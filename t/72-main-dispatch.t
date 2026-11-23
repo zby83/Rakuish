@@ -17,7 +17,20 @@ use Rakuish::Result;
 # 与进程退出码；另有几条进程内断言盯 Kernel 的 `script` 通道。
 # ════════════════════════════════════════════════════════════════════
 
-my $BIN = $*CWD.add('bin/rakuish');
+# 测试从哪个目录跑都能用：先向上找 META6.json，找不到再退回 `$?FILE`。
+# （Win32 上 `$?FILE` 偶发丢盘符，所以前者优先；t/07 有同样的取舍。）
+sub repo-root(--> IO::Path) {
+    my IO::Path $d = $*CWD.IO.absolute.IO;
+    loop {
+        return $d if $d.add('META6.json').e;
+        my IO::Path $up = $d.parent;
+        return $?FILE.IO.parent.parent.absolute.IO if $up.absolute.Str eq $d.absolute.Str;
+        $d = $up;
+    }
+}
+
+my $root = repo-root();
+my $BIN = $root.add('bin/rakuish');
 ok $BIN.e, '入口 bin/rakuish 存在';
 
 my $tmp = $*TMPDIR.IO.add("rk-main-{$*PID}");
@@ -37,8 +50,11 @@ sub tmp-file(Str $name, Str $body --> IO::Path) {
 }
 
 sub invoke(IO::Path $script, *@args --> Hash) {
+    # cwd 固定在仓库根：Rakudo 2026.11 的 USAGE 生成器在「cwd 恰好是脚本所在
+    # 目录」时会炸（`rindex ... got null`，plain `raku` 同样复现），固定 cwd
+    # 让这组断言与运行位置无关。
     my $p = run($*EXECUTABLE.Str, $BIN.Str,
-                $script.Str, |@args, :out, :err);
+                $script.Str, |@args, :out, :err, :cwd($root.Str));
     my $out = $p.out.slurp(:close);
     my $err = $p.err.slurp(:close);
     { out => $out, err => $err, rc => $p.exitcode }
