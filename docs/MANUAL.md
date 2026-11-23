@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**0.114.0**（API v3）
+适用版本：**0.115.0**（API v3）
 
 本文是使用手册；规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
 [`HANDOFF.md`](../HANDOFF.md)。Rakuish 不是 bash 兼容层：**命令是 Raku，
@@ -700,6 +700,22 @@ Windows 同样可用。
 排障：若仍然异常，先看一眼当前码页（在 cmd 或终端里敲 `chcp`）；正常应是
 `65001`。若被别的工具改回去了，可先手动 `chcp 65001` 再启动。
 真控制台的自动化自检：`python tools/tty-cjk-win.py`（Windows，4 项）。
+
+### 格记录与导出：`cells`（0.115 / V-307）
+
+```
+cells                        # 列出本会话的格记录（编号 / 状态 / 耗时 / 输入）
+cells --text sess.raku       # 导出可重放脚本：直接 rakuish 或 source 它
+cells --json -               # 导出结构化记录到 stdout（给别的工具吃）
+```
+
+- 与 `history`（只有输入）、`log`（人读抄本，受 log 开关影响）不同，
+  `cells` 是**记录**：输入 + 渲染文本 + 成败 + 耗时，上限 500 条。
+- `--text` 每格补语句结束符、开头加 `no worries;` —— 补分号是因为 REPL 里
+  一格是一次独立 EVAL（`1+1` 不用分号），拼成整份脚本就会「两个项连写」；
+  `no worries` 是压掉脚本模式下裸表达式的 sink 警告。
+- 两种重放都成立：`rakuish 导出文件`（脚本模式）与 `source 导出文件`（会话模式）。
+- 列表的编号是**记录序号**，不是 `Out[n]`：失败的格不占 Out 号，两者会错开。
 
 ### 内省、目录栈与日志（0.75 / ADR-0012）
 

@@ -1,10 +1,10 @@
-# ADR 决策索引（0.114.0）
+# ADR 决策索引（0.115.0）
 
 > **本文件是仓库内 37 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
 > 逐条理由看各 ADR 原文。资料库另有一篇《Rakuish 0.80.0 状态与决策索引》，
 > 它是外部分析文档，**不作为仓库真值源**。
 >
-> 更新：2026-11-23 · 版本：0.114.0 · 条目数：37
+> 更新：2026-11-23 · 版本：0.115.0 · 条目数：37
 
 ## 1. 决策总表
 
@@ -89,6 +89,7 @@
 | 0.109.0 | 接 Jupyter 要改哪里 | Notebook 协议层（V-300 / ADR-0037） | `Rakuish::Kernel::Notebook` + `bin/rakuish-notebook`（一行一 JSON）；`Result.bundle` 承载 MIME 分档，只有请求 `display:true` 才算；Server/Client/Proxy 增加 `inspect`（复用 `名字?`）；新增 t/65 50 条断言，含真实子进程的 ready / 行协议冒烟 |
 | 0.110.0 | 结果只能给文本 / markdown | 展示层 HTML 与 MIME 分档（V-301） | `Display::Bundle` 增加 `html`，`Table.to-html` + 统一转义；`to-mime` 一次给齐 `text/plain`·`text/markdown`·`text/html`·`application/json`，notebook 的 `display.mime` 用它；`to-hash(:mime)` 默认关，TTY 不付成本；PNG 不做文件（ADR-0037 §7） |
 | 0.111.0 | Jupyter 前端接不上 | Jupyter wrapper kernel（V-302 / ADR-0037 §8） | `tools/jupyter/` 用 ipykernel 基类接管 ZMQ/HMAC/心跳，Raku 侧仍是一行一 JSON；MIME 直接转发 `display.mime`（json 档需 json.loads），格号用会话口径；shutdown 走 control 通道，能力不虚报；t/66 24 条 + smoke.py 真内核冒烟 |
+| 0.115.0 | 会话跑过什么只有人读的日志，没法重放也没法喂给别的工具 | 格记录与导出（V-307） | `!finish` 是唯一记账点（seq/index/input/ok/op/code/ms），`log-line` 补 rendered；`cells` 不带参数列记录、`--text` 导出可重放脚本（每格补 `;` + `no worries;`，`rakuish 文件` 与 `source 文件` 两种重放都验过）、`--json` 给 `rakuish-cells@1`；名字不叫 `export`（Shell 的 `export FOO=1` 已占，t/10 会红） |
 | 0.114.0 | 想在会话里跑脚本并共享状态，`rakuish 文件` 却是一次性进程 | `source` 命令（V-306） | 逐行喂 `eval-line`（整份当一个 cell 会丢掉脚本里的 `sub` —— 纯声明持久化只在「一格恰好一条声明」时生效）；`@*ARGS` / `$*PROGRAM` 注入后还原；脚本内部的行不占 `Out[n]` / history；错误按 `文件:行` 且不中止；`sub MAIN` 在给参数时按位置参数调用；名字不用 `run`（Raku 自带 sub） |
 | 0.113.0 | notebook 只能一问一答，前端不知道内核死活 | 服务端主动推送（V-305 / ADR-0037 §9） | 帧按字段分：带 `op` 是响应、带 `event` 是推送；`busy`/`idle` 包住 execute（idle 在响应后），`engine` 帧报崩溃/重启/快照恢复；请求 `id` 原样回显；空闲期死亡靠 250ms 看门狗线程；顺带修好 `Client.alive` 的 `=:=`（容器同一性）判据 |
 | 0.112.0 | 说不清某类前端跑过什么 | 按 origin 分账（V-303 / ADR-0018） | `valid-origin` 约束 human/agent/notebook/script + `x-` 前缀，Request 构造即校验；`Audit.by-origin` / `origin-summary` 合并内存与 JSONL；Session `audit` 命令，Kernel 把共享账本注入；t/35 + t/40 + t/67 + t/37 |

@@ -1,4 +1,4 @@
-# 持续集成（0.114.0）
+# 持续集成（0.115.0）
 
 > 状态：**本地 CI 入口已接并双平台实测；云端自动触发未启用。**
 > 远端是 `https://gitee.com/skyter10086/rakuish.git`（Gitee），不是 GitHub。
@@ -62,16 +62,19 @@ CI 脚本里请把「依赖安装」与「应用测试」分成两个步骤记�
 | 套件 | `prove6 -Ilib t` / `run-all.sh` | 常规回归 |
 | **真终端** | `tools/ctrl-c-posix.py`（真 PTY）/ `tools/ctrl-c-win.py`（真 ConPTY）/ `tools/pager-posix.py`（真 PTY，0.92 分页） | 信号投递依赖真终端：套件里用 `kill -INT` 只能验 handler 逻辑，验不了「`\x03` 会不会变成 SIGINT / `CTRL_C_EVENT`」。Windows 版还多一个 `! --tty` 场景（t/30 的对应物）。分页探针验的是「行编辑器交还终端之后，回车真的到得了分页器」——这条在套件里测不出来 |
 
-实测（0.114.0，2026-11-23）：
+实测（0.115.0，2026-11-23）：
 
 ```
-version=0.114.0  platform=windows  runner_exit=0  files=64  assertions=2928
+version=0.115.0  platform=windows  runner_exit=0  files=65  assertions=2987
 not_ok=0         console=pass      result=PASS
-version=0.114.0  platform=linux    runner_exit=0  files=64  assertions=2928
+version=0.115.0  platform=linux    runner_exit=0  files=65  assertions=2987
 not_ok=0         console=pass      result=PASS
 ```
 
-（0.114.0 备注：`source` 在会话里跑脚本（V-306）——逐行喂 `eval-line`，脚本与
+（0.115.0 备注：`cells` 格记录与导出（V-307）——`!finish` 落 seq/index/input/ok/
+op/code/ms，`log-line` 补 rendered；`--text` 是可重放脚本（每格补 `;`、开头
+`no worries;`），`--json` 是 `rakuish-cells@1`；`cells` 自己不进记录（否则自指）。
+新增 t/69 59 条断言。0.114.0 备注：`source` 在会话里跑脚本（V-306）——逐行喂 `eval-line`，脚本与
 会话双向共享变量与声明；脚本内部的行不占 `Out[n]` / history / perf（进入前
 快照、退出还原）；错误按 `文件:行` 报出且不中止后续行；`sub MAIN` 在给了参数时
 按位置参数调用，调不上如实说明边界；`exit` / `exit N` / `exit;` 映射成会话退出
