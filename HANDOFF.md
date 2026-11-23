@@ -1,6 +1,6 @@
 # Rakuish 交接文档
 
-- **版本**：`0.113.0`（API v3）
+- **版本**：`0.114.0`（API v3）
 - **日期**：2026-11-23
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → ~~ADR-0002（Agent 服务，**已撤销**）~~ → [`docs/ADR-0019-local-full-privilege-shell.md`](docs/ADR-0019-local-full-privilege-shell.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
@@ -31,8 +31,8 @@ raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # Linux / WSL 全套（首选入口）
 bash tools/ci.sh             # 平台无关 CI 入口 → tmp/ci-report.txt
 zef install . --force-install
-rakuish --version            # 0.113.0
-git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.113.0
+rakuish --version            # 0.114.0
+git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.114.0
 ```
 
 无 TTY 的构建机：`Terminal::API` 上游测试会中断 `zef install .`，按
@@ -40,14 +40,14 @@ git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.113.0
 
 | 项 | 当前值 |
 |---|---|
-| Windows 测试 | 63 个文件 / 2869 条断言（t/43 在该平台 skip 12 条，t/56 / t/59 整段 skip）+ `console=pass` |
-| Linux 测试 | WSL `bash tools/run-all.sh` 63 文件 / 2869 条断言，`not ok` = 0、问题总数 0（t/56 / t/59 真 PTY 全绿） |
+| Windows 测试 | 64 个文件 / 2928 条断言（t/43 在该平台 skip 12 条，t/56 / t/59 整段 skip）+ `console=pass` |
+| Linux 测试 | WSL `bash tools/run-all.sh` 64 文件 / 2928 条断言，`not ok` = 0、问题总数 0（t/56 / t/59 真 PTY 全绿） |
 | `META6.api` | 3 |
 | 模块 provides | 42 |
 | 入口 | `bin/rakuish`（唯一） |
 | 可选依赖 | `DB::DuckDB`、`DB::SQLite` |
 | 核心依赖 | `JSON::Fast`、`Terminal::LineEditor`、`Terminal::API` |
-| 最新 tag | `v0.113.0`（notebook 协议主动推送 V-305 / ADR-0037 §9：`busy`/`idle` 包住每格执行、`engine` 帧报崩溃与重启、请求 `id` 原样回显、空闲期死亡由看门狗线程发现；顺带修掉 `Client.alive` 从 0.83 起就没生效的 `=:=` 判据。0.112.0 是按 origin 分账 V-303） |
+| 最新 tag | `v0.114.0`（`source` 在会话里跑脚本 V-306：脚本与会话双向共享变量/声明，脚本内部的行不占 `Out[n]`/history，错误按 文件:行 报出，`sub MAIN` 在给参数时按位置参数调用；顺带修掉 `our sub` 被当成变量声明扫描、以及 `exit;` 带分号会杀掉引擎两个老问题。0.113.0 是 notebook 主动推送 V-305） |
 | CI | `tools/ci.sh` 双平台实测；**云端自动触发未启用**（`docs/CI.md`） |
 
 **安装时如果 precomp 或 `rakuish.exe` 被锁**：先结束残留 `rakuish` / `rakudo`

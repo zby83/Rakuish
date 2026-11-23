@@ -59,7 +59,7 @@ my constant COMMAND-GROUPS = %(
     # 会话级命令：在 Session.eval-line 的早返回分支里处理，不经过 Shell 分发
     session => <
         history set alias unalias config hook explore perf hint plugin log audit describe
-        who whos rerun
+        who whos rerun source
     >,
     # 只有 Raku 侧 API、没有同名文本命令的名字；列进 help 供发现
     # 0.97.3：补登记后来新增、此前只在 DSL 里导出导致 help 查不到 / Tab 补不出
@@ -735,6 +735,14 @@ method usage(Str $cmd --> Str) {
         when 'who' { "用法: who [-l]\n  列出本会话的变量名；-l 连类型/大小与声明一起看（等价 whos）" }
         when 'whos' { "用法: whos\n  变量 + 声明的总览表（who -l 的别名）" }
         when 'rerun' { "用法: rerun [n]\n  重跑历史里的第 n 条（负数从末尾算；不带参数 = 上一条）\n  编号用 history 查；重跑会计入 Out[n]" }
+        when 'source' { q:to/SRCUSE/
+        用法: source <文件> [参数...]
+          在当前会话里执行脚本文件（shell 的 source / IPython 的 %run）：
+          脚本能看到会话的变量，文件里的 sub / class / use / 顶层 my 也留在会话里
+          参数进 @*ARGS；给了参数且文件里有 sub MAIN 时会调用它
+          脚本内部的行不占 Out[n] / history；错误按 文件:行 报出
+        SRCUSE
+        }
         when 'hint' { "用法: hint [输入行]\n  查看该输入的上下文提示；不带参数查上一格\n  config set hints on|off 控制 TTY 下自动显示" }
         when 'plugin' { "用法: plugin [list|load PATH|unload NAME|info NAME]\n  加载显式本地 Raku 插件（返回 Command 对象）；需 config set plugins on\n  加载即执行本地 Raku 代码，只加载可信文件；Agent 不开放" }
         when 'which' { "用法: which 命令\n  查 Shell 内置或 PATH 上的外部命令" }

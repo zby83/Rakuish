@@ -642,7 +642,11 @@ method !scan-cell(Str $src --> Hash) {
             # （剥离只适用于带 sigil 的变量声明）。
             if $kw.chars {
                 my Str $ahead = $rest.substr($kw.chars).trim-leading;
-                if $ahead ~~ /^ (class|role|grammar|subset|enum|constant) \s / {
+                # 0.114.0：`sub` / `method` / `multi` 也得走这条。旧清单里没有
+                # 它们，于是 `our sub f {}` 会掉进下面的「变量声明」扫描：把
+                # `sub` 当成类型约束吃掉，cell 变成 `f($n) { $n }`，然后报
+                # 「Unexpected block in infix position」—— 声明根本没被保留。
+                if $ahead ~~ /^ (class|role|grammar|subset|enum|constant|sub|submethod|method|multi) \s / {
                     $out ~= 'my';
                     $i += $kw.chars;
                     $stmt-start = False;
@@ -863,6 +867,20 @@ method !state-alias(Str $name --> Str) {
 # 混有其它语句的 cell 不缓存，避免把副作用也带进后续格。
 # 编译期/运行期 phaser 也不缓存：prelude 每格前置重放一次，BEGIN/INIT/END
 # 之类的副作用会被反复执行；拒绝缓存后该格仍照常求值，只是不跨格持久。
+my constant DECL-STMT-START = rx/^ \s*
+    ['our'|'my'] \s+ ['sub'|'submethod'|'method'|'class'|'role'|'grammar'|'module'|'package'] <?wb>/;
+
+# 带声明符的块声明需要语句结束符（见 !eval-raku 里的调用点）。
+# 行尾有注释时不补：分号会落进注释里，等于没补，还可能误导。
+method !terminate-decl-stmt(Str $src --> Str) {
+    my Str $t = $src.trim;
+    return $src unless $t ~~ DECL-STMT-START;
+    return $src if $t.ends-with(';');
+    my Str $last = $src.lines.grep({ .trim.chars }).tail // '';
+    return $src if $last.contains('#');
+    $src ~ ';';
+}
+
 method !pure-decl(Str $src --> Hash) {
     my Str $t = $src.trim;
     return Nil unless $t.chars;
@@ -884,7 +902,9 @@ method !pure-decl(Str $src --> Hash) {
         return Nil if $t ~~ / << $phaser >> /;
     }
 
-    my $m = $t ~~ /^ [multi \s+]? [my \s+]? (sub|class|role|grammar) \s+ (\S+) /;
+    # 0.114.0：`our sub f {}` 也是顶层声明，但旧正则只认 `my`，于是它既
+    # 进不了 @!decls（下一格看不见），又因为缺 `;` 连编译都过不去。
+    my $m = $t ~~ /^ [ ['my'|'our'] \s+ ]? [multi \s+]* (sub|class|role|grammar) \s+ (\S+) /;
     return Nil unless $m;
     my Str $kind = ~$m[0];
     my Str $name = (~$m[1]).subst(/<[{;(]>.*$/, '');
@@ -1004,6 +1024,12 @@ method !eval-raku(Str $src --> Result) {
         my Str $alias = self!state-alias($name);
         @prelude.push($alias) if $alias.chars;
     }
+    # 0.114.0 / V-306：`our sub f {}` / `my sub f {}` 单独成格时，Raku 要求
+    # 语句结束符 —— 否则报「Unexpected block in infix position」。裸 `sub f {}`
+    # 是 statement 不需要分号，带上声明符就变成了 term。这里补一个 `;`；
+    # 只补在**整格**末尾，所以多行声明（`our sub f {\n ... \n}`）同样适用。
+    $cell-code = self!terminate-decl-stmt($cell-code);
+
     my Str $code = @prelude.join("\n")
         ~ (@prelude.elems ?? "\n" !! '')
         ~ $cell-code;
@@ -1283,6 +1309,13 @@ method !eval-line-body(Str $line --> Result) {
         return self!cmd-rerun($t);
     }
 
+    # 0.114.0 / V-306：在会话里跑脚本文件（shell 的 source / IPython 的 %run）。
+    # 名字不用 `run`：`run` 是 Raku 自带的 sub（`run 'git', 'status'`），
+    # 抢过来就等于把语言拆了半边。
+    if $t.trim eq 'source' || $t.trim ~~ /^ 'source' \s / {
+        return self!cmd-source($t);
+    }
+
     # 0.108.0 / V-299：`名字?` = doc（IPython 的 `x?`）。Raku 没有后缀 `?`
     # 运算符，所以「整行只有 名字?」今天本来就是语法错误 —— 接过来不抢语义。
     # 非 sigil 名交给 doc（命令走 usage，类型/sub 走 Introspect）。
@@ -1455,11 +1488,15 @@ method !eval-line-body(Str $line --> Result) {
     # Raku 的 `exit` 会真的终止 REPL 进程（v2 用 prelude 覆盖）。这里显式
     # 映射成会话退出请求；这不是新命令表，不改变「只有两类输入」的分流。
     my Str $trim = $src.trim;
+    # 0.114.0：也认行尾的 `;`。脚本里几乎都写 `exit 3;`，而 source 是逐行
+    # 执行的 —— 漏掉分号那一路就等于把引擎真的杀掉（会话重启、状态全丢）。
     my Bool $is-exit = $trim eq 'exit'
-        || so($trim ~~ /^ 'exit' \s+ <[0..9]>+ $/);
+        || so($trim ~~ /^ 'exit' [ \s+ <[0..9]>+ ]? ';'? $/);
     if $is-exit {
         $!exit-requested = True;
-        $!exit-code = $trim eq 'exit' ?? 0 !! $trim.split(/\s+/)[*-1].Int;
+        my Int $code = 0;
+        $code = ~$0 .Int if $trim ~~ /^ 'exit' \s+ (<[0..9]>+) ';'? $/;
+        $!exit-code = $code;
         @!pending = ();
         set-continuation('');
         return Result.new(:ok, :op<exit>, :value<exit>);
@@ -2070,6 +2107,151 @@ method !cmd-rerun(Str $raw --> Result) {
     $!expanding = False;
     $!skip-record = True;
     $r;
+}
+
+# ── source：在会话里跑一个脚本文件（0.114.0 / V-306）──────────────────
+# 与 `rakuish 文件` 的分工：那是一次性进程，跑完什么都没留下；`source` 在
+# **当前会话**里跑 —— 脚本看得到会话的变量，脚本里的 sub / class / use /
+# 顶层 `my` 也留在会话里（`source lib.raku` 就是把库装进当前会话）。
+#
+# 为什么逐行喂给 eval-line（和启动文件同一套路），而不是把整份文件当一个
+# cell：`!pure-decl` 只在「一格恰好是一条声明」时把声明持久化。整份文件
+# 当一个 cell 跑，里面的 `sub` 只活在那次 EVAL 里，跑完就没了 —— 那正好
+# 废掉 source 最主要的用途。代价是脚本语义比「一个编译单元」弱一点
+# （BEGIN 按行触发、声明必须先于使用），这与 REPL 的既有语义一致。
+method !cmd-source(Str $raw --> Result) {
+    my Str $usage = '用法: source <文件> [参数...]'
+        ~ "\n  在当前会话里执行脚本文件：脚本能看到会话的变量，"
+        ~ "\n  文件里的 sub / class / use / 顶层 my 也留在会话里"
+        ~ "\n  参数进 @*ARGS；给了参数且文件里有 sub MAIN 时会调用它"
+        ~ "\n  脚本内部的行不占 Out[n] / history；错误按 文件:行 报出";
+
+    # 'source'.chars == 6；`source` 后面什么都没有时 body 必须是空串
+    # （写成「按 6 往后切」会切成字符串 'source' 本身，然后去找名为 source 的文件）。
+    my Str $trimmed = $raw.trim;
+    my Str $body = $trimmed.chars > 6 ?? $trimmed.substr(6).trim !! '';
+    if !$body.chars || $body eq '--help' || $body eq '-h' {
+        return Result.new(:ok, :op<source>, :out($usage));
+    }
+
+    my @argv = self!split-argv($body);
+    my Str $given = @argv[0];
+    my @args = @argv.skip(1).List;
+
+    # `~` / `~/x`：与 cd、cp 一致（Sys.resolve 只做相对 cwd 的解析）。
+    my Str $target = $given;
+    if $target eq '~' || $target.starts-with('~/') || $target.starts-with('~\\') {
+        my Str $home = (try { $*HOME.Str }) // '';
+        $target = $home ~ $target.substr(1) if $home.chars;
+    }
+
+    my IO::Path $path;
+    my Str $perr = '';
+    {
+        CATCH { default { $perr = .message } }
+        $path = $!sys.resolve($target);
+    }
+    return Result.new(:!ok, :code(127), :op<source>,
+                      :err("source: {$perr}")) if $perr.chars;
+    return Result.new(:!ok, :code(127), :op<source>,
+                      :err("source: 找不到文件 {$path.Str}")) unless $path.e;
+    return Result.new(:!ok, :code(126), :op<source>,
+                      :err("source: 不是普通文件 {$path.Str}")) unless $path.f;
+
+    my Str $src = '';
+    my Str $rerr = '';
+    {
+        CATCH { default { $rerr = .message } }
+        $src = $path.slurp(:enc<utf-8>);
+    }
+    return Result.new(:!ok, :code(126), :op<source>,
+                      :err("source: 读取失败（{$rerr}）")) if $rerr.chars;
+    # BOM / CRLF 都要吃掉：`.lines` 只按 \n 切，留着 \r 会让最后一行
+    # 的 `}` 变成 `}\r`，续行判定直接失效。
+    $src = $src.subst(/^ "\x[FEFF]" /, '');
+    $src = $src.subst(:g, /\r$/, '');
+
+    my Str $label = $path.basename.Str;
+    my @out;
+    my @err;
+    my Int $failed = 0;
+    my Int $n = 0;
+    my Bool $pending = False;
+
+    {
+        # 脚本内部的行不是用户敲的格：Out[n] / history / perf 必须回到运行前，
+        # 否则一个 300 行的脚本会把格号顶到 300 开外。`@!decls` / `%!state`
+        # **不**回滚 —— 那正是 source 要留下的东西。
+        my Int  $saved-index = $!index;
+        my @saved-out  = @!out.List;
+        my @saved-hist = @!history.List;
+        my @saved-perf = @!perf-hist.List;
+        LEAVE {
+            $!index = $saved-index;
+            @!out = @saved-out;
+            @!history = @saved-hist;
+            @!perf-hist = @saved-perf;
+        }
+
+        # 脚本的「命令行参数」：动态变量对 EVAL 可见（与 $*PROGRAM 一样），
+        # temp 保证跑完后会话自己的 @*ARGS 不受影响。
+        temp @*ARGS = @args;
+        my $*PROGRAM = $path;
+        my $*PROGRAM-NAME = $label;
+
+        for $src.lines -> $l {
+            $n++;
+            my $r = self.eval-line($l);
+            if $r.op eq 'more' {
+                $pending = True;
+                next;
+            }
+            $pending = False;
+            @out.push($r.out.chomp) if $r.out.chars;
+            if !$r.ok && $r.op ne 'skip' {
+                $failed++;
+                my Str $why = $r.err.trim;
+                @err.push("{$label}:{$n}: " ~ ($why.chars ?? $why !! '执行失败'));
+            }
+            # 脚本里的 `exit` 就是退出（shell 的 source 同样如此）：不再往下跑，
+            # 由 !exit-requested 交给入口收尾。
+            last if $!exit-requested;
+        }
+        if $pending {
+            $failed++;
+            @err.push("{$label}:{$n}: 文件结束时仍有未闭合结构")
+                unless $!exit-requested;
+            # 必须把续行缓冲清掉：不清的话下一格会接着这个残骸拼，
+            # 之后**每一行**都变成「未闭合」—— 一次手滑的脚本能把会话毒死。
+            @!pending = ();
+            set-continuation('');
+        }
+
+        # MAIN：Rakudo 的用法解析（`--name`、类型转换、@argsfile）只对
+        # **脚本入口**生效，EVAL 里跑不到。这里只在「给了参数」时按位置
+        # 参数直接调用一次 —— 调用不上就如实说清楚边界，不假装支持。
+        my Bool $declares-main =
+            so $src ~~ /^^ \s* ['multi' \s+]? 'sub' \s+ 'MAIN' <?wb>/;
+        if $declares-main && @args.elems && $failed == 0 && !$!exit-requested {
+            $n++;
+            my $mr = self.eval-line('MAIN(|@*ARGS)');
+            @out.push($mr.out.chomp) if $mr.out.chars;
+            if !$mr.ok {
+                $failed++;
+                @err.push("{$label}: 调用 MAIN 失败：" ~ $mr.err.trim
+                    ~ "\n  只按位置参数调用；命名参数 / 类型转换 / 用法分派"
+                    ~ "只在脚本入口生效，需要时用 `raku 文件 参数`");
+            }
+        }
+    }
+
+    Result.new(
+        :ok($failed == 0),
+        :code($failed == 0 ?? 0 !! 1),
+        :op<source>,
+        :out(@out.join("\n")),
+        :err(@err.join("\n")),
+    );
 }
 
 # 0.109.0：`名字?` 与 notebook 的 inspect 共用这一份实现。

@@ -64,7 +64,7 @@ sub arm-linger-guard(--> Nil) {
     Nil
 }
 
-my constant FALLBACK_VERSION = '0.113.0';   # 与 META6.json 同步（t/51 守护）
+my constant FALLBACK_VERSION = '0.114.0';   # 与 META6.json 同步（t/51 守护）
 
 # 0.80.0：**默认开启**的统一审计。落盘路径按
 #   RAKUISH_AUDIT 环境变量 → $*HOME/.rakuish/audit.jsonl → 纯内存（都不可用时）
@@ -363,6 +363,16 @@ if @a.elems {
                 exit 2;
             }
             @*ARGS = @a.skip(1);
+            # 0.114.0：脚本模式的边界要如实说。Rakudo 的 MAIN 分派只对
+            # 「脚本入口」生效，而这里是把整份源码当一个 cell EVAL —— MAIN
+            # 定义了也不会被调用。以前是**静默**什么都不做，最容易让人以为
+            # 脚本坏了；现在给一行提示（不改变执行语义）。
+            my Str $script-src = try { $file.slurp } // '';
+            if $script-src ~~ /^^ \s* ['multi' \s+]? 'sub' \s+ 'MAIN' <?wb>/ {
+                $*ERR.say: "rakuish: 脚本里有 sub MAIN，但脚本模式只执行顶层语句，"
+                    ~ "不会调用它。（需要 MAIN 分派用 `raku {@a[0]}`，"
+                    ~ "或在 REPL 里 `source {@a[0]}` 带上参数）";
+            }
             setup-console();
             require ::("Rakuish")::REPL::Session;
             require Rakuish::REPL::Chrome;
@@ -376,7 +386,7 @@ if @a.elems {
             run-start-hooks($sess);
             my $kernel = make-kernel($sess, shared-audit());
             my $r = $kernel.execute(
-                make-request($file.slurp, :origin<script>));
+                make-request($script-src, :origin<script>));
             if $r.op eq 'more' {
                 $*ERR.say: "rakuish: 脚本 {@a[0]} 存在未闭合结构，拒绝静默不执行";
                 exit 2;
