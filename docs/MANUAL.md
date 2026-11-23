@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**0.115.0**（API v3）
+适用版本：**0.116.0**（API v3）
 
 本文是使用手册；规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
 [`HANDOFF.md`](../HANDOFF.md)。Rakuish 不是 bash 兼容层：**命令是 Raku，
@@ -670,7 +670,7 @@ Windows 同样可用。
 | `doc <命令名\|Raku 名字>` | 命令用法，或类型/例程内省（`WHY` / 签名 / 方法）；零 EVAL |
 | `log [start [路径]\|stop\|show]` | 会话日志：逐格记录输入与结果，纯文本 |
 | `jobs` | 后台任务表 |
-| `open [--raw] [--external] 文件` | JSON/CSV → Table；Parquet 需 `--external` |
+| `open [--raw] [--external] 文件` | JSON/CSV/Arrow → Table；Parquet 需 `--external` |
 | `explore [路径]` | 结构化浏览；无参数看上一格（引擎侧不分页，见 §7） |
 | `describe [表名]` | 列摘要 Table；无参数摘要上一格 Table，表名需 `open-db(...)` |
 | `hint [输入行]` | 上下文提示；不带参数查上一格 |
@@ -1313,6 +1313,39 @@ $t.to-text(:max-rows(20));                             # 展示上限
 `Table.batches` 是惰性分批 `Seq`，`to-text` / `to-markdown` / `to-html` / `to-json(:$max-rows)`
 是展示上限（`to-json` 只截行，保持合法 JSON）。**`Table` 本身仍是物化值**；
 0.67 起真正的惰性查询由 `Engine.cursor()` 提供（见 §8「流式 Cursor」）。
+
+### Arrow IPC（0.116 / V-308）
+
+```raku
+my $t = open-data('events.arrow');        # → Table，不需要任何开关
+save-data('out.feather', $t);             # 反向往回写
+open events.arrow                         # Shell 里一样
+```
+
+| 项 | 规则 |
+|---|---|
+| 扩展名 | `.arrow` / `.feather` / `.ipc` → `Table` |
+| 开关 | **不需要** `:allow-external`（纯 Raku 解析，不经过外部引擎） |
+| 格式 | 文件模式与流模式都认（`ipc-format` 判断）；多记录批按顺序合并 |
+| 读取类型 | `int`(8/16/32/64，有/无符号) / `float`(half/single/double) / `bool` / `utf8` / `large-utf8` / `binary` / `large-binary` / `date` / `time` / `timestamp` / `decimal` / `duration` |
+| 写出类型 | `int64` / `double` / `bool` / `utf8` / `timestamp[ms]`（够 pandas / polars / duckdb 吃） |
+| 拒绝 | 字典编码、压缩、`List` / `Struct` / `Map` / `Union` 等嵌套类型 → `X::Rakuish::Arrow`，说明原因 |
+| `--raw` | 二进制没有文本形态，明确报错 |
+
+类型落到 `Table` 的口径：`int→int`、`float/decimal/time/duration→num`、
+`date/timestamp→datetime`、`utf8/binary→str`、`bool→bool`。
+`time` / `duration` 没有跨日语义，换算成秒保留成数字，不伪装成日期。
+
+```raku
+# 直接拿字节（不进 Table 体系时）
+use Rakuish::Data::Arrow;
+my $t = read-ipc-file('a.arrow');
+my Buf $b = write-ipc($t, :format<stream>);   # 流模式没有头尾 magic
+```
+
+读的方向用 pyarrow 生成的真实文件验证（夹具在 `t/fixtures/arrow/`，随仓库提交，
+所以测试不依赖 pyarrow）；写出的文件也用 pyarrow `open_file` / `open_stream`
+读回核对过。已知边界：不支持压缩与嵌套类型，整份文件读进内存。
 
 ---
 

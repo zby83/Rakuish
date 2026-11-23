@@ -1,4 +1,4 @@
-# 持续集成（0.115.0）
+# 持续集成（0.116.0）
 
 > 状态：**本地 CI 入口已接并双平台实测；云端自动触发未启用。**
 > 远端是 `https://gitee.com/skyter10086/rakuish.git`（Gitee），不是 GitHub。
@@ -62,7 +62,22 @@ CI 脚本里请把「依赖安装」与「应用测试」分成两个步骤记�
 | 套件 | `prove6 -Ilib t` / `run-all.sh` | 常规回归 |
 | **真终端** | `tools/ctrl-c-posix.py`（真 PTY）/ `tools/ctrl-c-win.py`（真 ConPTY）/ `tools/pager-posix.py`（真 PTY，0.92 分页） | 信号投递依赖真终端：套件里用 `kill -INT` 只能验 handler 逻辑，验不了「`\x03` 会不会变成 SIGINT / `CTRL_C_EVENT`」。Windows 版还多一个 `! --tty` 场景（t/30 的对应物）。分页探针验的是「行编辑器交还终端之后，回车真的到得了分页器」——这条在套件里测不出来 |
 
-实测（0.115.0，2026-11-23）：
+实测（0.116.0，2026-11-23）：
+
+```
+version=0.116.0  platform=windows  runner_exit=0  files=66  assertions=3056
+not_ok=0         console=pass      result=PASS
+version=0.116.0  platform=linux    runner_exit=0  files=66  assertions=3056
+not_ok=0         console=pass      result=PASS
+```
+
+（0.116.0 备注：Arrow IPC 读写（V-308 / ADR-0038）——纯 Raku 解 FlatBuffers，
+文件与流两种模式都认；读 int/float/bool/utf8/binary/date/time/timestamp/decimal，
+写 int64/double/bool/utf8/timestamp[ms]；字典编码 / 压缩 / 嵌套类型一律明确报错；
+`.arrow`/`.feather`/`.ipc` 接进 open-data / save-data，不走 `:allow-external`。
+新增 t/70 68 条断言，夹具由 pyarrow 26 生成后提交（CI 不需要 pyarrow）。
+WSL 首轮 t/56 / t/59 因 PTY 争用偶发失败，重跑即 0 —— 与本次改动无关。
+0.115.0 备注：
 
 ```
 version=0.115.0  platform=windows  runner_exit=0  files=65  assertions=2987

@@ -777,7 +777,7 @@ method usage(Str $cmd --> Str) {
           --json        输出结构化 JSON（name/type/size/modified/path）
         USAGE
         }
-        when 'open' { "用法: open [--raw] [--external] 文件\n  .json → Record/Table；.csv → Table；.parquet/.pq → Table（必须 --external）；其它按文本\n  CSV 方言参数只在 Raku 层：open-data(path, :allow-external, :csv-options(...))" }
+        when 'open' { "用法: open [--raw] [--external] 文件\n  .json → Record/Table；.csv → Table；.parquet/.pq → Table（必须 --external）；\n  .arrow/.feather/.ipc → Table（内置解析，二进制，不支持 --raw）；其它按文本\n  CSV 方言参数只在 Raku 层：open-data(path, :allow-external, :csv-options(...))" }
         when 'cat' { "用法: cat [--max-bytes=N] [--enc=编码] 文件...\n  原样输出文件内容；N 支持 K/M/G（默认上限 1 MiB）。\n  编码默认 utf-8；GBK/GB2312 用 --enc=gbk（内部按 gb18030 解码）" }
         when 'head' { "用法: head [-n N] 文件\n  输出前 N 行（默认 10）" }
         when 'tail' { "用法: tail [-n N] [-f|--follow] 文件\n  输出后 N 行（默认 10；-n 0 只看新增）\n  -f 轮询跟随新增内容，Ctrl-C 停止；截断 / 轮转替换后从新内容继续\n  跟随的行实时显示，不重复进结果" }
@@ -803,8 +803,8 @@ method usage(Str $cmd --> Str) {
         when 'exec' { "用法: exec 程序 [参数...]\n  argv-only，不经过 shell；返回 Result" }
         when 'env' { "用法: env\n  显示会话环境变量（KEY=VALUE）" }
         when 'ls-table' { "用法: ls-table [路径]\n  返回 Rakuish::Data::Table（name/type/size/modified/path）" }
-        when 'open-data' { "用法: open-data 文件 [--raw] [:allow-external] [:csv-options]\n  .parquet/.pq 需 :allow-external；.csv + :allow-external 可传 delimiter/quote/escape/header/skip/all-varchar/nullstr" }
-        when 'save-data' { "用法: save-data 文件 值 [:allow-external] [:csv-options]\n  按扩展名写 JSON/CSV/Parquet；写出方言仅支持 delimiter/quote/escape/header/nullstr" }
+        when 'open-data' { "用法: open-data 文件 [--raw] [:allow-external] [:csv-options]\n  .parquet/.pq 需 :allow-external；.arrow/.feather/.ipc 走内置解析（无需开关）；\n  .csv + :allow-external 可传 delimiter/quote/escape/header/skip/all-varchar/nullstr" }
+        when 'save-data' { "用法: save-data 文件 值 [:allow-external] [:csv-options]\n  按扩展名写 JSON/CSV/Parquet/Arrow（.arrow/.feather/.ipc）；\n  写出方言仅支持 delimiter/quote/escape/header/nullstr" }
         when 'stream' { "用法: stream 值 [:format<lines|csv|tsv|json|jsonl|pattern>] [:pattern(正则)] [:names(...)]\n  结构化管道的入口：文本 / Result / Table / Cursor → 惰性记录流\n  阶段：.where .select .sort-by .unique .count-by .group-by .limit .skip .add-column .drop .map\n  两条流：.zip(另一条) .join(另一条, :on<列>, :how<inner|left|right|outer>)\n  收拢：.interleave(另一条, :shortest) .append(另一条)（每行原样、不改列名）\n  出口：.table .text .json .csv .lines .count .sum .exec（边算边写 stdin） .tee(路径)" }
         when 'bg-exec' { "用法: bg-exec('命令', 参数...)\n  POSIX-only：后台起作业并立即返回 Result，job id 在 .value<job>。\n  子进程继承真终端、自成进程组；Windows 返回 code=127。" }
         when 'bg-jobs' { "用法: bg-jobs()\n  列出当前后台作业，返回 Table（id/state/exe/cmd/pid/pgid/exit/since）。\n  注意与文本命令 `jobs`（捕获式后台）区分。" }

@@ -1,6 +1,6 @@
 # Rakuish 交接文档
 
-- **版本**：`0.115.0`（API v3）
+- **版本**：`0.116.0`（API v3）
 - **日期**：2026-11-23
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → ~~ADR-0002（Agent 服务，**已撤销**）~~ → [`docs/ADR-0019-local-full-privilege-shell.md`](docs/ADR-0019-local-full-privilege-shell.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
@@ -31,8 +31,8 @@ raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # Linux / WSL 全套（首选入口）
 bash tools/ci.sh             # 平台无关 CI 入口 → tmp/ci-report.txt
 zef install . --force-install
-rakuish --version            # 0.115.0
-git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.115.0
+rakuish --version            # 0.116.0
+git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.116.0
 ```
 
 无 TTY 的构建机：`Terminal::API` 上游测试会中断 `zef install .`，按
@@ -40,14 +40,14 @@ git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.115.0
 
 | 项 | 当前值 |
 |---|---|
-| Windows 测试 | 65 个文件 / 2987 条断言（t/43 在该平台 skip 12 条，t/56 / t/59 整段 skip）+ `console=pass` |
+| Windows 测试 | 66 个文件 / 3056 条断言（t/43 在该平台 skip 12 条，t/56 / t/59 整段 skip）+ `console=pass` |
 | Linux 测试 | WSL `bash tools/run-all.sh` 65 文件 / 2987 条断言，`not ok` = 0、问题总数 0（t/56 / t/59 真 PTY 全绿） |
 | `META6.api` | 3 |
-| 模块 provides | 42 |
+| 模块 provides | 43 |
 | 入口 | `bin/rakuish`（唯一） |
 | 可选依赖 | `DB::DuckDB`、`DB::SQLite` |
 | 核心依赖 | `JSON::Fast`、`Terminal::LineEditor`、`Terminal::API` |
-| 最新 tag | `v0.115.0`（`cells` 格记录与导出 V-307：不带参数列记录，`--text` 导出可重放脚本（每格补 `;` + `no worries;`，两种重放方式都验过）、`--json` 导出结构化记录；`!finish` 是唯一记账点，`log-line` 补 rendered；名字不叫 `export`（Shell 的 `export FOO=1` 已占）。0.114.0 是 `source` 在会话里跑脚本 V-306） |
+| 最新 tag | `v0.116.0`（Arrow IPC 读写 V-308 / ADR-0038：纯 Raku 解 FlatBuffers，文件与流两种模式；读 int/float/bool/utf8/binary/date/time/timestamp/decimal，写 int64/double/bool/utf8/timestamp[ms]；字典编码与压缩明确拒绝；`.arrow`/`.feather`/`.ipc` 接进 open-data/save-data 且不需要 `:allow-external`。0.115.0 是 `cells` 格记录与导出 V-307） |
 | CI | `tools/ci.sh` 双平台实测；**云端自动触发未启用**（`docs/CI.md`） |
 
 **安装时如果 precomp 或 `rakuish.exe` 被锁**：先结束残留 `rakuish` / `rakudo`

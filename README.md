@@ -41,7 +41,7 @@ TTY 后台作业 API 见 [`docs/ADR-0031-job-control-api.md`](docs/ADR-0031-job-
 > **最新复核见 [`docs/AUDIT-2026-11-18.md`](docs/AUDIT-2026-11-18.md)**（真机 + SPEC 审计，0.101.1 / 0.101.2；前次为 [`docs/AUDIT-2026-11-17.md`](docs/AUDIT-2026-11-17.md)），
 > **完整使用手册见 [`docs/MANUAL.md`](docs/MANUAL.md)**。
 
-当前版本：**`0.115.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.116.0`**（以 `META6.json` 为准，`api = 3`）。
 本地复核：`bash tools/ci.sh`（套件 + 真终端两层，报告 `tmp/ci-report.txt`）；
 云端 CI 自动触发未启用，见 [`docs/CI.md`](docs/CI.md)。
 
@@ -447,7 +447,9 @@ $t.where({ .<type> eq 'file' })
 
 my $json = open-data('data.json');           # .json → Record/Table
 my $csv  = open-data('data.csv');            # .csv → Table
-save-data('out.json', $json);                # 按扩展名写 JSON/CSV/文本
+my $arr  = open-data('events.arrow');        # .arrow/.feather → Table（内置解析，零依赖）
+save-data('out.json', $json);                # 按扩展名写 JSON/CSV/Arrow/文本
+save-data('out.arrow', $arr);                # 二进制列式，pandas/polars/duckdb 能直接读
 ```
 
 REPL 里也有 `open` 与 `ls --json`：

@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.115.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.116.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -2305,6 +2305,54 @@ HMAC 与心跳；`tools/jupyter/` 只写「消息翻译」，Raku 侧一行一 J
 - **测试**：t/69（59 条，含用法、空会话、`--text` 的两种修补、脚本模式与会话
   模式两种重放、`--json` 字段与 `rendered` 的补全、相对路径、参数错误、
   行尾注释）。
+
+---
+
+## 3.47 Arrow IPC 读写（V-308，0.116.0）
+
+**V-308**：`.arrow` / `.feather` / `.ipc` 走内置的 Arrow IPC 解析，落成
+`Table`；`save-data` 反向写出。
+
+- **为什么自己实现**：DuckDB 只能扫内存里的 Arrow，**读不了 IPC 文件**
+  （`read_parquet` 是另一回事）；Duckula 能读，但要拖进 `DB::DuckDB` /
+  原生 libduckdb —— 只为了解一个文件格式，这份依赖太重。FlatBuffers 的读取
+  代码不到 200 行，写到我们需要的形状也就 300 行。
+- **文件与流**：文件 = `ARROW1` + 两条 0 填充 + 消息流 + Footer +
+  `int32 footer 长度` + `ARROW1`；流 = 消息流，没有头尾。消息以
+  `0xFFFFFFFF` 续行标记开头（V5 起），随后是元数据长度、FlatBuffers 元数据、
+  body。`ipc-format` 靠头 6 字节判断文件模式，靠首条消息是不是 Schema 判断流。
+- **FlatBuffers 的三个坑**（都踩过，写在这里省下次）：
+  1. 缓冲区开头是指向**根表**的 uoffset，不是表本身；当表解析会读出
+     「vtable 长度 5」这种怪值。
+  2. FlatBuffers 从后往前构建：新字节落在更低地址，所以内部缓冲用「插在最前」，
+     最后**不要**再翻一次（翻了根偏移会跑到末尾）。
+  3. 字段引用的 uoffset 是「目标绝对位置 − 字段绝对位置」，目标总是更高地址。
+  表头 soffset 要等 vtable 写完才能回填，先占 4 字节位置、结束时按
+  「距末尾偏移」算回绝对下标。
+- **支持的类型**：`null` / `int`（8/16/32/64，有符号无符号）/ `float`
+  （half/single/double）/ `bool` / `utf8` / `large-utf8` / `binary` /
+  `large-binary` / `date` / `time` / `timestamp` / `decimal` / `duration`。
+  写只出 `int64` / `double` / `bool` / `utf8` / `timestamp[ms]`（够给
+  pandas / polars / duckdb 吃）。
+- **明确拒绝而不是猜**：字典编码、`BodyCompression`、`List` / `Struct` / `Map` /
+  `Union` / `FixedSizeBinary` / `FixedSizeList` / `RunEndEncoded` / `Interval`
+  都抛 `X::Rakuish::Arrow` 并说明原因（压缩那条会告诉你「请用未压缩导出」）。
+  静默降级成空列比报错危险得多。
+- **类型映射到 Table**：`int→int`、`float/decimal/time/duration→num`、
+  `date/timestamp→datetime`、`utf8/binary→str`、`bool→bool`。
+  `time` / `duration` 没有跨日语义，换算成秒保留成数字，不伪装成 `DateTime`；
+  `date32` 用 `Date + 天数`（负数天数 = 1970 之前），`timestamp` 按单位换算后
+  走 `Instant.from-posix`。
+- **时间戳的闰秒陷阱**：写 `DateTime` 时**不能**用 `Instant.Num` —— 它按 TAI
+  计、含闰秒，2020 年的值会多 37 秒。用 `posix + (second - whole-second)`。
+- **接进 open/save**：`open-data` / `save-data` 按扩展名分发，走 `Sys.resolve`
+  做 root 校验；**不需要** `:allow-external`（不经过外部引擎）。二进制没有文本
+  形态，`:raw` 明确拒绝而不是解码一堆乱码。
+- **验证**：读的方向用 pyarrow 26 生成的真实文件（t/fixtures/arrow/，随仓库提交，
+  测试不依赖 pyarrow）；写的方向人工用 pyarrow `open_file` / `open_stream` 读回
+  核对过（含文件与流两种模式、UTF-8、null、时间戳）。t/70 共 68 条断言。
+- **已知边界**：不支持字典编码与压缩；不支持嵌套类型；整份文件读进内存
+  （超大文件请走 Parquet + DuckDB 那条路）。
 
 ---
 

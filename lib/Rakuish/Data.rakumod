@@ -220,6 +220,16 @@ our sub open-data(Rakuish::Sys $sys, Str $path, Bool :$raw = False,
             :detail('读取 .parquet 需要显式 :allow-external（路径仍经 Sys root 校验；Agent 不开放）')
         ).throw;
     }
+    # 0.116.0 / V-308：Arrow IPC 是**二进制**，不能走 Sys.read（文本解码会炸）。
+    # 纯 Raku 解析，不经过 DuckDB，所以不需要 :allow-external。
+    if $ext eq 'arrow' | 'feather' | 'ipc' {
+        X::Rakuish::Unsupported.new(
+            :detail('Arrow IPC 是二进制，没有 --raw 的文本形态；要原始字节请用 slurp(:bin) 或 read-ipc')
+        ).throw if $raw;
+        require Rakuish::Data::Arrow;
+        return Rakuish::Data::Arrow::read-ipc-file($sys.resolve($path).Str);
+    }
+
     my Str $text = $sys.read($path);
     return $text if $raw;
     return $text unless $ext.chars;
@@ -257,6 +267,16 @@ our sub save-data(Rakuish::Sys $sys, Str $path, $value,
             :detail('写入 .parquet 需要显式 :allow-external（路径仍经 Sys root 校验；Agent 不开放）')
         ).throw;
     }
+    # 0.116.0：Arrow IPC 写出（同样是二进制，不能走 Sys.write 的文本路径）。
+    if $ext eq 'arrow' | 'feather' | 'ipc' {
+        require Rakuish::Data::Arrow;
+        my $table = $value ~~ Rakuish::Data::Table
+            ?? $value
+            !! Rakuish::Data::Table.from-rows($value);
+        Rakuish::Data::Arrow::write-ipc-file($table, $sys.resolve($path).Str);
+        return True;
+    }
+
     # 不带开关的 .csv 仍走 Sys.write（V-129 默认路径），行为与 0.64 一致。
     my Str $text;
     given $ext {

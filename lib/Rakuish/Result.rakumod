@@ -27,6 +27,9 @@ class X::Rakuish::Limit   is X::Rakuish::V3 is export { }
 class X::Rakuish::Bound is X::Rakuish::V3 is export { }
 class X::Rakuish::Exists  is X::Rakuish::V3 is export { }
 class X::Rakuish::Unsupported is X::Rakuish::V3 is export { }
+# 0.116.0：Arrow IPC 的格式 / 范围问题（不是「不支持这个操作」，而是
+# 「这个文件里用了我们没实现的编码」——单独一类，报错时能带上字节位置）。
+class X::Rakuish::Arrow is X::Rakuish::Unsupported is export { }
 # 0.102.0：内容与编码不符（典型是拿文本接口读二进制）。
 # 以前这里冒的是 X::AdHoc「Malformed UTF-8 near bytes ...」——既不在
 # Rakuish 异常族里，也不告诉用户出路。

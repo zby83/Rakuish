@@ -1,10 +1,10 @@
-# ADR 决策索引（0.115.0）
+# ADR 决策索引（0.116.0）
 
-> **本文件是仓库内 37 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
+> **本文件是仓库内 38 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
 > 逐条理由看各 ADR 原文。资料库另有一篇《Rakuish 0.80.0 状态与决策索引》，
 > 它是外部分析文档，**不作为仓库真值源**。
 >
-> 更新：2026-11-23 · 版本：0.115.0 · 条目数：37
+> 更新：2026-11-23 · 版本：0.116.0 · 条目数：38
 
 ## 1. 决策总表
 
@@ -47,6 +47,7 @@
 | [0035](ADR-0035-handfeel-followups.md) | 手感后续：逐词接受/建议来源/In·Out 引用/名字精确判定 | 0.101.0 | **Accepted** | ADR-0034 §4 五项后续落地四项：`Alt-→` 逐词接受、补全候选做灰字建议（历史优先+缓存）、`In[`/`Out[` 引用补全、引擎侧名字判定消除 listop 误标；第五项（鱼式模态+Tab-Tab）仍推迟 |
 | [0036](ADR-0036-input-loop-ownership.md) | 输入循环自研评估：成本 / 触发条件 / 决策 | 0.101.0 | **Accepted（暂不实施）** | "输入循环"= 上游 `read-input` 的 `react whenever` 分发链（词法闭包不可从外部改）；三路线对比（fork / 推上游 / 近似体验），决策维持 ③；重开 ① 的五步清单与三个触发条件钉死，不许当补丁做 |
 | [0037](ADR-0037-notebook-frontend.md) | Notebook 前端：协议层先于传输层 | 0.111.0 | **Accepted（协议层 0.109 / 传输层 0.111）** | `Frontend.handle(%msg) → %reply` 与 ZMQ 解耦；`text`（含 Out[n]）与 `display`（MIME 分档）分开，引擎仅按 `display:true` 计算；complete 走整行替换（cursor_start=0）；inspect 复用 `名字?`；v1 不做流式/stdin/tty/富媒体 |
+| [0038](ADR-0038-arrow-ipc.md) | Arrow IPC 自己解析，不引 DuckDB 依赖 | 0.116.0 | **Accepted** | DuckDB 读不了 IPC 文件、Duckula 要拖原生库，所以自己解 FlatBuffers（读 500 行量级）；支持 int/float/bool/utf8/binary/date/time/timestamp/decimal；字典编码、压缩、嵌套类型一律明确拒绝；`open-data` / `save-data` 按扩展名分发，不需要 `:allow-external` |
 
 ## 2. 决策演变链
 
@@ -90,6 +91,7 @@
 | 0.110.0 | 结果只能给文本 / markdown | 展示层 HTML 与 MIME 分档（V-301） | `Display::Bundle` 增加 `html`，`Table.to-html` + 统一转义；`to-mime` 一次给齐 `text/plain`·`text/markdown`·`text/html`·`application/json`，notebook 的 `display.mime` 用它；`to-hash(:mime)` 默认关，TTY 不付成本；PNG 不做文件（ADR-0037 §7） |
 | 0.111.0 | Jupyter 前端接不上 | Jupyter wrapper kernel（V-302 / ADR-0037 §8） | `tools/jupyter/` 用 ipykernel 基类接管 ZMQ/HMAC/心跳，Raku 侧仍是一行一 JSON；MIME 直接转发 `display.mime`（json 档需 json.loads），格号用会话口径；shutdown 走 control 通道，能力不虚报；t/66 24 条 + smoke.py 真内核冒烟 |
 | 0.115.0 | 会话跑过什么只有人读的日志，没法重放也没法喂给别的工具 | 格记录与导出（V-307） | `!finish` 是唯一记账点（seq/index/input/ok/op/code/ms），`log-line` 补 rendered；`cells` 不带参数列记录、`--text` 导出可重放脚本（每格补 `;` + `no worries;`，`rakuish 文件` 与 `source 文件` 两种重放都验过）、`--json` 给 `rakuish-cells@1`；名字不叫 `export`（Shell 的 `export FOO=1` 已占，t/10 会红） |
+| 0.116.0 | 二进制表格数据没法跟 pandas / polars 交换 | Arrow IPC 读写（V-308 / ADR-0038） | 纯 Raku 解 FlatBuffers（文件 + 流两种模式）；读 int/float/bool/utf8/binary/date/time/timestamp/decimal，写 int64/double/bool/utf8/timestamp[ms]；字典编码与压缩明确报错；`.arrow`/`.feather`/`.ipc` 接进 open-data/save-data，不走 `:allow-external`；t/70 68 条断言（夹具由 pyarrow 生成后提交） |
 | 0.114.0 | 想在会话里跑脚本并共享状态，`rakuish 文件` 却是一次性进程 | `source` 命令（V-306） | 逐行喂 `eval-line`（整份当一个 cell 会丢掉脚本里的 `sub` —— 纯声明持久化只在「一格恰好一条声明」时生效）；`@*ARGS` / `$*PROGRAM` 注入后还原；脚本内部的行不占 `Out[n]` / history；错误按 `文件:行` 且不中止；`sub MAIN` 在给参数时按位置参数调用；名字不用 `run`（Raku 自带 sub） |
 | 0.113.0 | notebook 只能一问一答，前端不知道内核死活 | 服务端主动推送（V-305 / ADR-0037 §9） | 帧按字段分：带 `op` 是响应、带 `event` 是推送；`busy`/`idle` 包住 execute（idle 在响应后），`engine` 帧报崩溃/重启/快照恢复；请求 `id` 原样回显；空闲期死亡靠 250ms 看门狗线程；顺带修好 `Client.alive` 的 `=:=`（容器同一性）判据 |
 | 0.112.0 | 说不清某类前端跑过什么 | 按 origin 分账（V-303 / ADR-0018） | `valid-origin` 约束 human/agent/notebook/script + `x-` 前缀，Request 构造即校验；`Audit.by-origin` / `origin-summary` 合并内存与 JSONL；Session `audit` 命令，Kernel 把共享账本注入；t/35 + t/40 + t/67 + t/37 |
