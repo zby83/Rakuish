@@ -1366,14 +1366,15 @@ open events.arrow                         # Shell 里一样
 | 项 | 规则 |
 |---|---|
 | 扩展名 | `.arrow` / `.feather` / `.ipc` → `Table` |
-| 开关 | **不需要** `:allow-external`（纯 Raku，不经过外部引擎） |
-| 读 | **先走自研读入器**（快约 4 倍，边界检查齐全）；只有嵌套 / 字典这类「自研没实现」的类型才回退 `Arrow::IPC`（0.120.1 / V-316） |
+| 开关 | **不需要** `:allow-external` |
+| 读（快路） | 标量列（`int`/`float`/`bool`/`utf8`/`date`/无时区 `timestamp`）且文件 ≥ 1 MB 时，交给 DuckDB（Duckula `read_arrow`）；装了 DuckDB 才有，没有就静默回落（0.122 / V-318） |
+| 读（原路） | 其余情况走**自研读入器**（边界检查齐全）；只有嵌套 / 字典这类「自研没实现」的类型才回退 `Arrow::IPC`（0.120.1 / V-316） |
 | 坏文件 | 截断 / 越界元数据 → `X::Rakuish::Arrow` 干净报错，**不会**把它们交给会段错误的解析器 |
 | 写 | 仍由 `Rakuish::Data::Arrow`：`int64` / `double` / `bool` / `utf8` / `timestamp[ms]` |
 | 写多批 | `save-data('x.arrow', $t, :batch-size(N))` 或 `write-ipc($t, :batch-size(N))`：每个 RecordBatch N 行（0.121 / V-317） |
 | 流式写 | `write-ipc-stream(行迭代器, $path, :batch-size(N))`：边拉边写，内存只留一批；返回总行数 |
 | 读取类型 | `int`(8/16/32/64，有/无符号) / `float` / `bool` / `utf8` / `binary` / `date` / `time` / `timestamp` / `decimal` / `duration` / **`list` / `struct` / `map` / 字典** |
-| 拒绝 | 压缩（`BodyCompression`）→ `X::Rakuish::Unsupported`，提示用未压缩导出 |
+| 压缩 | 标量列能读（DuckDB 解压）；含嵌套 / 带时区列时报 `X::Rakuish::Unsupported` 并给出安装或先用 duckdb 解压的出路 |
 | `--raw` | 二进制没有文本形态，明确报错 |
 
 两条读路径的语义逐项对齐（t/74 断言列类型与首行值一致）。
@@ -1404,9 +1405,19 @@ ipc-batch-count(slurp('big.arrow', :bin));     # → 20，不用装 pyarrow 就�
 
 夹具是 pyarrow 生成的真实文件（`t/fixtures/arrow/`，随仓库提交，测试不依赖
 pyarrow）；写出的文件也用 pyarrow `open_file` / `open_stream` 读回核对过。
-已知边界：压缩不支持（`Arrow::IPC` 0.1.0 不解压也不报错，Rakuish 在读取前扫
-元数据拦下，代价是文件读两遍）；读侧仍整份文件进内存，写侧可以多批 / 流式
-（0.121 / V-317），但嵌套列仍不能写（`list` / `map` 明确报错）。
+快路依赖 `DB::DuckDB:ver<1.3.0+>` + `Duckula:ver<0.36+>` + DuckDB 的 `nanoarrow`
+扩展（`INSTALL nanoarrow FROM community`）；缺任何一个就自动走原路，不报错。
+
+两条读路径**必须逐值一致**（t/78 用同一份文件跑两遍比对列名 / 类型 / 每一行）：
+白名单是按这条契约验证出来的，`time` / `duration` / 带时区 `timestamp` /
+`decimal` / `binary` / 嵌套都因此留在原路。快路实测：5 万行 2.6 s → 1.2 s，
+50 万行 23.4 s → 13.1 s；剩下的开销几乎全在把列物化成 Raku 的 `Hash`，
+DuckDB 真正读文件只花几十毫秒。
+
+已知边界：读侧仍整份文件进内存（快路也是先落成表再转 `Table`）；写侧可以
+多批 / 流式（0.121 / V-317），但嵌套列仍不能写（`list` / `map` 明确报错）。
+排查读路径时可以用 `RAKUISH_ARROW_NATIVE=1`（强制快路）或
+`RAKUISH_ARROW_RAKU=1`（强制原路）。
 
 ### Table 上跑 SQL（0.120 / V-315）
 

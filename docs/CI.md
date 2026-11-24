@@ -65,12 +65,24 @@ CI 脚本里请把「依赖安装」与「应用测试」分成两个步骤记�
 实测（0.120.1，2026-11-24）：
 
 ```
-version=0.121.0  platform=windows  runner_exit=0  files=73  assertions=3270
+version=0.122.0  platform=windows  runner_exit=0  files=74  assertions=3306
 not_ok=0         console=未跑      result=PASS
-version=0.121.0  platform=linux    runner_exit=0  files=73  assertions=3270
+version=0.122.0  platform=linux    runner_exit=0  files=74  assertions=3306
 not_ok=0         console=未跑      result=PASS
 ```
 
+（0.122.0 备注：**.arrow 读侧的标量列交给 DuckDB（V-318 / ADR-0047）**——
+`open-data` 先用 `ipc-column-kinds-file` 只读 schema（file 格式读尾部 Footer、
+流格式读开头 64KB），类型全在白名单（int/float/bool/utf8/date/无时区 timestamp）
+且文件 ≥ 1 MB 时走 `Duckula.read-arrow`（`read_arrow` + CTAS）→ `table-from-frame`；
+压缩文件不看体积（自研读入器不解压）。白名单外（time/duration/带时区/decimal/
+binary/嵌套/字典）与以前逐字节一致；Duckla / DB::DuckDB / nanoarrow 缺一个或
+读取失败都静默回落。实测 5 万行 2.60 s → 1.2–1.6 s、50 万行 23.4 s → 13.1 s；
+顺带修掉 timestamp 小数秒的浮点毛刺（改传 Rat 给 `Instant.from-posix`）。
+Windows 74 文件 / 3306 条断言；WSL `tools/run-all.sh` 74 文件、问题总数 0
+（两个平台都装了 DB::DuckDB 1.3.0 + Duckula 0.36.0 + nanoarrow 0.10，快路真跑）。
+t/78 35 条（schema 扫描、8 份文件两路逐值一致、压缩可读、负 DECIMAL 不误解、
+空文件、小数秒精度）。本版未改中断路径，真终端层未跑。
 （0.121.0 备注：**Arrow 写侧支持多批与流式（V-317 / ADR-0045）**——写入器拆成
 `IpWriter.start / add-batch / finish`，sink 可以是内存 `Buf` 或文件句柄：
 `write-ipc(:batch-size)` 多批、`write-ipc-stream(行迭代器或 Table 迭代器, $path)`

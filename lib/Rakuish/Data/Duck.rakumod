@@ -69,7 +69,14 @@ my sub parse-datetime($v) {
 # 两者一起还原成 Table 的列类型。日期时间列整列尝试转换，有一格失败就
 # 整列退回 str —— 混合列比错误类型更难用。
 our sub table-from-frame($frame --> Rakuish::Data::Table) is export {
-    my @names = $frame.names.List.map(*.Str);
+    my %dtypes;
+    for $frame.names.List -> $n { %dtypes{$n.Str} = ($frame.dtypes{$n} // '').Str }
+    table-from-columns($frame.names.List, %dtypes, $frame.rows.List);
+}
+
+# 列名 + SQL 类型名 + 行 → Table（table-from-frame 与读文件共用一套口径）。
+our sub table-from-columns(@names-in, %dtypes, @raw-in --> Rakuish::Data::Table) {
+    my @names = @names-in.map(*.Str);
     X::Rakuish::Data.new(:detail('查询结果没有列')).throw unless @names.elems;
     my %dup;
     for @names -> $n { %dup{$n}++ }
@@ -82,10 +89,10 @@ our sub table-from-frame($frame --> Rakuish::Data::Table) is export {
 
     my %types;
     for @names -> $n {
-        %types{$n} = duck-type(($frame.dtypes{$n} // '').Str);
+        %types{$n} = duck-type((%dtypes{$n} // '').Str);
     }
 
-    my @raw = $frame.rows.List;
+    my @raw = @raw-in.List;
     my @rows;
     for @raw -> $r {
         my %h;
@@ -119,6 +126,46 @@ our sub table-from-frame($frame --> Rakuish::Data::Table) is export {
     }
 
     Rakuish::Data::Table.new(:columns(@names), :rows(@rows), :types(%types));
+}
+
+# ── .arrow 读取：交给 DuckDB（0.122.0 / V-318）────────────────────────
+# 只给「逐值与自研读入器一致」的标量列用（白名单在 Data.rakumod 里判）。
+# 返回 Nil 表示这条路走不了（Duckula / DB::DuckDB / nanoarrow 缺一个），
+# 调用方回落到纯 Raku 读入器；真正的读取错误照常抛。
+#
+# 「快路可不可用」本身也要能问：测试与错误信息都依赖它，而三者缺一个的
+# 机器（比如没装 nanoarrow 扩展的 WSL）行为确实不同。结果按进程缓存 ——
+# require 失败一次就够了，不必每次 open 都重试。
+my Bool $checked = False;
+my Bool $usable = False;
+
+our sub arrow-native-available(--> Bool) is export {
+    return $usable if $checked;
+    $checked = True;
+
+    my $sess-class;
+    try { $sess-class = duck-session-class() };
+    return False unless $sess-class.^can('new').elems;
+
+    my $sess = try { $sess-class.new };
+    return False unless $sess.defined;
+    my Bool $ok = (try { $sess.conn.arrow-available }) // False;
+    try { $sess.close };
+    $usable = $ok;
+}
+
+our sub read-arrow-native(Str $path) {
+    return Nil unless arrow-native-available;
+
+    my $sess-class;
+    try { $sess-class = duck-session-class() };
+    return Nil unless $sess-class.^can('new').elems;
+
+    my $sess = try { $sess-class.new };
+    return Nil unless $sess.defined;
+    LEAVE { try { $sess.close } }
+
+    table-from-frame($sess.read-arrow($path));
 }
 
 # ── Table → 可写的 Table ──────────────────────────────────────────────

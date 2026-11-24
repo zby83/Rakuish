@@ -19,9 +19,12 @@ use Rakuish::Result;
 #     `try` 接不住，所以分流只认 X::Rakuish::Arrow::UnsupportedType；
 #   · 语义两条路径一致：时刻 DateTime、时长秒数、decimal Rat；
 #   · **压缩批先拦**：Arrow::IPC 0.1.0 不解压也不报错，会解出垃圾。
+# 0.122.0 / V-318 再加一层：标量列（白名单在 Data.rakumod）优先交给
+# DuckDB 读，压缩文件因此能读；本文件断言的是「结果语义不变」，两条路的
+# 逐值一致性在 t/78 里。
 # 写侧不动，仍是 Rakuish::Data::Arrow::write-ipc-file。
 
-plan 42;
+plan 43;
 
 my $sys = Rakuish::Sys.new(:root($*CWD));
 
@@ -72,11 +75,30 @@ is $e.columns, ('a', 'b'), '空表保留 schema 的列名';
 is $e.rows.elems, 0, '空表 0 行';
 is $e.types<b>, 'str', '空表仍按 format 标类型';
 
-# ── 7. 压缩批必须被拦住（不静默解成垃圾）────────────────────────
+# ── 7. 压缩批：标量列能读，纯 Raku 读入器仍然拒绝 ────────────────
+# 0.122.0 起标量列的压缩文件交给 DuckDB 解压（V-318），所以 open-data 不再
+# 报错；但自研读入器本身不会解压 —— 嵌套 / 时区列落到它时必须明确拒绝，
+# 不能静默把压缩 body 当裸 buffer 解成垃圾（V-313）。
+{
+    CATCH { default { } }
+    require Rakuish::Data::Duck;
+}
+{
+    my Bool $native = (try { Rakuish::Data::Duck::arrow-native-available }) // False;
+    if $native {
+        my $cz = op('compressed.arrow');
+        is-deeply $cz.rows.map(*<a>).List, (1, 2, 3), '标量列的压缩文件由 DuckDB 解压读出';
+    }
+    else {
+        skip 'DuckDB / nanoarrow 不可用：压缩文件解不开', 1;
+    }
+}
 # 注意 `try` 在失败时返回 Nil、异常落在 `$!`，别写成 `my $e = try {...}`
 # 然后断言 `$e.defined` —— 那条永远假。
-my $cerr = (try { op('compressed.arrow') } // $!);
-ok $cerr ~~ Exception, '压缩的 Arrow 被拒绝';
+my $cerr = (try {
+    Rakuish::Data::Arrow::read-ipc-file($*CWD.add('t/fixtures/arrow/compressed.arrow').Str)
+} // $!);
+ok $cerr ~~ Exception, '纯 Raku 读入器仍拒绝压缩批';
 like $cerr.message, /'BodyCompression'/, '错误里点名 BodyCompression';
 
 # ── 8. 检测函数本身 ──────────────────────────────────────────────

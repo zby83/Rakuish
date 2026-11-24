@@ -2709,6 +2709,74 @@ write-ipc-stream($t.batches(:size(5000)), 'a.arrow', :batch-size(5000));
 
 ---
 
+## 3.57 .arrow 读侧：标量列交给 DuckDB（V-318，0.122.0）
+
+**V-318**：读 `.arrow` 一直是 Rakuish 自己解码（0.116 自研、0.118.3 换
+Arrow::IPC、0.120.1 再分流回自研）。但这条路上的数据最终要进 `Table`、要能
+`sql` —— 而 SQL 那头本来就有 DuckDB。等于「Raku 把字节解成值，DuckDB 再装
+回去」。0.122.0 把标量列的那一半交还给 DuckDB。
+
+### 分流
+
+```
+open-data('x.arrow')
+ ├─ 只读 schema（ipc-column-kinds-file：file 只读尾部 Footer，
+ │   流只读开头 64KB）—— 大文件不为「看一眼类型」整份进内存
+ ├─ 类型全在白名单 && (文件 ≥ 1 MB 或 压缩)？
+ │    └─ Duckula.read-arrow → CREATE TEMP TABLE AS SELECT * FROM read_arrow(?)
+ │       → table-from-frame（与 Table.sql 结果同一套类型口径）
+ └─ 否则：原路（自研读入器 → UnsupportedType 才回退 Arrow::IPC）
+```
+
+- **这是纯优化，不是新语义**：白名单是按「两条路逐值 `eqv`」验证出来的
+  （t/78 逐列断言），不在名单里的一律走原路。名单：
+  `int / float / bool / utf8 / date / timestamp(无时区)`。
+- **不进来的六类**（每条都有实测理由）：
+  - `time` / `duration`：自研读入器给「秒数」，DuckDB 给 `"01:02:03"` 文本；
+  - `timestamp` 带时区：DuckDB 保留 `+08:00` 偏移，自研读入器归一到 UTC；
+  - `decimal`：Duckula 0.36 把**负**的 DECIMAL 解成无符号大数
+    （`-0.0001` → `3.4e34`，驱动层 `ColumnView.to-list` 的 128 位符号没处理，
+    `Result.hashes` 同一列是对的），修好之前不进快路；
+  - `binary`：自研给 `Buf`，SQL 出口是带 `\x` 转义的 `Str`；
+  - 嵌套（list / struct / map）与字典：SQL 出口只剩文本渲染。
+    真正的旁路要用 `DB::DuckDB::Arrow` 的 C data 逐层读，留到后面单独做。
+- **1 MB 阈值**：DuckDB 那条链首次使用要装载 libduckdb + Duckula + nanoarrow
+  （实测约 0.7 s），小文件走快路反而更慢。**压缩文件是例外** —— 自研读入器
+  不解压，交给 DuckDB 是唯一能读的路，所以无脑走快路。
+- **静默回落**：Duckula / DB::DuckDB / nanoarrow 缺一个，或者读失败，都返回
+  到原路，不向用户抛新错误。`Rakuish::Data::Duck::arrow-native-available`
+  把「三者齐不齐」按进程缓存，测试与错误信息都靠它。
+- **开关**（排查 / 测试）：`RAKUISH_ARROW_NATIVE=1` 强制快路（不看体积），
+  `RAKUISH_ARROW_RAKU=1` 强制原路。
+
+### 顺带修掉的一处精度问题
+
+老路把 timestamp 的秒数用 `Num` 传给 `Instant.from-posix`，毫秒会变成
+`…59.12300006`；DuckDB 那条路给的是 `…59.123`。两条路必须逐值一致，所以
+改成直接传 `Rat`（`$v / 1000` 本来就是精确的 Rat，别 `.Num`）。
+
+### 能力变化
+
+- **压缩的标量 Arrow 现在能读**（以前直接抛 `BodyCompression`）。压缩 + 嵌套
+  仍报错，错误里给出安装提示与「先用 duckdb 解压」的出路。
+- **实测**（Windows，Rakudo 2026.11）：
+
+  | 场景 | 原路 | 快路 |
+  |---|---:|---:|
+  | 5 万行 × 3 列（1.44 MB） | 2.60 s | 1.2–1.6 s |
+  | 50 万行 × 3 列（14.9 MB） | 23.4 s | 13.1 s |
+  | 3 行小文件 | 0.02 s | 0.10 s（首次还要 +0.7 s 装载） |
+
+  剩下的开销几乎全在「把列物化成 Raku 的 `Hash`」：`Frame.rows` 50 万行
+  约 6 s、`table-from-columns` 约 4 s，而 DuckDB 真正读文件只花 20–300 ms。
+  也就是说**这一版之后瓶颈已经不是 Arrow 解码**，是 `Table` 的行式模型 ——
+  再要提速只有 C data 直读（少一层 `Array`/`Hash` 中转）。
+- **测试**：t/78（35 条：schema 扫描、8 份文件两路逐值一致、压缩可读、
+  负 DECIMAL 不被解错、空文件、小数秒精度）；t/74 的压缩断言改成
+  「标量列能读 / 纯 Raku 读入器仍拒绝」。
+
+---
+
 ## 4. Sys API（V-20x）
 
 **V-201**：路径一律 `IO::Path`，不自建 `Platform::Path`。

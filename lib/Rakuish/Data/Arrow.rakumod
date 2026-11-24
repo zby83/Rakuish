@@ -411,11 +411,13 @@ class Decoder {
             }
             when 'timestamp' {
                 my Str $u = %t<unit> // 's';
-                # 除法在 Raku 里给 Rat，而 Instant.from-posix 要 Num。
-                my Num $secs = ($u eq 's'  ?? $v
-                              !! $u eq 'ms' ?? $v / 1000
-                              !! $u eq 'us' ?? $v / 1_000_000
-                              !! $v / 1_000_000_000).Num;
+                # 除以 1000 / 1e6 在 Raku 里给 Rat（精确），**别转 Num**：
+                # 转成 Num 后 `Instant.from-posix` 会把毫秒算成 ...59.12300006
+                # （实测）。DuckDB 那条路给的是 .123，两路必须逐值一致。
+                my $secs = $u eq 's'  ?? $v
+                         !! $u eq 'ms' ?? ($v / 1000)
+                         !! $u eq 'us' ?? ($v / 1_000_000)
+                         !! ($v / 1_000_000_000);
                 return DateTime.new(Instant.from-posix($secs));
             }
             when 'time' | 'duration' {
@@ -511,6 +513,87 @@ our sub ipc-compressed(Buf $data --> Bool) is export {
 
 our sub ipc-compressed-file(Str $path --> Bool) is export {
     ipc-compressed(slurp($path, :bin));
+}
+
+# ── 只看 schema（0.122.0 / V-318）─────────────────────────────────────
+# 读侧要判断「这个文件能不能交给 DuckDB」，只需要列名与类型，不需要 body。
+# 返回 (name, kind, tz, dictionary) 的列表；不是合法 IPC 就返回空列表
+# （让调用方回到主路径去报真正的错，这里不抢错误信息）。
+our sub ipc-column-kinds(Buf $data --> List) is export {
+    my Str $fmt = ipc-format($data);
+    return () unless $fmt.chars;
+    my @fields;
+    if $fmt eq 'file' {
+        return () if $data.elems < 18;
+        my Int $flen = Reader.new(:buf($data), :pos($data.elems - 10)).u32;
+        return () if $flen <= 0 || $flen + 10 > $data.elems;
+        @fields = fields-from-footer($data.subbuf($data.elems - 10 - $flen, $flen));
+    }
+    else {
+        my $m = try { read-message($data, 0) };
+        return () unless $m.defined && $m ~~ Hash;
+        return () unless ($m<header> // 0) == MSG-SCHEMA;
+        @fields = parse-fields($m<table>);
+    }
+    kind-summary(@fields);
+}
+
+# Footer 单独给一块 Buf 时也能解析：位置全部相对这块 buffer。
+sub fields-from-footer(Buf $footer --> List) {
+    parse-fields(root-table($footer, 0).table(1));
+}
+
+sub kind-summary(@fields --> List) {
+    @fields.map(-> %f {
+        %(
+            name       => (%f<name> // '').Str,
+            kind       => (%f<type><kind> // '').Str,
+            tz         => (%f<type><tz> // '').Str,
+            dictionary => (%f<type><dictionary> ?? True !! False),
+        )
+    }).List;
+}
+
+# 大文件不该为「看一眼类型」整份进内存：file 格式只读尾部 Footer，流格式只读
+# 开头一小段（schema 消息在第一条）。读不出来就返回空 —— 由主路径重新报错。
+our sub ipc-column-kinds-file(Str $path --> List) is export {
+    my $io = $path.IO;
+    return () unless $io.e && $io.f;
+    my Int $size = $io.s;
+    return () if $size < 18;
+
+    my &range = -> Int $pos, Int $len --> Buf {
+        return Buf.new if $pos < 0 || $len <= 0 || $pos + $len > $size;
+        my $fh = $io.open(:bin);
+        LEAVE { $fh.close }
+        $fh.seek($pos);
+        my Buf $b = $fh.read($len);
+        $b.elems == $len ?? $b !! Buf.new;
+    };
+
+    my Buf $tail = range($size - 10, 10);
+    # 别用 decode 判 magic：流格式的尾部是任意二进制，非法 UTF-8/ASCII 会抛，
+    # 一抛整个 try 就变 Nil（`my @x = Nil` 得到 `[Any]`，比空更糟）。
+    my Bool $file-form = $tail.elems == 10
+        && $tail.subbuf(4, 6).list eqv (0x41, 0x52, 0x52, 0x4F, 0x57, 0x31);
+
+    my @out = (try {
+        if $file-form {
+            my Int $flen = Reader.new(:buf($tail), :pos(0)).u32;
+            my Buf $footer = $flen > 0 ?? range($size - 10 - $flen, $flen) !! Buf.new;
+            $footer.elems == $flen && $flen > 0
+                ?? kind-summary(fields-from-footer($footer))
+                !! ();
+        }
+        else {
+            # 流格式：第一条消息就是 schema。给 64KB，超出的列多到这种程度
+            # 也就别指望走快路了。
+            my Int $want = 64 * 1024;
+            $want = $size if $size < $want;
+            ipc-column-kinds(range(0, $want));
+        }
+    }) // ();
+    @out.List;
 }
 
 # 有几个 RecordBatch（文件看 Footer 的 Block 向量，流就数一遍消息头）。

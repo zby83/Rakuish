@@ -1,6 +1,6 @@
 # Rakuish 交接文档
 
-- **版本**：`0.121.0`（API v3）
+- **版本**：`0.122.0`（API v3）
 - **日期**：2026-11-23
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → ~~ADR-0002（Agent 服务，**已撤销**）~~ → [`docs/ADR-0019-local-full-privilege-shell.md`](docs/ADR-0019-local-full-privilege-shell.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
@@ -31,8 +31,8 @@ raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # Linux / WSL 全套（首选入口）
 bash tools/ci.sh             # 平台无关 CI 入口 → tmp/ci-report.txt
 zef install . --force-install
-rakuish --version            # 0.121.0
-git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.121.0
+rakuish --version            # 0.122.0
+git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.122.0
 ```
 
 无 TTY 的构建机：`Terminal::API` 上游测试会中断 `zef install .`，按
@@ -40,14 +40,14 @@ git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.121.0
 
 | 项 | 当前值 |
 |---|---|
-| Windows 测试 | 73 个文件 / 3270 条断言（t/43 在该平台 skip 12 条，t/56 / t/59 整段 skip；`prove6` 在**去掉 Git `usr/bin` 的 PATH** 上也复跑过，防夹具依赖 Git 自带 exe） |
-| Linux 测试 | WSL `bash tools/run-all.sh` 73 文件 / 3270 条断言，`not ok` = 0、问题总数 0（t/56 / t/59 真 PTY 全绿） |
+| Windows 测试 | 74 个文件 / 3306 条断言（t/43 在该平台 skip 12 条，t/56 / t/59 整段 skip；`prove6` 在**去掉 Git `usr/bin` 的 PATH** 上也复跑过，防夹具依赖 Git 自带 exe） |
+| Linux 测试 | WSL `bash tools/run-all.sh` 74 文件 / 3306 条断言，`not ok` = 0、问题总数 0（t/56 / t/59 真 PTY 全绿） |
 | `META6.api` | 3 |
 | 模块 provides | 44 |
 | 入口 | `bin/rakuish`（唯一） |
 | 可选依赖 | `DB::DuckDB:ver<1.2.2+>`（依赖 `Alien::Libduckdb:ver<1.2.1+>`）、`DB::SQLite` |
 | 核心依赖 | `JSON::Fast`、`Terminal::LineEditor`、`Terminal::API` |
-| 最新 tag | `v0.121.0`（V-317 / ADR-0045：Arrow 写侧**多批与流式** —— 写入器拆成 `IpWriter.start / add-batch / finish`，sink 可为 `Buf` 或文件句柄：`write-ipc(:batch-size)` 多批、`write-ipc-stream(行迭代器或 Table 迭代器, $path)` 边拉边写；schema 首批推断后固定，逐列核类型防 `"abc".Int == 0` 的静默脏数据；落盘先写 `.part` 再 rename，失败不留半截；新增 `ipc-batch-count`、`save-data :batch-size`。5 万行单批 2.65 s vs 10 批 2.70 s；50 万行流式 100 批 23.9 s / 14.9 MB，pyarrow 26 全对。t/77 46 条。上一版 0.120.1 是 Arrow 读侧按类型分流 V-316） |
+| 最新 tag | `v0.122.0`（V-318 / ADR-0047：`.arrow` 读侧**标量列交给 DuckDB** —— `open-data` 先只读 schema（file 读尾部 Footer、流读开头 64KB），类型全在白名单（int/float/bool/utf8/date/无时区 timestamp）且体积 ≥ 1 MB（压缩文件例外）时走 Duckula `read_arrow` + CTAS，其余原路不变，DuckDB 缺失或读失败静默回落；50 万行 23.4 s → 13.1 s，压缩标量文件从报错变可读；顺带修掉 timestamp 小数秒的浮点毛刺。t/78 35 条两路逐值比对。上一版 0.121.1 是「只支持标准 Rakudo」的清理，0.121.0 是写侧多批/流式） |
 | CI | `tools/ci.sh` 双平台实测；**云端自动触发未启用**（`docs/CI.md`） |
 
 **安装时如果 precomp 或 `rakuish.exe` 被锁**：先结束残留 `rakuish` / `rakudo`

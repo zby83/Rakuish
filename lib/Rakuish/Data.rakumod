@@ -302,6 +302,45 @@ sub table-from-arrow-hash(%d --> Rakuish::Data::Table) {
     Rakuish::Data::Table.new(:columns(@names), :rows(@rows), :%types);
 }
 
+# ── 快路白名单（0.122.0 / V-318）─────────────────────────────────────
+# 交给 DuckDB 读的前提是「两路逐值 eqv」—— t/78 逐列断言钉住这件事。
+# 进来的：
+#   int / float / bool / utf8（含 large-utf8）→ 标量值本身
+#   date / timestamp（不带时区）             → 两边都是 UTC 的 DateTime
+# 不进来的：
+#   decimal           → **Duckula 0.36 把负的 DECIMAL 解错**（-0.0001 变成
+#                       3.4e34，128 位按无符号读了；DuckDB 自己算得对，是
+#                       驱动的类型化转换那一层坏）。修好之前不放进快路。
+#   time / duration   → 自研读入器给「秒数」，DuckDB 给 "01:02:03" 文本
+#   timestamp 带时区  → DuckDB 保留 +08:00 偏移，自研读入器归一到 UTC
+#   binary            → 自研给 Buf，DuckDB 的 SQL 出口是带 \x 转义的 Str
+#   嵌套 / 字典       → SQL 出口只剩文本渲染（等 C data 旁路）
+my constant FAST-ARROW-KINDS = <int float bool utf8 large-utf8 date timestamp>;
+
+# 1 MB 以下不走快路：DuckDB 那条链第一次用要装载 libduckdb + Duckula +
+# nanoarrow（实测约 0.7 s），而 1 MB 的 Arrow 自研读入器 2 s 出头，
+# 小文件走快路反而更慢。大于这条线才划算（50 万行 23.4 s → 13.1 s）。
+my constant FAST-ARROW-MIN-BYTES = 1024 * 1024;
+
+# auto（默认）/ on / off；on/off 是给排查与测试用的，不看体积。
+sub fast-arrow-wanted(Str $abs --> Bool) {
+    return False if (%*ENV<RAKUISH_ARROW_RAKU> // '').chars;
+    return True  if (%*ENV<RAKUISH_ARROW_NATIVE> // '').chars;
+    my $io = $abs.IO;
+    $io.e && $io.s >= FAST-ARROW-MIN-BYTES;
+}
+
+sub fast-arrow-ok(@kinds --> Bool) {
+    return False unless @kinds.elems;
+    for @kinds -> %c {
+        return False if %c<dictionary>;
+        my Str $k = (%c<kind> // '').Str;
+        return False unless FAST-ARROW-KINDS.first(* eq $k).defined;
+        return False if $k eq 'timestamp' && (%c<tz> // '').chars;
+    }
+    True;
+}
+
 our sub open-data(Rakuish::Sys $sys, Str $path, Bool :$raw = False,
                   Bool :$allow-external = False,
                   :%csv-options = {}) is export {
@@ -329,17 +368,41 @@ our sub open-data(Rakuish::Sys $sys, Str $path, Bool :$raw = False,
         ).throw;
     }
     # 0.116.0 / V-308：Arrow IPC 是**二进制**，不能走 Sys.read（文本解码会炸）。
-    # 纯 Raku 解析，不经过 DuckDB，所以不需要 :allow-external。
+    # 0.122.0 起标量列可能会交给 DuckDB（V-318），但路径先经 Sys.resolve 校验，
+    # 而且永远有纯 Raku 退路 —— 所以这条分支仍然不需要 :allow-external。
     if $ext eq 'arrow' | 'feather' | 'ipc' {
         X::Rakuish::Unsupported.new(
             :detail('Arrow IPC 是二进制，没有 --raw 的文本形态；要原始字节请用 slurp(:bin) 或 read-ipc')
         ).throw if $raw;
         my Str $abs = $sys.resolve($path).Str;
-        # 压缩批先拦：Arrow::IPC 0.1.0 不处理 BodyCompression，也**不报错**，
-        # 压缩 body 会被当裸 buffer 解成垃圾（V-313 实测）。扫描只看元数据。
         require Rakuish::Data::Arrow;
+        # 0.122.0 / V-318：标量列先交给 DuckDB（Duckula → read_arrow）。
+        # 这是**纯优化**：类型不在白名单、体积太小、或 Duckula / nanoarrow
+        # 缺一个时就静默回落下面的纯 Raku 读入器，对外行为不变（t/78 逐列
+        # 比对）。排查时可强制：RAKUISH_ARROW_NATIVE=1 / RAKUISH_ARROW_RAKU=1。
+        my Bool $want-fast = fast-arrow-wanted($abs);
+        # 小文件本来不该付装载代价，但**压缩文件**自研读入器根本读不了，
+        # 交给 DuckDB 是唯一的路，这时候多等 0.7 s 是划算的。
+        if !$want-fast && $abs.IO.s < FAST-ARROW-MIN-BYTES {
+            $want-fast = Rakuish::Data::Arrow::ipc-compressed-file($abs);
+        }
+        if $want-fast {
+            my @kinds = (try { Rakuish::Data::Arrow::ipc-column-kinds-file($abs) }) // ();
+            if fast-arrow-ok(@kinds) {
+                require Rakuish::Data::Duck;
+                my $fast = try { Rakuish::Data::Duck::read-arrow-native($abs) };
+                return $fast if $fast.defined;
+            }
+        }
+        # 压缩批先拦：自研读入器不处理 BodyCompression，也**不报错**，
+        # 压缩 body 会被当裸 buffer 解成垃圾（V-313 实测）。扫描只看元数据。
+        # （标量列的压缩文件上一段已经由 DuckDB 读掉了，走到这里的只有
+        # 嵌套 / 时区这类快路不收的。）
         X::Rakuish::Unsupported.new(
-            :detail('压缩的 Arrow IPC（BodyCompression）暂不支持：Arrow::IPC 0.1.0 不解压也不报错，请用未压缩导出')
+            :detail('压缩的 Arrow IPC 只有标量列能读，而且要 DuckDB 解压：'
+                ~ 'zef install DB::DuckDB:ver<1.3.0+> Duckula:ver<0.36+>，'
+                ~ '再装 nanoarrow 扩展（INSTALL nanoarrow FROM community）。'
+                ~ '也可以用 duckdb 先解压成未压缩文件')
         ).throw if Rakuish::Data::Arrow::ipc-compressed-file($abs);
         # 读侧分流（0.120.1 / V-316）：先走自研读入器（标量列，快约 4 倍，
         # 且有边界检查）；只有它明确说「文件合法、但这个类型没实现」

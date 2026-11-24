@@ -21,7 +21,7 @@ Raku 源码直接求值，`!` 直接起进程——同一用户能做的事，Ra
 > CSV 方言 / describe / 补全增强见 [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md)，
 > 交互式子进程 TTY 直通见 [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)，
 > 输入中断与 SQL 补全形态见 [`docs/ADR-0008-input-interrupt-sql-forms.md`](docs/ADR-0008-input-interrupt-sql-forms.md)，
-> 46 份 ADR 的决策索引见 [`docs/ADR-INDEX.md`](docs/ADR-INDEX.md)，
+> 47 份 ADR 的决策索引见 [`docs/ADR-INDEX.md`](docs/ADR-INDEX.md)，
 全权限 shell 后的策略收敛见 [`docs/ADR-0020-policy-slim.md`](docs/ADR-0020-policy-slim.md)，
 求值引擎子进程见 [`docs/ADR-0021-eval-worker.md`](docs/ADR-0021-eval-worker.md)，
 会话快照见 [`docs/ADR-0022-session-snapshot.md`](docs/ADR-0022-session-snapshot.md)，
@@ -44,7 +44,7 @@ TTY 后台作业 API 见 [`docs/ADR-0031-job-control-api.md`](docs/ADR-0031-job-
 > **最新复核见 [`docs/AUDIT-2026-11-18.md`](docs/AUDIT-2026-11-18.md)**（真机 + SPEC 审计，0.101.1 / 0.101.2；前次为 [`docs/AUDIT-2026-11-17.md`](docs/AUDIT-2026-11-17.md)），
 > **完整使用手册见 [`docs/MANUAL.md`](docs/MANUAL.md)**。
 
-当前版本：**`0.121.1`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.122.0`**（以 `META6.json` 为准，`api = 3`）。
 本地复核：`bash tools/ci.sh`（套件 + 真终端两层，报告 `tmp/ci-report.txt`）；
 云端 CI 自动触发未启用，见 [`docs/CI.md`](docs/CI.md)。
 
@@ -454,7 +454,8 @@ $t.where({ .<type> eq 'file' })
 
 my $json = open-data('data.json');           # .json → Record/Table
 my $csv  = open-data('data.csv');            # .csv → Table
-my $arr  = open-data('events.arrow');        # .arrow/.feather → Table（标量自研读、嵌套走 Arrow::IPC）
+my $arr  = open-data('events.arrow');        # .arrow/.feather → Table（标量列有 DuckDB 就走它，否则自研读）
+# 快路要 DB::DuckDB:ver<1.3.0+> + Duckula:ver<0.36+> + nanoarrow 扩展；缺了自动回落
 save-data('out.json', $json);                # 按扩展名写 JSON/CSV/Arrow/文本
 save-data('out.arrow', $arr);                # 二进制列式，pandas/polars/duckdb 能直接读
 save-data('big.arrow', $arr, :batch-size(50_000));   # 大表：拆成多个 RecordBatch（0.121）
