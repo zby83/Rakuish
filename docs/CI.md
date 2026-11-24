@@ -65,12 +65,21 @@ CI 脚本里请把「依赖安装」与「应用测试」分成两个步骤记�
 实测（0.120.1，2026-11-24）：
 
 ```
-version=0.120.1  platform=windows  runner_exit=0  files=72  assertions=3224
+version=0.121.0  platform=windows  runner_exit=0  files=73  assertions=3270
 not_ok=0         console=未跑      result=PASS
-version=0.120.1  platform=linux    runner_exit=0  files=72  assertions=3224
+version=0.121.0  platform=linux    runner_exit=0  files=73  assertions=3270
 not_ok=0         console=未跑      result=PASS
 ```
 
+（0.121.0 备注：**Arrow 写侧支持多批与流式（V-317 / ADR-0045）**——写入器拆成
+`IpWriter.start / add-batch / finish`，sink 可以是内存 `Buf` 或文件句柄：
+`write-ipc(:batch-size)` 多批、`write-ipc-stream(行迭代器或 Table 迭代器, $path)`
+边拉边写（内存里只留一批）。schema 由首批推断后固定，每批编码前逐列核类型
+（`"abc".Int` 在 Raku 里是 0，不核就静默写脏数据）；嵌套值、表流列不一致、
+空流都明确报错；落盘先写 `.part` 再 rename，失败不留半截文件。实测 5 万行 × 3 列
+单批 2.65 s / 10 批 2.70 s；50 万行流式 100 批 23.9 s / 14.9 MB，pyarrow 26
+读回批数与类型全对。新增 `ipc-batch-count` 与 `save-data :batch-size`；
+t/77 46 条（73 / 3270）。本版未改中断路径，真终端层未跑。
 （0.120.1 备注：**Arrow 读侧按类型分流（V-316 / ADR-0044）**——评估时实测
 `Arrow::IPC.decode-ipc` 两个问题：5 万行 × 5 列慢 4.6 倍（20 s vs 自研 4.2 s），
 以及对越界元数据**段错误**（截断文件、Duckula 坏 IPC 都是 rc=139，`try` 接不住，

@@ -1370,6 +1370,8 @@ open events.arrow                         # Shell 里一样
 | 读 | **先走自研读入器**（快约 4 倍，边界检查齐全）；只有嵌套 / 字典这类「自研没实现」的类型才回退 `Arrow::IPC`（0.120.1 / V-316） |
 | 坏文件 | 截断 / 越界元数据 → `X::Rakuish::Arrow` 干净报错，**不会**把它们交给会段错误的解析器 |
 | 写 | 仍由 `Rakuish::Data::Arrow`：`int64` / `double` / `bool` / `utf8` / `timestamp[ms]` |
+| 写多批 | `save-data('x.arrow', $t, :batch-size(N))` 或 `write-ipc($t, :batch-size(N))`：每个 RecordBatch N 行（0.121 / V-317） |
+| 流式写 | `write-ipc-stream(行迭代器, $path, :batch-size(N))`：边拉边写，内存只留一批；返回总行数 |
 | 读取类型 | `int`(8/16/32/64，有/无符号) / `float` / `bool` / `utf8` / `binary` / `date` / `time` / `timestamp` / `decimal` / `duration` / **`list` / `struct` / `map` / 字典** |
 | 拒绝 | 压缩（`BodyCompression`）→ `X::Rakuish::Unsupported`，提示用未压缩导出 |
 | `--raw` | 二进制没有文本形态，明确报错 |
@@ -1387,12 +1389,24 @@ open events.arrow                         # Shell 里一样
 use Rakuish::Data::Arrow;
 my $t = read-ipc-file('a.arrow');
 my Buf $b = write-ipc($t, :format<stream>);   # 流模式没有头尾 magic
+
+# 大表：分多批写（每个 RecordBatch 5 万行）
+save-data('big.arrow', $t, :batch-size(50_000));
+# 或者根本不建 Table：边算边写，内存只留一批
+write-ipc-stream((^1_000_000).map({ %(n => $_, s => "u{$_}") }),
+                 'big.arrow', :batch-size(50_000));
+ipc-batch-count(slurp('big.arrow', :bin));     # → 20，不用装 pyarrow 就能验批数
 ```
+
+流式写的 schema 由**第一批**决定（列与类型），之后不能改：中途出现别的类型会
+抛 `X::Rakuish::Arrow`（`"abc".Int` 在 Raku 里是 0，不核就静默写脏数据）。
+落盘先写 `.part` 再改名，失败不会留半截文件。
 
 夹具是 pyarrow 生成的真实文件（`t/fixtures/arrow/`，随仓库提交，测试不依赖
 pyarrow）；写出的文件也用 pyarrow `open_file` / `open_stream` 读回核对过。
 已知边界：压缩不支持（`Arrow::IPC` 0.1.0 不解压也不报错，Rakuish 在读取前扫
-元数据拦下，代价是文件读两遍）；整份文件读进内存。
+元数据拦下，代价是文件读两遍）；读侧仍整份文件进内存，写侧可以多批 / 流式
+（0.121 / V-317），但嵌套列仍不能写（`list` / `map` 明确报错）。
 
 ### Table 上跑 SQL（0.120 / V-315）
 

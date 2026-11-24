@@ -75,9 +75,10 @@ our sub stream($x, Str :$format = '', Regex :$pattern, :@names,
 }
 our sub save-data($path, $value, Bool :$pretty = True,
                   Bool :$allow-external = False,
+                  Int :$batch-size,
                   :%csv-options = {}) is export {
     Rakuish::Data::save-data(session(), $path.Str, $value, :$pretty,
-                             :$allow-external, :%csv-options);
+                             :$allow-external, :$batch-size, :%csv-options);
 }
 
 # 0.120.0 / V-315：SQL 的短命令形态。

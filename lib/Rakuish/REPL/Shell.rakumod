@@ -804,7 +804,7 @@ method usage(Str $cmd --> Str) {
         when 'env' { "用法: env\n  显示会话环境变量（KEY=VALUE）" }
         when 'ls-table' { "用法: ls-table [路径]\n  返回 Rakuish::Data::Table（name/type/size/modified/path）" }
         when 'open-data' { "用法: open-data 文件 [--raw] [:allow-external] [:csv-options]\n  .parquet/.pq 需 :allow-external；.arrow/.feather/.ipc 走内置解析（无需开关）；\n  .csv + :allow-external 可传 delimiter/quote/escape/header/skip/all-varchar/nullstr" }
-        when 'save-data' { "用法: save-data 文件 值 [:allow-external] [:csv-options]\n  按扩展名写 JSON/CSV/Parquet/Arrow（.arrow/.feather/.ipc）；\n  写出方言仅支持 delimiter/quote/escape/header/nullstr" }
+        when 'save-data' { "用法: save-data 文件 值 [:allow-external] [:csv-options] [:batch-size=N]\n  按扩展名写 JSON/CSV/Parquet/Arrow（.arrow/.feather/.ipc）；\n  Arrow 可用 :batch-size=N 分多个 RecordBatch 写；\n  写出方言仅支持 delimiter/quote/escape/header/nullstr" }
         when 'stream' { "用法: stream 值 [:format<lines|csv|tsv|json|jsonl|pattern>] [:pattern(正则)] [:names(...)]\n  结构化管道的入口：文本 / Result / Table / Cursor → 惰性记录流\n  阶段：.where .select .sort-by .unique .count-by .group-by .limit .skip .add-column .drop .map\n  两条流：.zip(另一条) .join(另一条, :on<列>, :how<inner|left|right|outer>)\n  收拢：.interleave(另一条, :shortest) .append(另一条)（每行原样、不改列名）\n  出口：.table .text .json .csv .lines .count .sum .exec（边算边写 stdin） .tee(路径)" }
         when 'bg-exec' { "用法: bg-exec('命令', 参数...)\n  POSIX-only：后台起作业并立即返回 Result，job id 在 .value<job>。\n  子进程继承真终端、自成进程组；Windows 返回 code=127。" }
         when 'bg-jobs' { "用法: bg-jobs()\n  列出当前后台作业，返回 Table（id/state/exe/cmd/pid/pgid/exit/since）。\n  注意与文本命令 `jobs`（捕获式后台）区分。" }

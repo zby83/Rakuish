@@ -2645,6 +2645,67 @@ sql({ a => $t1, b => $t2 }, 'select * from a join b using (k)');
 
 ---
 
+## 3.56 Arrow 写侧：多批与流式（V-317，0.121.0）
+
+**V-317**：写侧原来只有「整表 → 一个 RecordBatch → 一份 `Buf`」这一条路
+（0.116.0 / ADR-0038）。50 万行时峰值内存 ≈ 表本身 + 整份文件，而且生成的
+文件只有一个批，别的工具想并行扫描只能整块读。
+
+0.121.0 把写入器拆成 `start / add-batch / finish`（`Rakuish::Data::Arrow::IpWriter`），
+对外三个入口：
+
+```raku
+write-ipc($t);                          # 一个批（0.120 及以前的行为，不变）
+write-ipc($t, :batch-size(1000));       # 多批，编码峰值 = 一批
+write-ipc-file($t, 'a.arrow', :batch-size(1000));
+write-ipc-stream($rows, 'a.arrow');      # 真流式：边拉边写，不物化全表
+write-ipc-stream($t.batches(:size(5000)), 'a.arrow', :batch-size(5000));
+```
+
+- **批边界**：`batch-size` 是每个 RecordBatch 的行数；最后一批可以更小。
+  `batch-size ≥ 行数` 或省略 → 一批（与旧行为逐字节同构）。`batch-size=0`
+  明确报错，不隐式当 1。
+- **流式源**：接受「行的迭代器」（Hash / Pair，攒够 `batch-size` 行就编一批）
+  或「`Table` 的迭代器」（每张表按 `batch-size` 再切）。两种都只保留一批在
+  内存里；返回写入的总行数。
+- **schema 只推断一次**：流式的第一批决定列与类型（列顺序按 `Table` 的规则：
+  首行键排序，与 `save-data` 从 rows 建表一致），之后每批复用。**不能回改**。
+- **类型冲突必须报错**：`"abc".Int` 在 Raku 里是 `0`（不抛），流式若放任
+  `cast` 就是把脏数据写进文件。`check-batch` 在每批编码前逐列核类型，
+  不符抛 `X::Rakuish::Arrow`，消息带「第几行 / 列名 / 期望类型 / 实际类型」。
+  中途出现 `Positional` / `Associative`（嵌套值）同样拒绝，不给 `.Str` 噪声。
+- **表流列必须一致**：第二张表少一列或多一列都报错，不静默补 `null`。
+- **空流**：没有行就无法推断 schema → 报错并说明出路（`save-data` 写空表，
+  或给 `:columns`）。给了 `:columns` 就写一个 0 行的合法文件。
+- **落盘原子性**：`write-ipc-file` / `write-ipc-stream` 先写 `<名字>.part`，
+  成功后才改名为目标；失败（类型冲突、磁盘满）不会留下半截 Arrow 文件，
+  `.part` 由 `LEAVE` 清掉。t/77 对此有断言。
+- **`save-data` 透传**：`save-data('x.arrow', $t, :batch-size(400))`。
+- **诊断**：`ipc-batch-count($buf)` 直接数批（文件读 Footer 的 Block 向量，
+  流数消息头），不用装 pyarrow 也能确认「确实是 3 批」。
+- **实测**（Windows，Rakudo 2026.11）：
+
+  | 场景 | 耗时 | 文件 |
+  |---|---|---|
+  | 5 万行 × 3 列，单批 | 2.65 s | 1.44 MB |
+  | 5 万行 × 3 列，10 批 | 2.70 s | 1.44 MB |
+  | 50 万行 × 3 列，100 批（流式） | 23.9 s | 14.9 MB |
+
+  多批相比单批几乎没有额外开销（除首批外的 Table 构造已省掉，否则 50 万行
+  多花约 8 秒）。pyarrow 26 读回：`num_record_batches` = 100、行数/列类型全对。
+- **坑**（Rakudo 2026.11）：
+  - `$x =:= IterationEnd` **返回 False**（`IterationEnd.WHAT` 是 `Mu`，
+    但 `=:=` 不比同一个值）。判耗尽要写 `$x ~~ IterationEnd`。
+  - block（`-> $x { ... }`）里的 `return` 是 **non-local**，会直接返回外层
+    `sub`。流式循环最初在 `flush` 里写 `return unless @pending.elems`，结果
+    第一批写完整个函数就返回、文件都没落地。block 内一律用 `if` 包裹。
+  - `($first, |$iter)` 对 `Iterator` 做 slip，元素会变成 `List`
+    （`$t.rows` 立刻炸）。手写 `pull-one` 循环。
+- **测试**：t/77（46 条：批数边界 / 文件与流格式 / `save-data` 透传 /
+  行流与表流 / 类型冲突与嵌套 / 空流 / 列不一致 / 失败不留文件）。
+
+---
+
 ## 4. Sys API（V-20x）
 
 **V-201**：路径一律 `IO::Path`，不自建 `Platform::Path`。

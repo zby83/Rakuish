@@ -54,11 +54,13 @@
 | [0042](ADR-0042-win-ctrl-c-child.md) | Windows 上 Ctrl-C 只收外部命令，不重启引擎 | 0.119.0 | **Accepted** | 引擎 spawn 后发 `child` 帧（pid），前端把它收进命令级 Job Object；Ctrl-C 只 `TerminateJobObject` 命令子树，`exec` 正常返回、终帧报 130，会话变量与 `Out[n]` 全保留。子进程收不到 `CTRL_C_EVENT`（Raku 建了独立进程组），所以「等它自己死」与「引擎侧杀」都不可行。Raku 求值（`sleep`/`loop{}`）没有子进程，仍按 ADR-0023 杀引擎；3 秒兜底防极端卡死 |
 | [0043](ADR-0043-table-sql-via-duckula.md) | Table 的 SQL 计算交给 DuckDB/Duckula，交换格式用 Arrow IPC | 0.120.0 | **Accepted** | 读 `Arrow::IPC`、写自研、算 DuckDB，桥只做「Table → 临时 .arrow → read-arrow → SQL → Frame.rows」；不让 Duckula 写 IPC（0.33.1 的 `ipc-buf` 对 timestamp/date 产出坏流，pyarrow 报 Not an Arrow file、`Arrow::IPC` 段错误）；单表 `t` / 多表 `query`，只读守卫，NULL 与时间类型还原，嵌套列转 JSON 文本；顺带让写侧对嵌套列明确报错而不是静默写成 `.Str` |
 | [0044](ADR-0044-arrow-read-routing.md) | Arrow 读侧按类型分流：标量走自研，嵌套走包 | 0.120.1 | **Accepted** | 实测 `decode-ipc` 5 万行慢 4.6 倍（20 s vs 4.2 s）且对越界元数据**段错误**（截断文件 rc=139，`try` 接不住）。改为先走自研（边界检查齐全），只在 `X::Rakuish::Arrow::UnsupportedType`（嵌套/字典/压缩）时回退 `Arrow::IPC`；结构错误绝不回退。顺带修 `ipc-format` 里 `my %m = try {...}` 在 try 外抛 `X::Hash::Store::OddNumber` 的怪错 |
+| [0045](ADR-0045-arrow-batch-write.md) | Arrow 写侧支持多批与流式 | 0.121.0 | **Accepted** | 写入器拆成 `start/add-batch/finish`（`IpWriter`），sink 可为 `Buf` 或文件句柄：`write-ipc(:batch-size)` 多批、`write-ipc-stream(流, 路径)` 真流式（内存只留一批）。schema 首批推断后固定，`check-batch` 逐列核类型（`"abc".Int` 是 0，不核就静默写脏数据）；嵌套值、表流列不一致、空流都明确报错；落盘先写 `.part` 再 rename，失败不留半截文件；新增 `ipc-batch-count`、`save-data :batch-size`
 
 ## 2. 决策演变链
 
 | 阶段 | 输入 | 决策 | 结果 |
 |---|---|---|---|
+| 0.121.0 | 写 Arrow 只会整表 → 一个批 → 一份 Buf：大表峰值内存翻倍，且没有失败保护 | 多批 / 流式写（V-317 / ADR-0045） | 写入器拆成 `IpWriter.start/add-batch/finish`，sink 可为 `Buf` 或文件句柄：`write-ipc(:batch-size)` 多批、`write-ipc-stream(流, $path)` 边拉边写（内存只留一批，行流/表流都收）；schema 首批推断后固定，逐列核类型防 `"abc".Int == 0` 的静默脏数据；嵌套值、表流列不一致、空流明确报错；落盘先写 `.part` 再 rename，失败不留半截；5 万行单批 2.65 s vs 10 批 2.70 s（多批几乎零开销），50 万行流式 100 批 23.9 s / 14.9 MB；t/77 46 条 |
 | 0.120.1 | 读侧全交给 `Arrow::IPC`：标量文件慢 4.6 倍，坏文件直接段错误 | Arrow 读侧分流（V-316 / ADR-0044） | 自研读入器先跑（4.2 s/50k），只在 UnsupportedType 时回退包；坏字节挡在会崩的解析器之外；新增 `X::Rakuish::Arrow::UnsupportedType`；t/74 +8 条 |
 | 0.120.0 | Arrow 能读能写，但 `Table` 只能 `where`/`select`，做不了聚合、窗口、多源 join | Table 上跑 SQL（V-315 / ADR-0043） | Table → 临时 Arrow IPC → Duckula `read-arrow` → DuckDB SQL → `Frame.rows` + `dtypes` → Table；单表 `$t.sql()` / `sql($t, …)`、多表 `sql({a => $t1, …}, …)`（模块层 `Duck::query`）；只读守卫、时间/NULL 还原、嵌套转 JSON；不碰 Duckula 有问题的 `ipc-buf`；写侧对嵌套列改为明确报错 |
 | 0.119.0 | Windows 上按 Ctrl-C 中断 `!` 命令会杀掉并重启引擎（4~5 秒、丢会话，重启窗口里输入错位） | Ctrl-C 只收外部命令（V-314 / ADR-0042） | 引擎 spawn 后发 `child` 帧（pid），前端把命令收进独立 Job Object；Ctrl-C 只 `TerminateJobObject` 命令子树，`exec` 正常返回、终帧 code=130，变量与 `Out[n]` 保留；子进程收不到 `CTRL_C_EVENT`（独立进程组），所以「等它自己死」不可行；3 秒兜底才杀引擎；`! --tty` 与 Raku 求值路径不变；真控制台三场景探针 |

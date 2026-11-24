@@ -380,6 +380,7 @@ our sub open-data(Rakuish::Sys $sys, Str $path, Bool :$raw = False,
 our sub save-data(Rakuish::Sys $sys, Str $path, $value,
                   Bool :$pretty = True,
                   Bool :$allow-external = False,
+                  Int :$batch-size,
                   :%csv-options = {}) is export {
     my Str $ext = $path.IO.extension.lc;
     X::Rakuish::Unsupported.new(
@@ -410,7 +411,10 @@ our sub save-data(Rakuish::Sys $sys, Str $path, $value,
         my $table = $value ~~ Rakuish::Data::Table
             ?? $value
             !! Rakuish::Data::Table.from-rows($value);
-        Rakuish::Data::Arrow::write-ipc-file($table, $sys.resolve($path).Str);
+        # :batch-size 让 .arrow 也走多批（0.121.0 / V-317）；不传就是旧行为
+        # （一个 RecordBatch），read-ipc 两条路都能读回。
+        Rakuish::Data::Arrow::write-ipc-file($table, $sys.resolve($path).Str,
+                                             :$batch-size);
         return True;
     }
 

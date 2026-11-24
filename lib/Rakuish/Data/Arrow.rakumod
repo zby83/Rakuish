@@ -513,6 +513,30 @@ our sub ipc-compressed-file(Str $path --> Bool) is export {
     ipc-compressed(slurp($path, :bin));
 }
 
+# 有几个 RecordBatch（文件看 Footer 的 Block 向量，流就数一遍消息头）。
+# 诊断用：多批写完之后可以直接确认「确实是 3 批而不是 1 批」。
+our sub ipc-batch-count(Buf $data --> Int) is export {
+    my Str $fmt = ipc-format($data);
+    return 0 unless $fmt.chars;
+    if $fmt eq 'file' {
+        return 0 if $data.elems < 18;
+        my Int $flen = Reader.new(:buf($data), :pos($data.elems - 10)).u32;
+        return 0 if $flen <= 0 || $flen + 10 > $data.elems;
+        my $footer = root-table($data, $data.elems - 10 - $flen);
+        return $footer.vec(3, 24, 8)[0];
+    }
+    my Int $pos = 0;
+    my Int $n = 0;
+    while $pos + 8 <= $data.elems {
+        my $m = try { read-message($data, $pos) };
+        last unless $m.defined && $m ~~ Hash;
+        $n++ if ($m<header> // 0) == MSG-BATCH;
+        $pos = $m<next-pos> + $m<body-len>;
+        $pos++ while $pos % 8 && $pos < $data.elems;
+    }
+    $n;
+}
+
 our sub read-ipc(Buf $data --> Rakuish::Data::Table) is export {
     my Str $fmt = ipc-format($data);
     arrow-fail('不是 Arrow IPC 数据（文件模式缺 ARROW1 头，流模式首条消息也不是 Schema）')
@@ -971,12 +995,12 @@ sub meta-block(Buf $meta, Buf $body --> Buf) {
     $out;
 }
 
-sub fields-of(Rakuish::Data::Table $t --> List) {
+sub fields-of(Rakuish::Data::Table $t, @rows = $t.rows --> List) {
     my @fields;
     for $t.columns -> $c {
         my Str $name = $c.Str;
         my Str $kind = ($t.types{$name} // 'str').Str;
-        my @vals = $t.rows.map({ $_{$name} // Any });
+        my @vals = @rows.map({ $_{$name} // Any });
         # 0.120.0：嵌套列以前落到 default → utf8，值走 `.Str`，结果写成
         # `age\t30\nname\tann` 这种噪声（Hash 的 Str 形态）——看起来成功、
         # 实际数据已经毁了。写侧目前只做标量列，宁可明确拒绝。
@@ -996,15 +1020,21 @@ sub fields-of(Rakuish::Data::Table $t --> List) {
     @fields.List;
 }
 
-# ── 对外：写 ─────────────────────────────────────────────────────────
-our sub write-ipc(Rakuish::Data::Table $t, Str :$format = 'file' --> Buf) is export {
-    arrow-fail("未知的 Arrow 输出格式：{$format}（file / stream）")
-        unless $format eq 'file' | 'stream';
+# Schema 部分（不带行值）：多批/流式时 schema 只推断一次，之后每批复用。
+my sub schema-fields(@fields --> List) {
+    @fields.map({ %( name => .<name>, type => .<type>, nullable => .<nullable> ) }).List;
+}
 
-    my @fields = fields-of($t);
-    my Int $rows = $t.rows.elems;
+my sub fields-with-values(@schema, @rows --> List) {
+    @schema.map(-> %f {
+        my Str $name = %f<name>;
+        %( |%f, values => @rows.map({ $_{$name} }).List );
+    }).List;
+}
 
-    # 逐列编码，再把缓冲区按 8 字节对齐拼成一个 body
+# 编码一批：返回 (body, nodes, buffers)。多批时每批独立调一次，
+# 于是编码峰值从「整表」降到「一批」。
+my sub encode-fields(@fields --> Hash) {
     my @nodes;
     my @buffers;
     my Buf $body = Buf.new;
@@ -1012,60 +1042,314 @@ our sub write-ipc(Rakuish::Data::Table $t, Str :$format = 'file' --> Buf) is exp
         my %enc = encode-column(%f<values>, %f<type>);
         @nodes.push(%enc<node>);
         for %enc<buffers>.list -> Buf $b {
-            my Buf $padded = pad-buf($b);
             @buffers.push(%( offset => $body.elems, length => $b.elems ));
-            $body.append: $padded;
+            $body.append: pad-buf($b);
         }
     }
-
-    # Schema 消息
-    my $sb = Builder.new;
-    my Int $schema = build-schema-table($sb, @fields);
-    my Buf $schema-meta = build-message-meta($sb, MSG-SCHEMA, $schema, 0);
-
-    my Buf $out;
-    my @blocks;
-    if $format eq 'file' {
-        $out = Buf.new;
-        $out.append: Buf.new((|'ARROW1'.encode('ascii').list, 0, 0));
-        $out.append: meta-block($schema-meta, Buf.new);
-    } else {
-        $out = meta-block($schema-meta, Buf.new);
-    }
-
-    if $rows || @fields.elems {
-        my $rb = Builder.new;
-        my Int $batch = build-record-batch($rb, $rows, @nodes, @buffers);
-        my Buf $rb-meta = build-message-meta($rb, MSG-BATCH, $batch, $body.elems);
-        my Buf $mblock = meta-block($rb-meta, $body);
-        @blocks.push(%(
-            offset      => $out.elems,
-            meta-length => $mblock.elems - $body.elems,
-            body-length => $body.elems,
-        ));
-        $out.append: $mblock;
-    }
-
-    return $out if $format eq 'stream';
-
-    # Footer 里要再嵌一份 schema（它和 schema 消息不是同一个缓冲区）
-    my $fb = Builder.new;
-    my Int $fschema = build-schema-table($fb, @fields);
-    my Int $blocks = build-blocks($fb, @blocks);
-    $fb.start-table(5);
-    $fb.add-i16(0, V5, 0);
-    $fb.add-uoffset(1, $fschema);
-    $fb.add-uoffset(3, $blocks);
-    my Int $footer = $fb.end-table;
-    my Buf $footer-buf = $fb.finish($footer);
-
-    $out.append: $footer-buf;
-    $out.append: Buf.new(le32($footer-buf.elems));
-    $out.append: Buf.new('ARROW1'.encode('ascii').list);
-    $out;
+    %( body => $body, nodes => @nodes.List, buffers => @buffers.List );
 }
 
-our sub write-ipc-file(Rakuish::Data::Table $t, Str $path, Str :$format = 'file' --> Nil) is export {
-    $path.IO.spurt(write-ipc($t, :$format), :bin);
+# ══════════════════════════════════════════════════════════════════════
+# 写：增量写入器（0.121.0 / V-317）
+# ══════════════════════════════════════════════════════════════════════
+# 旧实现把「schema + 一个 RecordBatch + footer」一次性拼进一个 Buf，于是
+# 写 50 万行时峰值内存 = 表 + 整份文件。这里拆成「start / add-batch / finish」，
+# sink 既可以是内存 Buf（write-ipc），也可以是文件句柄（write-ipc-stream），
+# 后者写完一批就吐出去，内存里只剩一批。
+class IpWriter {
+    has Str $!format = 'file';
+    has $!fh;
+    has Buf $!buf = Buf.new;
+    has Int $!offset = 0;
+    has @!fields;
+    has @!blocks;
+    has Bool $!started = False;
+
+    submethod BUILD(Str :$format = 'file', :$fh = Nil) {
+        $!format = $format;
+        $!fh = $fh;
+    }
+
+    method started(--> Bool) { $!started }
+    method bytes(--> Int) { $!offset }
+    method batch-count(--> Int) { @!blocks.elems }
+
+    method !emit(Buf $b --> Nil) {
+        $!offset += $b.elems;
+        if $!fh.defined { $!fh.write($b) } else { $!buf.append($b) }
+        Nil;
+    }
+
+    method start(@schema --> Nil) {
+        return if $!started;
+        @!fields = @schema.List;
+        my $sb = Builder.new;
+        my Int $schema = build-schema-table($sb, @!fields);
+        my Buf $meta = build-message-meta($sb, MSG-SCHEMA, $schema, 0);
+        self!emit(Buf.new((|'ARROW1'.encode('ascii').list, 0, 0))) if $!format eq 'file';
+        self!emit(meta-block($meta, Buf.new));
+        $!started = True;
+        Nil;
+    }
+
+    method add-batch(@fields-with-values --> Nil) {
+        arrow-fail('先写 Schema 再加记录批（内部错误）') unless $!started;
+        return unless @fields-with-values.elems;
+        my %enc = encode-fields(@fields-with-values);
+        my Buf $body = %enc<body>;
+        my @nodes = %enc<nodes>.List;
+        my @buffers = %enc<buffers>.List;
+        my Int $rows = @fields-with-values[0]<values>.elems;
+        my $rb = Builder.new;
+        my Int $batch = build-record-batch($rb, $rows, @nodes, @buffers);
+        my Buf $meta = build-message-meta($rb, MSG-BATCH, $batch, $body.elems);
+        my Buf $mb = meta-block($meta, $body);
+        if $!format eq 'file' {
+            # Block 的 offset 是**文件内绝对偏移**，所以记的是本批 metadata 起点。
+            @!blocks.push(%(
+                offset      => $!offset,
+                meta-length => $mb.elems - $body.elems,
+                body-length => $body.elems,
+            ));
+        }
+        self!emit($mb);
+        Nil;
+    }
+
+    method finish(--> Buf) {
+        arrow-fail('还没写 Schema 就收尾（内部错误）') unless $!started;
+        return $!buf if $!format eq 'stream';
+        my $fb = Builder.new;
+        my Int $fschema = build-schema-table($fb, @!fields);
+        my Int $blocks = build-blocks($fb, @!blocks);
+        $fb.start-table(5);
+        $fb.add-i16(0, V5, 0);
+        $fb.add-uoffset(1, $fschema);
+        $fb.add-uoffset(3, $blocks);
+        my Int $footer = $fb.end-table;
+        my Buf $footer-buf = $fb.finish($footer);
+        self!emit($footer-buf);
+        self!emit(Buf.new(le32($footer-buf.elems)));
+        self!emit(Buf.new('ARROW1'.encode('ascii').list));
+        $!buf;
+    }
+}
+
+my sub feed-batches(IpWriter $w, Rakuish::Data::Table $t, @schema, @fields, Int $batch-size) {
+    if $batch-size.defined && $batch-size < $t.rows.elems {
+        for $t.batches(:size($batch-size)) -> $chunk {
+            $w.add-batch(fields-with-values(@schema, $chunk.rows));
+        }
+    } else {
+        $w.add-batch(@fields);
+    }
     Nil;
+}
+
+# 先写 <文件名>.part，成功后才改名 —— 中途失败（类型冲突、磁盘满）不会
+# 把目标路径留成半截 Arrow 文件。
+my sub atomic-bin-write(Str $path, &writer --> Nil) {
+    my IO::Path $target = $path.IO;
+    $target.parent.mkdir unless $target.parent.e;
+    my IO::Path $part = $target.parent.add($target.basename ~ '.part');
+    my $fh = $part.open(:w, :bin);
+    my Bool $done = False;
+    LEAVE {
+        $fh.close if $fh.opened;
+        $part.unlink if !$done && $part.e;
+    }
+    writer($fh);
+    $fh.close;
+    $target.unlink if $target.e;
+    $part.rename($target);
+    $done = True;
+    Nil;
+}
+
+# 流式写时的类型守卫：schema 由首批推断，之后不能回改，所以遇到冲突必须
+# 当场报错。`"abc".Int` 在 Raku 里是 0（不抛），静默写下去就是脏数据。
+my sub check-batch(@schema, @rows, Int $base --> Nil) {
+    for @schema -> %f {
+        my Str $name = %f<name>;
+        my Str $kind = (%f<type><kind> // 'utf8');
+        my Str $expect = $kind eq 'int' ?? 'int'
+            !! $kind eq 'float' ?? 'num'
+            !! $kind eq 'bool' ?? 'bool'
+            !! $kind eq 'timestamp' ?? 'datetime' !! 'str';
+        for @rows.kv -> $i, $row {
+            my $v = $row{$name};
+            next unless $v.defined;
+            arrow-fail("流式写第 {$base + $i + 1} 行的列「{$name}」是嵌套值（{$v.WHAT.^name}）："
+                ~ "写侧只做标量列，请先 to-json 转成字符串列")
+                if $v ~~ Positional | Associative;
+            my Bool $ok = $expect eq 'int'      ?? $v ~~ Int
+                       !! $expect eq 'num'      ?? $v ~~ Numeric
+                       !! $expect eq 'bool'     ?? $v ~~ Bool
+                       !! $expect eq 'datetime' ?? $v ~~ (DateTime | Instant | Int)
+                       !! $v ~~ (Str | Numeric | Bool);
+            arrow-fail("流式写第 {$base + $i + 1} 行的列「{$name}」类型对不上："
+                ~ "schema 按首批定为 {$expect}，这行是 {$v.WHAT.^name}（{$v.raku}）。"
+                ~ "流式写不能回头改 schema —— 先统一类型，或改用 write-ipc 全表写") unless $ok;
+        }
+    }
+    Nil;
+}
+
+my sub check-columns(@schema, Rakuish::Data::Table $t --> Nil) {
+    my @want = @schema.map(*.<name>).List;
+    my @got = $t.columns.map(*.Str).List;
+    arrow-fail("流里的表列对不上：schema 是 [@want.join(', ')]，这张表是 [@got.join(', ')]")
+        unless @want.sort.List eqv @got.sort.List;
+    Nil;
+}
+
+# ── 对外：写 ─────────────────────────────────────────────────────────
+#   write-ipc($t)                       一个 RecordBatch（0.120 及以前的行为）
+#   write-ipc($t, :batch-size(1000))    按批切开，编码峰值 = 一批
+#   write-ipc-stream(行迭代器, $path)   真流式：边读边写，不物化全表
+our sub write-ipc(Rakuish::Data::Table $t, Str :$format = 'file',
+                  Int :$batch-size --> Buf) is export {
+    arrow-fail("未知的 Arrow 输出格式：{$format}（file / stream）")
+        unless $format eq 'file' | 'stream';
+    arrow-fail("batch-size 必须是正整数（收到 {$batch-size}）")
+        if $batch-size.defined && $batch-size < 1;
+
+    my @fields = fields-of($t);
+    my @schema = schema-fields(@fields);
+    my $w = IpWriter.new(:$format);
+    $w.start(@schema);
+    feed-batches($w, $t, @schema, @fields, $batch-size);
+    $w.finish;
+}
+
+our sub write-ipc-file(Rakuish::Data::Table $t, Str $path, Str :$format = 'file',
+                       Int :$batch-size --> Nil) is export {
+    arrow-fail("未知的 Arrow 输出格式：{$format}（file / stream）")
+        unless $format eq 'file' | 'stream';
+    arrow-fail("batch-size 必须是正整数（收到 {$batch-size}）")
+        if $batch-size.defined && $batch-size < 1;
+
+    my @fields = fields-of($t);
+    my @schema = schema-fields(@fields);
+    atomic-bin-write($path, -> $fh {
+        my $w = IpWriter.new(:$format, :$fh);
+        $w.start(@schema);
+        feed-batches($w, $t, @schema, @fields, $batch-size);
+        $w.finish;
+    });
+    Nil;
+}
+
+# ── 对外：流式写 ─────────────────────────────────────────────────────
+# 接受「行的迭代器」或「Table 的迭代器」，每攒够 batch-size 行就编一批写盘，
+# 内存里只留一批（= batch-size 行）。返回写入的总行数。
+#
+#   write-ipc-stream((1..Inf).map({ %(n => $_) }).head(1_000_000), 'big.arrow');
+#   write-ipc-stream($t.batches(:size(5000)), 'big.arrow');      # 表批流
+#
+# 边界：schema 由首批推断后固定，之后类型不符会报错（不会静默截断/转换）；
+# 空流要么报错，要么用 :columns 明确列名。
+our sub write-ipc-stream($source, Str $path,
+                         Int :$batch-size = 1000,
+                         Str :$format = 'file',
+                         :@columns, :%types --> Int) is export {
+    arrow-fail("未知的 Arrow 输出格式：{$format}（file / stream）")
+        unless $format eq 'file' | 'stream';
+    arrow-fail("batch-size 必须是正整数（收到 {$batch-size}）") unless $batch-size >= 1;
+
+    my $iter = $source.iterator;
+    my $first = $iter.pull-one;
+
+    # 空流：没有行就没法推断 schema。给了 :columns 就写一个 0 行的文件。
+    if $first ~~ IterationEnd {
+        arrow-fail('流里没有任何行，无法推断 schema：'
+            ~ '要写空表请用 save-data（先建好 Table），或给出 :columns 明确列名')
+            unless @columns.elems;
+        my %ty = %types;
+        my @schema = @columns.map(-> $c {
+            my Str $n = $c.Str;
+            %( name => $n, type => arrow-type-for((%ty{$n} // 'str').Str), nullable => True )
+        }).List;
+        atomic-bin-write($path, -> $fh {
+            my $w = IpWriter.new(:$format, :$fh);
+            $w.start(@schema);
+            $w.add-batch(@schema.map({ %( |$_, values => () ) }).List);
+            $w.finish;
+        });
+        return 0;
+    }
+
+    my Int $total = 0;
+    my Bool $schema-ready = False;
+    my @schema;
+    my Bool $table-mode = $first ~~ Rakuish::Data::Table;
+
+    atomic-bin-write($path, -> $fh {
+        my $w = IpWriter.new(:$format, :$fh);
+        # 注意：block 里的 `return` 在 Raku 中是 non-local 的，会直接返回外层
+        # sub（实测第一批写完就整个函数返回、文件没落地）。这里一律用 if 包裹。
+        my &prepare = -> $t {
+            unless $schema-ready {
+                @schema = schema-fields(fields-of($t));
+                $w.start(@schema);
+                $schema-ready = True;
+            }
+            Nil;
+        };
+
+        if $table-mode {
+            # 别写成 `my $seq = ($first, |$iter)`：Iterator 被 slip 时元素会
+            # 变成 List（实测 `$t` 拿到 List，`.rows` 直接炸）。手写 pull 循环。
+            my $t = $first;
+            loop {
+                arrow-fail("表流里的元素不是 Table（拿到 {$t.WHAT.^name}）")
+                    unless $t ~~ Rakuish::Data::Table;
+                if $t.rows.elems {
+                    prepare($t);
+                    check-columns(@schema, $t);
+                    for $t.batches(:size($batch-size)) -> $chunk {
+                        check-batch(@schema, $chunk.rows, $total);
+                        $w.add-batch(fields-with-values(@schema, $chunk.rows));
+                        $total += $chunk.rows.elems;
+                    }
+                }
+                $t = $iter.pull-one;
+                last if $t ~~ IterationEnd;
+            }
+        } else {
+            my @pending;
+            my &flush = -> {
+                if @pending.elems {
+                    # 只有首批需要建 Table（推断列与类型）；后续批直接用固定
+                    # schema 取名，别每批都 Table.new —— 那会白跑一次类型推断
+                    # （实测 50 万行 3 列因此多花约 8 秒）。
+                    unless $schema-ready {
+                        # 列顺序按 Table 的规则（首行键排序），与 save-data
+                        # 从 rows 建表的行为一致。
+                        my $t = Rakuish::Data::Table.new(:rows(@pending.List),
+                                                         :@columns, :types(%types));
+                        prepare($t);
+                    }
+                    check-batch(@schema, @pending.List, $total);
+                    $w.add-batch(fields-with-values(@schema, @pending.List));
+                    $total += @pending.elems;
+                    @pending = ();
+                }
+                Nil;
+            };
+
+            my $row = $first;
+            loop {
+                arrow-fail("流里的元素不是行（需要 Hash/Pair，拿到 {$row.WHAT.^name}）")
+                    unless $row ~~ Associative;
+                @pending.push($row.Hash);
+                flush() if @pending.elems >= $batch-size;
+                $row = $iter.pull-one;
+                last if $row ~~ IterationEnd;
+            }
+            flush();
+        }
+        $w.finish;
+    });
+    $total;
 }
