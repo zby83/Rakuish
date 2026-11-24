@@ -315,7 +315,7 @@ sub table-from-arrow-hash(%d --> Rakuish::Data::Table) {
 #   timestamp 带时区  → DuckDB 保留 +08:00 偏移，自研读入器归一到 UTC
 #   binary            → 自研给 Buf，DuckDB 的 SQL 出口是带 \x 转义的 Str
 #   嵌套 / 字典       → SQL 出口只剩文本渲染（等 C data 旁路）
-my constant FAST-ARROW-KINDS = <int float bool utf8 large-utf8 date timestamp decimal>;
+my constant FAST-ARROW-KINDS = <int float bool utf8 large-utf8 date timestamp decimal list map struct>;
 
 # 1 MB 以下不走快路：DuckDB 那条链第一次用要装载 libduckdb + Duckula +
 # nanoarrow（实测约 0.7 s），而 1 MB 的 Arrow 自研读入器 2 s 出头，
