@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.120.1）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.123.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -2788,6 +2788,58 @@ open-data('x.arrow')
 
 ---
 
+## 3.58 对标 IPython 的 P0 修复（V-319…V-325，0.123.0）
+
+> 输入：`docs/REVIEW-VS-IPYTHON-2026-11-24.md`（0.122.3 对标评审）。本节七条全部是
+> **行为订正**，不新增产品方向；每条在 0.122.3 上都可复现，`t/79` 逐条反向断言钉住。
+
+**V-319**：前奏（每格重放的声明缓存）里，**`%STATE` 别名必须先于声明**。
+声明体可以引用会话变量（`my $n = 10` 之后 `sub f { $n }`）；旧顺序把声明放在
+别名之前，于是第二格起重放时 sub 先于 `$n` 编译，报
+`Variable '$n' is not declared`，且此后**每一格**都在同一处失败（会话被锁死）。
+别名不引用任何声明，整体前置安全。`t/79` 覆盖单变量、多变量与「声明之后仍能
+继续求值」三种形态。
+
+**V-320**：**纯声明格不占 `Out[n]`、不进 `_`、不渲染值**。
+纯 `sub` / `use` 格过去会显示 `Out[n] = sub f (...) {...}` 并吞掉一个编号，
+与 IPython 的 `def` 不一致（`def` 只推进输入序）。输入序仍由 `!finish` 的
+`@!history` / `$!cell-seq` 记录，所以跳过格号不会让历史断号。
+失败格不占号的既有契约不变（`t/07`）。
+
+**V-321**：**内省是只读查询**。`名字?` 内部复用 `doc`（Shell 命令），旧路径会
+`$!index++` 且 `!remember`，导致 `ls?` 之后 `_` 变成字符串 `"ls"`、`Out[n]`
+跳号 —— 既违反 V-299 的「不占格」宣称，也在用户查错时改变结果历史。
+`Session.inspect-name` 在调用点隔离格号与 `@!out`；`history` 仍记这一行。
+
+**V-322**：**`In[n]` 是输入历史**，与 `Out[n]` 对称（下标从 1 开始，第 0 位
+是占位）。`In` 只在当前格的 EVAL 作用域可见，不重放、无副作用；当前行要等
+`!finish` 才进 history，所以 `In` 永远指「这一格之前」。
+`In[` / `Out[` 的补全分别按 `@!history.elems` 与 `@!out.elems` 计算 ——
+失败格与会话命令进 history 但不进 `@!out`，两者长度本来就会分叉。
+
+**V-323**：**`display` 描述值，`out` 描述 stdout**。
+`op=eval` 且值存在时，展示包的正文是值；stdout 仍走响应的 `out` 字段。
+`out` 只在「op 不是 eval」或「eval 没有值」时充当正文（`ls` / `doc` 这类命令
+的输出就是它的展示）。`Bundle.to-hash` 的 `meta.source` 如实标注来源：
+`value` / `out` / `error` / `empty`；Jupyter 桥据此决定发不发 `execute_result`
+（`out` 已经作为 stream 发过，不能再发一次）。
+旧行为下 `say "hi"; 42` 的 42 永远到不了前端，且 stdout 会被显示两遍。
+
+**V-324**：**展示层不得因序列化失败杀死引擎**。
+`Bundle` 的 JSON 档先探测可序列化性（`Complex` / `Sub` / 自定义对象会在
+`JSON::Fast` 抛），不可序列化时 `application/json` 与 `formats` 都**不提供**
+该档（不伪装成功）；`Bundle.render('json')` 降级为 `text`。
+`Eval::Server.result-frame` 对 `bundle-from` 再加一层 `try`，
+`emit` 在 `to-json` 失败时回一个错误帧而不是抛穿 `serve-engine`。
+实测：`3+4i`、自定义类实例不再触发「引擎已重启」。
+
+**V-325**：文档与脚本的可执行性属于契约。
+`README` 的哈希示例必须带 `my`（`%h = a => 7` 在 Raku 里是未声明变量，跑不通）；
+`tools/install.sh` 不得引用已删除的 `bin/rakuish-agent` / `--agent`，
+依赖说明不得再写「只有 JSON::Fast」。`t/79` 对这三条做静态断言。
+
+---
+
 ## 4. Sys API（V-20x）
 
 **V-201**：路径一律 `IO::Path`，不自建 `Platform::Path`。
@@ -2971,4 +3023,8 @@ try-op / timed / help / recent`。
   text/json/markdown/to-hash/**display** 均渲染为 `any(...)`（display 的
   标量/stdout 路径不变）、Session 求值与 `_`/`Out[n]` 保留原对象、普通标量
   渲染不变。
+- `t/79`：对标 IPython 的 P0 修复（V-319…V-325）：前奏顺序（单/多变量、声明后仍可求值）、
+  纯声明格不占格号且不渲染、内省不记账不改 `_`、`In[n]` 绑定与 In/Out 补全长度分叉、
+  display 的 `source` 与 out/value 分工、不可 JSON 化值的降级（`Complex` / 自定义类）、
+  README 与 `tools/install.sh` 的静态一致性。
 - 每个条款有对应断言；正向（必须含 Y）与反向（不得含 X）成对出现。

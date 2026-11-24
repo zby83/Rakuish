@@ -45,21 +45,34 @@ class Bundle is export {
     has Str $.html = '';            # 0.110.0：text/html（同样 '' = 不提供）
     has     @.json;                 # 空表示不提供（结构化内容，不是 Result 外壳）
     has     %.meta;                 # kind / ok / code / op / rows / truncated
+    # 0.123.0 / V-324：JSON 档是否**真的**可序列化，算一次记住。
+    # 不能只看 `@!json.elems` —— Complex / Sub / 自定义对象会在 to-json 时抛。
+    has Str  $!json-cached;
+    has Bool $!json-done = False;
+
+    method !json-text(--> Str) {
+        return $!json-cached if $!json-done;
+        $!json-done = True;
+        return '' unless @!json.elems;
+        my $j = try { to-json(@!json.Array, :!pretty) };
+        $!json-cached = $j.defined ?? $j !! '';
+        $!json-cached;
+    }
 
     method available(--> List) {
         my @a = 'text';
         @a.push('markdown') if $!markdown.chars;
         @a.push('html')     if $!html.chars;
-        @a.push('json')     if @!json.elems;
+        @a.push('json')     if self!json-text.chars;
         @a.List;
     }
 
     method has(Str $fmt --> Bool) {
         my Str $f = $fmt.lc;
-        return $!markdown.chars > 0 if $f eq 'markdown' || $f eq 'md';
-        return $!html.chars     > 0 if $f eq 'html';
-        return @!json.elems     > 0 if $f eq 'json';
-        return True                 if $f eq 'text' || $f eq 'txt' || $f eq 'plain';
+        return $!markdown.chars     > 0 if $f eq 'markdown' || $f eq 'md';
+        return $!html.chars         > 0 if $f eq 'html';
+        return self!json-text.chars > 0 if $f eq 'json';
+        return True                     if $f eq 'text' || $f eq 'txt' || $f eq 'plain';
         False;
     }
 
@@ -70,7 +83,7 @@ class Bundle is export {
             my Str $f = $want.Str.lc;
             return 'markdown' if ($f eq 'markdown' || $f eq 'md') && $!markdown.chars;
             return 'html'     if $f eq 'html' && $!html.chars;
-            return 'json'     if $f eq 'json' && @!json.elems;
+            return 'json'     if $f eq 'json' && self!json-text.chars;
             return 'text'     if $f eq 'text' || $f eq 'txt' || $f eq 'plain';
         }
         'text';
@@ -80,7 +93,13 @@ class Bundle is export {
         my Str $f = $fmt.lc;
         return $!markdown if ($f eq 'markdown' || $f eq 'md') && $!markdown.chars;
         return $!html     if $f eq 'html' && $!html.chars;
-        return to-json(@!json.Array, :!pretty) if $f eq 'json' && @!json.elems;
+        if $f eq 'json' {
+            # 0.123.0 / V-324：展示层不负责序列化失败。JSON::Fast 对 Complex /
+            # Sub / 自定义对象会直接抛；让它抛到调用方就会把引擎带走，所以这里
+            # 降级成 text（与「格式缺失降级」同一条原则：不伪装成功）。
+            my Str $j = self!json-text;
+            return $j if $j.chars;
+        }
         # 未知或不可用：降级到 text（不是抛异常 —— 展示层不该让调用方崩）。
         $!text;
     }
@@ -94,7 +113,11 @@ class Bundle is export {
         %m{'text/plain'} = $!text;
         %m{'text/markdown'} = $!markdown if $!markdown.chars;
         %m{'text/html'}     = $!html     if $!html.chars;
-        %m{'application/json'} = to-json(@!json.Array, :!pretty) if @!json.elems;
+        # 0.123.0 / V-324：不可 JSON 化就**不提供** application/json。
+        # 之前这里直接 `to-json`，一个 `3+4i` 就能抛穿 `Eval::Server` 的
+        # emit，把引擎进程打死（notebook 侧表现为「引擎已重启」）。
+        my Str $j = self!json-text;
+        %m{'application/json'} = $j if $j.chars;
         %m;
     }
 
@@ -127,14 +150,29 @@ our sub bundle-from(Result $r, Int :$max-rows = 200 --> Bundle) is export {
         my Str $t = $r.err.chars ?? $r.err.trim
                   !! ($r.out.chars ?? $r.out.trim !! '（失败，无错误信息）');
         return Bundle.new(:text($t), :html(pre-block($t, :class<err>)),
-                           :meta(%(%meta, kind => 'error')));
+                           :meta(%(%meta, kind => 'error', source => 'error')));
     }
 
-    # ② 命令自带的 stdout 就是它的展示形式（ls / cat / help / doc …）。
-    if $r.out.chars {
-        return Bundle.new(:text($r.out.chomp), :html(pre-block($r.out.chomp)),
-                           :meta(%(%meta, kind => 'text')));
+    # ② 谁代表「这一格的展示」：`out` 是 stdout 流，值才是结果 —— 但只对
+    # `eval` 成立。shell 命令（ls / doc / cat …）的 out 就是它的展示形态，
+    # 值只是附带的结构化副本。
+    #
+    # 0.123.0 / V-323：之前 `out` 无条件抢先返回，于是 `say "hi"; 42` 的 42
+    # **永远到不了前端**（notebook 只看到 hi，还会把它重复显示两遍）。
+    # 现在 eval + 有值 => display 给值；stdout 仍走 Response 的 `out` 字段。
+    my Bool $value-is-display = $r.value-defined
+        && ($r.op eq 'eval' || !$r.out.chars);
+
+    unless $value-is-display {
+        if $r.out.chars {
+            return Bundle.new(:text($r.out.chomp), :html(pre-block($r.out.chomp)),
+                               :meta(%(%meta, kind => 'text', source => 'out')));
+        }
+        # 没有值也没有输出（`cd` 之类）：空内容，但仍是成功的展示包。
+        return Bundle.new(:text(''), :meta(%(%meta, kind => 'empty',
+                                                 source => 'empty')));
     }
+    %meta<source> = 'value';
 
     my $v = $r.value;
 
@@ -227,8 +265,9 @@ our sub bundle-from(Result $r, Int :$max-rows = 200 --> Bundle) is export {
         );
     }
 
-    # ⑨ 没有值也没有输出（`cd` 之类）：空内容，但仍是成功的展示包。
-    Bundle.new(:text(''), :meta(%(%meta, kind => 'empty')));
+    # ⑨ 防御性兜底：值声称「有」但没有命中任何已知形态（例如怪容器）。
+    # 不把值塞进 json —— 无法归类的东西就只给 text，别让前端收到错误结构。
+    Bundle.new(:text($v.Str), :meta(%(%meta, kind => 'empty', source => 'empty')));
 }
 
 # 能力矩阵：给 `capabilities` / 文档生成用。不要把「想做的」写进来，

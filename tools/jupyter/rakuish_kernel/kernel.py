@@ -201,6 +201,13 @@ class RakuishKernel(Kernel):
             )
 
         display = reply.get("display") or {}
+        meta = display.get("meta") or {}
+        # 0.123.0 / V-323：引擎用 meta.source 说明这份 display 的来源。
+        #   value —— 这一格的值（execute_result）
+        #   out   —— 命令的 stdout；它已经作为 stream 发过，别再发一次
+        #   error —— 走下面的 error 消息，不发 execute_result
+        # 老引擎没有这个键，按旧行为处理。
+        source = str(meta.get("source") or "")
         data = dict(display.get("mime") or {})
         # Wire format carries JSON as text; Jupyter wants a decoded value.
         raw_json = data.get("application/json")
@@ -212,7 +219,9 @@ class RakuishKernel(Kernel):
         data.setdefault("text/plain", display.get("content") or "")
 
         # An empty cell (e.g. `cd`) has no display payload — don't draw a blank box.
-        if any(str(value).strip() for value in data.values()):
+        if source not in ("out", "error") and any(
+            str(value).strip() for value in data.values()
+        ):
             self.send_response(
                 self.iopub_socket,
                 "execute_result",

@@ -28,8 +28,20 @@ use Rakuish::Data::Table;
 use JSON::Fast;
 
 # 只有这一处写协议流。任何 `say` 都会污染 stdout，所以统一走 emit。
+#
+# 0.123.0 / V-324：这里是**引擎进程的最后一道护栏**。任何一格的可序列化
+# 失败都不能穿出去 —— 穿出去就等于 serve-engine 抛异常、进程退出、用户丢会话。
+# 正常路径不该走到 fallback；走到也宁可回一个错误帧，不能静默死掉。
 sub emit(%h --> Nil) is export {
-    $*OUT.print(to-json(%h, :!pretty) ~ "\n");
+    my $line = try { to-json(%h, :!pretty) };
+    unless $line.defined {
+        $line = to-json(%(
+            seq     => (%h<seq> // 0),
+            event   => 'error',
+            message => '响应无法序列化：值里有非 JSON 类型',
+        ), :!pretty);
+    }
+    $*OUT.print($line ~ "\n");
     $*OUT.flush;
     Nil
 }
@@ -76,7 +88,21 @@ my sub result-frame($session, $r, Str $line, Str $text, Duration $dt,
         # 前者给「另一个前端怎么渲染」，后者给「终端直接打印什么」。
         # 0.110.0：`:mime` 让响应带齐 text/plain · text/markdown · text/html ·
         # application/json 四档 —— Jupyter 的 execute_result 正是这个形状。
-        %f<display> = Rakuish::Display::bundle-from($r).to-hash(:mime);
+        #
+        # 0.123.0 / V-324：display 是展示层，算不出来也不能让引擎死。
+        # `bundle-from` 内部已有 JSON 降级；这里再兜一层，覆盖 junction 之类
+        # 会在分派处就出事的怪值。
+        my $display = try { Rakuish::Display::bundle-from($r).to-hash(:mime) };
+        %f<display> = $display.defined
+            ?? $display
+            !! %(
+                ok      => ?$r.ok,
+                code    => $r.code,
+                format  => 'text',
+                formats => ['text'],
+                content => ($r.err.chars ?? $r.err !! ''),
+                meta    => %( kind => 'error', source => 'error' ),
+            );
     }
     %f;
 }

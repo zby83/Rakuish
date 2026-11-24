@@ -236,10 +236,14 @@ rakuish> help ls                 # 命令帮助
 `save-data("tmp/a.csv", $t)` 即可。脚本模式同理——DSL 函数的路径参数一律是
 字符串。
 
-### `_` / `Out[n]`
+### `_` / `In[n]` / `Out[n]`
 
 - `_`：上一成功格的值
 - `Out[1]`：第一个成功结果；`Out[2]` 第二个……
+- `In[1]`：本会话第一条输入；`In[2]` 第二条……（0.123.0 / V-322）
+  —— 与 `Out` 分开编号：失败格和会话命令都进 `In`，但不进 `Out`
+- 纯声明格（整格一个 `sub` / `use` / `class` / …）**不占** `Out` 编号、
+  不改变 `_`（0.123.0 / V-320）；IPython 的 `def` 同义
 - 失败格不增加 `Out` 编号
 - 值可以是 `Table`、`List[IO::Path]`、`Str`、`Stat`、`Junction` 等；
   junction（`1|2`）显示为 `any(1, 2)`，`_` 与 `Out[n]` 保留原 junction，
@@ -251,6 +255,7 @@ rakuish> help ls                 # 命令帮助
 ls --json .
 _.where({ .<type> eq 'file' }).select('name').to-text
 Out[1]
+In[1]                              # 上一条输入（字符串）
 ```
 
 ### 多行输入与声明持久
@@ -272,6 +277,9 @@ Digits.parse('123').Bool          # True
 
 机制是**只重放纯声明**，不重放任何执行语句；顶层类型声明统一改写成
 `my class` / `my role` / `my grammar`，避免装进 `GLOBAL` 后重放冲突。
+前奏里 `%STATE` 别名排在声明之前 —— 所以声明体可以引用会话变量
+（`my $n = 10` 之后 `sub f { $n }`，0.123.0 / V-319 修掉了旧顺序导致的
+「第二格起整段前奏编译失败」）。
 边界：混有其它语句的格、含 `BEGIN` / `INIT` 等 phaser 的格不缓存；
 持久的是**名字可见性，不是类型对象身份**（每格重放生成新 type object），
 `.^name` 会带外层包名。详见 SPEC V-124 / V-153。

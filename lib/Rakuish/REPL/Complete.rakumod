@@ -71,12 +71,16 @@ our sub fuzzy-words(Str $frag, @cands, Int :$limit = 50 --> List) is export {
           .List
 }
 
-# In[n] / Out[n] 结果引用补全（V-285）：光标前的 prefix 形如
-# `(In|Out)[数字*` 时，从 count 个结果历史里生成完整替换行候选。
-# 纯函数、无 IO；count 由调用方传（引擎侧 @!out.elems）。
+# In[n] / Out[n] 引用补全（V-285 / 0.123.0 V-322）：光标前的 prefix 形如
+# `(In|Out)[数字*` 时，从各自的历史长度里生成完整替换行候选。
+# 纯函数、无 IO；count 是 `Out` 的结果数，`in-count` 是 `In` 的输入数。
+#
+# 两者**必须分开**：失败格进 history 但不进 @!out，会话命令进 history 也不
+# 进 @!out —— 拿 Out 的长度补 In 会补出不需要的编号，反过来会漏。
+# 未给 `:in-count` 时退回 count（保持 0.101.0 的调用口径，t/60 依赖它）。
 # 边界：`In`/`Out` 前不能紧跟标识符字符（避免 fooOut[ 误命中）。
-our sub in-out-completions(Str $line, Int $pos, Int $count --> List) is export {
-    return () unless $count > 0;
+our sub in-out-completions(Str $line, Int $pos, Int $count,
+                           Int :$in-count = -1 --> List) is export {
     my Int $at = $pos min $line.chars;
     my Str $prefix = $line.substr(0, $at);
     return () unless $prefix ~~ /(In|Out) '[' (\d*) $/;
@@ -85,10 +89,15 @@ our sub in-out-completions(Str $line, Int $pos, Int $count --> List) is export {
     my Int $start   = $/.from;
     return () if $start > 0 && $prefix.substr($start - 1, 1) ~~ /\w/;
 
+    my Int $max = $kind eq 'In'
+        ?? ($in-count >= 0 ?? $in-count !! $count)
+        !! $count;
+    return () unless $max > 0;
+
     my Str $head = $prefix.substr(0, $start);
     my Str $typed = $kind ~ '[' ~ $digits;
     my @c;
-    for 1 .. $count -> $n {
+    for 1 .. $max -> $n {
         my Str $ref = $kind ~ '[' ~ $n;
         next unless $ref.starts-with($typed);
         @c.push($head ~ $ref ~ ']');

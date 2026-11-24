@@ -44,7 +44,7 @@ TTY 后台作业 API 见 [`docs/ADR-0031-job-control-api.md`](docs/ADR-0031-job-
 > **最新复核见 [`docs/AUDIT-2026-11-18.md`](docs/AUDIT-2026-11-18.md)**（真机 + SPEC 审计，0.101.1 / 0.101.2；前次为 [`docs/AUDIT-2026-11-17.md`](docs/AUDIT-2026-11-17.md)），
 > **完整使用手册见 [`docs/MANUAL.md`](docs/MANUAL.md)**。
 
-当前版本：**`0.122.1`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.123.0`**（以 `META6.json` 为准，`api = 3`）。
 本地复核：`bash tools/ci.sh`（套件 + 真终端两层，报告 `tmp/ci-report.txt`）；
 云端 CI 自动触发未启用，见 [`docs/CI.md`](docs/CI.md)。
 
@@ -112,7 +112,7 @@ notebook 里跑过的操作可用 `audit notebook` 查账本（0.112 起）。
 ```text
 rakuish> 1 + 1
 Out[1] = 2
-rakuish> %h = a => 7; %h<a>       # % 是哈希，不是魔法命令
+rakuish> my %h = a => 7; %h<a>      # % 是哈希 sigil，不是魔法命令
 Out[2] = 7
 rakuish> ! git status --short     # 外部命令：argv，不经过 shell
 rakuish> help()                   # 命令 + 摘要

@@ -84,8 +84,10 @@ ok @op.grep(* eq 'say $b.hello').elems, '前缀里的原文保留下来';
 my @u = $s.completions('_.', 2);
 ok @u.grep(* eq '_.hi').elems, '_. 用上一格的值';
 
-my @oo = $s.completions('Out[2].', 7);
-ok @oo.grep(* eq 'Out[2].hi').elems, 'Out[2] 指向对应结果';
+# 0.123.0 / V-320：`use` 是纯声明格，不占 Out[n] —— 所以 `my $b = ...` 是
+# Out[1]（之前 `use` 会占掉 Out[1]，对象落在 Out[2]）。
+my @oo = $s.completions('Out[1].', 7);
+ok @oo.grep(* eq 'Out[1].hi').elems, 'Out[1] 指向对应结果';
 
 # ── 6. 未知目标不炸、也不给候选 ───────────────────────────────────
 is $s.completions('$nope.', 6).elems, 0, '未定义变量不给候选';

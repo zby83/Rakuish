@@ -1025,15 +1025,20 @@ method !eval-raku(Str $src --> Result) {
     }
 
     my @prelude;
+    # 0.123.0 / V-319：**别名必须先于声明**。
+    # 声明体里可以引用会话变量（`my $n = 10` 之后 `sub f { $n }`），而前奏是
+    # 每格重放的；把别名放在声明之后，第二格起 sub 就先于 `$n` 编译，直接
+    # 「Variable '$n' is not declared」，而且此后**每一格**都在同一处失败
+    # （会话被锁死）。别名不引用任何声明，所以整体前置是安全的。
+    for %!state.keys.sort -> $name {
+        my Str $alias = self!state-alias($name);
+        @prelude.push($alias) if $alias.chars;
+    }
     for @!decls -> $d {
         my Str $s = $d<src>;
         # 旧快照里可能存着没分号的 `use Foo`，重放时同样补上（见 !scan-cell）。
         $s ~= ';' if $s ~~ /^ use \s / && !$s.trim-trailing.ends-with(';');
         @prelude.push($s);
-    }
-    for %!state.keys.sort -> $name {
-        my Str $alias = self!state-alias($name);
-        @prelude.push($alias) if $alias.chars;
     }
     # 0.114.0 / V-306：`our sub f {}` / `my sub f {}` 单独成格时，Raku 要求
     # 语句结束符 —— 否则报「Unexpected block in infix position」。裸 `sub f {}`
@@ -1075,6 +1080,12 @@ method !eval-raku(Str $src --> Result) {
         my \repl     = self;
         my \registry = $!commands;
         my \_        = $last;
+        # 0.123.0 / V-322：`In[n]` 是**输入历史**（与 `Out[n]` 对称：前面那个
+        # Any 是让编号从 1 开始的占位）。只读、只在当前格可见；不 EVAL 历史、
+        # 因此没有副作用。当前这一行要等 `!finish` 才进 history，所以 `In`
+        # 永远指「这一格之前」的输入 —— 与 IPython 的 `In` 口径一致。
+        my @in-history = (Any, |@!history);
+        my \In       = @in-history;
         my \Out      = @out;
         my $*RAKUISH-SESSION = self;
         my $*RAKUISH-SYS = $!sys;
@@ -1099,7 +1110,11 @@ method !eval-raku(Str $src --> Result) {
             }
         }
         $!accum = $src;
-        $!index = $!index + 1;
+        # 0.123.0 / V-320：纯声明格不是「一个结果」。
+        # IPython 的 `def f(): ...` 只推进 `In[n]`，不产生 `Out[n]`；这里过去
+        # 会显示 `Out[n] = sub f (...) {...}` 并吞掉一个编号。输入序由
+        # `!finish` 的 @!history / $!cell-seq 单独记，跳过格号不会让历史断号。
+        $!index = $!index + 1 unless %decl<key>;
         # 0.84.0 / ADR-0022：成功格之后落一次快照。只在**成功**时写 ——
         # 失败格没有改变可持久状态，写了反而会把上一份好快照冲掉。
         self.save-snapshot;
@@ -1110,10 +1125,13 @@ method !eval-raku(Str $src --> Result) {
         # 声明格求值失败时回滚，不能把上一格可用的旧声明弄丢。
         @!decls = @saved-decls.List if %decl<key>;
     }
-    my $res = Result.new(:ok($ok), :code($ok ?? 0 !! 1), :value($value),
+    # 0.123.0 / V-320：声明格的值（`sub` 对象 / `use` 的返回值）不是结果，
+    # 不进 `_` / `Out[n]`，也不渲染 —— 与 IPython 的 `def` 一致。
+    my Mu $result-value = %decl<key> ?? Any !! $value;
+    my $res = Result.new(:ok($ok), :code($ok ?? 0 !! 1), :value($result-value),
                          :out($all), :err($err), :op<eval>,
                          :elapsed(now - $t0));
-    self!remember($res);
+    self!remember($res) unless %decl<key>;
     $res;
 }
 
@@ -2551,7 +2569,17 @@ method inspect-name(Str $name --> Hash) {
         return %(ok => True, text => $text);
     }
     # 非 sigil：完全交给 doc —— 命令走 usage()，类型 / sub 走 Introspect。
+    # 0.123.0 / V-321：doc 是 Shell 命令，正常路径会 `$!index++` 且
+    # `!remember`（`Session.rakumod` 的 shell 分支）。内省是**只读查询**：
+    # 它不该占一个 `Out[n]`，更不该把 `_` 换成被查询的名字 —— 那会在最需要
+    # 查错的时刻改变结果历史（SPEC V-299 与 MANUAL 都宣称不占格）。
+    # 这里在调用点做最小作用域隔离：只回滚格号与结果历史，history 仍由外层
+    # `!finish` 记（用户确实敲了这一行）。
+    my Int $saved-index = $!index;
+    my @saved-out = @!out.List;
     my $r = self!eval-line-body('doc ' ~ $name);
+    $!index = $saved-index;
+    @!out = @saved-out;
     if !$r.ok {
         # 本会话声明的 class/role/grammar：Introspect 在自己的编译单元里看不见，
         # 但类型对象本身能通过「重放声明」取到（!resolve-type），够给一份摘要。
@@ -2689,9 +2717,10 @@ method !cmd-plugin(Str $raw --> Result) {
 }
 
 method completions(Str $line, Int $pos --> List) {
-    # In[n] / Out[n] 结果引用补全（V-285）：引擎侧持有 @!out，命中此形态
-    # 就接管；纯函数 + 结果历史长度，无额外 IO。
-    my @refs = in-out-completions($line, $pos, @!out.elems);
+    # In[n] / Out[n] 引用补全（V-285 / V-322）：两者长度不同 —— `In` 是输入
+    # 历史（含失败格与会话命令），`Out` 只记成功结果，所以分开传。
+    my @refs = in-out-completions($line, $pos, @!out.elems,
+                                  :in-count(@!history.elems));
     return @refs.List if @refs.elems;
 
     # 0.107.0 / V-298：`$obj.` / `Type::Name.` 的方法名补全。命中就接管，
