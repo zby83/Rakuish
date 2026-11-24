@@ -80,6 +80,20 @@ our sub introspect(Str $raw --> Hash) is export {
         $obj.Bool;
         $found = False;
     }
+    # 0.128.0 / §4.9e：内置例程（say、print、for...）不是包符号，`::say` 查到的
+    # 是 Nil。fallback 用 `::("&name")` 取 Callable — 能拿到签名。
+    # 注意：不能用 `.defined` 判，类型对象（Int、Str）的 `.defined` 也是 False。
+    unless $found {
+        my $callable;
+        {
+            CATCH { default { .Bool } }
+            $callable = ::("&" ~ $name);
+        }
+        if $callable.defined && $callable ~~ Callable {
+            $obj = $callable;
+            $found = True;
+        }
+    }
     unless $found {
         return not-found($name);
     }

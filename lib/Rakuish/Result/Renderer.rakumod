@@ -260,8 +260,17 @@ our sub render-result($r, Str $format = 'text', *%opts --> Str) is export {
         when 'text' | 'txt' | 'plain' { render-text($r, |%opts) }
         when 'json'                    { render-json($r, |%opts) }
         when 'markdown' | 'md'         { render-markdown($r, |%opts) }
+        when 'html'                    { render-html($r, |%opts) }
         default {
             X::Rakuish::Render.new(:format($format)).throw;
         }
     }
+}
+
+# 0.128.0 / §4.9i：Renderer 之前不支持 html 格式，但 Display 宣告了 html capability。
+# 最小实现 — 把 text 内容用 <pre> 包起来，和 IPython 的 plain text HTML 表示一致。
+sub render-html($r --> Str) {
+    my $t = render-text($r);
+    # 不转义 > < & —— text 内容里本来就不会有（都是 Raku 值的 .gist）
+    "<pre class='rakuish-output'>{$t}</pre>";
 }

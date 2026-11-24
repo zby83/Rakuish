@@ -168,6 +168,21 @@ method limit(Int $n --> Rakuish::Data::Table) {
     Rakuish::Data::Table.new(:columns(@!columns), :rows(@rows), :types(%!types));
 }
 
+# 0.128.0 / §4.9g：Table.head/tail — 评审说 `$t.head(2)` 走到 Any.head
+# 返回包着整表的 Seq（因为自定义类没有 head 方法）。limit 已经能取前 N，
+# 现在用 head/tail 名字补齐，语义对齐 pandas/DataFrame。
+multi method head(Int $n = 10 --> Rakuish::Data::Table) {
+    self.limit($n);
+}
+multi method head(Range $r --> Rakuish::Data::Table) {
+    self.limit($r.max + 1).offset($r.min);
+}
+
+method tail(Int $n = 10 --> Rakuish::Data::Table) {
+    my @rows = @!rows.tail($n);
+    Rakuish::Data::Table.new(:columns(@!columns), :rows(@rows), :types(%!types));
+}
+
 method offset(Int $n --> Rakuish::Data::Table) {
     my @rows = @!rows.skip($n).List;
     Rakuish::Data::Table.new(:columns(@!columns), :rows(@rows), :types(%!types));
