@@ -931,8 +931,8 @@ method !pure-decl(Str $src --> Hash) {
     my Str $name = (~$m[1]).subst(/<[{;(]>.*$/, '');
     return Nil unless $name.chars;
 
-    # ── sub/class/role/grammar：保持原逻辑（块查找 + tail 检查）──────
-    if $kind eq any(<sub class role grammar>) {
+    # ── sub：块查找 + 截断 src（支持混合格 S2b）───────────────────────
+    if $kind eq 'sub' {
         my Int $open = $t.index('{');
         return Nil unless $open.defined;
         my @ch = $t.comb;
@@ -963,10 +963,50 @@ method !pure-decl(Str $src --> Hash) {
             $i++;
         }
         return Nil if $close < 0;
+        # 0.126.0 / S2b：截断到 } 关闭，允许混合格（不再要求 tail 为空）
+        my Str $decl-src = $t.substr(0, $close + 1).trim;
+        $decl-src ~= ';' unless $decl-src.ends-with(';');
+        return %( key => "{$kind}:{$name}", src => $decl-src, :name($name),
+            is-type => False );
+    }
+
+    # ── class/role/grammar：保持原逻辑（纯声明格 + tail 检查）─────────
+    if $kind eq any(<class role grammar>) {
+        my Int $open = $t.index('{');
+        return Nil unless $open.defined;
+        my @ch = $t.comb;
+        my Int $n = @ch.elems;
+        my Str $quote = '';
+        my Bool $esc = False;
+        my Int $depth = 0;
+        my Int $i = $open;
+        my Int $close = -1;
+        while $i < $n {
+            my Str $c = @ch[$i];
+            if $quote ne '' {
+                if $quote eq '"' && $esc { $esc = False }
+                elsif $quote eq '"' && $c eq '\\' { $esc = True }
+                elsif $c eq $quote { $quote = '' }
+                $i++; next;
+            }
+            if $c eq q{'} || $c eq q{"} { $quote = $c; $i++; next }
+            if $c eq '#' {
+                while $i < $n && @ch[$i] ne "\n" { $i++ }
+                next;
+            }
+            if $c eq '{' { $depth++ }
+            elsif $c eq '}' {
+                $depth--;
+                if $depth == 0 { $close = $i; last }
+            }
+            $i++;
+        }
+        return Nil if $close < 0;
+        # class/role/grammar：原逻辑 — 要求纯声明格（tail 只允许注释或空）
         my Str $tail = $t.substr($close + 1).trim;
         return Nil if $tail.chars && $tail ne ';';
         return %( key => "{$kind}:{$name}", src => $t, :name($name),
-            is-type => ($kind eq 'class' || $kind eq 'role' || $kind eq 'grammar') );
+            is-type => True );
     }
 
     # ── constant：到第一个顶层分号（或字符串结尾，constant 可不写分号）─
