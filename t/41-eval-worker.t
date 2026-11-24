@@ -290,7 +290,7 @@ nok $client.cwd.contains("\n"), 'ready 的 cwd 是单行（协议按行切帧）
     # 喂完让它闭合，确认后续格仍健康
     ok $px.eval-line('2,').op eq 'more', '第二行仍是续行';
     ok $px.eval-line('];').ok, '闭合行求值成功';
-    ok $px.render($px.eval-line('$a')).contains('[1, 2]'), '闭合后能取到数组';
+    ok $px.render($px.eval-line('$a')).contains('[1 2]'), '闭合后能取到数组（Raku .gist 空格分隔）';
     $c.shutdown;
 }
 

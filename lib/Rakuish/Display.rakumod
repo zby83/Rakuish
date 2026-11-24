@@ -262,18 +262,51 @@ our sub bundle-from(Result $r, Int :$max-rows = 200, :%seed --> Bundle) is expor
     return Bundle.new(:text(''), :meta(%(%meta, kind => 'empty', source => 'display')))
         if $v ~~ Shown;
 
+    # ── 0.125.0 / §4.9f：timed/bench 带耗时 ──
+    # Result.elapsed 是 Duration，bundle 时把它放进 meta；text 在末尾附加。
+    my Str $elapsed-line = '';
+    my Num $elapsed-ms = ($r.elapsed // 0).Num * 1000;
+    $elapsed-line = sprintf("（%.1f ms）", $elapsed-ms)
+        if $r.op eq 'timed' || $r.op eq 'bench' || $r.op eq 'perf';
+
     # 值自己声明了 MIME 就用它，优先于下面所有内置识别。
     # junction 必须先排除：`$v.defined` / `.can` / 方法调用都会 autothread。
     if !($v.WHAT === Junction) && $v.defined && $v.can('to-mime') {
         my $m = try { $v.to-mime };
         if $m.defined && $m ~~ Hash && $m.elems {
-            return bundle-from-mime($v, %($m), :%meta);
+            my Bundle $b = bundle-from-mime($v, %($m), :%meta);
+            $b.meta<elapsed-ms> = $elapsed-ms if $elapsed-ms;
+            if $elapsed-line.chars && $b.text.chars {
+                $b.text = $b.text ~ $elapsed-line;
+            }
+            return $b;
         }
     }
 
     # ③-0 流（0.91.0）：先物化成 Table，再走同一条表格渲染 —— 展示层只有
     # 一套排版，不因为「管道」多出第二种表格。
     $v = $v.table if $v ~~ Rakuish::Data::Stream;
+
+    # ── 0.125.0 / §4.9c：Seq / Range / Iter 容器先限元素数再分发 ──
+    # `ls('t').head(3)` 返回 Seq，之前掉不进 Positional 分支直接兜底。
+    # 现在显式识别惰性容器，先取 up-to-N 个元素再做类型分派。
+    # 注意：Hash / Scalar 也是 Iterable 但不该被物化成 Positional ——
+    # 它们有自己的分支（⑦ 记录 / ⑧ 标量），别被这条懒容器拦截。
+    my Bool $was-lazy = $v ~~ Iterable && !($v ~~ Positional)
+                      && !($v ~~ Hash) && !($v.defined && $v.WHAT.^name eq 'Type');
+    if $was-lazy {
+        my Int $cap = $max-rows > 0 ?? $max-rows !! 200;
+        my @sliced = gather {
+            my $i = 0;
+            for $v -> $elem {
+                take $elem;
+                last if ++$i >= $cap;
+            }
+        };
+        $v = @sliced;
+        # 超限标记（与 Table.truncated 约定一致）。
+        %meta<truncated> = True if $v.elems >= $cap;
+    }
 
     # ③ 表格：三种格式都是原生支持的，直接借 Table 的实现。
     if $v ~~ Rakuish::Data::Table {
@@ -352,17 +385,43 @@ our sub bundle-from(Result $r, Int :$max-rows = 200, :%seed --> Bundle) is expor
 
     # ⑧ 标量：Str / Int / Num / Bool / IO::Path / Ratio … 都能 .Str。
     if $v.defined {
+        my $txt = $v.Str;
+        $txt = $txt ~ $elapsed-line if $elapsed-line.chars;
+        $txt = budgeted-text($txt);
         return Bundle.new(
-            :text($v.Str),
-            :html(pre-block($v.Str)),
+            :text($txt),
+            :html(pre-block($txt)),
             :json([$v]),
             :meta(%(%meta, kind => 'scalar')),
         );
     }
 
+    # ⑨-0 类型对象（§4.9b）：`Int.WHAT` 之类 `.Str` 返回空。
+    # 给成可读的类型名字（括号里标注「类型对象」）。
+    if $v.defined && $v.WHAT.^name eq 'Type' {
+        my Str $txt = $v.^name ~ '（类型对象）';
+        return Bundle.new(
+            :text($txt), :html(pre-block($txt)),
+            :json([$v.^name]),
+            :meta(%(%meta, kind => 'type')),
+        );
+    }
+
     # ⑨ 防御性兜底：值声称「有」但没有命中任何已知形态（例如怪容器）。
-    # 不把值塞进 json —— 无法归类的东西就只给 text，别让前端收到错误结构。
-    Bundle.new(:text($v.Str), :meta(%(%meta, kind => 'empty', source => 'empty')));
+    # Nil 但 `.gist` 有值（比如 `Int.WHAT` 返回 `(Int)`）也要渲染。
+    my Str $fallback = ($v.gist.chars ?? $v.gist !! ($v.Str // ''));
+    $fallback = budgeted-text($fallback);
+    Bundle.new(:text($fallback), :meta(%(%meta, kind => 'empty', source => 'empty')));
+}
+
+# ── 输出预算（§4.9d）────────────────────────────────────────────
+# 默认 ~4000 字符上限。超限截断并标 `…（共 N 项）` 或 `…（截断 N 字符）`。
+# 表格/路径/行列表这些已经在分支里给了结构化呈现，只有兜底和标量的
+# 长字符串/Seq dump 会命中这条。
+my constant MAX-DISPLAY-CHARS = 4000;
+my sub budgeted-text(Str $s --> Str) {
+    return $s if $s.chars <= MAX-DISPLAY-CHARS;
+    $s.substr(0, MAX-DISPLAY-CHARS) ~ "\n…（截断 {$s.chars - MAX-DISPLAY-CHARS} 字符）"
 }
 
 # 0.124.0 / ADR-0048 P1：`display($v)` 用这个入口。与 `bundle-from` 共用

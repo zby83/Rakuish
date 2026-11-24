@@ -1139,9 +1139,18 @@ method !eval-raku(Str $src --> Result) {
     # 0.123.0 / V-320：声明格的值（`sub` 对象 / `use` 的返回值）不是结果，
     # 不进 `_` / `Out[n]`，也不渲染 —— 与 IPython 的 `def` 一致。
     my Mu $result-value = %decl<key> ?? Any !! $value;
+    # 0.125.0 / §4.9f：timed / bench / perf 的 Result 自带 op + elapsed ——
+    # 保留它们，外层 eval 只做壳。否则 timed 的内部耗时会被外层 eval 覆盖。
+    my Str $op = 'eval';
+    my Duration $inner-elapsed;
+    if $value ~~ Rakuish::Result::Result && $value.op ~~ <timed bench perf> {
+        $op = $value.op;
+        $result-value = $value.value;
+        $inner-elapsed = $value.elapsed;
+    }
     my $res = Result.new(:ok($ok), :code($ok ?? 0 !! 1), :value($result-value),
-                         :out($all), :err($err), :op<eval>,
-                         :elapsed(now - $t0));
+                         :out($all), :err($err), :op($op),
+                         :elapsed($inner-elapsed // (now - $t0)));
     self!remember($res) unless %decl<key>;
     $res;
 }
@@ -1617,13 +1626,36 @@ method !eval-line-body(Str $line --> Result) {
     self!strict-result(self!eval-raku($src))
 }
 
-# ── 渲染：值用 .raku，先 decont 避免 Scalar 多打 $ 前缀 ────────────────
+# ── 渲染：值用 .gist（自动截断）+ 输出预算 ───────────────────────
+# 0.125.0 / §4.9c/d：把 .raku 全量 dump 换成 .gist（Raku 自动截断容器），
+# 再套一层预算（~4000 字符硬上限）。之前 5000 元素 Seq.raku = 28909 字符，
+# 一格把屏幕刷爆，cells 记录也存不住。
+my constant MAX-RENDER-CHARS = 4000;
 method !fmt($v --> Str) {
     my $x = $v<>;
     # 二进制必须单独处理：Buf 的 `.raku` 是**完整元素列表**（4000 字节 ≈ 14k
     # 字符），一格 `slurp(:bin)` 就能把屏幕刷掉，还会被写进 cells 记录。
     return self!render-bytes($x) if $x ~~ Blob;
-    (try { $x.raku } // $x.Str) // ''
+
+    # IO::Path 列表有专门的渲染（basename 或相对 cwd）。
+    return self!render-path-list($x) if $x ~~ Positional && $x.elems && $x.all ~~ IO::Path;
+
+    my Str $s;
+    if $x ~~ Junction {
+        $s = $x.raku;         # junction 没有 .gist
+    } elsif $x.WHAT.^name eq 'Type' || (!$x.defined && $x.gist.chars) {
+        # 类型对象（Int.WHAT 之类，defined=False 但 gist 有值）
+        $s = $x.gist;
+    } else {
+        # Positional/Hash/Scalar 统一 .gist — Raku 自动截断长容器
+        $s = try { $x.gist } // try { $x.Str } // '';
+    }
+
+    # 硬预算兜底
+    if $s.chars > MAX-RENDER-CHARS {
+        $s = $s.substr(0, MAX-RENDER-CHARS) ~ "\n…（截断 {$s.chars - MAX-RENDER-CHARS} 字符）";
+    }
+    return $s;
 }
 
 # 预览多少个字节。16 足够看出格式，又不至于把提示符挤走。
@@ -1912,7 +1944,31 @@ method render(Result $r --> Str) {
                         ~ ' ' ~ self!fmt($v));
         }
     }
+    # 0.125.0 / §4.9b：Nil / 类型对象（Int.WHAT）value-defined=False 但
+    # 应该有 Out 行。Raku 里 Nil 是合法求值结果，用户输入了就该看到 "Nil"。
+    # 注意：声明格（sub/class/module/constant）也是 value-defined=False，
+    # 但 P0 V-320 特意要求它们不渲染 Out — 用声明关键字前缀过滤。
+    # cell-source 为空时（独立调 render，比如测试里的 $s.render($decl)）
+    # 跳过这个分支 — 这种场景下无法从外部判断是不是声明。
+    elsif $r.ok && !$r.value-defined && $r.op ne 'shell' && $r.op ne 'shell-eval'
+         && $!cell-source.chars
+         && $!cell-source !~~ /^ \s* (sub | class | grammar | role | module | enum | constant | subset | multi | proto) <|w>/ {
+        my $g = try { $r.value.gist } // 'Nil';
+        @lines.push(paint("Out[{$!index}] =", %CLR<dim>, self!color-on) ~ ' ' ~ $g);
+    }
     @lines.push(paint('错误: ' ~ $r.err.trim, %CLR<red>, self!color-on)) if $r.err.chars;
+    # 0.125.0 / §4.9f：timed/bench/perf 在 Out[n] 后显示耗时。
+    # Kernel 会把 timed 的 Result 再包一层 eval，所以要么 op 是 timed/bench/perf，
+    # 要么 value 里嵌了一个 timed/bench/perf Result — 两种都要抓。
+    my Bool $is-timed = $r.op ~~ <timed bench perf>;
+    $is-timed ||= $r.value ~~ Rakuish::Result::Result && $r.value.op ~~ <timed bench perf>;
+    if $is-timed {
+        my $elapsed = $r.elapsed // ($r.value ~~ Rakuish::Result::Result ?? $r.value.elapsed !! Nil);
+        if $elapsed.defined {
+            my Int $ms = ($elapsed * 1000).round;
+            @lines.push(paint(sprintf("（耗时 %d ms）", $ms), %CLR<dim>, self!color-on));
+        }
+    }
     @lines.join("\n")
 }
 
