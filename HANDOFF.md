@@ -5,6 +5,10 @@
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → ~~ADR-0002（Agent 服务，**已撤销**）~~ → [`docs/ADR-0019-local-full-privilege-shell.md`](docs/ADR-0019-local-full-privilege-shell.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
 
+> **Arrow 数据通路另有一份交接**：[`docs/HANDOFF-2026-11-24-arrow.md`](docs/HANDOFF-2026-11-24-arrow.md)
+> —— 跨 Rakuish / DB::DuckDB / Duckula 三仓库的分层、已落地版本（0.122.1 / 1.3.1 / 0.36.2）、
+> 以及唯一遗留的「C data 逐层读」旁路（含改法、验收标准、坑）。接了 Arrow 相关任务先读它。
+
 ---
 
 ## 1. 一句话
