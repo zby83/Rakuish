@@ -71,11 +71,22 @@ my sub parse-datetime($v) {
 our sub table-from-frame($frame --> Rakuish::Data::Table) is export {
     my %dtypes;
     for $frame.names.List -> $n { %dtypes{$n.Str} = ($frame.dtypes{$n} // '').Str }
+    # 优先用列式数据（如果 Duckula 暴露了）：省掉逐行 Hash 的 4 s。
+    if $frame.^can('columns-typed').elems {
+        my @cols = $frame.columns-typed.List;
+        return table-from-columns($frame.names.List, %dtypes, @cols, :columnar);
+    }
     table-from-columns($frame.names.List, %dtypes, $frame.rows.List);
 }
 
-# 列名 + SQL 类型名 + 行 → Table（table-from-frame 与读文件共用一套口径）。
-our sub table-from-columns(@names-in, %dtypes, @raw-in --> Rakuish::Data::Table) {
+# 列名 + SQL 类型名 + 行/列 → Table（table-from-frame 与读文件共用一套口径）。
+#
+# :columnar(True) — @data-in 每列一个 Positional，按列式处理（Duckula columns-typed 直接传进来）
+# :columnar(False) — @data-in 每行一个 Positional（老调用方：frame.rows 直接传进来）
+#
+# 行式会先转置成列式，然后所有路径共用「列式 datetime 转换 → 行式组 Hash」一次遍历。
+our sub table-from-columns(@names-in, %dtypes, @data-in,
+                           Bool :$columnar = False --> Rakuish::Data::Table) is export {
     my @names = @names-in.map(*.Str);
     X::Rakuish::Data.new(:detail('查询结果没有列')).throw unless @names.elems;
     my %dup;
@@ -92,37 +103,54 @@ our sub table-from-columns(@names-in, %dtypes, @raw-in --> Rakuish::Data::Table)
         %types{$n} = duck-type((%dtypes{$n} // '').Str);
     }
 
-    my @raw = @raw-in.List;
+    # 统一成列式 @cols：@cols[$col][$row]
+    my @cols;
+    if $columnar {
+        # 调用方已经按列式传进来
+        @cols = @data-in.map(*.List);
+    }
+    else {
+        # 行式 → 列式转置
+        my @rows = @data-in.List;
+        for @names.kv -> $i, $n {
+            @cols.push([@rows.map({ $_[$i] }).List]);
+        }
+    }
+    my Int $nrows = @cols.elems ?? @cols[0].elems !! 0;
+
+    # datetime 列整列尝试转换，有一格失败整列退回 str。
+    for @names.kv -> $i, $n {
+        next unless %types{$n} eq 'datetime';
+        # `.List` 是关键：@cols[$i] 返回的 Array 直接赋给 @vals 会变成
+        # 单元素嵌套数组（Raku 默认不 flatten Positional 赋值）。
+        my @vals = @cols[$i].List;
+        my Bool $all-ok = True;
+        my @conv;
+        for @vals -> $v {
+            if $v.defined {
+                my $d = parse-datetime($v);
+                if $d.defined { @conv.push($d) }
+                else { $all-ok = False; last }
+            }
+            else { @conv.push(Any) }
+        }
+        if $all-ok && @conv.elems == @vals.elems {
+            @cols[$i] = @conv;
+        }
+        else {
+            %types{$n} = 'str';
+        }
+    }
+
+    # 列式 → 行式 Hash（Table.rows 契约必须是 Array[Hash]）
     my @rows;
-    for @raw -> $r {
+    for ^$nrows -> $r {
         my %h;
         for @names.kv -> $i, $n {
-            my $v = $r[$i];
+            my $v = @cols[$i][$r];
             %h{$n} = $v.defined ?? $v !! Any;
         }
         @rows.push(%h);
-    }
-
-    # datetime / 数值列的语义还原（只做「不改变可比性」的那种）
-    for @names -> $n {
-        my Str $kind = %types{$n};
-        if $kind eq 'datetime' {
-            my @vals = @rows.map({ $_{$n} });
-            my Bool $all-ok = True;
-            my @conv;
-            for @vals -> $v {
-                if $v.defined {
-                    my $d = parse-datetime($v);
-                    if $d.defined { @conv.push($d) }
-                    else { $all-ok = False; last }
-                }
-                else { @conv.push(Any) }
-            }
-            if $all-ok && @conv.elems == @vals.elems {
-                for @rows.kv -> $i, %row { %row{$n} = @conv[$i] }
-            }
-            else { %types{$n} = 'str' }
-        }
     }
 
     Rakuish::Data::Table.new(:columns(@names), :rows(@rows), :types(%types));
