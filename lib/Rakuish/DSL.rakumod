@@ -15,6 +15,8 @@ unit module Rakuish::DSL;
 use Rakuish::Sys;
 use Rakuish::Result;
 use Rakuish::Command;
+use Rakuish::Display;          # 0.124.0：display() / 包装类型（ADR-0048）
+use JSON::Fast;
 need Rakuish::Data;
 need Rakuish::Data::Table;
 need Rakuish::Data::Stream;
@@ -258,4 +260,67 @@ our sub recent(Int $days = 7, Str $ext = 'md', :$path = '.' --> List) is export 
         @hits.push($f) if (now - $m) < $days * 86400;
     }
     @hits.List
+}
+
+# ── 显示协议：display() 与三个包装类型（0.124.0 / ADR-0048 P1）──────
+# 这是 IPython `display()` / `HTML` / `Markdown` / `JSON` 的 Raku 对应物。
+# 协议本身在 Rakuish::Display：值实现 `method to-mime(--> Hash)` 即可自渲染，
+# 优先级高于内置类型分派。这里只提供入口与最常用的三个包装。
+
+# HTML 的终端降级：去标签 + 解实体 + 压空白（够读，不假装是渲染）。
+my sub strip-html-tags(Str $s --> Str) {
+    my Str $t = $s;
+    $t = $t.subst(:g, /'<script' .*? '<\/script>'/, ' ', :i);
+    $t = $t.subst(:g, /'<style'  .*? '<\/style>'/,  ' ', :i);
+    $t = $t.subst(:g, /'<' <-[>]>* '>'/, ' ');
+    $t = $t.subst(:g, /'&nbsp;'/, ' ');
+    $t = $t.subst(:g, /'&lt;'/, '<');
+    $t = $t.subst(:g, /'&gt;'/, '>');
+    $t = $t.subst(:g, /'&amp;'/, '&');
+    $t = $t.subst(:g, /\s+/, ' ').trim;
+    $t
+}
+
+our class HTML is export {
+    has Str $.text is required;
+    multi method new(Str $text) { self.bless(:$text) }
+    method Str(--> Str)        { strip-html-tags($!text) }
+    method gist(--> Str)       { self.Str }
+    method to-mime(--> Hash)   { %('text/html' => $!text, 'text/plain' => self.Str) }
+}
+
+our class Markdown is export {
+    has Str $.text is required;
+    multi method new(Str $text) { self.bless(:$text) }
+    method Str(--> Str)        { $!text }
+    method gist(--> Str)       { $!text }
+    method to-mime(--> Hash)   { %('text/markdown' => $!text, 'text/plain' => $!text) }
+}
+
+our class JSON is export {
+    has Mu $.value is required;
+    multi method new($value)   { self.bless(:$value) }
+    method Str(--> Str)        { to-json($!value, :pretty) }
+    method gist(--> Str)       { self.Str }
+    method to-mime(--> Hash)   {
+        %('application/json' => to-json($!value, :!pretty),
+          'text/plain'       => to-json($!value, :pretty))
+    }
+}
+
+# `display($v)` 是**语句**，返回哨兵（Session 三处忽略它，不改 `_` / Out[n]）。
+# 前端分工：notebook 收集成 display_data；TTY / 管道直接写 stdout。
+# `:$id` 为 ADR-0048 P3 的 `update_display_data` 预留，P1 忽略。
+our sub display($value, Str :$id = '') is export {
+    my $b = Rakuish::Display::bundle-of(
+        $value, :meta(%(source => 'display')));
+    my $sess = try { $*RAKUISH-SESSION };
+    if $sess.defined && $sess.want-display {
+        $sess.add-display($b.to-hash(:mime));
+    }
+    else {
+        my Str $t = $b.text;
+        $*OUT.say($t) if $t.chars;
+    }
+    Rakuish::Display::Shown.new;
 }

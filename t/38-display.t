@@ -136,7 +136,8 @@ my $cap = $kb.execute(Request.new(
     :kind<op>, :payload(%(op => 'capabilities'))));
 ok $cap.ok, 'op 通道：capabilities 可用';
 ok $cap.value<formats>.elems == 4, 'capabilities 报送格式（含 html）';
-ok $cap.value<kinds>.elems == 9, 'capabilities 报送 kind';
+# 0.124.0 / ADR-0048：多了 `mime`（对象自带 to-mime 的档），9 → 10。
+ok $cap.value<kinds>.elems == 10, 'capabilities 报送 kind';
 ok $cap.value<ops>.first({ $_ eq 'capabilities' }).defined,
     'capabilities 在 ops 清单里';
 

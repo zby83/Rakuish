@@ -2,8 +2,9 @@
 
 - **日期**：2026-11-24
 - **对象**：`Rakuish::Display` / `Result::Renderer` / `Session.render` / `Kernel::Notebook`
-- **状态**：**草案（Proposed）——未实施，待评审**
-  本文只定义协议与边界，**不改任何现行行为**；落地前先改 SPEC 再动代码。
+- **状态**：**P1 已实施（0.124.0）**；P2/P3 仍为草案，见 §6。
+  P1 落地条款：SPEC V-326…V-330；回归见 `t/80`。
+  本文其余部分仍是 P2/P3 的设计依据，未实施部分不得当成现行契约。
 - **输入**：[`REVIEW-VS-IPYTHON-2026-11-24.md`](REVIEW-VS-IPYTHON-2026-11-24.md) §3.1 / §5.2
   （「没有对象级显示协议」是对标 IPython 差距里杠杆最高的一处）
 - **相关**：[ADR-0016](ADR-0016-display-bundle.md)（Bundle 与格式协商）、
@@ -133,6 +134,21 @@ notebook 桥据此决定发 `execute_result`、`display_data` 还是只发 strea
   对象自己产出的 MIME 不改变进程能力（那两个字段描述内核，不描述某个值）。
 - notebook 的 `kernel_info` 增 `supported_mime`；前端可传 `accept`（P2）。
 
+### 2.6 P1 的落地形态（0.124.0）
+
+- **`display()` 返回哨兵** `Rakuish::Display::Shown`：`Session` 的 `!remember` /
+  `render` / `bundle-from` 三处统一忽略。Raku 没有 `None`，返回 `Nil` 会把
+  `_` 顶掉（与 V-321 同一条原则）。
+- **收集而非流式**：`Session.add-display` / `take-displays`；`Eval::Server` 把
+  `displays` 塞进结果帧的 `display` 哈希；`Proxy` 原样装进 `Result.bundle`；
+  `Kernel::Notebook` 透传；Jupyter 桥在 `execute_result` **之前**逐条发
+  `display_data`。代价是 stdout 与 display 的交错是近似的（P2 若要真流式，
+  再走 chunk 帧那条路）。
+- **额外 MIME**：`Bundle.%.extra-mime`，`available` / `has` / `pick` / `render` /
+  `to-mime` 五处口径一致；`application/json` 仍是「真的能序列化才提供」。
+- **终端降级**：`HTML` 去标签（先剥 script/style、再解实体、压空白）、
+  `Markdown` 原文、`JSON` 展开；终端只显示 `text`，永不打印二进制。
+
 ## 3. 为什么不是一个全局 MIME 注册表
 
 备选方案是 `Display.register-mime('image/svg+xml', &renderer)` 之类的进程级注册表。否决：
@@ -183,41 +199,55 @@ notebook 桥据此决定发 `execute_result`、`display_data` 还是只发 strea
 
 | 阶段 | 内容 | 验收 |
 |---|---|---|
-| **P1**（一个版本） | `to-mime` 鸭子类型；`Bundle.bundle-from` 优先探测；`display()` + `HTML`/`Markdown`/`JSON`；`text/plain` 兜底 | 自定义类实现 `to-mime` 后，TTY 与 notebook 都能显示；`display()` 可在 cell 中间输出且不占 `Out[n]` |
-| **P2** | `SVG` / `Latex`；大小上限；`image/svg+xml` / `text/latex` 进 MIME 阶梯；notebook `display_data`；`kernel_info.supported_mime` | notebook 里一张 SVG 能渲染、TTY 只显示摘要；超限截断有 `truncated` 标记 |
+| **P1**（0.124.0） | `to-mime` 鸭子类型；`bundle-from` 优先探测；`display()` + `HTML`/`Markdown`/`JSON`；`text/plain` 兜底；额外 MIME 透传；notebook 一格多条 `display_data` | **已实施**：`t/80` 41 条；`display()` 不占 `Out[n]`、不改 `_`；notebook `displays` 与 `execute_result` 分离 |
+| **P2** | `SVG` / `Latex`；大小上限；`image/svg+xml` / `text/latex` 的终端降级；`kernel_info.supported_mime` | notebook 里一张 SVG 能渲染、TTY 只显示摘要；超限截断有 `truncated` 标记 |
 | **P3** | `PNG`（base64）；`display(:id)` → `update_display_data`；`application/javascript` | 同一 id 的进度条能原地更新；终端不打印二进制 |
 
 建议 **P1 单独一个 ADR 落地版本**，不要与 P2/P3 合并评审 —— P1 已经能覆盖 80% 的用例，
 且它是唯一会动 `bundle-from` 分派顺序的一步。
 
-## 7. 验收（提案）
+## 7. 验收（P1 已实现）
 
-新增 `t/80-display-protocol.t`（编号待定）：
+`t/80-display-protocol.t`（41 条）：
 
-1. 自定义类实现 `to-mime` → `bundle-from` 优先用它；不再落 `.Str`。
-2. `to-mime` 抛异常 → 降级 `text/plain` + warning，**不抛**（V-324 的延伸）。
-3. `to-mime` 返回未知 MIME → 忽略该档，不报错；`formats` 不列它。
-4. `display($v)` 在 TTY：写 stdout、不占 `Out[n]`、不改 `_`。
-5. `display($v)` 在 notebook：`display_data`，且 cell 末尾的值仍是 `execute_result`。
-6. 各包装类型的终端降级：SVG 摘要、PNG 不打印 base64、HTML 去标签。
-7. 大小上限：超限截断 + `meta.truncated`。
-8. `capabilities.formats` 与实际产出一致（负向断言：不谎称）。
-9. 旧路径回归：`t/38` / `t/65` 全绿，TTY 字节数与 0.123.0 一致（无 `to-mime` 的值）。
+1. 自定义类实现 `to-mime` → `bundle-from` 优先用它；不再落 `.Str`。**已实现**
+2. `to-mime` 抛异常 → 降级到 `.Str`，**不抛**（V-324 的延伸）。**已实现**
+3. 额外 MIME（svg / latex …）**原样透传**：`available` / `has` / `pick` /
+   `render` / `to-mime` 五处一致；P1 不定义它的终端渲染（P2 再定）。**已实现**
+4. `display($v)` 在 TTY：写 stdout、不产生 `Out[n]` 条目、不改 `_`。**已实现**
+5. `display($v)` 在 notebook：随结果帧收集成 `displays`，桥按序发
+   `display_data`；cell 末尾的值仍是 `execute_result`。**已实现**
+   （P1 是「执行后转发」，不是执行中流式；顺序对流/结果的交错是近似的。）
+6. 各包装类型的终端降级：HTML 去标签、Markdown 原文、JSON 展开。**已实现**
+7. SVG / PNG 专用包装的降级与大小上限 —— **P2**
+8. `capabilities.formats` 与实际产出一致（负向断言：不谎称）。**已实现**
+9. 旧路径回归：`t/38` / `t/65` 全绿；无 `to-mime` 的值 TTY 字节数不变。**已实现**
 
-## 8. 开放问题（评审要回答的）
+## 8. 开放问题
 
-1. **方法名**：`to-mime` 会不会与用户对象已有的同名方法冲突？现有 `Bundle.to-mime` 是唯一先例。
-   备选：`rakuish-mime`（更不可能撞名，但更丑）/ `display-mime`。
-2. **懒载荷**：`to-mime` 返回 Hash 会**立即**构造所有档位。大图 / 大表场景是否要允许
-   `to-mime` 返回 `Whatever`/闭包，由 Bundle 按需调用？这会引入"渲染有副作用"的风险。
-3. **TTY 多展示**：一个 cell 里 `display()` 三次，终端是分三段打印还是合并？建议分段（简单）。
-4. **PNG 的传输形态**：base64 字符串（Jupyter 要求）vs `Buf`（内部）。建议内部 `Buf`，
-   `to-mime` 出站时 base64；上限按 base64 前还是后算？
-5. **`display_id` 的语义**：只在 notebook 有效？TTY 上重复打印还是忽略？
-6. **`formats` 与 `mime` 的判定成本**：是否接受"为了如实报告而先序列化一次"
-   （当前 0.123.0 的 `to-mime` 已经这么做）？
-7. **HTML 的边界**：`text/html` 已经存在，但 `Result.render('html')` 仍抛异常
-   （`Renderer.rakumod:258`）；本 ADR 落地时要不要顺手统一"html 只在 Bundle 里有"？
+### 8.1 P1 已采用的默认（评审否决就改这里，再改实现）
+
+| # | 问题 | P1 的选择 | 理由 |
+|---|---|---|---|
+| 1 | 方法名 | **`to-mime`** | 与 `Bundle.to-mime` 同形；一个 Hash 比一 MIME 一方法更 Raku |
+| 2 | 懒载荷 | **不做**（eager Hash） | 先保证「渲染纯函数」；要懒载荷需先定义"渲染可有副作用"的语义 |
+| 3 | TTY 多展示 | **逐次写 stdout**（天然分段） | 与 `say` 同一条通道，顺序自然正确 |
+| 4 | PNG 形态 | **P3 再定** | 不进 P1 范围 |
+| 5 | `display(:id)` | **接受但忽略** | 为 P3 的 `update_display_data` 留签名 |
+| 6 | `formats` 判定成本 | **接受序列化一次** | 只影响 `present` / `to-hash`，TTY 路径不经过 |
+| 7 | `Result.render('html')` | **不动**（html 只在 Bundle） | 统一它属于 P2，避免 P1 扩大面 |
+
+### 8.2 仍需评审回答
+
+1. **冲突风险**：`to-mime` 会不会撞上用户对象已有的同名方法？要不要提供
+   `rakuish-mime` 作为别名（先查 `to-mime`，再查别名）？
+2. **懒载荷**（P2 再议）：大图 / 大表是否允许返回闭包，由 Bundle 按需调用？
+3. **`display_id` 语义**（P3）：只在 notebook 有效？TTY 上重复打印还是忽略？
+4. **`formats` 的判定成本**：现在是"如实报告所以先序列化一次"；
+   如果 Table 很大，`present(:format<text>)` 会多付一次 JSON 序列化。
+   要不要把 `formats` 改成惰性字段？
+5. **HTML 的边界**：`text/html` 已经存在，但 `Result.render('html')` 仍抛异常
+   （`Renderer.rakumod:258`）；P2 要不要统一成"html 只在 Bundle 里有"？
 
 ## 9. 与现有文档的关系
 

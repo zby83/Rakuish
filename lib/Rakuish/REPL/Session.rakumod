@@ -20,6 +20,7 @@ use Rakuish::Sys;
 use Rakuish::Sys::Term;   # 0.98.2：stdout-is-console（Windows NUL 误判修正）
 use Rakuish::Result;
 use Rakuish::Command;
+use Rakuish::Display;          # 0.124.0：Bundle / Shown / bundle-of（ADR-0048）
 use Rakuish::DSL;
 use Rakuish::Data::Table;
 use Rakuish::Data::Stream;
@@ -146,6 +147,13 @@ has Bool $!log-on = False;
 has Str  $!log-path = '';
 has Int  $!log-seq = 0;
 has @!log-lines;
+
+# 0.124.0 / ADR-0048 P1：`display()` 的两条路。
+#   · want-display 为真（notebook）：把展示收集进 @!displays，随结果帧交给前端；
+#   · 为假（TTY / 管道 / 脚本）：直接写 stdout，立即可见。
+# 收集后必须由 result-frame 取走（take-displays），否则会跨格泄漏。
+has Bool $.want-display is rw = False;
+has @!displays;
 
 # ── 求值器内部状态 ───────────────────────────────────────────────────
 has Str $.accum is rw = '';      # 兼容旧字段；不再用于整份重 EVAL
@@ -978,6 +986,9 @@ method !collect-uses(Str $code --> List) {
 method !remember(Result $r --> Nil) {
     return unless $r.ok;
     return if $r.op eq 'more' || $r.op eq 'exit' || $r.op eq 'skip';
+    # 0.124.0 / ADR-0048：`display($v)` 返回哨兵 —— 它已经自己输出过内容，
+    # 不能顶掉 `_`（与 V-321 内省同一条原则）。
+    return if $r.value ~~ Rakuish::Display::Shown;
     @!out.push($r.value);
     @!out.shift while @!out.elems > 1000;
     Nil
@@ -1783,6 +1794,22 @@ method set-code-stream(Bool $on --> Nil) {
     Nil
 }
 
+# 0.124.0 / ADR-0048 P1：`display()` 的收集端。
+# `want-display` 由前端每格下发（notebook 为真）；收集的 bundle 必须由
+# `take-displays` 在结果帧里取走，否则会跨格泄漏。
+method set-display(Bool $on --> Nil) { $!want-display = $on; Nil }
+
+method add-display(%bundle --> Nil) {
+    @!displays.push(%bundle);
+    Nil
+}
+
+method take-displays(--> List) {
+    my @d = @!displays.List;
+    @!displays = ();
+    @d.List;
+}
+
 # 把一块输出交给「能看到用户的那一层」：引擎用协议帧，进程内直接打印。
 # 两边都不在（测试 / 管道）时静默丢弃 —— 调用方只有在 stream-out 时才走这里。
 method !emit-chunk(Str $ch, Str $text --> Nil) {
@@ -1875,6 +1902,10 @@ method render(Result $r --> Str) {
         elsif $v ~~ IO::Path {
             # cd / pwd 等单路径结果
             @lines.push($v.Str);
+        }
+        elsif $v ~~ Rakuish::Display::Shown {
+            # 0.124.0 / ADR-0048：display() 的哨兵。内容已在调用时写进 out，
+            # 这里不再套 `Out[n] =`（否则一格会显示两遍）。
         }
         else {
             @lines.push(paint("Out[{$!index}] =", %CLR<dim>, self!color-on)

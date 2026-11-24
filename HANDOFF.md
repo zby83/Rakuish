@@ -1,12 +1,12 @@
 # Rakuish 交接文档
 
-- **版本**：`0.123.0`（API v3）
+- **版本**：`0.124.0`（API v3）
 - **日期**：2026-11-23
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → ~~ADR-0002（Agent 服务，**已撤销**）~~ → [`docs/ADR-0019-local-full-privilege-shell.md`](docs/ADR-0019-local-full-privilege-shell.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
 
 > **Arrow 数据通路另有一份交接**：[`docs/HANDOFF-2026-11-24-arrow.md`](docs/HANDOFF-2026-11-24-arrow.md)
-> —— 跨 Rakuish / DB::DuckDB / Duckula 三仓库的分层、已落地版本（0.123.0 / 1.3.1 / 0.36.2）、
+> —— 跨 Rakuish / DB::DuckDB / Duckula 三仓库的分层、已落地版本（0.124.0 / 1.3.1 / 0.36.2）、
 > 以及唯一遗留的「C data 逐层读」旁路（含改法、验收标准、坑）。接了 Arrow 相关任务先读它。
 
 ---
@@ -35,8 +35,8 @@ raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # Linux / WSL 全套（首选入口）
 bash tools/ci.sh             # 平台无关 CI 入口 → tmp/ci-report.txt
 zef install . --force-install
-rakuish --version            # 0.123.0
-git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.123.0
+rakuish --version            # 0.124.0
+git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.124.0
 ```
 
 无 TTY 的构建机：`Terminal::API` 上游测试会中断 `zef install .`，按
@@ -44,14 +44,14 @@ git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.123.0
 
 | 项 | 当前值 |
 |---|---|
-| Windows 测试 | 75 个文件 / 3351 条断言（t/43 在该平台 skip 12 条，t/56 / t/59 整段 skip；`prove6` 在**去掉 Git `usr/bin` 的 PATH** 上也复跑过，防夹具依赖 Git 自带 exe） |
-| Linux 测试 | WSL `bash tools/run-all.sh` 75 文件 / 3351 条断言，`not ok` = 0、问题总数 0（t/56 / t/59 真 PTY 全绿） |
+| Windows 测试 | 76 个文件 / 3392 条断言（t/43 在该平台 skip 12 条，t/56 / t/59 整段 skip；`prove6` 在**去掉 Git `usr/bin` 的 PATH** 上也复跑过，防夹具依赖 Git 自带 exe） |
+| Linux 测试 | WSL `bash tools/run-all.sh` 76 文件 / 3392 条断言，`not ok` = 0、问题总数 0（t/56 / t/59 真 PTY 全绿） |
 | `META6.api` | 3 |
 | 模块 provides | 45 |
 | 入口 | `bin/rakuish`（唯一） |
 | 可选依赖 | `DB::DuckDB:ver<1.2.2+>`（依赖 `Alien::Libduckdb:ver<1.2.1+>`）、`DB::SQLite` |
 | 核心依赖 | `JSON::Fast`、`Terminal::LineEditor`、`Terminal::API` |
-| 最新 tag | `v0.123.0`（V-319…V-325 / 对标 IPython 的 P0 修复：①前奏里 `%STATE` 别名先于声明，修掉「`my $n` + 引用它的 sub」锁死会话；②纯声明格不占 `Out[n]` / 不进 `_`；③内省（`名字?`）不再记账、不改 `_`；④绑定 `In[n]` 为输入历史，In/Out 补全各按自己的长度；⑤`display` 描述值、`out` 描述 stdout，notebook 不再丢 `say "hi"; 42` 的 42；⑥不可 JSON 化的值降级、不再打死引擎；⑦README 哈希示例与 `tools/install.sh` 订正。逐条见 SPEC §3.58 与 `t/79`） |
+| 最新 tag | `v0.124.0`（V-326…V-330 / ADR-0048 P1 显示协议：值实现 `method to-mime(--> Hash)` 即可自带 MIME，优先于内置识别、失败静默降级；`display($v)` 可在同一格多次输出，终端立即显示降级文本、不产生 `Out[n]`、不改 `_`，notebook 收集成 `display_data`；新增 `HTML`/`Markdown`/`JSON` 包装；svg/latex 等额外 MIME 原样透传。`t/80` 41 条） |
 | CI | `tools/ci.sh` 双平台实测；**云端自动触发未启用**（`docs/CI.md`） |
 
 **安装时如果 precomp 或 `rakuish.exe` 被锁**：先结束残留 `rakuish` / `rakudo`

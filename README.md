@@ -44,7 +44,7 @@ TTY 后台作业 API 见 [`docs/ADR-0031-job-control-api.md`](docs/ADR-0031-job-
 > **最新复核见 [`docs/AUDIT-2026-11-18.md`](docs/AUDIT-2026-11-18.md)**（真机 + SPEC 审计，0.101.1 / 0.101.2；前次为 [`docs/AUDIT-2026-11-17.md`](docs/AUDIT-2026-11-17.md)），
 > **完整使用手册见 [`docs/MANUAL.md`](docs/MANUAL.md)**。
 
-当前版本：**`0.123.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.124.0`**（以 `META6.json` 为准，`api = 3`）。
 本地复核：`bash tools/ci.sh`（套件 + 真终端两层，报告 `tmp/ci-report.txt`）；
 云端 CI 自动触发未启用，见 [`docs/CI.md`](docs/CI.md)。
 
@@ -259,6 +259,20 @@ prompt 每行显示 `时间 · cwd · git 分支 · 格号 · 上格耗时 · �
 `config set` 即时生效：`color auto|on|off`、`clock on|off`、`timing on|off`、
 `git on|off`、`prompt-style full|compact|plain`、`banner on|off`；
 环境变量 `NO_COLOR` 强制关色、`FORCE_COLOR=1` 强制开。
+
+**额外输出与对象级 MIME（0.124 / ADR-0048）**：`display($v)` 可以在同一格里
+多次输出；终端立即显示降级文本、**不产生 `Out[n]`、不改 `_`**，notebook 里走
+`display_data`。`HTML` / `Markdown` / `JSON` 是内置包装；任何类型实现
+`method to-mime(--> Hash)` 就能自带渲染（SVG / LaTeX 之类原样透传给前端）：
+
+```raku
+display(HTML.new('<b>hi</b>'))
+class Chart { method to-mime(--> Hash) { %('image/svg+xml' => '<svg/>') } }
+Chart.new
+```
+
+边界见 ADR-0048：P1 是协议 + 三种包装；SVG/PNG 的专用包装、大小上限、
+`update_display_data` 在 P2/P3。
 
 `--help` / `--version` 是**启动参数**，要在 shell 里跟在 `rakuish` 后面；
 在提示符里敲 `--help` 会被当成 Raku 的 `--` 运算符（入口会给一句提示）。

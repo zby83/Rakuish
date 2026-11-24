@@ -167,6 +167,22 @@ class RakuishKernel(Kernel):
         except Exception:  # noqa: BLE001 - iopub may already be gone
             pass
 
+    def _mime_payload(self, display: dict) -> dict:
+        """Wire 的 bundle → Jupyter 的 data 字典。
+
+        ``application/json`` 在线上是 JSON *字符串*，Jupyter 要解码后的对象；
+        解不开就保留字符串（丢一档比整条消息坏掉好）。
+        """
+        data = dict(display.get("mime") or {})
+        raw_json = data.get("application/json")
+        if isinstance(raw_json, str):
+            try:
+                data["application/json"] = json.loads(raw_json)
+            except (ValueError, TypeError):
+                pass
+        data.setdefault("text/plain", display.get("content") or "")
+        return data
+
     # ── ipykernel hooks ────────────────────────────────────────────────
     def do_execute(
         self,
@@ -208,15 +224,20 @@ class RakuishKernel(Kernel):
         #   error —— 走下面的 error 消息，不发 execute_result
         # 老引擎没有这个键，按旧行为处理。
         source = str(meta.get("source") or "")
-        data = dict(display.get("mime") or {})
-        # Wire format carries JSON as text; Jupyter wants a decoded value.
-        raw_json = data.get("application/json")
-        if isinstance(raw_json, str):
-            try:
-                data["application/json"] = json.loads(raw_json)
-            except (ValueError, TypeError):
-                pass  # leave the string; still better than dropping the MIME
-        data.setdefault("text/plain", display.get("content") or "")
+        data = self._mime_payload(display)
+
+        # 0.124.0 / ADR-0048 P1：一格里的 `display()`。引擎按调用顺序收集，
+        # 这里按序发 display_data；cell 末尾的值仍是下面的 execute_result。
+        for item in display.get("displays") or []:
+            if not isinstance(item, dict):
+                continue
+            payload = self._mime_payload(item)
+            if any(str(value).strip() for value in payload.values()):
+                self.send_response(
+                    self.iopub_socket,
+                    "display_data",
+                    {"data": payload, "metadata": {}},
+                )
 
         # An empty cell (e.g. `cd`) has no display payload — don't draw a blank box.
         if source not in ("out", "error") and any(

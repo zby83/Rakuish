@@ -45,18 +45,28 @@ class Bundle is export {
     has Str $.html = '';            # 0.110.0：text/html（同样 '' = 不提供）
     has     @.json;                 # 空表示不提供（结构化内容，不是 Result 外壳）
     has     %.meta;                 # kind / ok / code / op / rows / truncated
+    # 0.124.0 / ADR-0048 P1：对象 `to-mime` 带来的**额外** MIME 档（svg /
+    # latex / png …）。P1 只定义透传与终端降级，渲染交给前端。
+    has     %.extra-mime;
     # 0.123.0 / V-324：JSON 档是否**真的**可序列化，算一次记住。
     # 不能只看 `@!json.elems` —— Complex / Sub / 自定义对象会在 to-json 时抛。
     has Str  $!json-cached;
     has Bool $!json-done = False;
 
     method !json-text(--> Str) {
-        return $!json-cached if $!json-done;
-        $!json-done = True;
-        return '' unless @!json.elems;
-        my $j = try { to-json(@!json.Array, :!pretty) };
-        $!json-cached = $j.defined ?? $j !! '';
-        $!json-cached;
+        # 0.124.0：每个出口都必须落缓存。之前空 json 只置 done、不置值，
+        # 第二次调用会读到未初始化的 Str（`available` 一次 + `to-mime` 一次
+        # 就必现，notebook 侧表现为一条 warning）。
+        unless $!json-done {
+            $!json-done = True;
+            my Str $s = '';
+            if @!json.elems {
+                my $j = try { to-json(@!json.Array, :!pretty) };
+                $s = $j.defined ?? $j.Str !! '';
+            }
+            $!json-cached = $s;
+        }
+        $!json-cached.defined ?? $!json-cached !! '';
     }
 
     method available(--> List) {
@@ -64,11 +74,20 @@ class Bundle is export {
         @a.push('markdown') if $!markdown.chars;
         @a.push('html')     if $!html.chars;
         @a.push('json')     if self!json-text.chars;
+        # 额外 MIME 按名字排序，去重（text/plain 等已知档不重复列）。
+        my %seen = @a.map({ $_ => True });
+        for %!extra-mime.keys.sort -> $k {
+            my Str $key = $k.Str;
+            next if %seen{$key}:exists;
+            %seen{$key} = True;
+            @a.push($key);
+        }
         @a.List;
     }
 
     method has(Str $fmt --> Bool) {
         my Str $f = $fmt.lc;
+        return True                     if %!extra-mime{$f}:exists;
         return $!markdown.chars     > 0 if $f eq 'markdown' || $f eq 'md';
         return $!html.chars         > 0 if $f eq 'html';
         return self!json-text.chars > 0 if $f eq 'json';
@@ -81,6 +100,7 @@ class Bundle is export {
     method pick(@accepts --> Str) {
         for @accepts -> $want {
             my Str $f = $want.Str.lc;
+            return $f if %!extra-mime{$f}:exists;
             return 'markdown' if ($f eq 'markdown' || $f eq 'md') && $!markdown.chars;
             return 'html'     if $f eq 'html' && $!html.chars;
             return 'json'     if $f eq 'json' && self!json-text.chars;
@@ -91,6 +111,7 @@ class Bundle is export {
 
     method render(Str $fmt = 'text' --> Str) {
         my Str $f = $fmt.lc;
+        return %!extra-mime{$f} if %!extra-mime{$f}:exists;
         return $!markdown if ($f eq 'markdown' || $f eq 'md') && $!markdown.chars;
         return $!html     if $f eq 'html' && $!html.chars;
         if $f eq 'json' {
@@ -118,6 +139,11 @@ class Bundle is export {
         # emit，把引擎进程打死（notebook 侧表现为「引擎已重启」）。
         my Str $j = self!json-text;
         %m{'application/json'} = $j if $j.chars;
+        # 对象带来的额外档（ADR-0048）。同名以额外档为准：那是值的作者
+        # 明确声明的表示，比内置识别更权威。
+        for %!extra-mime.kv -> $k, $v {
+            %m{$k.Str} = $v.Str;
+        }
         %m;
     }
 
@@ -139,10 +165,64 @@ class Bundle is export {
     }
 }
 
+# ── `display()` 的返回值哨兵 ─────────────────────────────────────────
+# ADR-0048 §2.2：`display($v)` 是**语句**，不是值。Raku 没有 None，而
+# 返回 `Nil` 会让 `!remember` 把 `_` 改成 Nil（V-321 同一条原则：只读动作
+# 不该改结果历史）。所以返回一个可识别的哨兵，由 Session 的 remember /
+# render / bundle 三处统一忽略。
+class Shown is export {
+    has Str $.kind = 'display';
+}
+
+# ── 对象自带 MIME（ADR-0048 P1）──────────────────────────────────────
+# 协议：值实现 `method to-mime(--> Hash)`，返回 MIME => payload。
+# 优先级高于内置类型分派；`text/plain` 缺失时用 `.Str` 兜底。
+# 抛异常 = 没有富表示，静默降级 —— 展示层任何情况下都不该把调用方带走。
+my sub bundle-from-mime($v, %m, :%meta --> Bundle) {
+    my Str $text = (%m<text/plain> // '').Str;
+    my Str $md   = (%m<text/markdown> // '').Str;
+    my Str $html = (%m<text/html> // '').Str;
+
+    my @json;
+    if %m<application/json>:exists {
+        my $raw = %m<application/json>;
+        # 契约是「序列化后的字符串」；也容忍直接给结构化值。
+        my $parsed = try { $raw ~~ Str ?? from-json($raw) !! $raw };
+        if $parsed.defined {
+            @json = $parsed ~~ Positional ?? $parsed.List !! ($parsed,);
+        }
+        # 解析失败 = 不提供 json 档（V-324 的原则：不伪装成功）。
+    }
+
+    my %extra;
+    for %m.keys -> $k {
+        my Str $key = $k.Str;
+        next if $key eq 'text/plain' || $key eq 'text/markdown'
+             || $key eq 'text/html' || $key eq 'application/json';
+        %extra{$key} = %m{$k}.Str;
+    }
+
+    unless $text.chars {
+        my $s = try { $v.Str };
+        $text = $s.defined ?? $s.Str !! '';
+    }
+    # 只有富 MIME、没有文本表示的怪对象：给一句可读摘要，TTY 不至于空白。
+    unless $text.chars {
+        $text = %extra.keys.sort.map({ "[$_]" }).join(' ');
+    }
+
+    my %mm = %meta,
+             kind   => 'mime',
+             source => (%meta<source> // 'value'),
+             mime   => %m.keys.map(*.Str).sort.List;
+    Bundle.new(:$text, :markdown($md), :html($html), :@json,
+               :extra-mime(%extra), :meta(%mm));
+}
+
 # ── 从 Result 构建 ───────────────────────────────────────────────────
 # `:$max-rows` 只影响表格类内容（与 Table 的约定一致）。
-our sub bundle-from(Result $r, Int :$max-rows = 200 --> Bundle) is export {
-    my %meta = ok => $r.ok, code => $r.code;
+our sub bundle-from(Result $r, Int :$max-rows = 200, :%seed --> Bundle) is export {
+    my %meta = %seed, ok => $r.ok, code => $r.code;
     %meta<op> = $r.op if $r.op.chars;
 
     # ① 失败：错误信息就是全部内容。不给 markdown / json —— 没有内容可结构化。
@@ -172,9 +252,24 @@ our sub bundle-from(Result $r, Int :$max-rows = 200 --> Bundle) is export {
         return Bundle.new(:text(''), :meta(%(%meta, kind => 'empty',
                                                  source => 'empty')));
     }
-    %meta<source> = 'value';
+    # seed 里可以带 source（`display()` 传 'display'）；值分支只在没指定时补默认。
+    %meta<source> //= 'value';
 
     my $v = $r.value;
+
+    # 0.124.0 / ADR-0048 P1：`display()` 的返回值不是结果，别渲染成
+    # `Out[n] = Shown<...>`。它已经在自己调用时输出过内容了。
+    return Bundle.new(:text(''), :meta(%(%meta, kind => 'empty', source => 'display')))
+        if $v ~~ Shown;
+
+    # 值自己声明了 MIME 就用它，优先于下面所有内置识别。
+    # junction 必须先排除：`$v.defined` / `.can` / 方法调用都会 autothread。
+    if !($v.WHAT === Junction) && $v.defined && $v.can('to-mime') {
+        my $m = try { $v.to-mime };
+        if $m.defined && $m ~~ Hash && $m.elems {
+            return bundle-from-mime($v, %($m), :%meta);
+        }
+    }
 
     # ③-0 流（0.91.0）：先物化成 Table，再走同一条表格渲染 —— 展示层只有
     # 一套排版，不因为「管道」多出第二种表格。
@@ -270,17 +365,25 @@ our sub bundle-from(Result $r, Int :$max-rows = 200 --> Bundle) is export {
     Bundle.new(:text($v.Str), :meta(%(%meta, kind => 'empty', source => 'empty')));
 }
 
+# 0.124.0 / ADR-0048 P1：`display($v)` 用这个入口。与 `bundle-from` 共用
+# 同一条渲染链（鸭子类型 → 内置识别 → 标量降级），不另写第二套。
+our sub bundle-of($v, Int :$max-rows = 200, :%meta --> Bundle) is export {
+    bundle-from(Result.new(:ok, :op<eval>, :value($v)),
+                :$max-rows, :seed(%meta));
+}
+
 # 能力矩阵：给 `capabilities` / 文档生成用。不要把「想做的」写进来，
 # 只列**真的能用**的。
 our sub capabilities(--> Hash) is export {
     %(
         formats => FORMATS.List,
-        kinds   => < error text table records paths rows record scalar empty >.List,
+        kinds   => < error text table records paths rows record scalar empty mime >.List,
         notes   => %(
             markdown => '表格类内容（table / records）原生提供；其余降级为 text',
             html     => '表格 / 列表 / 文本块都是真标签（0.110.0）；错误与标量给 <pre>',
             json     => '结构化内容本身（不是 Result 外壳）；标量为单元素数组',
             text     => '必有，零 ANSI，任何前端都能显示',
+            mime     => '对象自带 to-mime 的额外档（svg / latex …）；0.124.0 起透传',
         ),
     );
 }

@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.123.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.124.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -2840,6 +2840,46 @@ open-data('x.arrow')
 
 ---
 
+## 3.59 显示协议 P1：对象级 MIME 与 `display()`（V-326…V-330，0.124.0 / ADR-0048）
+
+> 输入：ADR-0048（P1 范围）。目标是把显示从「Session 里的九个分支」换成
+> 「值自己声明的 MIME 包」，同时不改变旧值的内置识别与 TTY 字节数。
+
+**V-326**：**`to-mime` 鸭子类型**。任意值实现 `method to-mime(--> Hash)` 即可
+声明自己的 MIME 档（`MIME => payload`）。分派顺序：**`to-mime` 优先**于内置识别
+（Table / 记录集 / 路径 / Hash / 标量）；`to-mime` 抛异常或返回非 Hash 时
+**静默降级**到内置识别（展示层不得把异常带到 `Eval::Server.emit`）。
+`text/plain` 缺失时用值的 `.Str` 兜底；连 `.Str` 都没有时用
+`[mime]` 摘要占位，保证 TTY 不空白。junction 必须排除在探测之外
+（`.defined` / `.can` / 方法调用都会 autothread）。
+
+**V-327**：**额外 MIME 透传**。`Bundle` 新增 `%.extra-mime`；`available` /
+`has` / `pick` / `render` / `to-mime` 五处对额外档口径一致：能取到、能协商、
+能列出。`application/json` 仍是「可序列化才提供」——解析失败不列该档
+（V-324 的原则不因多档而放宽）。
+
+**V-328**：**`display($value)`**。语义是语句，不是值：
+- TTY / 管道 / 脚本：立即把 bundle 的 `text` 写 stdout（终端降级），
+  不产生 `Out[n]` 条目、不改变 `_`；
+- notebook（`want-display` 为真）：把 `Bundle.to-hash(:mime)` 收集进会话，
+  随结果帧交给前端，由前端发 `display_data`；
+- 返回值是哨兵 `Rakuish::Display::Shown`。`Session` 的 `!remember` / `render` /
+  `bundle-from` 三处统一忽略它 —— 因为 Raku 没有 `None`，返回 `Nil` 会把 `_`
+  改成 Nil（V-321 同一条原则）。
+- `:$id` 为 P3 的 `update_display_data` 预留，P1 忽略。
+
+**V-329**：**包装类型**：`HTML` / `Markdown` / `JSON`（`Rakuish::DSL` 导出）。
+`HTML` 同时给 `text/html` 与去标签的 `text/plain`；`Markdown` 给
+`text/markdown` + 原文 `text/plain`；`JSON` 给紧凑 `application/json` 与展开的
+`text/plain`。终端只显示降级文本，不打印标签 / 不打印二进制。
+
+**V-330**：**notebook 一次执行可带多条展示**。引擎结果帧的 `display` 可含
+`displays`（按调用顺序）；`Kernel::Notebook` 原样透传；Jupyter 桥在
+`execute_result` 之前逐条发 `display_data`。cell 末尾的值仍是 `execute_result`，
+`display()` 不冒充结果。没有 `displays` 键时旧前端行为完全不变。
+
+---
+
 ## 4. Sys API（V-20x）
 
 **V-201**：路径一律 `IO::Path`，不自建 `Platform::Path`。
@@ -3027,4 +3067,7 @@ try-op / timed / help / recent`。
   纯声明格不占格号且不渲染、内省不记账不改 `_`、`In[n]` 绑定与 In/Out 补全长度分叉、
   display 的 `source` 与 out/value 分工、不可 JSON 化值的降级（`Complex` / 自定义类）、
   README 与 `tools/install.sh` 的静态一致性。
+- `t/80`：显示协议 P1（V-326…V-330）：`to-mime` 优先级与失败降级、额外 MIME
+  五处口径一致、HTML/Markdown/JSON 包装与终端降级、`display()` 不产生 Out[n]
+  且不改 `_`、notebook 一格多条 display 与 execute_result 分离。
 - 每个条款有对应断言；正向（必须含 Y）与反向（不得含 X）成对出现。

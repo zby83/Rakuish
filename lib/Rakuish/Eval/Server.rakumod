@@ -60,7 +60,7 @@ my sub read-msg(--> Hash) {
 # markdown / json），而 TTY 只要 `text`。默认不算是为了不让普通格多付一次
 # markdown/json 的计算与传输 —— 同一格在 TTY 下的字节数与 0.108 完全一致。
 my sub result-frame($session, $r, Str $line, Str $text, Duration $dt,
-                    Bool :$with-display = False --> Hash) {
+                    Bool :$with-display = False, :@displays --> Hash) {
     my %f = (
         seq        => $*SEQ,
         event      => 'result',
@@ -103,6 +103,9 @@ my sub result-frame($session, $r, Str $line, Str $text, Duration $dt,
                 content => ($r.err.chars ?? $r.err !! ''),
                 meta    => %( kind => 'error', source => 'error' ),
             );
+        # 0.124.0 / ADR-0048 P1：一格里的 `display()` 调用。前端按序发
+        # `display_data`；空列表不占键（旧前端完全不受影响）。
+        %f<display><displays> = @displays.List if @displays.elems;
     }
     %f;
 }
@@ -235,6 +238,9 @@ sub serve-engine(--> Nil) is export {
                 # 0.90.0：要不要边跑边出由父进程决定（只有它知道 stdout 是不是终端）。
                 $session.set-stream-out(?(%msg<stream> // False))
                     if %msg<stream>:exists;
+                # 0.124.0 / ADR-0048 P1：notebook 要 display() 的富输出；
+                # TTY / 管道保持 False（display() 直接写 stdout）。
+                $session.set-display(?(%msg<display> // False));
                 my Str $line = (%msg<line> // '').Str;
                 my Instant $t0 = now;
                 my $r = $session.eval-line($line);
@@ -243,7 +249,10 @@ sub serve-engine(--> Nil) is export {
                 my Str $text = $session.render($r);
                 # 会话日志要在能同时看到「输入 + Result + 渲染文本」的地方写。
                 $session.log-line($line, $r, $text);
+                # 收集的 display() 必须取走（成功 / 失败 / 超时都一样）。
+                my @displays = $session.take-displays;
                 emit result-frame($session, $r, $line, $text, $dt,
+                                  :@displays,
                                   :with-display(?(%msg<display> // False)));
             }
             when 'complete' {

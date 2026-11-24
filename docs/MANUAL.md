@@ -258,6 +258,38 @@ Out[1]
 In[1]                              # 上一条输入（字符串）
 ```
 
+### `display()` 与富输出（0.124 / ADR-0048）
+
+`display($v)` 是「额外输出」：同一格可以调用多次。终端立即显示降级文本，
+notebook 里走 `display_data`；**不产生 `Out[n]`、不改 `_`**（它不是结果）。
+
+```raku
+display(HTML.new('<b>重要</b>'))
+display(Markdown.new("# 标题\n正文"))
+display(JSON.new({ a => 1 }))
+```
+
+任何类型都可以自己声明怎么显示（鸭子类型）：
+
+```raku
+class Chart {
+    method to-mime(--> Hash) {
+        %( 'image/svg+xml' => '<svg>…</svg>', 'text/plain' => '[chart]' )
+    }
+}
+Chart.new
+```
+
+规则：
+
+- `to-mime` 优先于内置识别；它抛异常 = 没有富表示，降级到 `.Str`，**不会崩**。
+- 除 text/markdown/html/json 外的 MIME（svg / latex / png …）原样透传给前端；
+  P1 只保证 `text/plain` 的终端降级，各档降级与大小上限见 P2。
+- `HTML` 的终端降级是去标签文本；`JSON` 的终端降级是展开后的 JSON；
+  `Markdown` 终端就是原文。
+- 一次执行的多条 `display()` 在 notebook 里发多条 `display_data`；
+  cell 末尾的值仍是 `execute_result`。
+
 ### 多行输入与声明持久
 
 括号 / 引号未闭合时进入续行；空行提交。
