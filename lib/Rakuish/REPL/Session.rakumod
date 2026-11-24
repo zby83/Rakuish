@@ -923,48 +923,163 @@ method !pure-decl(Str $src --> Hash) {
 
     # 0.114.0：`our sub f {}` 也是顶层声明，但旧正则只认 `my`，于是它既
     # 进不了 @!decls（下一格看不见），又因为缺 `;` 连编译都过不去。
-    my $m = $t ~~ /^ [ ['my'|'our'] \s+ ]? [multi \s+]* (sub|class|role|grammar) \s+ (\S+) /;
+    # 0.125.0：扩展到 constant / enum / subset（S2c）。sub/class/role/grammar
+    # 路径保持不变（要求纯声明格）；新类型允许混合格 — 截断到结束位置存。
+    my $m = $t ~~ /^ [ ['my'|'our'] \s+ ]? [multi \s+]* (sub|class|role|grammar|constant|enum|subset) \s+ (\S+) /;
     return Nil unless $m;
     my Str $kind = ~$m[0];
     my Str $name = (~$m[1]).subst(/<[{;(]>.*$/, '');
     return Nil unless $name.chars;
-    my Int $open = $t.index('{');
-    return Nil unless $open.defined;
 
-    my @ch = $t.comb;
+    # ── sub/class/role/grammar：保持原逻辑（块查找 + tail 检查）──────
+    if $kind eq any(<sub class role grammar>) {
+        my Int $open = $t.index('{');
+        return Nil unless $open.defined;
+        my @ch = $t.comb;
+        my Int $n = @ch.elems;
+        my Str $quote = '';
+        my Bool $esc = False;
+        my Int $depth = 0;
+        my Int $i = $open;
+        my Int $close = -1;
+        while $i < $n {
+            my Str $c = @ch[$i];
+            if $quote ne '' {
+                if $quote eq '"' && $esc { $esc = False }
+                elsif $quote eq '"' && $c eq '\\' { $esc = True }
+                elsif $c eq $quote { $quote = '' }
+                $i++; next;
+            }
+            if $c eq q{'} || $c eq q{"} { $quote = $c; $i++; next }
+            if $c eq '#' {
+                while $i < $n && @ch[$i] ne "\n" { $i++ }
+                next;
+            }
+            if $c eq '{' { $depth++ }
+            elsif $c eq '}' {
+                $depth--;
+                if $depth == 0 { $close = $i; last }
+            }
+            $i++;
+        }
+        return Nil if $close < 0;
+        my Str $tail = $t.substr($close + 1).trim;
+        return Nil if $tail.chars && $tail ne ';';
+        return %( key => "{$kind}:{$name}", src => $t, :name($name),
+            is-type => ($kind eq 'class' || $kind eq 'role' || $kind eq 'grammar') );
+    }
+
+    # ── constant：到第一个顶层分号（或字符串结尾，constant 可不写分号）─
+    elsif $kind eq 'constant' {
+        my Int $end = self!find-top-level-semi($t);
+        $end = $t.chars - 1 if $end < 0;
+        my Str $src = $t.substr(0, $end + 1).trim;
+        $src ~= ';' unless $src.ends-with(';');
+        return %( key => "{$kind}:{$name}",
+            src => $src, :name($name), is-type => False );
+    }
+
+    # ── enum：到 > 或 {} 或顶层分号 ────────────────────────────────
+    elsif $kind eq 'enum' {
+        my Int $end = -1;
+        if $t ~~ /^ .* '<' / {
+            $end = self!find-top-level-gt($t);
+        }
+        if $end < 0 {
+            my Int $open = $t.index('{');
+            if $open.defined && $open >= 0 {
+                $end = self!find-block-close($t, $open);
+            }
+        }
+        if $end < 0 {
+            $end = self!find-top-level-semi($t);
+        }
+        $end = $t.chars - 1 if $end < 0;  # fallback：无分隔符到末尾
+        my Str $src = $t.substr(0, $end + 1).trim;
+        $src ~= ';' unless $src.ends-with(';');
+        return %( key => "{$kind}:{$name}",
+            src => $src, :name($name), is-type => False );
+    }
+
+    # ── subset：到 {} 或顶层分号 ────────────────────────────────────
+    elsif $kind eq 'subset' {
+        my Int $end = -1;
+        my Int $open = $t.index('{');
+        if $open.defined && $open >= 0 {
+            $end = self!find-block-close($t, $open);
+        }
+        if $end < 0 {
+            $end = self!find-top-level-semi($t);
+        }
+        $end = $t.chars - 1 if $end < 0;  # fallback：无分隔符到末尾
+        my Str $src = $t.substr(0, $end + 1).trim;
+        $src ~= ';' unless $src.ends-with(';');
+        return %( key => "{$kind}:{$name}",
+            src => $src, :name($name), is-type => False );
+    }
+
+    Nil;
+}
+
+# ── 辅助方法：块 / 分号 / 尖括号匹配 ────────────────────────────────
+method!find-block-close(Str $src, Int $open --> Int) {
+    my @ch = $src.comb;
     my Int $n = @ch.elems;
     my Str $quote = '';
-    my Bool $esc = False;
     my Int $depth = 0;
     my Int $i = $open;
-    my Int $close = -1;
     while $i < $n {
         my Str $c = @ch[$i];
         if $quote ne '' {
-            if $quote eq '"' && $esc { $esc = False }
-            elsif $quote eq '"' && $c eq '\\' { $esc = True }
-            elsif $c eq $quote { $quote = '' }
-            $i++;
-            next;
+            if $c eq $quote { $quote = '' }
+            $i++; next;
         }
         if $c eq q{'} || $c eq q{"} { $quote = $c; $i++; next }
-        if $c eq '#' {
-            while $i < $n && @ch[$i] ne "\n" { $i++ }
-            next;
-        }
+        if $c eq '#' { while $i < $n && @ch[$i] ne "\n" { $i++ }; next }
         if $c eq '{' { $depth++ }
-        elsif $c eq '}' {
-            $depth--;
-            if $depth == 0 { $close = $i; last }
-        }
+        elsif $c eq '}' { $depth--; return $i if $depth == 0 }
         $i++;
     }
-    return Nil if $close < 0;
-    my Str $tail = $t.substr($close + 1).trim;
-    return Nil if $tail.chars && $tail ne ';';
+    return -1;
+}
 
-    %( key => "{$kind}:{$name}", src => $t, :name($name),
-       is-type => ($kind eq 'class' || $kind eq 'role' || $kind eq 'grammar') );
+method!find-top-level-semi(Str $src --> Int) {
+    my @ch = $src.comb;
+    my Int $n = @ch.elems;
+    my Str $quote = '';
+    my Int $depth = 0;
+    my Int $i = 0;
+    while $i < $n {
+        my Str $c = @ch[$i];
+        if $quote ne '' { if $c eq $quote { $quote = '' }; $i++; next }
+        if $c eq q{'} || $c eq q{"} { $quote = $c; $i++; next }
+        if $c eq '#' { while $i < $n && @ch[$i] ne "\n" { $i++ }; next }
+        if $c eq '{' | '(' | '<' { $depth++ }
+        elsif $c eq '}' | ')' | '>' { $depth-- }
+        elsif $c eq ';' && $depth == 0 { return $i }
+        $i++;
+    }
+    return -1;
+}
+
+method!find-top-level-gt(Str $src --> Int) {
+    my @ch = $src.comb;
+    my Int $n = @ch.elems;
+    my Str $quote = '';
+    my Int $depth = 0;
+    my Int $i = 0;
+    my Int $start = $src.index('<') // return -1;
+    while $i < $start { $i++ }
+    $depth = 1; $i++;
+    while $i < $n {
+        my Str $c = @ch[$i];
+        if $quote ne '' { if $c eq $quote { $quote = '' }; $i++; next }
+        if $c eq q{'} || $c eq q{"} { $quote = $c; $i++; next }
+        if $c eq '<' { $depth++ }
+        elsif $c eq '>' { $depth--; return $i if $depth == 0 }
+        $i++;
+    }
+    return -1;
 }
 
 # 0.106.2：从任意 cell 里挑出顶层 `use` 语句（每行一条、必须已有 `;`，
