@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**0.120.0**（API v3）
+适用版本：**0.120.1**（API v3）
 
 本文是使用手册；规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
 [`HANDOFF.md`](../HANDOFF.md)。Rakuish 不是 bash 兼容层：**命令是 Raku，
@@ -1355,7 +1355,7 @@ $t.to-text(:max-rows(20));                             # 展示上限
 是展示上限（`to-json` 只截行，保持合法 JSON）。**`Table` 本身仍是物化值**；
 0.67 起真正的惰性查询由 `Engine.cursor()` 提供（见 §8「流式 Cursor」）。
 
-### Arrow IPC（0.116 / V-308；读侧 0.118.3 起走独立包）
+### Arrow IPC（0.116 / V-308；读侧 0.120.1 起按类型分流）
 
 ```raku
 my $t = open-data('events.arrow');        # → Table，不需要任何开关
@@ -1367,12 +1367,14 @@ open events.arrow                         # Shell 里一样
 |---|---|
 | 扩展名 | `.arrow` / `.feather` / `.ipc` → `Table` |
 | 开关 | **不需要** `:allow-external`（纯 Raku，不经过外部引擎） |
-| 读 | 由独立包 `Arrow::IPC` 解码（纯 Raku、零运行依赖；`zef install` 会一并装上） |
+| 读 | **先走自研读入器**（快约 4 倍，边界检查齐全）；只有嵌套 / 字典这类「自研没实现」的类型才回退 `Arrow::IPC`（0.120.1 / V-316） |
+| 坏文件 | 截断 / 越界元数据 → `X::Rakuish::Arrow` 干净报错，**不会**把它们交给会段错误的解析器 |
 | 写 | 仍由 `Rakuish::Data::Arrow`：`int64` / `double` / `bool` / `utf8` / `timestamp[ms]` |
 | 读取类型 | `int`(8/16/32/64，有/无符号) / `float` / `bool` / `utf8` / `binary` / `date` / `time` / `timestamp` / `decimal` / `duration` / **`list` / `struct` / `map` / 字典** |
 | 拒绝 | 压缩（`BodyCompression`）→ `X::Rakuish::Unsupported`，提示用未压缩导出 |
 | `--raw` | 二进制没有文本形态，明确报错 |
 
+两条读路径的语义逐项对齐（t/74 断言列类型与首行值一致）。
 类型落到 `Table` 的口径：`int→int`、`float/decimal/time/duration→num`、
 `date/timestamp→datetime`、`utf8/binary→str`、`bool→bool`、`list→list`、
 `struct/map→map`（值是 `Hash`，`to-text` 用 JSON 展示，`where` 能继续用）。

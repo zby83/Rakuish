@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.120.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.120.1）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -2543,6 +2543,39 @@ DSL / 会话 Sys」。文件里有 `sub MAIN` 时，参数解析、类型强转�
 - **测试**：t/74（34 条：basic / 流格式 / 各类标量 / time·duration·带时区时间·
   date / list·struct·map·字典 / 空表 / 压缩拦截 / 检测函数 / 写读往返 / `--raw`）。
   t/70 的 68 条继续覆盖写侧与 `Buf` 读。
+- **0.120.1 起改为分流**（V-316，见 §3.55）：标量文件不再走本包的 `decode-ipc`，
+  只有嵌套 / 字典等「自研没实现」的类型才回退到这里。
+
+---
+
+## 3.55 Arrow 读侧按类型分流 + 坏文件护栏（V-316，0.120.1）
+
+**V-316**：`open-data` 的 `.arrow` 先把字节交给自研读入器；只有它明确报
+「文件合法、但这个类型没实现」（`X::Rakuish::Arrow::UnsupportedType`）才回退
+到 `Arrow::IPC`。**解析失败绝不回退。**
+
+- **为什么改**：0.118.3 把读侧整个交给 `Arrow::IPC`，实测两个问题。
+  ① **会段错误**：`decode-ipc` 对越界元数据没有边界检查，坏文件直接 SIGSEGV
+  （截断到一半 600 KB、Duckula 0.33.1 的 `ipc-buf` 产物都是 rc=139），
+  段错误连 `try` 都接不住 —— 一次坏文件 = 整个 REPL 没了。
+  ② **慢**：5 万行 × 5 列，`decode-ipc` 14.5 s + 适配 5.5 s ≈ 20 s；
+  自研读入器 4.2 s（约 4.6 倍差距）。
+- **分流规则**：`read-ipc-file` 成功 → 直接用；抛
+  `X::Rakuish::Arrow::UnsupportedType`（嵌套 / 字典 / 压缩）→ 才 `require
+  Arrow::IPC` 走包；其它异常（越界、截断、坏 FlatBuffers）→ 原样抛出。
+  这条规则把「坏字节」挡在会崩的解析器之外，同时让常见标量文件走快路径。
+- **异常分类**：新增 `X::Rakuish::Arrow::UnsupportedType is X::Rakuish::Arrow`。
+  自研读入器的 4 处「暂不支持」改抛它：字典字段、未知类型 kind、字典批、
+  `BodyCompression`。结构错误仍抛 `X::Rakuish::Arrow`。
+- **顺带修的错**：`ipc-format` 里 `my %m = try { read-message(...) }` 会在
+  **try 之外**抛 `X::Hash::Store::OddNumber`（把 Nil / 奇数长度 List 塞进 Hash），
+  于是「文本文件改名 `.arrow`」得到的是一条看不懂的哈希错误。现在先绑标量、
+  判完类型再取值，报「不是 Arrow IPC 数据」。
+- **语义不变**：两条路径对 `kinds.arrow` / `temporal.arrow` 的列类型与首行值
+  逐项一致（int/num/str/bool/datetime、time 秒数、duration 原单位、decimal Rat）。
+- **依赖**：`Arrow::IPC` 仍是 `depends`（嵌套文件要用），但标量读取不再加载它。
+- **测试**：t/74 增 8 条（嵌套归类为 UnsupportedType、回退仍可读、截断文件
+  干净报错且不被标成 UnsupportedType、文本伪装 `.arrow`）；共 42 条。
 
 ---
 

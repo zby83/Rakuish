@@ -1,4 +1,4 @@
-# 持续集成（0.120.0）
+# 持续集成（0.120.1）
 
 > 状态：**本地 CI 入口已接并双平台实测；云端自动触发未启用。**
 > 远端是 `https://gitee.com/skyter10086/rakuish.git`（Gitee），不是 GitHub。
@@ -62,15 +62,23 @@ CI 脚本里请把「依赖安装」与「应用测试」分成两个步骤记�
 | 套件 | `prove6 -Ilib t` / `run-all.sh` | 常规回归 |
 | **真终端** | `tools/ctrl-c-posix.py`（真 PTY）/ `tools/ctrl-c-win.py`（真 ConPTY）/ `tools/pager-posix.py`（真 PTY，0.92 分页） | 信号投递依赖真终端：套件里用 `kill -INT` 只能验 handler 逻辑，验不了「`\x03` 会不会变成 SIGINT / `CTRL_C_EVENT`」。Windows 版还多一个 `! --tty` 场景（t/30 的对应物）。分页探针验的是「行编辑器交还终端之后，回车真的到得了分页器」——这条在套件里测不出来 |
 
-实测（0.120.0，2026-11-24）：
+实测（0.120.1，2026-11-24）：
 
 ```
-version=0.120.0  platform=windows  runner_exit=0  files=72  assertions=3216
+version=0.120.1  platform=windows  runner_exit=0  files=72  assertions=3224
 not_ok=0         console=未跑      result=PASS
-version=0.120.0  platform=linux    runner_exit=0  files=72  assertions=3216
+version=0.120.1  platform=linux    runner_exit=0  files=72  assertions=3224
 not_ok=0         console=未跑      result=PASS
 ```
 
+（0.120.1 备注：**Arrow 读侧按类型分流（V-316 / ADR-0044）**——评估时实测
+`Arrow::IPC.decode-ipc` 两个问题：5 万行 × 5 列慢 4.6 倍（20 s vs 自研 4.2 s），
+以及对越界元数据**段错误**（截断文件、Duckula 坏 IPC 都是 rc=139，`try` 接不住，
+一次坏文件带走整个 REPL）。现在先走自研读入器，只有
+`X::Rakuish::Arrow::UnsupportedType`（嵌套/字典/压缩）才回退包；结构错误不回退。
+顺带修 `ipc-format` 里 `my %m = try {...}` 把 Nil 塞进 Hash、在 try 外抛
+`X::Hash::Store::OddNumber` 的怪错。t/74 +8 条（42 / 全库 3224）。
+本版未改中断路径，真终端层未跑。
 （0.120.0 备注：**Table 上跑 SQL（V-315 / ADR-0043）**——`$t.sql(...)` 与
 `sql({a => $t1, ...}, ...)` 把 Table 交给 DuckDB（Duckula）计算，交换格式是 `$*TMPDIR`
 下的临时 Arrow IPC 文件：写走自研（DuckDB 能直接读，等于第三方兼容性验证）、

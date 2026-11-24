@@ -23,6 +23,11 @@ use Rakuish::Result;
 use JSON::Fast;
 
 my sub arrow-fail(Str $msg --> Nil) { X::Rakuish::Arrow.new(:detail($msg)).throw }
+# 「文件合法但类型没实现」——与「文件坏了」分开，读侧据此决定要不要回退到
+# Arrow::IPC（0.120.1 / V-316）。坏文件走它只会段错误，不能回退。
+my sub arrow-unsupported(Str $msg --> Nil) {
+    X::Rakuish::Arrow::UnsupportedType.new(:detail($msg)).throw;
+}
 
 # ── 小端读取 ─────────────────────────────────────────────────────────
 my Bool $LE = (Buf.new(1, 0, 0, 0).read-uint32(0) == 1);
@@ -276,9 +281,9 @@ class Decoder {
     method column(%field --> List) {
         my %t = %field<type>.Hash;
         my Str $kind = %t<kind>;
-        arrow-fail("字段 '{%field<name>}' 是字典编码的，暂不支持（请先用 duckdb / pyarrow 解码成普通列）")
+        arrow-unsupported("字段 '{%field<name>}' 是字典编码的，暂不支持（请先用 duckdb / pyarrow 解码成普通列）")
             if %t<dictionary>;
-        arrow-fail("字段 '{%field<name>}' 的类型是 {$kind}，暂不支持（支持 int/float/bool/utf8/binary/date/time/timestamp/decimal/duration/null）")
+        arrow-unsupported("字段 '{%field<name>}' 的类型是 {$kind}，暂不支持（支持 int/float/bool/utf8/binary/date/time/timestamp/decimal/duration/null）")
             if $kind eq any(<list struct union map fixed-size-binary fixed-size-list large-list run-end-encoded interval>);
 
         my %node = self!node;
@@ -459,9 +464,12 @@ our sub ipc-format(Buf $data --> Str) is export {
     my $magic = try { $data.subbuf(0, 6).decode('ascii') };
     return 'file' if $magic.defined && $magic eq 'ARROW1';
     # 流格式没有 magic，靠首条消息是不是 Schema 判断。
-    my %m = try { read-message($data, 0) };
-    return '' unless %m.defined;
-    %m<header> == MSG-SCHEMA ?? 'stream' !! '';
+    # 别写 `my %m = try {...}`：try 失败返回 Nil，而把 Nil / 奇数长度 List
+    # 塞进 Hash 会在 **try 之外**抛 X::Hash::Store::OddNumber（实测把文本文件
+    # 改名 .arrow 就是这个怪错）。先绑标量，判完再用。
+    my $m = try { read-message($data, 0) };
+    return '' unless $m.defined && $m ~~ Hash;
+    $m<header> == MSG-SCHEMA ?? 'stream' !! '';
 }
 
 # ── 压缩检测（0.118.3 / V-313）──────────────────────────────────────
@@ -547,7 +555,7 @@ our sub read-ipc(Buf $data --> Rakuish::Data::Table) is export {
             when MSG-SCHEMA { @fields = parse-fields(%msg<table>); $seen-schema = True }
             when MSG-BATCH  { @batches.push(decode-batch($data, %msg, @fields)) }
             when MSG-DICTIONARY {
-                arrow-fail('流里有字典批（DictionaryBatch），暂不支持字典编码的列');
+                arrow-unsupported('流里有字典批（DictionaryBatch），暂不支持字典编码的列');
             }
         }
         $pos = %msg<next-pos> + %msg<body-len>;
@@ -560,7 +568,7 @@ our sub read-ipc(Buf $data --> Rakuish::Data::Table) is export {
 
 sub decode-batch(Buf $data, %msg, @fields --> List) {
     my $rb = %msg<table>;
-    arrow-fail('记录批带 BodyCompression，暂不支持压缩的 Arrow（请用未压缩导出）')
+    arrow-unsupported('记录批带 BodyCompression，暂不支持压缩的 Arrow（请用未压缩导出）')
         if $rb.has(3);
     my (Int $nlen, Int $nstart) = $rb.vec(1, 16, 8);
     my (Int $blen, Int $bstart) = $rb.vec(2, 16, 8);

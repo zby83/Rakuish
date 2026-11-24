@@ -341,12 +341,28 @@ our sub open-data(Rakuish::Sys $sys, Str $path, Bool :$raw = False,
         X::Rakuish::Unsupported.new(
             :detail('压缩的 Arrow IPC（BodyCompression）暂不支持：Arrow::IPC 0.1.0 不解压也不报错，请用未压缩导出')
         ).throw if Rakuish::Data::Arrow::ipc-compressed-file($abs);
-        # 读侧交给 Arrow::IPC（0.118.3 / V-313）：支持 list / struct / map / 字典。
+        # 读侧分流（0.120.1 / V-316）：先走自研读入器（标量列，快约 4 倍，
+        # 且有边界检查）；只有它明确说「文件合法、但这个类型没实现」
+        # （嵌套 / 字典 / 压缩）才交给 Arrow::IPC。
+        #
+        # **坏文件绝不回退**：`Arrow::IPC.decode-ipc` 对越界元数据没有边界
+        # 检查，会直接段错误（实测截断文件 / Duckula 的坏 IPC 都是 rc=139），
+        # 段错误连 `try` 都接不住。所以这里只认 UnsupportedType 这一种。
+        my $own;
+        my $own-err;
+        {
+            CATCH { default { $own-err = $_ } }
+            $own = Rakuish::Data::Arrow::read-ipc-file($abs);
+        }
+        return $own if $own.defined;
+        $own-err.throw unless $own-err ~~ X::Rakuish::Arrow::UnsupportedType;
+
+        # 合法但自研读不了：交给 Arrow::IPC（支持 list / struct / map / 字典）。
         # 注意 `require` 是语句、返回值不是模块对象，别写 `my $m = require ...`
         # （会被解析成「调用 require 这个 routine」直接编译失败）。
         my Bool $have-ipc = (try { require Arrow::IPC; True }) // False;
         X::Rakuish::Unsupported.new(
-            :detail('读取 .arrow 需要 Arrow::IPC 0.1.0+（zef install Arrow::IPC）；写侧不依赖它')
+            :detail('这个 .arrow 用了嵌套 / 字典编码，需要 Arrow::IPC 0.1.0+（zef install Arrow::IPC）')
         ).throw unless $have-ipc;
         return table-from-arrow-hash(Arrow::IPC::decode-ipc($abs));
     }

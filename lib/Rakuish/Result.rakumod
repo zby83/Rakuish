@@ -30,6 +30,11 @@ class X::Rakuish::Unsupported is X::Rakuish::V3 is export { }
 # 0.116.0：Arrow IPC 的格式 / 范围问题（不是「不支持这个操作」，而是
 # 「这个文件里用了我们没实现的编码」——单独一类，报错时能带上字节位置）。
 class X::Rakuish::Arrow is X::Rakuish::Unsupported is export { }
+# 0.120.1 / V-316：**文件本身是合法的**，只是用了自研读入器没实现的编码
+# （嵌套类型 / 字典 / 压缩）。它和「文件坏了」必须分开：坏文件绝不能交给
+# Arrow::IPC —— 那个包对越界元数据没有边界检查，会段错误（实测 rc=139），
+# 段错误连 `try` 都接不住。分流时只认这一类才回退。
+class X::Rakuish::Arrow::UnsupportedType is X::Rakuish::Arrow is export { }
 # 0.102.0：内容与编码不符（典型是拿文本接口读二进制）。
 # 以前这里冒的是 X::AdHoc「Malformed UTF-8 near bytes ...」——既不在
 # Rakuish 异常族里，也不告诉用户出路。

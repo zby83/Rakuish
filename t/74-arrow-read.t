@@ -12,13 +12,16 @@ use Rakuish::Result;
 # 0.118.2 之前 open-data 的 .arrow 走自研 Rakuish::Data::Arrow，
 # 只认 int/float/bool/utf8/date/time/timestamp/decimal/duration，
 # 明确拒绝 list / struct / map / 字典。
-# 现在读侧交给独立的 Arrow::IPC（零运行依赖），Rakuish 只保留 Table 适配：
-#   · 嵌套（list/struct/map）与字典列都能读；
-#   · 时刻仍还原成 DateTime、时长按旧语义给秒数、decimal 给 Rat；
+# 0.118.3 把读侧整个交给 Arrow::IPC；0.120.1 改成**分流**（V-316）：
+#   · 标量文件先走自研读入器（快约 4 倍，且有边界检查）；
+#   · 只有「文件合法、但类型没实现」（嵌套 / 字典）才回退 Arrow::IPC；
+#   · **坏文件绝不回退**——`decode-ipc` 对越界元数据会段错误（rc=139），
+#     `try` 接不住，所以分流只认 X::Rakuish::Arrow::UnsupportedType；
+#   · 语义两条路径一致：时刻 DateTime、时长秒数、decimal Rat；
 #   · **压缩批先拦**：Arrow::IPC 0.1.0 不解压也不报错，会解出垃圾。
 # 写侧不动，仍是 Rakuish::Data::Arrow::write-ipc-file。
 
-plan 34;
+plan 42;
 
 my $sys = Rakuish::Sys.new(:root($*CWD));
 
@@ -99,3 +102,44 @@ throws-like { open-data($sys, $rt-path, :raw) },
     X::Rakuish::Unsupported,
     message => /'二进制'/,
     '--raw 对二进制文件明确拒绝';
+
+# ── 11. 读侧分流与坏文件护栏（0.120.1 / V-316）────────────────────
+throws-like { Rakuish::Data::Arrow::read-ipc-file('t/fixtures/arrow/nested.arrow') },
+    X::Rakuish::Arrow::UnsupportedType,
+    '自研读入器把嵌套列归为「类型未实现」（可安全回退）';
+
+my $nested-again = op('nested.arrow');
+is $nested-again.types<tags>, 'list', 'open-data 仍读得出嵌套（回退 Arrow::IPC）';
+
+# 必须放在会话 root 内（$sys 是 :root($*CWD)），否则先被 Sys.resolve 拦下，
+# 测不到 Arrow 解析器本身。
+my $bad-dir = $*CWD.add("tmp/rakuish-t74-bad-{$*PID}");
+$bad-dir.mkdir unless $bad-dir.e;
+LEAVE { try { $bad-dir.dir>>.unlink; $bad-dir.rmdir } }
+my Str $bad-path = $bad-dir.Str ~ '/trunc.arrow';
+my Buf $full = 't/fixtures/arrow/basic.arrow'.IO.slurp(:bin);
+# Buf 的 [range] 会给 List，spurt 会把它写成字符串；用 subbuf 切字节。
+spurt($bad-path, $full.subbuf(0, $full.elems div 2));
+
+my $bad-err;
+{
+    CATCH { default { $bad-err = $_ } }
+    open-data($sys, $bad-path);
+}
+ok $bad-err.defined, '截断文件报错（而不是把进程带崩）';
+isa-ok $bad-err, X::Rakuish::Arrow, '错误在 Arrow 异常族里';
+nok $bad-err ~~ X::Rakuish::Arrow::UnsupportedType,
+    '坏文件不会被标成「类型未实现」（否则会回退给会段错误的解析器）';
+like $bad-err.message, /'越界' | '提前结束' | '缺少'/, '错误点明是结构问题';
+
+# 文本文件改名 .arrow：以前会冒 X::Hash::Store::OddNumber（try 之外抛的），
+# 现在 ipc-format 里先判类型，给的是「不是 Arrow IPC 数据」。
+my Str $text-path = $bad-dir.Str ~ '/text.arrow';
+spurt($text-path, "hello\nthis is not arrow\n");
+my $text-err;
+{
+    CATCH { default { $text-err = $_ } }
+    open-data($sys, $text-path);
+}
+isa-ok $text-err, X::Rakuish::Arrow, '文本文件改名 .arrow：错误在 Arrow 族里';
+like $text-err.message, /'不是 Arrow IPC'/, '明确说不是 Arrow 数据';

@@ -1,6 +1,6 @@
 # Rakuish 交接文档
 
-- **版本**：`0.120.0`（API v3）
+- **版本**：`0.120.1`（API v3）
 - **日期**：2026-11-23
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → ~~ADR-0002（Agent 服务，**已撤销**）~~ → [`docs/ADR-0019-local-full-privilege-shell.md`](docs/ADR-0019-local-full-privilege-shell.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
@@ -31,8 +31,8 @@ raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # Linux / WSL 全套（首选入口）
 bash tools/ci.sh             # 平台无关 CI 入口 → tmp/ci-report.txt
 zef install . --force-install
-rakuish --version            # 0.120.0
-git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.120.0
+rakuish --version            # 0.120.1
+git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.120.1
 ```
 
 无 TTY 的构建机：`Terminal::API` 上游测试会中断 `zef install .`，按
@@ -40,14 +40,14 @@ git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.120.0
 
 | 项 | 当前值 |
 |---|---|
-| Windows 测试 | 72 个文件 / 3216 条断言（t/43 在该平台 skip 12 条，t/56 / t/59 整段 skip；`prove6` 在**去掉 Git `usr/bin` 的 PATH** 上也复跑过，防夹具依赖 Git 自带 exe） |
-| Linux 测试 | WSL `bash tools/run-all.sh` 72 文件 / 3213 条断言，`not ok` = 0、问题总数 0（t/56 / t/59 真 PTY 全绿） |
+| Windows 测试 | 72 个文件 / 3224 条断言（t/43 在该平台 skip 12 条，t/56 / t/59 整段 skip；`prove6` 在**去掉 Git `usr/bin` 的 PATH** 上也复跑过，防夹具依赖 Git 自带 exe） |
+| Linux 测试 | WSL `bash tools/run-all.sh` 72 文件 / 3224 条断言，`not ok` = 0、问题总数 0（t/56 / t/59 真 PTY 全绿） |
 | `META6.api` | 3 |
 | 模块 provides | 44 |
 | 入口 | `bin/rakuish`（唯一） |
 | 可选依赖 | `DB::DuckDB`、`DB::SQLite` |
 | 核心依赖 | `JSON::Fast`、`Terminal::LineEditor`、`Terminal::API` |
-| 最新 tag | `v0.120.0`（V-315 / ADR-0043：`Table.sql` / `query(%tables, …)` 把 Table 交给 DuckDB（Duckula）跑 SQL，结果回到 Table。交换格式用临时 Arrow IPC 文件：写走自研（DuckDB 能直接读）、读走 `Session.read-arrow`，回读走 `Frame.rows` + `dtypes`——避开 Duckula 0.33.1 `ipc-buf` 在 timestamp/date 列上产出的坏字节流（解码段错误）。单表默认表名 `t`，只读守卫、NULL/时间类型还原、嵌套列转 JSON 文本；同时修掉写侧对嵌套列静默写成 `.Str` 噪声的损坏（现在抛 `X::Rakuish::Arrow`）。新增 t/76 43 条。0.119.0 是 Windows Ctrl-C 只收外部命令 V-314） |
+| 最新 tag | `v0.120.1`（V-316 / ADR-0044：Arrow 读侧**按类型分流** —— 标量文件先走自研读入器（5 万行 4.2 s vs 包 20 s，边界检查齐全），只有嵌套/字典才回退 `Arrow::IPC`；结构错误绝不回退 —— `decode-ipc` 对越界元数据会段错误（截断文件 rc=139，`try` 接不住），现在报 `X::Rakuish::Arrow`。新增 `X::Rakuish::Arrow::UnsupportedType` 做判据；顺带修 `ipc-format` 的 `my %m = try {...}` 在 try 外抛哈希怪错。t/74 +8 条（42）。0.120.0 是 Table 上跑 SQL V-315） |
 | CI | `tools/ci.sh` 双平台实测；**云端自动触发未启用**（`docs/CI.md`） |
 
 **安装时如果 precomp 或 `rakuish.exe` 被锁**：先结束残留 `rakuish` / `rakudo`
