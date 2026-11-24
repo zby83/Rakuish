@@ -1,10 +1,10 @@
-# ADR 决策索引（0.120.1）
+# ADR 决策索引（0.123.0）
 
-> **本文件是仓库内 44 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
+> **本文件是仓库内 48 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
 > 逐条理由看各 ADR 原文。资料库另有一篇《Rakuish 0.80.0 状态与决策索引》，
 > 它是外部分析文档，**不作为仓库真值源**。
 >
-> 更新：2026-11-23 · 版本：0.120.1 · 条目数：44
+> 更新：2026-11-24 · 版本：0.123.0 · 条目数：48
 
 ## 1. 决策总表
 
@@ -57,6 +57,8 @@
 | [0045](ADR-0045-arrow-batch-write.md) | Arrow 写侧支持多批与流式 | 0.121.0 | **Accepted** | 写入器拆成 `start/add-batch/finish`（`IpWriter`），sink 可为 `Buf` 或文件句柄：`write-ipc(:batch-size)` 多批、`write-ipc-stream(流, 路径)` 真流式（内存只留一批）。schema 首批推断后固定，`check-batch` 逐列核类型（`"abc".Int` 是 0，不核就静默写脏数据）；嵌套值、表流列不一致、空流都明确报错；落盘先写 `.part` 再 rename，失败不留半截文件；新增 `ipc-batch-count`、`save-data :batch-size`
 | [0046](ADR-0046-rakudo-only.md) | 只支持标准 Rakudo，终止 rakupp 兼容线 | 0.121.1 | **Accepted** | Rakuish 是纯 Raku 模块，没有原生 ABI、也没有按实现分支的代码路径；「双后端验证」是 0.80 常驻引擎探针留下的习惯，Agent 线删除后已无驱动力。统一示例为 `! --tty raku` / `tty-exec('raku')`，注释只写结论不写实现对比；探针与旧 ADR 保留为历史证据但标注终结，不承诺在 rakupp 上可用
 | [0047](ADR-0047-arrow-read-native.md) | .arrow 读侧把标量列交还给 DuckDB | 0.122.0 | **Accepted** | `open-data` 先只读 schema（file 读尾部 Footer、流读开头 64KB），类型全在白名单（int/float/bool/utf8/date/timestamp 无时区）时走 Duckula `read_arrow` + CTAS，否则原路（自研 → `UnsupportedType` 才回退 Arrow::IPC）；DuckDB 缺失或读失败静默回落；1 MB 阈值（压缩文件例外）；time/duration/tz/decimal(负值解码坏)/binary/嵌套不进白名单；50 万行 23.4 s → 13.1 s，压缩标量文件从「报错」变「能读」
+
+| [0048](ADR-0048-display-protocol.md) | 显示协议：对象级 MIME 与 `display()` | — | **草案（Proposed）** | 一个 `to-mime` 鸭子类型（优先于内置类型分派）+ `display()` + 6 个包装类型；MIME 阶梯扩到 svg/png/latex/js，每档必须给终端降级；TTY 只承诺 text、永不打印二进制；notebook 走 `display_data`。**未实施**，先改 SPEC 再动代码；落地前置是 0.123.0 的 V-324 |
 
 ## 2. 决策演变链
 
@@ -138,6 +140,9 @@ ADR-0017 的 `stream` / `cancel` 在 0.79.0 落地时，作用对象是 `exec`
 - OS 级隔离若将来要跑不可信源码，须独立立项 + 威胁模型，不从审计这条路上长出来。
 - `html` 富输出、SQL AST 补全、post-mortem 调试等 P2/P3 项：先改规格再开 ADR，
   **不把「不做」伪装成「未排期」**。
+- 富输出已有一份草案：[ADR-0048](ADR-0048-display-protocol.md)（对象级 MIME + `display()`）。
+  评审通过后先改 SPEC（新增 V-326…V-330 区段），再动 `Display` / `Session.render` /
+  notebook 桥；**在草案转 Accepted 之前不改代码**。
 
 ## 5. 三份自审文档的定位（0.80.1 校准）
 
