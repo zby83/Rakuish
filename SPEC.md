@@ -2622,9 +2622,12 @@ sql({ a => $t1, b => $t2 }, 'select * from a join b using (k)');
 - **分工**：读 `.arrow` → `Arrow::IPC`；写 `.arrow` → `Rakuish::Data::Arrow`；
   计算 → Duckula 的 `Session` / `Frame`。桥用 `$*TMPDIR` 下的临时 Arrow 文件
   做交换（每张表一个，`LEAVE` 删除，t/76 断言不残留）。
-- **回读不走 IPC**：`Frame.ipc-buf` 在 Duckula 0.33.1 上对 timestamp/date 列
-  产出坏字节流（pyarrow 报 Not an Arrow file，`Arrow::IPC` 解码段错误），
-  所以结果从 `Frame.rows` + `Frame.dtypes` 还原，不碰那条路径（ADR-0043）。
+- **回读不走 IPC**：`Frame.ipc-buf` 在 Duckula 0.33.1 上对 **TIMESTAMP WITH TIME
+  ZONE** 列产出坏字节流（pyarrow 报 Not an Arrow file / Invalid flatbuffers，
+  `Arrow::IPC` 解码段错误 rc=139），所以结果从 `Frame.rows` + `Frame.dtypes`
+  还原，不碰那条路径（ADR-0043）。0.121.0 逐列复核过：BIGINT / DOUBLE / BOOLEAN /
+  VARCHAR / DATE / TIME / DECIMAL 都正常，只有带时区的 timestamp 坏；已按此
+  整理成上游 issue（`tmp/upstream-issues/`）。
 - **类型还原**：DuckDB `TIMESTAMP*` / `DATE` → `DateTime`（整列有一格解析失败
   就整列退回 `str`）；`TINYINT…HUGEINT`/无符号整数 → `int`；
   `DECIMAL`/`DOUBLE`/`FLOAT`/`REAL` → `num`；`BOOLEAN` → `bool`；

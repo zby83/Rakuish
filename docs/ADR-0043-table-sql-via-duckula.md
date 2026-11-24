@@ -33,6 +33,9 @@ Table ◀──Frame.rows / dtypes── Duckula Frame ◀───────�
   坏字节流 —— pyarrow `open_file` 报 `Not an Arrow file`，pyarrow `open_stream`
   与 `Arrow::IPC.decode-ipc` 在同一个文件上都会**段错误**（实测
   `t/fixtures/arrow/temporal.arrow` 经 `Frame.ipc-buf` 再解码，rc=139）。
+  （0.121.0 逐列复核修正了这里的表述：坏的是 **TIMESTAMP WITH TIME ZONE**；
+  `DATE` / `TIME` / 无时区 `TIMESTAMP` / `DECIMAL` 都正常。详见
+  `tmp/upstream-issues/duckula-ipcbuf-timestamptz.md`。）
   回读改走 `Frame.rows` + `Frame.dtypes` 的 Raku 值，绕开这条路径；
   上游修好后这条绕行可以撤。
 - **写侧复用自研**：它写出的文件 DuckDB 能直接读（时间戳、日期、NULL 都对），
