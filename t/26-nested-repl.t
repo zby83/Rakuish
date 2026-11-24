@@ -90,11 +90,11 @@ throws-like { $sys.tty-exec($*EXECUTABLE.Str, '-e', 'say 1',
 # ── 4. 超时提示把用户引到新入口 ──────────────────────────────────────
 {
     my $timeout = Result.new(:!ok, :code(124), :op<exec>, :out('x'));
-    my $advice = result-hint($timeout, '! rakupp');
+    my $advice = result-hint($timeout, '! raku');
     ok $advice.contains('tty-exec'), '! 命令超时提示指向 tty-exec';
     ok $advice.contains('--tty'), '提示同时给出 ! --tty 写法';
     is result-hint($timeout, 'sleep 100'), '', '非 ! 输入不误报交互式提示';
-    ok hint-for('! --tty rakupp').contains('TTY'), 'hint-for 识别 --tty 元选项';
+    ok hint-for('! --tty raku').contains('TTY'), 'hint-for 识别 --tty 元选项';
     ok hint-for('! git status').contains('argv-only'), '普通 ! 的提示未改变';
 }
 

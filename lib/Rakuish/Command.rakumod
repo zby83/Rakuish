@@ -153,7 +153,7 @@ sub default-registry(--> CommandRegistry) is export {
     my $r = CommandRegistry.new;
 
     # ⚠ 不要写「元数据 Hash + my ($summary, @params) = %meta{$op}」：
-    #   List 赋给数组变量在本项目两个后端上都不摊平，整个 List 会变成
+    #   List 赋给数组变量在 Rakudo 上不摊平，整个 List 会变成
     #   @params 的单个元素（实测 spec.to-hash 会对 List 调 to-hash 报错）。
     #   改用 slurpy *@params 收集，交给 has @.params 属性（属性接收会摊平）。
     sub reg-builtin(Str $op, Str $summary, *@params --> Nil) {

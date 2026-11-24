@@ -266,8 +266,8 @@ method where(&pred --> Rakuish::Data::Stream) {
             {
                 CONTROL {
                     when CX::Warn {
-                        # MoarVM 的消息带 %r{'col'}，rakupp 只说 "of type Any"；
-                        # 两种都要拦，列名能抓到就带上，抓不到给通用提示。
+                        # 警告消息里可能带列名（%r{'col'}），能抓到就写进提示，
+                        # 抓不到就给通用版本。
                         if .message.starts-with('Use of uninitialized value') {
                             unless $warned {
                                 $warned = True;

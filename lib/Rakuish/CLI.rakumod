@@ -64,7 +64,7 @@ sub arm-linger-guard(--> Nil) {
     Nil
 }
 
-my constant FALLBACK_VERSION = '0.121.0';   # 与 META6.json 同步（t/51 守护）
+my constant FALLBACK_VERSION = '0.121.1';   # 与 META6.json 同步（t/51 守护）
 
 # 0.80.0：**默认开启**的统一审计。落盘路径按
 #   RAKUISH_AUDIT 环境变量 → $*HOME/.rakuish/audit.jsonl → 纯内存（都不可用时）
@@ -252,8 +252,8 @@ sub help-text(--> Str) {
       没有 | 也没有 |>：管道就是方法链（| 属 V-901，|> 在 Raku 里不可定义）
 
     嵌套 REPL / 交互式子进程（0.70，ADR-0007）
-      ! --tty rakupp          或 -t：把 TTY 直通给子进程，无 30s 超时
-      tty-exec('rakupp')      Raku 原生入口（表达式里可用）
+      ! --tty raku          或 -t：把 TTY 直通给子进程，无 30s 超时
+      tty-exec('raku')      Raku 原生入口（表达式里可用）
       ! -- --tty foo         -- 之后是字面 argv，不解析元选项
       输出实时可见但不进 _ / Out[n]；非 TTY 明确拒绝（管道/脚本请用 exec）
       普通 ! 命令仍受 30s 超时与输出捕获约束，超时会给提示

@@ -55,11 +55,13 @@
 | [0043](ADR-0043-table-sql-via-duckula.md) | Table 的 SQL 计算交给 DuckDB/Duckula，交换格式用 Arrow IPC | 0.120.0 | **Accepted** | 读 `Arrow::IPC`、写自研、算 DuckDB，桥只做「Table → 临时 .arrow → read-arrow → SQL → Frame.rows」；不让 Duckula 写 IPC（0.33.1 的 `ipc-buf` 对 timestamp/date 产出坏流，pyarrow 报 Not an Arrow file、`Arrow::IPC` 段错误）；单表 `t` / 多表 `query`，只读守卫，NULL 与时间类型还原，嵌套列转 JSON 文本；顺带让写侧对嵌套列明确报错而不是静默写成 `.Str` |
 | [0044](ADR-0044-arrow-read-routing.md) | Arrow 读侧按类型分流：标量走自研，嵌套走包 | 0.120.1 | **Accepted** | 实测 `decode-ipc` 5 万行慢 4.6 倍（20 s vs 4.2 s）且对越界元数据**段错误**（截断文件 rc=139，`try` 接不住）。改为先走自研（边界检查齐全），只在 `X::Rakuish::Arrow::UnsupportedType`（嵌套/字典/压缩）时回退 `Arrow::IPC`；结构错误绝不回退。顺带修 `ipc-format` 里 `my %m = try {...}` 在 try 外抛 `X::Hash::Store::OddNumber` 的怪错 |
 | [0045](ADR-0045-arrow-batch-write.md) | Arrow 写侧支持多批与流式 | 0.121.0 | **Accepted** | 写入器拆成 `start/add-batch/finish`（`IpWriter`），sink 可为 `Buf` 或文件句柄：`write-ipc(:batch-size)` 多批、`write-ipc-stream(流, 路径)` 真流式（内存只留一批）。schema 首批推断后固定，`check-batch` 逐列核类型（`"abc".Int` 是 0，不核就静默写脏数据）；嵌套值、表流列不一致、空流都明确报错；落盘先写 `.part` 再 rename，失败不留半截文件；新增 `ipc-batch-count`、`save-data :batch-size`
+| [0046](ADR-0046-rakudo-only.md) | 只支持标准 Rakudo，终止 rakupp 兼容线 | 0.121.1 | **Accepted** | Rakuish 是纯 Raku 模块，没有原生 ABI、也没有按实现分支的代码路径；「双后端验证」是 0.80 常驻引擎探针留下的习惯，Agent 线删除后已无驱动力。统一示例为 `! --tty raku` / `tty-exec('raku')`，注释只写结论不写实现对比；探针与旧 ADR 保留为历史证据但标注终结，不承诺在 rakupp 上可用
 
 ## 2. 决策演变链
 
 | 阶段 | 输入 | 决策 | 结果 |
 |---|---|---|---|
+| 0.121.1 | 文档/注释/示例里到处拿 rakupp 当第二参照物，看起来像还要维护双后端 | 只支持标准 Rakudo（V-317 后续 / ADR-0046） | 单一运行时：示例统一 `raku`、注释去掉实现对比、README 明写只支持 Rakudo；探针与旧 ADR 标注历史归档；无行为变化 |
 | 0.121.0 | 写 Arrow 只会整表 → 一个批 → 一份 Buf：大表峰值内存翻倍，且没有失败保护 | 多批 / 流式写（V-317 / ADR-0045） | 写入器拆成 `IpWriter.start/add-batch/finish`，sink 可为 `Buf` 或文件句柄：`write-ipc(:batch-size)` 多批、`write-ipc-stream(流, $path)` 边拉边写（内存只留一批，行流/表流都收）；schema 首批推断后固定，逐列核类型防 `"abc".Int == 0` 的静默脏数据；嵌套值、表流列不一致、空流明确报错；落盘先写 `.part` 再 rename，失败不留半截；5 万行单批 2.65 s vs 10 批 2.70 s（多批几乎零开销），50 万行流式 100 批 23.9 s / 14.9 MB；t/77 46 条 |
 | 0.120.1 | 读侧全交给 `Arrow::IPC`：标量文件慢 4.6 倍，坏文件直接段错误 | Arrow 读侧分流（V-316 / ADR-0044） | 自研读入器先跑（4.2 s/50k），只在 UnsupportedType 时回退包；坏字节挡在会崩的解析器之外；新增 `X::Rakuish::Arrow::UnsupportedType`；t/74 +8 条 |
 | 0.120.0 | Arrow 能读能写，但 `Table` 只能 `where`/`select`，做不了聚合、窗口、多源 join | Table 上跑 SQL（V-315 / ADR-0043） | Table → 临时 Arrow IPC → Duckula `read-arrow` → DuckDB SQL → `Frame.rows` + `dtypes` → Table；单表 `$t.sql()` / `sql($t, …)`、多表 `sql({a => $t1, …}, …)`（模块层 `Duck::query`）；只读守卫、时间/NULL 还原、嵌套转 JSON；不碰 Duckula 有问题的 `ipc-buf`；写侧对嵌套列改为明确报错 |
@@ -142,7 +144,11 @@ ADR-0017 的 `stream` / `cancel` 在 0.79.0 落地时，作用对象是 `exec`
 | [`ARCH-REVIEW-2026-11-13.md`](ARCH-REVIEW-2026-11-13.md) | 0.75.0 开发中 | 历史快照。三处技术债里「命令名 9 处登记」与「会话级命令旁路」已由 0.77 收敛；L5 单一覆盖点仍在 |
 | [`PROPOSAL-HUMAN-AGENT-KERNEL.md`](PROPOSAL-HUMAN-AGENT-KERNEL.md) | 0.75.0 开发中 | **部分已实施**：0.76 Kernel、0.78 Display 已落地；「Agent 也走 Kernel」仍未做，且 V-607 后前提已变，不应照原提案继续推 |
 
-## 6. §6 方向议题（0.80.2 重开 → **0.81.0 终结**）
+## 6. §6 方向议题（0.80.2 重开 → **0.81.0 终结**；rakupp 线 0.121.1 终结）
+
+> **0.121.1 补记**：本节所有 rakupp 相关的探针、脚本与报告只作**历史证据**保留。
+> 项目已明确只支持标准 Rakudo（MoarVM），不再做双后端验证，也不在 rakupp 上
+> 承诺可用性 —— 见 [ADR-0046](ADR-0046-rakudo-only.md)。
 
 《Rakuish 愿景溯源》§6 的两个判断——**A 权限交给系统 / 撤应用层安全壳**、
 **B 拿回 rakupp 常驻引擎 / 恢复跨格连续状态**——已通过 §6.6 的两条最小探针

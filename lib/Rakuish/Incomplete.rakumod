@@ -1,15 +1,11 @@
 # Rakuish::Incomplete —— 判断一段输入是否"还没写完"
 #
-# 为什么必须自己写（而不是靠编译错误判断）：
-#   · rakupp 的编译错误里**没有 `<HERE>` 位置标记**
-#   · 更糟的是它**不区分"未写完"与"写错了"**（实测）：
-#       1 +      -> Missing required term after infix
-#       1 +)     -> Missing required term after infix   （一模一样）
-#       sub f {  -> Missing block
-#       {        -> Missing block                       （也一模一样）
-#     所以"caret 标记落在行尾就算没写完"那套启发式在 rakupp 上完全失效。
+# 为什么不靠编译错误判断：编译器对"未写完"和"写错了"经常给同一句话
+# （`1 +` 与 `1 +)` 都是 Missing required term after infix），位置标记也不总可信。
+# 所以这里用纯词法启发式。只在标准 Rakudo（MoarVM）上验证 —— 本项目只支持
+# 这一个实现，不对其他 Raku 实现做兼容（ADR-0046）。
 #
-# 判定由两部分组成（都是纯逻辑，与任何实现无关，因此两个实现上行为一致）：
+# 判定由两部分组成：
 #   1. **括号 / 引号配对**：有未闭合 -> 没写完；
 #      **错配**（多出闭括号）-> 判定"写错了"，让 REPL 报错而不是傻等下一行。
 #   2. **行尾悬空运算符**：括号配平但最后停在 `+` / `=` / `,` 上——
@@ -17,15 +13,12 @@
 #      借用 shell 的续行传统。
 #
 # 已知边界（有意不处理，报错好过卡住）：
-#   · **heredoc 不等待**。原本这里是识别 `<<TAG` / `qq:to TAG` 并等到终止行，
-#     但实测发现**两个后端都不支持 heredoc**（走 eval-cell 通道）：
-#       `say <<END`  -> 被当成 quote-words 下标，报 "couldn't find '>>'"（rakupp）
-#       `say qq:to END` -> "Two terms in a row"（rakupp）
-#     带不带尾换行都一样。而继续等待只会让用户多打两行再看同一个错。
-#     当当「不等待」，让它立即报错。
+#   · **heredoc 不等待**：`say <<END` / `say qq:to END` 走 eval-cell 通道时
+#     不会被当成 heredoc（前者被当 quote-words 下标，后者报 Two terms in a row），
+#     继续等只会让用户多打两行再看同一个错。
 #   · `my` / `if` 这类"后面还需要东西"的关键字单独一行 -> 判为写完，然后编译报错
 #   · 引号内的括号不当括号（与所有 shell 一致）
-#   · 反引号不算引号（实测 rakupp 不支持反引号）
+#   · 反引号不算引号（Raku 里反引号是 shell 引用，不是字符串分隔符）
 
 unit module Rakuish::Incomplete;
 

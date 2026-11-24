@@ -491,7 +491,7 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
 
 **V-167**：交互式子进程的 TTY 直通（0.70，[ADR-0007](docs/ADR-0007-tty-passthrough.md)）：
 
-- 症状：`! rakupp` 这类嵌套 REPL 的输出被 `Sys::Proc` 的 Channel 捕获，
+- 症状：`! raku` 这类嵌套 REPL 的输出被 `Sys::Proc` 的 Channel 捕获，
   30s 后被默认超时杀成 `code=124`，失败格不进 `_` / `Out[n]`。
 - 显式入口：`! --tty <exe> [args]` / `! -t <exe> [args]`，Raku 里是
   `tty-exec(...)`；`! -- <exe> ...` 之后全部按字面 argv，不解析元选项。
@@ -2820,7 +2820,7 @@ try-op / timed / help / recent`。
 | V-903 | glob 转义、brace 嵌套等剩余完整语法 | 已实现（0.65，V-153）；Shell 薄层文件名参数仍只展开 `* ?` |
 | V-904 | `class` / `role` / `grammar` 的跨格持久 | 已实现（0.65，V-153）；类型对象身份不跨格 |
 | V-905 | worker 派生孙进程的强杀、跨连接状态共享、可恢复/事务一致性游标 | 不做（worker 仍不引入 job object / 进程树跟踪；`tty-exec` 的进程组交接只覆盖前台交接，见 V-175） |
-| V-906 | **服务侧**持久求值器 / 常驻编译单元（rakupp 常驻引擎、每连接一个） | **不做**：0.81.0 放弃 Agent 线后驱动力（Agent 并发）消失；三层探针亦证明 rakupp 缺 `:pty` 与 async socket 收尾（[PROBE-2026-11-16-adaptation](docs/PROBE-2026-11-16-rakupp-adaptation.md)）。**0.83.0 收窄适用域**：单用户会话的**引擎子进程**（V-212 / [ADR-0021](docs/ADR-0021-eval-worker.md)）不是本条对象 —— 它换的是崩溃隔离而不是启动时间，且跨格状态正是产品要的特性 |
+| V-906 | **服务侧**持久求值器 / 常驻编译单元（rakupp 常驻引擎、每连接一个） | **不做**：0.81.0 放弃 Agent 线后驱动力（Agent 并发）消失；三层探针亦证明 rakupp 缺 `:pty` 与 async socket 收尾（[PROBE-2026-11-16-adaptation](docs/PROBE-2026-11-16-rakupp-adaptation.md)）。**0.83.0 收窄适用域**：单用户会话的**引擎子进程**（V-212 / [ADR-0021](docs/ADR-0021-eval-worker.md)）不是本条对象 —— 它换的是崩溃隔离而不是启动时间，且跨格状态正是产品要的特性。**0.121.1**：该线彻底终结 —— 只支持标准 Rakudo（MoarVM），不再考虑 rakupp（[ADR-0046](docs/ADR-0046-rakudo-only.md)） |
 | V-907 | CSV 方言参数 | 已实现（0.69，V-162 / ADR-0006 §2）；不做编码 / 多行字段精细控制 |
 | V-908 | SQL AST 级补全 | 不做（ADR-0006 §4）：不引解析器依赖，启发式已覆盖主要场景 |
 | V-909 | 交互式子进程自动探测、无开关的交互式捕获 | 不做（ADR-0007 §4）；本地 `tty-exec`（V-116）负责真交互，`pty-exec` 负责带超时的捕获 |

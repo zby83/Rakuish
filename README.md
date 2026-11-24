@@ -6,6 +6,9 @@
 它是**本地、全权限**的：没有沙箱、没有 token、没有权限闸门（ADR-0019）。
 Raku 源码直接求值，`!` 直接起进程——同一用户能做的事，Rakuish 里都能做。
 
+**只支持标准 Rakudo（MoarVM）**。这是个纯 Raku 模块：不针对其他 Raku 实现
+（如 rakupp）做兼容，也没有「双后端」验证这回事（ADR-0046）。
+
 > 0.34.0（Phase 5b）起仓库只有这一套实现：v2 的双语言 REPL
 > （`!` bash 子集 + `%magic` + 独立 shell 引擎 + 后台守护进程）已整体删除，
 > 没有 `--v2` 兼容开关。规格真值见 [`SPEC.md`](SPEC.md)，
@@ -18,7 +21,7 @@ Raku 源码直接求值，`!` 直接起进程——同一用户能做的事，Ra
 > CSV 方言 / describe / 补全增强见 [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md)，
 > 交互式子进程 TTY 直通见 [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)，
 > 输入中断与 SQL 补全形态见 [`docs/ADR-0008-input-interrupt-sql-forms.md`](docs/ADR-0008-input-interrupt-sql-forms.md)，
-> 36 份 ADR 的决策索引见 [`docs/ADR-INDEX.md`](docs/ADR-INDEX.md)，
+> 46 份 ADR 的决策索引见 [`docs/ADR-INDEX.md`](docs/ADR-INDEX.md)，
 全权限 shell 后的策略收敛见 [`docs/ADR-0020-policy-slim.md`](docs/ADR-0020-policy-slim.md)，
 求值引擎子进程见 [`docs/ADR-0021-eval-worker.md`](docs/ADR-0021-eval-worker.md)，
 会话快照见 [`docs/ADR-0022-session-snapshot.md`](docs/ADR-0022-session-snapshot.md)，
@@ -31,7 +34,7 @@ Raku 源码直接求值，`!` 直接起进程——同一用户能做的事，Ra
 TTY 后台作业 API 见 [`docs/ADR-0031-job-control-api.md`](docs/ADR-0031-job-control-api.md)，
 `stream.exec` 的流式 stdin 见 [`docs/ADR-0028-streaming-exec-stdin.md`](docs/ADR-0028-streaming-exec-stdin.md)，
 前端分页见 [`docs/ADR-0027-frontend-pager.md`](docs/ADR-0027-frontend-pager.md)，
-> §6 方向（权限交给系统 + 常驻引擎）的两条探针报告见
+> §6 方向（权限交给系统 + 常驻引擎）的探针报告见（历史归档；rakupp 线已终结，见 ADR-0046）
 > [`docs/PROBE-2026-11-15-persistent-engine.md`](docs/PROBE-2026-11-15-persistent-engine.md)、
 > [`docs/PROBE-2026-11-16-rakupp-integration.md`](docs/PROBE-2026-11-16-rakupp-integration.md)、
 > [`docs/PROBE-2026-11-16-rakupp-adaptation.md`](docs/PROBE-2026-11-16-rakupp-adaptation.md)，
@@ -41,7 +44,7 @@ TTY 后台作业 API 见 [`docs/ADR-0031-job-control-api.md`](docs/ADR-0031-job-
 > **最新复核见 [`docs/AUDIT-2026-11-18.md`](docs/AUDIT-2026-11-18.md)**（真机 + SPEC 审计，0.101.1 / 0.101.2；前次为 [`docs/AUDIT-2026-11-17.md`](docs/AUDIT-2026-11-17.md)），
 > **完整使用手册见 [`docs/MANUAL.md`](docs/MANUAL.md)**。
 
-当前版本：**`0.121.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.121.1`**（以 `META6.json` 为准，`api = 3`）。
 本地复核：`bash tools/ci.sh`（套件 + 真终端两层，报告 `tmp/ci-report.txt`）；
 云端 CI 自动触发未启用，见 [`docs/CI.md`](docs/CI.md)。
 
@@ -141,9 +144,9 @@ rakuish> cells --text sess.raku   # 导出成可重放脚本
 **没有** auto-shell：裸打 `git status` 会得到 Raku 的「未声明例程」编译错误——
 这正是设计目标，输入落到哪一层永远明确。
 
-**嵌套 REPL / 交互式子进程（0.70）**：`! --tty rakupp`（或 `-t`）把当前终端
+**嵌套 REPL / 交互式子进程（0.70）**：`! --tty raku`（或 `-t`）把当前终端
 直接交给子进程——输出实时可见、无 30s 超时、退出后回到 Rakuish；Raku 里等价写
-`tty-exec('rakupp')`。`! -- --tty foo` 让 `--tty` 成为字面 argv。
+`tty-exec('raku')`。`! -- --tty foo` 让 `--tty` 成为字面 argv。
 输出不进 `_` / `Out[n]`，非 TTY 明确拒绝。设计见 ADR-0007 / SPEC V-167。
 
 **流式输出与超时（0.90）**：交互式 REPL 里 `! make` 边跑边出（引擎发 `chunk`
@@ -622,7 +625,7 @@ Ctrl-C 只作用于输入阶段，不承诺中断正在求值的 cell；SQL 仍�
 **0.70 交互式子进程**（设计见 [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)）：
 
 ```text
-! --tty rakupp          # TTY 直通：实时输出、无超时、退出后回到 Rakuish
+! --tty raku          # TTY 直通：实时输出、无超时、退出后回到 Rakuish
 tty-exec('python')      # Raku 原生入口
 ! -- --tty foo          # -- 之后是字面 argv
 ```

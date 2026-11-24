@@ -216,7 +216,7 @@ REPL 每行只有两类输入：
 | 输入 | 处理 |
 |---|---|
 | `! git status` | 去 `!`，只做 argv 分词，调用 `sys.exec`；`|`、`>`、`$`、`*`、`&&` 原样作为参数 |
-| `! --tty rakupp` | 显式 TTY 直通，跑嵌套 REPL / 编辑器（0.70 / V-167） |
+| `! --tty raku` | 显式 TTY 直通，跑嵌套 REPL / 编辑器（0.70 / V-167） |
 | 其它（含 `%`） | Raku 表达式；失败就是失败，不回退 shell |
 
 另外有**日常命令薄层**：`cd`、`ls`、`cat` 等，只把常见 shell 输入翻译成
@@ -920,17 +920,17 @@ argv-only：
 
 ### 交互式子进程（0.70 / ADR-0007）
 
-默认 `!` 会捕获输出并在 30s 后超时（终端里同时流式显示）；跑 `rakupp` /
+默认 `!` 会捕获输出并在 30s 后超时（终端里同时流式显示）；跑 `raku` /
 `python` / 编辑器这类「自己不结束」的程序仍会被杀成 `code=124`。
 显式请求 TTY 直通：
 
 ```text
-! --tty rakupp                  # 也可写 ! -t rakupp
+! --tty raku                  # 也可写 ! -t raku
 ! -- --tty foo                  # -- 之后 --tty 只是普通 argv
 ```
 
 ```raku
-tty-exec('rakupp');             # Raku 原生入口，表达式里可用
+tty-exec('raku');             # Raku 原生入口，表达式里可用
 ```
 
 - stdin / stdout / stderr 直接绑定当前 TTY，子进程输出**实时可见**；
@@ -1014,7 +1014,7 @@ pty-exec('cmd', '/c', 'echo hi')   # DSL / 表达式里可用
 - `Result.value` 带 `pty-capable` / `stderr-merged` / `stdin-unavailable` /
   `strip-ansi`：PTY 下 stderr 与 stdout 合流，`err` 恒为空不是遗漏；
 - **当前不提供 stdin 写入**：Rakudo 的 `Proc::Async :pty` 没有可靠 stdin
-  通道；拿它跑 `rakupp` 这类需要键盘的 REPL 会一直等到超时（`code=124`），
+  通道；拿它跑 `raku` 这类需要键盘的 REPL 会一直等到超时（`code=124`），
   那种场景请用 `tty-exec` / `! --tty`；
 - **Windows ConPTY 大输出可能丢尾部 chunk**（驱动层行为，Linux 未复现）；
   需要逐字节完整输出时让子进程写文件再读，见
@@ -1977,7 +1977,7 @@ _ / Out[n] / cmd / cmd-result / explore
 alias / unalias / config / hook / which / help --find
 perf [N] / timed { ... } / bench({ ... }) / repl.perf-hist
 peach(@items, &code, :degree(4)) / recent(N, 'ext', :path('.'))
-tty-exec('rakupp') / ! --tty rakupp
+tty-exec('raku') / ! --tty raku
 
 # 引擎 / 快照（0.83–0.85）
 Ctrl-C 求值中 → op=interrupted / code=130（自动重启 + 快照恢复）
