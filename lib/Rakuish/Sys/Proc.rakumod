@@ -234,6 +234,12 @@ class Handle is export {
 # ── Proc 门面 ────────────────────────────────────────────────────────
 has Int $.max-bytes          = 1024 * 1024;
 has Int $.default-timeout-ms = 30_000;
+# 0.119.0 / V-314：子进程 spawn 后回调 pid（前端据此把命令放进独立 job，
+# Ctrl-C 时只收命令子树、不重启引擎）。没设就什么都不做。
+has Callable $!child-cb;
+
+# 设置子进程回调（Server 启动时接上；nil = 不回调）。
+method set-child-cb(Callable $cb --> Nil) { $!child-cb = $cb }
 
 method spawn(Str $exe, *@args,
              IO::Path :$cwd,
@@ -265,6 +271,16 @@ method spawn(Str $exe, *@args,
 
     # cwd / env 只在子进程生效，宿主进程全局状态一个字节都不动
     my $promise = $proc.start(:cwd($child-cwd), :ENV(%child-env));
+
+    # 0.119.0 / V-314：把 `!` 子进程的 pid 交给前端（child 帧）。Windows 上
+    # Raku 给子进程建了独立进程组，控制台的 CTRL_C_EVENT 到不了命令；前端
+    # 拿到 pid 后把这条命令单独放进 job，Ctrl-C 只收命令子树，引擎不重启。
+    # 只有真正 spawn 出来的命令才回调（tty-exec 走自己的前台进程组语义）。
+    if $*DISTRO.is-win && $!child-cb.defined {
+        my Int $cpid = 0;
+        try { $cpid = $proc.pid.result.Int }
+        try { $!child-cb($cpid) } if $cpid > 0;
+    }
 
     my $handle = Handle.new(
         :$proc, :$promise, :$out-ch, :$err-ch,

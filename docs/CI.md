@@ -1,4 +1,4 @@
-# 持续集成（0.118.3）
+# 持续集成（0.119.0）
 
 > 状态：**本地 CI 入口已接并双平台实测；云端自动触发未启用。**
 > 远端是 `https://gitee.com/skyter10086/rakuish.git`（Gitee），不是 GitHub。
@@ -62,20 +62,28 @@ CI 脚本里请把「依赖安装」与「应用测试」分成两个步骤记�
 | 套件 | `prove6 -Ilib t` / `run-all.sh` | 常规回归 |
 | **真终端** | `tools/ctrl-c-posix.py`（真 PTY）/ `tools/ctrl-c-win.py`（真 ConPTY）/ `tools/pager-posix.py`（真 PTY，0.92 分页） | 信号投递依赖真终端：套件里用 `kill -INT` 只能验 handler 逻辑，验不了「`\x03` 会不会变成 SIGINT / `CTRL_C_EVENT`」。Windows 版还多一个 `! --tty` 场景（t/30 的对应物）。分页探针验的是「行编辑器交还终端之后，回车真的到得了分页器」——这条在套件里测不出来 |
 
-实测（0.118.3，2026-11-23）：
+实测（0.119.0，2026-11-24）：
 
 ```
-version=0.118.3  platform=windows  runner_exit=0  files=70  assertions=3169
-not_ok=0         console=未跑      result=套件 PASS
-version=0.118.3  platform=linux    runner_exit=0  files=70  assertions=3169
-not_ok=0         console=未跑      result=套件 PASS
+version=0.119.0  platform=windows  runner_exit=0  files=71  assertions=3172
+not_ok=0         console=pass      result=PASS
+version=0.119.0  platform=linux    runner_exit=0  files=71  assertions=3172
+not_ok=0         console=未跑      result=PASS
 ```
 
-（0.118.3 备注：**Arrow 读侧改走 Arrow::IPC（V-313 / ADR-0041）**——`open-data`
+（0.119.0 备注：**Windows 上 Ctrl-C 只收外部命令（V-314 / ADR-0042）**——引擎
+spawn 后发 `child` 帧（pid），前端把这条命令收进独立 Job Object；Ctrl-C 走
+`TerminateJobObject` 只收命令子树，`exec` 正常返回、终帧 `code=130`，引擎不重启、
+会话变量与 `Out[n]` 保留。子进程收不到 `CTRL_C_EVENT`（Raku 建了独立进程组），
+所以「等它自己死」不可行；3 秒兜底才回到杀引擎。`! --tty` 与 Raku 求值路径不变。
+真终端层本轮**跑了**：`python tools/ctrl-c-win.py` 三场景全过
+（死循环中断/快照恢复、`! --tty` 信号归属、`!` 命令中断不重启），故 Windows
+记 `console=pass`。新增 t/75 3 条（71 / 3172）。
+0.118.3 备注：**Arrow 读侧改走 Arrow::IPC（V-313 / ADR-0041）**——`open-data`
 的 `.arrow` 由独立包解码（支持 list/struct/map/字典），约 90 行适配还原
 DateTime / 秒数 / Rat，失败退回字符串并标 `str`；写侧仍自研。**压缩批读前拦截**：
 包 0.1.0 不处理 BodyCompression 也不报错（`[1,2,3]` → 24 / 4.6e16）。
-META6 增依赖 `Arrow::IPC:ver<0.1.0+>`；新增 t/74 34 条（70 / 3169）。
+META6 增依赖 `Arrow::IPC:ver<0.1.0+>`。
 0.118.2 备注：**二进制值的显示摘要（V-312 / SPEC §3.51）**——`Buf` / `Blob`
 不再走 `.raku`（`Buf.new(1..4000)` 是 14 250 字符），改为「类型 + 字节数 +
 前 16 字节」，认 `ARROW1` magic 但**不解析**内容、渲染路径不加载任何 Arrow
@@ -86,8 +94,8 @@ META6 增依赖 `Arrow::IPC:ver<0.1.0+>`；新增 t/74 34 条（70 / 3169）。
 0.118.0 备注：**脚本模式 MAIN 分派（V-311 / ADR-0040）**——`rakuish 文件 参数`
 把 EVAL 里的 `&MAIN` 交给 Rakudo 的 `RUN-MAIN`，参数解析 / 强转 / `multi` /
 `--help` / `sub USAGE` / 退出码与 `raku 文件` 一致；新增 t/72 42 条。
-本版真终端层仍未跑：当前会话没有真控制台，`tools/ctrl-c-win.py` 停在 winpty 的
-`cols > 0 && rows > 0` 断言 / ConPTY 未挂上，属环境限制，与套件无关。
+（0.117.1 当时真终端层没跑成：那个会话没有真控制台，`tools/ctrl-c-win.py`
+停在 winpty 的 `cols > 0 && rows > 0` 断言 —— 属环境限制，与套件无关。）
 0.117.1 备注：**测试夹具修复（V-310 / SPEC §3.49）**——t/65 原来用
 `! echo hi` 验 notebook 的 `!` 路径，但 `echo` 在 cmd / PowerShell 里是内置
 命令、没有 `echo.exe`（只有 Git Bash 的 `usr/bin` 才带），于是在没有 Git

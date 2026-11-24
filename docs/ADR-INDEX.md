@@ -1,10 +1,10 @@
-# ADR 决策索引（0.118.2）
+# ADR 决策索引（0.119.0）
 
-> **本文件是仓库内 41 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
+> **本文件是仓库内 42 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
 > 逐条理由看各 ADR 原文。资料库另有一篇《Rakuish 0.80.0 状态与决策索引》，
 > 它是外部分析文档，**不作为仓库真值源**。
 >
-> 更新：2026-11-23 · 版本：0.118.3 · 条目数：41
+> 更新：2026-11-23 · 版本：0.119.0 · 条目数：42
 
 ## 1. 决策总表
 
@@ -51,11 +51,13 @@
 | [0039](ADR-0039-win-job-subtree.md) | Windows 子树回收用 Job Object，不动 fg/bg | 0.117.0 | **Accepted** | 引擎归类进 job + `KILL_ON_JOB_CLOSE`：Ctrl-C / restart 走 `TerminateJobObject` 连子树一起收，宿主退出靠关句柄兜底；与 fg/bg 无关，ADR-0031 的 POSIX-only 立场不变；顺带更正 ADR-0010 §3（`CTRL_BREAK` 可定向、语义近 SIGQUIT） |
 | [0040](ADR-0040-script-main-dispatch.md) | 脚本模式的 MAIN 分派交给 RUN-MAIN | 0.118.0 | **Accepted** | 不自己解析 argv，也不起子进程：在 EVAL 末尾追加 `(::('&MAIN') !~~ Failure) && RUN-MAIN(::('&MAIN'), Nil)` —— 尾巴在 EVAL 内部，`RUN-MAIN` 的 `callframe(1).my` 正好是脚本顶层（`sub USAGE` / `%*SUB-MAIN-OPTS` 都还在）；软查找避开 `Failure` 绑定与 sink 爆炸；`$*PROGRAM-NAME` 用绝对路径绕开 Rakudo 2026.11 的 USAGE 崩溃；脚本输出不捕获（否则 `exit` 前的 say 全丢）；Kernel 新增 `kind<script>`，与 `source` 共用 403 门与审计口径 |
 | [0041](ADR-0041-arrow-read-via-package.md) | Arrow 读侧依赖 Arrow::IPC，写侧保留自研 | 0.118.3 | **Accepted** | 读侧 API 是「路径 → names/formats/cols」，约 90 行适配就能拿到 list/struct/map/字典；写侧的鸭子接口要 Arrow C Data 视图，Table 喂不进去，迁过去要先写 CData 导出器（更贵）。适配层把时刻还原成 DateTime/秒/Rat，失败退回字符串并标 `str`；**压缩批读前拦截**（Arrow::IPC 0.1.0 不解压也不报错，会把 `[1,2,3]` 解成 24 / 4.6e16） |
+| [0042](ADR-0042-win-ctrl-c-child.md) | Windows 上 Ctrl-C 只收外部命令，不重启引擎 | 0.119.0 | **Accepted** | 引擎 spawn 后发 `child` 帧（pid），前端把它收进命令级 Job Object；Ctrl-C 只 `TerminateJobObject` 命令子树，`exec` 正常返回、终帧报 130，会话变量与 `Out[n]` 全保留。子进程收不到 `CTRL_C_EVENT`（Raku 建了独立进程组），所以「等它自己死」与「引擎侧杀」都不可行。Raku 求值（`sleep`/`loop{}`）没有子进程，仍按 ADR-0023 杀引擎；3 秒兜底防极端卡死 |
 
 ## 2. 决策演变链
 
 | 阶段 | 输入 | 决策 | 结果 |
 |---|---|---|---|
+| 0.119.0 | Windows 上按 Ctrl-C 中断 `!` 命令会杀掉并重启引擎（4~5 秒、丢会话，重启窗口里输入错位） | Ctrl-C 只收外部命令（V-314 / ADR-0042） | 引擎 spawn 后发 `child` 帧（pid），前端把命令收进独立 Job Object；Ctrl-C 只 `TerminateJobObject` 命令子树，`exec` 正常返回、终帧 code=130，变量与 `Out[n]` 保留；子进程收不到 `CTRL_C_EVENT`（独立进程组），所以「等它自己死」不可行；3 秒兜底才杀引擎；`! --tty` 与 Raku 求值路径不变；真控制台三场景探针 |
 | 0.118.3 | Arrow IPC 已被抽成独立包 `Arrow::IPC` 0.1.0（支持嵌套/字典），Rakuish 里那份成了重复实现 | 读侧依赖包、写侧保留自研（V-313 / ADR-0041） | `open-data` 的 `.arrow` 走 `decode-ipc` + 约 90 行 Table 适配：list/struct/map/字典立刻可用；时刻还原成 DateTime、时长按原单位、decimal 给 Rat，还原失败退回字符串并标 `str`；**压缩批读前拦截**（包会静默解成垃圾）；写侧仍 `write-ipc-file`（包的写侧要 Arrow C Data 视图，迁过去更贵）；META6 增依赖 `Arrow::IPC:ver<0.1.0+>`；t/74 34 条 |
 | v2 → v3 | 两套语言、两套执行栈，7 个 P0 | ADR-0001 整体删双栈 | Raku 唯一命令语言 |
 | 0.118.0 | `rakuish 文件 参数` 只跑顶层语句，`sub MAIN` 永远不被调用 | 脚本模式 MAIN 分派（V-311 / ADR-0040） | 把 EVAL 里的 `&MAIN` 显式交给 Rakudo 的 `RUN-MAIN`（尾巴追加在 EVAL 内部，`callframe(1).my` = 脚本顶层）；参数解析 / 强转 / multi / `--help` / `sub USAGE` / 退出码与 `raku 文件` 一致；`$*PROGRAM-NAME` 用绝对路径绕开 2026.11 的 USAGE 崩溃；脚本输出直通（`exit` 前的 say 不丢）；`source` 不上分派（用法错误会 exit 2 杀掉引擎）；t/72 42 条 |

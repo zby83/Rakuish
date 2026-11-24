@@ -497,6 +497,70 @@ def relaunch_under_winpty():
             pass
 
 
+def run_child_intr():
+    """场景三：`! ping` 期间 Ctrl-C 只收命令，不重启引擎、不丢状态（V-314）。"""
+    home = tempfile.mkdtemp(prefix="rakuish-childintr-")
+    env = dict(os.environ)
+    env.update({
+        "RAKUISH_CONFIG": os.path.join(home, "config.json"),
+        "RAKUISH_SNAPSHOT": os.path.join(home, "snap.json"),
+        "RAKUISH_NO_AUDIT": "1",
+        "RAKUISH_NO_SNAPSHOT": "",
+        "TERM": "xterm-256color",
+    })
+    os.environ.update({k: env[k] for k in ("RAKUISH_CONFIG", "RAKUISH_SNAPSHOT",
+                                          "RAKUISH_NO_AUDIT", "RAKUISH_NO_SNAPSHOT")})
+    p = ConPTY('"%s" -Ilib bin\\rakuish' % RAKU, cwd=ROOT)
+    res = {"steps": {}}
+    try:
+        res["steps"]["ready"] = p.wait_for("\u276f", 60)
+        if not res["steps"]["ready"]:
+            return res
+        p.settle(1.0, 10)
+        p.type_line("my $keep = 88", 1.0)
+        p.settle(0.8, 10)
+
+        mark = len(p.text())
+        p.type_line("! ping -n 30 127.0.0.1", 1.0)
+        time.sleep(3.0)                      # 让 ping 真跑起来
+        p.write(b"\x03")
+        p.settle(1.5, 25)
+        seg = p.text()[mark:]
+
+        res["steps"]["killed_engine"] = "已中断当前求值" in seg
+        res["steps"]["prompt_back"]   = "\u276f" in seg
+        res["steps"]["exit_130"]      = "[exit=130]" in seg
+
+        after = len(p.text())
+        p.type_line("say $keep", 1.0)
+        p.settle(1.0, 15)
+        res["steps"]["state_survived"] = "88" in p.text()[after:]
+        res["segment"] = seg[-800:]
+    finally:
+        try:
+            p.type_line("exit", 0.3)
+        except Exception:
+            pass
+        p.close()
+    return res
+
+
+def decide_child_intr(res):
+    fails = []
+    s = res.get("steps", {})
+    if not s.get("ready"):
+        return ["场景三：REPL 没起来"]
+    if s.get("killed_engine"):
+        fails.append("场景三：`!` 命令的 Ctrl-C 仍重启了引擎（会丢状态、输入错位）")
+    if not s.get("prompt_back"):
+        fails.append("场景三：中断后 prompt 没回来")
+    if not s.get("exit_130"):
+        fails.append("场景三：中断码不是 130")
+    if not s.get("state_survived"):
+        fails.append("场景三：中断后 $keep 没保留")
+    return fails
+
+
 def check(as_json=False):
     if not sys.platform.startswith("win"):
         print("SKIP: 仅 Windows")
@@ -515,8 +579,10 @@ def check(as_json=False):
     res2 = run_tty_exec()
     fails2 = decide_tty_exec(res2)
     fails += fails2
+    res3 = run_child_intr()
+    fails += decide_child_intr(res3)
     if as_json:
-        print(json.dumps({"result": res, "result_tty": res2,
+        print(json.dumps({"result": res, "result_tty": res2, "result_child": res3,
                           "fails": fails}, ensure_ascii=False, indent=2))
     else:
         s = res.get("steps", {})
@@ -539,6 +605,12 @@ def check(as_json=False):
         print("  exit=%s" % res2.get("exit"))
         print("--- 场景二输出 ---")
         print(res2.get("segment", ""))
+        print("== Windows 真控制台：! 外部命令期间 Ctrl-C ==")
+        for k in ("ready", "killed_engine", "prompt_back", "exit_130",
+                  "state_survived"):
+            print("  %-18s %s" % (k, res3.get("steps", {}).get(k)))
+        print("--- 场景三输出 ---")
+        print(res3.get("segment", ""))
         print("--- 场景一中断前后 ---")
         print(res.get("segment", ""))
     return 0 if not fails else 1

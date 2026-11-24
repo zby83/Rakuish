@@ -69,6 +69,19 @@ class Client is export {
     # 落进 `in-request` 分支把引擎 SIGKILL —— 用户看到「引擎进程已退出 →
     # 重启」，而终端刚被直通交接改过状态，容易光标错位 / 输入无响应。
     has Bool $!tty-interactive = False;
+    # 0.119.0 / V-314：当前这一格是不是 `!` 外部命令。
+    # Windows 上 Ctrl-C 是 CTRL_C_EVENT，控制台把它广播给**同一控制台的所有
+    # 进程** —— 子进程自己就会收到并退出。旧行为不分青红皂白先 SIGKILL 引擎，
+    # 结果是「按一次 Ctrl-C，丢掉整场变量 + 等 4~5 秒重启」；重启窗口里敲的字
+    # 被缓存，回来时光标/回显全错位（用户报的「卡死 + 字符错位」）。
+    # 现在对外部命令先给 2 秒让子进程自己退，退了就当普通 `[exit=130]` 收尾，
+    # 引擎不重启；只有子进程赖着不退才回到杀引擎的兜底。
+    has Bool $!ext-command = False;
+    # V-314：当前 `!` 命令的独立 job（父进程侧持有）。有它时 Ctrl-C 只收
+    # 命令子树；没有才退回「杀引擎重启」。
+    has $!child-job;
+    # 这条命令是我们按 Ctrl-C 收掉的（终帧要报 130，不是 1）。
+    has Bool $!child-killed = False;
     # 0.117.0 / V-309：引擎所在的 Windows Job。宿主持有句柄，
     # KILL_ON_JOB_CLOSE 保证「宿主没了，引擎子树跟着没」；
     # 重启 / Ctrl-C 时主动 TerminateJobObject，把前台命令和孙进程一起收掉
@@ -193,8 +206,37 @@ class Client is export {
                 # 都不动 —— 引擎一死，重启 + 终端半坏就是用户看到的卡死。
             }
             elsif $!in-request && $!alive {
-                $!interrupted = True;
-                self!kill-tree(:force);
+                if $!child-job.defined {
+                    # V-314：这条命令有自己的 job。只 TerminateJobObject 收掉
+                    # 命令 + 孙进程，引擎照常拿到 exec 结果（不重启、不丢状态）。
+                    try { Rakuish::Sys::WinJob::terminate($!child-job) };
+                    $!child-killed = True;
+                    self!drop-child-job;
+                    my Int $gen = $!seq;
+                    start {
+                        sleep 3;
+                        if $!in-request && $!seq == $gen && $!alive {
+                            $!interrupted = True;
+                            self!kill-tree(:force);
+                        }
+                    };
+                }
+                elsif $!ext-command {
+                    # 还没收到 child 帧（命令刚起 / 非 Windows）：先给子进程
+                    # 2 秒自己收尾，超时才回到杀引擎的兜底。
+                    my Int $gen = $!seq;
+                    start {
+                        sleep 2;
+                        if $!in-request && $!seq == $gen && $!alive {
+                            $!interrupted = True;
+                            self!kill-tree(:force);
+                        }
+                    };
+                }
+                else {
+                    $!interrupted = True;
+                    self!kill-tree(:force);
+                }
             }
             # 不在求值：什么也不做，把 Ctrl-C 让给行编辑器（输入中断）。
         };
@@ -246,6 +288,36 @@ class Client is export {
             self!leave-job;
         }
         try { $force ?? $!proc.kill(SIGKILL) !! $!proc.kill } if $!proc.defined;
+        Nil;
+    }
+
+    # 0.119.0 / V-314：命令级 job。引擎在 spawn 后发 child 帧（pid），
+    # 父进程 OpenProcess + AssignProcessToJobObject 把这条命令收进来；
+    # Ctrl-C 时 TerminateJobObject 一次带走命令与孙进程，引擎自己不动。
+    method !adopt-child(Int $pid --> Bool) {
+        return False unless $pid > 0 && $*DISTRO.is-win;
+        self!drop-child-job;
+        return False unless Rakuish::Sys::WinJob::supported();
+        my $job = Rakuish::Sys::WinJob::create();
+        unless Rakuish::Sys::WinJob::valid($job) {
+            Rakuish::Sys::WinJob::close($job);
+            return False;
+        }
+        my Bool $ok = Rakuish::Sys::WinJob::assign($job, $pid);
+        if $ok {
+            $!child-job = $job;
+        }
+        else {
+            Rakuish::Sys::WinJob::close($job);
+        }
+        $ok;
+    }
+
+    method !drop-child-job(--> Nil) {
+        if $!child-job.defined {
+            try { Rakuish::Sys::WinJob::close($!child-job) };
+            $!child-job = Nil;
+        }
         Nil;
     }
 
@@ -303,9 +375,19 @@ class Client is export {
         X::Rakuish::Eval::Dead.new(detail => '引擎未启动或已退出').throw unless $!alive;
         ++$!seq;
         %req<seq> = $!seq;
+        # 只对源码请求判 `!` 前缀；`! --tty` 走直通，信号归前台子进程，
+        # 由 tty 帧自己置 $!tty-interactive，不在这里抢。
+        # 帧字段是 `line`（eval）；`payload` 是 kernel 请求的名字，一并认。
+        my Str $src = (%req<line> // %req<payload> // '').Str;
+        $!ext-command = $src.trim.starts-with('!')
+                        && $src.trim !~~ /^ '!' \s* '--tty' <?wb>/;
         $!interrupted = False;
         $!in-request  = True;
-        LEAVE { $!in-request = False }
+        LEAVE {
+            $!in-request = False;
+            $!ext-command = False;
+            self!drop-child-job;
+        }
         self!send(%req);
         loop {
             my %h = self!receive;
@@ -316,6 +398,11 @@ class Client is export {
                 }
                 when 'job' {
                     self!answer-job(%h);
+                    next;
+                }
+                when 'child' {
+                    # V-314：`!` 子进程 pid → 收进命令级 job（Windows 专用）。
+                    self!adopt-child((%h<pid> // 0).Int);
                     next;
                 }
                 when 'chunk' {
@@ -335,7 +422,16 @@ class Client is export {
                         detail => (%h<message> // '引擎致命错误').Str).throw;
                 }
             }
-            return %h if (%h<seq> // 0) == $!seq;
+            if (%h<seq> // 0) == $!seq {
+                # V-314：命令是被我们按 Ctrl-C 收掉的 —— 报 130（128+SIGINT），
+                # 别让用户看到一个来路不明的 exit=1。
+                if $!child-killed {
+                    $!child-killed = False;
+                    %h<code> = 130;
+                    %h<ok>   = False;
+                }
+                return %h;
+            }
             # 理论上不会出现：协议是串行的。真出现了就丢掉旧帧，
             # 因为等一个永远不会来的 seq 只会把前端挂住。
         }
