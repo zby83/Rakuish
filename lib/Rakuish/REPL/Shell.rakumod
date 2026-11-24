@@ -810,7 +810,7 @@ method usage(Str $cmd --> Str) {
         when 'bg-jobs' { "用法: bg-jobs()\n  列出当前后台作业，返回 Table（id/state/exe/cmd/pid/pgid/exit/since）。\n  注意与文本命令 `jobs`（捕获式后台）区分。" }
         when 'fg' { "用法: fg(job-id)\n  把后台作业带回前台并等待；Ctrl-Z 停住时归还前台并返回 state=stopped，不卡死。\n  job-id 来自 bg-exec().value<job>。" }
         when 'bg' { "用法: bg(job-id)\n  让已挂起（stopped）的作业在后台继续（SIGCONT），不切前台。" }
-        when 'open-db' { "用法: open-db(':memory:'|:file:', :engine<duckdb|sqlite>, :!read-only, :!safe)\n  注册会话 Engine 供 describe / SQL 补全用；duckdb 需 zef install DB::DuckDB，\n  sqlite 需 DB::SQLite。受控引擎默认只读、禁外部文件。" }
+        when 'open-db' { "用法: open-db(':memory:'|:file:', :engine<duckdb|sqlite>, :!read-only, :!safe)\n  注册会话 Engine 供 describe / SQL 补全用；duckdb 需 zef install DB::DuckDB:ver<1.2.2+>,\n  sqlite 需 DB::SQLite。受控引擎默认只读、禁外部文件。" }
         when 'tty-exec' { "用法: tty-exec('命令', 参数...)\n  TTY 直通运行交互式子进程：继承真终端、前台进程组交接、无 30s 超时。\n  POSIX 用 tcsetpgrp 切前台；适合嵌套 REPL / 编辑器。" }
         when 'pty-exec' { "用法: pty-exec('命令', 参数...)\n  在伪终端里跑子进程并捕获输出（与 tty-exec 的直通不同）。\n  返回 Result，stdout 在 .out，适合要看 TTY 行为的程序。" }
         when 'peach' { "用法: peach(@items, &code, :degree(4))\n  并行 map：按 degree 并发处理列表，保持输入顺序返回结果。" }

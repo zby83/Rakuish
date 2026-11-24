@@ -723,7 +723,7 @@ describe('sales')                 # 需先 open-db(...)
 工作目录校验。本机 REPL 里 `open-db` 之后即可查询。
 
 ```bash
-zef install DB::DuckDB   # 需要 DuckDB C 库；Alien::Libduckdb 会处理
+zef install DB::DuckDB:ver<1.2.2+>   # 依赖 Alien::Libduckdb:ver<1.2.1+>，官方预编译 DLL 自带 Excel 扩展
 ```
 
 SQLite 作为可选的小型事务引擎：

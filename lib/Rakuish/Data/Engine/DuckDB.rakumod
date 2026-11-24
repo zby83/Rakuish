@@ -23,7 +23,7 @@ submethod TWEAK() {
     my $mod = try { require ::('DB::DuckDB') };
     my Bool $loaded = try { $mod.^name eq 'DB::DuckDB' } // False;
     X::Rakuish::Unsupported.new(
-        :detail('DuckDB 引擎未安装；请先 zef install DB::DuckDB（它依赖 Alien::Libduckdb）')
+        :detail('DuckDB 引擎未安装；请先 zef install DB::DuckDB:ver<1.2.2+>（它依赖 Alien::Libduckdb:ver<1.2.1+>）')
     ).throw unless $loaded;
 
     my %opts;

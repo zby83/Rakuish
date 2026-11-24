@@ -20,7 +20,7 @@ sub with-duckdb(&body) {
         Rakuish::Data::Engine::DuckDB.new(:safe(False), :!read-only)
     };
     X::Rakuish::Unsupported.new(
-        :detail('受控外部数据读写需要 DuckDB 引擎；请先 zef install DB::DuckDB（依赖 Alien::Libduckdb）')
+        :detail('受控外部数据读写需要 DuckDB 引擎；请先 zef install DB::DuckDB:ver<1.2.2+>（依赖 Alien::Libduckdb:ver<1.2.1+>）')
     ).throw unless $db.defined;
     LEAVE { try { $db.close } }
     body($db)

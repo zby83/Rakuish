@@ -44,7 +44,7 @@ rakuish --version
 - Rakudo / MoarVM（实测 2026.09 系列）
 - `zef`
 - 核心依赖：`JSON::Fast`、`Terminal::LineEditor`、`Terminal::API`
-- 可选：`DB::DuckDB`（分析引擎）、`DB::SQLite`（事务型小库）
+- 可选：`DB::DuckDB:ver<1.2.2+>`（分析引擎，依赖 `Alien::Libduckdb:ver<1.2.1+>`）、`DB::SQLite`（事务型小库）
 
 无 TTY 的构建机 / 容器：`Terminal::API` 的上游测试会失败并中断 `zef install .`，
 先按 `CI.md` §2.1 用 `--force-test --force-install` 装依赖，再装本包。

@@ -45,7 +45,7 @@ git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.121.0
 | `META6.api` | 3 |
 | 模块 provides | 44 |
 | 入口 | `bin/rakuish`（唯一） |
-| 可选依赖 | `DB::DuckDB`、`DB::SQLite` |
+| 可选依赖 | `DB::DuckDB:ver<1.2.2+>`（依赖 `Alien::Libduckdb:ver<1.2.1+>`）、`DB::SQLite` |
 | 核心依赖 | `JSON::Fast`、`Terminal::LineEditor`、`Terminal::API` |
 | 最新 tag | `v0.121.0`（V-317 / ADR-0045：Arrow 写侧**多批与流式** —— 写入器拆成 `IpWriter.start / add-batch / finish`，sink 可为 `Buf` 或文件句柄：`write-ipc(:batch-size)` 多批、`write-ipc-stream(行迭代器或 Table 迭代器, $path)` 边拉边写；schema 首批推断后固定，逐列核类型防 `"abc".Int == 0` 的静默脏数据；落盘先写 `.part` 再 rename，失败不留半截；新增 `ipc-batch-count`、`save-data :batch-size`。5 万行单批 2.65 s vs 10 批 2.70 s；50 万行流式 100 批 23.9 s / 14.9 MB，pyarrow 26 全对。t/77 46 条。上一版 0.120.1 是 Arrow 读侧按类型分流 V-316） |
 | CI | `tools/ci.sh` 双平台实测；**云端自动触发未启用**（`docs/CI.md`） |
