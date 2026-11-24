@@ -1,4 +1,4 @@
-# 持续集成（0.119.0）
+# 持续集成（0.120.0）
 
 > 状态：**本地 CI 入口已接并双平台实测；云端自动触发未启用。**
 > 远端是 `https://gitee.com/skyter10086/rakuish.git`（Gitee），不是 GitHub。
@@ -62,15 +62,26 @@ CI 脚本里请把「依赖安装」与「应用测试」分成两个步骤记�
 | 套件 | `prove6 -Ilib t` / `run-all.sh` | 常规回归 |
 | **真终端** | `tools/ctrl-c-posix.py`（真 PTY）/ `tools/ctrl-c-win.py`（真 ConPTY）/ `tools/pager-posix.py`（真 PTY，0.92 分页） | 信号投递依赖真终端：套件里用 `kill -INT` 只能验 handler 逻辑，验不了「`\x03` 会不会变成 SIGINT / `CTRL_C_EVENT`」。Windows 版还多一个 `! --tty` 场景（t/30 的对应物）。分页探针验的是「行编辑器交还终端之后，回车真的到得了分页器」——这条在套件里测不出来 |
 
-实测（0.119.0，2026-11-24）：
+实测（0.120.0，2026-11-24）：
 
 ```
-version=0.119.0  platform=windows  runner_exit=0  files=71  assertions=3172
-not_ok=0         console=pass      result=PASS
-version=0.119.0  platform=linux    runner_exit=0  files=71  assertions=3172
+version=0.120.0  platform=windows  runner_exit=0  files=72  assertions=3216
+not_ok=0         console=未跑      result=PASS
+version=0.120.0  platform=linux    runner_exit=0  files=72  assertions=3216
 not_ok=0         console=未跑      result=PASS
 ```
 
+（0.120.0 备注：**Table 上跑 SQL（V-315 / ADR-0043）**——`$t.sql(...)` 与
+`sql({a => $t1, ...}, ...)` 把 Table 交给 DuckDB（Duckula）计算，交换格式是 `$*TMPDIR`
+下的临时 Arrow IPC 文件：写走自研（DuckDB 能直接读，等于第三方兼容性验证）、
+读走 `Session.read-arrow`，结果从 `Frame.rows` + `dtypes` 还原（**不用**
+Duckula 0.33.1 的 `ipc-buf`：它给 timestamp/date 列产出的字节流 pyarrow 报
+Not an Arrow file、`Arrow::IPC` 解码直接段错误）。只读守卫、NULL 与时间类型
+还原、嵌套列转 JSON 文本；顺带修掉写侧对嵌套列静默写成 `.Str` 噪声的损坏
+（现在抛 `X::Rakuish::Arrow`）。新增 t/76 43 条（72 / 3216）。Duckula 是可选依赖
+（本机双平台都已装，测试未走 skip 分支）。
+本版真终端层未跑（没有新的中断路径改动）：`tools/ctrl-c-win.py` 只在 0.119.0
+验证过三场景，本条记录不冒充本轮结果。
 （0.119.0 备注：**Windows 上 Ctrl-C 只收外部命令（V-314 / ADR-0042）**——引擎
 spawn 后发 `child` 帧（pid），前端把这条命令收进独立 Job Object；Ctrl-C 走
 `TerminateJobObject` 只收命令子树，`exec` 正常返回、终帧 `code=130`，引擎不重启、

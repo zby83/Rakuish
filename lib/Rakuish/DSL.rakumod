@@ -80,6 +80,26 @@ our sub save-data($path, $value, Bool :$pretty = True,
                              :$allow-external, :%csv-options);
 }
 
+# 0.120.0 / V-315：SQL 的短命令形态。
+#   sql($t, 'select ... from t')             单表（表名默认 t）
+#   sql({ a => $t1, b => $t2 }, 'select ...') 多表，键就是 SQL 里的表名
+# 底层都是 Rakuish::Data::Duck：Table → 临时 Arrow IPC → Duckula → Table。
+# 用 require 而不是 use：Duckula 是可选依赖，没装时不该在加载 DSL 时就炸。
+# 不叫 `query`：`query(sql => '...')` 这种具名参数形态在引擎侧已有约定，
+# 抢这个名字会把「少传一个参数」变成看不懂的错误。
+our sub sql($source, Str $query, Str :$name = 't') is export {
+    require Rakuish::Data::Duck;
+    if $source ~~ Rakuish::Data::Table {
+        return Rakuish::Data::Duck::table-sql($source, $query, :$name);
+    }
+    if $source ~~ Associative {
+        return Rakuish::Data::Duck::query($source.Hash, $query);
+    }
+    X::Rakuish::Data.new(
+        :detail('sql 的第一个参数要是 Table，或 名字 => Table 的 Hash')
+    ).throw;
+}
+
 # 0.69 / ADR-0006 §3：describe 是值 API —— Table 走纯值摘要，表名走会话
 # Engine 的元数据摘要；两者都返回 Table，可继续组合。脚本里没有 REPL 会话时
 # 表名形态明确报错，不静默返回空表。

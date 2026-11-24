@@ -967,8 +967,21 @@ sub fields-of(Rakuish::Data::Table $t --> List) {
     my @fields;
     for $t.columns -> $c {
         my Str $name = $c.Str;
-        my %type = arrow-type-for($t.types{$name} // 'str');
+        my Str $kind = ($t.types{$name} // 'str').Str;
         my @vals = $t.rows.map({ $_{$name} // Any });
+        # 0.120.0：嵌套列以前落到 default → utf8，值走 `.Str`，结果写成
+        # `age\t30\nname\tann` 这种噪声（Hash 的 Str 形态）——看起来成功、
+        # 实际数据已经毁了。写侧目前只做标量列，宁可明确拒绝。
+        # 类型标成 list/map 固然要拒；类型标错（str 里塞 Hash）也一样。
+        my $nested = $kind eq 'list' | 'map'
+            || @vals.first({ .defined && ($_ ~~ Positional | Associative) }).defined;
+        if $nested {
+            arrow-fail("写侧不支持嵌套列（{$name}"
+                ~ ($kind eq 'list' | 'map' ?? ": {$kind}" !! '') ~ "）："
+                ~ "先用 select 掉这列，或 to-json 转成字符串列再写。"
+                ~ "（读侧支持嵌套：open-data / Table.sql 都能处理）");
+        }
+        my %type = arrow-type-for($kind);
         my Bool $nullable = @vals.grep({ !.defined }).elems > 0;
         @fields.push(%( name => $name, type => %type, nullable => $nullable, values => @vals.List ));
     }

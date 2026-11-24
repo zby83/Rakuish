@@ -1,6 +1,6 @@
 # Rakuish 交接文档
 
-- **版本**：`0.119.0`（API v3）
+- **版本**：`0.120.0`（API v3）
 - **日期**：2026-11-23
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → ~~ADR-0002（Agent 服务，**已撤销**）~~ → [`docs/ADR-0019-local-full-privilege-shell.md`](docs/ADR-0019-local-full-privilege-shell.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
@@ -31,8 +31,8 @@ raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # Linux / WSL 全套（首选入口）
 bash tools/ci.sh             # 平台无关 CI 入口 → tmp/ci-report.txt
 zef install . --force-install
-rakuish --version            # 0.119.0
-git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.119.0
+rakuish --version            # 0.120.0
+git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.120.0
 ```
 
 无 TTY 的构建机：`Terminal::API` 上游测试会中断 `zef install .`，按
@@ -40,14 +40,14 @@ git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.119.0
 
 | 项 | 当前值 |
 |---|---|
-| Windows 测试 | 71 个文件 / 3172 条断言（t/43 在该平台 skip 12 条，t/56 / t/59 整段 skip；`prove6` 在**去掉 Git `usr/bin` 的 PATH** 上也复跑过，防夹具依赖 Git 自带 exe） |
-| Linux 测试 | WSL `bash tools/run-all.sh` 71 文件 / 3172 条断言，`not ok` = 0、问题总数 0（t/56 / t/59 真 PTY 全绿） |
+| Windows 测试 | 72 个文件 / 3216 条断言（t/43 在该平台 skip 12 条，t/56 / t/59 整段 skip；`prove6` 在**去掉 Git `usr/bin` 的 PATH** 上也复跑过，防夹具依赖 Git 自带 exe） |
+| Linux 测试 | WSL `bash tools/run-all.sh` 72 文件 / 3213 条断言，`not ok` = 0、问题总数 0（t/56 / t/59 真 PTY 全绿） |
 | `META6.api` | 3 |
 | 模块 provides | 44 |
 | 入口 | `bin/rakuish`（唯一） |
 | 可选依赖 | `DB::DuckDB`、`DB::SQLite` |
 | 核心依赖 | `JSON::Fast`、`Terminal::LineEditor`、`Terminal::API` |
-| 最新 tag | `v0.119.0`（V-314 / ADR-0042：Windows 上 `!` 命令期间 Ctrl-C 只收命令子树、不重启引擎。引擎 spawn 后发 `child` 帧（pid），前端把命令收进独立 Job Object，Ctrl-C 走 `TerminateJobObject`，终帧 code=130，会话变量与 `Out[n]` 保留；子进程收不到 `CTRL_C_EVENT`（Raku 建独立进程组），「等它自己死」不可行，3 秒兜底才杀引擎。真控制台三场景探针（`tools/ctrl-c-win.py`）全过；新增 t/75 3 条。0.118.3 是 Arrow 读侧走 Arrow::IPC） |
+| 最新 tag | `v0.120.0`（V-315 / ADR-0043：`Table.sql` / `query(%tables, …)` 把 Table 交给 DuckDB（Duckula）跑 SQL，结果回到 Table。交换格式用临时 Arrow IPC 文件：写走自研（DuckDB 能直接读）、读走 `Session.read-arrow`，回读走 `Frame.rows` + `dtypes`——避开 Duckula 0.33.1 `ipc-buf` 在 timestamp/date 列上产出的坏字节流（解码段错误）。单表默认表名 `t`，只读守卫、NULL/时间类型还原、嵌套列转 JSON 文本；同时修掉写侧对嵌套列静默写成 `.Str` 噪声的损坏（现在抛 `X::Rakuish::Arrow`）。新增 t/76 43 条。0.119.0 是 Windows Ctrl-C 只收外部命令 V-314） |
 | CI | `tools/ci.sh` 双平台实测；**云端自动触发未启用**（`docs/CI.md`） |
 
 **安装时如果 precomp 或 `rakuish.exe` 被锁**：先结束残留 `rakuish` / `rakudo`

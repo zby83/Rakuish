@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**0.119.0**（API v3）
+适用版本：**0.120.0**（API v3）
 
 本文是使用手册；规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
 [`HANDOFF.md`](../HANDOFF.md)。Rakuish 不是 bash 兼容层：**命令是 Raku，
@@ -1391,6 +1391,33 @@ my Buf $b = write-ipc($t, :format<stream>);   # 流模式没有头尾 magic
 pyarrow）；写出的文件也用 pyarrow `open_file` / `open_stream` 读回核对过。
 已知边界：压缩不支持（`Arrow::IPC` 0.1.0 不解压也不报错，Rakuish 在读取前扫
 元数据拦下，代价是文件读两遍）；整份文件读进内存。
+
+### Table 上跑 SQL（0.120 / V-315）
+
+`Table` 自带 `where` / `select` / `join`，但聚合、窗口、多源 join 交给 DuckDB
+更合适。装了 Duckula 就能直接跑：
+
+```raku
+my $t = open-data('events.arrow');        # Arrow::IPC 解码
+$t.sql('select kind, count(*) c from t group by 1 order by c desc');
+
+# 多张表（名字就是 SQL 里的表名）
+sql({ a => $t1, b => $t2 }, 'select * from a join b using (k)');
+# 模块层入口：use Rakuish::Data::Duck; query({...}, '...')
+```
+
+| 项 | 规则 |
+|---|---|
+| 表名 | 单表默认 `t`（`:name` 可改）；只允许字母/数字/下划线 |
+| 只读 | `DROP` / `INSERT` 等被拒，错误原文 `statement is not read-only` |
+| 类型 | TIMESTAMP/DATE → `DateTime`；整数 → `int`；DECIMAL/DOUBLE → `num`；`xxx[]` → `list`；STRUCT/MAP → `map` |
+| NULL | 回到 `Table` 是 `undef`；不替换成 0 / 空串 |
+| 嵌套列 | 进 SQL 前转 JSON 文本（可 `like`、可 `from-json` 解回）；SQL 里不能取 struct 字段 |
+| 依赖 | Duckula 可选；没装时 `.sql` 抛 `X::Rakuish::Unsupported` 并给安装提示 |
+
+写侧（`save-data`）**不支持**嵌套列：`list` / `map` 列会明确抛
+`X::Rakuish::Arrow`（0.120 之前是静默写成 `.Str` 噪声）。要存就先
+`select` 掉，或 `to-json` 成字符串列。
 
 ---
 

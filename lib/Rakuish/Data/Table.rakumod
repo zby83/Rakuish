@@ -323,6 +323,16 @@ method select(*@cols --> Rakuish::Data::Table) {
     Rakuish::Data::Table.new(:columns(@keep), :rows(@rows), :types(%t));
 }
 
+# 0.120.0 / V-315：把这张表交给 DuckDB（Duckula）跑一段 SQL，结果仍是 Table。
+#   $t.sql('select kind, count(*) c from rakuish_t group by 1 order by c desc')
+# 表在 SQL 里的名字默认 `t`（:name 可改）。Duckula 是可选依赖：
+# 没装时抛 X::Rakuish::Unsupported，并给安装提示，不会在 `use` 阶段就把
+# 原生 libduckdb 拖进来。
+method sql(Str $query, Str :$name = 't' --> Rakuish::Data::Table) {
+    require Rakuish::Data::Duck;
+    Rakuish::Data::Duck::table-sql(self, $query, :$name);
+}
+
 method sort-by(Str $col, Bool :$reverse = False --> Rakuish::Data::Table) {
     my @rows = @!rows.sort(-> $a, $b {
         my $av = $a{$col};

@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.119.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.120.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -2568,6 +2568,49 @@ DSL / 会话 Sys」。文件里有 `sub MAIN` 时，参数解析、类型强转�
 - **验证**：`tools/ctrl-c-win.py` 新增场景三（ConPTY 真控制台）：
   `killed_engine=False`、`prompt_back`、`exit_130`、`state_survived` 全过；
   场景一（`loop {}`）与场景二（`! --tty`）同时复跑通过。
+
+---
+
+## 3.54 Table 上跑 SQL：DuckDB / Duckula 联合（V-315，0.120.0）
+
+**V-315**：`Table.sql($query)` 把表交给 DuckDB 执行 SQL，结果仍是 `Table`；
+多表用 `Rakuish::Data::Duck::query(%tables, $sql)`。
+
+```raku
+my $t = open-data('events.arrow');           # Arrow::IPC 解码（§3.52）
+$t.sql('select kind, count(*) c from t group by 1 order by c desc');
+sql($t, 'select ...');                        # 同上的短命令形态
+sql({ a => $t1, b => $t2 }, 'select * from a join b using (k)');
+```
+
+- **表名**：单表默认 `t`（`:name` 可改）；`%tables` 的键就是 SQL 里的表名。
+  名字必须是 SQL 标识符（字母/数字/下划线、非数字开头），否则拒绝 ——
+  名字会拼进会话，不做转义猜测。
+- **分工**：读 `.arrow` → `Arrow::IPC`；写 `.arrow` → `Rakuish::Data::Arrow`；
+  计算 → Duckula 的 `Session` / `Frame`。桥用 `$*TMPDIR` 下的临时 Arrow 文件
+  做交换（每张表一个，`LEAVE` 删除，t/76 断言不残留）。
+- **回读不走 IPC**：`Frame.ipc-buf` 在 Duckula 0.33.1 上对 timestamp/date 列
+  产出坏字节流（pyarrow 报 Not an Arrow file，`Arrow::IPC` 解码段错误），
+  所以结果从 `Frame.rows` + `Frame.dtypes` 还原，不碰那条路径（ADR-0043）。
+- **类型还原**：DuckDB `TIMESTAMP*` / `DATE` → `DateTime`（整列有一格解析失败
+  就整列退回 `str`）；`TINYINT…HUGEINT`/无符号整数 → `int`；
+  `DECIMAL`/`DOUBLE`/`FLOAT`/`REAL` → `num`；`BOOLEAN` → `bool`；
+  `VARCHAR` 等 → `str`；`xxx[]` → `list`；`STRUCT`/`MAP`/`UNION` → `map`。
+- **NULL**：SQL `NULL` 回到 `Table` 是 `undef`，不替换成 0 / 空串；列类型不变。
+- **只读**：Duckula 的守卫拒绝 `DROP` / `INSERT` 等写语句，错误转成
+  `X::Rakuish::Data` 并保留原文（`statement is not read-only`）。
+- **嵌套列**：`Table` 没有嵌套类型表达式，进 SQL 前显式 `to-json` 成文本列
+  （类型记 `str`）；可以 `like`、可以 `from-json` 解回，但不能在 SQL 里取
+  struct 字段 —— 如实的能力边界。
+- **写侧拒嵌套**：`fields-of` 对 `list` / `map`（以及类型标错、值为嵌套结构的
+  列）抛 `X::Rakuish::Arrow`，不再落进 `default → utf8` 写成 `.Str` 噪声。
+- **可选依赖**：Duckula 不在 `depends`，`Table.sql` 走运行时 `require`；
+  缺失时抛 `X::Rakuish::Unsupported` 并提示 `zef install Duckula`。
+- **测试**：t/76（43 条：聚合 / 计算列 / NULL / 浮点序 / 空表 / 时间往返 /
+  多表 left join / 嵌套转 JSON / 只读守卫 / 非法表名 / 空 SQL / 原表不可变 /
+  临时文件清理 / 写侧拒嵌套）。
+
+---
 
 ## 4. Sys API（V-20x）
 
