@@ -2970,10 +2970,15 @@ method completions(Str $line, Int $pos --> List) {
     my @meth = self!method-completions($line, $pos);
     return @meth.List if @meth.elems;
 
-    # SQL 字符串上下文优先（纯函数、engine 缺失/异常时返回空），
-    # 否则原样交给 Shell；这样 0.68 之前的所有补全行为不变。
+    # SQL 字符串上下文优先（纯函数、engine 缺失/异常时返回空）。
     my @sql = sql-completions($line, $pos, :engine($!engine));
-    my @c = @sql.elems ?? @sql.List !! $!shell.completions($line, $pos).List;
+    return @sql.List if @sql.elems;
+
+    # 0.127.0 / §4.7：会话名字补全（变量 / sub / class / 模块名）+ Shell 补全合并。
+    # 会话名字在前（用户声明的优先），Shell 命令/路径在后，统一去重。
+    my @names = self!session-name-completions($line, $pos);
+    my @shell = $!shell.completions($line, $pos).List;
+    my @c = (@names, |@shell).grep({ .defined && .Str.chars }).unique(:as(*.Str));
 
     # 公共前缀优先（V-278）：多候选共享更长前缀时，Tab 序列首位放前缀
     # 补全（首位无尾随空格），其后才是逐个候选——等价 fish 的「先补最长
@@ -2981,9 +2986,106 @@ method completions(Str $line, Int $pos --> List) {
     if @c.elems > 1 {
         my Str $cp = common-prefix(@c);
         my Str $typed = $line.substr(0, $pos min $line.chars);
-        @c = ($cp, |@c) if $cp.chars > $typed.chars;
+        @c = ($cp, |@c) if $cp.chars > $typed.chars
+                        && !@c.first({ .Str eq $cp });
     }
     @c.List;
+}
+
+# ── 会话名字补全（0.127.0 / §4.7）──────────────────────────────────────
+# 来源：%!state（变量，含 sigil）、@!decls（sub/class/role/grammar/constant/enum/subset/use）。
+# 只补全「用户自己声明过的」名字 —— 比 Jedi/raku-lang server 窄，但零外部依赖。
+method !session-name-completions(Str $line, Int $pos --> List) {
+    my Str $prefix = $line.substr(0, $pos min $line.chars);
+    return () unless $prefix.chars;
+
+    # ── 上下文 1：`use XXX` → 模块名补全 ──
+    if $prefix ~~ /^ use \s+ (\S*) $/ {
+        my Str $frag = ~$0;
+        my @mods;
+        for @!decls -> $d {
+            next unless ($d<key> // '') ~~ /^ use:/;
+            my Str $src = ~($d<src> // '');
+            if $src ~~ /^ use \s+ (\w+ [ '::' \w+ ]*) \s* ';'? \s* $/ {
+                push @mods, ~$0;
+            }
+        }
+        # 加上已加载的 Raku 内置模块（CORE 里能 resolve 的）
+        my @core-mods = <JSON::Fast DB::DuckDB Duckula CSV::Fast HTTP::Tiny
+                         Text::Table Digest::SHA Math::Complex
+                         NativeCall Terminal::ANSIColor>;
+        push @mods, |@core-mods;
+        my @filtered = @mods.grep({ .starts-with($frag) }).unique.sort;
+        return (@filtered.map({ "use $_" })).List if @filtered.elems;
+        return ();
+    }
+
+    # ── 上下文 2：以 sigil 开头 → 变量 / &sub 补全 ──
+    if $prefix ~~ /^ (<[$@%&]>) (\S*) $/ {
+        my Str $sigil = ~$0;
+        my Str $frag  = ~$1;
+        my @out;
+        # %!state 里的变量已经带 sigil
+        for %!state.keys.grep({ $_.starts-with($sigil ~ $frag) }) {
+            push @out, $_;
+        }
+        # sub 名加 & 前缀（Raku sub 可以 &name() 调用）
+        if $sigil eq '&' {
+            for @!decls.grep({ ($_<key> // '') ~~ /^ sub:/ }) -> $d {
+                my Str $n = ($d<key> // '') ~~ /^ sub ':' (\w+) $/ ?? ~$0 !! next;
+                push @out, "&$n" if $n.starts-with($frag);
+            }
+        }
+        return @out.sort.List if @out.elems;
+        return ();
+    }
+
+    # ── 上下文 3：普通标识符 → sub/class/role/grammar/constant/enum/subset + 变量名（去 sigil）──
+    if $prefix ~~ /^ (<[A..Z a..z _]> \S*) $/ {
+        my Str $frag = ~$0;
+        my @out;
+        # 声明过的类型 / 例程 / 常量
+        for @!decls -> $d {
+            my Str $k = ~($d<key> // '');
+            next if $k ~~ /^ use:/;
+            my Str $n = $k ~~ /^ \w+ ':' (\w+) $/ ?? ~$0 !! next;
+            push @out, $n if $n.starts-with($frag);
+        }
+        # 变量名（去 sigil 后匹配，如 $alice → alice）
+        for %!state.keys -> $k {
+            my Str $n = $k ~~ /^ (<[$@%&]>) (\S+) $/ ?? ~$1 !! next;
+            push @out, $n if $n.starts-with($frag);
+        }
+        # 已 use 的模块名（JSON::Fast, DB::DuckDB ...）—— 支持 bare 标识符
+        for @!decls -> $d {
+            next unless ($d<key> // '') ~~ /^ use:/;
+            my Str $src = ~($d<src> // '');
+            if $src ~~ /^ use \s+ (\w+ [ '::' \w+ ]*) / {
+                push @out, ~$0 if $0.starts-with($frag);
+            }
+        }
+        # Raku 内置模块（和 use 上下文一致的那批）
+        my @core-mods = <JSON::Fast DB::DuckDB Duckula CSV::Fast HTTP::Tiny
+                         Text::Table Digest::SHA Math::Complex
+                         NativeCall Terminal::ANSIColor>;
+        push @out, |@core-mods.grep({ .starts-with($frag) });
+        # Raku 内置例程（top 常用的几十条，不然全列出来 100+ 条噪音）
+        my @builtins = <say print note warn die exit return if elsif else
+                        for while until repeat loop given when where
+                        my our constant state has method sub
+                        class role grammar subset enum multi
+                        use require import
+                        True False Nil Any Mu Bool
+                        Int Str Num Rat Complex
+                        Array Hash List Seq Range Bag Set
+                        IO Path Cwd Env>;
+        push @out, |@builtins.grep({ .starts-with($frag) });
+        my @uniq = @out.unique.sort;
+        return @uniq.List if @uniq.elems;
+        return ();
+    }
+
+    ();
 }
 
 # ── 方法名补全（0.107.0 / V-298）─────────────────────────────────────
