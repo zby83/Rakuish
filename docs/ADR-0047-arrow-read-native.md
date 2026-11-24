@@ -31,7 +31,8 @@
 
 - `open-data` 先只读 schema（`ipc-column-kinds-file`：file 格式读尾部 Footer，
   流格式读开头 64KB），拿到列名与 Arrow 类型；
-- 类型全在白名单（`int / float / bool / utf8 / date / timestamp` 无时区）时，
+- 类型全在白名单（`int / float / bool / utf8 / date / timestamp` 无时区 /
+  `decimal`）时，
   走 `Duckula.read-arrow` → `CREATE TEMP TABLE … AS SELECT * FROM read_arrow(?)`
   → `table-from-frame`（与 `Table.sql` 结果同一套类型口径）；
 - 否则与以前完全一致：自研读入器优先，只有 `UnsupportedType` 才回退
@@ -47,7 +48,7 @@
 |---|---|
 | `time` / `duration` | 自研给「秒数」，DuckDB 给 `"01:02:03"` 文本 |
 | `timestamp` 带时区 | DuckDB 保留 `+08:00` 偏移，自研归一到 UTC |
-| `decimal` | Duckula 0.36 把**负**值按无符号 128 位解（`-0.0001` → `3.4e34`） |
+| `decimal` | ~~Duckula 0.36 把**负**值按无符号 128 位解~~ —— 实为 `DB::DuckDB::ColumnView` 没做 128 位补码扩展；1.3.1 修好后已放进白名单 |
 | `binary` | 自研给 `Buf`，SQL 出口是带 `\x` 转义的 `Str` |
 | 嵌套 / 字典 | SQL 出口只剩文本渲染（`[a, b]`、`{'name': ann}`） |
 

@@ -1,6 +1,6 @@
 # Rakuish 交接文档
 
-- **版本**：`0.122.0`（API v3）
+- **版本**：`0.122.1`（API v3）
 - **日期**：2026-11-23
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → ~~ADR-0002（Agent 服务，**已撤销**）~~ → [`docs/ADR-0019-local-full-privilege-shell.md`](docs/ADR-0019-local-full-privilege-shell.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
@@ -31,8 +31,8 @@ raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # Linux / WSL 全套（首选入口）
 bash tools/ci.sh             # 平台无关 CI 入口 → tmp/ci-report.txt
 zef install . --force-install
-rakuish --version            # 0.122.0
-git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.122.0
+rakuish --version            # 0.122.1
+git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.122.1
 ```
 
 无 TTY 的构建机：`Terminal::API` 上游测试会中断 `zef install .`，按
@@ -47,7 +47,7 @@ git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.122.0
 | 入口 | `bin/rakuish`（唯一） |
 | 可选依赖 | `DB::DuckDB:ver<1.2.2+>`（依赖 `Alien::Libduckdb:ver<1.2.1+>`）、`DB::SQLite` |
 | 核心依赖 | `JSON::Fast`、`Terminal::LineEditor`、`Terminal::API` |
-| 最新 tag | `v0.122.0`（V-318 / ADR-0047：`.arrow` 读侧**标量列交给 DuckDB** —— `open-data` 先只读 schema（file 读尾部 Footer、流读开头 64KB），类型全在白名单（int/float/bool/utf8/date/无时区 timestamp）且体积 ≥ 1 MB（压缩文件例外）时走 Duckula `read_arrow` + CTAS，其余原路不变，DuckDB 缺失或读失败静默回落；50 万行 23.4 s → 13.1 s，压缩标量文件从报错变可读；顺带修掉 timestamp 小数秒的浮点毛刺。t/78 35 条两路逐值比对。上一版 0.121.1 是「只支持标准 Rakudo」的清理，0.121.0 是写侧多批/流式） |
+| 最新 tag | `v0.122.1`（V-318 / ADR-0047：`.arrow` 读侧**标量列交给 DuckDB** —— `open-data` 先只读 schema（file 读尾部 Footer、流读开头 64KB），类型全在白名单（int/float/bool/utf8/date/无时区 timestamp/decimal）且体积 ≥ 1 MB（压缩文件例外）时走 Duckula `read_arrow` + CTAS，其余原路不变，DuckDB 缺失或读失败静默回落；50 万行 23.4 s → 13.1 s，压缩标量文件从报错变可读；顺带修掉 timestamp 小数秒的浮点毛刺；0.122.1 把 decimal 也放进白名单（依赖 DB::DuckDB 1.3.1 修的 128 位补码解码）。t/78 35 条两路逐值比对） |
 | CI | `tools/ci.sh` 双平台实测；**云端自动触发未启用**（`docs/CI.md`） |
 
 **安装时如果 precomp 或 `rakuish.exe` 被锁**：先结束残留 `rakuish` / `rakudo`

@@ -65,12 +65,18 @@ CI 脚本里请把「依赖安装」与「应用测试」分成两个步骤记�
 实测（0.120.1，2026-11-24）：
 
 ```
-version=0.122.0  platform=windows  runner_exit=0  files=74  assertions=3306
+version=0.122.1  platform=windows  runner_exit=0  files=74  assertions=3306
 not_ok=0         console=未跑      result=PASS
-version=0.122.0  platform=linux    runner_exit=0  files=74  assertions=3306
+version=0.122.1  platform=linux    runner_exit=0  files=74  assertions=3306
 not_ok=0         console=未跑      result=PASS
 ```
 
+（0.122.1 备注：**decimal 也进快路白名单**——前提是 DB::DuckDB 1.3.1：
+`ColumnView.int64` 拼 128 位时高字没做补码扩展，负的 DECIMAL 会变成天文
+数字（`-0.0001` → `3.4e34`）。`Result.hashes` 走文本转换所以一直是对的，
+只有从 ColumnView 物化列（Duckula `Frame.rows`、Rakuish `Table.sql` 结果）
+才踩到。1.3.1 修好后 t/78 与 DB::DuckDB 的 `t/03` 各有一条负数断言。
+计数不变（74 / 3306）。
 （0.122.0 备注：**.arrow 读侧的标量列交给 DuckDB（V-318 / ADR-0047）**——
 `open-data` 先用 `ipc-column-kinds-file` 只读 schema（file 格式读尾部 Footer、
 流格式读开头 64KB），类型全在白名单（int/float/bool/utf8/date/无时区 timestamp）

@@ -1367,7 +1367,7 @@ open events.arrow                         # Shell 里一样
 |---|---|
 | 扩展名 | `.arrow` / `.feather` / `.ipc` → `Table` |
 | 开关 | **不需要** `:allow-external` |
-| 读（快路） | 标量列（`int`/`float`/`bool`/`utf8`/`date`/无时区 `timestamp`）且文件 ≥ 1 MB 时，交给 DuckDB（Duckula `read_arrow`）；装了 DuckDB 才有，没有就静默回落（0.122 / V-318） |
+| 读（快路） | 标量列（`int`/`float`/`bool`/`utf8`/`date`/无时区 `timestamp`/`decimal`）且文件 ≥ 1 MB 时，交给 DuckDB（Duckula `read_arrow`）；装了 DuckDB 才有，没有就静默回落（0.122 / V-318） |
 | 读（原路） | 其余情况走**自研读入器**（边界检查齐全）；只有嵌套 / 字典这类「自研没实现」的类型才回退 `Arrow::IPC`（0.120.1 / V-316） |
 | 坏文件 | 截断 / 越界元数据 → `X::Rakuish::Arrow` 干净报错，**不会**把它们交给会段错误的解析器 |
 | 写 | 仍由 `Rakuish::Data::Arrow`：`int64` / `double` / `bool` / `utf8` / `timestamp[ms]` |
@@ -1405,12 +1405,12 @@ ipc-batch-count(slurp('big.arrow', :bin));     # → 20，不用装 pyarrow 就�
 
 夹具是 pyarrow 生成的真实文件（`t/fixtures/arrow/`，随仓库提交，测试不依赖
 pyarrow）；写出的文件也用 pyarrow `open_file` / `open_stream` 读回核对过。
-快路依赖 `DB::DuckDB:ver<1.3.0+>` + `Duckula:ver<0.36+>` + DuckDB 的 `nanoarrow`
+快路依赖 `DB::DuckDB:ver<1.3.1+>` + `Duckula:ver<0.36+>` + DuckDB 的 `nanoarrow`
 扩展（`INSTALL nanoarrow FROM community`）；缺任何一个就自动走原路，不报错。
 
 两条读路径**必须逐值一致**（t/78 用同一份文件跑两遍比对列名 / 类型 / 每一行）：
 白名单是按这条契约验证出来的，`time` / `duration` / 带时区 `timestamp` /
-`decimal` / `binary` / 嵌套都因此留在原路。快路实测：5 万行 2.6 s → 1.2 s，
+`binary` / 嵌套都因此留在原路。快路实测：5 万行 2.6 s → 1.2 s，
 50 万行 23.4 s → 13.1 s；剩下的开销几乎全在把列物化成 Raku 的 `Hash`，
 DuckDB 真正读文件只花几十毫秒。
 

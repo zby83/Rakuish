@@ -307,15 +307,15 @@ sub table-from-arrow-hash(%d --> Rakuish::Data::Table) {
 # 进来的：
 #   int / float / bool / utf8（含 large-utf8）→ 标量值本身
 #   date / timestamp（不带时区）             → 两边都是 UTC 的 DateTime
+#   decimal                                  → 两边都是 Rat。DB::DuckDB 1.3.1
+#       之前这里坏过：ColumnView 的 128 位拼装把高字当无符号，-0.0001 变成
+#       3.4e34（DB::DuckDB 1.3.1 已按补码修好，t/78 有负数断言钉住）
 # 不进来的：
-#   decimal           → **Duckula 0.36 把负的 DECIMAL 解错**（-0.0001 变成
-#                       3.4e34，128 位按无符号读了；DuckDB 自己算得对，是
-#                       驱动的类型化转换那一层坏）。修好之前不放进快路。
 #   time / duration   → 自研读入器给「秒数」，DuckDB 给 "01:02:03" 文本
 #   timestamp 带时区  → DuckDB 保留 +08:00 偏移，自研读入器归一到 UTC
 #   binary            → 自研给 Buf，DuckDB 的 SQL 出口是带 \x 转义的 Str
 #   嵌套 / 字典       → SQL 出口只剩文本渲染（等 C data 旁路）
-my constant FAST-ARROW-KINDS = <int float bool utf8 large-utf8 date timestamp>;
+my constant FAST-ARROW-KINDS = <int float bool utf8 large-utf8 date timestamp decimal>;
 
 # 1 MB 以下不走快路：DuckDB 那条链第一次用要装载 libduckdb + Duckula +
 # nanoarrow（实测约 0.7 s），而 1 MB 的 Arrow 自研读入器 2 s 出头，
@@ -400,7 +400,7 @@ our sub open-data(Rakuish::Sys $sys, Str $path, Bool :$raw = False,
         # 嵌套 / 时区这类快路不收的。）
         X::Rakuish::Unsupported.new(
             :detail('压缩的 Arrow IPC 只有标量列能读，而且要 DuckDB 解压：'
-                ~ 'zef install DB::DuckDB:ver<1.3.0+> Duckula:ver<0.36+>，'
+                ~ 'zef install DB::DuckDB:ver<1.3.1+> Duckula:ver<0.36+>，'
                 ~ '再装 nanoarrow 扩展（INSTALL nanoarrow FROM community）。'
                 ~ '也可以用 duckdb 先解压成未压缩文件')
         ).throw if Rakuish::Data::Arrow::ipc-compressed-file($abs);

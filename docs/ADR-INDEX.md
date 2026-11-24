@@ -62,6 +62,7 @@
 
 | 阶段 | 输入 | 决策 | 结果 |
 |---|---|---|---|
+| 0.122.1 | `decimal` 被挡在快路外，因为经 DuckDB 读出来是错的 | `decimal` 进白名单（V-318 补充 / ADR-0047） | 根因不在 Duckula 而在 `DB::DuckDB::ColumnView.int64`：128 位拼装没做补码扩展，负值变天文数字。DB::DuckDB 1.3.1 按补码修好后两路逐值一致；t/78 与 DB::DuckDB `t/03` 各加一条负数断言 |
 | 0.122.0 | .arrow 读侧仍是纯 Raku 解码，数据要进 SQL 又被 DuckDB 反向装一遍；50 万行 23.4 s，压缩文件直接报错 | 标量列交给 DuckDB（V-318 / ADR-0047） | 只读 schema 判白名单 → Duckula `read_arrow` + CTAS；白名单外原路不变；1 MB 阈值，压缩文件例外；50 万行 13.1 s，压缩标量可读；t/78 35 条两路逐值比对 |
 | 0.121.1 | 文档/注释/示例里到处拿 rakupp 当第二参照物，看起来像还要维护双后端 | 只支持标准 Rakudo（V-317 后续 / ADR-0046） | 单一运行时：示例统一 `raku`、注释去掉实现对比、README 明写只支持 Rakudo；探针与旧 ADR 标注历史归档；无行为变化 |
 | 0.121.0 | 写 Arrow 只会整表 → 一个批 → 一份 Buf：大表峰值内存翻倍，且没有失败保护 | 多批 / 流式写（V-317 / ADR-0045） | 写入器拆成 `IpWriter.start/add-batch/finish`，sink 可为 `Buf` 或文件句柄：`write-ipc(:batch-size)` 多批、`write-ipc-stream(流, $path)` 边拉边写（内存只留一批，行流/表流都收）；schema 首批推断后固定，逐列核类型防 `"abc".Int == 0` 的静默脏数据；嵌套值、表流列不一致、空流明确报错；落盘先写 `.part` 再 rename，失败不留半截；5 万行单批 2.65 s vs 10 批 2.70 s（多批几乎零开销），50 万行流式 100 批 23.9 s / 14.9 MB；t/77 46 条 |

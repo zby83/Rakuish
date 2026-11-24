@@ -2730,13 +2730,10 @@ open-data('x.arrow')
 
 - **这是纯优化，不是新语义**：白名单是按「两条路逐值 `eqv`」验证出来的
   （t/78 逐列断言），不在名单里的一律走原路。名单：
-  `int / float / bool / utf8 / date / timestamp(无时区)`。
-- **不进来的六类**（每条都有实测理由）：
+  `int / float / bool / utf8 / date / timestamp(无时区) / decimal`。
+- **不进来的五类**（每条都有实测理由）：
   - `time` / `duration`：自研读入器给「秒数」，DuckDB 给 `"01:02:03"` 文本；
   - `timestamp` 带时区：DuckDB 保留 `+08:00` 偏移，自研读入器归一到 UTC；
-  - `decimal`：Duckula 0.36 把**负**的 DECIMAL 解成无符号大数
-    （`-0.0001` → `3.4e34`，驱动层 `ColumnView.to-list` 的 128 位符号没处理，
-    `Result.hashes` 同一列是对的），修好之前不进快路；
   - `binary`：自研给 `Buf`，SQL 出口是带 `\x` 转义的 `Str`；
   - 嵌套（list / struct / map）与字典：SQL 出口只剩文本渲染。
     真正的旁路要用 `DB::DuckDB::Arrow` 的 C data 逐层读，留到后面单独做。
@@ -2754,6 +2751,20 @@ open-data('x.arrow')
 老路把 timestamp 的秒数用 `Num` 传给 `Instant.from-posix`，毫秒会变成
 `…59.12300006`；DuckDB 那条路给的是 `…59.123`。两条路必须逐值一致，所以
 改成直接传 `Rat`（`$v / 1000` 本来就是精确的 Rat，别 `.Num`）。
+
+### 顺带修掉的一处上游 bug（DB::DuckDB 1.3.1）
+
+`decimal` 最初也被挡在白名单外，因为经过 DuckDB 读出来是错的：
+
+```
+(-0.0001)::DECIMAL(20,4)  →  34028236692093846346337460743176821.1455
+```
+
+原因是 `DB::DuckDB::ColumnView.int64` 拼 128 位时把高字当无符号读，补码负数
+（高字全 1）就变成天文数字。`Result.hashes` / `Result.row` 走 DuckDB 的文本
+转换，所以一直是对的 —— 只有从 `ColumnView` 物化列（Duckula 的 `Frame.rows`、
+以及 Rakuish 的 `Table.sql` 结果）才会踩到。1.3.1 按补码修好后 `decimal` 才
+进白名单，t/78 与 DB::DuckDB 的 `t/03` 各有一条「负 DECIMAL」断言钉住。
 
 ### 能力变化
 

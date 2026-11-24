@@ -63,9 +63,9 @@ sub op(Str $name, Str :$mode = '' --> Rakuish::Data::Table) {
 }
 
 # ---------- 两条路逐值一致 ----------
-# basic/kinds/datetime/stream 都在白名单内（快路真的走了）；decimal 因
-# 负数解码问题不在白名单、temporal/nested 被类型挡下 —— 一起比是为了证明
-# 「挡下之后没有第二套行为」。empty 是 0 行的边界。
+# basic/kinds/datetime/decimal/stream 都在白名单内（快路真的走了）；
+# temporal/nested 被类型挡下 —— 一起比是为了证明「挡下之后没有第二套行为」。
+# empty 是 0 行的边界。
 # compressed 单独测：它要 DuckDB 才读得出来，没有就得跳过（见下）。
 for <basic kinds datetime decimal stream temporal nested empty> -> $name {
     my $fast = op("$name.arrow", :mode<native>);
@@ -89,8 +89,9 @@ my Bool $native = Rakuish::Data::Duck::arrow-native-available;
     }
 }
 
-# decimal 不在白名单：Duckula 0.36 把负的 DECIMAL 解成无符号大数（-0.0001
-# 变成 3.4e34），所以这条路必须留给自研读入器 —— 强制 native 也得读对。
+# 负的 DECIMAL 曾经被解成无符号大数（-0.0001 → 3.4e34）：那是 DB::DuckDB
+# 的 ColumnView 没做 128 位补码扩展，1.3.1 修好后才把 decimal 放进白名单。
+# 这条断言就是那个回归的看门人。
 {
     my $d = op('decimal.arrow', :mode<native>);
     is $d.rows[1]<dec>, -0.0001, '负的 DECIMAL 不会被解成无符号大数';
