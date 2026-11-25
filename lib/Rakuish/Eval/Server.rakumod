@@ -83,6 +83,17 @@ my sub result-frame($session, $r, Str $line, Str $text, Duration $dt,
         # 0.90.0 / ADR-0024：输出已经通过 chunk 帧实时送走，父进程不要再打印 text。
         streamed   => ?$r.streamed,
     );
+    # 0.132.0 / P2.5：失败时附带结构化错误信息 —— Jupyter 前端据此渲染
+    # 红色回溯（ename/evalue/traceback 是 Jupyter error reply 的标准字段）。
+    unless $r.ok {
+        my $ex = try { $session.last-error };
+        if $ex.defined {
+            %f<ename>     = $ex.^name;
+            my $ev = (try { $session.last-error-text } // '').Str;
+            %f<evalue>    = $ev.chars ?? $ev !! $ex.^name;
+            %f<traceback> = (try { $session.collect-traceback }) // ();
+        }
+    }
     if $with-display {
         # 内容级展示（零 ANSI、无 `Out[n]` 标签）：与 `text` 是两种东西，
         # 前者给「另一个前端怎么渲染」，后者给「终端直接打印什么」。

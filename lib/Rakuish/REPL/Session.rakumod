@@ -142,6 +142,9 @@ has Int  $.height is rw = 0;
 has Bool $.bt    is rw = True;
 has $!last-error;
 has Str $!last-error-text = '';
+# 0.132.0 / P2.5：Engine Server 要读这俩值来组装结构化错误帧。
+method last-error(--> Any) is export { $!last-error }
+method last-error-text(--> Str) is export { $!last-error-text }
 has @.perf-hist is rw;
 has Int  $.index is rw = 0;
 has Bool $.exit-requested is rw = False;
@@ -2343,8 +2346,16 @@ method !cmd-tb(Str $raw --> Result) {
 }
 
 method !render-trace(--> Str) {
+    my @lines = self.collect-traceback;
+    @lines.join("\n");
+}
+
+# 0.132.0 / P2.5：返回帧列表（Jupyter error.traceback 要的形状）。
+# 与 !render-trace 共享同一套帧过滤/源码行逻辑，只是返回数组不 join。
+# Server 侧需要调它，所以是 public 方法。
+method collect-traceback(--> List) {
     my $ex = $!last-error;
-    return '' unless $ex.defined;
+    return () unless $ex.defined;
     my @lines;
     @lines.push("异常: {$ex.^name}");
     if $!last-error-text.chars && $!last-error-text ne $ex.^name {
@@ -2357,7 +2368,6 @@ method !render-trace(--> Str) {
     for @frames -> $f {
         next if (try { $f.is-hidden }) // False;
         my Str $file = (try { $f.file } // '').Str;
-        # Rakudo 内部帧（SETTING::src/core.c/...）对用户没有意义。
         next if $file.starts-with('SETTING::');
         last if $shown >= 12;
         $shown++;
@@ -2371,7 +2381,7 @@ method !render-trace(--> Str) {
         @lines.push("     {$src}") if $src.chars;
     }
     @lines.push('  （没有可显示的帧）') unless $shown;
-    @lines.join("\n");
+    @lines.List;
 }
 
 # 帧的源码行：只读本地真实文件，读不到就静默跳过（EVAL 帧的 file 是伪路径）。

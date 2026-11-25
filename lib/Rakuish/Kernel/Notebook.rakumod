@@ -122,6 +122,13 @@ class Frontend is export {
             execution_count => self.session.index,
             cwd             => self!cwd,
         );
+        # 0.132.0 / P2.5：失败时附带结构化错误（ename/evalue/traceback）。
+        # Jupyter error reply 形状——前端据此渲染红色回溯。
+        unless $r.ok {
+            %out<ename>     = $r.ename;
+            %out<evalue>    = $r.evalue;
+            %out<traceback> = $r.traceback;
+        }
         %out<silent> = True if ?(%msg<silent> // False);
         %out;
     }

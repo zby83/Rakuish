@@ -134,6 +134,10 @@ method eval-line(Str $line --> Result) {
         :streamed(?%h<streamed>),
         # 0.109.0：内容级展示包（引擎按 :display 才回传，空 Hash = 没要）。
         :bundle((%h<display> // %{}).Hash),
+        # 0.132.0 / P2.5：结构化错误帧 —— 失败时 Engine Server 带上 ename/evalue/traceback。
+        :ename((%h<ename> // '').Str),
+        :evalue((%h<evalue> // '').Str),
+        :traceback((%h<traceback> // []).List),
     );
 }
 
