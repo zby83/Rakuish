@@ -299,6 +299,15 @@ is out('echo $ev'), 'hello-var', '带 $var 的 echo 交回 Raku 变量';
     is $s.completions('!', 1).elems, 0, '只有 ! 时不猜';
     is $s.completions('cat a.t', 7).elems > 0, True, '非 ! 模式行为不变';
 
+    # 0.129.1：Windows 进程环境里 PATH 的键名是 `Path`（`PATHEXT` 又是大写），
+    # 而 Rakudo 的 `%*ENV` 是大小写敏感 Hash —— 以前这里直接 `%*ENV<PATH>`，
+    # 在本机得到 Nil，`which cmd` 和整张外部命令表一起变成空的。
+    my Str $p = Rakuish::Sys::env-var('PATH');
+    ok $p.chars > 0, 'env-var 取到 PATH（Windows 键名为 Path 时也能取到）';
+    my Str $key = %*ENV.keys.first({ .lc eq 'path' }) // '';
+    is $p, (%*ENV{$key} // '').Str, 'env-var 返回的就是进程里那个键的值';
+    is Rakuish::Sys::env-var('path'), $p, 'env-var 对大小写不敏感';
+
     # 0.103.0：PATH 里的外部命令本身也要补（首词 + `--tty` 第二词）。
     # 取一个字母开头的候选，避开 `$` 之类被补全器视为 Raku 语法的字符。
     my @ex = Rakuish::REPL::Shell::path-executables();

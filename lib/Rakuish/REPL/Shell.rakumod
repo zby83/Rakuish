@@ -1179,7 +1179,7 @@ method !cmd-which(@args --> Result) {
     if $name (elem) COMMANDS {
         return self!ok('which', "shell: {$name}", :out("shell: {$name}"));
     }
-    my Str $path = $!sys.env<PATH> // '';
+    my Str $path = $!sys.get-env('PATH') // '';
     my Str $sep = $*DISTRO.is-win ?? ';' !! ':';
     my Str $suffix = $*DISTRO.is-win ?? '.exe' !! '';
     for $path.split($sep) -> $dir {
@@ -1226,7 +1226,9 @@ method !cmd-help(@args --> Result) {
 my %PATH-EXE-CACHE;
 
 our sub path-executables(--> List) is export {
-    my Str $path = (%*ENV<PATH> // '').Str;
+    # 0.129.1：不能写 `%*ENV<PATH>`——Windows 上进程环境里这个键叫 `Path`，
+    # `%*ENV` 又是大小写敏感的 Hash，直接索引会得到 Nil，于是整张表为空。
+    my Str $path = env-var('PATH');
     return %PATH-EXE-CACHE{$path} if %PATH-EXE-CACHE{$path}:exists;
     my Str $sep = $*DISTRO.is-win ?? ';' !! ':';
     my Bool $is-win = $*DISTRO.is-win;

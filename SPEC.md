@@ -2880,6 +2880,35 @@ open-data('x.arrow')
 
 ---
 
+## 3.60 Windows 环境变量大小写与 PATH 解析（V-331，0.129.1）
+
+**V-331**：Windows 的环境变量名大小写不敏感，但 Rakudo 的 `%*ENV` 是普通 Hash。
+两者错位会让「本机能跑、别的机器也绿」的功能在特定机器上整体失效：
+
+- 进程环境里 PATH 的键名是 **`Path`**（`PATHEXT` 却是全大写）。以前
+  `! which` 与 `path-executables()` 直接读 `%*ENV<PATH>`，得到 Nil：
+  `which cmd` 报「未找到」，`! ` 的 PATH 补全表整张为空，而 `--tty` 外部
+  程序补全同样静默失效。`t/10` 的 `which cmd` / `PATH 可执行文件扫描非空`
+  两条断言在这种机器上必红（zef 装不上）。
+- 修复口径收敛到一处：`Rakuish::Sys::env-var($name)` 先按字面查，未命中且
+  在 Windows 上再按 `lc` 扫一遍键（POSIX 行为不变）。`Shell::!cmd-which` /
+  `Shell::path-executables` / `Session::!path-names` 全部改走它；
+  `which` 同时改读**会话** env（`get-env`），这样 `export PATH=...` 仍然生效。
+- `Sys.get-env` / `set-env` / `unset-env` 在 Windows 上也按同一口径匹配键：
+  `export PATH=...` 覆盖的是 `Path` 而不是新增一个 `PATH`；`%.env` 里不会
+  出现仅大小写不同的重复键。
+- 同一类问题的第二处：Windows 进程环境没有 `HOME`（只有 `USERPROFILE`），
+  而 Rakudo 的 `$*HOME`、`~` 展开一直可用。会话 env 照抄 `%*ENV` 后，
+  `echo $HOME` 因「不是会话变量」退回 Raku，报 `Variable '$HOME' is not
+  declared`——同一个 home，`cd ~` 能走、`$HOME` 不能。现在 `Sys` 初始化
+  `%.env` 时仅在 Windows 且进程未给 `HOME` 时补一条 `$*HOME`；显式
+  `:env(...)` 仍完全覆盖，不注入。
+- 测试：`t/10` 直接断言 `env-var('PATH')` 命中进程里那个键的值（大小写无关），
+  `which cmd` 与 PATH 扫描恢复；`t/02` 在 Windows 上断言 get/set/unset 的
+  大小写不敏感且不产生重复键；`t/45` 的 `echo $HOME` 重新成立。
+
+---
+
 ## 4. Sys API（V-20x）
 
 **V-201**：路径一律 `IO::Path`，不自建 `Platform::Path`。

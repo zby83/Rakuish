@@ -3168,11 +3168,12 @@ method !resolve-type(Str $name --> Any) {
 my %path-names-cache;
 
 method !path-names(--> Set) {
-    my Str $path = (%*ENV<PATH> // '').Str;
+    # 0.129.1：走 env-var（Windows 上键是 `Path`，直接 `%*ENV<PATH>` 取不到）。
+    my Str $path = env-var('PATH');
     return %path-names-cache{$path} if %path-names-cache{$path}:exists;
     my Str $sep = $*DISTRO.is-win ?? ';' !! ':';
     my @exts = $*DISTRO.is-win
-        ?? (%*ENV<PATHEXT> // '.COM;.EXE;.BAT;.CMD').split(';')
+        ?? (env-var('PATHEXT') || '.COM;.EXE;.BAT;.CMD').split(';')
                 .map(*.lc).grep(*.chars).List
         !! ();
     my %names;

@@ -14,12 +14,44 @@ use Rakuish::Sys::JobTable;
 use Rakuish::Result;
 use Rakuish::Data::Table;
 
+# 0.129.1：Windows 的环境变量名**大小写不敏感**（注册表里是 `Path`，cmd 里敲
+# `PATH` 照样能用），但 Rakudo 的 `%*ENV` 是普通 Hash：`%*ENV<PATH>` 在本机
+# 返回 Nil（同一台机器上 `PATHEXT` 又是大写）。后果很隐蔽——`which cmd` 找不到、
+# `path-executables()` 扫出空表，而「测试在别的机器上是绿的」。
+# 所有读 PATH/PATHEXT 的地方都必须走这里，别再直接 `%*ENV<...>`。
+our sub env-var(Str $name --> Str) is export {
+    my $v = %*ENV{$name};
+    return $v.Str if $v.defined;
+    return '' unless $*DISTRO.is-win;
+    my Str $want = $name.lc;
+    for %*ENV.keys -> $k {
+        next unless $k.lc eq $want;
+        my $x = %*ENV{$k};
+        return $x.Str if $x.defined;
+    }
+    '';
+}
+
 has IO::Path $.cwd  = $*CWD.IO;
 has IO::Path $.root;
 # Windows 没有 POSIX 的单一 `/`；REPL/脚本默认允许所有盘符。
 # Agent 显式 root 不打开，仍按给定目录做文件级约束。
 has Bool $.all-drives = False;
-has %.env    = %*ENV.Hash;
+# Windows 进程环境里没有 `HOME`（只有 `USERPROFILE`），但 Rakudo 会把 `$*HOME`
+# 算出来，`cd ~` 也一直用它。会话 env 若照抄 `%*ENV`，`echo $HOME` 就会因为
+# 「没有这个会话变量」退回 Raku，报 Variable '$HOME' is not declared ——
+# 同一个 `~` 能展开、`$HOME` 却不能，shell 观感自相矛盾（t/45 在本机必红）。
+# 只在 Windows 且进程确实没给 HOME 时补一条，显式 `:env(...)` 仍完全覆盖。
+sub default-env(--> Hash) {
+    my %e = %*ENV.Hash;
+    if $*DISTRO.is-win && !(%e<HOME>:exists) {
+        my $home = try { $*HOME.Str } // '';
+        %e<HOME> = $home if $home.chars;
+    }
+    %e;
+}
+
+has %.env    = default-env();
 has Int  $.max-bytes = 1024 * 1024;
 has Int  $.max-entries = 100_000;
 has Rakuish::Sys::FS        $.fs;
@@ -209,9 +241,21 @@ method cd($p --> IO::Path) {
     $d
 }
 
-method get-env(Str $k)       { %!env{$k} }
-method set-env(Str $k, Str $v) { %!env{$k} = $v; $v }
-method unset-env(Str $k)     { %!env{$k}:delete }
+# Windows 上变量名大小写不敏感：`%.env` 从 `%*ENV` 复制来的键是 `Path`，用户
+# `export PATH=...` 敲的是大写。三处都按同一口径（仅 Windows 放宽），保证
+# 「读到的 PATH」和「写进去的 PATH」永远是同一个键。
+method !env-key(Str $k --> Str) {
+    return $k unless $*DISTRO.is-win;
+    my Str $want = $k.lc;
+    for %!env.keys -> $key {
+        return $key if $key.lc eq $want;
+    }
+    $k;
+}
+
+method get-env(Str $k)       { %!env{self!env-key($k)} }
+method set-env(Str $k, Str $v) { %!env{self!env-key($k)} = $v; $v }
+method unset-env(Str $k)     { %!env{self!env-key($k)}:delete }
 method env(--> Hash)         { %!env.Hash }
 
 # ── Agent 边界：异常 → Result ─────────────────────────────────────────

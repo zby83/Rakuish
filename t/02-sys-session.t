@@ -52,6 +52,20 @@ $sys.unset-env($k);
 nok $sys.get-env($k).defined, 'unset-env 生效';
 nok %*ENV{$k}:exists, 'unset-env 也不碰进程环境';
 
+# 0.129.1：Windows 的变量名大小写不敏感（进程里 PATH 的键名其实是 `Path`），
+# 但 `%.env` 是普通 Hash。若 get/set/unset 按字面键走，`export PATH=...` 会在
+# `Path` 之外再造一个 `PATH`，之后 which / 子进程各看各的。
+if $*DISTRO.is-win {
+    $sys.set-env('RAKUISH_CASE_PROBE', 'v');
+    is $sys.get-env('rakuish_case_probe'), 'v', 'Windows 上 get-env 大小写不敏感';
+    $sys.set-env('RaKuIsH_CaSe_PrObE', 'w');
+    is $sys.get-env('RAKUISH_CASE_PROBE'), 'w', 'set-env 覆盖的是同一个键，不是新增一个';
+    is $sys.env.keys.grep({ .lc eq 'rakuish_case_probe' }).elems, 1,
+        '大小写写法不会在 %.env 里留下重复键';
+    $sys.unset-env('rakuish_CASE_probe');
+    nok $sys.get-env('RAKUISH_CASE_PROBE').defined, 'unset-env 同样大小写不敏感';
+}
+
 # ── 多会话隔离 ────────────────────────────────────────────────────────
 my $other = Rakuish::Sys.new(:root($base), :cwd($base));
 isnt $other.cwd.Str, $sys.cwd.Str, '另一个会话 cwd 独立';
