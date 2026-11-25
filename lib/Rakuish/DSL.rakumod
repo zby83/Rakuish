@@ -338,6 +338,45 @@ our class JSON is export {
     }
 }
 
+# ── 0.132.0 / ADR-0048 P1.1 收尾：富媒体薄包装 ──────────────────────
+# 评审 P1.1 说"FORMATS 扩到 svg/png/latex/js"，HTML/Markdown/JSON 在 0.124.0
+# 已有，这四个是收尾。与前三个保持同一形状：带 .to-mime + text/plain 降级，
+# 终端里能看懂但不假装渲染；notebook 直接拿 MIME 档用。
+
+our class SVG is export {
+    has Str $.text is required;
+    multi method new(Str $text) { self.bless(:$text) }
+    method Str(--> Str)        { $!text }
+    method gist(--> Str)       { "<svg>（{$!text.chars} 字节，用 HTML 前端渲染）" }
+    method to-mime(--> Hash)   { %('image/svg+xml' => $!text, 'text/plain' => self.gist) }
+}
+
+# PNG：接收**已编码的 base64 字符串**。zef install Base64 后用户可
+# `PNG(encode-base64($buf))`；不在这里硬拉新依赖 —— 薄包装不该引入安装链。
+our class PNG is export {
+    has Str $.base64 is required;
+    multi method new(Str $base64) { self.bless(:$base64) }
+    method Str(--> Str)          { "<png image, {$!base64.chars} base64 chars>" }
+    method gist(--> Str)         { self.Str }
+    method to-mime(--> Hash)     { %('image/png' => $!base64, 'text/plain' => self.Str) }
+}
+
+our class Latex is export {
+    has Str $.text is required;
+    multi method new(Str $text) { self.bless(:$text) }
+    method Str(--> Str)        { $!text }
+    method gist(--> Str)       { $!text }
+    method to-mime(--> Hash)   { %('text/latex' => $!text, 'text/plain' => $!text) }
+}
+
+our class JS is export {
+    has Str $.text is required;
+    multi method new(Str $text) { self.bless(:$text) }
+    method Str(--> Str)        { "<javascript block, {$!text.chars} chars>" }
+    method gist(--> Str)       { self.Str }
+    method to-mime(--> Hash)   { %('application/javascript' => $!text, 'text/plain' => self.Str) }
+}
+
 # `display($v)` 是**语句**，返回哨兵（Session 三处忽略它，不改 `_` / Out[n]）。
 # 前端分工：notebook 收集成 display_data；TTY / 管道直接写 stdout。
 # `:$id` 为 ADR-0048 P3 的 `update_display_data` 预留，P1 忽略。

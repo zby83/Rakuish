@@ -459,6 +459,14 @@ if $tty {
                                  :should-stop(-> { $engine.job-stop }));
             }
         }),
+        # 0.132.0 / §4.9j：stdin 钩子 —— TTY 模式下父进程持有真终端，
+        # 引擎的 stdin 是协议管道、读不到用户输入。把 prompt 委托回父进程。
+        :input-handler(-> Str $prompt-text = '' {
+            {
+                CATCH { default { return '' } }
+                prompt($prompt-text);
+            }
+        }),
     );
     $engine.start;
     # 0.90.0：rc 路径要在建 Proxy 之前算好 —— 崩溃重启时 Proxy 会重新执行它。

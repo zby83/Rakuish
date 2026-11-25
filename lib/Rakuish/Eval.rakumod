@@ -42,6 +42,12 @@ class Client is export {
     # 0.96.0 / ADR-0031：作业控制也在父进程执行（持有真终端 + 作业表）。
     # 签名 (Str $op, @args --> Any)，$op ∈ bg-exec / fg / bg / bg-jobs。
     has &.job-dispatch;
+    # 0.132.0 / §4.9j：stdin 钩子，(Str $prompt --> Str)。
+    # TTY 模式 → 父进程直接 `prompt($prompt)`；
+    # notebook 模式 → Notebook Frontend 转 Jupyter input_request。
+    # 未注入时回退到原生 prompt（但引擎的 $*IN 是协议管道，所以**必须**注入，
+    # 否则 prompt 直接读协议流里的下一条 JSON 帧 —— 0.131 及以前就是这样挂的）。
+    has &.input-handler is rw;
     has $.proc is rw;
     has Channel $!ch;
     has Bool $.alive is rw = False;
@@ -400,6 +406,11 @@ class Client is export {
                     self!answer-job(%h);
                     next;
                 }
+                when 'input_request' {
+                    # 0.132.0 / §4.9j：引擎要 stdin。父进程（TTY / notebook）拿值回它。
+                    self!answer-input(%h);
+                    next;
+                }
                 when 'child' {
                     # V-314：`!` 子进程 pid → 收进命令级 job（Windows 专用）。
                     self!adopt-child((%h<pid> // 0).Int);
@@ -509,6 +520,23 @@ class Client is export {
         }
 
         self!send(%( seq => $!seq, cmd => 'resume', job => %payload ));
+        Nil
+    }
+
+    # 0.132.0 / §4.9j：引擎要 stdin，父侧拿值回。与 !answer-tty / !answer-job 同形。
+    method !answer-input(Hash $h --> Nil) {
+        my Str $prompt = ($h<prompt> // '').Str;
+        my Str $value;
+        my $hook = self.input-handler;
+        if $hook.defined {
+            $value = try { $hook($prompt) } // '';
+        }
+        else {
+            # 兜底：没有 hook 就给空串 —— 比假装能读协议管道安全。
+            $value = '';
+        }
+        self!send(%( seq => $!seq, event => 'input_reply',
+                      input_reply => %( value => $value ) ));
         Nil
     }
 

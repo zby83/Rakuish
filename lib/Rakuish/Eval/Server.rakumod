@@ -175,6 +175,16 @@ sub serve-engine(--> Nil) is export {
         }
     };
 
+    # 0.132.0 / §4.9j：stdin 处理（notebook prompt 不挂死内核）。
+    # 与 tty-handler / job-dispatch 同形：引擎的 stdin 是协议管道、读不到用户键盘。
+    # 把请求发出去，然后 read-msg 等父进程回 input_reply。
+    $session.input-handler = -> Str $prompt-text = '' {
+        emit %( seq => $*SEQ, event => 'input_request', prompt => $prompt-text );
+        my $tap = try { signal(SIGINT).tap(-> $ {}) };
+        my %res = read-msg();
+        try { $tap.close if $tap.defined };
+        (%res<input_reply><value> // '').Str;
+    };
     # 0.90.0 / ADR-0024：`!` 的流式输出。本进程的 stdout 是协议管道，
     # 所以块不能直接打印 —— 写成 chunk 帧，由持有终端的父进程实时写出。
     $session.chunk-handler = -> Str $ch, Str $text {

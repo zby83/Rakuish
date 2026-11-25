@@ -72,6 +72,22 @@ has &.tty-handler is rw;
 has Bool $.stream-out is rw = False;
 has &.chunk-handler is rw;
 
+# 0.132.0 / §4.9j：stdin 钩子。引擎子进程的 stdin 是协议管道，
+# 读不到用户键盘 —— 这里注入一个 hook，prompt() / $*IN.get 会经它向父进程
+# 发 input_request，等 input_reply 再返回。未注入（TTY 模式）时退回原生
+# prompt，终端直接可读。
+has &.input-handler is rw;
+
+# 供 eval 里 temp $*IN 用的极简 handle —— 只需要 .get（prompt 内部调用）
+# 和 .lines（迭代器场景）。不继承 IO::Handle：它的 BUILD 会强制校验一套
+# 句柄状态，我们根本没有真 fd，硬继承反而让 .new 崩。Raku 的 temp 动态变量
+# 鸭子类型，$*IN 只被 prompt / .lines 读、不碰其他方法，足够。
+class _RakuishIn {
+    has Callable $.h is required;
+    method get(--> Str) { $!h.() // '' }
+    method lines(--> Seq) { Seq.from-loop({ $!h.() // '' }) }
+}
+
 # 0.90.0 / ADR-0025：`set -o` 的选项。每一个都必须有执行点，否则就是
 # 一个「被存起来的布尔值」（V-211 同一条尺子）。
 #   errexit     → 失败格请求退出（复用 strict）
@@ -1367,7 +1383,20 @@ method !eval-raku(Str $src --> Result) {
         my %STATE := %!state;
         # 脚本模式（V-311）直通：`exit` 不该把已经打印的内容留在捕获缓冲里。
         temp $*OUT = $cap unless $!code-stream;
-        $value = EVAL "no worries; do \{ $code \n }";
+        # 0.132.0 / §4.9j：stdin 钩子。引擎 / notebook 模式下 input-handler 已注入
+        # （Server 设置），prompt() 经它向父进程要输入，不再从协议管道读 $*IN。
+        # TTY 模式下 handler 未注入，回退到原生 prompt —— 零行为变。
+        my Str $stdin-pre = do {
+            if repl.input-handler.defined {
+                q:to/EIN/;
+                temp $*IN = _RakuishIn.new(
+                    :h(-> Str $p = '' { repl.input-handler.($p) // '' })
+                );
+                EIN
+            }
+            else { '' }
+        };
+        $value = EVAL "no worries; do \{ $stdin-pre \n $code \n }";
     }
 
     my Str $all = $cap.text;

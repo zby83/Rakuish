@@ -253,6 +253,16 @@ our sub serve(IO::Path :$lib --> Nil) is export {
     my $engine = $lib.defined
         ?? Rakuish::Eval::Client.new(:lib($lib))
         !! Rakuish::Eval::Client.new();
+
+    # 0.132.0 / §4.9j：stdin 通道。引擎的 stdin 是协议管道，prompt 读不到
+    # 用户键盘 —— 发 input_request 给 Jupyter，然后阻塞在 Channel 上等
+    # 主循环把 input_reply 填进来。用 Channel 不用 Promise：一格内可能
+    # 连续多次 prompt()，每次都要独立的 reply。
+    my Channel $input-reply .= new;
+    $engine.input-handler = -> Str $prompt-text = '' {
+        emit %( event => 'input_request', prompt => $prompt-text, password => False );
+        $input-reply.receive();
+    };
     $engine.start;
 
     my IO::Path $rc = rc-path();
@@ -337,6 +347,17 @@ our sub serve(IO::Path :$lib --> Nil) is export {
         my %req = $good ?? $msg.Hash !! %( op => '' );
 
         my Str $op = (%req<op> // '').Str;
+
+        # 0.132.0 / §4.9j：input_reply 是 Jupyter 前端对 input_request 的回包。
+        # 引擎的 input-handler 正阻塞在 $input-reply.receive() 等它 ——
+        # 这里直接发值进 Channel，不走 Frontend.handle()（input_request/
+        # input_reply 这对只在引擎内部流转，Frontend 没有对应 op 处理）。
+        if $op eq 'input_reply' {
+            my Str $v = (%req<value> // '').Str;
+            $input-reply.send($v);
+            emit %( op => 'input_reply', ok => True );
+            next;
+        }
         # busy / idle 只包 execute：补全与 inspect 是**按键**触发的，
         # 每敲一个字符都播一次忙会让状态栏闪成噪音（Jupyter 也这么划）。
         my Bool $exec = $op eq 'execute';
