@@ -3181,6 +3181,16 @@ method !cmd-plugin(Str $raw --> Result) {
     }
 }
 
+# 0.132.0 / P1.3：cursor_start 纯函数 —— 光标前最后一个单词边界就是
+# prefix 起点。供 Session 内部调用。
+sub prefix-start(Str $line, Int $pos --> Int) {
+    my Int $s = $pos - 1;
+    while $s >= 0 && $line.substr($s, 1) ~~ /<:alpha> | <:digit> | '_' | '$' | '@' | '%' | '::'/ {
+        $s--;
+    }
+    $s + 1;
+}
+
 method completions(Str $line, Int $pos --> List) {
     # In[n] / Out[n] 引用补全（V-285 / V-322）：两者长度不同 —— `In` 是输入
     # 历史（含失败格与会话命令），`Out` 只记成功结果，所以分开传。

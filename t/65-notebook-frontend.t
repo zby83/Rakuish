@@ -116,7 +116,7 @@ ok %mt{'text/markdown'}.contains('|'), '同时给 text/markdown';
 # ── 3. complete：整行替换口径 ──────────────────────────────────────
 my %cp = $front.handle(%(op => 'complete', code => '$x.ab', cursor_pos => 5));
 ok %cp<ok>, 'complete 成功';
-is %cp<cursor_start>, 0, 'cursor_start 固定 0（候选是整行）';
+is %cp<cursor_start>, 3, 'cursor_start 是前缀起点（$x. 之后的 ab 从位置 3 开始）';
 is %cp<cursor_end>, 5, 'cursor_end 是光标位置';
 ok %cp<matches>.list.grep(* eq '$x.abs').elems, '方法补全候选';
 

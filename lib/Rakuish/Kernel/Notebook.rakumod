@@ -131,12 +131,15 @@ class Frontend is export {
         my Int $pos  = (%msg<cursor_pos> // $code.chars).Int;
         $pos = 0 if $pos < 0;
         $pos = $code.chars if $pos > $code.chars;
-        # 候选是**整行替换**（和 TTY 的 Tab 一致），所以 cursor_start 固定为 0：
-        # 若按单词边界给 start，前端会把 `$db.` 再拼一次。
-        my $items = try { self.session.completions($code, $pos) };
-        my @matches = $items.defined ?? $items.List !! ();
+        # 0.132.0 / P1.3：cursor_start/end 真实返回 —— 只替换 prefix 那段，
+        # 不是整行替换。cursor_start 在 notebook 侧 inline 算（纯函数），
+        # 不改 Engine/Proxy 返回类型（TTY LineEditor 和测试都假设 List）。
+        my @matches = try { self.session.completions($code, $pos).List } // ();
+        my Int $s = $pos - 1;
+        while $s >= 0 && $code.substr($s, 1) ~~ /<:alpha> | <:digit> | '_' | '$' | '@' | '%'/ { $s-- }
+        my Int $start = ($s + 1) min $pos;
         %( op => 'complete', ok => True, matches => @matches,
-           cursor_start => 0, cursor_end => $pos );
+           cursor_start => $start, cursor_end => $pos );
     }
 
     method !is-complete(%msg --> Hash) {
@@ -367,6 +370,14 @@ our sub serve(IO::Path :$lib --> Nil) is export {
         if $exec {
             $busy = True;
             emit %( event => 'busy', op => $op, |%extra );
+            # 0.132.0 / P2.4：execute_input 广播 —— Jupyter 前端据此更新
+            # In[n] 标签。execution_count 是执行前的 index（会话从 0 递增，
+            # 但 execute 请求返回时已 +1，所以广播里用 +1 后的）。
+            my Int $n = 0;
+            try { $n = $sess.index.Int + 1 };
+            emit %( event => 'execute_input',
+                    code => (%req<code> // '').Str,
+                    execution_count => $n, |%extra );
         }
 
         my %rep = $good
