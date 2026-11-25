@@ -161,6 +161,13 @@ has Int $.shown is rw = 0;       # 已展示过的 stdout 长度（当前格）
 has %.state;                    # 跨格持久化的顶层 my/our/state 变量
 has @!decls;                    # 跨格持久化的纯 sub/class/use 声明
 has %!type-cache;               # 0.107.0：补全时按名字解析出的类型对象
+# 0.131.0 / §4.9l：上一格实际生成了多少条 `my $x := %STATE<...>` 别名。
+# 只为「本格真的可能用到」的会话变量生成（见 !eval-raku）——长会话里
+# 每格重放全部别名曾是大头：40 个变量后每格多 ~50 ms（实测）。
+# 暴露成只读统计是为了让 t/05 能断言裁剪确实生效，不靠计时。
+has Int $.prelude-aliases is rw = 0;
+# 同上：上一格实际重放了几个声明（含 use / enum 这类总是重放的）。
+has Int $.prelude-decls is rw = 0;
 
 # ── 会话快照（0.84.0 / ADR-0022）──────────────────────────────────────
 # 每格成功后把 `%!state` + `@!decls` 写到磁盘，崩溃重启时可以重放。
@@ -882,6 +889,13 @@ method !state-alias(Str $name --> Str) {
     }
 }
 
+# 0.131.0 / §4.9l：从一段源码里取「可能被点名的名字」——带 sigil 的变量名
+# 和裸标识符都算。正则故意宽（字符串、注释里的也收），因为这份集合只用来
+# **多留**前奏：多编译一条无用的声明只是慢一点，少一条就是运行期报错。
+sub prelude-tokens(Str $s --> Set) {
+    $s.comb(/ <[$@%&]>? <[A..Za..z_]> <[A..Za..z0..9_-]>* /).map(*.Str).Set;
+}
+
 # 只接受“纯声明格”：整个 cell 就是一个 sub/class/role/grammar 或 use。
 # 混有其它语句的 cell 不缓存，避免把副作用也带进后续格。
 # 编译期/运行期 phaser 也不缓存：prelude 每格前置重放一次，BEGIN/INIT/END
@@ -1196,12 +1210,83 @@ method !eval-raku(Str $src --> Result) {
     # 每格重放的；把别名放在声明之后，第二格起 sub 就先于 `$n` 编译，直接
     # 「Variable '$n' is not declared」，而且此后**每一格**都在同一处失败
     # （会话被锁死）。别名不引用任何声明，所以整体前置是安全的。
-    for %!state.keys.sort -> $name {
-        my Str $alias = self!state-alias($name);
-        @prelude.push($alias) if $alias.chars;
+    #
+    # 0.131.0 / §4.9l：前奏**按需裁剪**（别名 + 声明都裁）。
+    # 评审实测 40 个 sub 后 ~109 ms/格：每格把所有声明和 `%STATE` 别名重新
+    # 编译一遍。但一格只可能用到「它在源码里点名的东西」：
+    #   · 变量：本格源码里出现过的名字（scan-cell 只剥 `my`，名字仍在）；
+    #   · 声明：本格点名的 sub/class，加上它们源码里点名的（传递闭包）——
+    #     f 调 g 就必须连 g 一起重放；反过来没被点名的 f 不需要在场；
+    #   · `use` 与 `enum` 总是重放：前者是编译期导入，后者的成员名（Red）
+    #     不会以类型名出现在源码里。注意 enum / subset 的跨格重放本身有既有
+    #     缺陷（第二格起 Redeclaration，见 ADR-0050 §4）；这里只是**不裁**它，
+    #     并没有修它。
+    #   · 名字不是普通标识符的声明（`sub infix:<+>`）也总是重放，避免把
+    #     运算符的定义裁掉。
+    # 旧对象的方法跨 EVAL 仍可调用（方法在编译期已绑定，实测），所以值不需要
+    # 靠「重放它的类」才能用；只有源码里点了类型名才需要重放。
+    my constant ALWAYS-REPLAY = ('use', 'enum');
+    my %name-idx;                       # 声明名 => @!decls 序号
+    my %keep;                           # 序号 => 无条件重放
+    for @!decls.kv -> $i, %d {
+        my Str $key  = (%d<key> // '').Str;
+        my Str $kind = $key.split(':')[0];
+        my Str $name = (%d<name> // '').Str;
+        my Bool $plain = so $name ~~ /^ <[A..Za..z_]> <[A..Za..z0..9_-]>* $/;
+        if !$plain || $kind (elem) ALWAYS-REPLAY {
+            %keep{$i} = True;
+        }
+        else {
+            %name-idx{$name}.push($i);
+        }
     }
-    for @!decls -> $d {
-        my Str $s = $d<src>;
+
+    # 本格「点了哪些名」：带 sigil 的与不带 sigil 的都收（`&f` 也要算 f）。
+    my Set $cell-tokens = prelude-tokens($cell-code);
+    my %wanted;
+    for $cell-tokens.keys -> $t {
+        %wanted{$t} = True;
+        %wanted{$t.substr(1)} = True if $t ~~ /^ <[$@%&]> /;
+    }
+    my @queue;
+    for %wanted.keys -> $t {
+        @queue.append(|%name-idx{$t}) if %name-idx{$t}:exists;
+    }
+
+    # 传递闭包：被点名的声明源码里又点了谁。
+    my %picked;                         # 序号 => True
+    while @queue {
+        my Int $i = @queue.shift;
+        next if %picked{$i}:exists;
+        next if %keep{$i}:exists;
+        %picked{$i} = True;
+        my Str $d-src = (@!decls[$i]<src> // '').Str;
+        for prelude-tokens($d-src).keys -> $t {
+            my Str $bare = $t ~~ /^ <[$@%&]> / ?? $t.substr(1) !! $t;
+            for $bare, $t -> $cand {
+                @queue.append(|%name-idx{$cand}) if %name-idx{$cand}:exists;
+            }
+        }
+    }
+
+    my @kept-idx = @!decls.keys.grep({ %keep{$_} || %picked{$_} });
+    my @kept-src = @kept-idx.map({ (@!decls[$_]<src> // '').Str });
+
+    my Str $reach-src = $cell-code;
+    $reach-src ~= "\n" ~ @kept-src.join("\n") if @kept-src.elems;
+    my $reach = prelude-tokens($reach-src);
+    my Int $alias-count = 0;
+    for %!state.keys.sort -> $name {
+        next unless $reach{$name};
+        my Str $alias = self!state-alias($name);
+        next unless $alias.chars;
+        @prelude.push($alias);
+        $alias-count++;
+    }
+    $!prelude-aliases = $alias-count;
+    $!prelude-decls   = @kept-idx.elems;
+    for @kept-idx -> $i {
+        my Str $s = (@!decls[$i]<src> // '').Str;
         # 旧快照里可能存着没分号的 `use Foo`，重放时同样补上（见 !scan-cell）。
         $s ~= ';' if $s ~~ /^ use \s / && !$s.trim-trailing.ends-with(';');
         @prelude.push($s);

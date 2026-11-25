@@ -307,4 +307,54 @@ nok $ls-text.contains($*CWD.Str), '不显示绝对路径前缀';
 my $one-path = Result.new(:ok, :op<eval>, :value($*CWD));
 is $s6.render($one-path), $*CWD.Str, '单个 IO::Path 直接显示路径';
 
+# ── 长会话：前奏按需裁剪（0.131.0 / §4.9l）──────────────────────────
+# 评审实测：40 个 sub 后每格 ~109 ms（干净会话 ~5 ms）—— 每格把所有声明和
+# `%STATE` 别名重新编译一遍。现在别名与声明都只为「本格点名」的东西生成，
+# 依赖按「声明源码里点了谁」做传递闭包。这里断言机制本身（计数），不靠计时，
+# 免得 CI 抖动。
+{
+    my $long = Rakuish::REPL::Session.new;
+    for 1..40 -> $i { $long.eval-line("sub lf{$i} \{ $i \}") }
+    $long.eval-line('1 + 1');
+    is $long.prelude-decls, 0, '长会话：无关格子不重放任何声明';
+    is $long.eval-line('lf40()').value, 40, '点名时才重放，值仍然正确';
+    is $long.prelude-decls, 1, '只重放被点名的那一条声明';
+}
+{
+    my $long = Rakuish::REPL::Session.new;
+    for 1..40 -> $i { $long.eval-line("my \$lv{$i} = $i;") }
+    $long.eval-line('1 + 1');
+    is $long.prelude-aliases, 0, '长会话：无关格子不生成变量别名';
+    is $long.eval-line('$lv1 + $lv40').value, 41, '点名的会话变量仍然可见';
+    is $long.prelude-aliases, 2, '只为点名的两个变量生成别名';
+}
+{
+    # 传递闭包：ch() 的源码里点了 cg，重放 ch 时必须连 cg 一起，否则
+    # 编译期就 Undeclared routine（这正是不能只按「本格点名」裁的原因）。
+    my $c = Rakuish::REPL::Session.new;
+    $c.eval-line('sub cg { 5 }');
+    $c.eval-line('sub ch { cg() * 2 }');
+    is $c.eval-line('ch()').value, 10, '依赖被一并重放（闭包）';
+    is $c.prelude-decls, 2, '闭包选中 h + g 两条';
+}
+{
+    # `use` 是编译期导入，必须一直重放；否则后面的格子看不见导入的名字。
+    my $u = Rakuish::REPL::Session.new;
+    $u.eval-line('use Rakuish::Data::Table');
+    $u.eval-line('1 + 1');
+    ok $u.prelude-decls >= 1, 'use 声明总是重放';
+    my $ok = $u.eval-line('Rakuish::Data::Table.new(:columns(), :rows()).rows.elems').ok;
+    ok $ok, '导入的类型跨格可用';
+}
+{
+    # 类的依赖同理；值本身不靠重放它的类也能调方法（方法在编译期已绑定）。
+    my $k = Rakuish::REPL::Session.new;
+    $k.eval-line('class LA { method hi { "A" } }');
+    $k.eval-line('class LB { has LA $.a; method hi { $!a.hi ~ "B" } }');
+    $k.eval-line('1 + 1');
+    is $k.prelude-decls, 0, '与类型无关的格子不重放类声明';
+    is $k.eval-line('LB.new(:a(LA.new)).hi').value, 'AB', '类依赖按点名重放';
+    is $k.prelude-decls, 2, 'LB 与它依赖的 LA 一起重放';
+}
+
 done-testing;
