@@ -25,6 +25,11 @@ unit module Rakuish::Kernel::Notebook;
 # 颜色），`display` 是「另一个前端拿什么去渲染」（零 ANSI、MIME 分档）。
 # 前者给 TTY，后者给 notebook —— 混用会把 `Out[1] =` 印进浏览器。
 #
+# 0.132.0 / §4.9j：补齐 Jupyter 的四个消息形态 —— history_request（tail /
+# range 有真实数据）、interrupt_request（单线程内核只回「没有在跑的格」）、
+# input_request / input_reply（stdin 仍不支持，结构化报错），以及 `display()`
+# 的独立 display_data 帧（在 serve() 里发出，execute 回复保持原形状）。
+#
 # 边界（v1 明确不做）：
 #   · 流式输出：`say` 的内容仍是一次性随 `out` 回来（引擎侧 chunk 是给 TTY 的）；
 #   · stdin / `input()`：notebook 里的 stdin 请求回 `ok=false`，不假装支持；
@@ -40,7 +45,7 @@ use Rakuish::Incomplete;
 use JSON::Fast;
 
 # 与 META6.json 同步（t/51 守护）；只用于 kernel_info 的自我介绍。
-my constant KERNEL-VERSION = '0.131.0';
+my constant KERNEL-VERSION = '0.132.0';
 
 # ── 一条请求 → 一条响应（纯映射，可单测）──────────────────────────
 class Frontend is export {
@@ -52,15 +57,20 @@ class Frontend is export {
     method handle(%msg --> Hash) {
         my Str $op = (%msg<op> // '').Str;
         my %r = do given $op {
-            when 'kernel_info' { self!kernel-info }
-            when 'execute'     { self!execute(%msg) }
-            when 'complete'    { self!complete(%msg) }
-            when 'is_complete' { self!is-complete(%msg) }
-            when 'inspect'     { self!inspect(%msg) }
-            when 'shutdown'    { self!shutdown }
+            when 'kernel_info'       { self!kernel-info }
+            when 'execute'           { self!execute(%msg) }
+            when 'complete'          { self!complete(%msg) }
+            when 'is_complete'       { self!is-complete(%msg) }
+            when 'inspect'           { self!inspect(%msg) }
+            when 'history_request'   { self!history(%msg) }
+            when 'interrupt_request' { self!interrupt }
+            when 'input_request'     { self!input-request }
+            when 'input_reply'       { self!input-reply }
+            when 'shutdown'          { self!shutdown }
             default {
                 %( ok => False, error => "未知 op: {$op}（支持 kernel_info / execute / "
-                       ~ "complete / is_complete / inspect / shutdown）" )
+                       ~ "complete / is_complete / inspect / history_request / "
+                       ~ "interrupt_request / input_request / input_reply / shutdown）" )
             }
         };
         %r<op> = $op unless %r<op>:exists;
@@ -148,6 +158,50 @@ class Frontend is export {
         my %h = $!kernel.inspect($name);
         %( op => 'inspect', ok => True, found => ?%h<ok>,
            text => (%h<text> // '').Str );
+    }
+
+    # ── 0.132.0 / §4.9j：history_request / interrupt_request / stdin ────
+    # history_request：Jupyter 的 tail / range / search。tail 与 range 有
+    # 真实数据（引擎历史按行序传来）；search 需要 pattern 参数，当前回空。
+    method !history(%msg --> Hash) {
+        my @items;
+        try { @items = self.session.history.List };
+        my Str $mode = (%msg<hist_access_type> // 'tail').Str;
+        my @sel;
+        given $mode {
+            when 'tail' {
+                my Int $n = (%msg<n> // @items.elems).Int;
+                @sel = $n > 0 ?? @items.tail($n).List !! ().List;
+            }
+            when 'range' {
+                my Int $from = (%msg<start> // 0).Int max 0;
+                my Int $to   = min((%msg<stop> // @items.elems).Int, @items.elems);
+                @sel = $from < $to ?? @items[$from ..^ $to].List !! ().List;
+            }
+            default { @sel = ().List }
+        }
+        # Jupyter 的形状是 [[input, output], ...]；Rakuish 不记录每格的输出，
+        # 第二个位置如实给 null。
+        my @history = @sel.map({ [ $_.Str, Any ] }).List;
+        %( op => 'history_request', ok => True, history => @history );
+    }
+
+    # 单线程协议循环：interrupt_request 只可能落在两格之间，正在跑的 EVAL
+    # 与读 stdin 的是同一个线程 —— 这里读不到它。如实回报「没有在跑的格」，
+    # 不假装把求值打断了（V-182 的同一条原则）。
+    method !interrupt(--> Hash) {
+        %( op => 'interrupt_request', ok => True, interrupted => False,
+           note => '格与格之间没有正在执行的求值' );
+    }
+
+    method !input-request(--> Hash) {
+        %( op => 'input_request', ok => False,
+           error => 'input_request 是内核→前端的请求；客户端请发 input_reply' );
+    }
+
+    method !input-reply(--> Hash) {
+        %( op => 'input_reply', ok => False,
+           error => '没有待处理的输入请求（notebook 内核暂不支持 stdin）' );
     }
 
     method !shutdown(--> Hash) {
@@ -300,6 +354,23 @@ our sub serve(IO::Path :$lib --> Nil) is export {
 
         $busy = False if $exec;
         emit(%rep);
+        # 0.124.0 / ADR-0048 P1：一格里的 display() 逐条发 display_data。
+        # execute 回复里仍保留 display（旧前端只认一行响应），这里只是让
+        # Jupyter 形状的前端也能拿到标准的独立帧。
+        if $exec && %rep<display> ~~ Hash {
+            my $ds = %rep<display><displays>;
+            if $ds ~~ Positional {
+                for $ds.List -> $d {
+                    next unless $d ~~ Hash;
+                    my %d  = $d.Hash;
+                    my %mime = %d<mime> ~~ Hash ?? %d<mime>.Hash !! %();
+                    %mime{'text/plain'} = (%d<content> // '').Str unless %mime.elems;
+                    emit %( event => 'display_data', op => 'execute', |%extra,
+                            data => %mime,
+                            metadata => (%d<meta> ~~ Hash ?? %d<meta>.Hash !! %()) );
+                }
+            }
+        }
         # idle 在回复**之后**：Jupyter 的次序也是 busy → 输出 → reply → idle，
         # 前端看到 idle 就知道这一格彻底结束了，可以解锁输入。
         if $exec {

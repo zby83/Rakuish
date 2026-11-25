@@ -125,7 +125,8 @@ is get-env('DSL_K'), 'v', 'DSL get-env';
 is env()<DSL_K>, 'v', 'DSL env 是会话 Hash';
 ok unset-env('DSL_K').defined, 'DSL unset-env';
 nok env()<DSL_K>:exists, 'unset 后键消失';
-is help().elems, 13, 'DSL help 来自注册表';
+ok help().elems > 30, 'DSL help 与文本 help 共用命令表';
+is help(:api).grep({ .name eq 'sql' }).elems, 1, 'help :api 列出 sql';
 ok commands().has('exec'), 'DSL commands 返回注册表';
 ok session() === $sys, 'DSL session 绑定的是同一个 Sys';
 

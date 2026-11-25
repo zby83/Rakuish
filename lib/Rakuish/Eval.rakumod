@@ -567,6 +567,13 @@ class Client is export {
         self.request(%( cmd => 'info' ));
     }
 
+    # 0.132.0 / §4.9j：notebook 的 history_request 需要真实历史 ——
+    # 历史只存在引擎的 Session 里，父进程的 Proxy 不能凭空知道。
+    method history(--> List) {
+        my %h = self.request(%( cmd => 'history' ));
+        (%h<items> // []).List;
+    }
+
     method shutdown(--> Nil) { self!shutdown }
 
     submethod DESTROY() { self!shutdown }

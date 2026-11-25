@@ -79,7 +79,7 @@ lives-ok { csv-write-options({ delimiter => ';' }) },
 # ── 3. 默认路径与授权约束（无需驱动）──────────────────────────────
 my $plain = Rakuish::Data::open-data($sys, 'plain.csv');
 isa-ok $plain, Rakuish::Data::Table, '默认 .csv 仍返回 Table';
-is $plain.column-type('id'), 'str', '默认路径仍是 Raku 解析器（str）';
+is $plain.column-type('id'), 'int', '默认路径仍是 Raku 解析器（id 推断为 int）';
 throws-like { Rakuish::Data::open-data($sys, 'plain.csv',
                                        :csv-options({ delimiter => ';' })) },
     X::Rakuish::Unsupported, '方言选项不带 :allow-external 明确拒绝';

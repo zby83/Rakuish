@@ -32,8 +32,9 @@ else {
     isa-ok $plain, Rakuish::Data::Table, '默认 .csv 读取返回 Table';
     is $plain.elems, 3, '默认读取 3 行';
     is-deeply $plain.columns.List, <id name score>.List, '默认读取列名';
-    is $plain.column-type('id'), 'str',
-        '默认路径由 Raku 解析器处理，类型仍是 str（没有偷偷走 DuckDB）';
+    is $plain.column-type('id'), 'int',
+        '默认路径由 Raku 解析器处理（数字列推断为 int，没有偷偷走 DuckDB）';
+    is $plain.column-type('name'), 'str', '文本列仍是 str';
 
     Rakuish::Data::save-data($sys, 'plain-out.csv', $plain);
     ok $dir.add('plain-out.csv').e, '默认 .csv 写入经 Sys.write 落盘';

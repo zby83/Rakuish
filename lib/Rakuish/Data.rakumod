@@ -177,16 +177,42 @@ our sub from-csv-data(Str $text --> Rakuish::Data::Table) is export {
     return Rakuish::Data::Table.new(:columns(), :rows()) unless @records.elems;
     my @headers = @records.shift.map(*.Str);
     my @rows;
+    # 0.132.0：CSV 单元格都是 Str，但列类型不该一律写成 str —— 否则
+    # `$t.sum('size')` 永远是 0、schema 显示全 str（评审 §4.9 CSV 类型）。
+    # 这里边建行边累计：全由整数字面量组成的列标 int，全由数字字面量组成
+    # 的列标 num。**只推断类型、不改单元格原值**，而且只认「规范写法」：
+    # '007' 的前导零、'1.50' 的尾零、超出 BIGINT 的整数都退回 str ——
+    # 这样 :allow-external 导出经 DuckDB 的 BIGINT/DOUBLE 列时值不会被改写。
+    my constant INT-LITERAL = /^ '-'? \d+ $/;
+    my constant NUM-LITERAL = /^ '-'? \d+ [ '.' \d+ ]? $/;
+    my constant INT64-MAX = 9_223_372_036_854_775_807;
+    my %is-int = @headers.map({ $_ => True }).Hash;
+    my %is-num = %is-int;
+    my %saw = @headers.map({ $_ => False }).Hash;
     for @records -> $rec {
         my %r;
         for @headers.kv -> $idx, $h {
-            %r{$h} = $rec[$idx] // '';
+            my Str $v = ($rec[$idx] // '').Str;
+            %r{$h} = $v;
+            next unless %is-num{$h};
+            my Str $s = $v.trim;
+            next unless $s.chars;
+            %saw{$h} = True;
+            next if %is-int{$h} && $s ~~ INT-LITERAL
+                 && $s.Int.abs <= INT64-MAX && $s.Int.Str eq $s;
+            %is-int{$h} = False;
+            next if %is-num{$h} && $s ~~ NUM-LITERAL && $s.Num.Str eq $s;
+            %is-num{$h} = False;
         }
         @rows.push(%r);
     }
-    # CSV 单元格都是 Str，显式给出类型可省掉 Table 对每列再扫一遍 20 万行
-    # 做推断（结果本来也只会是 str）。
-    my %types = @headers.map({ $_.Str => 'str' }).Hash;
+    my %types;
+    for @headers -> $h {
+        %types{$h} = !%saw{$h}       ?? 'str'
+                   !! %is-int{$h}    ?? 'int'
+                   !! %is-num{$h}    ?? 'num'
+                   !! 'str';
+    }
     Rakuish::Data::Table.new(:columns(@headers), :rows(@rows), :%types);
 }
 

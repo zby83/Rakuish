@@ -63,7 +63,12 @@ method sys(--> Rakuish::Sys) { $!sys }
 # 0.113.0：给旁观者（notebook 的看门狗）一个只读的存活判据。
 method alive(--> Bool) { ?$!client.alive }
 method plugin-names(--> List) { @!plugin-names.List }
-method history(--> List) { ().List }
+# 0.132.0 / §4.9j：真实历史在引擎；引擎不可用时退回空表（notebook 的
+# history_request 宁可空，也不该把前端打挂）。
+method history(--> List) {
+    my $h = try { $!client.history };
+    $h.defined && $h ~~ Positional ?? $h.List !! ().List;
+}
 method set-color(Bool $on --> Nil) { $!color = $on; Nil }
 method set-tty(Bool $on --> Nil)   { $!tty   = $on; Nil }
 method set-stream-out(Bool $on --> Nil) { $!stream-out = $on; Nil }

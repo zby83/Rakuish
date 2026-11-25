@@ -16,6 +16,9 @@ use Rakuish::Data::Table;
 use Rakuish::REPL::Introspect;   # 对象内省（0.75.0 / ADR-0012 §3）
 
 has Rakuish::Sys $.sys is required;
+# 0.132.0 / §4.6：会话 CommandRegistry（插件 / 用户命令）。由 Session 注入，
+# 只用于让 `help` 列表把注册表里的额外命令也列出来；Shell 不执行它们。
+has $.commands is rw;
 # 0.74.0 / ADR-0011：结果着色开关，由 Session 按入口的颜色能力注入。
 has Bool $.color is rw = False;
 # 0.87.0：同 Session.tty —— 引擎里 `$*OUT` 是管道，必须由入口告知。
@@ -59,14 +62,15 @@ my constant COMMAND-GROUPS = %(
     # 会话级命令：在 Session.eval-line 的早返回分支里处理，不经过 Shell 分发
     session => <
         history set alias unalias config hook explore perf hint plugin log audit describe
-        who whos rerun source cells
+        who whos rerun source cells tb debug backtrace
     >,
     # 只有 Raku 侧 API、没有同名文本命令的名字；列进 help 供发现
     # 0.97.3：补登记后来新增、此前只在 DSL 里导出导致 help 查不到 / Tab 补不出
     # 的名字（作业 API、受控数据入口、并行/历史工具）。每个都必须有 usage()，
     # t/37 §2.2 守着这条不变量。
     api => < write append exec env ls-table open-data save-data stream
-             bg-exec bg-jobs fg bg open-db tty-exec pty-exec peach recent >,
+             bg-exec bg-jobs fg bg open-db tty-exec pty-exec peach recent
+             timed bench sql >,
 );
 
 my constant COMMANDS = (|COMMAND-GROUPS<shell>, |COMMAND-GROUPS<session>, |COMMAND-GROUPS<api>);
@@ -657,6 +661,15 @@ method !native-path(Str $p --> Str) {
 # 从这里取，抄写点归零。
 method command-names(--> List)       { COMMANDS.List }
 method shell-command-names(--> List) { SHELL-COMMANDS.List }
+# 0.132.0 / §4.6：DSL 的 help() 也读这张表（懒加载，type object 上调即可，
+# 两个方法都不碰实例状态）。
+method command-groups(--> Hash)      { COMMAND-GROUPS }
+method command-summary(Str $cmd --> Str) {
+    my @lines = self.usage($cmd).lines.map(*.trim).grep(*.chars).List;
+    return '' unless @lines.elems;
+    # 第一行是「用法: ...」，第二行才是给人看的一句话说明。
+    @lines.elems > 1 ?? @lines[1] !! @lines[0];
+}
 
 method !help-index(--> Str) {
     my sub block(Str $title, @names --> Str) {
@@ -684,9 +697,18 @@ method !help-index(--> Str) {
     my Str $session = block('会话级命令', COMMAND-GROUPS<session>);
     my Str $api     = block('Raku / 文件 API', COMMAND-GROUPS<api>);
 
+    # 0.132.0 / §4.6：插件 / 用户注册的命令也要出现在 help 里（以前两套表
+    # 都不列它们，插件命令等于隐形）。
+    my @extra = $!commands.defined
+        ?? $!commands.names.grep({ !($_ (elem) COMMANDS) }).List
+        !! ().List;
+    my Str $extra = @extra.elems
+        ?? "\n\n" ~ block('插件 / 已注册命令', @extra)
+        !! '';
+
     # 注意 `{ ... }` 不能写进双引号串：Raku 会把 `{...}` 当代码块求值，
     # 而 `...` 是 stub 操作符 —— 直接抛 "Stub code executed"。用 q[] 保住字面量。
-    my Str $text = $shell ~ "\n\n" ~ $session ~ "\n\n" ~ $api ~ "\n\n"
+    my Str $text = $shell ~ "\n\n" ~ $session ~ "\n\n" ~ $api ~ $extra ~ "\n\n"
     ~ "计时（Raku 原生，不是 magic）:\n"
     ~ q[  timed { ... } / bench({ ... }, :repeat(5)) / perf] ~ "\n\n"
     ~ "用 `help <命令>` 或 `<命令> --help` 查看具体参数。";
@@ -806,6 +828,9 @@ method usage(Str $cmd --> Str) {
         when 'open-data' { "用法: open-data 文件 [--raw] [:allow-external] [:csv-options]\n  .parquet/.pq 需 :allow-external；.arrow/.feather/.ipc 走内置解析（无需开关）；\n  .csv + :allow-external 可传 delimiter/quote/escape/header/skip/all-varchar/nullstr" }
         when 'save-data' { "用法: save-data 文件 值 [:allow-external] [:csv-options] [:batch-size=N]\n  按扩展名写 JSON/CSV/Parquet/Arrow（.arrow/.feather/.ipc）；\n  Arrow 可用 :batch-size=N 分多个 RecordBatch 写；\n  写出方言仅支持 delimiter/quote/escape/header/nullstr" }
         when 'stream' { "用法: stream 值 [:format<lines|csv|tsv|json|jsonl|pattern>] [:pattern(正则)] [:names(...)]\n  结构化管道的入口：文本 / Result / Table / Cursor → 惰性记录流\n  阶段：.where .select .sort-by .unique .count-by .group-by .limit .skip .add-column .drop .map\n  两条流：.zip(另一条) .join(另一条, :on<列>, :how<inner|left|right|outer>)\n  收拢：.interleave(另一条, :shortest) .append(另一条)（每行原样、不改列名）\n  出口：.table .text .json .csv .lines .count .sum .exec（边算边写 stdin） .tee(路径)" }
+        when 'timed' { q[用法: timed { ... } [:repeat(N)]] ~ "\n  计时一次（或 N 次）并返回 Result（value / elapsed / op）" }
+        when 'bench' { q[用法: bench({ ... }, :repeat(5))] ~ "\n  重复计时取平均，返回 Result；与 timed 同一套口径" }
+        when 'sql' { "用法: sql(\$t, 'select ...') 或 sql(名字 => \$t, 'select ...')\n  用 DuckDB 对 Table 执行 SQL 并返回 Table（需 DB::DuckDB / Duckula）" }
         when 'bg-exec' { "用法: bg-exec('命令', 参数...)\n  POSIX-only：后台起作业并立即返回 Result，job id 在 .value<job>。\n  子进程继承真终端、自成进程组；Windows 返回 code=127。" }
         when 'bg-jobs' { "用法: bg-jobs()\n  列出当前后台作业，返回 Table（id/state/exe/cmd/pid/pgid/exit/since）。\n  注意与文本命令 `jobs`（捕获式后台）区分。" }
         when 'fg' { "用法: fg(job-id)\n  把后台作业带回前台并等待；Ctrl-Z 停住时归还前台并返回 state=stopped，不卡死。\n  job-id 来自 bg-exec().value<job>。" }
@@ -817,6 +842,9 @@ method usage(Str $cmd --> Str) {
         when 'recent' { "用法: recent(7, 'md', :path('.'))\n  列出指定路径下最近改动过的 .md 文件（按扩展名过滤），返回路径列表。" }
         when 'describe' { "用法: describe [表名]\n  返回结构化 Table（name/type/nullable/non_null/distinct/total/sample）\n  无参数摘要上一格 Table；有参数需先 open-db(...)" }
         when 'perf' { "用法: perf [N]\n  显示最近 N 格耗时（默认 10，上限 200）与平均/最慢；耗时由 prompt 同源数据记录" }
+        when 'tb' { "用法: tb\n  回放上一格异常的异常族 / 消息 / backtrace（含源码行）\n  repl.bt=False 关闭记录，repl.trace=True 出错时自动打印" }
+        when 'debug' { "用法: debug\n  同 tb（IPython 的 %debug 层次）：回放上一格失败位置\n  只回放不进入帧内求值 —— Raku 的 EVAL 没有可持久化的调试帧" }
+        when 'backtrace' { "用法: backtrace\n  tb 的长名字；三个名字走同一个实现" }
         when 'help' { "用法: help [命令]\n  不带参数列出全部内置命令；带命令显示该命令帮助" }
         when 'doc' { "用法: doc <命令名|Raku 名字>（也可直接写 `名字?`）\n  命令名显示 usage()；Raku 名字显示类型/WHY/签名/方法（零 EVAL，看不到跨格 my/our）\n  `\$x?` 显示该变量的类型与值摘要" }
         when 'pushd' { "用法: pushd 目录\n  把当前目录压栈后切换；popd 返回" }
@@ -1198,24 +1226,50 @@ method !cmd-which(@args --> Result) {
 }
 
 method !cmd-help(@args --> Result) {
+    # 0.132.0 / §4.6：注册表里额外注册的命令（插件 / 用户命令）。
+    my @extra = $!commands.defined
+        ?? $!commands.names.grep({ !($_ (elem) COMMANDS) }).List
+        !! ().List;
+    # 插件命令的「用法」来自它的 CommandSpec —— 它们没有 Shell 文本用法。
+    my sub usage-of(Str $c --> Str) {
+        my Str $u = self.usage($c);
+        return $u if $u.chars;
+        return '' unless $!commands.defined;
+        my $obj = $!commands.get($c);
+        return '' unless $obj.defined;
+        my $spec = $obj.spec;
+        return '' unless $spec.defined;
+        "用法: {$c}" ~ ($spec.summary.chars ?? "\n  {$spec.summary}" !! '');
+    }
+
+    if @args.elems && @args[0].Str eq '--api' {
+        my @names = COMMAND-GROUPS<api>.List;
+        my Int $w = @names.map(*.chars).max // 0;
+        my Str $out = @names.map({
+            my Str $s = self.command-summary($_);
+            $_ ~ (' ' x ($w - $_.chars + 2)) ~ $s
+        }).join("\n");
+        return self!ok('help', @names.List,
+                       :out($out ~ "\n\n用 `help <命令>` 查看详细用法。"));
+    }
     if @args.elems && @args[0].Str eq '--find' {
         my Str $needle = @args.skip(1).map(*.Str).join(' ');
         return self!err('help', '用法: help --find 文本') unless $needle.chars;
         my @hits;
-        for COMMANDS.sort -> $c {
-            my Str $u = self.usage($c);
+        for (|COMMANDS, |@extra).unique.sort -> $c {
+            my Str $u = usage-of($c);
             if $u.contains($needle) {
                 @hits.push($c);
             }
         }
         my Str $out = @hits.elems
-            ?? @hits.map({ "{$_}\n" ~ self.usage($_) }).join("\n\n")
+            ?? @hits.map({ "{$_}\n" ~ usage-of($_) }).join("\n\n")
             !! "没有匹配: {$needle}";
         return self!ok('help', @hits.List, :out($out));
     }
     return self!ok('help', '', :out(self!help-index)) unless @args.elems;
     my Str $cmd = @args[0].Str;
-    my Str $usage = self.usage($cmd);
+    my Str $usage = usage-of($cmd);
     return self!err('help', "没有这个内置命令: {$cmd}") unless $usage.chars;
     self!ok('help', $cmd, :out($usage));
 }

@@ -194,15 +194,26 @@ method each(&f --> List) {
 
 method count(--> Int) { @!rows.elems }
 
+# 数值口径与 Stream.!numeric 保持一致：CSV / `!` 输出里的数字是**字符串**，
+# 只按 `~~ Numeric` 过滤会把它们全丢掉（实测 sum('size') 返回 0）。
+# 这里按字面数值再认一次，不做进制 / 千分位。
+my constant NUMERIC-LITERAL = /^ '-'? \d+ [ '.' \d+ ]? $/;
+
 method !numeric(Str $col --> List) {
-    @!rows.map({ $_{$col} })
-         .grep({ .defined && $_ ~~ Numeric })
-         .map(*.Num)
-         .List;
+    my @out;
+    for @!rows -> $r {
+        my $v = $r{$col};
+        next unless $v.defined;
+        if $v ~~ Numeric { @out.push($v.Num); next }
+        my Str $s = $v.Str.trim;
+        @out.push($s.Num) if $s ~~ NUMERIC-LITERAL;
+    }
+    @out.List;
 }
 
 method sum(Str $col --> Num) {
-    self!numeric($col).sum;
+    my @v = self!numeric($col);
+    @v.elems ?? @v.sum.Num !! 0e0;
 }
 
 method mean(Str $col --> Num) {

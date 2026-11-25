@@ -289,6 +289,11 @@ sub serve-engine(--> Nil) is export {
                         plugin-names => $session.plugins.names.List,
                         history => $session.history.elems );
             }
+            when 'history' {
+                # 0.132.0 / §4.9j：notebook 的 history_request 要真实历史。
+                emit %( seq => $*SEQ, event => 'history',
+                        items => $session.history.List );
+            }
             when 'prompt' {
                 emit %( seq => $*SEQ, event => 'prompt',
                         text => $session.render-prompt );

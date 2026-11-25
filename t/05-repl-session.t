@@ -253,7 +253,7 @@ is $cw.value, True, 'EVAL 内可访问 sys';
 my $rg = $s4.eval-line('registry.names.elems');
 is $rg.value, 13, 'EVAL 内可访问 registry';
 my $hlp = $s4.eval-line('help().elems');
-is $hlp.value, 13, 'DSL 短 sub 在 REPL 表达式里可见';
+ok $hlp.value > 30, 'DSL 短 sub 在 REPL 表达式里可见';
 my $tr = $s4.eval-line('repl.trace = True');
 ok $tr.ok, 'repl 状态可在 EVAL 内赋值';
 ok $s4.trace, 'repl.trace 真的被改了';

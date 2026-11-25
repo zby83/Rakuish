@@ -120,7 +120,12 @@ has Int  $.width  is rw = 0;
 # 实测 `explore` 之后 REPL 直接卡死）。
 has Bool $.live-out = False;
 has Int  $.height is rw = 0;
-has Bool $.bt    is rw = False;
+# 0.132.0 / §4.9i：post-mortem lite。`bt` 控制是否记录失败格的异常对象
+# （`tb` / `debug` 靠它回放）；`trace` 控制是否在报错后立刻打印回放。
+# 两者都在 `repl` 上，仍然是运行时状态，不是 %magic。
+has Bool $.bt    is rw = True;
+has $!last-error;
+has Str $!last-error-text = '';
 has @.perf-hist is rw;
 has Int  $.index is rw = 0;
 has Bool $.exit-requested is rw = False;
@@ -212,6 +217,8 @@ submethod TWEAK() {
     $!commands = default-registry()  unless $!commands.defined;
     $!shell = Rakuish::REPL::Shell.new(:sys($!sys), :color($!color), :tty($!tty))
         unless $!shell.defined;
+    # 0.132.0 / §4.6：`help` 列表要能列出插件 / 用户注册的命令。
+    $!shell.commands = $!commands;
     $!plugins = PluginManager.new unless $!plugins.defined;
     self!load-config;
     bind-session($!sys);
@@ -1323,7 +1330,22 @@ method !eval-raku(Str $src --> Result) {
                 my Str $s = $m.defined ?? (try { ~$m } // '') !! '';
                 $s.chars ?? $s !! (try { ~$ex.gist } // '')
             }) // '';
-            $err = $text.chars ?? $text !! $ex.^name;
+            my Str $shown = $text.chars ?? $text !! $ex.^name;
+            $err = $shown;
+            # 0.132.0 / §4.9i：记住失败格，供 tb / debug 回放；trace 打开
+            # 时直接把 backtrace 追加到错误文本（IPython 的 %xmode verbose）。
+            if $!bt {
+                $!last-error = $ex;
+                $!last-error-text = $shown;
+            }
+            else {
+                $!last-error = Any;
+                $!last-error-text = '';
+            }
+            if $!trace {
+                my Str $extra = (try { self!render-trace }) // '';
+                $err ~= "\n" ~ $extra if $extra.chars;
+            }
         } }
         # 无 sigil 词法绑定：EVAL 里可直接写 sys.read(...) / repl.history /
         # registry.names（实测 MoarVM 上 EVAL 能看到调用处的词法绑定）。
@@ -1340,6 +1362,8 @@ method !eval-raku(Str $src --> Result) {
         my \Out      = @out;
         my $*RAKUISH-SESSION = self;
         my $*RAKUISH-SYS = $!sys;
+        # 0.132.0 / §4.6：help() 在会话里要看到同一个 registry（含插件命令）。
+        my $*RAKUISH-COMMANDS = $!commands;
         my %STATE := %!state;
         # 脚本模式（V-311）直通：`exit` 不该把已经打印的内容留在捕获缓冲里。
         temp $*OUT = $cap unless $!code-stream;
@@ -1614,6 +1638,11 @@ method !eval-line-body(Str $line --> Result) {
     # perf：查看每格耗时。不引入 %magic —— 耗时是会话数据，prompt 也读它。
     if $t.trim eq 'perf' || $t.trim.starts-with('perf ') {
         return self!cmd-perf($t);
+    }
+
+    # 0.132.0 / §4.9i：post-mortem lite（IPython 的 %tb / %debug，只回放不改帧）。
+    if $t.trim eq 'tb' || $t.trim eq 'debug' || $t.trim eq 'backtrace' {
+        return self!cmd-tb($t);
     }
 
     # 0.75.0 / ADR-0012 §5：会话日志（与 config/alias 同级的普通会话命令）。
@@ -2261,6 +2290,75 @@ method !cmd-perf(Str $raw --> Result) {
     $n = 200 if $n > 200;
     Result.new(:ok, :op<perf>, :value(@!perf-hist.List),
                :out(self.perf-report(:limit($n))))
+}
+
+# ── 0.132.0 / §4.9i：post-mortem lite（tb / debug / backtrace）──────────
+# 只回放**上一格失败**的异常：异常族、消息、backtrace 帧与源码行。
+# 刻意不做帧内求值：Raku 的 EVAL 没有可持久化的调试帧，假装能 pdb-next
+# 才是撒谎。IPython 的 `%tb` 就是这个层次。
+method !cmd-tb(Str $raw --> Result) {
+    my Str $cmd = $raw.trim;
+    my Str $usage = $!shell.usage($cmd);
+    my Str $text;
+    if !$!bt {
+        $text = '异常回放已关闭（repl.bt = False）；打开后下一格失败才会记录。';
+    }
+    elsif !$!last-error.defined {
+        $text = '还没有异常可回放：先让一格求值失败。';
+    }
+    else {
+        $text = self!render-trace;
+    }
+    $text ~= "\n\n" ~ $usage if $cmd eq 'debug';
+    Result.new(:ok, :op<tb>, :value($text), :out($text));
+}
+
+method !render-trace(--> Str) {
+    my $ex = $!last-error;
+    return '' unless $ex.defined;
+    my @lines;
+    @lines.push("异常: {$ex.^name}");
+    if $!last-error-text.chars && $!last-error-text ne $ex.^name {
+        @lines.push("消息: {$!last-error-text}");
+    }
+    my $bt = try { $ex.backtrace };
+    my @frames = $bt.defined ?? $bt.list.List !! ();
+    my Int $shown = 0;
+    my %src-cache;
+    for @frames -> $f {
+        next if (try { $f.is-hidden }) // False;
+        my Str $file = (try { $f.file } // '').Str;
+        # Rakudo 内部帧（SETTING::src/core.c/...）对用户没有意义。
+        next if $file.starts-with('SETTING::');
+        last if $shown >= 12;
+        $shown++;
+        my Str $sub  = (try { $f.subname } // '').Str;
+        my Int $line = (try { $f.line } // 0).Int;
+        my Str $loc = $file.chars
+            ?? ($line > 0 ?? "{$file}:{$line}" !! $file)
+            !! ($line > 0 ?? "行 {$line}" !! '?');
+        @lines.push($sub.chars ?? "  at {$sub} ({$loc})" !! "  at {$loc}");
+        my Str $src = self!source-line($file, $line, %src-cache);
+        @lines.push("     {$src}") if $src.chars;
+    }
+    @lines.push('  （没有可显示的帧）') unless $shown;
+    @lines.join("\n");
+}
+
+# 帧的源码行：只读本地真实文件，读不到就静默跳过（EVAL 帧的 file 是伪路径）。
+method !source-line(Str $file, Int $line, %cache --> Str) {
+    return '' unless $file.chars && $line > 0;
+    my $cached = %cache{$file};
+    unless $cached.defined {
+        my $io = $file.IO;
+        $cached = $io.e && $io.f && $io.s < 2_000_000
+            ?? ((try { $io.lines.List }) // False)
+            !! False;
+        %cache{$file} = $cached;
+    }
+    return '' unless $cached && $cached.elems >= $line;
+    my Str $s = $cached[$line - 1].trim;
+    $s.chars > 160 ?? $s.substr(0, 157) ~ '...' !! $s;
 }
 
 # ── 0.75.0 / ADR-0012 §5：会话日志 ─────────────────────────────────

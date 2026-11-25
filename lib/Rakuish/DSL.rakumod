@@ -15,6 +15,7 @@ unit module Rakuish::DSL;
 use Rakuish::Sys;
 use Rakuish::Result;
 use Rakuish::Command;
+use Rakuish::REPL::Shell;      # 0.132.0：help() 与文本 help 共用命令表
 use Rakuish::Display;          # 0.124.0：display() / 包装类型（ADR-0048）
 use JSON::Fast;
 need Rakuish::Data;
@@ -42,10 +43,39 @@ our sub session(--> Rakuish::Sys) is export {
 }
 
 our sub commands(--> CommandRegistry) is export {
+    # 0.132.0 / §4.6：REPL 求值时注入会话 registry（Session 里的
+    # `$*RAKUISH-COMMANDS`），插件注册的命令因此也进 help()；纯脚本没有
+    # 注入时回退到模块级默认表。
+    my $reg = $*RAKUISH-COMMANDS;
+    return $reg if $reg.defined;
     $REGISTRY //= default-registry()
 }
 
-our sub help(--> List) is export { commands().specs }
+# 0.132.0 / §4.6：help() 与文本 `help` 共用 Shell 的 COMMAND-GROUPS ——
+# 以前 help() 只出注册表里的 13 条，文本 `help` 出 60+ 条，是两套影子 API。
+our sub help(Bool :$api = False --> List) is export {
+    my $reg = commands();
+    my %groups = ::Rakuish::REPL::Shell.command-groups;
+    my @names = $api
+        ?? %groups<api>.List
+        !! (|%groups<shell>, |%groups<session>, |%groups<api>).List;
+    # 会话 registry 里额外注册的（插件 / 用户命令）也要出现。
+    @names = (|@names, |$reg.names.grep({ !($_ (elem) @names) })).List
+        unless $api;
+    my @specs;
+    for @names -> $n {
+        my $c = $reg.get($n);
+        if $c.defined {
+            @specs.push($c.spec);
+            next;
+        }
+        @specs.push(CommandSpec.new(
+            :name($n),
+            :summary(::Rakuish::REPL::Shell.command-summary($n)),
+        ));
+    }
+    @specs.List;
+}
 
 # ── 文件 / 目录 ──────────────────────────────────────────────────────
 our sub ls(|c)     is export { session().ls(|c) }
