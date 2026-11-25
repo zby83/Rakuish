@@ -1687,6 +1687,17 @@ method !eval-line-body(Str $line --> Result) {
             return self!strict-result(Result.new(:!ok, :code(127), :op<exec>,
                               :err('! 后面没有命令'))) unless @argv.elems;
             my $exe = @argv.shift;
+            # 0.130.0 / ADR-0049：Windows cmd 内建（echo / dir / …）没有同名
+            # exe。只重写 argv，不引入 shell 语法 —— 细节（白名单 / 转义 /
+            # `%VAR%` 不展开）在 Shell::win-cmd-builtin-argv。
+            # `--tty` 是「把终端借给交互式程序」，不经过这层（ADR §3）。
+            if $*DISTRO.is-win && !$tty-mode {
+                my @cmd = Rakuish::REPL::Shell::win-cmd-builtin-argv($exe.Str, @argv);
+                if @cmd.elems {
+                    $exe = @cmd.shift;
+                    @argv = @cmd;
+                }
+            }
             $!index = $!index + 1;
             my $r;
             if $tty-mode {

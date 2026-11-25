@@ -1,10 +1,10 @@
-# ADR 决策索引（0.124.0）
+# ADR 决策索引（0.130.0）
 
-> **本文件是仓库内 48 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
+> **本文件是仓库内 49 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
 > 逐条理由看各 ADR 原文。资料库另有一篇《Rakuish 0.80.0 状态与决策索引》，
 > 它是外部分析文档，**不作为仓库真值源**。
 >
-> 更新：2026-11-24 · 版本：0.124.0 · 条目数：48
+> 更新：2026-11-25 · 版本：0.130.0 · 条目数：49
 
 ## 1. 决策总表
 
@@ -59,6 +59,7 @@
 | [0047](ADR-0047-arrow-read-native.md) | .arrow 读侧把标量列交还给 DuckDB | 0.122.0 | **Accepted** | `open-data` 先只读 schema（file 读尾部 Footer、流读开头 64KB），类型全在白名单（int/float/bool/utf8/date/timestamp 无时区）时走 Duckula `read_arrow` + CTAS，否则原路（自研 → `UnsupportedType` 才回退 Arrow::IPC）；DuckDB 缺失或读失败静默回落；1 MB 阈值（压缩文件例外）；time/duration/tz/decimal(负值解码坏)/binary/嵌套不进白名单；50 万行 23.4 s → 13.1 s，压缩标量文件从「报错」变「能读」
 
 | [0048](ADR-0048-display-protocol.md) | 显示协议：对象级 MIME 与 `display()` | 0.124.0 | **部分实施（P1）** | `to-mime` 鸭子类型（优先于内置分派，失败降级不抛）+ `display()`（TTY 立即输出、不占 `Out[n]`/`_`；notebook 收集成 `display_data`）+ `HTML`/`Markdown`/`JSON` 包装 + 额外 MIME 透传（`svg`/`latex` 等）。P2/P3（SVG/PNG 包装、大小上限、`display_data` 流式、`update_display_data`）仍是草案。条款 V-326…V-330，回归 t/80 |
+| [0049](ADR-0049-windows-cmd-builtins.md) | Windows cmd 内建：`!` 回落到 `cmd.exe /d /c` | 0.130.0 | 已实施 | 白名单（echo/dir/type/…）+ 无同名 exe 时，把已分好的 argv 逐个 `^` 转义后交 `cmd /d /c`；`&`/`>`/`%VAR%` 仍是字面量，`!` 的 argv-only 不变；`Sys.exec` 不加这层。条款 V-332，回归 t/10 |
 
 ## 2. 决策演变链
 

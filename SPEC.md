@@ -2909,6 +2909,33 @@ open-data('x.arrow')
 
 ---
 
+## 3.61 Windows cmd 内建（V-332，0.130.0 / ADR-0049）
+
+**V-332**：`!` 在 Windows 上遇到 cmd.exe 内建（`echo` / `dir` / `type` / `copy` /
+`set` / …）时，回落到 `cmd.exe /d /c`；`!` 仍是 argv-only。
+
+- 背景：这些名字**没有同名 exe**，`Proc::Async`（CreateProcess）必然 ENOENT，
+  `! echo hi` 只能得到 `[exit=127] Failed to spawn process echo`（评审 §4.9 j）。
+- 触发条件（全部满足）：Windows；argv[0] 不含 `/` / `\`；命中固定白名单
+  （`echo ver vol cls title color date time chcp dir type copy move del erase
+  md rd ren set path mklink`）；PATH 与当前目录都没有同名文件或 `.exe`。
+  同名 exe 优先，白名单不会盖住真实程序。
+- 重写形态：`cmd.exe /d /c <line>`，`line` 由已分好的 argv 逐 token 把
+  `& | < > ^ ( ) %` 前置 `^` 转义后以空格拼接。因此 `! echo a & b` 打印
+  `a & b`、`! echo a>b` 打印 `a>b`（不重定向）、`! echo %PATH%` 打印
+  `%PATH%`（**不展开**）——V-123「完全 argv-only、无 shell 解释」不变。
+- 参数含 `"` / `\r` / `\n` / NUL 时**不回落**，保留原生 127（cmd 对这些
+  没有可靠转义，宁可报原始错误）。
+- token 以 `\` 结尾时（`! dir C:\`），整行末尾补一个空格，避免命令行收尾
+  引号被反斜杠吃掉；代价是 `echo` 类输出多一个尾随空格。
+- 边界：不做 `for` / `if` / `goto` / `start` / `&&` / 管道 / 重定向；
+  不接管 `cd` / `pushd` / `exit`；`! --tty` 不经过这层；`Sys.exec`（含 DSL /
+  脚本）**不加**这层回落。
+- 测试：`t/10`（Windows 段）覆盖 `! echo hi`、`&` 字面量、`>` 不写文件、
+  `%VAR%` 不展开、`! dir /b`、非白名单仍失败；Linux 段整体跳过。
+
+---
+
 ## 4. Sys API（V-20x）
 
 **V-201**：路径一律 `IO::Path`，不自建 `Platform::Path`。

@@ -328,6 +328,27 @@ is out('echo $ev'), 'hello-var', '带 $var 的 echo 交回 Raku 变量';
     }
 }
 
+# ── Windows cmd 内建（0.130.0 / ADR-0049 / V-332）────────────────────
+# `echo` / `dir` / `type` 这些是 cmd.exe 内建，没有同名 exe，CreateProcess 必然
+# ENOENT —— 以前 `! echo hi` 只能拿到「Failed to spawn process echo」。
+# 现在白名单 + 逐个 token 转义后交 `cmd.exe /d /c`；`!` 仍然是 argv-only：
+# 元字符是字面参数，`%VAR%` 不展开。
+if $*DISTRO.is-win {
+    my $e = $s.eval-line('! echo hi');
+    ok $e.ok, '! echo hi 走 cmd 内建回落并成功';
+    like $e.out, /'hi'/, '! echo hi 拿到子进程输出';
+    like $s.eval-line('! echo a & b').out, /'a & b'/,
+        'cmd 内建参数里的 & 是字面量（不当命令分隔）';
+    is $s.eval-line('! echo a>b').out.trim, 'a>b',
+        '> 是字面参数（不重定向、不写文件）';
+    like $s.eval-line('! echo %PATH%').out, /'%PATH%'/,
+        '%VAR% 不展开（V-123 的 argv-only 不变）';
+    my $d = $s.eval-line('! dir /b');
+    ok $d.ok && $d.out.contains('a.txt'), '! dir 能列当前目录';
+    nok $s.eval-line('! definitely-not-cmd-builtin').ok,
+        '非白名单命令仍按原样失败（不扩张成任意 shell）';
+}
+
 # ── 中文编码别名（0.104.0 / V-293）：shell 层 --enc ───────────────────
 {
     is out('cat --enc=gbk gbk.txt'), 'GBK 中文',

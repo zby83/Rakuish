@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**0.120.1**（API v3）
+适用版本：**0.130.0**（API v3）
 
 本文是使用手册；规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
 [`HANDOFF.md`](../HANDOFF.md)。Rakuish 不是 bash 兼容层：**命令是 Raku，
@@ -931,11 +931,16 @@ argv-only：
 - 参数原样传入，不解释 `$()`、反引号、`|`、`>`、`*`、`&&`
 - 启动失败 `127`、超时 `124`、取消 `137`
 - `Result` 永不抛，失败看 `ok/code/err`
-- **不做 shell 查找，也不认内置命令**：`! echo hi` / `! cat a.txt` 要求
-  PATH 里真有 `echo.exe` / `cat.exe`（Windows 默认没有，只有 Git Bash 的
-  `usr/bin` 才带）——缺了就是 `127`。日常文件操作不用 `!`：`echo hi`、
-  `cat a.txt`、`ls` 这些**不带 `!`** 的写法走 Shell 薄层，是 Rakuish 自己
-  实现的内置命令，不依赖系统里有没有同名 exe。
+- **不做 shell 查找，也不认内置命令别名**：`! cat a.txt` 要求 PATH 里真有
+  `cat.exe`（Windows 默认没有，只有 Git Bash 的 `usr/bin` 才带）——缺了就是
+  `127`。日常文件操作不用 `!`：`echo hi`、`cat a.txt`、`ls` 这些**不带 `!`**
+  的写法走 Shell 薄层，是 Rakuish 自己实现的内置命令，不依赖系统里有没有
+  同名 exe。
+- **Windows 的 cmd 内建例外（0.130 / ADR-0049 / V-332）**：`echo` / `dir` /
+  `type` / `set` 等是 cmd.exe 内建，磁盘上没有同名 exe。`!` 会按**固定白名单**
+  回落到 `cmd.exe /d /c`，参数逐个 `^` 转义——`&` / `|` / `>` 仍是字面参数、
+  `%VAR%` 不展开。不在白名单里的名字仍按原生规则失败（`127`）；
+  `Sys.exec` / 脚本里的 `exec` 不加这层；`! --tty` 也不经过它。
 
 ### 输出流式与超时（0.90 / ADR-0024）
 

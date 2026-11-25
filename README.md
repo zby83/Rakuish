@@ -21,7 +21,7 @@ Raku 源码直接求值，`!` 直接起进程——同一用户能做的事，Ra
 > CSV 方言 / describe / 补全增强见 [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md)，
 > 交互式子进程 TTY 直通见 [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)，
 > 输入中断与 SQL 补全形态见 [`docs/ADR-0008-input-interrupt-sql-forms.md`](docs/ADR-0008-input-interrupt-sql-forms.md)，
-> 47 份 ADR 的决策索引见 [`docs/ADR-INDEX.md`](docs/ADR-INDEX.md)，
+> 49 份 ADR 的决策索引见 [`docs/ADR-INDEX.md`](docs/ADR-INDEX.md)，
 全权限 shell 后的策略收敛见 [`docs/ADR-0020-policy-slim.md`](docs/ADR-0020-policy-slim.md)，
 求值引擎子进程见 [`docs/ADR-0021-eval-worker.md`](docs/ADR-0021-eval-worker.md)，
 会话快照见 [`docs/ADR-0022-session-snapshot.md`](docs/ADR-0022-session-snapshot.md)，
@@ -44,7 +44,7 @@ TTY 后台作业 API 见 [`docs/ADR-0031-job-control-api.md`](docs/ADR-0031-job-
 > **最新复核见 [`docs/AUDIT-2026-11-18.md`](docs/AUDIT-2026-11-18.md)**（真机 + SPEC 审计，0.101.1 / 0.101.2；前次为 [`docs/AUDIT-2026-11-17.md`](docs/AUDIT-2026-11-17.md)），
 > **完整使用手册见 [`docs/MANUAL.md`](docs/MANUAL.md)**。
 
-当前版本：**`0.124.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.130.0`**（以 `META6.json` 为准，`api = 3`）。
 本地复核：`bash tools/ci.sh`（套件 + 真终端两层，报告 `tmp/ci-report.txt`）；
 云端 CI 自动触发未启用，见 [`docs/CI.md`](docs/CI.md)。
 
@@ -61,7 +61,8 @@ rakuish --version
 
 运行期依赖：`JSON::Fast`、`Terminal::LineEditor`（REPL 行编辑/历史）、
 `Terminal::API`（0.72.4 起的宿主 termios 快照；原本是 LineEditor 的传递依赖，
-现在显式声明）。测试用 `Test`（Rakudo 自带）。
+现在显式声明）、`Arrow::IPC`（Arrow IPC 读写；没装时 `Data` 按可选依赖降级，
+`.arrow` 相关入口会给出安装提示）。测试用 `Test`（Rakudo 自带）。
 
 > 无 TTY 的构建机 / 容器：`Terminal::API` 的上游测试会失败并中断安装，
 > 按 `docs/CI.md` §2.1 的顺序用 `--force-test --force-install` 先装依赖。
@@ -154,6 +155,12 @@ rakuish> cells --text sess.raku   # 导出成可重放脚本
 `! --timeout-ms 600000 make` 或 `! --no-timeout make`，要旧的捕获行为用
 `! --capture ...`。子进程 stdout 仍是管道（不是 TTY），需要终端语义用 `--tty`。
 设计见 ADR-0024 / SPEC V-229…V-231。
+
+**Windows 的 cmd 内建（0.130 / ADR-0049）**：`echo` / `dir` / `type` / `set` 这类
+是 cmd.exe 的内建命令，磁盘上没有同名 exe。`! echo hi` 现在会转成
+`cmd.exe /d /c`（固定白名单 + 参数逐个 `^` 转义）：`&` / `|` / `>` 仍是字面
+参数、`%VAR%` 不展开，`!` 的 argv-only 语义不变。`Sys.exec` 与脚本里的 `exec`
+**不加**这层回落；`! --tty` 也不经过它。
 
 **纯声明格跨格持久**（0.65）：`class` / `role` / `grammar` / `sub` / `use`
 单独成格时，后续格可直接使用；混合语句格不缓存。glob 支持反斜杠转义与

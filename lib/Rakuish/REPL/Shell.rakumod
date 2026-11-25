@@ -1265,6 +1265,57 @@ our sub path-executables(--> List) is export {
     @sorted.List;
 }
 
+# 0.130.0 / ADR-0049：Windows 的 `cmd.exe` 内建（echo / dir / type / …）**没有
+# 同名 .exe**，CreateProcess 必然 ENOENT，于是 `! echo hi` 只能拿到一句
+# 「Failed to spawn process echo」。白名单里的名字在 PATH/当前目录找不到
+# 同名可执行文件时，改写成 `cmd.exe /d /c <转义后的一行>`。
+#
+# 关键：这不等于「引入 shell」。argv 已经分好，这里只把每个 token 里的 cmd
+# 元字符（& | < > ^ ( ) %）逐个用 `^` 转义再拼成一行，所以 `|` `>` `&`
+# 传过去仍是**字面参数**；`%VAR%` 也不展开（转义后 cmd 不再认）。V-123 的
+# 「`!` 完全 argv-only、无 shell 解释」因此仍然成立。
+# 不给 `"` / 换行做「尽力转义」：cmd 对它们的转义没有可靠口径，宁可退回
+# 原来的 spawn 失败，也不静默改变语义。
+my constant WIN-CMD-BUILTINS = <
+    echo ver vol cls title color date time chcp
+    dir type copy move del erase md rd ren set path mklink
+>;
+
+my constant CMD-META = ('&', '|', '<', '>', '^', '(', ')', '%').Set;
+
+sub cmd-line-escape(Str $s --> Str) {
+    $s.comb.map({ CMD-META{$_} ?? '^' ~ $_ !! ~$_ }).join;
+}
+
+# 只认「原样」与 `.exe`：CreateProcess 在没有扩展名时也只补 `.exe`，
+# `.bat` / `.cmd` 需要显式写全名，所以它们不算「同名可执行文件」。
+sub win-exe-exists(Str $name --> Bool) {
+    my @dirs = '', |env-var('PATH').split(';');
+    for @dirs -> $d {
+        my $base = $d.chars ?? IO::Path.new($d) !! $*CWD;
+        return True if $base.add($name).f;
+        return True if $base.add($name ~ '.exe').f;
+    }
+    False;
+}
+
+# 返回完整 argv（`cmd.exe /d /c <line>`）；不适用时返回空 List，调用方照旧。
+our sub win-cmd-builtin-argv(Str $exe, @args --> List) is export {
+    return () unless $*DISTRO.is-win;
+    return () if $exe.contains('/') || $exe.contains('\\');
+    return () unless $exe.lc (elem) WIN-CMD-BUILTINS;
+    return () if win-exe-exists($exe);
+    my Str @a = @args.map(*.Str);
+    return () if @a.first({ $_.contains('"') || $_.contains(/<[\r\n\x[0]]>/) });
+    my Str $line = ($exe, |@a).map({ cmd-line-escape($_) }).join(' ');
+    # Windows 命令行：token 以反斜杠结尾时，Rakudo 加的收尾引号会被它「吃掉」
+    # （`dir C:\` 实测变「The filename, directory name, or volume label syntax
+    # is incorrect」）。补一个空格让 cmd 能正常剥引号；代价是 echo 这类输出
+    # 多一个尾随空格，比直接语法错误好。
+    $line ~= ' ' if $line.ends-with('\\');
+    ('cmd.exe', '/d', '/c', $line).List;
+}
+
 method completions(Str $line, Int $pos --> List) {
     my Int $at = $pos min $line.chars;
     my Str $prefix = $line.substr(0, $at);
