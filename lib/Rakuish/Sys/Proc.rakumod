@@ -248,7 +248,11 @@ method spawn(Str $exe, *@args,
              :&in-chunks,
              Int :$timeout-ms,
              Int :$max-bytes,
-             Str :$op = 'exec' --> Handle) {
+             Str :$op = 'exec',
+             # 0.143.0 / V-347：管道各段用 False —— 整组的 pid 由
+             # spawn-pipeline 一次性上报，逐段上报会让父进程的
+             # `!drop-child-job` 把上一段连 job 一起关掉（= 杀掉）。
+             Bool :$announce = True --> Handle) {
 
     X::Rakuish::Path.new(:detail("exec: 可执行文件不能为空")).throw
         unless $exe.chars;
@@ -276,10 +280,12 @@ method spawn(Str $exe, *@args,
     # Raku 给子进程建了独立进程组，控制台的 CTRL_C_EVENT 到不了命令；前端
     # 拿到 pid 后把这条命令单独放进 job，Ctrl-C 只收命令子树，引擎不重启。
     # 只有真正 spawn 出来的命令才回调（tty-exec 走自己的前台进程组语义）。
-    if $*DISTRO.is-win && $!child-cb.defined {
+    # 0.143.0 / V-347：回调统一收 **List** —— 单条命令是 `($pid,)`，
+    # 管道是整组 pid。父进程据此建**一个**命令级 job 收全部段。
+    if $*DISTRO.is-win && $!child-cb.defined && $announce {
         my Int $cpid = 0;
         try { $cpid = $proc.pid.result.Int }
-        try { $!child-cb($cpid) } if $cpid > 0;
+        try { $!child-cb(($cpid,)) } if $cpid > 0;
     }
 
     my $handle = Handle.new(
@@ -341,6 +347,194 @@ method spawn(Str $exe, *@args,
     }
 
     $handle
+}
+
+# ── 引擎内管道（0.143.0 / V-347 / ADR-0056）───────────────────────────
+# `! a | b | c` 的执行体。@stages = ((exe, @argv), …)。
+#
+# 为什么是 Channel 泵而不是 dup2：Rakudo 的 Proc::Async 自己建匿名管道、
+# 句柄不可注入，所以「前一段 stdout → 后一段 stdin」只能在进程内搬。
+# 取舍要写清楚，别假装它是内核管道：
+#   · 只有 stdout 被串起来；stderr 各段独立收集后按段拼接；
+#   · 退出码取**末段**（shell 默认语义），各段码在 value<stages>；
+#   · 背压来自 `await write`，不是内核 64K 缓冲区 —— 消费端慢会吃内存；
+#   · 早停（head -1）由 write 失败触发：立刻停泵并关下游 stdin。
+method spawn-pipeline(@stages,
+                      IO::Path :$cwd,
+                      :%env,
+                      :&on-out,
+                      :&on-err,
+                      Int :$timeout-ms,
+                      Int :$max-bytes --> Result) {
+
+    X::Rakuish::Unsupported.new(:detail('pipeline 至少需要两段')).throw
+        if @stages.elems < 2;
+
+    my Int $cap = $max-bytes // $!max-bytes;
+    my Int $tm  = $timeout-ms // $!default-timeout-ms;
+    my Instant $started = now;
+
+    my @specs;
+    for @stages.kv -> $i, $st {
+        my @parts = $st.List;
+        my Str $exe = (@parts.shift // '').Str;
+        X::Rakuish::Path.new(
+            :detail("pipeline 第 {$i + 1} 段可执行文件为空")).throw unless $exe.chars;
+        # ⚠ 必须落成**具体的 Str 列表**：`@parts.map(*.Str)` 是惰性 Seq，
+        # 存进 @specs 后再用 `my ($exe, @args) = …` 解构，@args 会收集成
+        # 「一个 Seq」而不是它的元素 —— 于是 `|@args` 只滑入一个列表参数，
+        # Proc::Async 把整串当成单个 argv（实测 `cmd /c "echo hello"` 变成
+        # 带引号的命令行，输出多出一个 `"`）。这里 eager 成 Array 再落 List。
+        my Str @argv = @parts».Str;
+        @specs.push(($exe, @argv.List));
+    }
+
+    # cwd / env 会话级下发，每段各自生效；超时**不**下放到单段（整条管道
+    # 共用一个预算），否则第一段先超时会把还在正常工作的下游一起取消。
+    my %base = :op<exec>, :timeout-ms(0), :announce(False);
+    %base<cwd> = $cwd if $cwd.defined;
+    %base<env> = %env if %env.elems;
+
+    my @handles;
+    my Str $start-err = '';
+    {
+        CATCH { default { $start-err = .message } }
+        for @specs.kv -> $i, $sp {
+            # 同上：第二项已经是具体 List，一次取一个，别再解构出嵌套列表。
+            my Str $exe = $sp.List[0].Str;
+            my @args    = $sp.List[1].List;
+            my %o = %base.Hash;
+            # 段间接线复用 ADR-0028 的生成器式 stdin，而不是另写一套泵：
+            # 下游的 feed-task 逐块 `await write`（背压），上游 EOF 时自动
+            # close-stdin；下游先关（head -1）时 in-early 立刻停止拉取。
+            if $i > 0 {
+                my $up = @handles[$i - 1];
+                %o<in-chunks> = -> {
+                    gather {
+                        loop {
+                            my $c;
+                            last unless (try { $c = $up.out-ch.receive; True }) // False;
+                            last unless $c.defined;
+                            take $c;
+                        }
+                    }
+                };
+            }
+            @handles.push(self.spawn($exe, |@args, |%o));
+        }
+    }
+    unless @handles.elems == @specs.elems {
+        try { @handles>>.cancel };
+        return Result.new(
+            :!ok, :code(127), :op<exec>,
+            :err($start-err.chars ?? $start-err !! '管道启动失败'),
+            :value({ pipeline => True, stages => (), 'start-failed' => True }),
+            :elapsed(now - $started));
+    }
+
+    # Windows：一次把整组 pid 交给前端。逐段回调会让父进程的
+    # `!drop-child-job` 在收养下一段时关掉上一段的 job —— 而
+    # KILL_ON_JOB_CLOSE 下关句柄就是终止进程。
+    if $*DISTRO.is-win && $!child-cb.defined {
+        my @pids;
+        for @handles -> $h {
+            my Int $p = 0;
+            try { $p = $h.proc.pid.result.Int }
+            @pids.push($p) if $p > 0;
+        }
+        try { $!child-cb(@pids.List) } if @pids.elems;
+    }
+
+    # stderr 各段一个收集任务 —— 不能与 stdout 泵抢同一个 Channel。
+    my @err-tasks = @handles.map: -> $h {
+        start {
+            my Str $s = '';
+            loop {
+                my $c;
+                last unless (try { $c = $h.err-ch.receive; True }) // False;
+                last unless $c.defined;
+                my Str $piece = $c.Str;
+                try { on-err($piece) } if &on-err.defined;
+                $s ~= $piece;
+            }
+            $s
+        }
+    };
+
+    # 末段 stdout：边跑边交给 on-out（流式），同时按上限攒一份。
+    my Str $out = '';
+    my Bool $truncated = False;
+    my $last = @handles[*-1];
+    my $out-task = start {
+        my Bool $emit-ok = True;
+        loop {
+            my $chunk;
+            last unless (try { $chunk = $last.out-ch.receive; True }) // False;
+            last unless $chunk.defined;
+            my Str $piece = $chunk.Str;
+            if $emit-ok && &on-out.defined {
+                $emit-ok = (try { on-out($piece); True }) // False;
+            }
+            $out = clip-bytes($out ~ $piece, $cap, $truncated);
+        }
+    };
+
+    # 整条管道共用一个超时预算。
+    my Bool $timed-out = False;
+    my $all = Promise.allof(@handles.map(*.promise));
+    if $tm > 0 {
+        my $settled = try {
+            await Promise.anyof($all, Promise.in($tm / 1000));
+            True
+        } // False;
+        if $all.status ~~ Planned {
+            $timed-out = True;
+            try { @handles>>.cancel };
+            my $forced = try { await Promise.anyof($all, Promise.in(2)); True } // False;
+        }
+    }
+    else {
+        my $settled = try { await $all; True } // False;
+    }
+
+    # 收尾护栏：drain 可能在异常平台行为下挂住，给 5s。
+    my $drain-all = start { try { await Promise.anyof($out-task, Promise.in(5)); True }; True };
+    my $drain-done = try { await Promise.anyof($drain-all, Promise.in(5)); True } // False;
+    $truncated = True if $out-task.status ~~ Planned;
+
+    my Str $err = '';
+    for @err-tasks -> $t {
+        my $joined = try { await Promise.anyof($t, Promise.in(5)); True } // False;
+        my Str $s = ($t.status ~~ Kept) ?? ($t.result // '').Str !! '';
+        $err ~= ($err.chars ?? "\n" !! '') ~ $s if $s.chars;
+    }
+
+    # 启动失败（exe 不存在）在 Proc::Async 里是 Broken promise，不是异常。
+    my Str $broken = '';
+    for @handles -> $h {
+        if $h.promise.status ~~ Broken {
+            $broken = (try { $h.promise.cause.Str } // '进程启动或执行失败');
+            last;
+        }
+    }
+    $err ~= ($err.chars ?? "\n" !! '') ~ $broken if $broken.chars && !$timed-out;
+
+    my @stage-info;
+    my Int $code = 0;
+    for @specs.kv -> $i, $sp {
+        my $p = try { @handles[$i].promise.result };
+        my Int $ec = $p.defined ?? ($p.exitcode // 1) !! 127;
+        $code = $ec if $i == @specs.end;
+        @stage-info.push(%( exe => $sp[0], argv => $sp[1].List,
+                            code => $ec, ok => ($ec == 0) ));
+    }
+    $code = 124 if $timed-out;
+
+    Result.new(
+        :ok(!$timed-out && $code == 0), :$code, :$out, :$err, :op<exec>,
+        :value({ pipeline => True, stages => @stage-info.List,
+                 truncated => $truncated, 'start-failed' => ($broken.chars > 0) }),
+        :elapsed(now - $started));
 }
 
 # 0.90.0 / ADR-0024：`&on-out` / `&on-err` 把块在**进程还在跑时**交给调用方

@@ -163,7 +163,7 @@ my $stdin = q{my %h = a => 7;
 my %pipe = invoke($BIN, :stdin($stdin));
 is %pipe<rc>, 0,                        '管道 REPL 正常退出';
 ok %pipe<out>.contains('Out[2] = 7'),   '%h<a> 按 Raku 求值为 7，不是 magic';
-ok %pipe<out>.contains('"a|b"'),        '! 里的 | 原样当 argv，不解释成管道';
+ok %pipe<out>.contains('"a|b"'),        '引号内的 | 原样当 argv，不切管道';
 ok %pipe<out>.contains('"x y"'),        '! 的引号分词保留空格参数';
 nok %pipe<out>.contains('rakuish>'),    '管道下不打印交互提示符';
 nok %pipe<out>.contains('Out[4]'),      'exit 不会被渲染成假的表达式结果';

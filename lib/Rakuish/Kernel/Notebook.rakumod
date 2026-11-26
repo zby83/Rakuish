@@ -45,7 +45,7 @@ use Rakuish::Incomplete;
 use JSON::Fast;
 
 # 与 META6.json 同步（t/51 守护）；只用于 kernel_info 的自我介绍。
-my constant KERNEL-VERSION = '0.142.1';
+my constant KERNEL-VERSION = '0.143.0';
 
 # ── 一条请求 → 一条响应（纯映射，可单测）──────────────────────────
 class Frontend is export {

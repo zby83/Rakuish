@@ -9,7 +9,8 @@ unit class Rakuish::REPL::Session;
 # 明确**不做**的事（这是 Phase 3 的产品决策，别再加回来）：
 #   · 没有 %magic 分流：`%STATE{...}` 就是 Raku 哈希访问（v2 的 %STORE / %RC 已删）；
 #   · 没有 auto-shell：Raku 求值失败就是失败，不偷偷转交外部程序；
-#   · 没有反引号 shellq / 管道 / 重定向 / 变量展开 / glob 展开；
+#   · 没有反引号 shellq / 重定向 / 变量展开 / glob 展开；
+#   · 管道只有 `!` 行的顶层 `|`（0.143 / V-347，串联外部进程），Raku 表达式侧没有；
 #   · 求值器自带，不复用 v2 的 eval-cell（它内置 expand-backticks）。
 #
 # 原 %magic 的 REPL 状态由本对象承载，用户写 `repl.history` / `repl.config`
@@ -583,8 +584,10 @@ method !cmd-explore(Str $raw --> Result) {
                :out($tty ?? '' !! $text));
 }
 
-# ── `!` 的 argv 分词：只处理空格与引号，元字符一律原样当参数 ──────────
-# 不做 $VAR / * / ? / | / > / && / ; / heredoc / 命令替换。
+# ── `!` 的 argv 分词：只处理空格与引号，其余元字符原样当参数 ──────────
+# 不做 $VAR / * / ? / > / && / ; / heredoc / 命令替换。
+# 0.143.0 / V-347：唯一的例外是**顶层引号外**的 `|` —— 它由 !split-pipeline
+# 在分词之前切成多段（每段各自 argv 分词），不是 argv 里的字符。
 method !unclosed-quote(Str $s --> Bool) {
     my Str $q = '';
     my Bool $escape = False;
@@ -625,6 +628,35 @@ method !split-argv(Str $s --> List) {
     }
     @out.push($cur) if $has;
     @out.List
+}
+
+# 0.143.0 / V-347：按**顶层** `|` 切管道段（ADR-0056）。
+# 引号内的 `|` 是普通字符（`! grep "a|b"` 照旧）；这里只切分，不做 argv 解析，
+# 每段各自再交给 !split-argv。空段不在这里报错 —— 调用方统一给一条提示，
+# 免得 `! a |` 和 `! | b` 报出两种不一样的话。
+method !split-pipeline(Str $s --> List) {
+    my @out;
+    my Str $cur   = '';
+    my Str $quote = '';
+    for $s.comb -> $ch {
+        if $quote eq '' {
+            if $ch eq "'" || $ch eq '"' {
+                $quote = $ch;
+                $cur ~= $ch;
+            }
+            elsif $ch eq '|' {
+                @out.push($cur);
+                $cur = '';
+            }
+            else { $cur ~= $ch }
+        }
+        else {
+            if $ch eq $quote { $quote = '' }
+            $cur ~= $ch;
+        }
+    }
+    @out.push($cur);
+    @out.map(*.trim).List
 }
 
 # ── 顶层声明状态化（替代整份历史重 EVAL）────────────────────────────
@@ -1923,7 +1955,10 @@ method !eval-line-body(Str $line --> Result) {
                     Result.new(:!ok, :code(127), :op<exec>,
                                :err('! 命令的引号未闭合')));
             }
-            my @argv = self!split-argv($cmdline);
+            # 0.143.0 / V-347：先按顶层 `|` 切段，再解析第 1 段的 argv。
+            # 切分不引入 shell 语法：只认单个 `|`，`||` / 重定向 / 展开仍不支持。
+            my @pipe-segs = self!split-pipeline($cmdline);
+            my @argv = self!split-argv(@pipe-segs[0].Str);
             # 0.70 / ADR-0007：`! --tty` / `! -t` 是显式 TTY 直通的元选项，
             # 只认首个 token；`! -- ...` 之后全部按字面 argv，不再解析元选项。
             # 0.90.0 / ADR-0024：同一层新增 `--capture` / `--timeout-ms` /
@@ -1973,6 +2008,55 @@ method !eval-line-body(Str $line --> Result) {
             }
             $!index = $!index + 1;
             my $r;
+            # 0.143.0 / V-347：顶层 `|` → 引擎内管道（ADR-0056）。
+            # 元选项仍只认第 1 段开头的 token，作用在整条管道上；
+            # `--tty` 与管道互斥 —— 前台组只能交给一条命令。
+            if @pipe-segs.elems > 1 {
+                if $tty-mode {
+                    return self!strict-result(Result.new(
+                        :!ok, :code(127), :op<exec>,
+                        :err('! --tty 不能与管道一起用（前台组只属于单条命令）')));
+                }
+                my @stages = ([$exe.Str, |@argv.map(*.Str)],);
+                for @pipe-segs[1 .. *] -> $seg {
+                    my @a = self!split-argv($seg.Str);
+                    unless @a.elems {
+                        return self!strict-result(Result.new(
+                            :!ok, :code(127), :op<exec>,
+                            :err('管道里有空段：不支持 || 与行尾多余的 |')));
+                    }
+                    my Str $x = @a.shift.Str;
+                    # 每段都要过 Windows cmd 内建重写（`! dir | findstr x`）。
+                    if $*DISTRO.is-win {
+                        my @cmd = Rakuish::REPL::Shell::win-cmd-builtin-argv($x, @a);
+                        if @cmd.elems {
+                            $x = @cmd.shift.Str;
+                            @a = @cmd;
+                        }
+                    }
+                    @stages.push([$x, |@a.map(*.Str)]);
+                }
+                my %pto = $timeout-ms >= 0 ?? ('timeout-ms' => $timeout-ms) !! %();
+                my Bool $pstream = $!stream-out && !$capture;
+                if $pstream {
+                    my &emit-out = -> Str $t { self!emit-chunk('out', $t) };
+                    my &emit-err = -> Str $t { self!emit-chunk('err', $t) };
+                    $r = $!sys.pipe-exec(@stages, |%pto,
+                                         :on-out(&emit-out), :on-err(&emit-err));
+                    my %v = ($r.value ~~ Hash) ?? %($r.value) !! %();
+                    unless ?(%v<start-failed> // False) {
+                        $r = Result.new(:ok($r.ok), :code($r.code), :op($r.op),
+                                        :out(''), :err(''),
+                                        :value($r.value), :elapsed($r.elapsed),
+                                        :streamed(True));
+                    }
+                }
+                else {
+                    $r = $!sys.pipe-exec(@stages, |%pto);
+                }
+                self!remember($r);
+                return self!strict-result($r);
+            }
             if $tty-mode {
                 my $hook = self.tty-handler;
                 if $hook.defined {

@@ -5,7 +5,8 @@ use Rakuish::REPL::Session;
 
 # Phase 3 · V3 REPL 会话（ADR-0001 §2.3）
 # 反向断言是重点：没有 magic 分流、没有 auto-shell 回退、没有反引号 shellq、
-# ! 不解释任何 shell 元字符。
+# ! 不解释任何 shell 元字符 —— 唯一的例外是顶层、引号外的 `|`（0.143.0 /
+# V-347 引擎内管道，ADR-0056）。
 
 my $R = $*EXECUTABLE.Str;
 
@@ -216,11 +217,14 @@ ok $ar.out.contains('a|b'), '| 原样当参数，不被解释';
 ok $ar.out.contains('x y'), '引号内空格被保留';
 is $ar.op, 'exec', 'op = exec';
 
-# 带 | 的 ! 行不触发管道：| 只是 argv 里的普通字符串
-my $pipe = $s2.eval-line(q{! } ~ $R ~ q{ -e "say 9" | grep md});
-ok $pipe.ok, '带 | 的 ! 行仍执行了 argv 中的程序';
-is $pipe.out.trim, '9', '| 没触发管道，子进程只输出 9';
-ok $pipe.value<argv>.grep(* eq '|').elems > 0, '| 作为普通 argv 传入';
+# 0.143.0 / V-347：顶层、引号外的 | 是管道（ADR-0056）——
+# 段间真串流（第 2 段读到第 1 段的 stdout），不是单条 argv 里的普通字符。
+my $pipe = $s2.eval-line(
+    '! ' ~ $R ~ q{ -e "print 'ab'" | } ~ $R ~ q{ -e "print slurp.uc"});
+ok $pipe.ok, '顶层 | 组成管道并执行成功';
+is $pipe.out.trim, 'AB', '管道串联 stdout：末段读到前段输出';
+is $pipe.value<pipeline>, True, 'value<pipeline> = True';
+is $pipe.value<stages>.elems, 2, '两段都在 value<stages> 里';
 
 my $empty = $s2.eval-line('!');
 nok $empty.ok, '空 ! 报错';

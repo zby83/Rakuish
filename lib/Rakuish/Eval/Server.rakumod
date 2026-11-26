@@ -216,9 +216,12 @@ sub serve-engine(--> Nil) is export {
     # 0.119.0 / V-314：把 `!` 子进程的 pid 交给前端。Windows 上没有前台
     # 进程组，控制台的 CTRL_C_EVENT 到不了命令；前端拿到 pid 后把这条命令
     # 单独放进 job，按 Ctrl-C 只收命令子树 —— 引擎不重启，会话状态不丢。
+    # 0.143.0 / V-347：改成整组上报。管道是 N 个进程，逐段发帧会让前端
+    # 在收养下一段时关掉上一段的 job（= 杀死）。`pid` 保留首段，老读者不炸。
     if $*DISTRO.is-win && $session.sys.proc.defined {
-        $session.sys.proc.set-child-cb(-> Int $pid {
-            emit %( seq => $*SEQ, event => 'child', pid => $pid );
+        $session.sys.proc.set-child-cb(-> @pids {
+            emit %( seq => $*SEQ, event => 'child',
+                    pid => (@pids[0] // 0), pids => @pids.List );
         });
     }
 

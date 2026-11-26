@@ -21,7 +21,7 @@ Raku 源码直接求值，`!` 直接起进程——同一用户能做的事，Ra
 > CSV 方言 / describe / 补全增强见 [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md)，
 > 交互式子进程 TTY 直通见 [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)，
 > 输入中断与 SQL 补全形态见 [`docs/ADR-0008-input-interrupt-sql-forms.md`](docs/ADR-0008-input-interrupt-sql-forms.md)，
-> 55 份 ADR 的决策索引见 [`docs/ADR-INDEX.md`](docs/ADR-INDEX.md)，
+> 56 份 ADR 的决策索引见 [`docs/ADR-INDEX.md`](docs/ADR-INDEX.md)，
 全权限 shell 后的策略收敛见 [`docs/ADR-0020-policy-slim.md`](docs/ADR-0020-policy-slim.md)，
 求值引擎子进程见 [`docs/ADR-0021-eval-worker.md`](docs/ADR-0021-eval-worker.md)，
 会话快照见 [`docs/ADR-0022-session-snapshot.md`](docs/ADR-0022-session-snapshot.md)，
@@ -47,7 +47,7 @@ TTY 后台作业 API 见 [`docs/ADR-0031-job-control-api.md`](docs/ADR-0031-job-
 英文入口见 [`README.en.md`](README.en.md)（安装、快速开始、核心 API、MANUAL 英文目录）；
 逐版本的新增 / 变更 / 修复见 [`CHANGELOG.md`](CHANGELOG.md)。
 
-当前版本：**`0.142.1`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.143.0`**（以 `META6.json` 为准，`api = 3`）。
 本地复核：`bash tools/ci.sh`（套件 + 真终端两层，报告 `tmp/ci-report.txt`）；
 云端 CI 自动触发未启用，见 [`docs/CI.md`](docs/CI.md)。
 
@@ -109,7 +109,7 @@ notebook 里跑过的操作可用 `audit notebook` 查账本（0.112 起）。
 
 | 你敲的 | 处理 |
 |---|---|
-| `! git status` | argv 分词（空格 + 引号）后交给 `sys.exec`；`\|` `>` `$` `*` `&&` **原样当参数** |
+| `! git status` | argv 分词（空格 + 引号）后交给 `sys.exec`；`>` `$` `*` `&&` **原样当参数**；顶层引号外的 `\|` 是管道（0.143 / V-347） |
 | `cd ..` / `ls docs` / `stat .` / `read file` | 内置命令 + **裸字面路径**改写成函数调用；`$var` / 表达式 / 引号参数仍按 Raku |
 | 其它（**含 `%` 开头**） | Raku 表达式，直接求值；失败就是失败，不回退 shell |
 
@@ -119,6 +119,7 @@ Out[1] = 2
 rakuish> my %h = a => 7; %h<a>      # % 是哈希 sigil，不是魔法命令
 Out[2] = 7
 rakuish> ! git status --short     # 外部命令：argv，不经过 shell
+rakuish> ! dir | findstr lib      # 管道：顶层 | 串联，只接 stdout（0.143）
 rakuish> help()                   # 命令 + 摘要
 rakuish> env()                    # KEY=VALUE
 rakuish> stat('README.md')        # path / type / size ...
@@ -149,7 +150,8 @@ rakuish> recall 3                 # 把历史第 3 条放回输入行（只回�
 `store`（跨会话变量库：`store $x @rows` / `store -l` / `store -r x` / `store -d x`，
 小时级持久化走快照而不是它，0.139）、`errors short|full`（错误头一行给类型与位置，
 full 附回放帧，0.140）、`recall [n]`（历史放回预填缓冲、只回显不执行，0.140）。
-它只翻译这些命令，不是第二套 shell：管道、重定向、子 shell 不支持；
+它只翻译这些命令，不是第二套 shell：管道、重定向、子 shell 不支持
+（`!` 行的顶层 `|` 是另外一条路，见上表）；
 参数里的 `$NAME` 按会话 env 展开，`~` 展开到家目录。
 
 **没有** auto-shell：裸打 `git status` 会得到 Raku 的「未声明例程」编译错误——
@@ -516,7 +518,7 @@ ls **/*.rakumod
 
 **结构化管道（0.91 / ADR-0026）**：`stream(...)` 把文本 / `!` 的输出 / Table /
 Cursor 变成**惰性记录流**，阶段是方法链，出口是表格、JSON、CSV，或者回灌给
-子进程的 stdin——`!` 单独做不到的那一半。
+子进程的 stdin——比 `! a | b` 的字节流多一层类型与按行处理。
 
 ```raku
 stream(cmd-result('! find . -name "*.raku"'))   # 文本 → 记录（n/line）

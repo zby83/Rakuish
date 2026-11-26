@@ -64,7 +64,7 @@ sub arm-linger-guard(--> Nil) {
     Nil
 }
 
-my constant FALLBACK_VERSION = '0.142.1';   # 与 META6.json 同步（t/51 守护）
+my constant FALLBACK_VERSION = '0.143.0';   # 与 META6.json 同步（t/51 守护）
 
 # 0.80.0：**默认开启**的统一审计。落盘路径按
 #   RAKUISH_AUDIT 环境变量 → $*HOME/.rakuish/audit.jsonl → 纯内存（都不可用时）
@@ -134,7 +134,8 @@ sub help-text(--> Str) {
       rakuish --help / --version    本说明 / 版本号
 
     输入（只有两类）
-      ! git status             argv 分词 → sys.exec（| > $ * && 原样当参数）
+      ! git status             argv 分词 → sys.exec（> $ * && 原样当参数）
+      ! a | b                  顶层、引号外的 | 是管道（0.143 / ADR-0056）
       其它全部                 Raku 表达式（%foo<a> 就是哈希访问，不是魔法命令）
       没有 %magic、没有 auto-shell、没有反引号 shellq、没有 bash 语法
 
@@ -249,7 +250,8 @@ sub help-text(--> Str) {
       两条流：.zip(另一条) / .join(另一条, :on<列>, :how<inner|left|right|outer>)
       收拢两条流：.interleave(另一条, :shortest) / .append(另一条)  不改列名
       边流边存：.tee('out.csv')  写多少取决于下游读多少（limit 放上游）
-      没有 | 也没有 |>：管道就是方法链（| 属 V-901，|> 在 Raku 里不可定义）
+      Raku 语法里没有 | 也没有 |>：管道就是方法链（| 属 V-901，|> 不可定义）
+      （`!` 行顶层、引号外的 | 是外部命令管道，0.143 / ADR-0056）
 
     嵌套 REPL / 交互式子进程（0.70，ADR-0007）
       ! --tty raku          或 -t：把 TTY 直通给子进程，无 30s 超时

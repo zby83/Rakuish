@@ -14,6 +14,35 @@
 
 ---
 
+## 0.143.0 — 2026-11-26
+
+`!` 行支持管道：`! a | b | c`（V-347 / ADR-0056）
+
+**新增**
+- `!` 行支持**顶层单个** `|` 串联外部命令，只切**引号外**的 `|`：
+  `! dir | findstr lib`。语法糖只落在 `!` 行 —— 这一行不经过 Raku 解析，
+  零 grammar 代价；Raku 表达式侧仍没有管道语法（V-243 不松动）。
+- 语义是「进程串联」，不是 shell：stage[i] 的 stdout 接 stage[i+1] 的 stdin；
+  stderr 各段独立收集后拼接；退出码取**末段**（不做 `pipefail`）；各段的码
+  与启动失败记在 `Result.value<stages>`，整体标 `value<pipeline>`。
+- `Sys.pipe-exec(@stages, :&on-out, :&on-err)` + `Sys::Proc.spawn-pipeline`：
+  段间复用 `:&in-chunks` 做 Channel 泵（写一块 `await` 一块 = 背压，下游提前
+  关 stdin 就停喂，EOF 自动关 stdin）。大输出不会整份进内存，2 万行 0.5 s。
+- Windows：整条管道**一次性**收养进一个 Job —— `child` 帧新增 `pids`，
+  父侧 `!adopt-children` 走 `WinJob.assign-many`。逐段收养会因
+  `KILL_ON_JOB_CLOSE` 与每次 `drop` 把前一段连带杀掉。
+- `||` 报「管道里有空段」而不是猜；`--tty` 与管道互斥并明确报错。
+
+**测试**
+- 新增 `t/83-pipe.t`（26 条）：数据通路 / 三段 / 2 万行早停 / 退出码取末段 /
+  各段码 / stderr 不合流 / 末段 127 + start-failed / `!` 行切段 / 引号内
+  `|` 不切 / `--tty` 与 `||` 拒绝。
+- 全量（Windows `prove6 -Ilib t`）：79 个文件 / 3756 条断言，全绿。
+
+**文档**
+- 新增 `docs/ADR-0056-engine-pipeline.md`，并更新 ADR 索引、SPEC（3.76 / V-203 /
+  V-243 / V-901）、MANUAL「管道」小节、README 输入表格、`!` 提示条。
+
 ## 0.142.1 — 2026-11-26
 
 文档守卫补漏：SPEC 自述版本停在 0.124.0（V-345）

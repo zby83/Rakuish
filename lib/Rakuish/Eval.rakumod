@@ -312,8 +312,10 @@ class Client is export {
     # 0.119.0 / V-314：命令级 job。引擎在 spawn 后发 child 帧（pid），
     # 父进程 OpenProcess + AssignProcessToJobObject 把这条命令收进来；
     # Ctrl-C 时 TerminateJobObject 一次带走命令与孙进程，引擎自己不动。
-    method !adopt-child(Int $pid --> Bool) {
-        return False unless $pid > 0 && $*DISTRO.is-win;
+    # 0.143.0 / V-347：一次收养**整组** pid —— 管道有 N 段，逐段收养会在
+    # 收下一段时关掉上一段的 job，而 KILL_ON_JOB_CLOSE 下关句柄就是杀进程。
+    method !adopt-children(@pids --> Bool) {
+        return False unless @pids.elems && $*DISTRO.is-win;
         self!drop-child-job;
         return False unless Rakuish::Sys::WinJob::supported();
         my $job = Rakuish::Sys::WinJob::create();
@@ -321,7 +323,7 @@ class Client is export {
             Rakuish::Sys::WinJob::close($job);
             return False;
         }
-        my Bool $ok = Rakuish::Sys::WinJob::assign($job, $pid);
+        my Bool $ok = Rakuish::Sys::WinJob::assign-many($job, @pids);
         if $ok {
             $!child-job = $job;
         }
@@ -431,7 +433,12 @@ class Client is export {
                 }
                 when 'child' {
                     # V-314：`!` 子进程 pid → 收进命令级 job（Windows 专用）。
-                    self!adopt-child((%h<pid> // 0).Int);
+                    # 0.143.0 / V-347：管道一次上报整组 `pids`；`pid` 是首段，
+                    # 老引擎发来的帧只有它，也照收。
+                    my @pids = %h<pids>.defined
+                               ?? @(%h<pids>).map(*.Int)
+                               !! ((%h<pid> // 0).Int,);
+                    self!adopt-children(@pids.grep(* > 0).List);
                     next;
                 }
                 when 'chunk' {

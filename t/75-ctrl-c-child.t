@@ -21,7 +21,8 @@ if !$*DISTRO.is-win {
 }
 else {
     my @pids;
-    $proc.set-child-cb(-> Int $pid { @pids.push($pid) });
+    # 0.143.0 / V-347：回调统一收 List（单条命令 `($pid,)`，管道是整组）。
+    $proc.set-child-cb(-> @group { @pids.append(@group) });
     my $h = $proc.spawn($*EXECUTABLE.Str, '-e', 'sleep 1');
     my $deadline = now + 5;
     while now < $deadline && !@pids.elems { sleep 0.05 }

@@ -1,6 +1,6 @@
 # Rakuish 交接文档
 
-- **版本**：`0.142.1`（API v3）
+- **版本**：`0.143.0`（API v3）
 - **日期**：2026-11-26
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → ~~ADR-0002（Agent 服务，**已撤销**）~~ → [`docs/ADR-0019-local-full-privilege-shell.md`](docs/ADR-0019-local-full-privilege-shell.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
@@ -35,8 +35,8 @@ raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # Linux / WSL 全套（首选入口）
 bash tools/ci.sh             # 平台无关 CI 入口 → tmp/ci-report.txt
 zef install . --force-install
-rakuish --version            # 0.136.1
-git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.142.0
+rakuish --version            # 0.143.0
+git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.143.0
 ```
 
 无 TTY 的构建机：`Terminal::API` 上游测试会中断 `zef install .`，按
@@ -44,14 +44,14 @@ git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.142.0
 
 | 项 | 当前值 |
 |---|---|
-| Windows 测试 | 78 个文件 / 3728 条断言（t/43 在该平台 skip 12 条，t/56 / t/59 整段 skip；`prove6` 在**去掉 Git `usr/bin` 的 PATH** 上也复跑过，防夹具依赖 Git 自带 exe） |
+| Windows 测试 | 79 个文件 / 3756 条断言（t/43 在该平台 skip 12 条，t/56 / t/59 整段 skip；`prove6` 在**去掉 Git `usr/bin` 的 PATH** 上也复跑过，防夹具依赖 Git 自带 exe） |
 | Linux 测试 | 与 Windows 同一套断言，但**断言数更少**：平台条件块（`t/02` / `t/10` / `t/43` / `t/56` / `t/59` / `t/71` …）在 Linux 上整段跳过 —— 别再写成一个相同的数字。0.142.0 修掉了 `t/10` 的两条 Linux 红（大小写不敏感断言、`! dir` 假定无 `dir.exe`），**Linux 侧待复测**确认 `not ok` = 0（本机无 Linux 发行版，见下） |
 | `META6.api` | 3 |
 | 模块 provides | 47 |
 | 入口 | `bin/rakuish`（唯一） |
 | 可选依赖 | `DB::DuckDB:ver<1.2.2+>`（依赖 `Alien::Libduckdb:ver<1.2.1+>`）、`DB::SQLite` |
 | 核心依赖 | `JSON::Fast`、`Terminal::LineEditor`、`Terminal::API` |
-| 最新 tag | `v0.142.0`（V-346 / ADR-0055：删掉 CLI 启动时对 PATH 补全表的预热扫盘，改三级缓存 —— 进程内 → 磁盘（键 = 平台 + PATH + PATHEXT）→ 真扫描；本机启动 1.03 s → 0.60–0.65 s，之后跨进程首次 Tab 13 ms。`t/10` 156 → 164）。更早的补打与规则见 §9 |
+| 最新 tag | `v0.143.0`（V-347 / ADR-0056：`!` 行顶层、引号外的 `|` 成为引擎内管道 —— `Proc.spawn-pipeline` 用 `:&in-chunks` 生成器接段间 stdout（有背压、下游早关即停喂），Windows 整组一次收养进 Job；退出码取末段，各段码在 `value<stages>`。新增 `t/83` 26 条）。更早的补打与规则见 §9 |
 | CI | `tools/ci.sh` 双平台实测；**云端自动触发未启用**（`docs/CI.md`） |
 
 **安装时如果 precomp 或 `rakuish.exe` 被锁**：先结束残留 `rakuish` / `rakudo`

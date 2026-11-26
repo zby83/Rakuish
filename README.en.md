@@ -232,7 +232,7 @@ The manual is written in Chinese; headings map to these topics (line numbers poi
 | 13 (L2024) | Troubleshooting |
 | 14 (L2116) | API quick reference |
 
-Design decisions live in [`docs/ADR-INDEX.md`](docs/ADR-INDEX.md) (55 ADRs, Chinese).
+Design decisions live in [`docs/ADR-INDEX.md`](docs/ADR-INDEX.md) (56 ADRs, Chinese).
 
 ## Project layout (condensed)
 

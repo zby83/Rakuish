@@ -117,6 +117,18 @@ our sub assign(Pointer $job, Int $pid --> Bool) is export {
     AssignProcessToJobObject($job, $proc) != 0;
 }
 
+# 0.143.0 / V-347：一次收养一整组（管道各段）。任何一段失败就整体作废，
+# 调用方据此降级 —— 半个 job 比没有 job 更危险（会误杀已归类的段）。
+# 注意：这里是「先出生、后归类」，段与段之间可能已经拉起孙进程，
+# 那个窗口收不回来（真正无竞态要 STARTUPINFOEX + JOB_LIST，Rakudo 不给）。
+our sub assign-many(Pointer $job, @pids --> Bool) is export {
+    return False unless valid($job) && @pids;
+    for @pids -> $pid {
+        return False unless assign($job, $pid.Int);
+    }
+    True;
+}
+
 # 连子树一起杀（Engine 重启 / 用户 Ctrl-C 走这条）。
 our sub terminate(Pointer $job, Int $code = 1 --> Bool) is export {
     return False unless valid($job);
