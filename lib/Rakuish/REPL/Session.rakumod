@@ -163,6 +163,65 @@ has Str $!last-error-text = '';
 # 0.132.0 / P2.5：Engine Server 要读这俩值来组装结构化错误帧。
 method last-error(--> Any) is export { $!last-error }
 method last-error-text(--> Str) is export { $!last-error-text }
+
+# ── 0.140.0 / P2.2 / V-344：错误显示分级（IPython 的 %xmode 等价物）─────
+# `short`（默认）= 一行「类型: 消息（第 N 格第 M 行）」；`full` = 再加上回放帧。
+# 三种类型各有各的错：编译错误（fix 语法）、运行错误（fix 数据/逻辑）、
+# 被拒绝（Rakuish 自己判定的失败，改代码没用，要换做法）—— 头一行就分清楚，
+# 用户不必先读一屏 backtrace 才知道自己错在哪一层。
+has Str $.error-mode is rw = 'short';
+has Str $!last-error-kind = '';
+has Str $!last-error-loc  = '';
+method last-error-kind(--> Str) is export { $!last-error-kind }
+method last-error-loc(--> Str)  is export { $!last-error-loc }
+
+# 编译期异常族：`X::Comp` 的子类（`X::Comp::AdHoc` /
+# `CompUnit::UnsatisfiedDependency+{X::Comp}`）走类型判定，
+# 其余按类名前缀兜底 —— 不同 Rakudo 版本把 `X::Undeclared::Symbols`
+# 归在 X::Comp 下的行为并不一致（实测 2026.06 上它是独立族）。
+my constant COMPILE-ERROR-NAME = /^ 'X::' [ 'Comp' | 'Syntax' | 'Undeclared'
+    | 'Obsolete' | 'Redeclaration' | 'Declaration' | 'Attribute' ] /;
+
+# Rakuish 自己的异常族（`X::Rakuish::NotFound` / `::Limit` /
+# `::Unsupported` / `::Protocol` …）。注意它们**不在 X:: 顶层**：
+# 声明在 `lib/Rakuish/Result.rakumod` 里、由那个模块 `export`，因此
+# 实际 `^name` 是 `Rakuish::Result::X::Rakuish::NotFound`（实测 0.140.0）。
+# 所以判定用包含，不用前缀。
+my constant DENIED-NAME = / 'X::Rakuish' /;
+
+method !error-kind($ex --> Str) {
+    my Str $name = $ex.^name;
+    return '被拒绝' if $name ~~ DENIED-NAME;
+    return '编译错误' if ((try { $ex ~~ X::Comp }) // False) || $name ~~ COMPILE-ERROR-NAME;
+    '运行错误';
+}
+
+# 位置口径（0.140.0 / V-344）：只报「第 N 格第 M 行」。
+#   · Rakudo 给 EVAL 帧的 `EVAL_k` 行号是**整段拼接源码**的行号（wrapper
+#     `no worries; do {` + prelude + 本格），所以减去 `prelude-lines + 1`
+#     才是用户在自己那一格里看到的行；
+#   · SETTING:: / src/ / .nqp / 驱动自身（含 `Rakuish::` 包名后缀）/ 调用方
+#     （CLI 主循环或测试脚本）全部跳过 —— 那不是用户能去改的地方；
+#   · `source` 的文件:行由 !cmd-source 自己加前缀（{$label}:{$n}:），
+#     这里再加一层只会重复。
+method !error-loc($ex, Int :$prelude-lines = 0, Int :$cell = 0 --> Str) {
+    my $bt = try { $ex.backtrace };
+    return '' unless $bt.defined;
+    return '' unless $cell > 0;
+    my Int $ev-line = 0;
+    for $bt.list.List -> $f {
+        next if (try { $f.is-hidden }) // False;
+        my Str $file = (try { $f.file } // '').Str;
+        next unless $file.starts-with('EVAL') || $file.starts-with('-e');
+        my Int $line = (try { $f.line } // 0).Int;
+        $ev-line = $line if !$ev-line && $line > 0;
+        # EVAL 帧按规则升序（首先是抛出点），取第一个有行号的就够。
+        last if $ev-line;
+    }
+    my Int $rel = $ev-line - ($prelude-lines + 1);
+    return "第 {$cell} 格" if $rel <= 0;
+    "第 {$cell} 格第 {$rel} 行";
+}
 has @.perf-hist is rw;
 has Int  $.index is rw = 0;
 has Bool $.exit-requested is rw = False;
@@ -1379,10 +1438,18 @@ method !eval-raku(Str $src --> Result) {
                 $s.chars ?? $s !! (try { ~$ex.gist } // '')
             }) // '';
             my Str $shown = $text.chars ?? $text !! $ex.^name;
-            $err = $shown;
+            # 0.140.0 / V-344：先分类再拼头一行。`full` 也要记录异常 ——
+            # 否则 bt=False 的会话里 full 只能打出「编译错误: xxx」而没有帧。
+            my Str $kind = self!error-kind($ex);
+            my Str $loc  = self!error-loc($ex,
+                :prelude-lines(@prelude.elems), :cell($!cell-seq + 1));
+            $!last-error-kind = $kind;
+            $!last-error-loc  = $loc;
+            $err = "{$kind}: {$shown}";
+            $err ~= "（{$loc}）" if $loc.chars;
             # 0.132.0 / §4.9i：记住失败格，供 tb / debug 回放；trace 打开
             # 时直接把 backtrace 追加到错误文本（IPython 的 %xmode verbose）。
-            if $!bt {
+            if $!bt || $!error-mode eq 'full' {
                 $!last-error = $ex;
                 $!last-error-text = $shown;
             }
@@ -1390,7 +1457,7 @@ method !eval-raku(Str $src --> Result) {
                 $!last-error = Any;
                 $!last-error-text = '';
             }
-            if $!trace {
+            if $!trace || $!error-mode eq 'full' {
                 my Str $extra = (try { self!render-trace }) // '';
                 $err ~= "\n" ~ $extra if $extra.chars;
             }
@@ -1664,6 +1731,9 @@ method !finish(Str $line, Result $r --> Nil) {
 }
 
 method !eval-line-body(Str $line --> Result) {
+    # 预填缓冲只活到下一格（0.140.0 / V-344）：recall 把它放进去，前端在下一次
+    # 提示符之前用 take-prefill 读走；用户真敲了别的行，它就是过期的了。
+    $!prefill = '' if $line.trim.chars;
     return Result.new(:ok, :op<skip>) if $line.trim.chars == 0;
 
     my Str $t = $line.trim-leading;
@@ -1710,6 +1780,11 @@ method !eval-line-body(Str $line --> Result) {
         return self!cmd-tb($t);
     }
 
+    # 0.140.0 / P2.2：错误显示分级（%xmode 的等价物：short / full）。
+    if $t.trim eq 'errors' || $t.trim.starts-with('errors ') {
+        return self!cmd-errors($t.trim);
+    }
+
     # 0.75.0 / ADR-0012 §5：会话日志（与 config/alias 同级的普通会话命令）。
     if $t.trim eq 'log' || $t.trim.starts-with('log ') {
         return self!cmd-log($t);
@@ -1746,6 +1821,12 @@ method !eval-line-body(Str $line --> Result) {
     }
     if $t.trim eq 'rerun' || $t.trim.starts-with('rerun ') {
         return self!cmd-rerun($t);
+    }
+
+    # 0.140.0 / P2.7：把历史放回输入行（IPython 的 %recall）。与 rerun 共用
+    # 编号；差别只在「不执行」。
+    if $t.trim eq 'recall' || $t.trim.starts-with('recall ') {
+        return self!cmd-recall($t.trim);
     }
 
     # 0.114.0 / V-306：在会话里跑脚本文件（shell 的 source / IPython 的 %run）。
@@ -2391,6 +2472,33 @@ method !cmd-tb(Str $raw --> Result) {
     Result.new(:ok, :op<tb>, :value($text), :out($text));
 }
 
+# ── 0.140.0 / P2.2 / V-344：errors [short|full] ──────────────────────
+# 只切**显示**，不改判定：求值行为、Result.ok/code、异常对象都照旧。
+method !cmd-errors(Str $raw --> Result) {
+    my Str $t = $raw.trim;
+    my Str $arg = $t.chars > 6 ?? $t.substr(6).trim !! '';
+    my Str $usage = '用法: errors [short|full]'
+        ~ "\n  不带参数：显示当前分级"
+        ~ "\n  short（默认）：一行「类型: 消息（第 N 格第 M 行）」，不跟 backtrace"
+        ~ "\n  full：同一行 + 完整回放帧（等价 repl.trace = True）"
+        ~ "\n  类型分三种：编译错误 / 运行错误 / 被拒绝（X::Rakuish::* 自己判定的失败）";
+    return Result.new(:ok, :op<errors>, :value($usage), :out($usage))
+        if $arg eq '--help' || $arg eq '-h';
+    if !$arg.chars {
+        my Str $desc = $!error-mode eq 'full'
+            ?? '完整回放（错误头 + backtrace 帧）'
+            !! '一行（类型: 消息，能定位时附 文件:行）';
+        my Str $out = "错误显示: {$!error-mode} —— {$desc}";
+        return Result.new(:ok, :op<errors>, :value($!error-mode), :out($out));
+    }
+    my Str $mode = $arg.lc;
+    unless $mode eq 'short' || $mode eq 'full' {
+        return Result.new(:!ok, :code(2), :op<errors>, :err($usage));
+    }
+    $!error-mode = $mode;
+    Result.new(:ok, :op<errors>, :value($mode), :out("错误显示: {$mode}"));
+}
+
 method !render-trace(--> Str) {
     my @lines = self.collect-traceback;
     @lines.join("\n");
@@ -2756,6 +2864,62 @@ method !cmd-rerun(Str $raw --> Result) {
     $!expanding = False;
     $!skip-record = True;
     $r;
+}
+
+# ── 0.140.0 / P2.7 / V-344：recall [n] ───────────────────────────────
+# 契约 = 把第 n 条历史放进**下一次输入**的预填缓冲（`take-prefill`），
+# 同时把原文回显。不在这里重跑：recall 的用处是「改一个字再执行」，
+# 直接执行那是 `rerun` 的活（两者共用同一套编号，负数从末尾算）。
+#
+# 为什么不做「真的塞进输入行」：内置行编辑器（Terminal::LineEditor）
+# 0.0.23 没有预填 API，而本机连它的 CLIInput 都取不到（Keymap 里那个
+# `try` 就是为此）。假装能塞进去只能靠按键注入，那是 ADR-0036 明令
+# 不走的路。所以这里给出**可被前端消费的契约**（Notebook / 未来的行
+# 编辑器实现 take-prefill 即可真预填），其余情况如实说明退路。
+has Str $!prefill = '';
+method take-prefill(--> Str) {
+    my Str $v = $!prefill;
+    $!prefill = '';
+    $v;
+}
+
+method !cmd-recall(Str $raw --> Result) {
+    my @p = $raw.trim.split(/\s+/, 2);
+    my Str $arg = (@p[1] // '').trim;
+    my Str $usage = '用法: recall [n]'
+        ~ "\n  把历史里的第 n 条放回输入行（负数从末尾算；不带参数 = 上一条）"
+        ~ "\n  编号用 history 查；只回显与预填，不执行（要重跑用 rerun n）";
+    # --help 必须在「有没有历史」之前处理：空会话里也要能查用法。
+    if $arg eq '--help' || $arg eq '-h' {
+        return Result.new(:ok, :op<recall>, :value($usage), :out($usage));
+    }
+    return Result.new(:!ok, :code(127), :op<recall>,
+                      :err('还没有可召回的历史')) unless @!history.elems;
+
+    my Int $idx;
+    if !$arg.chars {
+        $idx = @!history.elems - 1;
+    }
+    elsif $arg ~~ /^ '-'? \d+ $/ {
+        my Int $n = $arg.Int;
+        $idx = $n < 0 ?? @!history.elems + $n !! $n - 1;
+    }
+    else {
+        return Result.new(:!ok, :code(2), :op<recall>, :err($usage));
+    }
+    unless $idx >= 0 && $idx < @!history.elems {
+        return Result.new(:!ok, :code(127), :op<recall>,
+            :err("没有历史项: {$arg}（当前 {@!history.elems} 条，用 history 查编号）"));
+    }
+
+    my Str $src = @!history[$idx];
+    $!prefill = $src;
+    my Int $shown-no = $idx + 1;
+    my Str $note = $!tty
+        ?? "（已放进预填缓冲：支持预填的前端会带出这一行；不支持的按 ↑ 调回，或 rerun {$shown-no} 直接重跑）"
+        !! "（非交互模式没法预填输入行：用 rerun {$shown-no} 直接重跑，或复制上面那行）";
+    my Str $out = "recalled 第 {$shown-no} 条:\n  {$src}\n{$note}";
+    Result.new(:ok, :op<recall>, :value($src), :out($out));
 }
 
 # ── source：在会话里跑一个脚本文件（0.114.0 / V-306）──────────────────

@@ -62,7 +62,7 @@ my constant COMMAND-GROUPS = %(
     # 会话级命令：在 Session.eval-line 的早返回分支里处理，不经过 Shell 分发
     session => <
         history set alias unalias config hook explore perf hint plugin log audit describe
-        who whos rerun source cells paste store tb debug backtrace
+        who whos rerun source cells paste store tb debug backtrace errors recall
     >,
     # 只有 Raku 侧 API、没有同名文本命令的名字；列进 help 供发现
     # 0.97.3：补登记后来新增、此前只在 DSL 里导出导致 help 查不到 / Tab 补不出
@@ -757,6 +757,21 @@ method usage(Str $cmd --> Str) {
         when 'who' { "用法: who [-l]\n  列出本会话的变量名；-l 连类型/大小与声明一起看（等价 whos）" }
         when 'whos' { "用法: whos\n  变量 + 声明的总览表（who -l 的别名）" }
         when 'rerun' { "用法: rerun [n]\n  重跑历史里的第 n 条（负数从末尾算；不带参数 = 上一条）\n  编号用 history 查；重跑会计入 Out[n]" }
+        when 'recall' { q:to/RECALLUSE/
+        用法: recall [n]
+          把历史里的第 n 条放回输入行（负数从末尾算；不带参数 = 上一条）
+          编号与 rerun 相同（用 history 查）；只回显与预填，不执行
+          要直接重跑用 rerun n；放回后可以在下一行改一个字再执行
+        RECALLUSE
+        }
+        when 'errors' { q:to/ERRUSE/
+        用法: errors [short|full]
+          不带参数：显示当前错误显示分级
+          short（默认）：一行「类型: 消息（第 N 格第 M 行）」，不跟 backtrace
+          full：同一行 + 完整回放帧（等价 repl.trace = True）
+          类型分三种：编译错误 / 运行错误 / 被拒绝（X::Rakuish::* 自己判定的失败）
+        ERRUSE
+        }
         when 'source' { q:to/SRCUSE/
         用法: source <文件> [参数...]
           在当前会话里执行脚本文件（shell 的 source / IPython 的 %run）：

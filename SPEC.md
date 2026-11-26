@@ -3246,6 +3246,45 @@ notebook 的读端脱离主循环所在线程。
 
 ---
 
+## 3.73 错误分级 errors + recall 预填（V-344，0.140.0 / ADR-0054）
+
+**V-344**：失败格的错误头一行必须说清是哪一层，默认不刷 backtrace；
+`recall n` 把历史放回输入缓冲，只回显不执行。
+
+- `errors`（无参）= 回显当前分级；`errors short|full` 切换；`--help` 给用法；
+  其它参数报用法且 `code=2`；参数大小写不敏感；命令本身不占 `Out[n]`。
+- 分级头：`short` 一行 `类型: 消息（位置）`，`full` 同一行 + 完整回放帧
+  （等价 `repl.trace = True`，只是不要求用户先开会话选项）。
+- 三种类型（判据写死在 `!error-kind`，不靠消息文本猜）：
+  - `编译错误`：`$ex ~~ X::Comp`，或 `^name` 命中 `X::Comp|Syntax|Undeclared|
+    Obsolete|Redeclaration|Declaration|Attribute` 前缀（不同 Rakudo 版本把
+    `X::Undeclared::Symbols` 归族的行为不一致，实测它是独立族）；
+  - `被拒绝`：`^name` **包含** `X::Rakuish` —— 这些类声明在
+    `Rakuish::Result`，实际名字是 `Rakuish::Result::X::Rakuish::NotFound`
+    之类，前缀判定会漏（实测踩过）；
+  - `运行错误`：其余。
+- 位置口径：格内代码经 `EVAL "no worries; do { prelude + 本格 }"` 编译，
+  `EVAL_k` 帧的行号是**整段拼接源码**的行号，故
+  `行 = 帧行 - (prelude 行数 + 1)`。折算结果 `<= 0` 时只报「第 N 格」，
+  不硬造行号。真文件名（SETTING:: / `src/` / `.nqp` / 驱动自身 / 调用方）
+  一律不用：那是用户改不了的地方。`source` 的文件:行由 `!cmd-source`
+  自己加 `{$label}:{$n}:` 前缀，这里不重复。
+- `last-error-kind` / `last-error-loc` 是可读属性（前端与测试的观察口，
+  不是语义契约的一部分）。
+- `recall [n]`：编号与 `rerun` 完全一致（1 基、负数从末尾算、默认上一条）；
+  越界 `code=127` 并点名该编号，非数字 `code=2` 给用法，空历史明确说；
+  `--help` 在「有没有历史」之前处理（空会话也能查）。
+- recall 的**契约**是「预填缓冲 + 回显」，不是执行：`$!prefill` 由
+  `take-prefill()` 读走（读后即清），且只活到下一格 —— 用户敲了别的行，
+  它就是过期的。本机行编辑器（Terminal::LineEditor 0.0.23）没有预填 API，
+  所以非 TTY 下的回显**如实说明退路**（`rerun n` / 复制那行），
+  不用按键注入假装塞进了输入行（ADR-0036）。
+- 断言：`t/82`（88 条：分级命令/三种类型/格内行号/两行格/full 帧数/
+  recall 编号与预填一次性/预填过期/越界与非数字/会话仍可用）；
+  `t/37`（命令表与 usage 双向）；`t/05`、`t/08` 不回归。
+
+---
+
 ## 4. Sys API（V-20x）
 
 **V-201**：路径一律 `IO::Path`，不自建 `Platform::Path`。

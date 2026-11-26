@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**0.139.0**（API v3）
+适用版本：**0.140.0**（API v3）
 
 本文是使用手册；规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
 [`HANDOFF.md`](../HANDOFF.md)。Rakuish 不是 bash 兼容层：**命令是 Raku，
@@ -731,6 +731,8 @@ Windows 同样可用。
 | `hint [输入行]` | 上下文提示；不带参数查上一格 |
 | `paste` | 块输入：读 stdin 到一行为 `--`，整段源码当一个格（0.138） |
 | `store [-r|-d|-l]` | 跨会话变量库：点名保存 / 读回 / 删除 / 列出（0.139） |
+| `errors [short|full]` | 错误显示分级：默认一行给类型与位置，full 附回放帧（0.140） |
+| `recall [n]` | 把历史第 n 条放回预填缓冲（只回显不执行；要重跑用 `rerun n`，0.140） |
 | `plugin list\|load PATH\|unload NAME\|info NAME` | 本地 Raku 插件（默认关闭，见下文） |
 | `set [-e\|+e]` / `set [-o\|+o] NAME` | strict / 选项（见 §3） |
 | `alias` / `unalias` / `config` / `hook` | 见 §10 |
@@ -890,6 +892,45 @@ store -f other.json $x   # 换一个库文件（测试 / 分项目各一份）
 - **不是安全边界**：库里有值（可能有凭据），POSIX 上文件权限 600；
   它不加密，也不在用户间隔离。
 - 后写覆盖先写；`-f` 只是换文件，不做迁移；不存语句格、`Out[n]`、`_`。
+
+### 错误显示分级：`errors`（0.140 / V-344）
+
+失败格的错误头一行现在说清是哪一层，默认不刷 backtrace：
+
+```
+say foo                  # 编译错误: Undeclared routine:
+                         #     foo used at line 2
+                         # （第 5 格）
+say 1 / 0                # 运行错误: Attempt to divide 1 by zero …（第 4 格第 1 行）
+sys.read('nope.txt')     # 被拒绝: 文件不存在: …（第 1 格第 1 行）
+
+errors                   # 看当前分级（默认 short）
+errors short             # 一行「类型: 消息（位置）」
+errors full              # 同一行头 + 完整回放帧（等价 repl.trace = True）
+```
+
+- 三种类型的判据是异常类型，不是消息文本：`X::Comp` 族（含
+  `X::Comp::AdHoc` / `X::Undeclared::Symbols` 之类的类名前缀兜底）= 编译错误；
+  名字含 `X::Rakuish`（实际是 `Rakuish::Result::X::Rakuish::…`）= 被拒绝；
+  其余 = 运行错误。
+- **位置是「第 N 格第 M 行」**，不是文件名：格内代码经 `EVAL` 编译，
+  帧名是 `EVAL_k`，行号按整段拼接源码算（wrapper + prelude + 本格），
+  这里已经折算回你那一格的行号。折算到不了有效行（比如编译错误）时只报格号，
+  不硬造行号。
+- `full` 只是多给帧，不改任何协议字段：Notebook / 引擎前端看到的错误文本照旧。
+
+### 把历史放回输入行：`recall`（0.140 / V-344）
+
+```
+recall                   # 上一条
+recall 3                 # 第 3 条（编号同 history）
+recall -1                # 最后一条
+```
+
+`recall` 与 `rerun` 编号相同但语义相反：它**不执行**，只把原文放进预填缓冲
+（前端用 `take-prefill` 取走，取一次就清、且只活到下一格）并回显。要直接重跑用
+`rerun n`。本机自带行编辑器没有预填 API，所以非交互模式会如实告诉你退路，
+不会假装把代码塞进了输入行。
 
 目录栈：
 
