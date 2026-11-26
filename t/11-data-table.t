@@ -125,4 +125,54 @@ ok $lt.get('type').List.grep(* eq 'dir').elems >= 1, 'ls-table 识别目录';
     is $ro.types<a>, 'int', '改返回的 Hash 不影响表（视图不是内部容器）';
 }
 
+# ── 0.137.0 / V-341：to-text 的 pandas 式可选行 + CSV bool/datetime 推断 ──
+# to-text 的三个开关默认全关（老输出形态不能变），所以这里成对断言：
+# 打开时出现、关闭时不出现。
+{
+    my @lines = $t.to-text(:index).lines;
+    ok @lines[0].starts-with('#'), ':index 前置了行号列';
+    like @lines[2], /^ '0  ' /, ':index 从 0 开始（表内序号，不是原始行号）';
+    like $t.offset(1).to-text(:index).lines[2], /^ '0  ' /,
+        ':index 在 offset 之后仍从 0 数（Table 没有可命名的 index）';
+    like $t.to-text(:dtype), /'dtypes: name str, size int, type str'/, ':dtype 追一行 dtypes';
+    like $t.to-text(:shape), /'(3 rows × 3 cols)'/, ':shape 追一行形状';
+    nok $t.to-text.contains('dtypes:'), '默认不输出 dtypes 行';
+    nok $t.to-text.contains('rows ×'), '默认不输出 shape 行';
+    isnt $t.to-text(:index, :dtype, :shape), $t.to-text, '三个开关确实改变了输出';
+    # 截断只说显示了多少行；shape 讲整表有多大 —— 两者不能互相污染。
+    my @five-rows;
+    for 1..5 -> $i { @five-rows.push({ a => $i, b => 'x' }) }
+    my $five = Rakuish::Data::Table.from-rows(@five-rows);
+    my Str $trunc = $five.to-text(:max-rows(2), :dtype, :shape);
+    ok $trunc.contains('只显示前 2 行'), '截断提示仍在';
+    ok $trunc.contains('(5 rows × 2 cols)'), 'shape 报整表行数而不是显示行数';
+    ok !$trunc.lines[0].contains('dtypes'), 'dtypes 行不在表头';
+}
+
+{
+    my $csv = Rakuish::Data::from-csv-data(
+        "name,n,b,flag,when,mixed\na,1,2.5,true,2020-01-01 12:00:00,x\n"
+        ~ "b,2,3.5,false,2021-06-30T23:59:59,7\n");
+    is $csv.types<flag>, 'bool', 'CSV：只有 true/false 的列判 bool';
+    is $csv.types<when>, 'datetime', 'CSV：ISO 时刻列判 datetime（空格与 T 都认）';
+    is $csv.types<n>, 'int', 'CSV：int 推断没被新规则挤掉';
+    is $csv.types<mixed>, 'str', 'CSV：混排列仍是 str';
+    # 只推断类型、不改单元格原值（0.132.0 起的不变式，别被新分支带跑）。
+    is $csv.get('flag').List, ('true', 'false'), 'bool 列的单元格仍是原字符串';
+    is $csv.get('n').List, ('1', '2'), 'int 列的单元格仍是原字符串';
+    # 反向：不该猜成 bool / datetime 的写法。
+    is Rakuish::Data::from-csv-data("x\ntrue\n\nfalse\n").types<x>, 'bool',
+        '空格子不参与判定';
+    is Rakuish::Data::from-csv-data("x\n1\n0\n").types<x>, 'int',
+        'CSV：1/0 是 int，不是 bool';
+    is Rakuish::Data::from-csv-data("x\nyes\nyes\n").types<x>, 'str',
+        'CSV：yes/no 不猜 bool';
+    is Rakuish::Data::from-csv-data("d\n2020-13-45 99:99:99\n").types<d>, 'str',
+        'CSV：正则能过但语义不成立的时刻退回 str';
+    is Rakuish::Data::from-csv-data("d\n2020-01-01 12:00:00+08:00\n").types<d>, 'str',
+        'CSV：带时区偏移的时刻不猜（有歧义）';
+    is Rakuish::Data::from-csv-data("d\n2020-01-01\n").types<d>, 'str',
+        'CSV：只有日期没有时刻不判 datetime';
+}
+
 done-testing;

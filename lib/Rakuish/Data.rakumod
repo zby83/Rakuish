@@ -185,24 +185,49 @@ our sub from-csv-data(Str $text --> Rakuish::Data::Table) is export {
     # 这样 :allow-external 导出经 DuckDB 的 BIGINT/DOUBLE 列时值不会被改写。
     my constant INT-LITERAL = /^ '-'? \d+ $/;
     my constant NUM-LITERAL = /^ '-'? \d+ [ '.' \d+ ]? $/;
+    # bool 只认 CSV 规范写法 `true` / `false`：`1` / `0` 属于 int 列，
+    # `yes` / `T` / `TRUE` 都不算 —— 猜宽了就会把用户的标识符列判成 bool。
+    my constant BOOL-LITERAL = /^ [ 'true' | 'false' ] $/;
+    # datetime 只认 `YYYY-MM-DD` + `T`/空格 + `HH:MM:SS`，且必须能真解析成
+    # DateTime（`2020-13-45 99:99:99` 正则能过、语义不成立）；带时区偏移
+    # 或分数的退回 str —— 那两种写法各自有歧义，不在这里猜。
+    my constant DT-LITERAL = /^ \d**4 '-' \d**2 '-' \d**2 [ 'T' | ' ' ]
+                               \d**2 ':' \d**2 ':' \d**2 $/;
     my constant INT64-MAX = 9_223_372_036_854_775_807;
+
+    my sub dt-ok(Str $s --> Bool) {
+        return False unless $s ~~ DT-LITERAL;
+        my Bool $ok = False;
+        try { DateTime.new($s.subst(' ', 'T')); $ok = True };
+        $ok;
+    }
+
     my %is-int = @headers.map({ $_ => True }).Hash;
     my %is-num = %is-int;
+    my %is-bool = %is-int;
+    my %is-dt = %is-int;
     my %saw = @headers.map({ $_ => False }).Hash;
     for @records -> $rec {
         my %r;
         for @headers.kv -> $idx, $h {
             my Str $v = ($rec[$idx] // '').Str;
             %r{$h} = $v;
-            next unless %is-num{$h};
+            next unless %is-int{$h} || %is-num{$h}
+                     || %is-bool{$h} || %is-dt{$h};
             my Str $s = $v.trim;
+            # 空格子不参与判定（整空列最后仍是 str）：与 0.132.0 同口径。
             next unless $s.chars;
             %saw{$h} = True;
-            next if %is-int{$h} && $s ~~ INT-LITERAL
-                 && $s.Int.abs <= INT64-MAX && $s.Int.Str eq $s;
-            %is-int{$h} = False;
-            next if %is-num{$h} && $s ~~ NUM-LITERAL && $s.Num.Str eq $s;
-            %is-num{$h} = False;
+            if %is-int{$h} {
+                %is-int{$h} = $s ~~ INT-LITERAL
+                              && $s.Int.abs <= INT64-MAX
+                              && $s.Int.Str eq $s;
+            }
+            if %is-num{$h} {
+                %is-num{$h} = $s ~~ NUM-LITERAL && $s.Num.Str eq $s;
+            }
+            if %is-bool{$h} { %is-bool{$h} = $s ~~ BOOL-LITERAL }
+            if %is-dt{$h}   { %is-dt{$h}   = dt-ok($s) }
         }
         @rows.push(%r);
     }
@@ -211,6 +236,8 @@ our sub from-csv-data(Str $text --> Rakuish::Data::Table) is export {
         %types{$h} = !%saw{$h}       ?? 'str'
                    !! %is-int{$h}    ?? 'int'
                    !! %is-num{$h}    ?? 'num'
+                   !! %is-bool{$h}   ?? 'bool'
+                   !! %is-dt{$h}     ?? 'datetime'
                    !! 'str';
     }
     Rakuish::Data::Table.new(:columns(@headers), :rows(@rows), :%types);

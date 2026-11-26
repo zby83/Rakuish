@@ -408,24 +408,50 @@ method !cell($v --> Str) {
     }
 }
 
-method to-text(:$max-rows --> Str) {
+# pandas 式可选行（评审 P1.6 / V-341）：`:index` 前置行号列、`:dtype` 追加
+# 一行 `dtypes: c1 int, c2 str`、`:shape` 追加一行 `(N rows × M cols)`。
+# 三个开关默认全关 —— 不带选项的输出形态是既有契约（`gist` / `Str` 都走
+# 这里，t/08 / t/11 / t/17 按它断言），新增能力不能改变老输出。
+method to-text(:$max-rows, Bool :$index = False, Bool :$dtype = False,
+               Bool :$shape = False --> Str) {
     my @headers = @!columns.map(*.Str);
     return '' unless @headers.elems;
-    my @matrix = self!display-rows(:$max-rows).map(-> $row {
-        @headers.map({ self!cell($row{$_}) });
-    });
-    my @widths = @headers.kv.map(-> $i, $h {
+    my @shown = self!display-rows(:$max-rows).List;
+    my @heads = $index ?? ('#', |@headers) !! @headers;
+    # 行号是**当前表内**的 0 基序号（Table 没有 pandas 那种可命名的 index）：
+    # limit/offset 之后从 0 重新数，别指望它等于原始行号。
+    my @all = @shown.kv.map(-> $i, $row {
+        my @cells = @headers.map({ self!cell($row{$_}) });
+        $index ?? ("{$i}", |@cells) !! @cells.List;
+    }).List;
+    my @widths = @heads.kv.map(-> $i, $h {
         my Int $w = $h.chars;
-        for @matrix -> $r { $w = $r[$i].chars if $r[$i].chars > $w }
+        for @all -> $r { $w = $r[$i].chars if $r[$i].chars > $w }
         $w;
     });
     my Str $line = @widths.map(-> $w { '-' x $w }).join('  ');
-    my Str $head = @headers.kv.map(-> $i, $h { $h ~ (' ' x (@widths[$i] - $h.chars)) }).join('  ');
+    my Str $head = @heads.kv.map(-> $i, $h { $h ~ (' ' x (@widths[$i] - $h.chars)) }).join('  ');
     my @lines = $head, $line;
-    for @matrix -> $r {
+    for @all -> $r {
         @lines.push($r.kv.map(-> $i, $v { $v ~ (' ' x (@widths[$i] - $v.chars)) }).join('  '));
     }
-    @lines.join("\n") ~ self!truncation-note(:$max-rows);
+    # 省略提示落在数据行之后、dtypes/shape 之前：贴在最后一行后面会被
+    # 读成「shape 是被截断的」，而 shape 讲的是整表。
+    my Str $note = self!truncation-note(:$max-rows);
+    @lines.push($note.trim) if $note.chars;
+    @lines.push(self!dtype-line) if $dtype;
+    @lines.push(self!shape-line) if $shape;
+    @lines.join("\n");
+}
+
+method !dtype-line(--> Str) {
+    'dtypes: ' ~ @!columns.map(-> $c { "{$c.Str} {%!types{$c.Str} // 'any'}" }).join(', ');
+}
+
+# shape 用**整表**行数（不是被 :max-rows 截断后显示的行数）：pandas 的
+# `(1000 rows × 3 cols)` 讲的是表有多大，不是这次打印了多少行。
+method !shape-line(--> Str) {
+    '(' ~ self.count ~ ' rows × ' ~ @!columns.elems ~ ' cols)';
 }
 
 # JSON 里不能插入「省略」文本，否则不再是合法 JSON：这里只截断行数。

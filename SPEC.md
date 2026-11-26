@@ -3163,6 +3163,31 @@ notebook 的读端脱离主循环所在线程。
 
 ---
 
+## 3.70 Table.to-text 可选行 + CSV bool/datetime 推断（V-341，0.137.0）
+
+**V-341**：`to-text` 支持 pandas 风格的三条可选行；CSV 列类型推断补上
+`bool` 与 `datetime`。
+
+- `to-text(:max-rows, Bool :$index, Bool :$dtype, Bool :$shape)`：
+  `:index` 前置 `#` 行号列（**表内** 0 基序号，limit/offset 之后重新数，
+  不对应原始行号）；`:dtype` 追加 `dtypes: c1 int, c2 str`；`:shape` 追加
+  `(N rows × M cols)`，N 是**整表**行数，不随 `:max-rows` 变。
+- 三个开关默认全关：不带参数时的输出形态是既有契约（`gist` / `Str` /
+  notebook 降级都走它），新增能力不许改变老输出。
+- 省略提示的位置：数据行之后、`dtypes` / `shape` 之前。贴在最后一行
+  后面会被读成「shape 是被截断的」，而 shape 讲的是整表。
+- CSV 推断（只判类型、**不改单元格原值**，0.132.0 起的不变式）：
+  `true` / `false` → `bool`（`1` / `0` 归 int，`yes` / `TRUE` 不猜）；
+  `YYYY-MM-DD` + `T`/空格 + `HH:MM:SS` 且能真解析成 `DateTime` → `datetime`
+  （带时区偏移、只有日期、`2020-13-45 99:99:99` 这类语义不成立的写法一律
+  退回 `str`）。空格子不参与判定。
+- 判定顺序 `int → num → bool → datetime → str`；整空列仍为 `str`。
+- 断言：`t/11` 第 52–71 条（`to-text` 三开关的开/关成对断言、offset 后
+  行号从 0 数、截断与 shape 互不污染、bool/datetime 正例与五条反例、
+  单元格原值不变）。
+
+---
+
 ## 4. Sys API（V-20x）
 
 **V-201**：路径一律 `IO::Path`，不自建 `Platform::Path`。
