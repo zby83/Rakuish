@@ -45,7 +45,7 @@ use Rakuish::Incomplete;
 use JSON::Fast;
 
 # 与 META6.json 同步（t/51 守护）；只用于 kernel_info 的自我介绍。
-my constant KERNEL-VERSION = '0.136.0';
+my constant KERNEL-VERSION = '0.136.1';
 
 # ── 一条请求 → 一条响应（纯映射，可单测）──────────────────────────
 class Frontend is export {
@@ -350,6 +350,33 @@ our sub serve(
         }
     });
 
+    # 0.136.1 / V-340：读端必须在**独立线程**上。
+    #
+    # 0.132.0 的 stdin 通道只修了引擎那一侧：引擎的 input-handler 会 emit
+    # input_request，然后阻塞等 input_reply。但 serve 的主循环会在
+    # `$front.handle(%req)` 里被 execute **整格阻塞** —— 同一线程再去 read-line
+    # 就永远读不到那条 input_reply，`prompt` 在 notebook 里照样死锁
+    # （实测：只出 ready/kernel_info/busy/execute_input 四帧，没有 input_request
+    # 之后的任何响应）。
+    #
+    # 所以拆成「读线程 → Channel → 主循环」：读线程专门把 input_reply 直接投进
+    # $input-reply（这一对只在引擎内部流转，不归 Frontend.handle 管），其余请求
+    # 原样排队给主循环。
+    my Channel $ops .= new;
+    Thread.start(name => 'rakuish-ops-reader', {
+        loop {
+            my $l = read-line();
+            unless $l.defined { $ops.close; last }
+            my $m = try { from-json($l) };
+            if $m.defined && $m ~~ Hash && (($m<op> // '') eq 'input_reply') {
+                $input-reply.send(($m<value> // '').Str);
+                emit %( op => 'input_reply', ok => True );
+                next;
+            }
+            $ops.send($l);
+        }
+    });
+
     # 引擎 pid 也写进 ready：调试与「前端想自己重启它」都得有句柄。
     # 注意 `Proc::Async.pid` 给的是 **Promise**（不是 Int），必须 `.result`。
     my Int $ep = 0;
@@ -362,7 +389,8 @@ our sub serve(
             startup_out => $rc-out, startup_err => $rc-err );
 
     loop {
-        my $line = read-line();
+        # 读线程投递；通道关闭（EOF）后 receive 抛，`try` 收成 Nil 即退出。
+        my $line = try { $ops.receive };
         last unless $line.defined;
         next unless $line.trim.chars;
         my $msg = try { from-json($line) };
@@ -371,16 +399,7 @@ our sub serve(
 
         my Str $op = (%req<op> // '').Str;
 
-        # 0.132.0 / §4.9j：input_reply 是 Jupyter 前端对 input_request 的回包。
-        # 引擎的 input-handler 正阻塞在 $input-reply.receive() 等它 ——
-        # 这里直接发值进 Channel，不走 Frontend.handle()（input_request/
-        # input_reply 这对只在引擎内部流转，Frontend 没有对应 op 处理）。
-        if $op eq 'input_reply' {
-            my Str $v = (%req<value> // '').Str;
-            $input-reply.send($v);
-            emit %( op => 'input_reply', ok => True );
-            next;
-        }
+        # input_reply 由读线程直接投进 $input-reply（见上），主循环不再处理。
         # busy / idle 只包 execute：补全与 inspect 是**按键**触发的，
         # 每敲一个字符都播一次忙会让状态栏闪成噪音（Jupyter 也这么划）。
         my Bool $exec = $op eq 'execute';

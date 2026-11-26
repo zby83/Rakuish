@@ -3132,6 +3132,37 @@ open-data('x.arrow')
 
 ---
 
+## 3.69 协议流与 stdin 通道的两处断点（V-340，0.136.1 / ADR-0051 v3 + ADR-0037 §11）
+
+**V-340**：引擎发出协议帧、读取下一行请求，一律走 `serve-engine()` 启动时
+捕获的两个句柄；`prompt()` 与所有 stdin 消费走 Session 注入的 input-handler；
+notebook 的读端脱离主循环所在线程。
+
+- 断点一（引擎侧）：`emit` 写动态 `$*OUT`、`read-msg` 读动态 `$*IN`，而
+  `Session.!eval-raku` 对每一格 `temp $*OUT = $cap`，并在 prompt 所在的
+  `do {}` 块里 `temp $*IN = _RakuishIn`。后果两个：
+  ① 从格内部发出的 `input_request` 被写进该格的**捕获缓冲**，前端永远收不到；
+  ② `read-msg` 读回的正是 `_RakuishIn`，于是 `get → handler → read-msg` 无限
+  递归（实测 45 秒内刷满 handler 调用后栈溢出，会话卡死）。
+  契约：`emit` / `read-msg` 不参与用户代码的动态变量替换，句柄在
+  `serve-engine` 入口捕获一次（那时还没有任何人 temp）。
+- 断点二（notebook 侧）：`serve()` 在主循环里同步 `read-line()`，而主循环会被
+  `execute` 整格阻塞 —— 引擎正等 `input_reply`，前端回的那条却没人读，死锁。
+  契约：读端在独立线程里跑，把 `input_reply` 直接投进 `$input-reply` Channel
+  （其余请求经 Channel 排队给主循环）；`busy/idle/execute_input` 的语义不变。
+- 提示文案：内建 `prompt` 是 `print $msg; $*IN.get`，文案只会 print 进捕获缓冲，
+  handler 收到永远是空串。格内因此 shadow 一个 `my sub prompt`，把文案交给
+  `_RakuishIn.prompt`（`_RakuishIn` 记 `$!msg`，`.get` 再带给 handler）；
+  裸 `$*IN.get` 行为不变。
+- 反向约束：TTY 模式下 `input-handler` 同样注入，所以这三条对交互 REPL 也生效；
+  不许靠「引擎侧只在 notebook 模式才设置 handler」这类分支绕过。
+- 断言：`t/05`（格内 `prompt` 正常返回、文案到达 handler、文案不落进 `out`、
+  一格两次 `prompt` 值不串、裸 `$*IN.get` 同源）；`t/65` 第 12 组（真 serve +
+  真引擎：`input_request` 帧出现且带文案、`input_reply` 之后该格返回、
+  提示文案不进 `out`）。
+
+---
+
 ## 4. Sys API（V-20x）
 
 **V-201**：路径一律 `IO::Path`，不自建 `Platform::Path`。

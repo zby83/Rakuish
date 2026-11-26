@@ -357,4 +357,24 @@ is $s6.render($one-path), $*CWD.Str, '单个 IO::Path 直接显示路径';
     is $k.prelude-decls, 2, 'LB 与它依赖的 LA 一起重放';
 }
 
+{
+    # 0.136.1 / V-340：格内 prompt() 必须真的走 input-handler，而且**不能**把
+    # 提示文案 print 进本格的捕获缓冲（内建 prompt 是 `print $msg; $*IN.get`，
+    # 所以格里 shadow 了它，把文案交给 _RakuishIn.prompt）。
+    my @asked;
+    my $p = Rakuish::REPL::Session.new;
+    $p.input-handler = -> Str $msg = '' { @asked.push($msg); 'raku' };
+    my $r = $p.eval-line('my $n = prompt "name? "; "hi, $n"');
+    ok $r.ok, '格内 prompt 正常返回（不递归、不挂死）';
+    like $r.text, /'hi, raku'/, 'prompt 拿到的值进了表达式结果';
+    is @asked.join('|'), 'name? ', 'handler 收到提示文案（不是空串）';
+    nok $r.out.contains('name? '), '提示文案没有混进该格的 stdout 捕获';
+    # 一格里连续两次 prompt：每次都要独立的往返，值不能串。
+    my $m = $p.eval-line('my $a = prompt "a? "; my $b = prompt "b? "; $a ~ "/" ~ $b');
+    like $m.text, /'raku/raku'/, '一格两次 prompt 各取各的值';
+    is @asked.join('|'), 'name? |a? |b? ', '两次提问的文案依次送到 handler';
+    # 纯 `$*IN.get` 仍然可用（不经 prompt），且不受 shadow 影响。
+    is $p.eval-line('$*IN.get').value, 'raku', '裸 $*IN.get 也走同一个 handler';
+}
+
 done-testing;

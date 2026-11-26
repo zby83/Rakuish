@@ -1,6 +1,6 @@
 # Rakuish 交接文档
 
-- **版本**：`0.136.0`（API v3）
+- **版本**：`0.136.1`（API v3）
 - **日期**：2026-11-26
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → ~~ADR-0002（Agent 服务，**已撤销**）~~ → [`docs/ADR-0019-local-full-privilege-shell.md`](docs/ADR-0019-local-full-privilege-shell.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
@@ -35,8 +35,8 @@ raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # Linux / WSL 全套（首选入口）
 bash tools/ci.sh             # 平台无关 CI 入口 → tmp/ci-report.txt
 zef install . --force-install
-rakuish --version            # 0.136.0
-git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.134.0
+rakuish --version            # 0.136.1
+git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.136.1
 ```
 
 无 TTY 的构建机：`Terminal::API` 上游测试会中断 `zef install .`，按
@@ -44,14 +44,14 @@ git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.134.0
 
 | 项 | 当前值 |
 |---|---|
-| Windows 测试 | 76 个文件 / 3497 条断言（t/43 在该平台 skip 12 条，t/56 / t/59 整段 skip；`prove6` 在**去掉 Git `usr/bin` 的 PATH** 上也复跑过，防夹具依赖 Git 自带 exe） |
-| Linux 测试 | WSL `bash tools/run-all.sh` 76 文件 / 3497 条断言，`not ok` = 0、问题总数 0（t/56 / t/59 真 PTY 全绿） |
+| Windows 测试 | 76 个文件 / 3521 条断言（t/43 在该平台 skip 12 条，t/56 / t/59 整段 skip；`prove6` 在**去掉 Git `usr/bin` 的 PATH** 上也复跑过，防夹具依赖 Git 自带 exe） |
+| Linux 测试 | WSL `bash tools/run-all.sh` 76 文件 / 3521 条断言，`not ok` = 0、问题总数 0（t/56 / t/59 真 PTY 全绿） |
 | `META6.api` | 3 |
-| 模块 provides | 45 |
+| 模块 provides | 46 |
 | 入口 | `bin/rakuish`（唯一） |
 | 可选依赖 | `DB::DuckDB:ver<1.2.2+>`（依赖 `Alien::Libduckdb:ver<1.2.1+>`）、`DB::SQLite` |
 | 核心依赖 | `JSON::Fast`、`Terminal::LineEditor`、`Terminal::API` |
-| 最新 tag | `v0.124.0`（V-326…V-330 / ADR-0048 P1 显示协议：值实现 `method to-mime(--> Hash)` 即可自带 MIME，优先于内置识别、失败静默降级；`display($v)` 可在同一格多次输出，终端立即显示降级文本、不产生 `Out[n]`、不改 `_`，notebook 收集成 `display_data`；新增 `HTML`/`Markdown`/`JSON` 包装；svg/latex 等额外 MIME 原样透传。`t/80` 41 条） |
+| 最新 tag | `v0.136.1`（V-340 / ADR-0051 v3 + ADR-0037 §11：引擎的 `emit` / `read-msg` 改走 `serve-engine` 入口捕获的 `$PROTO-IN` / `$PROTO-OUT`，不再被格内 `temp $*OUT` / `temp $*IN` 替换；notebook 读端移到独立线程，`input_reply` 直投 Channel。修的是 0.132.0 stdin 通道的无限递归与死锁。`t/05` +5、`t/65` 第 12 组 +7）。0.130.0–0.136.0 七个版本此前漏打 tag，已一并补上（见 §9） |
 | CI | `tools/ci.sh` 双平台实测；**云端自动触发未启用**（`docs/CI.md`） |
 
 **安装时如果 precomp 或 `rakuish.exe` 被锁**：先结束残留 `rakuish` / `rakudo`
@@ -433,7 +433,12 @@ zef install . --force-install
   写进提交说明；只看退出码或只数 `not ok` 都会漏判，见 `docs/CI.md` §3。
 - **每个发布版本打 annotated tag**（0.80.1 起）：`git tag -a v0.x.y -m ...`，
   推送后用 `git ls-remote --tags origin` 核对。0.7x 整段漏打是 0.80.1 补的账，
-  最新 tag 曾长期停在 `v0.26.0`。
+  最新 tag 曾长期停在 `v0.26.0`。**0.130.0–0.136.0 七个版本在 2026-11-26 补打**
+  （tagger 日期取各自发布提交的日期，消息末尾标「补打」）；补打前最新 tag 停在
+  `v0.129.0`，与「版本号已到 0.136.x」自相矛盾。
+- **发布后核对版本三元组**：`META6.json` / `bin/rakuish` / `CLI.FALLBACK_VERSION` /
+  `Kernel::Notebook.KERNEL-VERSION` 与 README / MANUAL / HANDOFF / ADR-INDEX
+  标题必须一致（`t/51` 只覆盖其中一部分，其余靠肉眼比对）。
 - **临时夹具必须在测试开头清理**（0.79.1）：`$*PID` 会复用、上次测试中断时
   结尾清理根本不执行；`Sandbox.audit` 是 `:append`，残留两行就能让「2 行」
   变成 4 行（只在 `zef install` 里暴露，`prove6` 反而全绿）。

@@ -349,4 +349,32 @@ ok @sf.first({ (.<op> // '') eq 'shutdown' }).defined, 'shutdown 响应经回调
 nok @raw-frames.grep(*.contains("\n")).elems,
    'write-frame 收到的是一帧 JSON 本体（换行由传输自己加）';
 
+# ── 12. prompt() 端到端（0.136.1 / V-340）──────────────────────────
+# 0.132.0 的 stdin 通道有两处断点，这里把两条都钉死：
+#   ① 引擎侧 emit / read-msg 必须走协议流自己的句柄 —— 走动态 `$*OUT` 会把
+#      input_request 写进该格的捕获缓冲（前端收不到），走动态 `$*IN` 会让
+#      read-msg 又读回 _RakuishIn → 无限递归（实测 45 秒刷满 handler 后栈爆）；
+#   ② serve 的读端必须在独立线程 —— 主循环被 execute 整格阻塞时，也要能收到
+#      input_reply，否则 notebook 的 prompt 照样死锁。
+my @inbox2 = (
+    to-json(%(op => 'execute', id => 'p1',
+              code => 'my $name = prompt "name? "; "hi, $name"'), :!pretty),
+    to-json(%(op => 'input_reply', value => 'raku'), :!pretty),
+    to-json(%(op => 'shutdown'), :!pretty),
+);
+my @raw2;
+Rakuish::Kernel::Notebook::serve(
+    :lib($*CWD.add('lib')),
+    read-line   => -> { @inbox2.shift },
+    write-frame => -> Str $json { $frame-lock.protect: { @raw2.push($json) } },
+);
+my @fr2 = @raw2.map({ (try { from-json($_) }) }).grep(*.defined).map(*.Hash);
+my %ir = @fr2.first({ (.<event> // '') eq 'input_request' }) // %();
+ok %ir.elems, 'prompt 真的发出 input_request 帧（而不是写进该格捕获缓冲）';
+is (%ir<prompt> // 'x'), 'name? ', 'input_request 带着 prompt 的文案';
+my %pr = @fr2.first({ (.<id> // '') eq 'p1' && !(.<event>:exists) }) // %();
+ok %pr<ok>, 'input_reply 之后那一格正常返回（没有递归/死锁）';
+is %pr<display><content>, 'hi, raku', 'prompt 取到的值进了表达式结果';
+nok (%pr<out> // '').contains('name? '), '提示文案没有混进 stdout 捕获';
+
 done-testing;

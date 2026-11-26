@@ -84,7 +84,18 @@ has &.input-handler is rw;
 # 鸭子类型，$*IN 只被 prompt / .lines 读、不碰其他方法，足够。
 class _RakuishIn {
     has Callable $.h is required;
-    method get(--> Str) { $!h.() // '' }
+    # 0.136.1 / V-340：正在等待的提问文案。内建的 `prompt` 只做 `print $msg;
+    # $*IN.get`，handler 因此拿不到文案（实测收到永远是空串），文案被 print 进
+    # 本格的捕获缓冲。格内那句 `my sub prompt` 会把文案交给下面的 `.prompt`，
+    # 由这里记在实例上，`.get` 再把它带给 handler。
+    has Str $!msg = '';
+    method get(--> Str) { $!h.($!msg) // '' }
+    method prompt(Str $m --> Str) {
+        $!msg = $m;
+        my $v = $!h.($m) // '';
+        $!msg = '';
+        $v
+    }
     method lines(--> Seq) { Seq.from-loop({ $!h.() // '' }) }
 }
 
@@ -1399,12 +1410,16 @@ method !eval-raku(Str $src --> Result) {
         # 0.132.0 / §4.9j：stdin 钩子。引擎 / notebook 模式下 input-handler 已注入
         # （Server 设置），prompt() 经它向父进程要输入，不再从协议管道读 $*IN。
         # TTY 模式下 handler 未注入，回退到原生 prompt —— 零行为变。
+        # 0.136.1 / V-340：顺手 shadow 内建 `prompt`（实测词法能盖住导入的 sub），
+        # 让 `prompt "name? "` 的文案真的进入 input_request，而不是被内建的
+        # `print` 写进本格捕获缓冲（那样用户要等整格结束才看到提示语）。
         my Str $stdin-pre = do {
             if repl.input-handler.defined {
                 q:to/EIN/;
                 temp $*IN = _RakuishIn.new(
                     :h(-> Str $p = '' { repl.input-handler.($p) // '' })
                 );
+                my sub prompt(Str $msg = '') { $*IN.prompt($msg) };
                 EIN
             }
             else { '' }

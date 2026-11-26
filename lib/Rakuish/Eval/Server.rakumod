@@ -28,6 +28,19 @@ use Rakuish::Data::Table;
 use Rakuish::Eval::Protocol;   # 0.133.0 / ADR-0051：协议契约（版本 + 帧）
 use JSON::Fast;
 
+# 0.136.1 / V-340：协议流的**绝对句柄**。
+#
+# emit / read-msg 以前用动态的 `$*OUT` / `$*IN`，而 Session 在 `!eval-raku` 里
+# 对每一格 `temp $*OUT = $cap`（捕获缓冲）、在 prompt 所在的 do{} 块里
+# `temp $*IN = _RakuishIn`。于是从**格内部**发出的帧会写进该格的捕获缓冲
+# （前端永远收不到 input_request），而 read-msg 再从 `_RakuishIn` 读一行 →
+# `_RakuishIn.get` → input-handler → read-msg → … 无限递归，会话直接卡死
+# （实测：`my $n = prompt "name? "` 让引擎 45 秒内刷满 handler 调用后栈爆）。
+# 协议流必须与用户代码的 `$*IN` / `$*OUT` 无关，所以在这里抓住真实句柄，
+# serve-engine() 启动时再重新抓一次（那一刻还没被任何人 temp）。
+my $PROTO-IN  = $*IN;
+my $PROTO-OUT = $*OUT;
+
 # 只有这一处写协议流。任何 `say` 都会污染 stdout，所以统一走 emit。
 #
 # 0.123.0 / V-324：这里是**引擎进程的最后一道护栏**。任何一格的可序列化
@@ -42,14 +55,14 @@ sub emit(%h --> Nil) is export {
             message => '响应无法序列化：值里有非 JSON 类型',
         ), :!pretty);
     }
-    $*OUT.print($line ~ "\n");
-    $*OUT.flush;
+    $PROTO-OUT.print($line ~ "\n");
+    $PROTO-OUT.flush;
     Nil
 }
 
 # 读一行请求；EOF 或坏 JSON 返回空 Hash（调用方按「父进程没了」处理）。
 my sub read-msg(--> Hash) {
-    my $line = $*IN.get;
+    my $line = $PROTO-IN.get;
     return %() unless $line.defined;
     return %() unless $line.trim.chars;
     my $h = try { from-json($line) };
@@ -114,6 +127,12 @@ sub serve-engine(--> Nil) is export {
     # **必须**声明在本 sub 内 —— 模块顶层的 `my $*SEQ` 不在调用链上，
     # 子进程里访问会抛「Dynamic variable $*SEQ not found」。
     my $*SEQ = 0;
+
+    # 0.136.1 / V-340：在任何人 temp 动态变量之前抓住协议流。
+    # 这一句必须在下面所有 emit 之前 —— 首个 `ready` 帧就走它。
+    $PROTO-IN  = $*IN;
+    $PROTO-OUT = $*OUT;
+
     my $session = Rakuish::REPL::Session.new(:color(False));
 
     # 0.84.0 / ADR-0022：恢复由父进程显式发起（`restore` 命令），
@@ -177,6 +196,10 @@ sub serve-engine(--> Nil) is export {
     # 0.132.0 / §4.9j：stdin 处理（notebook prompt 不挂死内核）。
     # 与 tty-handler / job-dispatch 同形：引擎的 stdin 是协议管道、读不到用户键盘。
     # 把请求发出去，然后 read-msg 等父进程回 input_reply。
+    # 0.136.1 / V-340：这里的 emit 与 read-msg **必须**走 $PROTO-OUT/$PROTO-IN。
+    # 调用链是 `prompt` → `_RakuishIn.get` → 本 handler，而此刻格内 `$*IN` 就是
+    # `_RakuishIn`、`$*OUT` 就是该格的捕获缓冲：走动态变量会 ① 把 input_request
+    # 写进缓冲（前端收不到）② read-msg 又读回 `_RakuishIn` → 递归到栈溢出。
     $session.input-handler = -> Str $prompt-text = '' {
         emit %( seq => $*SEQ, event => 'input_request', prompt => $prompt-text );
         my $tap = try { signal(SIGINT).tap(-> $ {}) };

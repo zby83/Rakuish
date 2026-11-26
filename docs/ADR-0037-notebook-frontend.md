@@ -186,3 +186,25 @@ execute 回复的 traceback 里，重复播报是噪音）。
 `bin/rakuish-notebook` 与 Jupyter 桥零改动（用默认值）。`t/65` 第 11 组
 改用内存闭包驱动 `serve()`：ready → busy → 响应 → idle → shutdown 全链路，
 并断言 `write-frame` 收到的是不带换行的 JSON。
+
+## §11 读端线程化（0.136.1 / V-340）
+
+**问题**：回调化之后 `read-line()` 仍由主循环同步调用，而主循环会在
+`$front.handle(%req)` 里被 `execute` **整格阻塞**。0.132.0 的 stdin 通道让
+引擎在 handler 里 emit `input_request` 后阻塞等 `input_reply` —— 前端回的
+那条却只能由主循环读，于是 notebook 的 `prompt` 死锁（实测只出
+ready / kernel_info / busy / execute_input 四帧后就再无响应）。
+
+**决定**：`serve()` 起一个 `rakuish-ops-reader` 线程，把 `read-line()` 的
+产出送进 `Channel $ops`；主循环改为 `$ops.receive`。`input_reply` 在**读线程
+里**直接投进 `$input-reply` Channel 并回 `op => input_reply, ok => true`，
+不进 `$ops` 队列 —— 这样它能在主循环被阻塞时送达。
+
+**为什么不用 Promise**：一格内可能连续多次 `prompt()`，每次都要独立回复；
+Channel 天然排队。**为什么不在主循环里轮询**：`read-line` 是阻塞回调
+（socket / 管道），轮询语义会丢掉「前端关掉输入」的 EOF 边界。
+
+**边界**：读线程只做「拆 JSON + 分拣 input_reply + 排队」，不做任何求值或
+写帧以外的事；写帧仍由 `$out-lock` 串行化，所以两条线程的帧不会交错。
+`t/65` 第 12 组用真 serve + 真引擎把这条钉住（`input_request` 帧出现且带
+文案、`input_reply` 之后那一格返回、提示文案不进 `out`）。
