@@ -12,7 +12,8 @@ use Rakuish::REPL::Session;
 #   ① 数据通路：后一段收到前一段的 stdout，多段同样成立；
 #   ② 退出码：取**末段**，各段码在 value<stages>（不实现 pipefail）；
 #   ③ 失败诚实：末段起不来是 127 + start-failed，不留半条管道；
-#   ④ REPL 接线：`!` 行切段、引号里的 `|` 不切、`--tty` 与 `||` 明确拒绝。
+#   ④ REPL 接线：`!` 行切段、引号里的 `|` 不切、`--tty` 走父进程执行器、
+#      `||` 明确拒绝。
 
 %*ENV<RAKUISH_NO_SNAPSHOT> = '1';
 %*ENV<RAKUISH_NO_RC> = '1';
@@ -89,9 +90,29 @@ my $sys = Rakuish::Sys.new;
                              ~ $q ~ q{ -e 'say $*IN.slurp.trim'});
     is $rq.out.trim, 'a|b', '! 行：引号里的 | 不切段';
 
+    # 0.144.0 / V-348：`--tty` + 管道交给父进程（ADR-0057）。没有执行器时
+    # 必须明确失败 —— **不能**回退引擎内：第 0 段会把协议 stdin 吃掉。
     my $rtty = $sess.eval-line('! --tty echo x | findstr x');
-    nok $rtty.ok, '! 行：--tty 与管道互斥';
-    like $rtty.err, /'--tty'/, '! 行：--tty 互斥有明确说明';
+    nok $rtty.ok, '! 行：--tty 管道没有父进程执行器 → 失败';
+    like $rtty.err, /'执行器'|'父进程'/, '! 行：失败说明指向父进程执行器';
+
+    # 注入 fake 执行器：验调用次数、段数、输出透传、非流式。
+    my $sess2 = Rakuish::REPL::Session.new(:color(False));
+    my Int $pip-calls = 0;
+    my @pip-stages;
+    $sess2.pipe-handler = -> @stages {
+        ++$pip-calls;
+        @pip-stages = @stages;
+        Rakuish::Result::Result.new(:ok, :code(0), :op<exec>,
+            :out("PIPE-OUT {@stages.elems}"));
+    };
+    my $rp = $sess2.eval-line('! --tty echo x | findstr x');
+    is $pip-calls, 1, '! 行：--tty 管道的父进程执行器被调用一次';
+    ok ?$rp.ok, '! 行：执行器结果原样成为本格结果';
+    is $rp.out, 'PIPE-OUT 2', '! 行：执行器输出原样返回（Out[n] 可用）';
+    is @pip-stages.elems, 2, '! 行：执行器收到两段';
+    is @pip-stages[1][0], 'findstr', '! 行：段的 exe 按 argv 传（不拼 shell 串）';
+    nok $rp.streamed, '! 行：交互式管道结果不标记流式';
 
     my $rbar = $sess.eval-line('! echo x || echo y');
     nok $rbar.ok, '! 行：|| 不支持';

@@ -166,6 +166,29 @@ sub serve-engine(--> Nil) is export {
         );
     };
 
+    # 0.144.0 / V-348 / ADR-0057：交互式管道（`! --tty a | b`）。与 tty-handler
+    # 同形 —— 引擎的 stdin 是协议管道，只有父进程能把真终端交给第 0 段。
+    # 发 pipe-exec 中间帧（stages = [[exe, argv...], …]），同步等父进程回
+    # resume 的嵌套 `pipe` Hash，再重建 Result。等待期间同样吞掉 Ctrl-C：
+    # 前台子进程与引擎共享控制台，引擎被信号带走会让整个会话丢状态。
+    $session.pipe-handler = -> @stages {
+        emit %( seq => $*SEQ, event => 'pipe-exec',
+                stages => @stages.map(
+                    -> $s { [$s.List[0].Str, |$s.List[1 .. *].map(*.Str)] }).List );
+        my $tap = try { signal(SIGINT).tap(-> $ {}) };
+        my %res = read-msg();
+        try { $tap.close if $tap.defined };
+        my %p = (%res<pipe> // %());
+        Rakuish::Result::Result.new(
+            :ok(?(%p<ok> // False)),
+            :code((%p<code> // 127).Int),
+            :op((%p<op> // 'exec').Str),
+            :out((%p<out> // '').Str),
+            :err((%p<err> // '父进程未回传管道结果').Str),
+            :value(%p<value>),
+        );
+    };
+
     # 0.96.0 / ADR-0031：作业控制帧。与 tty-handler 同理 —— 引擎的 stdout
     # 是协议管道、也没有真终端，bg-exec/fg/bg 必须由父进程执行。DSL 的四个
     # 函数走 Sys.job-op → job-dispatch → 这里 → 父进程 → resume 帧。

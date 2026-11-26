@@ -64,7 +64,7 @@ sub arm-linger-guard(--> Nil) {
     Nil
 }
 
-my constant FALLBACK_VERSION = '0.143.0';   # 与 META6.json 同步（t/51 守护）
+my constant FALLBACK_VERSION = '0.144.0';   # 与 META6.json 同步（t/51 守护）
 
 # 0.80.0：**默认开启**的统一审计。落盘路径按
 #   RAKUISH_AUDIT 环境变量 → $*HOME/.rakuish/audit.jsonl → 纯内存（都不可用时）
@@ -136,6 +136,7 @@ sub help-text(--> Str) {
     输入（只有两类）
       ! git status             argv 分词 → sys.exec（> $ * && 原样当参数）
       ! a | b                  顶层、引号外的 | 是管道（0.143 / ADR-0056）
+      ! --tty a | b            交互式管道：父进程执行，首段接终端（0.144）
       其它全部                 Raku 表达式（%foo<a> 就是哈希访问，不是魔法命令）
       没有 %magic、没有 auto-shell、没有反引号 shellq、没有 bash 语法
 
@@ -145,6 +146,7 @@ sub help-text(--> Str) {
       ! --timeout-ms N cmd ... 单次超时（毫秒；0 = 不超时）
       ! --no-timeout cmd ...   同上，显式关掉默认 30s
       ! --tty cmd ...          交给真终端直通（无捕获、无超时）
+      ! --tty a | b            交互式管道：首段接终端、末段输出照常捕获（0.144）
 
     REPL 对象与短命令（表达式里直接可用）
       sys.read('a.txt') / sys.ls('docs') / sys.exec('git','status')
@@ -251,13 +253,15 @@ sub help-text(--> Str) {
       收拢两条流：.interleave(另一条, :shortest) / .append(另一条)  不改列名
       边流边存：.tee('out.csv')  写多少取决于下游读多少（limit 放上游）
       Raku 语法里没有 | 也没有 |>：管道就是方法链（| 属 V-901，|> 不可定义）
-      （`!` 行顶层、引号外的 | 是外部命令管道，0.143 / ADR-0056）
+      （`!` 行顶层、引号外的 | 是外部命令管道，0.143 / ADR-0056；
+       `! --tty a | b` 由父进程执行，末段输出仍捕获，0.144 / ADR-0057）
 
     嵌套 REPL / 交互式子进程（0.70，ADR-0007）
       ! --tty raku          或 -t：把 TTY 直通给子进程，无 30s 超时
       tty-exec('raku')      Raku 原生入口（表达式里可用）
       ! -- --tty foo         -- 之后是字面 argv，不解析元选项
       输出实时可见但不进 _ / Out[n]；非 TTY 明确拒绝（管道/脚本请用 exec）
+      `! --tty a | b` 例外：整条管道交父进程，末段输出照常捕获（0.144）
       普通 ! 命令仍受 30s 超时与输出捕获约束，超时会给提示
 
     后台作业（0.96，ADR-0031，POSIX-only）
@@ -445,6 +449,24 @@ if $tty {
                         :!ok, :code(127), :op<tty-exec>, :err(.message));
                 } }
                 $sess.sys.tty-exec($exe, |@argv);
+            }
+        }),
+        # 0.144.0 / V-348 / ADR-0057：`! --tty a | b` 的整条管道也交给父进程
+        # —— 只有它的 stdin 是真终端，第 0 段才能边读键盘边往管道里写。
+        # 与 tty-exec 同款 CATCH 形状；每次重设 child-cb，因为 `cd` 会与引擎
+        # 同步并重建 Proxy 的 Sys。
+        :pipe-exec(-> @stages {
+            {
+                CATCH { default {
+                    return Result.new(
+                        :!ok, :code(127), :op<exec>, :err(.message));
+                } }
+                return Result.new(:!ok, :code(127), :op<exec>,
+                    :err('交互式管道需要 stdin 是 TTY')) unless $*IN.t;
+                $sess.sys.proc.set-child-cb(-> @pids {
+                    $engine.adopt-command(@pids);
+                });
+                $sess.sys.pipe-exec(@stages, :timeout-ms(0));
             }
         }),
         # 0.96.0 / ADR-0031：作业控制在持有真终端 + 作业表的父进程执行。

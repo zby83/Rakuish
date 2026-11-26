@@ -21,7 +21,7 @@ Raku 源码直接求值，`!` 直接起进程——同一用户能做的事，Ra
 > CSV 方言 / describe / 补全增强见 [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md)，
 > 交互式子进程 TTY 直通见 [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)，
 > 输入中断与 SQL 补全形态见 [`docs/ADR-0008-input-interrupt-sql-forms.md`](docs/ADR-0008-input-interrupt-sql-forms.md)，
-> 56 份 ADR 的决策索引见 [`docs/ADR-INDEX.md`](docs/ADR-INDEX.md)，
+> 57 份 ADR 的决策索引见 [`docs/ADR-INDEX.md`](docs/ADR-INDEX.md)，
 全权限 shell 后的策略收敛见 [`docs/ADR-0020-policy-slim.md`](docs/ADR-0020-policy-slim.md)，
 求值引擎子进程见 [`docs/ADR-0021-eval-worker.md`](docs/ADR-0021-eval-worker.md)，
 会话快照见 [`docs/ADR-0022-session-snapshot.md`](docs/ADR-0022-session-snapshot.md)，
@@ -47,7 +47,7 @@ TTY 后台作业 API 见 [`docs/ADR-0031-job-control-api.md`](docs/ADR-0031-job-
 英文入口见 [`README.en.md`](README.en.md)（安装、快速开始、核心 API、MANUAL 英文目录）；
 逐版本的新增 / 变更 / 修复见 [`CHANGELOG.md`](CHANGELOG.md)。
 
-当前版本：**`0.143.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.144.0`**（以 `META6.json` 为准，`api = 3`）。
 本地复核：`bash tools/ci.sh`（套件 + 真终端两层，报告 `tmp/ci-report.txt`）；
 云端 CI 自动触发未启用，见 [`docs/CI.md`](docs/CI.md)。
 
@@ -110,6 +110,7 @@ notebook 里跑过的操作可用 `audit notebook` 查账本（0.112 起）。
 | 你敲的 | 处理 |
 |---|---|
 | `! git status` | argv 分词（空格 + 引号）后交给 `sys.exec`；`>` `$` `*` `&&` **原样当参数**；顶层引号外的 `\|` 是管道（0.143 / V-347） |
+| `! --tty more \| findstr x` | 交互式管道（0.144 / V-348）：整条交父进程执行，首段接终端 stdin，末段输出捕获进 `Out[n]`；无 TTY / 无执行器时报 127 |
 | `cd ..` / `ls docs` / `stat .` / `read file` | 内置命令 + **裸字面路径**改写成函数调用；`$var` / 表达式 / 引号参数仍按 Raku |
 | 其它（**含 `%` 开头**） | Raku 表达式，直接求值；失败就是失败，不回退 shell |
 
@@ -120,6 +121,7 @@ rakuish> my %h = a => 7; %h<a>      # % 是哈希 sigil，不是魔法命令
 Out[2] = 7
 rakuish> ! git status --short     # 外部命令：argv，不经过 shell
 rakuish> ! dir | findstr lib      # 管道：顶层 | 串联，只接 stdout（0.143）
+rakuish> ! --tty more | findstr x # 交互式管道：首段接键盘，输出照常捕获（0.144）
 rakuish> help()                   # 命令 + 摘要
 rakuish> env()                    # KEY=VALUE
 rakuish> stat('README.md')        # path / type / size ...
@@ -172,7 +174,8 @@ full 附回放帧，0.140）、`recall [n]`（历史放回预填缓冲、只回�
 是 cmd.exe 的内建命令，磁盘上没有同名 exe。`! echo hi` 现在会转成
 `cmd.exe /d /c`（固定白名单 + 参数逐个 `^` 转义）：`&` / `|` / `>` 仍是字面
 参数、`%VAR%` 不展开，`!` 的 argv-only 语义不变。`Sys.exec` 与脚本里的 `exec`
-**不加**这层回落；`! --tty` 也不经过它。
+**不加**这层回落；`! --tty` 单命令也不经过它；`! --tty a | b` 的每段要经过
+（0.144 起，交互式管道由父进程执行）。
 
 **纯声明格跨格持久**（0.65）：`class` / `role` / `grammar` / `sub` / `use`
 单独成格时，后续格可直接使用；混合语句格不缓存。glob 支持反斜杠转义与

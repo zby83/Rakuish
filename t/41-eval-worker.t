@@ -111,6 +111,41 @@ nok $client.cwd.contains("\n"), 'ready 的 cwd 是单行（协议按行切帧）
     $tty-client.shutdown;
 }
 
+# ── ④b `! --tty a | b` 也交给父进程（0.144.0 / V-348）───────────
+# 引擎没有真终端 stdin，整条管道只能由父进程执行：首段继承终端，
+# 末段输出随 resume 帧捕获回来。
+{
+    my Int $calls = 0;
+    my @seen;
+    my $pipe-client = Rakuish::Eval::Client.new(
+        :lib($libdir),
+        :pipe-exec(-> @stages {
+            ++$calls;
+            @seen = @stages;
+            Rakuish::Result::Result.new(
+                :ok, :code(0), :op<exec>,
+                :out("FAKE-PIPE {@stages.elems}"));
+        }),
+    );
+    $pipe-client.start;
+    my %r = $pipe-client.eval('! --tty myprog a b | other c', :config(%()));
+    is $calls, 1, '父进程的管道执行器被调用一次';
+    ok ?%r<ok>, '管道往返后结果成功';
+    is %r<out>.trim, 'FAKE-PIPE 2', '执行器输出原样返回';
+    is @seen.elems, 2, '执行器收到两段';
+    is-deeply @seen[0].List, ('myprog', 'a', 'b'), '首段 argv 原样（不拼 shell 串）';
+    is-deeply @seen[1].List, ('other', 'c'), '次段 argv 原样';
+
+    # 没注册执行器时必须明确失败，不能静默成功或回退引擎内。
+    my $bare = Rakuish::Eval::Client.new(:lib($libdir));
+    $bare.start;
+    my %r2 = $bare.eval('! --tty myprog a | other b', :config(%()));
+    nok ?%r2<ok>, '未注册管道执行器时该格失败';
+    ok %r2<err>.contains('管道'), '错误说明是管道不可用';
+    $bare.shutdown;
+    $pipe-client.shutdown;
+}
+
 # ── ③ 崩溃与重启 ─────────────────────────────────────────────────
 # `exit` 整行会被 Session 拦成 op=exit（不真退出），所以用 `exit; 1`
 # 让引擎在 EVAL 里真的调 exit —— 这正是用户手滑能造成的效果。

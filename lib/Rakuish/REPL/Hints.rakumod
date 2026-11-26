@@ -37,8 +37,12 @@ sub hint-for(Str $line, :$shell, :$registry --> Str) is export {
 
     if $t.starts-with('!') {
         my Str $next = $t.chars > 1 ?? $t.substr(1, 1) !! '';
-        return '交互式子进程：TTY 直通、无超时、输出不捕获；退出后回到 Rakuish'
-            if $t.starts-with('! --tty') || $t.starts-with('! -t ');
+        if $t.starts-with('! --tty') || $t.starts-with('! -t ') {
+            # 0.144.0 / V-348：`--tty` + 管道是父进程交互式管道，输出照常捕获。
+            return '交互式管道：首段接终端 stdin，输出照常捕获（0.144）'
+                if $t.contains('|');
+            return '交互式子进程：TTY 直通、无超时、输出不捕获；退出后回到 Rakuish';
+        }
         return '外部命令：argv-only，> $ * && 原样当参数；顶层引号外的 | 是管道（0.143）'
             if $next ne '=' && $next ne '~';
     }

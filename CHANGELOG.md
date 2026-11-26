@@ -14,6 +14,36 @@
 
 ---
 
+## 0.144.0 — 2026-11-26
+
+交互式管道：`! --tty a | b`（V-348 / ADR-0057）
+
+**新增**
+- `! --tty`（`-t`）**且**有顶层管道时，整条管道由**父进程**执行：引擎子进程
+  的 stdin 是协议流，只有父进程能把真终端 stdin 交给第 0 段，
+  `! --tty more | findstr x` 因此可用。普通 `! a | b` 仍是引擎内管道
+  （V-347），语义不动。
+- 仅第 0 段继承终端 stdin，段间仍是同一套 Channel 泵；末段 stdout/stderr
+  **捕获**进 `Result`（`Out[n]` / `_` 可用），v1 不做父→引擎的块流式。
+- 无父进程执行器（notebook / 测试）或 stdin 非 TTY → `code=127` 并说明；
+  **绝不回退引擎内**（第 0 段会吃掉协议 stdin，REPL 当场错位）。
+- 交互式管道固定 `timeout-ms=0`；`--timeout-ms` 在 `--tty` 下无效。
+- Ctrl-C：POSIX 子进程与父同 pgid，随终端收 SIGINT；Windows 父侧把整组
+  收养进命令级 Job 并 terminate；引擎不重启，最终 `code=130`。
+- 协议：新增中间帧 `event=pipe-exec`（`seq` + `stages`），回包沿用
+  `cmd=resume` + 嵌套 `pipe` Hash；`PROTOCOL-VERSION` 仍为 2。
+- Windows：`--tty` + 管道时第 1 段也过 cmd 内建重写（V-333 条件放宽）。
+- 被信号收掉的段：退出码归一为 `128+signal`（SIGINT → 130），不再记 1。
+
+**测试**
+- `t/83-pipe.t`（32 条）：原「`--tty` 与管道互斥」两条改写为「无执行器 →
+  127」「fake 执行器调用一次 / 2 段 / 输出透传 / 非流式」。
+- `t/41-eval-worker.t` ④b（+8 条）：真引擎 + fake `:pipe-exec` 往返，
+  argv 不拼 shell 串；未注册 → 127。
+- 全量（Windows `prove6 -Ilib t`）：79 个文件 / 3770 条断言，全绿。
+
+---
+
 ## 0.143.0 — 2026-11-26
 
 `!` 行支持管道：`! a | b | c`（V-347 / ADR-0056）

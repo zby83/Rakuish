@@ -523,7 +523,20 @@ method spawn-pipeline(@stages,
     my Int $code = 0;
     for @specs.kv -> $i, $sp {
         my $p = try { @handles[$i].promise.result };
-        my Int $ec = $p.defined ?? ($p.exitcode // 1) !! 127;
+        # 0.144.0 / V-348：被信号收掉的进程没有 exitcode（Nil），旧代码一律记 1
+        # —— Ctrl-C 收尾时用户看到来路不明的 exit=1。改成 128+信号（SIGINT → 130），
+        # 与 shell 的约定一致；取不到码的其余异常情况仍记 1。
+        my Int $ec = 127;
+        if $p.defined {
+            my $xc = $p.exitcode;
+            if $xc.defined {
+                $ec = $xc.Int;
+            }
+            else {
+                my $sig = try { $p.signal };
+                $ec = ($sig.defined && $sig.Int > 0) ?? (128 + $sig.Int) !! 1;
+            }
+        }
         $code = $ec if $i == @specs.end;
         @stage-info.push(%( exe => $sp[0], argv => $sp[1].List,
                             code => $ec, ok => ($ec == 0) ));

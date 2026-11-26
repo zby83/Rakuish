@@ -67,6 +67,13 @@ has $.engine is rw;               # 当前会话数据引擎（open-db 注册，
 # `Sys.tty-exec` 同形状的 Result。未注入（默认）时行为与 0.82 完全一致。
 has &.tty-handler is rw;
 
+# 0.144.0 / V-348 / ADR-0057：引擎子进程模式下，`! --tty a | b` 整条管道
+# 必须由**持有终端的父进程**执行 —— 只有父进程的 stdin 是真终端，第 0 段
+# 才能边读键盘边往管道里写。hook 收到 @stages = ((exe, @argv), …)，负责
+# 一次完整往返并返回 Result；未注入时是 127（**绝不**回退引擎内：第 0 段
+# 会把协议 stdin 吃掉）。
+has &.pipe-handler is rw;
+
 # 0.90.0 / ADR-0024：`!` 的流式输出。
 #   · stream-out    = 本次会话要不要边跑边给用户看（由入口按 stdout 是否终端决定）
 #   · chunk-handler = 引擎子进程用：把块写成协议帧（父进程负责真正打印）
@@ -1999,7 +2006,9 @@ method !eval-line-body(Str $line --> Result) {
             # exe。只重写 argv，不引入 shell 语法 —— 细节（白名单 / 转义 /
             # `%VAR%` 不展开）在 Shell::win-cmd-builtin-argv。
             # `--tty` 是「把终端借给交互式程序」，不经过这层（ADR §3）。
-            if $*DISTRO.is-win && !$tty-mode {
+            # 0.144.0 / V-348：`--tty` + 管道例外 —— 第 0 段不再独占终端，
+            # 只是接上 stdin，仍要按 cmd 内建重写（`! --tty dir | findstr x`）。
+            if $*DISTRO.is-win && (!$tty-mode || @pipe-segs.elems > 1) {
                 my @cmd = Rakuish::REPL::Shell::win-cmd-builtin-argv($exe.Str, @argv);
                 if @cmd.elems {
                     $exe = @cmd.shift;
@@ -2009,14 +2018,10 @@ method !eval-line-body(Str $line --> Result) {
             $!index = $!index + 1;
             my $r;
             # 0.143.0 / V-347：顶层 `|` → 引擎内管道（ADR-0056）。
-            # 元选项仍只认第 1 段开头的 token，作用在整条管道上；
-            # `--tty` 与管道互斥 —— 前台组只能交给一条命令。
+            # 0.144.0 / V-348：`--tty` + 管道 → 父进程执行（ADR-0057）。
+            # 元选项仍只认第 1 段开头的 token，作用在整条管道上。
+            # `--tty` 不再与管道互斥 —— 那正是本版新增的入口。
             if @pipe-segs.elems > 1 {
-                if $tty-mode {
-                    return self!strict-result(Result.new(
-                        :!ok, :code(127), :op<exec>,
-                        :err('! --tty 不能与管道一起用（前台组只属于单条命令）')));
-                }
                 my @stages = ([$exe.Str, |@argv.map(*.Str)],);
                 for @pipe-segs[1 .. *] -> $seg {
                     my @a = self!split-argv($seg.Str);
@@ -2035,6 +2040,35 @@ method !eval-line-body(Str $line --> Result) {
                         }
                     }
                     @stages.push([$x, |@a.map(*.Str)]);
+                }
+                if $tty-mode {
+                    # 0.144.0 / V-348：只有父进程的 stdin 是真终端 —— 把整条
+                    # 管道交给它，首段继承终端、段间照旧泵、末段输出捕获回来
+                    # （Out[n] 可用）。无 handler 时明确 127，**绝不**回退引擎
+                    # 内：第 0 段会把协议 stdin 吃掉，REPL 当场错位。
+                    my $hook = self.pipe-handler;
+                    unless $hook.defined {
+                        return self!strict-result(Result.new(
+                            :!ok, :code(127), :op<exec>,
+                            :err('交互式管道需要父进程执行器，但当前没有注册'
+                                 ~ '（引擎内不能把终端交给首段）')));
+                    }
+                    my $got = try { $hook(@stages.List) };
+                    $r = $got.defined && $got ~~ Result
+                        ?? $got
+                        !! Result.new(:!ok, :code(127), :op<exec>,
+                                :err('管道执行器返回了非 Result: '
+                                     ~ ($got // 'Any').raku));
+                    # v1 不做父→引擎的块流式：末段输出一次性随结果回来，
+                    # 结果必须是非 streamed，否则 render 不会重放 Out[n]。
+                    if $r.streamed {
+                        $r = Result.new(:ok($r.ok), :code($r.code), :op($r.op),
+                                        :out($r.out), :err($r.err),
+                                        :value($r.value), :elapsed($r.elapsed),
+                                        :streamed(False));
+                    }
+                    self!remember($r);
+                    return self!strict-result($r);
                 }
                 my %pto = $timeout-ms >= 0 ?? ('timeout-ms' => $timeout-ms) !! %();
                 my Bool $pstream = $!stream-out && !$capture;

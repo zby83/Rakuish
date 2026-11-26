@@ -40,6 +40,9 @@ class Client is export {
     has Str $.raku = $*EXECUTABLE.Str;
     has IO::Path $.lib;              # 开发环境的 -I 路径；已安装时不必给
     has &.tty-exec;                  # (Str $exe, @argv --> Result)，父进程执行
+    # 0.144.0 / V-348 / ADR-0057：`! --tty a | b` 的整条管道也在父进程执行
+    # （只有它的 stdin 是真终端）。签名 (@stages --> Result)。
+    has &.pipe-exec;
     # 0.96.0 / ADR-0031：作业控制也在父进程执行（持有真终端 + 作业表）。
     # 签名 (Str $op, @args --> Any)，$op ∈ bg-exec / fg / bg / bg-jobs。
     has &.job-dispatch;
@@ -83,6 +86,10 @@ class Client is export {
     # 落进 `in-request` 分支把引擎 SIGKILL —— 用户看到「引擎进程已退出 →
     # 重启」，而终端刚被直通交接改过状态，容易光标错位 / 输入无响应。
     has Bool $!tty-interactive = False;
+    # 0.144.0 / V-348：`! --tty a | b` 的父侧执行期间。POSIX 下整组子进程与父
+    # 同 pgid，Ctrl-C 由终端直接送给它们；Windows 下整组收在命令级 job 里，
+    # arm-signal 只 terminate 这个 job。两种情形都**不动引擎**（重启会丢现场）。
+    has Bool $!pipe-interactive = False;
     # 0.119.0 / V-314：当前这一格是不是 `!` 外部命令。
     # Windows 上 Ctrl-C 是 CTRL_C_EVENT，控制台把它广播给**同一控制台的所有
     # 进程** —— 子进程自己就会收到并退出。旧行为不分青红皂白先 SIGKILL 引擎，
@@ -219,6 +226,16 @@ class Client is export {
                 # tail -f 之类的父侧长操作：Ctrl-C 只置停止标志（0.99.0）。
                 $!job-stop = True;
             }
+            elsif $!pipe-interactive {
+                # 交互式管道（V-348）：Windows 上整组子进程收在命令级 job 里，
+                # 按一次 Ctrl-C 只收这组（引擎不重启）；POSIX 上子进程与父同
+                # pgid，终端自己会把 SIGINT 送给它们，这里什么也不做。
+                if $!child-job.defined {
+                    try { Rakuish::Sys::WinJob::terminate($!child-job) };
+                    $!child-killed = True;
+                    self!drop-child-job;
+                }
+            }
             elsif $!tty-interactive {
                 # tty 直通：Ctrl-C 属于前台子进程（0.101.4）。宿主与引擎
                 # 都不动 —— 引擎一死，重启 + 终端半坏就是用户看到的卡死。
@@ -333,6 +350,10 @@ class Client is export {
         $ok;
     }
 
+    # 0.144.0 / V-348：父进程侧 pipe-exec hook 需要把子进程组交给**本对象**
+    # 收养（CLI 的闭包拿不到私有方法）。非 Windows 上直接返回 False。
+    method adopt-command(@pids --> Bool) { self!adopt-children(@pids) }
+
     method !drop-child-job(--> Nil) {
         if $!child-job.defined {
             try { Rakuish::Sys::WinJob::close($!child-job) };
@@ -422,6 +443,11 @@ class Client is export {
                     self!answer-tty(%h);
                     next;
                 }
+                when 'pipe-exec' {
+                    # 0.144.0 / V-348：`! --tty a | b` —— 引擎没有真终端 stdin。
+                    self!answer-pipe(%h);
+                    next;
+                }
                 when 'job' {
                     self!answer-job(%h);
                     next;
@@ -508,6 +534,72 @@ class Client is export {
                 err  => $r.err,
             ),
         ));
+        Nil
+    }
+
+    # 0.144.0 / V-348 / ADR-0057：`! --tty a | b` 的父侧执行。
+    # 引擎只传 argv 段（不拼 shell 串）；父进程的真终端 stdin 交给第 0 段。
+    method !answer-pipe(Hash $h --> Nil) {
+        $!pipe-interactive = True;
+        LEAVE { $!pipe-interactive = False }
+
+        # 形状先校验：stages 必须是「非空段的列表」，每段首项是可执行文件。
+        my @stages;
+        my Bool $shape-ok = True;
+        my $raw = ($h<stages> // []);
+        unless $raw ~~ Positional && $raw.elems {
+            $shape-ok = False;
+        }
+        if $shape-ok {
+            for @($raw) -> $s {
+                unless $s ~~ Positional && $s.elems && $s.List[0].defined {
+                    $shape-ok = False;
+                    last;
+                }
+                my @parts = $s.List;
+                my Str $exe = @parts.shift.Str;
+                @stages.push([$exe, |@parts.map(*.Str)]);
+            }
+        }
+
+        my $hook = self.pipe-exec;
+        my $r;
+        if !$shape-ok {
+            $r = Rakuish::Result::Result.new(:!ok, :code(127), :op<exec>,
+                    :err('管道帧的 stages 形状不正确'));
+        }
+        elsif !$hook.defined {
+            $r = Rakuish::Result::Result.new(:!ok, :code(127), :op<exec>,
+                    :err('引擎请求交互式管道，但父进程没有注册执行器'));
+        }
+        else {
+            my $got = try { $hook(@stages.List) };
+            $r = $got.defined && $got ~~ Rakuish::Result::Result
+                ?? $got
+                !! Rakuish::Result::Result.new(:!ok, :code(127), :op<exec>,
+                        :err('管道执行器返回了非 Result: ' ~ ($got // 'Any').raku));
+        }
+
+        # Ctrl-C 收掉的整组：报 130（128+SIGINT），并清掉标志，免得外层
+        # 终帧处理再改一次（结果从这里开始就是最终结果）。
+        if $!child-killed {
+            $!child-killed = False;
+            $r = Rakuish::Result::Result.new(
+                :ok(False), :code(130), :op($r.op),
+                :out($r.out), :err($r.err), :value($r.value),
+                :elapsed($r.elapsed));
+        }
+
+        my %pl = %(
+            ok   => ?$r.ok,
+            code => $r.code,
+            op   => $r.op,
+            out  => $r.out,
+            err  => $r.err,
+        );
+        # Mu 过不了 JSON：没有 value 的 Result 不写这个键。
+        %pl<value> = $r.value if $r.value.defined;
+        self!send(%( seq => $!seq, cmd => 'resume', pipe => %pl ));
         Nil
     }
 
