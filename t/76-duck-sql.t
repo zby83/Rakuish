@@ -138,11 +138,40 @@ ok $bad-sql.defined, '空 SQL 被拒绝';
 is $t.rows.elems, 4, '原表行数不变';
 is $t.types<score>, 'num', '原表类型不变';
 
-# ── 12. 临时文件不残留 ───────────────────────────────────────────
+# ── 12. 不再写临时 Arrow 文件（0.134.0 / ADR-0043 §7）───────────────
+# 老路径「Table → 自研 Arrow 写临时 IPC → read-arrow 建视图」的 99% 成本在
+# 序列化（5 万行 4.8 s，而 SQL 本身 4 ms）。现在走 CREATE TABLE + Appender
+# 直插，**一张临时文件都不产生** —— 这里断言的是「根本没有创建」，
+# 比以前「创建了再清理」更强。
 my @before = $*TMPDIR.dir.grep({ .basename.starts-with('rakuish-duck-') });
 $t.sql('select 1 as one');
 my @after = $*TMPDIR.dir.grep({ .basename.starts-with('rakuish-duck-') });
-is @after.elems, @before.elems, '临时 Arrow 文件已清理';
+is @after.elems, @before.elems, 'SQL 桥不再产生临时 Arrow 文件';
+is @before.elems, 0, '基线本身没有残留的临时文件';
+
+# ── 12b. 列名进 DDL：关键字 / 带引号 / 带空格都要能建表 ──────────────
+{
+    my $kw = Rakuish::Data::Table.new(
+        :columns('group', 'select', 'weird name', 'has"quote'),
+        :rows([{ 'group' => 1, 'select' => 'a', 'weird name' => 'w', 'has"quote' => 2 }]),
+        :types({ 'group' => 'int', 'select' => 'str', 'weird name' => 'str',
+                 'has"quote' => 'int' }),
+    );
+    my $got = caught { $kw.sql('select "group", "select", "weird name", "has""quote" from t') };
+    ok !$got.defined, '关键字/引号/空格列名能进 DDL（标识符已转义）';
+    my $r = $kw.sql('select "group" as g from t');
+    is $r.rows[0]<g>, 1, '转义后的列名仍可查询';
+}
+
+# ── 12c. 超 int64 现在明确报错（老路径是静默溢出）─────────────────
+{
+    my $big = Rakuish::Data::Table.new(
+        :columns(<v>), :rows([{ v => 9223372036854775808 }]), :types({ v => 'int' }),
+    );
+    my $err = caught { $big.sql('select sum(v) as s from t') };
+    ok $err.defined, '超 int64 明确报错（不再静默溢出成负数）';
+    is $big.rows[0]<v>, 9223372036854775808, '原表的值没有被改写';
+}
 
 # ── 13. 写侧拒绝嵌套（不再静默写成 .Str）────────────────────────
 my $write-err = caught { write-ipc($nested) };

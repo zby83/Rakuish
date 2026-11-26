@@ -300,9 +300,13 @@ method write($p, $data, Bool :$append = False, Bool :$atomic = True,
     my Str $backup-path = '';
     if $backup && $f.e {
         my Int $old-size = (try { $f.s } // 0);
+        # 0.134.0 / AUDIT-FS-LIMITS S9：原来这里用 `$!max-bytes` 而不是本次
+        # 调用的 `$cap`，于是 `write(..., :backup, :max-bytes(64M))` 仍会被
+        # 1 MiB 的默认值卡住 —— 参数看起来生效了，其实没生效。
         X::Rakuish::Limit.new(
-            :detail("备份超限: {$old-size} > {$!max-bytes} 字节 ({$f.Str})")
-        ).throw if $!max-bytes > 0 && $old-size > $!max-bytes;
+            :detail("备份超限: {$old-size} > {$cap} 字节 ({$f.Str})；"
+                ~ "可传 :max-bytes(N) 单次抬高，或 Rakuish::Sys.new(:max-bytes(N))")
+        ).throw if $cap > 0 && $old-size > $cap;
         my IO::Path $bak = IO::Path.new($f.Str ~ '.bak');
         X::Rakuish::Unsupported.new(
             :detail("拒绝覆盖符号链接备份: {$bak.Str}")
@@ -546,34 +550,46 @@ method !rm-plan(IO::Path $f, $counter, Bool :$recursive,
 
 # ── cp / mv / mkdir ───────────────────────────────────────────────────
 method cp($from, $to, Bool :$recursive = False,
+          Int :$max-bytes,
           Bool :$overwrite = False --> Result) {
     my IO::Path $a = self!resolve($from);
     my IO::Path $b = self!resolve($to);
+    my Int $cap = $max-bytes // $!max-bytes;
     X::Rakuish::NotFound.new(:detail("源不存在: {$a.Str}")).throw unless $a.e || $a.l;
     X::Rakuish::Exists.new(:detail("目标已存在: {$b.Str}（需要 :overwrite）")).throw
         if $b.e && !$overwrite;
     X::Rakuish::Unsupported.new(:detail("Phase 1 不复制符号链接: {$a.Str}")).throw
         if $a.l;
     if $recursive && $a.d {
-        my Int $entries = self!count-entries($a);
+        # 0.134.0 / AUDIT-FS-LIMITS S8：`!count-entries` 以前不吃上限，
+        # 对 `C:\Windows` 这类目录是 O(n) 无界递归 —— 预检本身成了新的炸弹。
+        # 现在边数边判，超 `max-entries` 立即抛（与 `!walk` 同口径）。
+        my Int $entries = self!count-entries($a, $!max-entries);
         X::Rakuish::Limit.new(
-            :detail("复制条目超限: {$entries} > {$!max-entries} ({$a.Str})")
+            :detail("复制条目超限: 已数到 {$entries} > {$!max-entries} ({$a.Str})；"
+                ~ "大目录请分子目录复制，或 Rakuish::Sys.new(:max-entries(N))")
         ).throw if $!max-entries > 0 && $entries > $!max-entries;
     }
-    my Int $n = self!copy-one($a, $b, :$recursive);
+    my Int $n = self!copy-one($a, $b, :$recursive, :$cap);
     Result.new(:ok, :op<cp>, :value($n))
 }
 
-method !count-entries(IO::Path $dir --> Int) {
+# `$cap` 为 0 表示「不设上限」（沿用 `> 0` 才生效的既有约定）。
+method !count-entries(IO::Path $dir, Int $cap = 0 --> Int) {
     my Int $n = 0;
     for (try { $dir.dir } // ()) -> $c {
         $n++;
-        $n += self!count-entries($c) if $c.d && !$c.l;
+        # 早停：数到上限外一个就够判「超了」，不必把整棵树走完。
+        X::Rakuish::Limit.new(
+            :detail("复制条目超限: 已数到 {$n} > {$cap} ({$dir.Str})；"
+                ~ "大目录请分子目录复制，或 Rakuish::Sys.new(:max-entries(N))")
+        ).throw if $cap > 0 && $n > $cap;
+        $n += self!count-entries($c, $cap) if $c.d && !$c.l;
     }
     $n;
 }
 
-method !copy-one(IO::Path $a, IO::Path $b, Bool :$recursive --> Int) {
+method !copy-one(IO::Path $a, IO::Path $b, Bool :$recursive, Int :$cap --> Int) {
     X::Rakuish::Unsupported.new(
         :detail("不复制符号链接（避免跟随到 root 外）: {$a.Str}")
     ).throw if $a.l;
@@ -583,13 +599,16 @@ method !copy-one(IO::Path $a, IO::Path $b, Bool :$recursive --> Int) {
         $b.mkdir unless $b.d;
         my Int $n = 0;
         for (try { $a.dir } // ()) -> $c {
-            $n += self!copy-one($c, $b.add($c.basename), :recursive);
+            $n += self!copy-one($c, $b.add($c.basename), :recursive, :$cap);
         }
         $n
     }
     else {
-        X::Rakuish::Limit.new(:detail("复制超限: {$a.s} 字节")).throw
-            if $!max-bytes > 0 && (try { $a.s } // 0) > $!max-bytes;
+        my Int $sz = (try { $a.s } // 0);
+        X::Rakuish::Limit.new(:detail(
+            "复制超限: {$sz} > {$cap} 字节 ({$a.Str})；"
+                ~ "可传 :max-bytes(N) 单次抬高，或 Rakuish::Sys.new(:max-bytes(N))"))
+            .throw if $cap > 0 && $sz > $cap;
         $b.spurt($a.slurp(:bin), :bin);
         1
     }

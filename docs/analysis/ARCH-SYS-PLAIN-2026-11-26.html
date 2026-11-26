@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Rakuish-Sys-大白话说明</title>
+<style>
+@page { margin: 15mm 15mm 15mm 15mm; }
+@media print { @page { margin: 15mm; } }
+body { font-family: -apple-system, "Microsoft YaHei", "Segoe UI", "Noto Sans CJK SC", sans-serif;
+       line-height: 1.7; max-width: 850px; margin: 0 auto; padding: 30px 40px; color: #24292e; font-size: 14px; }
+h1, h2, h3, h4, h5, h6 { margin-top: 1.4em; margin-bottom: 0.6em; font-weight: 600; }
+h1 { font-size: 2em; border-bottom: 2px solid #eaecef; padding-bottom: 0.3em; }
+h2 { font-size: 1.5em; border-bottom: 1px solid #eaecef; padding-bottom: 0.25em; }
+h3 { font-size: 1.25em; }
+code { background: #f6f8fa; padding: 2px 6px; border-radius: 3px; font-size: 0.85em; font-family: "Consolas", "SFMono-Regular", monospace; }
+pre { background: #f6f8fa; padding: 16px; border-radius: 6px; overflow-x: auto; border: 1px solid #e1e4e8; line-height: 1.45; }
+pre code { background: none; padding: 0; font-size: 0.85em; }
+blockquote { border-left: 4px solid #dfe2e5; margin: 0 0 16px 0; padding: 0.5em 1em; color: #6a737d; background: #f9f9f9; }
+table { border-collapse: collapse; width: 100%; margin: 16px 0; }
+th, td { border: 1px solid #dfe2e5; padding: 8px 13px; text-align: left; }
+th { background: #f6f8fa; font-weight: 600; }
+tr:nth-child(even) { background: #fafbfc; }
+img { max-width: 100%; }
+hr { border: none; border-top: 2px solid #eaecef; margin: 24px 0; }
+ul, ol { padding-left: 2em; }
+li { margin: 4px 0; }
+a { color: #0366d6; text-decoration: none; }
+</style>
+</head>
+<body>
+<h1 id="rakuish-sys">Rakuish 长什么样，Sys 到底在干嘛</h1>
+<blockquote>
+<p>配套两张图：<code>ARCH-DIAGRAM-LAYERS-L0-L6-2026-11-26.png</code>、<code>ARCH-DIAGRAM-SYS-BOUNDARY-2026-11-26.png</code><br />
+所有结论都对着仓库实测（模块行数、<code>file:line</code>），不是凭印象画的。</p>
+</blockquote>
+<hr />
+<h2 id="_1">先看图（点开放大）</h2>
+<p><strong>图 1：分层架构 L0–L6</strong></p>
+<p><img alt="Rakuish 分层架构图" src="ARCH-DIAGRAM-LAYERS-L0-L6-2026-11-26.png"  style="max-width:100%;height:auto;border:1px solid #e1e4e8;border-radius:6px;" /></p>
+<p><strong>图 2：Sys 边界图</strong></p>
+<p><img alt="Rakuish Sys 边界图" src="ARCH-DIAGRAM-SYS-BOUNDARY-2026-11-26.png"  style="max-width:100%;height:auto;border:1px solid #e1e4e8;border-radius:6px;" /></p>
+<hr />
+<h2 id="0">0. 三句话结论</h2>
+<ol>
+<li><strong>Rakuish 分 7 层（L0–L6），但主线只有一条</strong>：一行输入 → 判类 → 变成命令 → 落到 Sys → 变成结果 → 回到你眼前。</li>
+<li><strong><code>Rakuish::Sys</code> 是这门语言里唯一能碰文件和进程的对象</strong>。别的地方想读写文件、想跑命令，都得跟它打招呼。</li>
+<li>所以它同时干了三件"警察活"：<strong>查路条</strong>（路径不许跑出项目根目录）、<strong>限数量</strong>（一次别读太多）、<strong>统一口径</strong>（错就报错，别各写一套）。</li>
+</ol>
+<hr />
+<h2 id="1-7">1. 第一张图怎么读：7 层，一条线</h2>
+<p>图上是从上往下走的。颜色和编号只是"这属于哪一类事"，不代表调用顺序——<code>L5</code>/<code>L6</code> 是输入进来的两扇门，<code>L4</code> 是结果回去的路。</p>
+<table>
+<thead>
+<tr>
+<th>层</th>
+<th>这一层实际在干什么</th>
+<th>你在 REPL 里的感受</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>L0 入口</strong></td>
+<td><code>bin/rakuish</code> → <code>Rakuish::CLI</code>(535 行) → <code>Kernel</code>(244 行) 组装会话</td>
+<td>敲 <code>rakuish</code> 就进去了，没有第二个入口</td>
+</tr>
+<tr>
+<td><strong>L1 输入分类</strong></td>
+<td><code>Session.eval-line</code>(2833 行) 是<strong>唯一</strong>判类的地方：这行是没写完？是内建动作？是短命令？还是裸 Raku？</td>
+<td><code>1 +</code> 回车会等你写完，而不是骂你语法错误</td>
+</tr>
+<tr>
+<td><strong>L2 命令观感</strong></td>
+<td><code>DSL</code>(313)、<code>Command</code>(163)、<code>open-data</code>/<code>sql</code>/<code>scan</code> 这些命令</td>
+<td><code>ls</code>、<code>cd</code>、<code>run</code> 用起来像命令，但返回值是真值，能赋值、能 <code>.grep</code></td>
+</tr>
+<tr>
+<td><strong>L3 系统操作</strong></td>
+<td><code>Sys</code>(354) 派发 → <code>Sys::FS</code>(733) 文件 / <code>Sys::Proc</code>(732) 进程</td>
+<td>这张图里最粗的那根箭头，全系统只有这一条通到操作系统</td>
+</tr>
+<tr>
+<td><strong>L4 结果展示</strong></td>
+<td><code>Display</code>(324)、<code>Result</code>(149)、<code>Renderer</code>(219)、<code>Data::Table</code>(418)</td>
+<td>表格自动分页、超 200 行给提示，而不是刷屏</td>
+</tr>
+<tr>
+<td><strong>L5 输入行 UI</strong></td>
+<td><code>Keymap</code>(518)、<code>Highlight</code>(312)、<code>Chrome</code>、<code>Complete</code>、<code>Hints</code>、<code>SqlComplete</code></td>
+<td>高亮、补全、Ctrl-R 那些手感，都在这层</td>
+</tr>
+<tr>
+<td><strong>L6 前端协议</strong></td>
+<td><code>Eval</code>(451)+<code>Eval::Server</code>(300)：一行一个 JSON；<code>Notebook</code>(329) 给 Jupyter</td>
+<td>用编辑器/Jupyter 连它时，走的就是这扇门</td>
+</tr>
+<tr>
+<td><strong>Data（横切）</strong></td>
+<td><code>Data</code>(434)+<code>Engine::DuckDB</code>/<code>SQLite</code>/<code>Duck</code>+<code>Arrow</code>(1260)+<code>Stream</code>(760)…</td>
+<td>读 csv/parquet/arrow、<code>sql</code> 查询，都是这层干的</td>
+</tr>
+</tbody>
+</table>
+<p><strong>两个容易搞混的点：</strong></p>
+<ul>
+<li><strong>Data 不是一层，是横切</strong>：它横跨 L2 和 L3。命令层调它取数，它自己又要找 Sys 验路径。所以图上画成一条横带，不从属某一层。</li>
+<li><strong>L5 和 L6 是两扇并列的门</strong>：终端一扇、协议一扇。两扇门都<strong>不认识 Raku 语义</strong>——<code>L6</code> 那边刻意的（<code>Eval.rakumod</code> 头注释写了：不解析 <code>!</code>、不判续行、不碰 <code>Out[n]</code>），语义全在 L1 之后。这样换前端不用重写求值逻辑。</li>
+</ul>
+<hr />
+<h2 id="2-sys">2. 第二张图怎么读：Sys 是"门卫 + 限流器 + 统一口径"</h2>
+<p>图横着分三块：</p>
+<h3 id="sys-grep">左：谁在敲 Sys 的门（全库 grep 实测）</h3>
+<table>
+<thead>
+<tr>
+<th>调用方</th>
+<th>调用点</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>REPL::Shell</code>(1334 行)</td>
+<td>49 处</td>
+</tr>
+<tr>
+<td><code>REPL::Session</code>(2833 行)</td>
+<td>17 处</td>
+</tr>
+<tr>
+<td><code>Data</code>(434 行)</td>
+<td>6 处</td>
+</tr>
+<tr>
+<td><code>Data::Stream</code>(760 行)</td>
+<td>4 处</td>
+</tr>
+<tr>
+<td><code>Command</code> / <code>DSL</code> / <code>Chrome</code> / <code>Plugins</code></td>
+<td>各 2 处</td>
+</tr>
+</tbody>
+</table>
+<p><code>DSL</code> 和 <code>Command</code> 是<strong>纯委派</strong>：它们只负责"这个命令长什么样、参数是什么"，自己不拼路径、不起进程（<code>DSL.rakumod</code> 头注释原话：全部委托给会话级 Sys，不直接碰文件/进程，root 校验与审计不会漏）。</p>
+<h3 id="sys">中：Sys 自己有什么</h3>
+<ul>
+<li><strong>会话级属性</strong>：<code>cwd</code> / <code>env</code> / <code>root</code> 是对象上的字段。<strong>它不 <code>chdir</code>、不改 <code>%*ENV</code></strong>（<code>ADR-0001:50</code>）。所以 Rakuish 里 <code>cd</code> 只改"这个会话认为的当前目录"，你外面那个终端一点没动。</li>
+<li><strong><code>resolve()</code></strong>（<code>Sys.rakumod:219</code>）：把路径归一化（处理 <code>..</code>、处理符号链接），再跟 root 比对，越界就抛 <code>X::Rakuish::Bound</code>。</li>
+<li><strong><code>try-op()</code></strong>（<code>Sys.rakumod:262</code>）：把异常转成 <code>Result</code>。ADR 的错误模型是：读/写/列目录/stat <strong>抛异常</strong>，<code>rm</code>/<code>cp</code>/<code>mv</code> 返回 <code>Result</code>（<code>ADR-0001:49</code>）。</li>
+<li><strong>上限注入点</strong>（<code>Sys.rakumod:80-81</code>）：建对象时把两个数钉进 <code>Sys::FS</code>——</li>
+<li><code>max-bytes = 1 MiB</code>（<code>FS.rakumod:15</code>）</li>
+<li><code>max-entries = 100 000</code>（<code>FS.rakumod:16</code>）</li>
+<li><strong>两个子模块</strong>：<code>Sys::FS</code> 管文件（read/read-lines/write/append/ls/stat/glob/mkdir/rm/cp/mv），<code>Sys::Proc</code> 管进程（exec/spawn/wait/cancel/前后台/pty）。加一票小弟：<code>Console</code>、<code>Term</code>、<code>JobTable</code>、<code>PosixSpawn</code>、<code>WinJob</code>。</li>
+</ul>
+<h3 id="sys_1">右：Sys 被允许碰到什么</h3>
+<p>① 文件系统（只在 root 沙箱内）　② 子进程（只接 <code>exe + argv</code>）　③ 终端与环境（tty 模式、会话内环境变量）</p>
+<p><strong>"只接 exe + argv" 是关键</strong>：<code>Sys.exec(Str <math data-latex="exe, *@args)`（`Sys.rakumod:309`）——第一个参数是可执行文件名，后面是参数数组。**没有 shell 字符串，也就没有 shell 解释器参与**。`FS.rakumod:9` 的注释写得更硬：不接受任何 shell 字符串、不解析 flag、不 spawn 进程。
+
+带来两个后果（都是好事）：
+
+- 你在命令里写 `*` 不会突然被 shell 展开成文件列表；管道也得显式写，不会被偷偷塞给 shell。
+- 没有&quot;字符串拼命令&quot;这一层，就没有引号逃逸、没有 `; rm -rf` 注入。
+
+---
+
+## 3. Sys 管什么，不管什么
+
+### 管（写在这层，别的地方不许重复实现）
+
+| 类别 | 具体内容 | 位置 |
+|---|---|---|
+| 路径安全 | 归一化 + root 边界校验 + 符号链接跟出 root 就拒 | `Sys.rakumod:129/155/175/219` |
+| 文件操作 | read/read-lines/write/append/ls/ls-table/stat/cp/mv/mkdir/glob/rm/with-lock/tail-follow | `Sys.rakumod:276-296,447` |
+| 进程操作 | exec/tty-exec/bg-exec/fg/bg/bg-jobs/pty-exec/spawn/wait/cancel/jobs | `Sys.rakumod:309-442` |
+| 会话环境 | cwd、env 读写、cd | `Sys.rakumod:237-259` |
+| 资源上限 | read/write/backup/cp 单文件受 `max-bytes`；ls 递归/rm/cp -r 受 `max-entries` | `FS.rakumod:15-16,84,283,305,592` |
+| 错误口径 | 统一异常类型 + `try-op` 转 `Result` | `Sys.rakumod:262`、`Result.rakumod` |
+
+### 不管（这些是别人的活，硬塞给它反而乱）
+
+| 不管什么 | 归谁 |
+|---|---|
+| 语法怎么解析、是不是没写完 | `Incomplete` + `Session.eval-line`（L1） |
+| 输出长什么样、要不要分页 | `Display` / `Result::Renderer`（L4） |
+| 用 DuckDB 还是 SQLite 读数据 | `Data::Engine`（横切层） |
+| `Out[n]`、`my` 变量、历史记录 | `Session`（L1/L2） |
+| 补全、高亮、键位 | L5 那堆 `REPL::*` |
+| 审计账本本身 | `Rakuish::Audit`，由 `Kernel` 在每次执行后写（`Kernel.rakumod:135-146,303`） |
+
+**一句诚实的话**：`ADR-0001:125` 当年写的护栏是&quot;root / allowlist / 审计&quot;三件套，但**今天仓库里的 Sys 实际只有 root 校验 + 上限 + 统一错误**，`Sandbox` 模块在 0.81.0 就随 Agent 线删掉了（`Audit.rakumod:6`、`Result.rakumod:24` 有明确记录）。所以别把&quot;allowlist&quot;当成现在的功能。
+
+---
+
+## 4. 为什么所有文件/进程操作必须过它
+
+### 理由一：路径不归一化，`..` 和符号链接就是现成的后门
+
+`resolve()` 干的事：先词法归一化，再逐级 `canonical`（跟符号链接），最后 `!assert-in-root` 比对。Windows 上还专门补了一刀——`!assert-links-in-root`（`Sys.rakumod:175`），因为 Rakudo 在 Windows 上 `IO::Path.resolve` **不跟随文件类型的符号链接**，但操作系统 `open` 会跟。所以不补这一刀，就能拿一个指向 root 外的符号链接把整个沙箱绕过去。这段逻辑写在 Sys 里，所有调用方自动受益；写在别处，就会有第二个、第三个版本，迟早有一个忘了补。
+
+### 理由二：没有上限，一个 2G 的日志就能把 REPL 干死
+
+`read` 会把整个文件读进内存（slurp）。1 MiB 这个数不是随便定的：它是 `ADR-0001:155` 和 `SPEC V-271` 的口径——**宁可在门口明确拒绝，也不静默截断**。静默截断更坏：你拿到半份数据，还以为是真的。
+
+而且报错不是甩一句&quot;超限&quot;就完事，`FS.rakumod` 给了三条出路（见下一节真实文案）。
+
+### 理由三：口径统一，用户和上层代码只需要懂一套规则
+
+`rm`/`cp`/`mv` 一律返回 `Result`，读/写/stat 一律抛异常，Agent 边界用 `try-op` 统一转。这条线一松，每个模块就会自创一套&quot;失败返回 nil / 返回 false / 返回空字符串&quot;，最后没人知道失败长什么样。
+
+---
+
+## 5. 绕过 Sys 会发生什么
+
+图 2 下方那条红色虚线路，就是&quot;绕过&quot;：
+
+ CODE_0 
+
+具体代价四条：
+
+1. **路径校验没了**：`../..` 和符号链接都能直接读到你项目外的东西，`root` 形同虚设。
+2. **上限没了**：`slurp` 一个大文件就是一次内存赌博，REPL 会被 OOM 带走（连带丢掉整个会话状态）。
+3. **审计断了**：`Kernel` 那本&quot;每次操作一条&quot;的账本会出现空洞（`Kernel.rakumod:303` 是唯一写入点）。
+4. **错误形态分裂**：同一个&quot;文件不存在&quot;，这里抛异常、那里返回 `False`，上层没法统一处理。
+
+这就是为什么 `ADR-0001:124-126` 把话说成硬边界：`repl` 对象和快捷键**只许操作 REPL 自身状态，不允许直接读文件或启动进程**。
+
+---
+
+## 6. 在 REPL 里，你怎么感知到 Sys 的存在
+
+Sys 平时是透明的，你能感到它，基本都在它&quot;拦人&quot;的时候。
+
+### ① `open-data` 读大 CSV 被拦（你问的就是这个）
+
+完整链路：
+
+ CODE_1 
+
+真实报错长这样（`FS.rakumod` 里的原文模板）：
+
+ CODE_2 
+
+1 MiB ≈ 100 万字节。按一行 100 字节算，**大约一万行的 CSV 就会撞线**。这不是 bug，是设计：整份读进来是要吃内存的。
+
+出路三条，原文都给了：
+
+- `open-data` 时**显式授权** `:allow-external` → 走 DuckDB 外部读（`Data.rakumod:382-388`），路径**仍然**先过 `" xmlns="http://www.w3.org/1998/Math/MathML" display="inline"><mrow><mi>e</mi><mi>x</mi><mi>e</mi><mo>&#x0002C;</mo><mo>&#x0002A;</mo><mi>@</mi><mi>a</mi><mi>r</mi><mi>g</mi><mi>s</mi><mo stretchy="false">&#x00029;</mo><mi>`</mi><mi>（</mi><mi>`</mi><mi>S</mi><mi>y</mi><mi>s</mi><mo>&#x0002E;</mo><mi>r</mi><mi>a</mi><mi>k</mi><mi>u</mi><mi>m</mi><mi>o</mi><mi>d</mi><mi>:</mi><mn>309</mn><mi>`</mi><mi>）</mi><mi>—</mi><mi>—</mi><mi>第</mi><mi>一</mi><mi>个</mi><mi>参</mi><mi>数</mi><mi>是</mi><mi>可</mi><mi>执</mi><mi>行</mi><mi>文</mi><mi>件</mi><mi>名</mi><mi>，</mi><mi>后</mi><mi>面</mi><mi>是</mi><mi>参</mi><mi>数</mi><mi>数</mi><mi>组</mi><mi>。</mi><mo>&#x0002A;</mo><mo>&#x0002A;</mo><mi>没</mi><mi>有</mi><mi>s</mi><mi>h</mi><mi>e</mi><mi>l</mi><mi>l</mi><mi>字</mi><mi>符</mi><mi>串</mi><mi>，</mi><mi>也</mi><mi>就</mi><mi>没</mi><mi>有</mi><mi>s</mi><mi>h</mi><mi>e</mi><mi>l</mi><mi>l</mi><mi>解</mi><mi>释</mi><mi>器</mi><mi>参</mi><mi>与</mi><mo>&#x0002A;</mo><mo>&#x0002A;</mo><mi>。</mi><mi>`</mi><mi>F</mi><mi>S</mi><mo>&#x0002E;</mo><mi>r</mi><mi>a</mi><mi>k</mi><mi>u</mi><mi>m</mi><mi>o</mi><mi>d</mi><mi>:</mi><mn>9</mn><mi>`</mi><mi>的</mi><mi>注</mi><mi>释</mi><mi>写</mi><mi>得</mi><mi>更</mi><mi>硬</mi><mi>：</mi><mi>不</mi><mi>接</mi><mi>受</mi><mi>任</mi><mi>何</mi><mi>s</mi><mi>h</mi><mi>e</mi><mi>l</mi><mi>l</mi><mi>字</mi><mi>符</mi><mi>串</mi><mi>、</mi><mi>不</mi><mi>解</mi><mi>析</mi><mi>f</mi><mi>l</mi><mi>a</mi><mi>g</mi><mi>、</mi><mi>不</mi><mi>s</mi><mi>p</mi><mi>a</mi><mi>w</mi><mi>n</mi><mi>进</mi><mi>程</mi><mi>。</mi><mi>带</mi><mi>来</mi><mi>两</mi><mi>个</mi><mi>后</mi><mi>果</mi><mi>（</mi><mi>都</mi><mi>是</mi><mi>好</mi><mi>事</mi><mi>）</mi><mi>：</mi><mo>&#x02212;</mo><mi>你</mi><mi>在</mi><mi>命</mi><mi>令</mi><mi>里</mi><mi>写</mi><mi>`</mi><mo>&#x0002A;</mo><mi>`</mi><mi>不</mi><mi>会</mi><mi>突</mi><mi>然</mi><mi>被</mi><mi>s</mi><mi>h</mi><mi>e</mi><mi>l</mi><mi>l</mi><mi>展</mi><mi>开</mi><mi>成</mi><mi>文</mi><mi>件</mi><mi>列</mi><mi>表</mi><mi>；</mi><mi>管</mi><mi>道</mi><mi>也</mi><mi>得</mi><mi>显</mi><mi>式</mi><mi>写</mi><mi>，</mi><mi>不</mi><mi>会</mi><mi>被</mi><mi>偷</mi><mi>偷</mi><mi>塞</mi><mi>给</mi><mi>s</mi><mi>h</mi><mi>e</mi><mi>l</mi><mi>l</mi><mi>。</mi><mo>&#x02212;</mo><mi>没</mi><mi>有</mi><mi>"</mi><mi>字</mi><mi>符</mi><mi>串</mi><mi>拼</mi><mi>命</mi><mi>令</mi><mi>"</mi><mi>这</mi><mi>一</mi><mi>层</mi><mi>，</mi><mi>就</mi><mi>没</mi><mi>有</mi><mi>引</mi><mi>号</mi><mi>逃</mi><mi>逸</mi><mi>、</mi><mi>没</mi><mi>有</mi><mi>`</mi><mi>;</mi><mi>r</mi><mi>m</mi><mo>&#x02212;</mo><mi>r</mi><mi>f</mi><mi>`</mi><mi>注</mi><mi>入</mi><mi>。</mi><mo>&#x02212;</mo><mo>&#x02212;</mo><mo>&#x02212;</mo><mi>#</mi><mi>#</mi><mn>3</mn><mo>&#x0002E;</mo><mi>S</mi><mi>y</mi><mi>s</mi><mi>管</mi><mi>什</mi><mi>么</mi><mi>，</mi><mi>不</mi><mi>管</mi><mi>什</mi><mi>么</mi><mi>#</mi><mi>#</mi><mi>#</mi><mi>管</mi><mi>（</mi><mi>写</mi><mi>在</mi><mi>这</mi><mi>层</mi><mi>，</mi><mi>别</mi><mi>的</mi><mi>地</mi><mi>方</mi><mi>不</mi><mi>许</mi><mi>重</mi><mi>复</mi><mi>实</mi><mi>现</mi><mi>）</mi><mo stretchy="false">&#x0007C;</mo><mi>类</mi><mi>别</mi><mo stretchy="false">&#x0007C;</mo><mi>具</mi><mi>体</mi><mi>内</mi><mi>容</mi><mo stretchy="false">&#x0007C;</mo><mi>位</mi><mi>置</mi><mo stretchy="false">&#x0007C;</mo><mo stretchy="false">&#x0007C;</mo><mo>&#x02212;</mo><mo>&#x02212;</mo><mo>&#x02212;</mo><mo stretchy="false">&#x0007C;</mo><mo>&#x02212;</mo><mo>&#x02212;</mo><mo>&#x02212;</mo><mo stretchy="false">&#x0007C;</mo><mo>&#x02212;</mo><mo>&#x02212;</mo><mo>&#x02212;</mo><mo stretchy="false">&#x0007C;</mo><mo stretchy="false">&#x0007C;</mo><mi>路</mi><mi>径</mi><mi>安</mi><mi>全</mi><mo stretchy="false">&#x0007C;</mo><mi>归</mi><mi>一</mi><mi>化</mi><mo>&#x0002B;</mo><mi>r</mi><mi>o</mi><mi>o</mi><mi>t</mi><mi>边</mi><mi>界</mi><mi>校</mi><mi>验</mi><mo>&#x0002B;</mo><mi>符</mi><mi>号</mi><mi>链</mi><mi>接</mi><mi>跟</mi><mi>出</mi><mi>r</mi><mi>o</mi><mi>o</mi><mi>t</mi><mi>就</mi><mi>拒</mi><mo stretchy="false">&#x0007C;</mo><mi>`</mi><mi>S</mi><mi>y</mi><mi>s</mi><mo>&#x0002E;</mo><mi>r</mi><mi>a</mi><mi>k</mi><mi>u</mi><mi>m</mi><mi>o</mi><mi>d</mi><mi>:</mi><mn>129</mn><mo>&#x0002F;</mo><mn>155</mn><mo>&#x0002F;</mo><mn>175</mn><mo>&#x0002F;</mo><mn>219</mn><mi>`</mi><mo stretchy="false">&#x0007C;</mo><mo stretchy="false">&#x0007C;</mo><mi>文</mi><mi>件</mi><mi>操</mi><mi>作</mi><mo stretchy="false">&#x0007C;</mo><mi>r</mi><mi>e</mi><mi>a</mi><mi>d</mi><mo>&#x0002F;</mo><mi>r</mi><mi>e</mi><mi>a</mi><mi>d</mi><mo>&#x02212;</mo><mi>l</mi><mi>i</mi><mi>n</mi><mi>e</mi><mi>s</mi><mo>&#x0002F;</mo><mi>w</mi><mi>r</mi><mi>i</mi><mi>t</mi><mi>e</mi><mo>&#x0002F;</mo><mi>a</mi><mi>p</mi><mi>p</mi><mi>e</mi><mi>n</mi><mi>d</mi><mo>&#x0002F;</mo><mi>l</mi><mi>s</mi><mo>&#x0002F;</mo><mi>l</mi><mi>s</mi><mo>&#x02212;</mo><mi>t</mi><mi>a</mi><mi>b</mi><mi>l</mi><mi>e</mi><mo>&#x0002F;</mo><mi>s</mi><mi>t</mi><mi>a</mi><mi>t</mi><mo>&#x0002F;</mo><mi>c</mi><mi>p</mi><mo>&#x0002F;</mo><mi>m</mi><mi>v</mi><mo>&#x0002F;</mo><mi>m</mi><mi>k</mi><mi>d</mi><mi>i</mi><mi>r</mi><mo>&#x0002F;</mo><mi>g</mi><mi>l</mi><mi>o</mi><mi>b</mi><mo>&#x0002F;</mo><mi>r</mi><mi>m</mi><mo>&#x0002F;</mo><mi>w</mi><mi>i</mi><mi>t</mi><mi>h</mi><mo>&#x02212;</mo><mi>l</mi><mi>o</mi><mi>c</mi><mi>k</mi><mo>&#x0002F;</mo><mi>t</mi><mi>a</mi><mi>i</mi><mi>l</mi><mo>&#x02212;</mo><mi>f</mi><mi>o</mi><mi>l</mi><mi>l</mi><mi>o</mi><mi>w</mi><mo stretchy="false">&#x0007C;</mo><mi>`</mi><mi>S</mi><mi>y</mi><mi>s</mi><mo>&#x0002E;</mo><mi>r</mi><mi>a</mi><mi>k</mi><mi>u</mi><mi>m</mi><mi>o</mi><mi>d</mi><mi>:</mi><mn>276</mn><mo>&#x02212;</mo><mn>296</mn><mo>&#x0002C;</mo><mn>447</mn><mi>`</mi><mo stretchy="false">&#x0007C;</mo><mo stretchy="false">&#x0007C;</mo><mi>进</mi><mi>程</mi><mi>操</mi><mi>作</mi><mo stretchy="false">&#x0007C;</mo><mi>e</mi><mi>x</mi><mi>e</mi><mi>c</mi><mo>&#x0002F;</mo><mi>t</mi><mi>t</mi><mi>y</mi><mo>&#x02212;</mo><mi>e</mi><mi>x</mi><mi>e</mi><mi>c</mi><mo>&#x0002F;</mo><mi>b</mi><mi>g</mi><mo>&#x02212;</mo><mi>e</mi><mi>x</mi><mi>e</mi><mi>c</mi><mo>&#x0002F;</mo><mi>f</mi><mi>g</mi><mo>&#x0002F;</mo><mi>b</mi><mi>g</mi><mo>&#x0002F;</mo><mi>b</mi><mi>g</mi><mo>&#x02212;</mo><mi>j</mi><mi>o</mi><mi>b</mi><mi>s</mi><mo>&#x0002F;</mo><mi>p</mi><mi>t</mi><mi>y</mi><mo>&#x02212;</mo><mi>e</mi><mi>x</mi><mi>e</mi><mi>c</mi><mo>&#x0002F;</mo><mi>s</mi><mi>p</mi><mi>a</mi><mi>w</mi><mi>n</mi><mo>&#x0002F;</mo><mi>w</mi><mi>a</mi><mi>i</mi><mi>t</mi><mo>&#x0002F;</mo><mi>c</mi><mi>a</mi><mi>n</mi><mi>c</mi><mi>e</mi><mi>l</mi><mo>&#x0002F;</mo><mi>j</mi><mi>o</mi><mi>b</mi><mi>s</mi><mo stretchy="false">&#x0007C;</mo><mi>`</mi><mi>S</mi><mi>y</mi><mi>s</mi><mo>&#x0002E;</mo><mi>r</mi><mi>a</mi><mi>k</mi><mi>u</mi><mi>m</mi><mi>o</mi><mi>d</mi><mi>:</mi><mn>309</mn><mo>&#x02212;</mo><mn>442</mn><mi>`</mi><mo stretchy="false">&#x0007C;</mo><mo stretchy="false">&#x0007C;</mo><mi>会</mi><mi>话</mi><mi>环</mi><mi>境</mi><mo stretchy="false">&#x0007C;</mo><mi>c</mi><mi>w</mi><mi>d</mi><mi>、</mi><mi>e</mi><mi>n</mi><mi>v</mi><mi>读</mi><mi>写</mi><mi>、</mi><mi>c</mi><mi>d</mi><mo stretchy="false">&#x0007C;</mo><mi>`</mi><mi>S</mi><mi>y</mi><mi>s</mi><mo>&#x0002E;</mo><mi>r</mi><mi>a</mi><mi>k</mi><mi>u</mi><mi>m</mi><mi>o</mi><mi>d</mi><mi>:</mi><mn>237</mn><mo>&#x02212;</mo><mn>259</mn><mi>`</mi><mo stretchy="false">&#x0007C;</mo><mo stretchy="false">&#x0007C;</mo><mi>资</mi><mi>源</mi><mi>上</mi><mi>限</mi><mo stretchy="false">&#x0007C;</mo><mi>r</mi><mi>e</mi><mi>a</mi><mi>d</mi><mo>&#x0002F;</mo><mi>w</mi><mi>r</mi><mi>i</mi><mi>t</mi><mi>e</mi><mo>&#x0002F;</mo><mi>b</mi><mi>a</mi><mi>c</mi><mi>k</mi><mi>u</mi><mi>p</mi><mo>&#x0002F;</mo><mi>c</mi><mi>p</mi><mi>单</mi><mi>文</mi><mi>件</mi><mi>受</mi><mi>`</mi><mi>m</mi><mi>a</mi><mi>x</mi><mo>&#x02212;</mo><mi>b</mi><mi>y</mi><mi>t</mi><mi>e</mi><mi>s</mi><mi>`</mi><mi>；</mi><mi>l</mi><mi>s</mi><mi>递</mi><mi>归</mi><mo>&#x0002F;</mo><mi>r</mi><mi>m</mi><mo>&#x0002F;</mo><mi>c</mi><mi>p</mi><mo>&#x02212;</mo><mi>r</mi><mi>受</mi><mi>`</mi><mi>m</mi><mi>a</mi><mi>x</mi><mo>&#x02212;</mo><mi>e</mi><mi>n</mi><mi>t</mi><mi>r</mi><mi>i</mi><mi>e</mi><mi>s</mi><mi>`</mi><mo stretchy="false">&#x0007C;</mo><mi>`</mi><mi>F</mi><mi>S</mi><mo>&#x0002E;</mo><mi>r</mi><mi>a</mi><mi>k</mi><mi>u</mi><mi>m</mi><mi>o</mi><mi>d</mi><mi>:</mi><mn>15</mn><mo>&#x02212;</mo><mn>16</mn><mo>&#x0002C;</mo><mn>84</mn><mo>&#x0002C;</mo><mn>283</mn><mo>&#x0002C;</mo><mn>305</mn><mo>&#x0002C;</mo><mn>592</mn><mi>`</mi><mo stretchy="false">&#x0007C;</mo><mo stretchy="false">&#x0007C;</mo><mi>错</mi><mi>误</mi><mi>口</mi><mi>径</mi><mo stretchy="false">&#x0007C;</mo><mi>统</mi><mi>一</mi><mi>异</mi><mi>常</mi><mi>类</mi><mi>型</mi><mo>&#x0002B;</mo><mi>`</mi><mi>t</mi><mi>r</mi><mi>y</mi><mo>&#x02212;</mo><mi>o</mi><mi>p</mi><mi>`</mi><mi>转</mi><mi>`</mi><mi>R</mi><mi>e</mi><mi>s</mi><mi>u</mi><mi>l</mi><mi>t</mi><mi>`</mi><mo stretchy="false">&#x0007C;</mo><mi>`</mi><mi>S</mi><mi>y</mi><mi>s</mi><mo>&#x0002E;</mo><mi>r</mi><mi>a</mi><mi>k</mi><mi>u</mi><mi>m</mi><mi>o</mi><mi>d</mi><mi>:</mi><mn>262</mn><mi>`</mi><mi>、</mi><mi>`</mi><mi>R</mi><mi>e</mi><mi>s</mi><mi>u</mi><mi>l</mi><mi>t</mi><mo>&#x0002E;</mo><mi>r</mi><mi>a</mi><mi>k</mi><mi>u</mi><mi>m</mi><mi>o</mi><mi>d</mi><mi>`</mi><mo stretchy="false">&#x0007C;</mo><mi>#</mi><mi>#</mi><mi>#</mi><mi>不</mi><mi>管</mi><mi>（</mi><mi>这</mi><mi>些</mi><mi>是</mi><mi>别</mi><mi>人</mi><mi>的</mi><mi>活</mi><mi>，</mi><mi>硬</mi><mi>塞</mi><mi>给</mi><mi>它</mi><mi>反</mi><mi>而</mi><mi>乱</mi><mi>）</mi><mo stretchy="false">&#x0007C;</mo><mi>不</mi><mi>管</mi><mi>什</mi><mi>么</mi><mo stretchy="false">&#x0007C;</mo><mi>归</mi><mi>谁</mi><mo stretchy="false">&#x0007C;</mo><mo stretchy="false">&#x0007C;</mo><mo>&#x02212;</mo><mo>&#x02212;</mo><mo>&#x02212;</mo><mo stretchy="false">&#x0007C;</mo><mo>&#x02212;</mo><mo>&#x02212;</mo><mo>&#x02212;</mo><mo stretchy="false">&#x0007C;</mo><mo stretchy="false">&#x0007C;</mo><mi>语</mi><mi>法</mi><mi>怎</mi><mi>么</mi><mi>解</mi><mi>析</mi><mi>、</mi><mi>是</mi><mi>不</mi><mi>是</mi><mi>没</mi><mi>写</mi><mi>完</mi><mo stretchy="false">&#x0007C;</mo><mi>`</mi><mi>I</mi><mi>n</mi><mi>c</mi><mi>o</mi><mi>m</mi><mi>p</mi><mi>l</mi><mi>e</mi><mi>t</mi><mi>e</mi><mi>`</mi><mo>&#x0002B;</mo><mi>`</mi><mi>S</mi><mi>e</mi><mi>s</mi><mi>s</mi><mi>i</mi><mi>o</mi><mi>n</mi><mo>&#x0002E;</mo><mi>e</mi><mi>v</mi><mi>a</mi><mi>l</mi><mo>&#x02212;</mo><mi>l</mi><mi>i</mi><mi>n</mi><mi>e</mi><mi>`</mi><mi>（</mi><mi>L</mi><mn>1</mn><mi>）</mi><mo stretchy="false">&#x0007C;</mo><mo stretchy="false">&#x0007C;</mo><mi>输</mi><mi>出</mi><mi>长</mi><mi>什</mi><mi>么</mi><mi>样</mi><mi>、</mi><mi>要</mi><mi>不</mi><mi>要</mi><mi>分</mi><mi>页</mi><mo stretchy="false">&#x0007C;</mo><mi>`</mi><mi>D</mi><mi>i</mi><mi>s</mi><mi>p</mi><mi>l</mi><mi>a</mi><mi>y</mi><mi>`</mi><mo>&#x0002F;</mo><mi>`</mi><mi>R</mi><mi>e</mi><mi>s</mi><mi>u</mi><mi>l</mi><mi>t</mi><mi>:</mi><mi>:</mi><mi>R</mi><mi>e</mi><mi>n</mi><mi>d</mi><mi>e</mi><mi>r</mi><mi>e</mi><mi>r</mi><mi>`</mi><mi>（</mi><mi>L</mi><mn>4</mn><mi>）</mi><mo stretchy="false">&#x0007C;</mo><mo stretchy="false">&#x0007C;</mo><mi>用</mi><mi>D</mi><mi>u</mi><mi>c</mi><mi>k</mi><mi>D</mi><mi>B</mi><mi>还</mi><mi>是</mi><mi>S</mi><mi>Q</mi><mi>L</mi><mi>i</mi><mi>t</mi><mi>e</mi><mi>读</mi><mi>数</mi><mi>据</mi><mo stretchy="false">&#x0007C;</mo><mi>`</mi><mi>D</mi><mi>a</mi><mi>t</mi><mi>a</mi><mi>:</mi><mi>:</mi><mi>E</mi><mi>n</mi><mi>g</mi><mi>i</mi><mi>n</mi><mi>e</mi><mi>`</mi><mi>（</mi><mi>横</mi><mi>切</mi><mi>层</mi><mi>）</mi><mo stretchy="false">&#x0007C;</mo><mo stretchy="false">&#x0007C;</mo><mi>`</mi><mi>O</mi><mi>u</mi><mi>t</mi><mo stretchy="false">[</mo><mi>n</mi><mo stretchy="false">]</mo><mi>`</mi><mi>、</mi><mi>`</mi><mi>m</mi><mi>y</mi><mi>`</mi><mi>变</mi><mi>量</mi><mi>、</mi><mi>历</mi><mi>史</mi><mi>记</mi><mi>录</mi><mo stretchy="false">&#x0007C;</mo><mi>`</mi><mi>S</mi><mi>e</mi><mi>s</mi><mi>s</mi><mi>i</mi><mi>o</mi><mi>n</mi><mi>`</mi><mi>（</mi><mi>L</mi><mn>1</mn><mo>&#x0002F;</mo><mi>L</mi><mn>2</mn><mi>）</mi><mo stretchy="false">&#x0007C;</mo><mo stretchy="false">&#x0007C;</mo><mi>补</mi><mi>全</mi><mi>、</mi><mi>高</mi><mi>亮</mi><mi>、</mi><mi>键</mi><mi>位</mi><mo stretchy="false">&#x0007C;</mo><mi>L</mi><mn>5</mn><mi>那</mi><mi>堆</mi><mi>`</mi><mi>R</mi><mi>E</mi><mi>P</mi><mi>L</mi><mi>:</mi><mi>:</mi><mo>&#x0002A;</mo><mi>`</mi><mo stretchy="false">&#x0007C;</mo><mo stretchy="false">&#x0007C;</mo><mi>审</mi><mi>计</mi><mi>账</mi><mi>本</mi><mi>本</mi><mi>身</mi><mo stretchy="false">&#x0007C;</mo><mi>`</mi><mi>R</mi><mi>a</mi><mi>k</mi><mi>u</mi><mi>i</mi><mi>s</mi><mi>h</mi><mi>:</mi><mi>:</mi><mi>A</mi><mi>u</mi><mi>d</mi><mi>i</mi><mi>t</mi><mi>`</mi><mi>，</mi><mi>由</mi><mi>`</mi><mi>K</mi><mi>e</mi><mi>r</mi><mi>n</mi><mi>e</mi><mi>l</mi><mi>`</mi><mi>在</mi><mi>每</mi><mi>次</mi><mi>执</mi><mi>行</mi><mi>后</mi><mi>写</mi><mi>（</mi><mi>`</mi><mi>K</mi><mi>e</mi><mi>r</mi><mi>n</mi><mi>e</mi><mi>l</mi><mo>&#x0002E;</mo><mi>r</mi><mi>a</mi><mi>k</mi><mi>u</mi><mi>m</mi><mi>o</mi><mi>d</mi><mi>:</mi><mn>135</mn><mo>&#x02212;</mo><mn>146</mn><mo>&#x0002C;</mo><mn>303</mn><mi>`</mi><mi>）</mi><mo stretchy="false">&#x0007C;</mo><mo>&#x0002A;</mo><mo>&#x0002A;</mo><mi>一</mi><mi>句</mi><mi>诚</mi><mi>实</mi><mi>的</mi><mi>话</mi><mo>&#x0002A;</mo><mo>&#x0002A;</mo><mi>：</mi><mi>`</mi><mi>A</mi><mi>D</mi><mi>R</mi><mo>&#x02212;</mo><mn>0001</mn><mi>:</mi><mn>125</mn><mi>`</mi><mi>当</mi><mi>年</mi><mi>写</mi><mi>的</mi><mi>护</mi><mi>栏</mi><mi>是</mi><mi>"</mi><mi>r</mi><mi>o</mi><mi>o</mi><mi>t</mi><mo>&#x0002F;</mo><mi>a</mi><mi>l</mi><mi>l</mi><mi>o</mi><mi>w</mi><mi>l</mi><mi>i</mi><mi>s</mi><mi>t</mi><mo>&#x0002F;</mo><mi>审</mi><mi>计</mi><mi>"</mi><mi>三</mi><mi>件</mi><mi>套</mi><mi>，</mi><mi>但</mi><mo>&#x0002A;</mo><mo>&#x0002A;</mo><mi>今</mi><mi>天</mi><mi>仓</mi><mi>库</mi><mi>里</mi><mi>的</mi><mi>S</mi><mi>y</mi><mi>s</mi><mi>实</mi><mi>际</mi><mi>只</mi><mi>有</mi><mi>r</mi><mi>o</mi><mi>o</mi><mi>t</mi><mi>校</mi><mi>验</mi><mo>&#x0002B;</mo><mi>上</mi><mi>限</mi><mo>&#x0002B;</mo><mi>统</mi><mi>一</mi><mi>错</mi><mi>误</mi><mo>&#x0002A;</mo><mo>&#x0002A;</mo><mi>，</mi><mi>`</mi><mi>S</mi><mi>a</mi><mi>n</mi><mi>d</mi><mi>b</mi><mi>o</mi><mi>x</mi><mi>`</mi><mi>模</mi><mi>块</mi><mi>在</mi><mn>0.81</mn><mi>.0</mi><mi>就</mi><mi>随</mi><mi>A</mi><mi>g</mi><mi>e</mi><mi>n</mi><mi>t</mi><mi>线</mi><mi>删</mi><mi>掉</mi><mi>了</mi><mi>（</mi><mi>`</mi><mi>A</mi><mi>u</mi><mi>d</mi><mi>i</mi><mi>t</mi><mo>&#x0002E;</mo><mi>r</mi><mi>a</mi><mi>k</mi><mi>u</mi><mi>m</mi><mi>o</mi><mi>d</mi><mi>:</mi><mn>6</mn><mi>`</mi><mi>、</mi><mi>`</mi><mi>R</mi><mi>e</mi><mi>s</mi><mi>u</mi><mi>l</mi><mi>t</mi><mo>&#x0002E;</mo><mi>r</mi><mi>a</mi><mi>k</mi><mi>u</mi><mi>m</mi><mi>o</mi><mi>d</mi><mi>:</mi><mn>24</mn><mi>`</mi><mi>有</mi><mi>明</mi><mi>确</mi><mi>记</mi><mi>录</mi><mi>）</mi><mi>。</mi><mi>所</mi><mi>以</mi><mi>别</mi><mi>把</mi><mi>"</mi><mi>a</mi><mi>l</mi><mi>l</mi><mi>o</mi><mi>w</mi><mi>l</mi><mi>i</mi><mi>s</mi><mi>t</mi><mi>"</mi><mi>当</mi><mi>成</mi><mi>现</mi><mi>在</mi><mi>的</mi><mi>功</mi><mi>能</mi><mi>。</mi><mo>&#x02212;</mo><mo>&#x02212;</mo><mo>&#x02212;</mo><mi>#</mi><mi>#</mi><mn>4</mn><mo>&#x0002E;</mo><mi>为</mi><mi>什</mi><mi>么</mi><mi>所</mi><mi>有</mi><mi>文</mi><mi>件</mi><mo>&#x0002F;</mo><mi>进</mi><mi>程</mi><mi>操</mi><mi>作</mi><mi>必</mi><mi>须</mi><mi>过</mi><mi>它</mi><mi>#</mi><mi>#</mi><mi>#</mi><mi>理</mi><mi>由</mi><mi>一</mi><mi>：</mi><mi>路</mi><mi>径</mi><mi>不</mi><mi>归</mi><mi>一</mi><mi>化</mi><mi>，</mi><mi>`</mi><mo>&#x0002E;</mo><mo>&#x0002E;</mo><mi>`</mi><mi>和</mi><mi>符</mi><mi>号</mi><mi>链</mi><mi>接</mi><mi>就</mi><mi>是</mi><mi>现</mi><mi>成</mi><mi>的</mi><mi>后</mi><mi>门</mi><mi>`</mi><mi>r</mi><mi>e</mi><mi>s</mi><mi>o</mi><mi>l</mi><mi>v</mi><mi>e</mi><mo stretchy="false">&#x00028;</mo><mo stretchy="false">&#x00029;</mo><mi>`</mi><mi>干</mi><mi>的</mi><mi>事</mi><mi>：</mi><mi>先</mi><mi>词</mi><mi>法</mi><mi>归</mi><mi>一</mi><mi>化</mi><mi>，</mi><mi>再</mi><mi>逐</mi><mi>级</mi><mi>`</mi><mi>c</mi><mi>a</mi><mi>n</mi><mi>o</mi><mi>n</mi><mi>i</mi><mi>c</mi><mi>a</mi><mi>l</mi><mi>`</mi><mi>（</mi><mi>跟</mi><mi>符</mi><mi>号</mi><mi>链</mi><mi>接</mi><mi>）</mi><mi>，</mi><mi>最</mi><mi>后</mi><mi>`</mi><mo>&#x00021;</mo><mi>a</mi><mi>s</mi><mi>s</mi><mi>e</mi><mi>r</mi><mi>t</mi><mo>&#x02212;</mo><mi>i</mi><mi>n</mi><mo>&#x02212;</mo><mi>r</mi><mi>o</mi><mi>o</mi><mi>t</mi><mi>`</mi><mi>比</mi><mi>对</mi><mi>。</mi><mi>W</mi><mi>i</mi><mi>n</mi><mi>d</mi><mi>o</mi><mi>w</mi><mi>s</mi><mi>上</mi><mi>还</mi><mi>专</mi><mi>门</mi><mi>补</mi><mi>了</mi><mi>一</mi><mi>刀</mi><mi>—</mi><mi>—</mi><mi>`</mi><mo>&#x00021;</mo><mi>a</mi><mi>s</mi><mi>s</mi><mi>e</mi><mi>r</mi><mi>t</mi><mo>&#x02212;</mo><mi>l</mi><mi>i</mi><mi>n</mi><mi>k</mi><mi>s</mi><mo>&#x02212;</mo><mi>i</mi><mi>n</mi><mo>&#x02212;</mo><mi>r</mi><mi>o</mi><mi>o</mi><mi>t</mi><mi>`</mi><mi>（</mi><mi>`</mi><mi>S</mi><mi>y</mi><mi>s</mi><mo>&#x0002E;</mo><mi>r</mi><mi>a</mi><mi>k</mi><mi>u</mi><mi>m</mi><mi>o</mi><mi>d</mi><mi>:</mi><mn>175</mn><mi>`</mi><mi>）</mi><mi>，</mi><mi>因</mi><mi>为</mi><mi>R</mi><mi>a</mi><mi>k</mi><mi>u</mi><mi>d</mi><mi>o</mi><mi>在</mi><mi>W</mi><mi>i</mi><mi>n</mi><mi>d</mi><mi>o</mi><mi>w</mi><mi>s</mi><mi>上</mi><mi>`</mi><mi>I</mi><mi>O</mi><mi>:</mi><mi>:</mi><mi>P</mi><mi>a</mi><mi>t</mi><mi>h</mi><mo>&#x0002E;</mo><mi>r</mi><mi>e</mi><mi>s</mi><mi>o</mi><mi>l</mi><mi>v</mi><mi>e</mi><mi>`</mi><mo>&#x0002A;</mo><mo>&#x0002A;</mo><mi>不</mi><mi>跟</mi><mi>随</mi><mi>文</mi><mi>件</mi><mi>类</mi><mi>型</mi><mi>的</mi><mi>符</mi><mi>号</mi><mi>链</mi><mi>接</mi><mo>&#x0002A;</mo><mo>&#x0002A;</mo><mi>，</mi><mi>但</mi><mi>操</mi><mi>作</mi><mi>系</mi><mi>统</mi><mi>`</mi><mi>o</mi><mi>p</mi><mi>e</mi><mi>n</mi><mi>`</mi><mi>会</mi><mi>跟</mi><mi>。</mi><mi>所</mi><mi>以</mi><mi>不</mi><mi>补</mi><mi>这</mi><mi>一</mi><mi>刀</mi><mi>，</mi><mi>就</mi><mi>能</mi><mi>拿</mi><mi>一</mi><mi>个</mi><mi>指</mi><mi>向</mi><mi>r</mi><mi>o</mi><mi>o</mi><mi>t</mi><mi>外</mi><mi>的</mi><mi>符</mi><mi>号</mi><mi>链</mi><mi>接</mi><mi>把</mi><mi>整</mi><mi>个</mi><mi>沙</mi><mi>箱</mi><mi>绕</mi><mi>过</mi><mi>去</mi><mi>。</mi><mi>这</mi><mi>段</mi><mi>逻</mi><mi>辑</mi><mi>写</mi><mi>在</mi><mi>S</mi><mi>y</mi><mi>s</mi><mi>里</mi><mi>，</mi><mi>所</mi><mi>有</mi><mi>调</mi><mi>用</mi><mi>方</mi><mi>自</mi><mi>动</mi><mi>受</mi><mi>益</mi><mi>；</mi><mi>写</mi><mi>在</mi><mi>别</mi><mi>处</mi><mi>，</mi><mi>就</mi><mi>会</mi><mi>有</mi><mi>第</mi><mi>二</mi><mi>个</mi><mi>、</mi><mi>第</mi><mi>三</mi><mi>个</mi><mi>版</mi><mi>本</mi><mi>，</mi><mi>迟</mi><mi>早</mi><mi>有</mi><mi>一</mi><mi>个</mi><mi>忘</mi><mi>了</mi><mi>补</mi><mi>。</mi><mi>#</mi><mi>#</mi><mi>#</mi><mi>理</mi><mi>由</mi><mi>二</mi><mi>：</mi><mi>没</mi><mi>有</mi><mi>上</mi><mi>限</mi><mi>，</mi><mi>一</mi><mi>个</mi><mn>2</mn><mi>G</mi><mi>的</mi><mi>日</mi><mi>志</mi><mi>就</mi><mi>能</mi><mi>把</mi><mi>R</mi><mi>E</mi><mi>P</mi><mi>L</mi><mi>干</mi><mi>死</mi><mi>`</mi><mi>r</mi><mi>e</mi><mi>a</mi><mi>d</mi><mi>`</mi><mi>会</mi><mi>把</mi><mi>整</mi><mi>个</mi><mi>文</mi><mi>件</mi><mi>读</mi><mi>进</mi><mi>内</mi><mi>存</mi><mi>（</mi><mi>s</mi><mi>l</mi><mi>u</mi><mi>r</mi><mi>p</mi><mi>）</mi><mi>。</mi><mn>1</mn><mi>M</mi><mi>i</mi><mi>B</mi><mi>这</mi><mi>个</mi><mi>数</mi><mi>不</mi><mi>是</mi><mi>随</mi><mi>便</mi><mi>定</mi><mi>的</mi><mi>：</mi><mi>它</mi><mi>是</mi><mi>`</mi><mi>A</mi><mi>D</mi><mi>R</mi><mo>&#x02212;</mo><mn>0001</mn><mi>:</mi><mn>155</mn><mi>`</mi><mi>和</mi><mi>`</mi><mi>S</mi><mi>P</mi><mi>E</mi><mi>C</mi><mi>V</mi><mo>&#x02212;</mo><mn>271</mn><mi>`</mi><mi>的</mi><mi>口</mi><mi>径</mi><mi>—</mi><mi>—</mi><mo>&#x0002A;</mo><mo>&#x0002A;</mo><mi>宁</mi><mi>可</mi><mi>在</mi><mi>门</mi><mi>口</mi><mi>明</mi><mi>确</mi><mi>拒</mi><mi>绝</mi><mi>，</mi><mi>也</mi><mi>不</mi><mi>静</mi><mi>默</mi><mi>截</mi><mi>断</mi><mo>&#x0002A;</mo><mo>&#x0002A;</mo><mi>。</mi><mi>静</mi><mi>默</mi><mi>截</mi><mi>断</mi><mi>更</mi><mi>坏</mi><mi>：</mi><mi>你</mi><mi>拿</mi><mi>到</mi><mi>半</mi><mi>份</mi><mi>数</mi><mi>据</mi><mi>，</mi><mi>还</mi><mi>以</mi><mi>为</mi><mi>是</mi><mi>真</mi><mi>的</mi><mi>。</mi><mi>而</mi><mi>且</mi><mi>报</mi><mi>错</mi><mi>不</mi><mi>是</mi><mi>甩</mi><mi>一</mi><mi>句</mi><mi>"</mi><mi>超</mi><mi>限</mi><mi>"</mi><mi>就</mi><mi>完</mi><mi>事</mi><mi>，</mi><mi>`</mi><mi>F</mi><mi>S</mi><mo>&#x0002E;</mo><mi>r</mi><mi>a</mi><mi>k</mi><mi>u</mi><mi>m</mi><mi>o</mi><mi>d</mi><mi>`</mi><mi>给</mi><mi>了</mi><mi>三</mi><mi>条</mi><mi>出</mi><mi>路</mi><mi>（</mi><mi>见</mi><mi>下</mi><mi>一</mi><mi>节</mi><mi>真</mi><mi>实</mi><mi>文</mi><mi>案</mi><mi>）</mi><mi>。</mi><mi>#</mi><mi>#</mi><mi>#</mi><mi>理</mi><mi>由</mi><mi>三</mi><mi>：</mi><mi>口</mi><mi>径</mi><mi>统</mi><mi>一</mi><mi>，</mi><mi>用</mi><mi>户</mi><mi>和</mi><mi>上</mi><mi>层</mi><mi>代</mi><mi>码</mi><mi>只</mi><mi>需</mi><mi>要</mi><mi>懂</mi><mi>一</mi><mi>套</mi><mi>规</mi><mi>则</mi><mi>`</mi><mi>r</mi><mi>m</mi><mi>`</mi><mo>&#x0002F;</mo><mi>`</mi><mi>c</mi><mi>p</mi><mi>`</mi><mo>&#x0002F;</mo><mi>`</mi><mi>m</mi><mi>v</mi><mi>`</mi><mi>一</mi><mi>律</mi><mi>返</mi><mi>回</mi><mi>`</mi><mi>R</mi><mi>e</mi><mi>s</mi><mi>u</mi><mi>l</mi><mi>t</mi><mi>`</mi><mi>，</mi><mi>读</mi><mo>&#x0002F;</mo><mi>写</mi><mo>&#x0002F;</mo><mi>s</mi><mi>t</mi><mi>a</mi><mi>t</mi><mi>一</mi><mi>律</mi><mi>抛</mi><mi>异</mi><mi>常</mi><mi>，</mi><mi>A</mi><mi>g</mi><mi>e</mi><mi>n</mi><mi>t</mi><mi>边</mi><mi>界</mi><mi>用</mi><mi>`</mi><mi>t</mi><mi>r</mi><mi>y</mi><mo>&#x02212;</mo><mi>o</mi><mi>p</mi><mi>`</mi><mi>统</mi><mi>一</mi><mi>转</mi><mi>。</mi><mi>这</mi><mi>条</mi><mi>线</mi><mi>一</mi><mi>松</mi><mi>，</mi><mi>每</mi><mi>个</mi><mi>模</mi><mi>块</mi><mi>就</mi><mi>会</mi><mi>自</mi><mi>创</mi><mi>一</mi><mi>套</mi><mi>"</mi><mi>失</mi><mi>败</mi><mi>返</mi><mi>回</mi><mi>n</mi><mi>i</mi><mi>l</mi><mo>&#x0002F;</mo><mi>返</mi><mi>回</mi><mi>f</mi><mi>a</mi><mi>l</mi><mi>s</mi><mi>e</mi><mo>&#x0002F;</mo><mi>返</mi><mi>回</mi><mi>空</mi><mi>字</mi><mi>符</mi><mi>串</mi><mi>"</mi><mi>，</mi><mi>最</mi><mi>后</mi><mi>没</mi><mi>人</mi><mi>知</mi><mi>道</mi><mi>失</mi><mi>败</mi><mi>长</mi><mi>什</mi><mi>么</mi><mi>样</mi><mi>。</mi><mo>&#x02212;</mo><mo>&#x02212;</mo><mo>&#x02212;</mo><mi>#</mi><mi>#</mi><mn>5</mn><mo>&#x0002E;</mo><mi>绕</mi><mi>过</mi><mi>S</mi><mi>y</mi><mi>s</mi><mi>会</mi><mi>发</mi><mi>生</mi><mi>什</mi><mi>么</mi><mi>图</mi><mn>2</mn><mi>下</mi><mi>方</mi><mi>那</mi><mi>条</mi><mi>红</mi><mi>色</mi><mi>虚</mi><mi>线</mi><mi>路</mi><mi>，</mi><mi>就</mi><mi>是</mi><mi>"</mi><mi>绕</mi><mi>过</mi><mi>"</mi><mi>：</mi><mi> </mi><mi>C</mi><mi>O</mi><mi>D</mi><msub><mi>E</mi><mn>0</mn></msub><mi> </mi><mi>具</mi><mi>体</mi><mi>代</mi><mi>价</mi><mi>四</mi><mi>条</mi><mi>：</mi><mn>1</mn><mo>&#x0002E;</mo><mo>&#x0002A;</mo><mo>&#x0002A;</mo><mi>路</mi><mi>径</mi><mi>校</mi><mi>验</mi><mi>没</mi><mi>了</mi><mo>&#x0002A;</mo><mo>&#x0002A;</mo><mi>：</mi><mi>`</mi><mo>&#x0002E;</mo><mo>&#x0002E;</mo><mo>&#x0002F;</mo><mo>&#x0002E;</mo><mo>&#x0002E;</mo><mi>`</mi><mi>和</mi><mi>符</mi><mi>号</mi><mi>链</mi><mi>接</mi><mi>都</mi><mi>能</mi><mi>直</mi><mi>接</mi><mi>读</mi><mi>到</mi><mi>你</mi><mi>项</mi><mi>目</mi><mi>外</mi><mi>的</mi><mi>东</mi><mi>西</mi><mi>，</mi><mi>`</mi><mi>r</mi><mi>o</mi><mi>o</mi><mi>t</mi><mi>`</mi><mi>形</mi><mi>同</mi><mi>虚</mi><mi>设</mi><mi>。</mi><mn>2</mn><mo>&#x0002E;</mo><mo>&#x0002A;</mo><mo>&#x0002A;</mo><mi>上</mi><mi>限</mi><mi>没</mi><mi>了</mi><mo>&#x0002A;</mo><mo>&#x0002A;</mo><mi>：</mi><mi>`</mi><mi>s</mi><mi>l</mi><mi>u</mi><mi>r</mi><mi>p</mi><mi>`</mi><mi>一</mi><mi>个</mi><mi>大</mi><mi>文</mi><mi>件</mi><mi>就</mi><mi>是</mi><mi>一</mi><mi>次</mi><mi>内</mi><mi>存</mi><mi>赌</mi><mi>博</mi><mi>，</mi><mi>R</mi><mi>E</mi><mi>P</mi><mi>L</mi><mi>会</mi><mi>被</mi><mi>O</mi><mi>O</mi><mi>M</mi><mi>带</mi><mi>走</mi><mi>（</mi><mi>连</mi><mi>带</mi><mi>丢</mi><mi>掉</mi><mi>整</mi><mi>个</mi><mi>会</mi><mi>话</mi><mi>状</mi><mi>态</mi><mi>）</mi><mi>。</mi><mn>3</mn><mo>&#x0002E;</mo><mo>&#x0002A;</mo><mo>&#x0002A;</mo><mi>审</mi><mi>计</mi><mi>断</mi><mi>了</mi><mo>&#x0002A;</mo><mo>&#x0002A;</mo><mi>：</mi><mi>`</mi><mi>K</mi><mi>e</mi><mi>r</mi><mi>n</mi><mi>e</mi><mi>l</mi><mi>`</mi><mi>那</mi><mi>本</mi><mi>"</mi><mi>每</mi><mi>次</mi><mi>操</mi><mi>作</mi><mi>一</mi><mi>条</mi><mi>"</mi><mi>的</mi><mi>账</mi><mi>本</mi><mi>会</mi><mi>出</mi><mi>现</mi><mi>空</mi><mi>洞</mi><mi>（</mi><mi>`</mi><mi>K</mi><mi>e</mi><mi>r</mi><mi>n</mi><mi>e</mi><mi>l</mi><mo>&#x0002E;</mo><mi>r</mi><mi>a</mi><mi>k</mi><mi>u</mi><mi>m</mi><mi>o</mi><mi>d</mi><mi>:</mi><mn>303</mn><mi>`</mi><mi>是</mi><mi>唯</mi><mi>一</mi><mi>写</mi><mi>入</mi><mi>点</mi><mi>）</mi><mi>。</mi><mn>4</mn><mo>&#x0002E;</mo><mo>&#x0002A;</mo><mo>&#x0002A;</mo><mi>错</mi><mi>误</mi><mi>形</mi><mi>态</mi><mi>分</mi><mi>裂</mi><mo>&#x0002A;</mo><mo>&#x0002A;</mo><mi>：</mi><mi>同</mi><mi>一</mi><mi>个</mi><mi>"</mi><mi>文</mi><mi>件</mi><mi>不</mi><mi>存</mi><mi>在</mi><mi>"</mi><mi>，</mi><mi>这</mi><mi>里</mi><mi>抛</mi><mi>异</mi><mi>常</mi><mi>、</mi><mi>那</mi><mi>里</mi><mi>返</mi><mi>回</mi><mi>`</mi><mi>F</mi><mi>a</mi><mi>l</mi><mi>s</mi><mi>e</mi><mi>`</mi><mi>，</mi><mi>上</mi><mi>层</mi><mi>没</mi><mi>法</mi><mi>统</mi><mi>一</mi><mi>处</mi><mi>理</mi><mi>。</mi><mi>这</mi><mi>就</mi><mi>是</mi><mi>为</mi><mi>什</mi><mi>么</mi><mi>`</mi><mi>A</mi><mi>D</mi><mi>R</mi><mo>&#x02212;</mo><mn>0001</mn><mi>:</mi><mn>124</mn><mo>&#x02212;</mo><mn>126</mn><mi>`</mi><mi>把</mi><mi>话</mi><mi>说</mi><mi>成</mi><mi>硬</mi><mi>边</mi><mi>界</mi><mi>：</mi><mi>`</mi><mi>r</mi><mi>e</mi><mi>p</mi><mi>l</mi><mi>`</mi><mi>对</mi><mi>象</mi><mi>和</mi><mi>快</mi><mi>捷</mi><mi>键</mi><mo>&#x0002A;</mo><mo>&#x0002A;</mo><mi>只</mi><mi>许</mi><mi>操</mi><mi>作</mi><mi>R</mi><mi>E</mi><mi>P</mi><mi>L</mi><mi>自</mi><mi>身</mi><mi>状</mi><mi>态</mi><mi>，</mi><mi>不</mi><mi>允</mi><mi>许</mi><mi>直</mi><mi>接</mi><mi>读</mi><mi>文</mi><mi>件</mi><mi>或</mi><mi>启</mi><mi>动</mi><mi>进</mi><mi>程</mi><mo>&#x0002A;</mo><mo>&#x0002A;</mo><mi>。</mi><mo>&#x02212;</mo><mo>&#x02212;</mo><mo>&#x02212;</mo><mi>#</mi><mi>#</mi><mn>6</mn><mo>&#x0002E;</mo><mi>在</mi><mi>R</mi><mi>E</mi><mi>P</mi><mi>L</mi><mi>里</mi><mi>，</mi><mi>你</mi><mi>怎</mi><mi>么</mi><mi>感</mi><mi>知</mi><mi>到</mi><mi>S</mi><mi>y</mi><mi>s</mi><mi>的</mi><mi>存</mi><mi>在</mi><mi>S</mi><mi>y</mi><mi>s</mi><mi>平</mi><mi>时</mi><mi>是</mi><mi>透</mi><mi>明</mi><mi>的</mi><mi>，</mi><mi>你</mi><mi>能</mi><mi>感</mi><mi>到</mi><mi>它</mi><mi>，</mi><mi>基</mi><mi>本</mi><mi>都</mi><mi>在</mi><mi>它</mi><mi>"</mi><mi>拦</mi><mi>人</mi><mi>"</mi><mi>的</mi><mi>时</mi><mi>候</mi><mi>。</mi><mi>#</mi><mi>#</mi><mi>#</mi><mi>①</mi><mi>`</mi><mi>o</mi><mi>p</mi><mi>e</mi><mi>n</mi><mo>&#x02212;</mo><mi>d</mi><mi>a</mi><mi>t</mi><mi>a</mi><mi>`</mi><mi>读</mi><mi>大</mi><mi>C</mi><mi>S</mi><mi>V</mi><mi>被</mi><mi>拦</mi><mi>（</mi><mi>你</mi><mi>问</mi><mi>的</mi><mi>就</mi><mi>是</mi><mi>这</mi><mi>个</mi><mi>）</mi><mi>完</mi><mi>整</mi><mi>链</mi><mi>路</mi><mi>：</mi><mi> </mi><mi>C</mi><mi>O</mi><mi>D</mi><msub><mi>E</mi><mn>1</mn></msub><mi> </mi><mi>真</mi><mi>实</mi><mi>报</mi><mi>错</mi><mi>长</mi><mi>这</mi><mi>样</mi><mi>（</mi><mi>`</mi><mi>F</mi><mi>S</mi><mo>&#x0002E;</mo><mi>r</mi><mi>a</mi><mi>k</mi><mi>u</mi><mi>m</mi><mi>o</mi><mi>d</mi><mi>`</mi><mi>里</mi><mi>的</mi><mi>原</mi><mi>文</mi><mi>模</mi><mi>板</mi><mi>）</mi><mi>：</mi><mi> </mi><mi>C</mi><mi>O</mi><mi>D</mi><msub><mi>E</mi><mn>2</mn></msub><mi> </mi><mn>1</mn><mi>M</mi><mi>i</mi><mi>B</mi><mi>≈</mi><mn>100</mn><mi>万</mi><mi>字</mi><mi>节</mi><mi>。</mi><mi>按</mi><mi>一</mi><mi>行</mi><mn>100</mn><mi>字</mi><mi>节</mi><mi>算</mi><mi>，</mi><mo>&#x0002A;</mo><mo>&#x0002A;</mo><mi>大</mi><mi>约</mi><mi>一</mi><mi>万</mi><mi>行</mi><mi>的</mi><mi>C</mi><mi>S</mi><mi>V</mi><mi>就</mi><mi>会</mi><mi>撞</mi><mi>线</mi><mo>&#x0002A;</mo><mo>&#x0002A;</mo><mi>。</mi><mi>这</mi><mi>不</mi><mi>是</mi><mi>b</mi><mi>u</mi><mi>g</mi><mi>，</mi><mi>是</mi><mi>设</mi><mi>计</mi><mi>：</mi><mi>整</mi><mi>份</mi><mi>读</mi><mi>进</mi><mi>来</mi><mi>是</mi><mi>要</mi><mi>吃</mi><mi>内</mi><mi>存</mi><mi>的</mi><mi>。</mi><mi>出</mi><mi>路</mi><mi>三</mi><mi>条</mi><mi>，</mi><mi>原</mi><mi>文</mi><mi>都</mi><mi>给</mi><mi>了</mi><mi>：</mi><mo>&#x02212;</mo><mi>`</mi><mi>o</mi><mi>p</mi><mi>e</mi><mi>n</mi><mo>&#x02212;</mo><mi>d</mi><mi>a</mi><mi>t</mi><mi>a</mi><mi>`</mi><mi>时</mi><mo>&#x0002A;</mo><mo>&#x0002A;</mo><mi>显</mi><mi>式</mi><mi>授</mi><mi>权</mi><mo>&#x0002A;</mo><mo>&#x0002A;</mo><mi>`</mi><mi>:</mi><mi>a</mi><mi>l</mi><mi>l</mi><mi>o</mi><mi>w</mi><mo>&#x02212;</mo><mi>e</mi><mi>x</mi><mi>t</mi><mi>e</mi><mi>r</mi><mi>n</mi><mi>a</mi><mi>l</mi><mi>`</mi><mi>→</mi><mi>走</mi><mi>D</mi><mi>u</mi><mi>c</mi><mi>k</mi><mi>D</mi><mi>B</mi><mi>外</mi><mi>部</mi><mi>读</mi><mi>（</mi><mi>`</mi><mi>D</mi><mi>a</mi><mi>t</mi><mi>a</mi><mo>&#x0002E;</mo><mi>r</mi><mi>a</mi><mi>k</mi><mi>u</mi><mi>m</mi><mi>o</mi><mi>d</mi><mi>:</mi><mn>382</mn><mo>&#x02212;</mo><mn>388</mn><mi>`</mi><mi>）</mi><mi>，</mi><mi>路</mi><mi>径</mi><mo>&#x0002A;</mo><mo>&#x0002A;</mo><mi>仍</mi><mi>然</mi><mo>&#x0002A;</mo><mo>&#x0002A;</mo><mi>先</mi><mi>过</mi><mi>`</mi></mrow></math>sys.resolve</code>（<code>:383</code>），而且这个开关<strong>不在 Agent 白名单里</strong>（<code>:381</code> 注释写明）。<br />
+- 换成按行读：<code>read-lines</code> / <code>head -n</code> / <code>tail -n</code>。<br />
+- 真要整份读：<code>read(..., :max-bytes(N))</code> 自己把上限抬高，内存自己担。</p>
+<blockquote>
+<p>顺带一个<strong>已知缺口</strong>（来自之前那份核查报告）：<code>Data.rakumod:386-387</code> 调 <code>read-csv</code>/<code>read-parquet</code> 时<strong>没传 <code>:max-rows</code></strong>，也就是说走 DuckDB 这条路时行数上限没下推。行数上限目前只在 <code>Display(max-rows 200)</code>、<code>Engine(LIMIT 下推)</code>、<code>Scan(SCAN-MAX-ROWS 50000)</code> 三处存在。</p>
+</blockquote>
+<h3 id="2-read-headtailstream">② <code>read</code> 大文件被拦，但 <code>head</code>/<code>tail</code>/<code>stream</code> 能读</h3>
+<p><code>read-lines</code> 是<strong>刻意豁免</strong> <code>max-bytes</code> 的（<code>FS.rakumod:145-151</code>）：它按行流式读，只读你要的那几行。所以同一个文件，"整份读"不行、"看前 20 行"可以——这个差别就是 Sys 在按"内存风险"而不是按"文件大小"做判断。</p>
+<h3 id="3-ls">③ <code>ls</code> 一个巨型目录被拦</h3>
+<p><code>max-entries = 100 000</code>（<code>FS.rakumod:16</code>）管三处：<code>ls</code> 递归（<code>:427</code>）、<code>rm</code>（<code>:528</code>）、<code>cp -r</code> 预检（<code>:561</code>）。<code>rm</code> 和 <code>cp -r</code> 是<strong>先预检再动手</strong>——不会删了一半才报错。</p>
+<h3 id="4">④ 想读项目外的路径，直接被拒</h3>
+<div class="codehilite"><pre><span></span><code>路径越出 root: /etc/passwd (root=/home/you/rakuish)
+</code></pre></div>
+
+<p>类型是 <code>X::Rakuish::Bound</code>（<code>Sys.rakumod:155</code>）。注意它对比的是<strong>归一化之后</strong>的路径，所以写 <code>../..</code> 没用。</p>
+<h3 id="5-cd">⑤ <code>cd</code> 之后相对路径跟着走，但外面的终端没动</h3>
+<p><code>cd</code> 只改 Sys 对象上的 <code>cwd</code>（<code>Sys.rakumod:237</code>）。宿主进程没有 <code>chdir</code>（<code>ADR-0001:50</code>）。所以你退出 Rakuish，shell 的 <code>pwd</code> 还是原来的位置。</p>
+<h3 id="6">⑥ 参数里的 <code>*</code> 不会自己展开</h3>
+<p>因为进程层只接 <code>exe + argv</code>，没有 shell 参与。这一点在写脚本时最明显：想要通配符就自己 <code>glob</code>，想要管道就显式串。</p>
+<hr />
+<h2 id="7">7. 几个常见误解</h2>
+<p><strong>Q：Sys 是不是就是把 Raku 的 <code>IO::Path</code> 包了一层？</strong><br />
+不完全是。<code>IO::Path</code> 只解决"怎么表示一个路径"，Sys 解决"这个路径<strong>准不准</strong>用、用起来<strong>有没有上限</strong>、失败<strong>长什么样</strong>"。它是策略层，不是 API 层。</p>
+<p><strong>Q：既然 Sys 这么严格，为什么不让大家直接调 <code>IO::Path</code>、跑得更快？</strong><br />
+因为那些"严格"是<strong>唯一一份</strong>。放开之后，每个模块要各自实现 root 校验、各自定上限、各自处理符号链接——Windows 那个符号链接的坑（<code>Sys.rakumod:171-175</code>）就得每个调用方自己踩一遍。</p>
+<p><strong>Q：上限不能干脆去掉吗？</strong><br />
+能按次调高（<code>:max-bytes(N)</code>），不能全局默认去掉。默认值是给"手滑读到 2G 日志"这种情况兜底的。</p>
+<p><strong>Q：Data 层不是也自己读文件吗？算绕过吗？</strong><br />
+不算。它读之前先 <code><math data-latex="sys.resolve`（`Data.rakumod:383/403/459/484/505`、`Stream.rakumod:784`），路径校验这一步没跳过；跳过的只是&quot;用哪个引擎读&quot;这个实现选择。
+
+---
+
+## 8. 证据索引
+
+| 结论 | 出处 |
+|---|---|
+| 所有文件/进程操作必须经 Sys（硬边界） | `docs/ADR-0001-raku-native.md:124-126` |
+| 系统操作收敛到会话级 Sys，路径用 IO::Path | `docs/ADR-0001-raku-native.md:35` |
+| Sys 会话级，不 chdir、不改 `%*ENV` | `docs/ADR-0001-raku-native.md:50` |
+| 错误模型：读抛异常、rm/cp/mv 返回 Result | `docs/ADR-0001-raku-native.md:49` |
+| 上限常量 1 MiB / 100 000 | `lib/Rakuish/Sys/FS.rakumod:15-16` |
+| 上限注入点 | `lib/Rakuish/Sys.rakumod:80-81` |
+| read 超限抛 `X::Rakuish::Limit` + 三条出路 | `lib/Rakuish/Sys/FS.rakumod:84-99` |
+| read-lines 豁免 max-bytes | `lib/Rakuish/Sys/FS.rakumod:145-151` |
+| resolve / 越界 / 符号链接补刀 | `lib/Rakuish/Sys.rakumod:219 / 155 / 175` |
+| exec 只收 exe + argv | `lib/Rakuish/Sys.rakumod:309`；`FS.rakumod:9` |
+| FS 不收 shell 字符串、不解析 flag | `lib/Rakuish/Sys/FS.rakumod:9` |
+| open-data 第一参数即 Sys | `lib/Rakuish/Data.rakumod:370` |
+| 默认读走 `" xmlns="http://www.w3.org/1998/Math/MathML" display="inline"><mrow><mi>s</mi><mi>y</mi><mi>s</mi><mo>&#x0002E;</mo><mi>r</mi><mi>e</mi><mi>s</mi><mi>o</mi><mi>l</mi><mi>v</mi><mi>e</mi><mi>`</mi><mi>（</mi><mi>`</mi><mi>D</mi><mi>a</mi><mi>t</mi><mi>a</mi><mo>&#x0002E;</mo><mi>r</mi><mi>a</mi><mi>k</mi><mi>u</mi><mi>m</mi><mi>o</mi><mi>d</mi><mi>:</mi><mn>383</mn><mo>&#x0002F;</mo><mn>403</mn><mo>&#x0002F;</mo><mn>459</mn><mo>&#x0002F;</mo><mn>484</mn><mo>&#x0002F;</mo><mn>505</mn><mi>`</mi><mi>、</mi><mi>`</mi><mi>S</mi><mi>t</mi><mi>r</mi><mi>e</mi><mi>a</mi><mi>m</mi><mo>&#x0002E;</mo><mi>r</mi><mi>a</mi><mi>k</mi><mi>u</mi><mi>m</mi><mi>o</mi><mi>d</mi><mi>:</mi><mn>784</mn><mi>`</mi><mi>）</mi><mi>，</mi><mi>路</mi><mi>径</mi><mi>校</mi><mi>验</mi><mi>这</mi><mi>一</mi><mi>步</mi><mi>没</mi><mi>跳</mi><mi>过</mi><mi>；</mi><mi>跳</mi><mi>过</mi><mi>的</mi><mi>只</mi><mi>是</mi><mi>"</mi><mi>用</mi><mi>哪</mi><mi>个</mi><mi>引</mi><mi>擎</mi><mi>读</mi><mi>"</mi><mi>这</mi><mi>个</mi><mi>实</mi><mi>现</mi><mi>选</mi><mi>择</mi><mi>。</mi><mo>&#x02212;</mo><mo>&#x02212;</mo><mo>&#x02212;</mo><mi>#</mi><mi>#</mi><mn>8</mn><mo>&#x0002E;</mo><mi>证</mi><mi>据</mi><mi>索</mi><mi>引</mi><mo stretchy="false">&#x0007C;</mo><mi>结</mi><mi>论</mi><mo stretchy="false">&#x0007C;</mo><mi>出</mi><mi>处</mi><mo stretchy="false">&#x0007C;</mo><mo stretchy="false">&#x0007C;</mo><mo>&#x02212;</mo><mo>&#x02212;</mo><mo>&#x02212;</mo><mo stretchy="false">&#x0007C;</mo><mo>&#x02212;</mo><mo>&#x02212;</mo><mo>&#x02212;</mo><mo stretchy="false">&#x0007C;</mo><mo stretchy="false">&#x0007C;</mo><mi>所</mi><mi>有</mi><mi>文</mi><mi>件</mi><mo>&#x0002F;</mo><mi>进</mi><mi>程</mi><mi>操</mi><mi>作</mi><mi>必</mi><mi>须</mi><mi>经</mi><mi>S</mi><mi>y</mi><mi>s</mi><mi>（</mi><mi>硬</mi><mi>边</mi><mi>界</mi><mi>）</mi><mo stretchy="false">&#x0007C;</mo><mi>`</mi><mi>d</mi><mi>o</mi><mi>c</mi><mi>s</mi><mo>&#x0002F;</mo><mi>A</mi><mi>D</mi><mi>R</mi><mo>&#x02212;</mo><mn>0001</mn><mo>&#x02212;</mo><mi>r</mi><mi>a</mi><mi>k</mi><mi>u</mi><mo>&#x02212;</mo><mi>n</mi><mi>a</mi><mi>t</mi><mi>i</mi><mi>v</mi><mi>e</mi><mo>&#x0002E;</mo><mi>m</mi><mi>d</mi><mi>:</mi><mn>124</mn><mo>&#x02212;</mo><mn>126</mn><mi>`</mi><mo stretchy="false">&#x0007C;</mo><mo stretchy="false">&#x0007C;</mo><mi>系</mi><mi>统</mi><mi>操</mi><mi>作</mi><mi>收</mi><mi>敛</mi><mi>到</mi><mi>会</mi><mi>话</mi><mi>级</mi><mi>S</mi><mi>y</mi><mi>s</mi><mi>，</mi><mi>路</mi><mi>径</mi><mi>用</mi><mi>I</mi><mi>O</mi><mi>:</mi><mi>:</mi><mi>P</mi><mi>a</mi><mi>t</mi><mi>h</mi><mo stretchy="false">&#x0007C;</mo><mi>`</mi><mi>d</mi><mi>o</mi><mi>c</mi><mi>s</mi><mo>&#x0002F;</mo><mi>A</mi><mi>D</mi><mi>R</mi><mo>&#x02212;</mo><mn>0001</mn><mo>&#x02212;</mo><mi>r</mi><mi>a</mi><mi>k</mi><mi>u</mi><mo>&#x02212;</mo><mi>n</mi><mi>a</mi><mi>t</mi><mi>i</mi><mi>v</mi><mi>e</mi><mo>&#x0002E;</mo><mi>m</mi><mi>d</mi><mi>:</mi><mn>35</mn><mi>`</mi><mo stretchy="false">&#x0007C;</mo><mo stretchy="false">&#x0007C;</mo><mi>S</mi><mi>y</mi><mi>s</mi><mi>会</mi><mi>话</mi><mi>级</mi><mi>，</mi><mi>不</mi><mi>c</mi><mi>h</mi><mi>d</mi><mi>i</mi><mi>r</mi><mi>、</mi><mi>不</mi><mi>改</mi><mi>`</mi><mo stretchy="false">&#x0007C;</mo><mi>错</mi><mi>误</mi><mi>模</mi><mi>型</mi><mi>：</mi><mi>读</mi><mi>抛</mi><mi>异</mi><mi>常</mi><mi>、</mi><mi>r</mi><mi>m</mi><mo>&#x0002F;</mo><mi>c</mi><mi>p</mi><mo>&#x0002F;</mo><mi>m</mi><mi>v</mi><mi>返</mi><mi>回</mi><mi>R</mi><mi>e</mi><mi>s</mi><mi>u</mi><mi>l</mi><mi>t</mi><mo stretchy="false">&#x0007C;</mo><mi>`</mi><mi>d</mi><mi>o</mi><mi>c</mi><mi>s</mi><mo>&#x0002F;</mo><mi>A</mi><mi>D</mi><mi>R</mi><mo>&#x02212;</mo><mn>0001</mn><mo>&#x02212;</mo><mi>r</mi><mi>a</mi><mi>k</mi><mi>u</mi><mo>&#x02212;</mo><mi>n</mi><mi>a</mi><mi>t</mi><mi>i</mi><mi>v</mi><mi>e</mi><mo>&#x0002E;</mo><mi>m</mi><mi>d</mi><mi>:</mi><mn>49</mn><mi>`</mi><mo stretchy="false">&#x0007C;</mo><mo stretchy="false">&#x0007C;</mo><mi>上</mi><mi>限</mi><mi>常</mi><mi>量</mi><mn>1</mn><mi>M</mi><mi>i</mi><mi>B</mi><mo>&#x0002F;</mo><mn>100</mn><mn>000</mn><mo stretchy="false">&#x0007C;</mo><mi>`</mi><mi>l</mi><mi>i</mi><mi>b</mi><mo>&#x0002F;</mo><mi>R</mi><mi>a</mi><mi>k</mi><mi>u</mi><mi>i</mi><mi>s</mi><mi>h</mi><mo>&#x0002F;</mo><mi>S</mi><mi>y</mi><mi>s</mi><mo>&#x0002F;</mo><mi>F</mi><mi>S</mi><mo>&#x0002E;</mo><mi>r</mi><mi>a</mi><mi>k</mi><mi>u</mi><mi>m</mi><mi>o</mi><mi>d</mi><mi>:</mi><mn>15</mn><mo>&#x02212;</mo><mn>16</mn><mi>`</mi><mo stretchy="false">&#x0007C;</mo><mo stretchy="false">&#x0007C;</mo><mi>上</mi><mi>限</mi><mi>注</mi><mi>入</mi><mi>点</mi><mo stretchy="false">&#x0007C;</mo><mi>`</mi><mi>l</mi><mi>i</mi><mi>b</mi><mo>&#x0002F;</mo><mi>R</mi><mi>a</mi><mi>k</mi><mi>u</mi><mi>i</mi><mi>s</mi><mi>h</mi><mo>&#x0002F;</mo><mi>S</mi><mi>y</mi><mi>s</mi><mo>&#x0002E;</mo><mi>r</mi><mi>a</mi><mi>k</mi><mi>u</mi><mi>m</mi><mi>o</mi><mi>d</mi><mi>:</mi><mn>80</mn><mo>&#x02212;</mo><mn>81</mn><mi>`</mi><mo stretchy="false">&#x0007C;</mo><mo stretchy="false">&#x0007C;</mo><mi>r</mi><mi>e</mi><mi>a</mi><mi>d</mi><mi>超</mi><mi>限</mi><mi>抛</mi><mi>`</mi><mi>X</mi><mi>:</mi><mi>:</mi><mi>R</mi><mi>a</mi><mi>k</mi><mi>u</mi><mi>i</mi><mi>s</mi><mi>h</mi><mi>:</mi><mi>:</mi><mi>L</mi><mi>i</mi><mi>m</mi><mi>i</mi><mi>t</mi><mi>`</mi><mo>&#x0002B;</mo><mi>三</mi><mi>条</mi><mi>出</mi><mi>路</mi><mo stretchy="false">&#x0007C;</mo><mi>`</mi><mi>l</mi><mi>i</mi><mi>b</mi><mo>&#x0002F;</mo><mi>R</mi><mi>a</mi><mi>k</mi><mi>u</mi><mi>i</mi><mi>s</mi><mi>h</mi><mo>&#x0002F;</mo><mi>S</mi><mi>y</mi><mi>s</mi><mo>&#x0002F;</mo><mi>F</mi><mi>S</mi><mo>&#x0002E;</mo><mi>r</mi><mi>a</mi><mi>k</mi><mi>u</mi><mi>m</mi><mi>o</mi><mi>d</mi><mi>:</mi><mn>84</mn><mo>&#x02212;</mo><mn>99</mn><mi>`</mi><mo stretchy="false">&#x0007C;</mo><mo stretchy="false">&#x0007C;</mo><mi>r</mi><mi>e</mi><mi>a</mi><mi>d</mi><mo>&#x02212;</mo><mi>l</mi><mi>i</mi><mi>n</mi><mi>e</mi><mi>s</mi><mi>豁</mi><mi>免</mi><mi>m</mi><mi>a</mi><mi>x</mi><mo>&#x02212;</mo><mi>b</mi><mi>y</mi><mi>t</mi><mi>e</mi><mi>s</mi><mo stretchy="false">&#x0007C;</mo><mi>`</mi><mi>l</mi><mi>i</mi><mi>b</mi><mo>&#x0002F;</mo><mi>R</mi><mi>a</mi><mi>k</mi><mi>u</mi><mi>i</mi><mi>s</mi><mi>h</mi><mo>&#x0002F;</mo><mi>S</mi><mi>y</mi><mi>s</mi><mo>&#x0002F;</mo><mi>F</mi><mi>S</mi><mo>&#x0002E;</mo><mi>r</mi><mi>a</mi><mi>k</mi><mi>u</mi><mi>m</mi><mi>o</mi><mi>d</mi><mi>:</mi><mn>145</mn><mo>&#x02212;</mo><mn>151</mn><mi>`</mi><mo stretchy="false">&#x0007C;</mo><mo stretchy="false">&#x0007C;</mo><mi>r</mi><mi>e</mi><mi>s</mi><mi>o</mi><mi>l</mi><mi>v</mi><mi>e</mi><mo>&#x0002F;</mo><mi>越</mi><mi>界</mi><mo>&#x0002F;</mo><mi>符</mi><mi>号</mi><mi>链</mi><mi>接</mi><mi>补</mi><mi>刀</mi><mo stretchy="false">&#x0007C;</mo><mi>`</mi><mi>l</mi><mi>i</mi><mi>b</mi><mo>&#x0002F;</mo><mi>R</mi><mi>a</mi><mi>k</mi><mi>u</mi><mi>i</mi><mi>s</mi><mi>h</mi><mo>&#x0002F;</mo><mi>S</mi><mi>y</mi><mi>s</mi><mo>&#x0002E;</mo><mi>r</mi><mi>a</mi><mi>k</mi><mi>u</mi><mi>m</mi><mi>o</mi><mi>d</mi><mi>:</mi><mn>219</mn><mo>&#x0002F;</mo><mn>155</mn><mo>&#x0002F;</mo><mn>175</mn><mi>`</mi><mo stretchy="false">&#x0007C;</mo><mo stretchy="false">&#x0007C;</mo><mi>e</mi><mi>x</mi><mi>e</mi><mi>c</mi><mi>只</mi><mi>收</mi><mi>e</mi><mi>x</mi><mi>e</mi><mo>&#x0002B;</mo><mi>a</mi><mi>r</mi><mi>g</mi><mi>v</mi><mo stretchy="false">&#x0007C;</mo><mi>`</mi><mi>l</mi><mi>i</mi><mi>b</mi><mo>&#x0002F;</mo><mi>R</mi><mi>a</mi><mi>k</mi><mi>u</mi><mi>i</mi><mi>s</mi><mi>h</mi><mo>&#x0002F;</mo><mi>S</mi><mi>y</mi><mi>s</mi><mo>&#x0002E;</mo><mi>r</mi><mi>a</mi><mi>k</mi><mi>u</mi><mi>m</mi><mi>o</mi><mi>d</mi><mi>:</mi><mn>309</mn><mi>`</mi><mi>；</mi><mi>`</mi><mi>F</mi><mi>S</mi><mo>&#x0002E;</mo><mi>r</mi><mi>a</mi><mi>k</mi><mi>u</mi><mi>m</mi><mi>o</mi><mi>d</mi><mi>:</mi><mn>9</mn><mi>`</mi><mo stretchy="false">&#x0007C;</mo><mo stretchy="false">&#x0007C;</mo><mi>F</mi><mi>S</mi><mi>不</mi><mi>收</mi><mi>s</mi><mi>h</mi><mi>e</mi><mi>l</mi><mi>l</mi><mi>字</mi><mi>符</mi><mi>串</mi><mi>、</mi><mi>不</mi><mi>解</mi><mi>析</mi><mi>f</mi><mi>l</mi><mi>a</mi><mi>g</mi><mo stretchy="false">&#x0007C;</mo><mi>`</mi><mi>l</mi><mi>i</mi><mi>b</mi><mo>&#x0002F;</mo><mi>R</mi><mi>a</mi><mi>k</mi><mi>u</mi><mi>i</mi><mi>s</mi><mi>h</mi><mo>&#x0002F;</mo><mi>S</mi><mi>y</mi><mi>s</mi><mo>&#x0002F;</mo><mi>F</mi><mi>S</mi><mo>&#x0002E;</mo><mi>r</mi><mi>a</mi><mi>k</mi><mi>u</mi><mi>m</mi><mi>o</mi><mi>d</mi><mi>:</mi><mn>9</mn><mi>`</mi><mo stretchy="false">&#x0007C;</mo><mo stretchy="false">&#x0007C;</mo><mi>o</mi><mi>p</mi><mi>e</mi><mi>n</mi><mo>&#x02212;</mo><mi>d</mi><mi>a</mi><mi>t</mi><mi>a</mi><mi>第</mi><mi>一</mi><mi>参</mi><mi>数</mi><mi>即</mi><mi>S</mi><mi>y</mi><mi>s</mi><mo stretchy="false">&#x0007C;</mo><mi>`</mi><mi>l</mi><mi>i</mi><mi>b</mi><mo>&#x0002F;</mo><mi>R</mi><mi>a</mi><mi>k</mi><mi>u</mi><mi>i</mi><mi>s</mi><mi>h</mi><mo>&#x0002F;</mo><mi>D</mi><mi>a</mi><mi>t</mi><mi>a</mi><mo>&#x0002E;</mo><mi>r</mi><mi>a</mi><mi>k</mi><mi>u</mi><mi>m</mi><mi>o</mi><mi>d</mi><mi>:</mi><mn>370</mn><mi>`</mi><mo stretchy="false">&#x0007C;</mo><mo stretchy="false">&#x0007C;</mo><mi>默</mi><mi>认</mi><mi>读</mi><mi>走</mi><mi>`</mi></mrow></math>sys.read</code> | <code>lib/Rakuish/Data.rakumod:459</code> |<br />
+| <code>:allow-external</code> 才走 DuckDB，路径仍 resolve | <code>lib/Rakuish/Data.rakumod:381-388</code> |<br />
+| DuckDB 路径未传 <code>:max-rows</code>（缺口） | <code>lib/Rakuish/Data.rakumod:386-387</code> |<br />
+| Sandbox 已随 Agent 线删除 | <code>lib/Rakuish/Audit.rakumod:6</code>；<code>lib/Rakuish/Result.rakumod:24</code> |<br />
+| 审计唯一写入点 | <code>lib/Rakuish/Kernel.rakumod:135-146, 303</code> |</p>
+<hr />
+<h2 id="9">9. 图本身</h2>
+<ul>
+<li>横版 200 DPI，手机横屏或双指放大都清楚；字体用系统自带中文字体，不会出方块。</li>
+<li>每张图里的数字都是 <code>lib/</code> 下 <code>.rakumod</code> 的<strong>实际行数</strong>，不是估的。</li>
+<li>想改图：绘图脚本在本次会话的中间产物目录，改完重跑即可。</li>
+</ul>
+</body>
+</html>

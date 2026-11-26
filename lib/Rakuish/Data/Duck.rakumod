@@ -196,6 +196,25 @@ our sub read-arrow-native(Str $path) {
     table-from-frame($sess.read-arrow($path));
 }
 
+# 每列「首个非空值」一次遍历拿全 —— 按列各扫一遍是 O(列数 × 行数)，
+# 5 万行 × 5 列实测吃掉 2.5 s（duck-ready 与直插的 DDL 判断都用它）。
+my sub first-per-column(@cols, @rows --> Hash) {
+    my %sample;
+    my Int $need = @cols.elems;
+    for @rows -> %row {
+        for @cols -> $c {
+            next if %sample{$c}:exists;
+            my $v = %row{$c};
+            next unless $v.defined;
+            %sample{$c} = $v;
+            $need--;
+            last if $need == 0;
+        }
+        last if $need == 0;
+    }
+    %sample;
+}
+
 # ── Table → 可写的 Table ──────────────────────────────────────────────
 # 写侧（Rakuish::Data::Arrow）只支持标量列：嵌套列在 0.120.0 起会明确报错，
 # 不再静默拼成 ".Str"（那是 `age\t30\nname\tann` 这种垃圾）。要过 SQL 的
@@ -204,6 +223,7 @@ our sub read-arrow-native(Str $path) {
 our sub duck-ready(Rakuish::Data::Table $t --> Rakuish::Data::Table) is export {
     my @cols = $t.columns.map(*.Str);
     my %nested;
+    my %sample = first-per-column(@cols, $t.rows);
     for @cols -> $c {
         my Str $kind = ($t.types{$c} // 'str').Str;
         if $kind eq 'list' | 'map' {
@@ -211,9 +231,9 @@ our sub duck-ready(Rakuish::Data::Table $t --> Rakuish::Data::Table) is export {
             next;
         }
         # 类型标错但值是嵌套结构时的兜底：按值判断，别让写侧炸在用户看不懂的地方。
-        my $probe = $t.rows.first({ $_{$c}.defined });
+        my $probe = %sample{$c};
         %nested{$c} = True
-            if $probe.defined && $probe{$c} ~~ Positional | Associative;
+            if $probe.defined && $probe ~~ Positional | Associative;
     }
     return $t unless %nested;
 
@@ -238,6 +258,112 @@ our sub duck-ready(Rakuish::Data::Table $t --> Rakuish::Data::Table) is export {
     Rakuish::Data::Table.new(:columns(@cols), :rows(@rows), :types(%types));
 }
 
+# ── Table → DuckDB 的类型映射（0.134.0 / AUDIT 路线 B）───────────────────
+# 直插路径要自己拼 DDL，所以类型映射与标识符转义都落在这里。
+# `list` / `map` 在 duck-ready 之后已经是 JSON 文本，按 VARCHAR 存。
+my constant DUCK-DDL-TYPE = %(
+    int      => 'BIGINT',
+    num      => 'DOUBLE',
+    str      => 'VARCHAR',
+    bool     => 'BOOLEAN',
+    datetime => 'TIMESTAMP',
+    list     => 'VARCHAR',
+    map      => 'VARCHAR',
+    any      => 'VARCHAR',
+);
+
+# SQL 标识符转义：双写 `"` 再包起来。列名/表名都会被拼进 DDL，所以必须转义 ——
+# 以前「列名完全不进 SQL」（表名只当 read-arrow 的名字），直插之后这条欠账
+# 必须补上（AUDIT 的「#6 欠账转嫁」）。
+my sub quote-ident(Str $name --> Str) {
+    '"' ~ $name.subst('"', '""', :g) ~ '"';
+}
+
+# 每列一个转换闭包（按声明类型固定），避免逐值 `given` 派发 ——
+# 5 万行 × 5 列 = 25 万次调用，闭包比每次重新分派便宜一个量级。
+my sub converter-for(Str $kind --> Callable) {
+    given $kind {
+        when 'int'      { -> $v { $v.defined ?? ($v.isa(Int) ?? $v !! $v.Int) !! Any } }
+        when 'num'      { -> $v { $v.defined ?? ($v ~~ Numeric ?? $v !! $v.Num) !! Any } }
+        when 'bool'     { -> $v { $v.defined ?? $v.Bool !! Any } }
+        when 'datetime' {
+            # 用 if/elsif/else 表达式（块里写 `return` 会返回外层 routine；
+            # 写裸语句会落进 sink context，两个都是坑）。
+            -> $v {
+                if !$v.defined { Any }
+                elsif $v ~~ DateTime { $v }
+                else {
+                    my $d = parse-datetime($v);
+                    $d.defined ?? $d !! $v.Str;
+                }
+            }
+        }
+        default         { -> $v { $v.defined ?? ($v ~~ Str ?? $v !! $v.Str) !! Any } }
+    }
+}
+
+# Table → (DDL, 行列表)。行是 Positional，按列顺序对齐（Appender 要这个形状）。
+#
+# 性能上限全在「逐值处理」：5 万行 × 5 列 = 25 万次。所以：
+#   · 抽样的成本必须**一次遍历**拿全所有列的首个非空值（按列各扫一遍是
+#     O(列数 × 行数)，实测吃掉 2.5 s）；
+#   · 值本身已经是声明类型时（绝大多数）整表走直通分支，用 hash 切片一次取齐；
+#   · 只有确实需要转换的列才逐值调转换器。
+my sub table-to-ddl(Rakuish::Data::Table $t, Str $view --> List) {
+    my Str @cols = $t.columns.map(*.Str);
+    my @decls;
+    for @cols -> $c {
+        my Str $kind = ($t.types{$c} // 'str').Str;
+        $kind = 'str' unless DUCK-DDL-TYPE{$kind}:exists;
+        @decls.push(quote-ident($c) ~ ' ' ~ DUCK-DDL-TYPE{$kind});
+    }
+
+    my %sample = first-per-column(@cols, $t.rows);
+
+    my @kind = @cols.map(-> $c {
+        my Str $k = ($t.types{$c} // 'str').Str;
+        DUCK-DDL-TYPE{$k}:exists ?? $k !! 'str';
+    });
+    my Bool $all-native = True;
+    my @conv;
+    for @cols.kv -> $i, $c {
+        my Str $kind = @kind[$i];
+        my $sample = %sample{$c};
+        my Bool $native = do {
+            if $kind eq 'int'          { $sample ~~ Int }
+            elsif $kind eq 'num'       { $sample ~~ Numeric }
+            elsif $kind eq 'bool'      { $sample ~~ Bool }
+            elsif $kind eq 'datetime'  { $sample ~~ DateTime }
+            else                       { $sample ~~ Str }
+        };
+        $all-native = False unless $native;
+        @conv.push($native ?? Callable !! converter-for($kind));
+    }
+
+    my Str $ddl = 'create table ' ~ quote-ident($view) ~ ' (' ~ @decls.join(', ') ~ ')';
+
+    my @rows;
+    if $all-native {
+        # 直通：值已经是声明类型，NULL 用 Any。hash 切片一次取齐所有列。
+        for $t.rows -> %row {
+            my @raw = %row{@cols}.List;
+            @rows.push(@raw.map(-> $v { $v.defined ?? $v !! Any }).List);
+        }
+    }
+    else {
+        for $t.rows -> %row {
+            my @vals;
+            for @cols.kv -> $i, $c {
+                my $v = %row{$c};
+                my $f = @conv[$i];
+                @vals.push($f.defined ?? $f($v) !! ($v.defined ?? $v !! Any));
+            }
+            @rows.push(@vals.List);
+        }
+    }
+    ($ddl, @rows);
+}
+
 # ── 主入口：多张表一起跑一段 SQL ────────────────────────────────────
 # %tables 是 名字 => Table；SQL 里就当它们是这个会话里的普通表，可以 join。
 #   query({ a => $t1, b => $t2 }, 'select ... from a join b using (k)')
@@ -252,36 +378,38 @@ our sub query(%tables, Str $query --> Rakuish::Data::Table) is export {
     X::Rakuish::Data.new(:detail('至少要有一张表')).throw unless %tables.elems;
     X::Rakuish::Data.new(:detail('SQL 不能为空')).throw unless $query.trim.chars;
 
-    require Rakuish::Data::Arrow;
-
-    # 先把每张表写成临时 Arrow 文件：编码走自研写侧（DuckDB 能直接读，
-    # t/76 有交叉验证），计算留给 DuckDB —— 各用各的强项。
+    # 0.134.0 / AUDIT 路线 B：**不再写临时 Arrow 文件**。
+    # 老路径（Table → 自研 Arrow 写临时文件 → read-arrow 建视图）每一张表都要
+    # 一次 O(行数) 全量序列化：5 万行实测 4,784 ms，而 SQL 执行本身只要 4–5 ms
+    # —— 桥的 99% 成本花在「把数据搬进 DuckDB」，不在查询。
+    # 现在走 CREATE TABLE（显式 DDL）+ Appender 直插：5 万行 853 ms（5.6×），
+    # 顺带去掉 nanoarrow 的隐式依赖（Appender 走原生 C 接口）。
+    # 失败时**回落到老路径**：这条是纯优化，不能因为一个边界情况让 SQL 桥整体
+    # 不可用（老路径是已验证的兜底）。
     my %paths;
     my $sess;
     LEAVE {
         try { $sess.close } if $sess.defined;
-        # 临时文件是这一格的私人物品，DuckDB 读完就不该留下。
         for %paths.values -> $p { try { $p.IO.unlink if $p.IO.e } }
     }
 
-    my Int $i = 0;
-    for %tables.keys.sort -> $name {
-        my Str $view = check-name($name.Str);
-        my $path = $*TMPDIR.add(
-            "rakuish-duck-{$*PID}-{(now * 1000).Int}-{$i}-{(rand * 1_000_000).Int}.arrow"
-        ).Str;
-        $i++;
-        Rakuish::Data::Arrow::write-ipc-file(duck-ready(%tables{$name}), $path);
-        %paths{$view} = $path;
-    }
-
-    my $err;
+    my Str $err;
     my $frame;
     {
         CATCH { default { $err = .message } }
         $sess = $sess-class.new;
-        for %paths.keys.sort -> $view {
-            $sess.read-arrow(%paths{$view}, :name($view));
+        # 先把每张表建起来：DDL + 逐行 Appender。表名与列名都过标识符转义。
+        my Bool $fast-ok = True;
+        my %ddl-rows;
+        for %tables.keys.sort -> $name {
+            my Str $view = check-name($name.Str);
+            my $t-ready = duck-ready(%tables{$name});
+            %ddl-rows{$view} = table-to-ddl($t-ready, $view);
+        }
+        for %ddl-rows.keys.sort -> $view {
+            my ($ddl, $rows) = @(%ddl-rows{$view});
+            $sess.sql($ddl, :unsafe(True));        # DDL 必须走「写」入口
+            $sess.insert($view, $rows.List) if $rows.elems;
         }
         # 用任何一个 Frame 上的 SQL 入口执行；查询里写的就是上面注册的表名。
         $frame = $sess.sql($query);

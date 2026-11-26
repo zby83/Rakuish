@@ -369,6 +369,7 @@ sub fast-arrow-ok(@kinds --> Bool) {
 
 our sub open-data(Rakuish::Sys $sys, Str $path, Bool :$raw = False,
                   Bool :$allow-external = False,
+                  Int :$max-rows,
                   :%csv-options = {}) is export {
     my Str $ext = $path.IO.extension.lc;
     # 0.69 方言选项只在「.csv + 显式授权」时有意义；其余组合明确拒绝，
@@ -381,10 +382,18 @@ our sub open-data(Rakuish::Sys $sys, Str $path, Bool :$raw = False,
     # 路径一律先经 Sys.resolve；Agent 的 op 白名单不暴露这个开关。
     if $allow-external && ($ext eq 'parquet' || $ext eq 'pq' || $ext eq 'csv') {
         my Str $abs = $sys.resolve($path).Str;
+        # 0.134.0 / AUDIT-FS-LIMITS D5：`:max-rows` 以前**根本没接线** ——
+        # Engine.read-csv / read-parquet 一直支持，但这里不传，于是「DuckDB
+        # 那条链」恰恰是全量物化的（100 万行 CSV 实测 38 s 才回一张 Table）。
+        # 只做透传，**不给默认值**：默认截断会让用户拿到一份「看起来完整、
+        # 其实少一半」的表，而 Table 没有 truncated 载体（与 V-271「不静默
+        # 截断」同一条原则）。要限流就显式写 :max-rows(N)，或 Shell 的
+        # `open --limit N`（那里会把「只取了前 N 行」打进输出文本）。
         return with-duckdb(-> $db {
+            my %lim = $max-rows.defined ?? %(:max-rows($max-rows)) !! %();
             $ext eq 'csv'
-                ?? $db.read-csv($abs, :%csv-options)
-                !! $db.read-parquet($abs)
+                ?? $db.read-csv($abs, :%csv-options, |%lim)
+                !! $db.read-parquet($abs, |%lim)
         });
     }
     # 二进制 Parquet 没有「按文本读取」的退路，必须显式开启。

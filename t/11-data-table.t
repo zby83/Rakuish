@@ -103,4 +103,26 @@ ok $lt.columns.List.elems >= 4, 'ls-table 有结构化列';
 ok $lt.get('name').List.grep(* eq 'f.txt').elems == 1, 'ls-table 递归含文件';
 ok $lt.get('type').List.grep(* eq 'dir').elems >= 1, 'ls-table 识别目录';
 
+# ── 契约收口：三个属性只读（0.134.0）────────────────────────────────
+# 以前 `@.columns` / `@.rows` / `%.types` 都是 `is rw`：任何代码都能改其中
+# 一个而不改另外两个，表就可能自相矛盾。现在内部私有，对外只给只读视图 ——
+# 赋值要么抛、要么 no-op，**但绝不能改坏本体**（这才是断言的真对象）。
+{
+    my $ro = Rakuish::Data::Table.new(
+        :columns(<a b>), :rows([{ a => 1, b => 'x' }]), :types({ a => 'int', b => 'str' }),
+    );
+    try { $ro.rows = [] };
+    try { $ro.columns = [] };
+    try { $ro.types = %() };
+    is $ro.rows.elems, 1, '三次赋值之后行数没变';
+    is $ro.columns.List, ('a', 'b'), '列没变';
+    is $ro.types.raku, '{:a("int"), :b("str")}', 'types 没被清空（Hash.Hash 会返回本体，故用 .clone）';
+    isa-ok $ro.rows, List, 'rows 返回 List（不是可变 Array）';
+    isa-ok $ro.types, Hash, 'types 返回 Hash';
+    # 只读视图是**副本**：改它不影响表本体。
+    my $snap = $ro.types;
+    $snap<a> = 'changed';
+    is $ro.types<a>, 'int', '改返回的 Hash 不影响表（视图不是内部容器）';
+}
+
 done-testing;

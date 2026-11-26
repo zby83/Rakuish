@@ -92,7 +92,7 @@ my constant OPTIONS = %(
     'grep'  => [< -i -n -v -F -E >],
     'wc'    => [< -l -w -c >],
     'pwd'   => [< -L -P >],
-    'open'  => [< --raw --external >],
+    'open'  => [< --raw --external --limit >],
 );
 
 # ── 分词：空格 + 单/双引号 + 反斜杠转义 ─────────────────────────────
@@ -799,7 +799,7 @@ method usage(Str $cmd --> Str) {
           --json        输出结构化 JSON（name/type/size/modified/path）
         USAGE
         }
-        when 'open' { "用法: open [--raw] [--external] 文件\n  .json → Record/Table；.csv → Table；.parquet/.pq → Table（必须 --external）；\n  .arrow/.feather/.ipc → Table（内置解析，二进制，不支持 --raw）；其它按文本\n  CSV 方言参数只在 Raku 层：open-data(path, :allow-external, :csv-options(...))" }
+        when 'open' { "用法: open [--raw] [--external] [--limit N] 文件\n  .json → Record/Table；.csv → Table；.parquet/.pq → Table（必须 --external）；\n  .arrow/.feather/.ipc → Table（内置解析，二进制，不支持 --raw）；其它按文本\n  --limit N 只取前 N 行（大 CSV/Parquet 在 DuckDB 里就截断，物化前生效；0 = 不限）\n  CSV 方言参数只在 Raku 层：open-data(path, :allow-external, :csv-options(...))" }
         when 'cat' { "用法: cat [--max-bytes=N] [--enc=编码] 文件...\n  原样输出文件内容；N 支持 K/M/G（默认上限 1 MiB）。\n  编码默认 utf-8；GBK/GB2312 用 --enc=gbk（内部按 gb18030 解码）" }
         when 'head' { "用法: head [-n N] 文件\n  输出前 N 行（默认 10）" }
         when 'tail' { "用法: tail [-n N] [-f|--follow] 文件\n  输出后 N 行（默认 10；-n 0 只看新增）\n  -f 轮询跟随新增内容，Ctrl-C 停止；截断 / 轮转替换后从新内容继续\n  跟随的行实时显示，不重复进结果" }
@@ -1177,20 +1177,39 @@ method !cmd-wc(@args --> Result) {
 method !cmd-open(@args --> Result) {
     my Bool $raw = False;
     my Bool $external = False;
+    my Int $limit = -1;                      # -1 = 未指定
     my @paths;
-    for @args -> $a {
-        if $a.Str eq '--raw' { $raw = True }
-        elsif $a.Str eq '--external' { $external = True }
-        elsif $a.Str.starts-with('-') {
-            return self!err('open', "不支持的 open 选项: {$a.Str}");
+    my @a = @args.List;
+    while @a.elems {
+        my $arg = @a.shift;
+        my Str $s = $arg.Str;
+        if $s eq '--raw' { $raw = True }
+        elsif $s eq '--external' { $external = True }
+        elsif $s eq '--limit' || $s.starts-with('--limit=') {
+            # 0.134.0 / AUDIT-FS-LIMITS D5：大 CSV/Parquet 的限流入口。
+            my Str $val = $s.starts-with('--limit=')
+                ?? $s.substr(8)
+                !! (@a.elems ?? @a.shift.Str !! '');
+            # 用正则先判「是不是非负整数」，**不要** `try { $val.Int }`：
+            # `Str.Int` 失败时返回的是 **Failure 值**（不是抛异常），`try`
+            # 接不住它 —— 于是那个 Failure 一直没人 `.defined`，GC 时在
+            # DESTROY 里报 "unhandled Failure detected"（zef 日志实测）。
+            unless $val ~~ /^ <[0..9]>+ $/ {
+                return self!err('open', '--limit 需要非负整数（0 = 不限）');
+            }
+            $limit = $val.Int;
         }
-        else { @paths.push($a.Str) }
+        elsif $s.starts-with('-') {
+            return self!err('open', "不支持的 open 选项: {$s}");
+        }
+        else { @paths.push($s) }
     }
-    return self!err('open', '用法: open [--raw] [--external] 文件')
+    return self!err('open', '用法: open [--raw] [--external] [--limit N] 文件')
         unless @paths.elems == 1;
     my $data = try {
         Rakuish::Data::open-data($!sys, @paths[0], :$raw,
-                                 :allow-external($external))
+                                 :allow-external($external),
+                                 |(%(:max-rows($limit)) if $limit > 0))
     };
     return self!err('open', $!.message) unless $data.defined;
     my Str $out = $data ~~ Rakuish::Data::Table
@@ -1198,6 +1217,10 @@ method !cmd-open(@args --> Result) {
         !! $data ~~ Str
             ?? $data
             !! Rakuish::Data::to-json-data($data, :pretty);
+    # 「只取了前 N 行」必须让用户看见 —— 限流是显式请求的，但截断本身
+    # 不能只藏在数据里（Table 没有 truncated 载体）。
+    $out ~= "\n（只取了前 {$limit} 行；全量请去掉 --limit）"
+        if $limit > 0 && $data ~~ Rakuish::Data::Table;
     self!ok('open', $data, :out($out));
 }
 

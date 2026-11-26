@@ -9,17 +9,36 @@ unit class Rakuish::Data::Table;
 
 use JSON::Fast;
 
-has @.columns is rw;
-has @.rows is rw;
-has %.types is rw;              # column => int/num/str/bool/datetime/list/map/any
+# 0.134.0 / 契约收口：三个属性**内部私有**，对外只给只读视图。
+# 以前是 `has @.columns is rw` / `has @.rows is rw` / `has %.types is rw`：
+# 任何代码都能 `$t.rows = ...` 而 columns / types 不跟着变，三个属性之间
+# 没有任何不变式（表就可能自相矛盾）。全库 37 处**只读**消费、0 处写入，
+# 所以收成私有 + 只读访问器是零破坏的（`t/11` 断言写入会被拒绝）。
+has @!columns;
+has @!rows;
+has %!types;                    # column => int/num/str/bool/datetime/list/map/any
+
+# 只读视图。想造新表就走 Table.new / 方法链。
+# `types` 必须 `.clone`：`Hash.Hash` 返回的是**它自己**，不克隆的话
+# `$t.types = %()` 会把内部 `%!types` 直接清空（实测 0.134.0 踩到，
+# 「看起来只改了个副本，其实改的是本体」）。Array 的 `.List` 不会这样，
+# 也不克隆（`rows` 在热点路径上，5 万行的浅拷贝没必要）。
+method columns(--> List) { @!columns.List }
+method rows(--> List) { @!rows.List }
+method types(--> Hash) { %!types.clone }
+
+# 私有写入点（只有 new 用）。Raku 不允许对**别的实例**写私有属性
+# （`$obj!columns` 会报 "No such private method"），所以包一层 setter。
+method !set-data(@cols, @rows, %types) {
+    @!columns = @cols;
+    @!rows = @rows;
+    %!types = %types;
+}
 
 method new(:$columns = [], :$rows = [], :$types) {
-    my $obj = self.bless;
     my @r = self!normalize-rows($rows);
     my @cols = $columns ~~ Positional ?? $columns.List !! ($columns,);
     @cols = @r[0].keys.sort unless @cols.elems || !@r.elems;
-    $obj.columns = @cols;
-    $obj.rows = @r;
     my %t;
     if $types ~~ Hash {
         %t = $types.Hash;
@@ -29,7 +48,8 @@ method new(:$columns = [], :$rows = [], :$types) {
             %t{$c.Str} = self!infer-type(@r.map({ $_{$c} }).List);
         }
     }
-    $obj.types = %t;
+    my $obj = self.bless;
+    $obj!set-data(@cols, @r, %t);
     $obj;
 }
 

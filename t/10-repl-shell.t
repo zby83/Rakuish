@@ -72,6 +72,29 @@ like out('open --raw data.json'), /'"name"'/, 'open --raw 保留原始文本';
 like out('ls --json data.json'), /'"type": "file"'/, 'ls --json 输出结构化字段';
 like out('help open'), /^ '用法: open'/, 'open --help/help 有用法';
 
+# ── open --limit（0.134.0 / V-336）───────────────────────────────────
+# 以前 open-data → DuckDB 这条路**根本没接线 max-rows**，大 CSV 只能全量
+# 物化。现在可以用 --limit 在 DuckDB 里就截断，而且「只取了前 N 行」必须
+# 写到输出里（限流是显式请求，但截断不能只藏在数据里）。
+{
+    my $many = $base.add('many-rows.csv');
+    $many.spurt("id,name\n" ~ (1..50).map({ "{$_},n{$_}" }).join("\n") ~ "\n");
+    my $r = $s.eval-line('open --external --limit 5 many-rows.csv');
+    ok $r.ok, 'open --limit 成功';
+    is $r.value.rows.elems, 5, '--limit 真的只取 5 行';
+    like $r.out, /'只取了前 5 行'/, '输出里写明只取了前 5 行';
+    my $all = $s.eval-line('open --external many-rows.csv');
+    is $all.value.rows.elems, 50, '不带 --limit 仍是全量（不静默截断）';
+    my $zero = $s.eval-line('open --external --limit 0 many-rows.csv');
+    is $zero.value.rows.elems, 50, '--limit 0 = 不限';
+    my $bad = $s.eval-line('open --external --limit abc many-rows.csv');
+    nok $bad.ok, '非法 --limit 明确报错';
+    like $bad.err, /'需要非负整数'/, '错误说明 --limit 的要求';
+    # 空格与等号两种写法都认
+    my $eq = $s.eval-line('open --external --limit=3 many-rows.csv');
+    is $eq.value.rows.elems, 3, '--limit=N 等号写法也生效';
+}
+
 # ── 内置命令帮助 ────────────────────────────────────────────────────
 like out('ls --help'), /^ '用法: ls'/, 'ls --help 显示用法';
 like out('ls --help'), /'-h'/, 'ls --help 列出 -h';

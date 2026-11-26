@@ -154,6 +154,39 @@ my $tiny-cp = Rakuish::Sys::FS.new(:max-entries(1));
 throws-like { $tiny-cp.cp($base.add('sub'), $base.add('sub-copy2'), :recursive) },
     X::Rakuish::Limit, 'cp -r 条目上限预检';
 
+# 0.134.0 / V-336：上限消息要给「路径 + 上限 + 出路」，别只报个字节数；
+# 以及 cp 也接受单次 :max-bytes（以前只有 write / read 能抬）。
+# 注意 `try` 会把异常收进 `$!`，块里的 CATCH 看不到 —— 所以要显式读 `$!`。
+sub limit-msg(&code --> Str) {
+    my Str $m = '';
+    { try { code() }; $m = ($! ?? $!.message !! '') }
+    $m;
+}
+{
+    my $small2 = Rakuish::Sys.new(:root($base), :cwd($base), :max-bytes(4));
+    my Str $cp-err = limit-msg({ $small2.cp('a.txt', 'cp-limit.txt') });
+    ok $cp-err.chars, 'cp 超限时抛异常';
+    like $cp-err, /'复制超限'/, '消息点明是复制超限';
+    like $cp-err, /'a.txt'/, '消息带路径（以前只有字节数）';
+    like $cp-err, /'> 4'/, '消息带上限值';
+    like $cp-err, /'max-bytes'/, '消息给出路（:max-bytes(N) / Sys.new）';
+    nok $base.add('cp-limit.txt').e, '超限时没有留下半个目标文件';
+    # 单次抬高之后同一份文件能复制
+    my $raised = try { $small2.cp('a.txt', 'cp-raised.txt', :max-bytes(1024)) };
+    ok ($raised.defined && $raised.ok), 'cp 接受单次 :max-bytes 抬高';
+}
+
+# `cp -r` 的预检自己吃上限：数到上限外一个就停，不会先把整棵树数完。
+{
+    my $deep = $base.add('many');
+    $deep.mkdir;
+    for 1..9 -> $i { $deep.add("f{$i}").spurt('x') }
+    my $cap3 = Rakuish::Sys.new(:root($base), :cwd($base), :max-entries(3));
+    my Str $msg = limit-msg({ $cap3.cp('many', 'many-copy', :recursive) });
+    like $msg, /'已数到 4 > 3'/, '预检数到上限外一个就抛（早停，不是全量递归）';
+    nok $base.add('many-copy').e, '早停之后没有开始复制';
+}
+
 ok $sys.mv('copy.txt', 'moved.txt').ok, 'mv 返回 ok';
 ok $base.add('moved.txt').e, 'mv 目标存在';
 nok $base.add('copy.txt').e, 'mv 源已消失';

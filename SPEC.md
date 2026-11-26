@@ -2540,6 +2540,10 @@ DSL / 会话 Sys」。文件里有 `sub MAIN` 时，参数解析、类型强转�
   （检测 + 解码）；静默错数据比多读一遍危险。
 - **依赖**：`META6.json` 增 `Arrow::IPC:ver<0.1.0+>`（纯 Raku，不引入原生库）；
   缺失时 `open-data` 给出 `zef install Arrow::IPC` 的提示，不抛 No such method。
+  **口径（0.134.0 明确）**：它是**硬 `depends`**，但只有「嵌套 / 字典编码的
+  `.arrow`」这条回退路径真正调用它 —— 标量列走自研读入器或 DuckDB 快路，
+  从不碰 `Arrow::IPC`。之所以仍列硬依赖：它是同作者的配套包（纯 Raku、无原生库），
+  而「装了却读不了嵌套 arrow」比「多装一个纯 Raku 包」更糟；README 的依赖段已同步列全 4 个（t/51 守）。
 - **测试**：t/74（34 条：basic / 流格式 / 各类标量 / time·duration·带时区时间·
   date / list·struct·map·字典 / 空表 / 压缩拦截 / 检测函数 / 写读往返 / `--raw`）。
   t/70 的 68 条继续覆盖写侧与 `Buf` 读。
@@ -2620,8 +2624,18 @@ sql({ a => $t1, b => $t2 }, 'select * from a join b using (k)');
   名字必须是 SQL 标识符（字母/数字/下划线、非数字开头），否则拒绝 ——
   名字会拼进会话，不做转义猜测。
 - **分工**：读 `.arrow` → `Arrow::IPC`；写 `.arrow` → `Rakuish::Data::Arrow`；
-  计算 → Duckula 的 `Session` / `Frame`。桥用 `$*TMPDIR` 下的临时 Arrow 文件
-  做交换（每张表一个，`LEAVE` 删除，t/76 断言不残留）。
+  计算 → Duckula 的 `Session` / `Frame`。
+- **交换方式（0.134.0 改）**：~~桥用 `$*TMPDIR` 下的临时 Arrow 文件做交换~~
+  → 现在**不写任何临时文件**：从 `Table` 的 `columns` / `types` 生成
+  `CREATE TABLE` DDL（标识符双写引号转义），再用 `Duckula::Session.insert`
+  （Appender）逐行写，然后执行用户 SQL。类型映射固定
+  `int→BIGINT`、`num→DOUBLE`、`str/any→VARCHAR`、`bool→BOOLEAN`、
+  `datetime→TIMESTAMP`；值按声明类型转换，`NULL` 传 `Any`。
+  5 万行 × 5 列稳态 4,797 ms → ~1,530 ms（3.1×）；`t/76` 断言临时文件数为 0。
+  细节与踩坑见 ADR-0043 §7。
+- **超 int64 明确报错**（0.134.0）：老路径的写侧会**静默溢出**成负数；直插后
+  DuckDB 直接报 `Could not convert string ... to INT64`。这是行为修正，
+  `t/76` 已钉住「报错 + 原表不被改写」。
 - **回读不走 IPC**：`Frame.ipc-buf` 在 Duckula 0.33.1 上对 **TIMESTAMP WITH TIME
   ZONE** 列产出坏字节流（pyarrow 报 Not an Arrow file / Invalid flatbuffers，
   `Arrow::IPC` 解码段错误 rc=139），所以结果从 `Frame.rows` + `Frame.dtypes`
@@ -3008,6 +3022,66 @@ open-data('x.arrow')
   处理；线格式与 0.132 完全一致（只加校验，不改字段）。
 - 测试：`t/41` 第 ⑤ 组（17 条）：版本常量、真引擎握手、ready 缺字段/版本
   不符、`EvalReply` 往返、缺字段/未知终帧、`error` 帧折叠、失败格 ename。
+
+---
+
+## 3.65 Table / Sys::FS / SQL 桥的三处收口（V-336，0.134.0）
+
+**V-336**：把「属性可写但没有不变式」「上限消息不给路」「大文件全量物化」
+这三类一直靠自觉的问题收进条款。
+
+- **Table 属性只读**：`@!columns` / `@!rows` / `%!types` 改为内部私有，
+  对外只有 `columns()` / `rows()` / `types()` 三个只读视图。以前三个都是
+  `is rw`，任何代码可以改其中一个而不改另外两个 —— 表就可能自相矛盾
+  （列名说 3 列、行里 4 个键）。全库 37 处只读消费、0 处写入，所以这是零破坏。
+  两个实现细节：`types` 必须 `.clone`（`Hash.Hash` 返回**本体**，不克隆的话
+  `$t.types = %()` 会把内部清空 —— 实测踩到）；`rows` 不克隆（热点路径，
+  且 `Array.List` 不会把本体交出去）。
+- **`cp` 超限消息给路**：`Sys::FS` 的另外三条上限消息都带「路径 + 上限 + 出路」，
+  只有 `cp` 是光秃秃的 `复制超限: {字节} 字节`。现在补齐路径、上限值，并说明
+  `:max-bytes(N)` / `Sys.new(:max-bytes(N))` 都能抬。`cp` 也接受单次 `:max-bytes`。
+- **`cp -r` 预检吃上限**：`!count-entries` 以前对超大目录是全量递归、不吃任何
+  上限 —— 预检本身成了新的内存/时间炸弹。现在边数边判，超过即抛（与 `!walk`
+  同口径）。
+- **`write :backup` 用本次上限**：备份判断原来读 `$!max-bytes`（默认值），
+  忽略调用方传的 `:max-bytes`，于是 `write(..., :backup, :max-bytes(64M))`
+  仍会被 1 MiB 卡住 —— 参数看起来生效了其实没生效。
+- **`open-data` 接上 `:max-rows`**：`Engine.read-csv` / `read-parquet` 一直支持
+  它，但 `open-data` **根本没传**，于是「DuckDB 那条链」恰恰是全量物化的
+  （100 万行 CSV 38 s 才回一张 Table）。现在透传，且**不给默认值** —— 默认
+  截断会让用户拿到「看起来完整、其实少一半」的表，而 `Table` 没有
+  `truncated` 载体（与 V-271 同一条原则）。Shell 侧新增 `open --limit N`
+  （0 = 不限），并在输出末尾写明「只取了前 N 行」。
+- **测试**：`t/11`（只读视图与 `.clone`）、`t/01`（cp / 备份 / 条目上限消息）、
+  `t/10`（`open --limit`、非法值）、`t/76`（SQL 桥 DDL 直插，见 V-337）。
+
+---
+
+## 3.66 SQL 桥改 DDL + Appender 直插（V-337，0.134.0 / ADR-0043 §7）
+
+**V-337**：`Table.sql` / `sql(%tables, ...)` 不再写临时 Arrow 文件，改为
+`CREATE TABLE` + Appender 直插。
+
+- 背景：老路径「Table → 自研 Arrow 写 `$*TMPDIR` 临时 IPC → `read-arrow` 建视图
+  → SQL」的 **99.7%** 成本在序列化（5 万行 4,784 ms，SQL 本身 4–5 ms）。这是
+  六笔「图省事」里唯一净亏且可立即纠正的一笔（省了 DDL 拼装约 50 行）。
+- 做法：从 `columns` / `types` 生成 DDL（标识符双写引号转义），
+  `Duckula::Session.insert`（Appender）逐行写，再执行用户 SQL。
+  类型固定：`int→BIGINT`、`num→DOUBLE`、`str/any→VARCHAR`、`bool→BOOLEAN`、
+  `datetime→TIMESTAMP`；值按声明类型转换，`NULL` 传 `Any`
+  （传类型对象会触发 `MoarVM syscall kind obj, should be num`）。
+- **不再有临时文件**（`t/76` 断言数量为 0，比「创建了再清理」更强）；
+  也**不再依赖 nanoarrow**（Appender 走原生 C 接口）。
+- **行为变化（如实记录）**：超 int64 现在**明确报错**（老路径静默溢出成负数）；
+  `typeof` 从 `TIMESTAMP_MS` 变 `TIMESTAMP`（值语义等价，UTC naive）。
+- 性能细节（实测踩出来的）：抽「每列首个非空值」必须**一次遍历**拿全
+  （按列各扫一遍是 O(列数 × 行数)，5 万行 × 5 列多花 2.5 s）；值已是声明类型时
+  整表直通 + hash 切片，不逐值调转换器（每值都转的版本 7.6 s vs 1.5 s）。
+- 实测（本机 5 万行 × 5 列稳态）：4,797 ms → **1,530 ms（3.1×）**。
+  `REVIEW-ARROW-COST` 报的 5.6× 是「行列表已就绪」的口径，我们还要从 `Table`
+  的 Hash 行搬一次，故实际 3.1×。
+- 测试：`t/76` 48 条（新增：不产生临时文件、关键字/引号/空格列名转义、
+  超 int64 报错且不改写原值）。
 
 ---
 

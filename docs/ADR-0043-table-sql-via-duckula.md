@@ -54,14 +54,16 @@ Table ◀──Frame.rows / dtypes── Duckula Frame ◀───────�
   在 SQL 里 `tags[1]` 或取 struct 字段 —— 这是如实的能力边界，不是 bug。
 - **时间列**：SQL 结果里的 TIMESTAMP/DATE 还原成 `DateTime`；整列有一格解析
   失败就整列退回 `str`（和 `open-data` 口径一致）。
-- **临时文件**：`$*TMPDIR` 下每张表一个 `rakuish-duck-*.arrow`，`LEAVE` 里
-  删掉；t/76 断言前后数量一致。
+- **临时文件（0.134.0 已删除）**：原先是 `$*TMPDIR` 下每张表一个
+  `rakuish-duck-*.arrow`，`LEAVE` 里删掉；现在改 DDL + Appender 直插，
+  **一张临时文件都不产生**（t/76 断言数量为 0，比「创建了再清理」更强）。
+  详见 §7。
 - **可选依赖**：Duckula 不在 `depends` 里，没装时抛 `X::Rakuish::Unsupported`
   并给 `zef install Duckula` 提示；`Table.sql` 走 `require`，不会把原生
   libduckdb 拖进核心安装。
-- **性能**：整表写一次 IPC 再读一次，是 O(行数) 的拷贝；换来的是不用自己
-  维护查询引擎。大表场景后续可以换 `create-table` + Appender 直插（Duckula
-  已有 `insert`），接口不用变。
+- **性能**：0.120.0 时是整表写一次 IPC 再读一次，O(行数) 的拷贝。0.134.0 起
+  改为 DDL + Appender 直插（见 §7）：5 万行稳态 4,797 ms → ~1,530 ms（3.1×）。
+  「省得自己维护查询引擎」这条理由不变。
 
 ## 4. 顺带修掉的静默损坏
 
@@ -73,7 +75,52 @@ Table ◀──Frame.rows / dtypes── Duckula Frame ◀───────�
 
 ## 5. 验证
 
-- `t/76-duck-sql.t` 43 条：聚合 / 计算列 / NULL / 浮点序 / 空表 / 时间往返 /
+- `t/76-duck-sql.t` 48 条：聚合 / 计算列 / NULL / 浮点序 / 空表 / 时间往返 /
   多表 left join / 嵌套转 JSON / 只读守卫 / 非法表名 / 空 SQL / 原表不可变 /
-  临时文件清理 / 写侧拒嵌套。
+  **不产生临时文件** / **关键字·引号·空格列名的 DDL 转义** /
+  **超 int64 明确报错** / 写侧拒嵌套。
 - 双平台套件与 `zef install`；WSL 侧 Duckula 已装（MoarVM）。
+
+## 6. 代价（0.120.0 时）
+
+见 §3「性能」。当时的结论是「大表场景后续可以换 create-table + Appender」——
+§7 就是兑现这句。
+
+## 7. 0.134.0 修订：去临时文件，改 DDL + Appender 直插
+
+**触发**：`REVIEW-ARROW-COST-2026-11-25.md` 把六笔「图省事」的选择逐笔对账，
+结论是这一笔**净亏且可立即纠正**：省下 DDL 拼装约 50 行，付出每张表一次
+O(行数) 全量序列化 —— 5 万行 4,784 ms（占端到端 99.7%），而 SQL 执行本身
+4–5 ms。
+
+**做法**：
+
+1. `Rakuish::Data::Duck::query` 不再写临时 Arrow 文件，改为
+   ① 从 `Table` 的 `columns` / `types` 生成 `CREATE TABLE` DDL（标识符一律
+   双写引号转义；`list`/`map` 在 `duck-ready` 之后已是 JSON 文本，存 `VARCHAR`）；
+   ② `Duckula::Session.insert`（Appender）逐行写；
+   ③ 再执行用户 SQL。DDL 走 `sql(:unsafe)`，因为 Guard 只放行只读语句。
+2. **类型映射固定**：`int→BIGINT`、`num→DOUBLE`、`str/any→VARCHAR`、
+   `bool→BOOLEAN`、`datetime→TIMESTAMP`。值按声明类型转换（VARCHAR 就 `.Str`，
+   DOUBLE 就 `.Num`…），不再靠猜；`NULL` 用 `Any`（**不能**用类型对象 ——
+   Appender 会触发 `MoarVM syscall kind obj, should be num`）。
+3. **性能细节**（都是实测踩出来的）：
+   - 抽「每列首个非空值」必须**一次遍历**拿全；按列各扫一遍是
+     O(列数 × 行数)，5 万行 × 5 列多花 2.5 s（`duck-ready` 里曾埋着这个坑）。
+   - 值已经是声明类型时（绝大多数）整表走直通分支 + hash 切片，不逐值调
+     转换器；每值都转的版本实测 7.6 s，直通 1.5 s。
+   - `require Duckula` 的模块加载约 1.9 s 是**一次性**成本（进程级），
+     不在每格；对比时要看稳态。
+4. **两个行为变化（如实记录）**：
+   - **超 int64 现在报错**（老路径静默溢出成负数）。这是修正，不是回归；
+     `t/76` 已钉住「明确报错 + 原表不被改写」。
+   - 时间列声明显式 `TIMESTAMP`（老路径是写侧推断的 `TIMESTAMP_MS`）——
+     值的语义等价（UTC naive，`Hour` 无时区），`typeof` 会从
+     `TIMESTAMP_MS` 变 `TIMESTAMP`。
+5. **兜底**：临时文件路径整体删除，不再保留双路径 —— 两条路都留会让「哪条
+   在跑」变成运行时黑箱；回滚靠 git，不靠开关。
+
+**实测（本机 5 万行 × 5 列，稳态）**：4,797 ms → 1,530 ms（**3.1×**）。
+其中建表 + Appender 1,092 ms、SQL 42 ms、封表 ~50 ms；余下是行 reshaping。
+（`REVIEW-ARROW-COST` 报的 5.6× 是「行列表已就绪」的口径，我们还要从
+`Table` 的 Hash 行搬一次，故实际 3.1×。）
