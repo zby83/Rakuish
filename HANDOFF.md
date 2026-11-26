@@ -1,6 +1,6 @@
 # Rakuish 交接文档
 
-- **版本**：`0.137.0`（API v3）
+- **版本**：`0.138.0`（API v3）
 - **日期**：2026-11-26
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → ~~ADR-0002（Agent 服务，**已撤销**）~~ → [`docs/ADR-0019-local-full-privilege-shell.md`](docs/ADR-0019-local-full-privilege-shell.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
@@ -44,8 +44,8 @@ git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.136.1
 
 | 项 | 当前值 |
 |---|---|
-| Windows 测试 | 76 个文件 / 3521 条断言（t/43 在该平台 skip 12 条，t/56 / t/59 整段 skip；`prove6` 在**去掉 Git `usr/bin` 的 PATH** 上也复跑过，防夹具依赖 Git 自带 exe） |
-| Linux 测试 | WSL `bash tools/run-all.sh` 76 文件 / 3521 条断言，`not ok` = 0、问题总数 0（t/56 / t/59 真 PTY 全绿） |
+| Windows 测试 | 76 个文件 / 3562 条断言（t/43 在该平台 skip 12 条，t/56 / t/59 整段 skip；`prove6` 在**去掉 Git `usr/bin` 的 PATH** 上也复跑过，防夹具依赖 Git 自带 exe） |
+| Linux 测试 | WSL `bash tools/run-all.sh` 76 文件 / 3562 条断言，`not ok` = 0、问题总数 0（t/56 / t/59 真 PTY 全绿） |
 | `META6.api` | 3 |
 | 模块 provides | 46 |
 | 入口 | `bin/rakuish`（唯一） |

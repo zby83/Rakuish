@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**0.137.0**（API v3）
+适用版本：**0.138.0**（API v3）
 
 本文是使用手册；规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
 [`HANDOFF.md`](../HANDOFF.md)。Rakuish 不是 bash 兼容层：**命令是 Raku，
@@ -550,8 +550,9 @@ config set plugins on|off             # 本地 Raku 插件（默认 off）
 banner / 彩色 prompt / Vi 徽标 / Tab 补全 / SQL 补全 / Ctrl-C 中断 /
 describe / 嵌套 REPL / `tty-exec` 期间 SIGINT 归属；但**真实终端模拟器**
 （Windows Terminal、Konsole、tmux 等）的光标手感仍需人工确认。normal 模式下
-bracketed paste 的字符会被当 vi 键吞掉，粘贴前先按 `i`；不做多行 buffer /
-可视块 / `.` 重复。
+bracketed paste 的字符会被当 vi 键吞掉，粘贴前先按 `i`，或改用会话命令
+`paste`（见后文「块输入：paste」）—— 它读 stdin 到 `--`，整段源码当一个格执行；
+行编辑里仍不做多行 buffer / 可视块 / `.` 重复。
 
 ### 界面与计时（0.62）
 
@@ -728,6 +729,7 @@ Windows 同样可用。
 | `explore [路径]` | 结构化浏览；无参数看上一格（引擎侧不分页，见 §7） |
 | `describe [表名]` | 列摘要 Table；无参数摘要上一格 Table，表名需 `open-db(...)` |
 | `hint [输入行]` | 上下文提示；不带参数查上一格 |
+| `paste` | 块输入：读 stdin 到一行为 `--`，整段源码当一个格（0.138） |
 | `plugin list\|load PATH\|unload NAME\|info NAME` | 本地 Raku 插件（默认关闭，见下文） |
 | `set [-e\|+e]` / `set [-o\|+o] NAME` | strict / 选项（见 §3） |
 | `alias` / `unalias` / `config` / `hook` | 见 §10 |
@@ -828,6 +830,35 @@ source tool.raku 世界       # 带参数跑；文件有 sub MAIN 时按位置�
   RUN-MAIN 分派，因为 Rakudo 的用法错误分支会直接 `exit 2` —— 那会把引擎
   带走。需要命名参数 / 类型转换 / 多候选分派时，用 `rakuish 文件 参数`
   （0.118 起脚本模式有完整 MAIN 分派），或在会话里手动 `MAIN(...)`。
+
+### 块输入：`paste`（0.138 / V-342）
+
+粘一段带空行和缩进块的源码（`class` / `multi sub` / heredoc）时，逐行喂会话
+会被续行状态机切碎，而且每行各占一条历史。`paste` 换一条路径：读 **stdin**
+（不是行编辑器）直到某一行的内容恰为 `--`，把累积的整段文本当成**一个格**
+交给 `eval-line`：
+
+```
+paste
+class P {
+    has $.x;
+    method hi { "hi {$!x}" }
+}
+
+--
+P.new(:x(9)).hi        # hi 9
+```
+
+- **一个格**：整段只产生一个 `Out[n]`、一条历史（内容是整段源码），`cells`
+  里也是一条；同一格里的 `class` 声明照常留下，跨格可用。
+- **结束**：`--` 独占一行（前后空白忽略）；管道里直接 EOF 也行（Ctrl-D）。
+- **`--` 之后**：后面的行不吃掉，照常按命令 / 表达式解释 —— 可以 `--` 之后
+  紧接着写要跑的代码（上面例子里那行就是这样）。
+- **四种拒绝**：带参数（「不接受参数」）、空块（没读到任何内容）、源码不完整
+  （`is-incomplete` 命中：括号 / quote / heredoc 没闭合）、引擎 / notebook 模式
+  （stdin 是协议流不是键盘，明确报不可用）。
+- **不改行编辑**：行编辑器仍按 ADR-0036 独占输入循环；`paste` 只在它交还
+  输入权之后读 stdin，所以 TTY 与管道同语义。
 
 目录栈：
 

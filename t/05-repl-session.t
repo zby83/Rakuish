@@ -377,4 +377,57 @@ is $s6.render($one-path), $*CWD.Str, '单个 IO::Path 直接显示路径';
     is $p.eval-line('$*IN.get').value, 'raku', '裸 $*IN.get 也走同一个 handler';
 }
 
+{
+    # 0.138.0 / V-342：块输入 paste（评审 P1.4）。读行直到 `--` / EOF，
+    # 累积成**一个格**——这正是它存在的理由：带空行与缩进的 class / 多行
+    # for 一次执行，而不是被续行状态机切成碎片。
+    my $b = Rakuish::REPL::Session.new;
+    my @feed = ('class PA {', '    has $.x;', '', '    method hi { "hi {$!x}" }', '}', '--');
+    $b.read-line = -> { @feed.elems ?? @feed.shift !! Nil };
+    my $r = $b.eval-line('paste');
+    ok $r.ok, 'paste 成功执行整段块';
+    is $b.history.elems, 1, '粘贴的 N 行只记 1 条 history（不是 N 条）';
+    like $b.history[*-1], /'class PA'/, 'history 记的是整段源码';
+    is $b.eval-line('PA.new(:x(9)).hi').value, 'hi 9',
+        '纯声明块经 paste 之后跨格可用（与单行声明同一条持久化路径）';
+    is $b.index, 1, 'paste 只占一个格号';
+
+    # 终止行 `--` 本身不进格；EOF 也终止（且不报错）。
+    my $t2 = Rakuish::REPL::Session.new;
+    my @f2 = ('my $pv = 5', '--', 'my $after = 9');
+    $t2.read-line = -> { @f2.elems ?? @f2.shift !! Nil };
+    ok $t2.eval-line('paste').ok, '以 -- 收尾的 paste 成功';
+    is $t2.eval-line('$pv').value, 5, '-- 之前的内容进了同一个格';
+    nok $t2.eval-line('$after').ok, '-- 终止后剩余行没有被 paste 吃掉';
+
+    # 空块：明确失败，不占格号、不污染 history。
+    my $t3 = Rakuish::REPL::Session.new;
+    $t3.read-line = -> { Nil };
+    my $r3 = $t3.eval-line('paste');
+    nok $r3.ok, 'EOF 立即结束的 paste 是失败';
+    like $r3.err, /'没有读到内容'/, '空 paste 的报错说清怎么结束';
+    is $t3.index, 0, '空 paste 不占格号';
+    # 失败时没有块可记，但用户确实敲了 `paste` —— 与其它失败命令一致，
+    # 只记这一行（成功的情况记的是整段源码，而不是 `paste` 这个命令名）。
+    is $t3.history.elems, 1, '空 paste 只留命令本身一条 history';
+
+    # 不完整块：拒绝而不是丢给 EVAL，且会话之后照常可用。
+    my $t4 = Rakuish::REPL::Session.new;
+    my @f4 = ('class PB {',);
+    $t4.read-line = -> { @f4.elems ?? @f4.shift !! Nil };
+    nok $t4.eval-line('paste').ok, '括号没闭合的块被拒绝';
+    is $t4.eval-line('1 + 1').value, 2, '拒绝之后会话仍然可用';
+
+    # 参数与帮助：不接受参数（免得把用户误敲的东西当源码），--help 有文案。
+    like $t4.eval-line('paste foo').err, /'不接受参数'/, 'paste 不接受参数';
+    like $t4.eval-line('paste --help').out, /'用法: paste'/, 'paste --help 有用法';
+
+    # 引擎 / notebook 模式：stdin 是协议流，明确拒绝而不是读协议帧当源码。
+    my $e = Rakuish::REPL::Session.new;
+    $e.input-handler = -> Str $msg = '' { 'x' };
+    my $re = $e.eval-line('paste');
+    nok $re.ok, '引擎模式下 paste 不可用';
+    like $re.err, /'协议流'/, '拒绝原因点名协议流';
+}
+
 done-testing;

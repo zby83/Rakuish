@@ -78,6 +78,12 @@ has &.chunk-handler is rw;
 # prompt，终端直接可读。
 has &.input-handler is rw;
 
+# 0.138.0 / V-342：`paste` 的读行源。默认进程 stdin（TTY 与管道同语义；
+# 行编辑器在这一格已经把输入权交还，读 $*IN 不会和它抢），测试/前端可以
+# 注入一个返回行的闭包（EOF 返回 Nil）。**不**复用 input-handler：那个是
+# 协议通道（引擎向父进程发 input_request），语义与「读下一行源码」不同。
+has &.read-line is rw;
+
 # 供 eval 里 temp $*IN 用的极简 handle —— 只需要 .get（prompt 内部调用）
 # 和 .lines（迭代器场景）。不继承 IO::Handle：它的 BUILD 会强制校验一套
 # 句柄状态，我们根本没有真 fd，硬继承反而让 .new 崩。Raku 的 temp 动态变量
@@ -1747,6 +1753,12 @@ method !eval-line-body(Str $line --> Result) {
         return self!cmd-source($t);
     }
 
+    # 0.138.0 / V-342：块输入。`paste` 后面有参数时按 Raku 值语义处理？
+    # 不 —— 它只接受 `--help`/`-h`，其余一律当块输入的起手，参数无意义。
+    if $t.trim eq 'paste' || $t.trim.starts-with('paste ') {
+        return self!cmd-paste($t.trim);
+    }
+
     # 0.115.0 / V-307：格记录（看 / 导出）。名字不能用 `export`：
     # 那是 Shell 的环境变量导出（`export FOO=1`，t/10 守着）。
     if $t.trim eq 'cells' || $t.trim ~~ /^ 'cells' \s / {
@@ -2880,6 +2892,58 @@ method !cmd-source(Str $raw --> Result) {
         :out(@out.join("\n")),
         :err(@err.join("\n")),
     );
+}
+
+# ── paste：块输入（0.138.0 / V-342，评审 P1.4）────────────────────────
+# `paste` 读行直到一行恰为 `--`（去空白后比较）或 EOF，把累积的整段源码
+# 当作**一个格**交给 eval-line。为什么不是「逐行喂给 eval-line」（source
+# 走的就是那条路）：块输入的全部价值就是把带空行/缩进的 class、multi sub
+# 一次执行 —— 逐行喂会把缩进块切碎，还会触发 Session 自己的续行状态机。
+#
+# 为什么不改行编辑循环（ADR-0036 的输入循环所有权）：这一格里行编辑器
+# 已经交还输入权，直接读 stdin 即可；TTY 与管道因此同语义。
+# 引擎 / notebook 模式下 stdin 是协议流，读它等于把协议帧当源码 —— 明确
+# 拒绝，而不是给出一个会吃掉协议帧的实现。
+method !cmd-paste(Str $raw --> Result) {
+    my Str $usage = '用法: paste'
+        ~ "\n  读 stdin 直到一行恰为 -- （或 Ctrl-D / EOF），把整段源码当一个格执行"
+        ~ "\n  适合粘贴带空行 / 缩进块的 class、multi sub、for 循环";
+    my Str $body = $raw.chars > 5 ?? $raw.substr(5).trim !! '';
+    if $body eq '--help' || $body eq '-h' {
+        return Result.new(:ok, :op<paste>, :out($usage));
+    }
+    unless $body.chars == 0 {
+        return Result.new(:!ok, :code(2), :op<paste>,
+            :err("paste: 不接受参数（{$body}）。用法见 paste --help"));
+    }
+    if &!input-handler.defined {
+        return Result.new(:!ok, :code(1), :op<paste>,
+            :err('paste: 引擎 / notebook 模式下不可用（stdin 是协议流，不是键盘）'));
+    }
+    my @lines;
+    loop {
+        my $l = &!read-line.defined ?? &!read-line() !! $*IN.get;
+        last unless $l.defined;
+        my Str $s = $l.Str;
+        last if $s.trim eq '--';      # 终止行本身不进格
+        @lines.push($s);
+    }
+    my Str $src = @lines.join("\n");
+    unless $src.trim.chars {
+        return Result.new(:!ok, :code(1), :op<paste>,
+            :err('paste: 没有读到内容（用 -- 结束，或 Ctrl-D）'));
+    }
+    # 不完整的块宁可拒绝，也不让 EVAL 在半个 class 上报奇怪的语法错误；
+    # 拒绝后会话仍可用（不碰 @!pending，不占 Out[n]）。
+    if is-incomplete($src) {
+        return Result.new(:!ok, :code(1), :op<paste>,
+            :err('paste: 源码不完整（括号 / quote / heredoc 没闭合）'));
+    }
+    my $r = self.eval-line($src);
+    # 内层 eval-line 已经把整段源码记进 history / cells（一次，不是 N 次）；
+    # 外层这一行 `paste` 本身不该再记一遍 —— 与 `!!` 同一手法。
+    $!skip-record = True;
+    $r;
 }
 
 # ── cells：查看 / 导出本会话的格记录（0.115.0 / V-307）──────────────────

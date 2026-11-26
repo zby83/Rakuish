@@ -21,7 +21,7 @@ Raku 源码直接求值，`!` 直接起进程——同一用户能做的事，Ra
 > CSV 方言 / describe / 补全增强见 [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md)，
 > 交互式子进程 TTY 直通见 [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)，
 > 输入中断与 SQL 补全形态见 [`docs/ADR-0008-input-interrupt-sql-forms.md`](docs/ADR-0008-input-interrupt-sql-forms.md)，
-> 51 份 ADR 的决策索引见 [`docs/ADR-INDEX.md`](docs/ADR-INDEX.md)，
+> 52 份 ADR 的决策索引见 [`docs/ADR-INDEX.md`](docs/ADR-INDEX.md)，
 全权限 shell 后的策略收敛见 [`docs/ADR-0020-policy-slim.md`](docs/ADR-0020-policy-slim.md)，
 求值引擎子进程见 [`docs/ADR-0021-eval-worker.md`](docs/ADR-0021-eval-worker.md)，
 会话快照见 [`docs/ADR-0022-session-snapshot.md`](docs/ADR-0022-session-snapshot.md)，
@@ -44,7 +44,7 @@ TTY 后台作业 API 见 [`docs/ADR-0031-job-control-api.md`](docs/ADR-0031-job-
 > **最新复核见 [`docs/AUDIT-2026-11-18.md`](docs/AUDIT-2026-11-18.md)**（真机 + SPEC 审计，0.101.1 / 0.101.2；前次为 [`docs/AUDIT-2026-11-17.md`](docs/AUDIT-2026-11-17.md)），
 > **完整使用手册见 [`docs/MANUAL.md`](docs/MANUAL.md)**。
 
-当前版本：**`0.137.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.138.0`**（以 `META6.json` 为准，`api = 3`）。
 本地复核：`bash tools/ci.sh`（套件 + 真终端两层，报告 `tmp/ci-report.txt`）；
 云端 CI 自动触发未启用，见 [`docs/CI.md`](docs/CI.md)。
 
@@ -125,6 +125,7 @@ rakuish> source lib.raku          # 在会话里跑脚本：它声明的 sub / m
 rakuish> source tool.raku 参数     # 带参数跑；文件有 sub MAIN 时会调用它
 rakuish> cells                    # 本会话的格记录（编号 / 状态 / 耗时 / 输入）
 rakuish> cells --text sess.raku   # 导出成可重放脚本
+rakuish> paste                    # 粘贴一整块：读 stdin 到 --，整段当一个格执行
 ```
 
 内置结果按用户习惯展示：`help()` 是命令表，`env()` 是 `KEY=VALUE`，
@@ -138,7 +139,7 @@ rakuish> cells --text sess.raku   # 导出成可重放脚本
 每个命令支持 `--help`（或 `-?`）查看自己的用法；也可以 `help ls`。
 会话自省另有一组不占 `Out[n]` 的只读命令：`who` / `whos`（变量、类型、大小、
 声明的 sub/class/use）、`$x?` / `Box?` / `ls?`（看一眼文档或类型）、
-`rerun [n]`（重跑历史第 n 条，0.108）。
+`rerun [n]`（重跑历史第 n 条，0.108）、`paste`（块输入：读 stdin 到一行为 `--`，整段源码当一个格执行，0.138）。
 它只翻译这些命令，不是第二套 shell：管道、重定向、子 shell 不支持；
 参数里的 `$NAME` 按会话 env 展开，`~` 展开到家目录。
 

@@ -62,7 +62,7 @@ my constant COMMAND-GROUPS = %(
     # 会话级命令：在 Session.eval-line 的早返回分支里处理，不经过 Shell 分发
     session => <
         history set alias unalias config hook explore perf hint plugin log audit describe
-        who whos rerun source cells tb debug backtrace
+        who whos rerun source cells paste tb debug backtrace
     >,
     # 只有 Raku 侧 API、没有同名文本命令的名字；列进 help 供发现
     # 0.97.3：补登记后来新增、此前只在 DSL 里导出导致 help 查不到 / Tab 补不出
@@ -772,6 +772,12 @@ method usage(Str $cmd --> Str) {
           --json  导出结构化记录：input / rendered / ok / op / code / ms / index
           `-` 代替文件名 = 打到 stdout；格数上限 500（最近的）；与 log 开关无关
         CELLUSE
+        }
+        when 'paste' { q:to/PASTUSE/
+        用法: paste
+          读 stdin 直到一行恰为 -- （或 Ctrl-D / EOF），把整段源码当一个格执行
+          适合粘贴带空行 / 缩进块的 class、multi sub、for 循环；引擎 / notebook 模式下不可用
+        PASTUSE
         }
         when 'hint' { "用法: hint [输入行]\n  查看该输入的上下文提示；不带参数查上一格\n  config set hints on|off 控制 TTY 下自动显示" }
         when 'plugin' { "用法: plugin [list|load PATH|unload NAME|info NAME]\n  加载显式本地 Raku 插件（返回 Command 对象）；需 config set plugins on\n  加载即执行本地 Raku 代码，只加载可信文件；Agent 不开放" }
