@@ -2920,6 +2920,11 @@ open-data('x.arrow')
 - 测试：`t/10` 直接断言 `env-var('PATH')` 命中进程里那个键的值（大小写无关），
   `which cmd` 与 PATH 扫描恢复；`t/02` 在 Windows 上断言 get/set/unset 的
   大小写不敏感且不产生重复键；`t/45` 的 `echo $HOME` 重新成立。
+- 0.141.1 补记：`t/10` 那条「大小写不敏感」断言**必须按平台分支**。0.129.1
+  起它无条件跑，在本机（Windows，键名 `Path`）为真，在 Linux 的
+  `zef install .` 上恒红（期望整条 `PATH`，实得 `''`）—— 因为 POSIX 的环境
+  变量名大小写敏感，`env-var('path')` 就该是空串。现在 Windows 断
+  「`env-var('path')` 等于 PATH」，POSIX 断「不跨大小写偷值」。
 
 ---
 
@@ -2947,6 +2952,12 @@ open-data('x.arrow')
   脚本）**不加**这层回落。
 - 测试：`t/10`（Windows 段）覆盖 `! echo hi`、`&` 字面量、`>` 不写文件、
   `%VAR%` 不展开、`! dir /b`、非白名单仍失败；Linux 段整体跳过。
+- 0.141.1 补记：`! dir /b` 这条要按「回落会不会生效」分支。有的机器 PATH 上
+  真有 `dir.exe`（Git for Windows / MSYS 的 coreutils），按「同名 exe 优先」
+  回落不参与，此时断言「交给 `cmd.exe`」的前提不成立（0.140.0 实测红）。
+  断言改为：先问 `win-cmd-builtin-argv('dir', ('/b',))` 是否给出 argv ——
+  给出就断「spawn 的是 `cmd.exe` 且列出 `a.txt`」，没给出就断「spawn 的是
+  `dir` 本身、argv 原样两项」。
 
 ---
 

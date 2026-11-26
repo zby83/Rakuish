@@ -329,7 +329,19 @@ is out('echo $ev'), 'hello-var', '带 $var 的 echo 交回 Raku 变量';
     ok $p.chars > 0, 'env-var 取到 PATH（Windows 键名为 Path 时也能取到）';
     my Str $key = %*ENV.keys.first({ .lc eq 'path' }) // '';
     is $p, (%*ENV{$key} // '').Str, 'env-var 返回的就是进程里那个键的值';
-    is Rakuish::Sys::env-var('path'), $p, 'env-var 对大小写不敏感';
+
+    # 大小写不敏感是 **Windows 专属**口径（SPEC V-331 明写「POSIX 行为不变」）。
+    # 0.129.1 这里曾无条件断言 `env-var('path')` 等于 PATH —— 在本机（Windows，
+    # 键名是 `Path`）为真，在 Linux 上却恒红：POSIX 的环境变量名大小写敏感，
+    # `path` 与 `PATH` 是两个键，`env-var('path')` 就该是空串。
+    # 这条断言在 0.136.1 的 Linux `zef install .` 上真的红过，所以按平台分支。
+    if $*DISTRO.is-win {
+        is Rakuish::Sys::env-var('path'), $p, 'Windows 上 env-var 对大小写不敏感';
+    }
+    else {
+        is Rakuish::Sys::env-var('path'), (%*ENV<path> // '').Str,
+            'POSIX 上 env-var 不跨大小写偷值（path 与 PATH 各自独立）';
+    }
 
     # 0.103.0：PATH 里的外部命令本身也要补（首词 + `--tty` 第二词）。
     # 取一个字母开头的候选，避开 `$` 之类被补全器视为 Raku 语法的字符。
@@ -366,8 +378,24 @@ if $*DISTRO.is-win {
         '> 是字面参数（不重定向、不写文件）';
     like $s.eval-line('! echo %PATH%').out, /'%PATH%'/,
         '%VAR% 不展开（V-123 的 argv-only 不变）';
+    # `! dir` 的回落只在「PATH 上没有真 dir.exe」时生效（真 exe 优先，ADR-0049 §2）。
+    # 有的机器 PATH 里确实有 dir.exe（Git for Windows / MSYS 的 coreutils），
+    # 那台机器上这条断言测的就不是回落本身：0.140.0 在一台这样的机器上红过。
+    # 所以先问实现「这次会回落吗」，再断言对应的那一面；失败时把 code/err/out 带出来。
+    my @argv = Rakuish::REPL::Shell::win-cmd-builtin-argv('dir', ('/b',));
     my $d = $s.eval-line('! dir /b');
-    ok $d.ok && $d.out.contains('a.txt'), '! dir 能列当前目录';
+    if @argv.elems {
+        ok $d.ok, "! dir /b 成功（code={$d.code} err={$d.err.chomp}）";
+        is $d.value<exe>.Str.lc, 'cmd.exe', '回落确实把 dir 交给 cmd.exe';
+        like $d.out, /'a.txt'/,
+            "! dir 能列当前目录（out={$d.out.substr(0, 300).chomp}）";
+    }
+    else {
+        # PATH 上有同名真 exe：断言「不插手」这条设计本身 —— spawn 的就是 dir
+        is $d.value<exe>.Str.lc, 'dir', 'PATH 上有 dir.exe 时不插 cmd 回落（真 exe 优先）';
+        diag "PATH 上有 dir.exe —— 本机测不到 cmd 回落，这里改断「真 exe 优先」";
+        is $d.value<argv>.List.elems, 2, "真 dir.exe 收到原样 argv(2 项：dir /b)";
+    }
     nok $s.eval-line('! definitely-not-cmd-builtin').ok,
         '非白名单命令仍按原样失败（不扩张成任意 shell）';
 }

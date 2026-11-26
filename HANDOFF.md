@@ -1,6 +1,6 @@
 # Rakuish 交接文档
 
-- **版本**：`0.141.0`（API v3）
+- **版本**：`0.141.1`（API v3）
 - **日期**：2026-11-26
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → ~~ADR-0002（Agent 服务，**已撤销**）~~ → [`docs/ADR-0019-local-full-privilege-shell.md`](docs/ADR-0019-local-full-privilege-shell.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
@@ -36,7 +36,7 @@ bash tools/run-all.sh        # Linux / WSL 全套（首选入口）
 bash tools/ci.sh             # 平台无关 CI 入口 → tmp/ci-report.txt
 zef install . --force-install
 rakuish --version            # 0.136.1
-git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.141.0
+git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.141.1
 ```
 
 无 TTY 的构建机：`Terminal::API` 上游测试会中断 `zef install .`，按
@@ -44,8 +44,8 @@ git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.141.0
 
 | 项 | 当前值 |
 |---|---|
-| Windows 测试 | 78 个文件 / 3718 条断言（t/43 在该平台 skip 12 条，t/56 / t/59 整段 skip；`prove6` 在**去掉 Git `usr/bin` 的 PATH** 上也复跑过，防夹具依赖 Git 自带 exe） |
-| Linux 测试 | WSL `bash tools/run-all.sh` 78 文件 / 3718 条断言，`not ok` = 0、问题总数 0（t/56 / t/59 真 PTY 全绿） |
+| Windows 测试 | 78 个文件 / 3720 条断言（t/43 在该平台 skip 12 条，t/56 / t/59 整段 skip；`prove6` 在**去掉 Git `usr/bin` 的 PATH** 上也复跑过，防夹具依赖 Git 自带 exe） |
+| Linux 测试 | 与 Windows 同一套断言，但**断言数更少**：平台条件块（`t/02` / `t/10` / `t/43` / `t/56` / `t/59` / `t/71` …）在 Linux 上整段跳过 —— 别再写成一个相同的数字。0.141.1 修掉了 `t/10` 的两条 Linux 红（大小写不敏感断言、`! dir` 假定无 `dir.exe`），**Linux 侧待复测**确认 `not ok` = 0（本机无 Linux 发行版，见下） |
 | `META6.api` | 3 |
 | 模块 provides | 47 |
 | 入口 | `bin/rakuish`（唯一） |
@@ -402,7 +402,7 @@ Parser → AST → Executor → Builtin
 - `t/62`…`t/82`（0.116 之后陆续补充）：use/import、方法补全、`who`/`rerun`、notebook 前端与 Jupyter 包装、
   audit 命令、source、导出、Arrow IPC 三件、Windows Job Object、`MAIN` 分派、buf 渲染、Ctrl-C 子进程、
   Table 上的 SQL、P0 回归、显示协议、`store`、`errors` + `recall`（文件名即契约）。
-- `CHANGELOG.md`（逐版本变更日志，0.141.0 起）与 `README.en.md`（英文入口）由 `t/51` 守着：
+- `CHANGELOG.md`（逐版本变更日志，0.141.1 起）与 `README.en.md`（英文入口）由 `t/51` 守着：
   最新一节必须等于 META6 版本，中英 README 必须互链。
 - `tools/ci.sh`（可复核的 CI 入口）、`docs/CI.md`（CI 状态与启用配方）、
   `docs/ADR-INDEX.md`（ADR 的仓库内决策索引与品类变更登记）
