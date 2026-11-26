@@ -84,18 +84,6 @@ my sub result-frame($session, $r, Str $line, Str $text, Duration $dt,
                 meta    => %( kind => 'error', source => 'error' ),
             );
     }
-    # 0.132.0 / P2.5：失败时附带结构化错误信息（Jupyter error reply 的标准
-    # 字段）。字段只在失败且拿得到异常时出现 —— `EvalReply.to-hash` 决定。
-    my $ex = $r.ok ?? Any !! (try { $session.last-error });
-    my Str $ename = '';
-    my Str $evalue = '';
-    my @traceback;
-    if $ex.defined {
-        $ename  = $ex.^name;
-        my $ev  = (try { $session.last-error-text } // '').Str;
-        $evalue = $ev.chars ?? $ev !! $ename;
-        @traceback = (try { $session.collect-traceback }) // ();
-    }
     # 带连字符的字段名用 Hash 摊平传（`exit-code` 这类不能写成 `:exit-code`）。
     my %fields =
         seq          => $*SEQ,
@@ -117,9 +105,6 @@ my sub result-frame($session, $r, Str $line, Str $text, Duration $dt,
         streamed     => ?$r.streamed,
         display      => %display,
         displays     => @displays.List,
-        ename        => $ename,
-        evalue       => $evalue,
-        traceback    => @traceback.List,
     ;
     Rakuish::Eval::Protocol::EvalReply.new(|%fields).to-hash;
 }
@@ -286,6 +271,22 @@ sub serve-engine(--> Nil) is export {
                 my Instant $t0 = now;
                 my $r = $session.eval-line($line);
                 my Duration $dt = now - $t0;
+                # 0.135.0 / ADR-0051 v2：失败格的错误详情走独立中间帧，
+                # 放在 result 终帧**之前** —— 父进程先存下，再返回终帧。
+                # 形状由 Protocol::ERROR-INFO-FIELDS 定义；TTY 前端不读它。
+                unless $r.ok {
+                    my $ex = try { $session.last-error };
+                    if $ex.defined {
+                        my Str $ev = (try { $session.last-error-text } // '').Str;
+                        emit %(
+                            seq       => $*SEQ,
+                            event     => 'error_info',
+                            ename     => $ex.^name,
+                            evalue    => ($ev.chars ?? $ev !! $ex.^name),
+                            traceback => ((try { $session.collect-traceback }) // ()).List,
+                        );
+                    }
+                }
                 $session.note-timing($dt, $line, $r.ok);
                 my Str $text = $session.render($r);
                 # 会话日志要在能同时看到「输入 + Result + 渲染文本」的地方写。

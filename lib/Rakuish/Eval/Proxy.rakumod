@@ -90,10 +90,16 @@ method note-timing(Duration $d, Str $src, Bool $ok = True --> Nil) { Nil }
 # 那只有引擎里才有。父进程调用它是为了让 bin/rakuish 的控制流不变。
 method log-line(Str $line, Result $r, Str $rendered --> Nil) { Nil }
 
+# 0.135.0 / ADR-0051 v2：失败格的错误详情（ename/evalue/traceback）。
+# 它来自 Client 消费的 `error_info` 中间帧，不进 Result —— notebook 前端
+# 需要时读这里，TTY 不看。每次 eval-line 开头清空，避免上一格的错误粘连。
+has %.last-error-info is rw;
+
 method next-hint(Str $line, Result $r --> Str) { $!last-hint }
 
 # Kernel 的 source 通道唯一入口。
 method eval-line(Str $line --> Result) {
+    %!last-error-info = %{};
     my %h;
     {
         CATCH {
@@ -113,6 +119,8 @@ method eval-line(Str $line --> Result) {
                            :display($!want-display), config => %!config);
     }
 
+    # 0.135.0：中间帧已被 Client 消费，这里转手给 notebook 前端（TTY 不读）。
+    %!last-error-info = $!client.last-error-info;
     $!index = (%h<index> // $!index).Int;
     $!last-hint = (%h<hint> // '').Str;
     %!config = (%h<config> // %!config).Hash if %h<config>.defined;
@@ -134,10 +142,6 @@ method eval-line(Str $line --> Result) {
         :streamed(?%h<streamed>),
         # 0.109.0：内容级展示包（引擎按 :display 才回传，空 Hash = 没要）。
         :bundle((%h<display> // %{}).Hash),
-        # 0.132.0 / P2.5：结构化错误帧 —— 失败时 Engine Server 带上 ename/evalue/traceback。
-        :ename((%h<ename> // '').Str),
-        :evalue((%h<evalue> // '').Str),
-        :traceback((%h<traceback> // []).List),
     );
 }
 

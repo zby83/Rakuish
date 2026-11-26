@@ -317,12 +317,12 @@ nok $client.cwd.contains("\n"), 'ready 的 cwd 是单行（协议按行切帧）
 {
     my constant P = Rakuish::Eval::Protocol;
 
-    is P::PROTOCOL-VERSION, 1, '协议版本常量存在且为 1（独立于 api<3>）';
+    is P::PROTOCOL-VERSION, 2, '协议版本常量为 2（v2：错误详情走 error_info）';
     is $client.protocol, P::PROTOCOL-VERSION, '真引擎握手协商到同一版本';
 
-    # ready 必须自报版本。旧引擎（0.132.x 及以前）没有这个字段 —— 升级时
-    # 残留的进程会命中这条，报错要可操作，而不是「字段读到 Any」。
-    ok P::check-ready(%(event => 'ready', protocol => 1)).defined,
+    # ready 必须自报版本。旧引擎（0.134 及以前）没有这个字段或版本不符 ——
+    # 升级时残留的进程会命中这条，报错要可操作，而不是「字段读到 Any」。
+    ok P::check-ready(%(event => 'ready', protocol => P::PROTOCOL-VERSION)).defined,
         'ready 合法则通过';
     throws-like { P::check-ready(%(event => 'ready')) },
         X::Rakuish::Protocol, 'ready 缺 protocol → Protocol 异常';
@@ -358,10 +358,14 @@ nok $client.cwd.contains("\n"), 'ready 的 cwd 是单行（协议按行切帧）
     nok %e<ok>, 'error 帧 ok=False';
     like %e<err>, /boom/, 'error 消息进 err';
 
-    # 真引擎的失败格仍带结构化错误（P2.5 的形状没被契约改动破坏）。
+    # 真引擎的失败格：错误详情走独立 error_info 帧（v2），result 帧不再带它。
     my %bad = P::check-frame($client.eval('die "contract"', :!tty));
     nok %bad<ok>, '真引擎失败格 ok=False';
-    ok (%bad<ename> // '').chars > 0, '真引擎失败格带 ename';
+    nok %bad<ename>:exists, 'result 终帧不再带 ename（v2 净化）';
+    ok ($client.last-error-info<ename> // '').chars > 0,
+        'error_info 帧带 ename';
+    ok ($client.last-error-info<traceback> // ()).List.elems > 0,
+        'error_info 帧带 traceback 帧列表';
 }
 
 $client.shutdown;

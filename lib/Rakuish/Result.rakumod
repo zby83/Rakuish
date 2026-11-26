@@ -126,11 +126,10 @@ class Result is export {
     # 普通格不多付一次 markdown/json 的计算与传输。
     # 名字不能叫 `display`：Result 已有 `method display`（文本摘要），会被遮蔽。
     has %.bundle;
-    # 0.132.0 / P2.5：结构化错误信息（Jupyter error reply 形状）。
-    # 可选字段——成功时不填，失败时 Engine Server 从 Session.last-error 组装。
-    has Str $.ename    = '';
-    has Str $.evalue   = '';
-    has @.traceback    = [];
+    # 0.135.0：`ename` / `evalue` / `traceback` 曾经在 0.132.0 塞进这里（P2.5），
+    # 但它们是 **Jupyter error reply** 的形状，TTY 完全不用 —— 同一个 Result
+    # 被两个前端读出两套语义。现在错误详情走协议独立中间帧 `error_info`，
+    # Result 回归纯净（ADR-0051 v2 / 硬伤 3）。
 
     method Bool(--> Bool) { $!ok }                 # Raku 的 && / || 直接可用
     method lines(--> List) { $!out.lines.List }

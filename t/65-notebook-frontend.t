@@ -67,6 +67,11 @@ nok %ee<ok>, '错误格 ok=false';
 is %ee<code>, 1, '错误格 code=1';
 like %ee<err>, /boom/, 'err 带异常消息';
 is %ee<display><meta><kind>, 'error', 'display 标明这是错误';
+# 0.135.0 / ADR-0051 v2：错误详情来自独立 error_info 帧，但 notebook 前端
+# 仍拼成 Jupyter error reply 的形状（ename / evalue / traceback）。
+ok (%ee<ename> // '').chars > 0, 'Jupyter 形状：ename 非空';
+ok (%ee<evalue> // '').chars > 0, 'Jupyter 形状：evalue 非空';
+ok (%ee<traceback> // ()).List.elems > 0, 'Jupyter 形状：traceback 帧列表非空';
 
 # 夹具必须是**真正的可执行文件**。`!` 是 argv-only 的外部执行，不做 shell
 # 解释；`echo` 在 cmd / PowerShell 里是内置命令，没有同名 .exe（只有 Git

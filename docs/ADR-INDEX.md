@@ -1,10 +1,10 @@
-# ADR 决策索引（0.134.0）
+# ADR 决策索引（0.135.0）
 
 > **本文件是仓库内 51 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
 > 逐条理由看各 ADR 原文。资料库另有一篇《Rakuish 0.80.0 状态与决策索引》，
 > 它是外部分析文档，**不作为仓库真值源**。
 >
-> 更新：2026-11-25 · 版本：0.134.0 · 条目数：51
+> 更新：2026-11-26 · 版本：0.135.0 · 条目数：51
 
 ## 1. 决策总表
 
@@ -61,7 +61,7 @@
 | [0048](ADR-0048-display-protocol.md) | 显示协议：对象级 MIME 与 `display()` | 0.124.0 | **部分实施（P1）** | `to-mime` 鸭子类型（优先于内置分派，失败降级不抛）+ `display()`（TTY 立即输出、不占 `Out[n]`/`_`；notebook 收集成 `display_data`）+ `HTML`/`Markdown`/`JSON` 包装 + 额外 MIME 透传（`svg`/`latex` 等）。P2/P3（SVG/PNG 包装、大小上限、`display_data` 流式、`update_display_data`）仍是草案。条款 V-326…V-330，回归 t/80 |
 | [0049](ADR-0049-windows-cmd-builtins.md) | Windows cmd 内建：`!` 回落到 `cmd.exe /d /c` | 0.130.0 | 已实施 | 白名单（echo/dir/type/…）+ 无同名 exe 时，把已分好的 argv 逐个 `^` 转义后交 `cmd /d /c`；`&`/`>`/`%VAR%` 仍是字面量，`!` 的 argv-only 不变；`Sys.exec` 不加这层。条款 V-332，回归 t/10 |
 | [0050](ADR-0050-eval-prelude-slicing.md) | 前奏按需裁剪 | 0.131.0 | 已实施 | 别名与声明都只为「本格点名」的生成，声明按源码点名的传递闭包补齐；`use` 与运算符类声明总是重放。40 声明后每格 48–70 ms → 9–13 ms。条款 V-333，回归 t/05 |
-| [0051](ADR-0051-engine-protocol-contract.md) | 引擎协议契约：版本握手与帧校验 | 0.133.0 | 已实施 | `PROTOCOL-VERSION`（独立于 `api<3>`）+ ready/请求双向握手；`result` 帧由 `EvalReply` 类定义，其余终帧由字段表校验，缺字段/未知帧抛 `X::Rakuish::Protocol`；`event=error` 折成失败 result。线格式不变。条款 V-335，回归 t/41 |
+| [0051](ADR-0051-engine-protocol-contract.md) | 引擎协议契约：版本握手与帧校验 | 0.133.0 / 0.135.0 | 已实施 | `PROTOCOL-VERSION`（独立于 `api<3>`）+ ready/请求双向握手；`result` 帧由 `EvalReply` 类定义，其余终帧由字段表校验，缺字段/未知帧抛 `X::Rakuish::Protocol`；`event=error` 折成失败 result。v2（0.135.0）：错误详情移出 result 帧，改走 `error_info` 中间帧。条款 V-335 / V-338，回归 t/41 / t/65 |
 
 ## 2. 决策演变链
 

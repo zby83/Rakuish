@@ -45,7 +45,7 @@ use Rakuish::Incomplete;
 use JSON::Fast;
 
 # 与 META6.json 同步（t/51 守护）；只用于 kernel_info 的自我介绍。
-my constant KERNEL-VERSION = '0.134.0';
+my constant KERNEL-VERSION = '0.135.0';
 
 # ── 一条请求 → 一条响应（纯映射，可单测）──────────────────────────
 class Frontend is export {
@@ -122,12 +122,16 @@ class Frontend is export {
             execution_count => self.session.index,
             cwd             => self!cwd,
         );
-        # 0.132.0 / P2.5：失败时附带结构化错误（ename/evalue/traceback）。
-        # Jupyter error reply 形状——前端据此渲染红色回溯。
+        # 0.135.0 / ADR-0051 v2：错误详情走独立 `error_info` 通道
+        # （Proxy.last-error-info），不再是 Result 的字段。仍然拼成
+        # Jupyter error reply 的形状，前端不用改。
         unless $r.ok {
-            %out<ename>     = $r.ename;
-            %out<evalue>    = $r.evalue;
-            %out<traceback> = $r.traceback;
+            my %e = (try { self.session.last-error-info }) // %{};
+            if (%e<ename> // '').chars {
+                %out<ename>     = %e<ename>.Str;
+                %out<evalue>    = (%e<evalue> // '').Str;
+                %out<traceback> = (%e<traceback> // []).List;
+            }
         }
         %out<silent> = True if ?(%msg<silent> // False);
         %out;

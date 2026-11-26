@@ -15,11 +15,14 @@ unit module Rakuish::Eval::Protocol;
 #
 # 版本独立于 META6 的 `api<3>`：api 是模块 API，协议是进程间线格式，各自
 # 演进。协议从 1 开始（0.83 起的既有线格式，0.133.0 首次把它写成契约）。
+# v2（0.135.0）：错误详情从 result 终帧移到独立中间帧 `error_info`。结构化
+# 错误是 notebook 前端的形状，不该下沉到结果类型 `Rakuish::Result`；TTY
+# 也不必为这三个字段付构造与传输代价。
 
 use Rakuish::Result;
 use JSON::Fast;
 
-our constant PROTOCOL-VERSION = 1;
+our constant PROTOCOL-VERSION = 2;
 
 sub fail-frame(Str $what, %h) {
     my Str $raw = try { to-json(%h, :!pretty) } // '(无法序列化)';
@@ -66,13 +69,8 @@ our class EvalReply {
     # notebook 一条 display 都拿不到（0.133.0 首跑就是这么红的）。标量属性没有
     # 这个问题，赋值就是赋值。TWEAK 也不行：命名参数是在 TWEAK 之后才赋的。
     has $.displays  = ();
-    has $.traceback = ();
-    # 0.132.0 / P2.5：失败时的结构化错误（Jupyter error reply 的形状）。
-    has Str  $.ename = '';
-    has Str  $.evalue = '';
-    # 为了方便调用方，`displays` / `traceback` 也提供 `@` 形态的读取方法。
+    # 为了方便调用方，`displays` 也提供 `@` 形态的读取方法。
     method display-list(--> List) { $!displays.List }
-    method traceback-list(--> List) { $!traceback.List }
 
     method to-hash(--> Hash) {
         my %h =
@@ -98,11 +96,6 @@ our class EvalReply {
             %h<display> = %!display;
             # 0.124.0：一格里的 `display()` 按序发 display_data；空列表不占键。
             %h<display><displays> = $!displays.List if $!displays.List.elems;
-        }
-        if !$!ok && $!ename.chars {
-            %h<ename>     = $!ename;
-            %h<evalue>    = $!evalue;
-            %h<traceback> = $!traceback.List;
         }
         %h;
     }
@@ -132,9 +125,6 @@ our class EvalReply {
             streamed     => ?(%h<streamed> // False),
             display      => %display,
             displays     => @displays.List,
-            ename        => (%h<ename> // '').Str,
-            evalue       => (%h<evalue> // '').Str,
-            traceback    => (%h<traceback> // []).List,
         ;
         EvalReply.new(|%args);
     }
@@ -208,5 +198,21 @@ our sub check-frame(%h --> Hash) {
         unless @need.elems;
     require-fields(%h, @need, "{$event} 帧");
     return EvalReply.from-hash(%h).to-hash if $event eq 'result';
+    %h;
+}
+
+# ── 中间帧 `error_info`（v2）────────────────────────────────────────────
+# 失败格的错误详情。它**不是终帧**：Client 在 request 循环里直接消费
+# （存进 `last-error-info`），不会走到 check-frame。但形状仍是契约 ——
+# Server 按这里构造，Client 按这里校验。
+#
+# 为什么独立成帧而不是留在 result：`ename/evalue/traceback` 是 Jupyter
+# error reply 的形状，TTY 不用。放在 Result 上会让「一个结果类型」长出
+# 两个前端各自的语义（0.132 的 P2.5 就是这么做的），净化后 Result 只管
+# ok/code/out/err/value。
+our constant ERROR-INFO-FIELDS = <seq ename evalue traceback>;
+
+our sub check-error-info(%h --> Hash) {
+    require-fields(%h, ERROR-INFO-FIELDS, 'error_info 帧');
     %h;
 }

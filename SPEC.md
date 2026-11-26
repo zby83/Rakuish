@@ -3005,23 +3005,24 @@ open-data('x.arrow')
 **V-335**：父进程 ↔ 求值子进程的协议有版本号与帧校验，契约只在
 `Rakuish::Eval::Protocol` 一处定义。
 
-- `PROTOCOL-VERSION = 1`，**独立于** META6 的 `api<3>`（模块 API 与线格式
-  各自演进）。
+- `PROTOCOL-VERSION`，**独立于** META6 的 `api<3>`（模块 API 与线格式
+  各自演进）。0.133.0 为 1，0.135.0 升到 2（错误详情移出 result 帧，见 §3.67）。
 - 握手：引擎 `ready` 帧带 `protocol`，Client 启动时比对；缺失/不符抛
   `X::Rakuish::Protocol`（缺失的文案直指「升级残留的旧引擎进程」）。
   Client 的每个请求也带 `protocol`，Server 分发前校验，不符发 `fatal` 并退出。
 - 帧形状：`result` 帧由 `EvalReply` 类定义（`to-hash` / `from-hash`，
-  含 `display` / `displays` / `ename` / `evalue` / `traceback` / `exit-code`）；
-  其余终帧（completions / marks / key / inspect / info / history / prompt /
-  rc / restored）由 `FRAME-FIELDS` 表列出必填字段。
+  含 `display` / `displays` / `exit-code`）；其余终帧（completions / marks /
+  key / inspect / info / history / prompt / rc / restored）由 `FRAME-FIELDS`
+  表列出必填字段。中间帧 `error_info` 的字段由 `ERROR-INFO-FIELDS` 定义。
 - 校验：缺字段、未知终帧类型 → `X::Rakuish::Protocol`（异常带原始帧 JSON）。
   `event=error` 帧折成一条失败 `result`（`ok=False`，消息进 `err`）——
   以前它被当普通终帧，Proxy 读不到 `ok`/`err`，前端显示空结果。
 - 不做兼容映射：同安装两端必然同版本，不一致就是「重启或升级」。
-- 边界：中间帧（`chunk` / `tty` / `job` / `child` / `input_request`）仍就地
-  处理；线格式与 0.132 完全一致（只加校验，不改字段）。
-- 测试：`t/41` 第 ⑤ 组（17 条）：版本常量、真引擎握手、ready 缺字段/版本
-  不符、`EvalReply` 往返、缺字段/未知终帧、`error` 帧折叠、失败格 ename。
+- 边界：中间帧（`chunk` / `tty` / `job` / `child` / `input_request` /
+  `error_info`）仍就地处理。v1 的线格式与 0.132 完全一致（只加校验）；
+  v2 把 `ename` / `evalue` / `traceback` 从 result 帧移到 `error_info`（§3.67）。
+- 测试：`t/41` 第 ⑤ 组：版本常量、真引擎握手、ready 缺字段/版本
+  不符、`EvalReply` 往返、缺字段/未知终帧、`error` 帧折叠、错误详情帧。
 
 ---
 
@@ -3082,6 +3083,30 @@ open-data('x.arrow')
   的 Hash 行搬一次，故实际 3.1×。
 - 测试：`t/76` 48 条（新增：不产生临时文件、关键字/引号/空格列名转义、
   超 int64 报错且不改写原值）。
+
+---
+
+## 3.67 Result 净化：错误详情走独立 error_info 帧（V-338，0.135.0 / ADR-0051 v2）
+
+**V-338**：`Rakuish::Result` 不再携带 `ename` / `evalue` / `traceback`，
+错误详情改由协议中间帧 `error_info` 传给 notebook 前端。
+
+- 背景：0.132.0（P2.5）为 Jupyter error reply 把三个字段塞进 Result。
+  它们只有 notebook 前端用，TTY 完全不用 —— 同一个结果类型长出两套前端
+  语义，每个 Result 还要多构造三个字段。这是架构审计的第 3 个硬伤。
+- 协议 v2：`PROTOCOL-VERSION = 2`。失败格由 Server 在 result 终帧**之前**
+  emit `event=error_info`（`seq` / `ename` / `evalue` / `traceback`）；
+  result 帧与 `EvalReply` 不再有这三个字段。形状由
+  `Protocol::ERROR-INFO-FIELDS` + `check-error-info` 定义与校验。
+- 链路：Client 的 `request()` 循环消费 `error_info`，存 `last-error-info`
+  （每个请求开头清空，成功格必为空）；Proxy 在 `eval-line` 结束后转存同名
+  属性；Notebook Frontend 从 `session.last-error-info` 拼 Jupyter 形状。
+  TTY 路径不读它，零成本。
+- 语义不变：notebook 的 execute reply 仍是 `ename` / `evalue` /
+  `traceback` 三键（前端不用改）；拿不到异常时不带这三键（与 0.132 同口径）。
+- 测试：`t/41` 第 ⑤ 组改为断言版本 2、result 帧**不含** ename、
+  `last-error-info` 有 ename 与非空 traceback；`t/65` 新增三条 Jupyter
+  形状断言（ename / evalue / traceback 均非空）。
 
 ---
 

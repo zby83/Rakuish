@@ -29,9 +29,9 @@
 
 **把协议收成一个模块：`Rakuish::Eval::Protocol`。**
 
-1. **`PROTOCOL-VERSION`**（当前 `1`）独立于 META6 的 `api<3>`：api 是模块 API，
-   协议是进程间线格式，各自演进。协议版本从 1 开始（0.83–0.132 的既有线格式，
-   本 ADR 首次把它写成契约）。
+1. **`PROTOCOL-VERSION`**（当前 `2`；本 ADR 落地时为 `1`，v2 见 §6）独立于
+   META6 的 `api<3>`：api 是模块 API，协议是进程间线格式，各自演进。
+   协议版本从 1 开始（0.83–0.132 的既有线格式，本 ADR 首次把它写成契约）。
 2. **双向握手**：
    - 引擎的 `ready` 帧带 `protocol`；Client 启动时比对，不符/缺失抛
      `X::Rakuish::Protocol`。缺字段的提示是「多半是升级残留的旧引擎进程，
@@ -54,10 +54,13 @@
 - **只管终帧与握手**。中间帧（`chunk` / `tty` / `job` / `child` /
   `input_request`）仍在 `Client.request` 的 `given` 里就地处理 —— 它们的
   消费点是父进程的副作用（打印、终端交接、stdin），不是数据契约。
+  v2 的 `error_info` 是例外：它同样在 `given` 里消费，但字段表
+  （`ERROR-INFO-FIELDS`）与终帧同等对待 —— notebook 的错误渲染依赖它。
 - **不做 typed class 全覆盖**。只有 `result` 帧值得 typed（字段最多、跨
   3 个前端消费）；其余用字段表校验，避免为 8 个 2~9 字段的帧各造一个类。
-- **不改线格式**：字段名/嵌套（`display.displays`）与 0.132 完全一致，
-  所以升级不需要迁移；变的只是「两端都按同一份定义检查」。
+- **v1 不改线格式**：字段名/嵌套（`display.displays`）与 0.132 完全一致，
+  升级不需要迁移；变的只是「两端都按同一份定义检查」。v2 有意改了线格式
+  （见 §6）—— 版本号升到 2，正是让「两端不一致」显式失败而不是静默读空。
 - **不做远程引擎的防御性校验**：今天引擎是同机同版本子进程。真要支持远程，
   才需要在 Client 侧校验 JSON 类型（现在 `from-hash` 只验存在性与基本类型
   转换）。
@@ -75,10 +78,32 @@
 
 | 场景 | 期望 |
 |---|---|
-| `PROTOCOL-VERSION` | 存在且为 1 |
+| `PROTOCOL-VERSION` | 存在且为 2 |
 | 真引擎启动 | `client.protocol == PROTOCOL-VERSION`（握手成功） |
 | ready 缺 `protocol` / 版本 99 | `X::Rakuish::Protocol` |
 | `EvalReply` 往返 | `text` / `display` / `displays` / `exit-code` 都不丢 |
 | result 缺字段 / 未知终帧 | `X::Rakuish::Protocol` |
 | `event=error` 帧 | 折成 `result`、`ok=False`、消息进 `err` |
-| 真引擎 `die` | 失败格仍带 `ename`（P2.5 形状不被破坏） |
+| 真引擎 `die` | result 帧**不含** ename；`last-error-info` 带 ename 与 traceback |
+
+## 6. 0.135.0 修订（v2）：错误详情移出 result 帧
+
+**动机**：0.132.0（P2.5）为 Jupyter error reply 在 `Result` 上加了
+`ename` / `evalue` / `traceback`。这三个是**前端形状**，TTY 完全不用；
+放在通用结果类型上等于让一个对象同时承载两套前端语义（架构审计硬伤 3）。
+
+**变更**：
+
+- `PROTOCOL-VERSION` 1 → 2。
+- `EvalReply` 与 result 帧删除 `ename` / `evalue` / `traceback`。
+- 失败格由 Server 在 result 终帧之前 emit `event=error_info`
+  （`seq` / `ename` / `evalue` / `traceback`），形状由
+  `ERROR-INFO-FIELDS` + `check-error-info` 定义并校验。
+- `Rakuish::Result` 删除这三个字段。
+- Client 在每个请求开头清空 `last-error-info`，循环里消费 `error_info`；
+  Proxy 暴露同名属性；Notebook Frontend 从 `session.last-error-info`
+  拼 Jupyter 形状（execute reply 的三键不变，前端零改动）。TTY 不读它。
+
+**边界**：`error_info` 仍**不在**终帧字段表里 —— 它没有 `ok` / `code`
+这类终态语义，只是错误渲染的附加信息；缺了它，失败格仍然是失败格
+（`err` 已有文本），前端退化成无红色回溯。

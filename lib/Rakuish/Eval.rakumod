@@ -49,6 +49,10 @@ class Client is export {
     # 未注入时回退到原生 prompt（但引擎的 $*IN 是协议管道，所以**必须**注入，
     # 否则 prompt 直接读协议流里的下一条 JSON 帧 —— 0.131 及以前就是这样挂的）。
     has &.input-handler is rw;
+    # 0.135.0 / ADR-0051 v2：失败格的错误详情（`error_info` 中间帧）。
+    # 只有 notebook 前端读它；TTY 不看，所以结果类型 Result 不必背
+    # `ename/evalue/traceback` 三个 Jupyter 专用字段。
+    has %.last-error-info is rw;
     has $.proc is rw;
     has Channel $!ch;
     has Bool $.alive is rw = False;
@@ -396,6 +400,8 @@ class Client is export {
         $!ext-command = $src.trim.starts-with('!')
                         && $src.trim !~~ /^ '!' \s* '--tty' <?wb>/;
         $!interrupted = False;
+        # 0.135.0：上一格的错误详情绝不能粘到下一格（成功格必须看到空）。
+        %!last-error-info = %{};
         $!in-request  = True;
         LEAVE {
             $!in-request = False;
@@ -437,6 +443,12 @@ class Client is export {
                                      ?? $*ERR !! $*OUT;
                         try { $handle.print($text); $handle.flush };
                     }
+                    next;
+                }
+                when 'error_info' {
+                    # 0.135.0 / ADR-0051 v2：失败格的错误详情（独立中间帧）。
+                    # 校验形状后存起来，Proxy 在请求结束后转给 notebook 前端。
+                    %!last-error-info = Rakuish::Eval::Protocol::check-error-info(%h);
                     next;
                 }
                 when 'fatal' {
