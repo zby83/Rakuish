@@ -2965,6 +2965,27 @@ open-data('x.arrow')
 
 ---
 
+## 3.63 裸 enum / subset / constant 的声明作用域（V-334，0.132.1）
+
+**V-334**：跨格声明里的 `enum` / `subset` / `constant` 与 `class` / `role` /
+`grammar` 同口径——扫描时统一改写成 `my`，重放旧快照里的裸声明时也补 `my`。
+
+- 症状：裸 `enum Color <Red Green>` 没被改写，于是装进 **GLOBAL**；下一格
+  前奏重放 `enum Color ...` 直接 `Redeclaration of symbol 'Color'`，而且
+  **此后每一格都失败**（整场会话锁死），枚举成员 `Red` 永远不可见。
+  `subset` 同型（`sub tiny(Small $x)` 报 `Invalid typename`）；`constant`
+  在 EVAL 的 `do` 块里恰好是词法的，所以之前没暴露（本次一并收编）。
+- 修复：`!scan-cell` 的「裸类型声明补 `my`」清单从 `class|role|grammar`
+  扩到 `subset|enum|constant`；前奏重放时，对以裸
+  `class|role|grammar|subset|enum|constant` 开头的旧 `src` 补 `my`
+  （升级前留下的快照/会话不会一恢复就锁死）。
+- 语义：仍按 V-904，每次重放生成新的类型对象，`~~` / 类型身份不跨格；
+  本条只保证「声明可见、成员可用、会话不被锁死」。
+- 测试：`t/18` 覆盖裸 `enum` 成员可见且不锁死、`subset` 作参数类型且越界
+  被拒、`constant` 跨格、旧快照里的裸 `enum` 重放。
+
+---
+
 ## 4. Sys API（V-20x）
 
 **V-201**：路径一律 `IO::Path`，不自建 `Platform::Path`。

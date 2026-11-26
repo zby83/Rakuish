@@ -161,6 +161,48 @@ ok $fast-hits.defined, '普通 glob 不因深层子目录超限';
 is $fast-hits.elems, 1, '*.jpg 只命中当前目录';
 is $fast-hits[0].basename, 'a.jpg', '当前目录的 jpg 正确返回';
 
+# ── 裸 enum / subset / constant 也必须留在词法作用域（0.132.1 / V-334）──
+# 扫描器以前只把裸 class/role/grammar 改写成 `my`，漏了 enum/subset：
+# 裸 `enum Color <Red Green>` 被装进 GLOBAL，下一格重放就
+# `Redeclaration of symbol 'Color'` —— 而且**此后每一格都失败**（会话锁死），
+# 枚举成员也永远看不见。这里把「能声明、成员可见、会话不锁死」一起钉住。
+{
+    my $s = Rakuish::REPL::Session.new;
+    ok $s.eval-line('enum Color <Red Green>').ok, '裸 enum 声明成功';
+    my $r = $s.eval-line('Red');
+    ok $r.ok, '枚举成员跨格可见';
+    is $r.value.Str, 'Red', '成员值正确';
+    ok $s.eval-line('1 + 1').ok, '声明 enum 之后会话仍可求值（不再锁死）';
+}
+{
+    my $s = Rakuish::REPL::Session.new;
+    ok $s.eval-line('subset Small of Int where * < 10').ok, '裸 subset 声明成功';
+    ok $s.eval-line('sub tiny(Small $x) { $x }').ok, 'subset 可作跨格参数类型';
+    is $s.eval-line('tiny(5)').value, 5, 'subset 参数正常调用';
+    nok $s.eval-line('tiny(50)').ok, '越界值仍被 subset 拒绝';
+    ok $s.eval-line('1 + 1').ok, 'subset 之后会话仍可求值';
+}
+{
+    my $s = Rakuish::REPL::Session.new;
+    ok $s.eval-line('constant K = 7').ok, '裸 constant 声明成功';
+    is $s.eval-line('K').value, 7, 'constant 跨格可用';
+    ok $s.eval-line('1 + K').ok, '之后会话仍可求值';
+}
+# 旧快照/旧会话快照里可能存着「裸声明」的 src：重放时必须补 `my`，
+# 否则恢复一次就把整场会话锁死（这正是升级前留下的快照会踩的坑）。
+{
+    my $s = Rakuish::REPL::Session.new;
+    my %snap = %(
+        decls => [ %(key => 'enum:Color', src => 'enum Color <Red Green>;',
+                     name => 'Color', 'is-type' => False) ],
+        state => %(), 'saved-at' => '2026-11-25T00:00:00Z',
+    );
+    my %rec = $s.restore-snapshot(%snap);
+    is %rec<decls>, 1, '旧快照恢复 1 条声明';
+    ok $s.eval-line('Red').ok, '旧快照里的裸 enum 重放时补 my（不炸）';
+    ok $s.eval-line('1 + 1').ok, '恢复后会话仍可求值';
+}
+
 # ── 0.69.1 回归：失败格不得污染 stderr ──────────────────────────────
 # 混合格 / 带 phaser 的声明不缓存后，下一格引用未声明类型会走编译期异常。
 # 曾因异常对象内部字符串化未定义值，在 zef test / REPL 的 stderr 打出

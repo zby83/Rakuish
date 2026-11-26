@@ -705,7 +705,13 @@ method !scan-cell(Str $src --> Hash) {
                     next;
                 }
             }
-            my $tm = $kw.chars ?? Nil !! ($rest ~~ /^ (class|role|grammar) \s /);
+            # 0.132.1 / V-334：`enum` / `subset` / `constant` 也必须补 `my`。
+            # 以前这里只有 class/role/grammar，于是裸 `enum Color <Red Green>`
+            # 被装进 GLOBAL：下一格重放时 `Redeclaration of symbol 'Color'`，
+            # 而且**此后每一格都失败**（整场会话锁死）。`constant` 在 EVAL 的
+            # do 块里恰好是词法的，所以只有 enum/subset 暴露，但一并收编更稳。
+            my $tm = $kw.chars ?? Nil
+                !! ($rest ~~ /^ (class|role|grammar|subset|enum|constant) \s /);
             if $tm {
                 my Str $tk = ~$tm[0];
                 $out ~= 'my ' ~ $tk;
@@ -1313,6 +1319,10 @@ method !eval-raku(Str $src --> Result) {
     $!prelude-decls   = @kept-idx.elems;
     for @kept-idx -> $i {
         my Str $s = (@!decls[$i]<src> // '').Str;
+        # 0.132.1 / V-334：旧快照里可能存着「裸声明」的 src（当时扫描器只把
+        # class/role/grammar 改成 `my`，enum/subset 漏了）。重放前统一补 `my`：
+        # 否则它会装进 GLOBAL，第二格起整场会话 Redeclaration。
+        $s = 'my ' ~ $s if $s ~~ /^ (class|role|grammar|subset|enum|constant) \s /;
         # 旧快照里可能存着没分号的 `use Foo`，重放时同样补上（见 !scan-cell）。
         $s ~= ';' if $s ~~ /^ use \s / && !$s.trim-trailing.ends-with(';');
         @prelude.push($s);
