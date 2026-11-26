@@ -319,4 +319,34 @@ ok $sess.alive, '重启后会话仍然活着';
 # ── 10. 适配层收尾 ─────────────────────────────────────────────────
 ok $front.handle(%(op => 'shutdown'))<ok>, 'Frontend 的 shutdown 幂等';
 
+# ── 11. serve() 传输回调化（0.136.0 / ADR-0037 §10）─────────────────
+# 协议循环不再绑死 $*IN / $*OUT：read-line / write-frame 是参数。
+# 这里用两个内存闭包把整轮跑完，不起子进程、不碰标准流 —— 回调化
+# 之后这件事才有可能（原来只有真实管道能驱动 serve）。
+%*ENV<RAKUISH_NO_RC>     = '1';
+%*ENV<RAKUISH_NO_AUDIT>  = '1';
+my @inbox = (
+    to-json(%(op => 'kernel_info', id => 'k1'), :!pretty),
+    to-json(%(op => 'execute', code => '1+1', id => 'e1'), :!pretty),
+    to-json(%(op => 'shutdown'), :!pretty),
+);
+my @raw-frames;
+my Lock $frame-lock .= new;
+Rakuish::Kernel::Notebook::serve(
+    :lib($*CWD.add('lib')),
+    read-line   => -> { @inbox.shift },
+    write-frame => -> Str $json { $frame-lock.protect: { @raw-frames.push($json) } },
+);
+my @sf = @raw-frames.map({ (try { from-json($_) }) }).grep(*.defined).map(*.Hash);
+ok @sf.elems >= 5, "回调驱动完整跑完：ready + busy + 响应 + idle + shutdown（{@sf.elems} 帧）";
+is @sf[0]<event>, 'ready', '回调模式第一帧仍是 ready';
+ok @sf.first({ (.<op> // '') eq 'kernel_info' && (.<ok> // False) }).defined,
+   'kernel_info 响应经回调写出';
+my %srep = @sf.first({ (.<id> // '') eq 'e1' && !(.<event>:exists) }) // %();
+ok %srep<ok>, 'execute 响应经回调写出';
+is %srep<display><content>, '2', '回调模式求值结果正确';
+ok @sf.first({ (.<op> // '') eq 'shutdown' }).defined, 'shutdown 响应经回调写出';
+nok @raw-frames.grep(*.contains("\n")).elems,
+   'write-frame 收到的是一帧 JSON 本体（换行由传输自己加）';
+
 done-testing;

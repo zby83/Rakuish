@@ -3110,6 +3110,28 @@ open-data('x.arrow')
 
 ---
 
+## 3.68 Notebook 传输回调化（V-339，0.136.0 / ADR-0037 §10）
+
+**V-339**：`Kernel::Notebook.serve()` 不再直接读写 `$*IN` / `$*OUT`，
+读请求与写响应改成参数（`:&read-line` / `:&write-frame`），默认值仍是
+进程标准流。
+
+- 背景：`serve()` 把传输（stdin/stdout）、组装（引擎 / Proxy / Kernel）、
+  启动文件、看门狗与协议循环焊死在一个 sub 里。换传输（web UI / socket）
+  就得复制整个循环，连「用内存队列把一轮协议跑完」这种测试都做不到 ——
+  架构审计第 4 个硬伤。
+- 契约：`read-line()` 返回一行请求，`Nil` = EOF；`write-frame(Str)` 收到
+  **一帧 JSON 本体**（不带换行），换行与 flush 由传输自己决定。默认实现
+  是 `$*IN.get` 与 `$*OUT.print($json ~ "\n"); $*OUT.flush`。
+- 不变式：序列化只做一次（`to-json` 在 `serve` 内），写锁仍在 `serve`
+  内 —— 主线程与看门狗线程的帧不会交错；两个回调抛异常都只丢掉这一帧，
+  不弄崩循环（与 0.113.0 同口径）。
+- `bin/rakuish-notebook` 与 Jupyter 桥零改动；`t/65` 新增一组用内存闭包
+  驱动 `serve()` 的断言（ready → busy → 响应 → idle → shutdown 全链路，
+  且 `write-frame` 收到的是不带换行的 JSON）。
+
+---
+
 ## 4. Sys API（V-20x）
 
 **V-201**：路径一律 `IO::Path`，不自建 `Platform::Path`。

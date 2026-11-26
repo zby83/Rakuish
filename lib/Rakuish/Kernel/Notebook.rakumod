@@ -45,7 +45,7 @@ use Rakuish::Incomplete;
 use JSON::Fast;
 
 # 与 META6.json 同步（t/51 守护）；只用于 kernel_info 的自我介绍。
-my constant KERNEL-VERSION = '0.135.0';
+my constant KERNEL-VERSION = '0.136.0';
 
 # ── 一条请求 → 一条响应（纯映射，可单测）──────────────────────────
 class Frontend is export {
@@ -236,20 +236,11 @@ class Frontend is export {
     }
 }
 
-# ── 协议循环（唯一的 I/O 点）────────────────────────────────────────
-# 0.113.0 / V-305：写端从「主线程独享」变成「主线程 + 看门狗线程」，
-# 一帧必须整体落盘 —— 两条线程各写半行会让前端解析出一坨 JSON 碎片。
-my Lock $out-lock .= new;
-
-my sub emit(%h --> Nil) {
-    $out-lock.protect: {
-        try {
-            $*OUT.print(to-json(%h, :!pretty) ~ "\n");
-            $*OUT.flush;
-        }
-    };
-    Nil
-}
+# ── 协议循环 ────────────────────────────────────────────────────────
+# I/O 全部走回调（0.136.0 / ADR-0037 §10）：`serve()` 不再直接碰
+# `$*IN` / `$*OUT`，「读一行请求 / 写一帧响应」由调用方给。默认值就是
+# 进程标准流，`bin/rakuish-notebook` 与 Jupyter 桥一个字都不用改；
+# 测试与未来的 web UI / socket 传输传自己的闭包即可。
 
 # 启动文件：与 TTY 同一套优先级（RAKUISH_RC → ~/.rakuishrc），
 # RAKUISH_NO_RC 关掉。rc 的输出放进 ready 帧，由桥决定显不显示。
@@ -263,7 +254,25 @@ my sub rc-path(--> IO::Path) {
     $p.e ?? $p !! IO::Path;
 }
 
-our sub serve(IO::Path :$lib --> Nil) is export {
+our sub serve(
+    IO::Path :$lib,
+    # 读一行请求；Nil 表示 EOF（前端关掉了输入）。
+    :&read-line = -> { $*IN.get },
+    # 写一帧响应 JSON。参数**不带**换行 —— 换行与 flush 由传输自己决定
+    # （行协议加 "\n" 并 flush；消息式传输（如 ZMQ）只要 JSON 本体）。
+    :&write-frame = -> Str $json { $*OUT.print($json ~ "\n"); $*OUT.flush },
+    --> Nil
+) is export {
+    # 0.113.0 / V-305：写端从「主线程独享」变成「主线程 + 看门狗线程」，
+    # 一帧必须整体落盘 —— 两条线程各写半行会让前端解析出一坨 JSON 碎片。
+    # 锁在 serve 内部（一次 serve 一个输出通道），序列化也只做一次。
+    my Lock $out-lock .= new;
+    my &emit = -> %h {
+        my Str $json = to-json(%h, :!pretty);
+        $out-lock.protect: { try { write-frame($json) } };
+        Nil
+    };
+
     my $engine = $lib.defined
         ?? Rakuish::Eval::Client.new(:lib($lib))
         !! Rakuish::Eval::Client.new();
@@ -314,7 +323,7 @@ our sub serve(IO::Path :$lib --> Nil) is export {
 
     # 0.113.0 / V-305：空闲期死亡的推送。
     #
-    # 主循环阻塞在 `$*IN.get` 上 —— 引擎死在没有请求的那一刻，前端要等到
+    # 主循环阻塞在等读请求上（默认 `$*IN.get`）—— 引擎死在没有请求的那一刻，前端要等到
     # 下一条输入才知道（而那时它已经自动重启，前端看到的是「刚跑就失败」）。
     # 用一条独立的 OS 线程每 250ms 读一次 `alive`：读一个 Bool 的代价可以
     # 忽略，且它不占用调度器线程池（`Thread.start` 而不是 `start`）。
@@ -353,7 +362,7 @@ our sub serve(IO::Path :$lib --> Nil) is export {
             startup_out => $rc-out, startup_err => $rc-err );
 
     loop {
-        my $line = $*IN.get;
+        my $line = read-line();
         last unless $line.defined;
         next unless $line.trim.chars;
         my $msg = try { from-json($line) };

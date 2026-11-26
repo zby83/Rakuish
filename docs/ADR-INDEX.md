@@ -1,10 +1,10 @@
-# ADR 决策索引（0.135.0）
+# ADR 决策索引（0.136.0）
 
 > **本文件是仓库内 51 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
 > 逐条理由看各 ADR 原文。资料库另有一篇《Rakuish 0.80.0 状态与决策索引》，
 > 它是外部分析文档，**不作为仓库真值源**。
 >
-> 更新：2026-11-26 · 版本：0.135.0 · 条目数：51
+> 更新：2026-11-26 · 版本：0.136.0 · 条目数：51
 
 ## 1. 决策总表
 
@@ -46,7 +46,7 @@
 | [0034](ADR-0034-interaction-handfeel.md) | 交互手感层：建议/菜单/错误态/模糊/Ctrl-R | 0.100.0 | **Accepted** | 渲染管线「词法→语义标记→灰字建议」压在 `visible-input-field-string` 单点（宽度不变式不动）；ShiftTab 菜单打印后重画 prompt；Ctrl-R 循环历史检索（鱼式模态搜索推迟，需拥有输入循环）；补全前缀优先、零命中子序列回退 |
 | [0035](ADR-0035-handfeel-followups.md) | 手感后续：逐词接受/建议来源/In·Out 引用/名字精确判定 | 0.101.0 | **Accepted** | ADR-0034 §4 五项后续落地四项：`Alt-→` 逐词接受、补全候选做灰字建议（历史优先+缓存）、`In[`/`Out[` 引用补全、引擎侧名字判定消除 listop 误标；第五项（鱼式模态+Tab-Tab）仍推迟 |
 | [0036](ADR-0036-input-loop-ownership.md) | 输入循环自研评估：成本 / 触发条件 / 决策 | 0.101.0 | **Accepted（暂不实施）** | "输入循环"= 上游 `read-input` 的 `react whenever` 分发链（词法闭包不可从外部改）；三路线对比（fork / 推上游 / 近似体验），决策维持 ③；重开 ① 的五步清单与三个触发条件钉死，不许当补丁做 |
-| [0037](ADR-0037-notebook-frontend.md) | Notebook 前端：协议层先于传输层 | 0.111.0 | **Accepted（协议层 0.109 / 传输层 0.111）** | `Frontend.handle(%msg) → %reply` 与 ZMQ 解耦；`text`（含 Out[n]）与 `display`（MIME 分档）分开，引擎仅按 `display:true` 计算；complete 走整行替换（cursor_start=0）；inspect 复用 `名字?`；v1 不做流式/stdin/tty/富媒体 |
+| [0037](ADR-0037-notebook-frontend.md) | Notebook 前端：协议层先于传输层 | 0.111.0 / 0.136.0 | **Accepted（协议层 0.109 / 传输层 0.111）** | `Frontend.handle(%msg) → %reply` 与 ZMQ 解耦；`text`（含 Out[n]）与 `display`（MIME 分档）分开，引擎仅按 `display:true` 计算；complete 走整行替换（cursor_start=0）；inspect 复用 `名字?`；v1 不做流式/stdin/tty/富媒体。§10（0.136.0）：`serve()` 传输回调化（V-339） |
 | [0038](ADR-0038-arrow-ipc.md) | Arrow IPC 自己解析，不引 DuckDB 依赖 | 0.116.0 | **Accepted** | DuckDB 读不了 IPC 文件、Duckula 要拖原生库，所以自己解 FlatBuffers（读 500 行量级）；支持 int/float/bool/utf8/binary/date/time/timestamp/decimal；字典编码、压缩、嵌套类型一律明确拒绝；`open-data` / `save-data` 按扩展名分发，不需要 `:allow-external` |
 | [0039](ADR-0039-win-job-subtree.md) | Windows 子树回收用 Job Object，不动 fg/bg | 0.117.0 | **Accepted** | 引擎归类进 job + `KILL_ON_JOB_CLOSE`：Ctrl-C / restart 走 `TerminateJobObject` 连子树一起收，宿主退出靠关句柄兜底；与 fg/bg 无关，ADR-0031 的 POSIX-only 立场不变；顺带更正 ADR-0010 §3（`CTRL_BREAK` 可定向、语义近 SIGQUIT） |
 | [0040](ADR-0040-script-main-dispatch.md) | 脚本模式的 MAIN 分派交给 RUN-MAIN | 0.118.0 | **Accepted** | 不自己解析 argv，也不起子进程：在 EVAL 末尾追加 `(::('&MAIN') !~~ Failure) && RUN-MAIN(::('&MAIN'), Nil)` —— 尾巴在 EVAL 内部，`RUN-MAIN` 的 `callframe(1).my` 正好是脚本顶层（`sub USAGE` / `%*SUB-MAIN-OPTS` 都还在）；软查找避开 `Failure` 绑定与 sink 爆炸；`$*PROGRAM-NAME` 用绝对路径绕开 Rakudo 2026.11 的 USAGE 崩溃；脚本输出不捕获（否则 `exit` 前的 say 全丢）；Kernel 新增 `kind<script>`，与 `source` 共用 403 门与审计口径 |
