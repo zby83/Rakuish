@@ -80,6 +80,12 @@ is grab($handoff, / '- **版本**：`' (<[\d.]>+) '`' /), $metav,
 is grab($adrIndex, / ^ '#' ' ADR 决策索引（' (<[\d.]>+) '）' /), $metav,
     'ADR-INDEX 标题里的版本与 META6 一致';
 
+# SPEC 自称「唯一真值」，它的自述版本一度停在 0.124.0 而无人发现（0.142.1）：
+# 前面四份都守住了，偏偏真值文件漏在检查之外。这里补上。
+my Str $spec = 'SPEC.md'.IO.slurp;
+is grab($spec, / 'Phase 5b 起，当前 ' (<[\d.]>+) /), $metav,
+    'SPEC 自述的当前版本与 META6 一致';
+
 is grab($adrIndex, / '条目数：' (\d+) /), $adr-count.Str,
     "ADR-INDEX 的条目数应为实际 ADR 文件数({$adr-count})";
 is grab($adrIndex, / '仓库内 ' (\d+) ' 份 ADR' /), $adr-count.Str,
