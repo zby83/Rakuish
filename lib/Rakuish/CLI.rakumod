@@ -12,7 +12,7 @@ unit module Rakuish::CLI;
 use Rakuish::REPL::Session;
 use Rakuish::REPL::Chrome;
 use Rakuish::REPL::Shell;
-use Rakuish::REPL::Keymap;
+use Rakuish::REPL::Keymap;   # 导出 make-cli / set-highlight / vi-state，主循环直接用，必须 eager
 use Rakuish::Kernel;
 use Rakuish::Kernel::Factory;
 use Rakuish::Eval;
@@ -64,7 +64,7 @@ sub arm-linger-guard(--> Nil) {
     Nil
 }
 
-my constant FALLBACK_VERSION = '0.141.1';   # 与 META6.json 同步（t/51 守护）
+my constant FALLBACK_VERSION = '0.142.0';   # 与 META6.json 同步（t/51 守护）
 
 # 0.80.0：**默认开启**的统一审计。落盘路径按
 #   RAKUISH_AUDIT 环境变量 → $*HOME/.rakuish/audit.jsonl → 纯内存（都不可用时）
@@ -572,9 +572,10 @@ sub page-result($r, Str $text, Bool :$tty, Int :$rows --> Bool) {
 }
 
 # 0.105.0：PATH 里外部程序名的首次扫描在本机实测约 1.6 s（100+ 目录）。
-# 启动 REPL 前后台预热：用户敲到第一个 `! ...<Tab>` 时通常已经缓存好了。
-# `start` 不阻塞进程退出（实测），失败也无所谓（补全会再试一次）。
-start { try { path-executables() } };
+# 0.142.0：这里**不再**启动时预热。实测本机 25 个 PATH 目录 / 6000 个条目要
+# ~1.1 s，而 `! ...<Tab>` 是极少数动作 —— 为它让每个 REPL 前 1 秒都在扫盘，
+# 就是「刚启动就卡」的来源。表已落盘缓存（见 Shell::path-executables），
+# 首次按 Tab 直接读缓存；只有从没扫过或 PATH 变了才真扫。
 
 loop {
     my Bool $color   = color-mode(conf('color', 'auto'), :tty($tty-out));

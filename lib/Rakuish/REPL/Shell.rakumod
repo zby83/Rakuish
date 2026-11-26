@@ -14,6 +14,7 @@ use Rakuish::REPL::Complete; # 模糊回退 / 公共前缀（0.100.0 / ADR-0034 
 use Rakuish::Data;
 use Rakuish::Data::Table;
 use Rakuish::REPL::Introspect;   # 对象内省（0.75.0 / ADR-0012 §3）
+use JSON::Fast;               # 0.142.0：PATH 可执行表的磁盘缓存
 
 has Rakuish::Sys $.sys is required;
 # 0.132.0 / §4.6：会话 CommandRegistry（插件 / 用户命令）。由 Session 注入，
@@ -1330,18 +1331,75 @@ method !cmd-help(@args --> Result) {
 # 0.103.0：`!` 模式的首词补全要包含 PATH 里的外部程序。
 # PATH 扫描是按 Tab 才发生的热路径，按 PATH 字符串缓存；口径与 V-288 一致
 # ——Windows 用扩展名白名单（is-executable），不碰会抛异常的 IO::Path.x。
+#
+# 0.142.0 / V-346：缓存落盘。本机 `C:\Windows\system32` 一个目录就有 4667 个
+# 条目，整张表扫一遍实测 ~1.1 s；以前 CLI 在启动时 `start { path-executables() }`
+# 预热，于是「刚启动就卡」——用户还没按 Tab，CPU 和磁盘已经在摸 6000 个文件名。
+# 现在三级：进程内缓存 → 磁盘缓存（键 = 平台 + PATH + PATHEXT，PATH 一变就失效）
+# → 真扫描（只在从没扫过或 PATH 变了时发生）。磁盘缓存超过 TTL 时**先返回旧表**，
+# 后台刷新一次：不让任何人为了「新鲜度」在按 Tab 时等 1 秒。
+my constant PATH-CACHE-VERSION = 1;
+my constant PATH-CACHE-TTL     = 86_400;   # 一天
 my %PATH-EXE-CACHE;
+my %PATH-REFRESHING;
 
-our sub path-executables(--> List) is export {
-    # 0.129.1：不能写 `%*ENV<PATH>`——Windows 上进程环境里这个键叫 `Path`，
-    # `%*ENV` 又是大小写敏感的 Hash，直接索引会得到 Nil，于是整张表为空。
-    my Str $path = env-var('PATH');
-    return %PATH-EXE-CACHE{$path} if %PATH-EXE-CACHE{$path}:exists;
+# `RAKUISH_PATH_CACHE=off`（或 none / 0）关掉磁盘缓存：测试与诊断用，
+# 也留给「PATH 刚变了、我想立刻看到」的场景。
+our sub path-cache-disabled(--> Bool) {
+    my Str $v = ((env-var('RAKUISH_PATH_CACHE') // '')).trim.lc;
+    $v eq 'off' || $v eq 'none' || $v eq '0';
+}
+
+our sub path-cache-path(--> IO::Path) {
+    my Str $v = ((env-var('RAKUISH_PATH_CACHE') // '')).trim;
+    return $v.IO if $v.chars && !path-cache-disabled();
+    my $home = $*HOME;
+    return $home.add('.rakuish').add('path-executables.json') if $home.defined;
+    return 'rakuish-path-executables.json'.IO;
+}
+
+sub path-cache-key(Str $path --> Str) {
+    my Str $plat = $*DISTRO.is-win ?? 'win' !! 'posix';
+    $plat ~ "\x1f" ~ $path ~ "\x1f" ~ ((env-var('PATHEXT') // ''));
+}
+
+sub path-cache-load(IO::Path $file, Str $key --> Hash) {
+    return %() if path-cache-disabled;
+    return %() unless (try { $file.e }) // False;
+    my Str $txt = (try { $file.slurp }) // '';
+    return %() unless $txt.chars;
+    my $h = (try { from-json($txt) }) // Nil;
+    return %() unless $h ~~ Hash;
+    return %() unless (($h<key> // '')).Str eq $key;
+    my $names = $h<names>;
+    return %() unless $names ~~ Positional;
+    my @ok = $names.List.map({ $_.Str }).grep({ .chars && !.contains('/') && !.contains('\\') });
+    return %() unless @ok.elems;
+    %( names => @ok.List, 'saved-at' => (($h<saved-at> // 0) + 0) );
+}
+
+sub path-cache-save(IO::Path $file, Str $key, @names --> Nil) {
+    return if path-cache-disabled;
+    try {
+        my $parent = $file.parent;
+        $parent.mkdir unless $parent.e;
+        spurt $file,
+            to-json %(
+                'cache-version' => PATH-CACHE-VERSION,
+                key             => $key,
+                'saved-at'      => now.Int,
+                names           => @names.List,
+            );
+    }
+}
+
+# 真扫描：每个 PATH 目录一个线程；失败/不存在的目录跳过。
+sub path-scan(Str $path --> List) {
     my Str $sep = $*DISTRO.is-win ?? ';' !! ':';
     my Bool $is-win = $*DISTRO.is-win;
-    # 目录之间有天然并行性：串行遍历本机 100+ 个 PATH 目录实测约 2.2 s，
-    # 首次按 Tab 会卡住；并行后落到几十毫秒量级。每个目录独立收集，
-    # 顺序由 PATH 决定（去重取先出现的那个）。
+    # 目录之间有天然并行性：串行遍历本机 25 个 PATH 目录约 1.1 s，
+    # 并行后仍在百毫秒量级（瓶颈是目录里 6000 个条目的 stat，不是线程数）。
+    # 每个目录独立收集，顺序由 PATH 决定（去重取先出现的那个）。
     my @lists = await $path.split($sep).grep(*.chars).map(-> $dir {
         start {
             my @n;
@@ -1368,7 +1426,43 @@ our sub path-executables(--> List) is export {
         }
     }
     my @sorted = @names.sort({ $^a.lc cmp $^b.lc });
+    @sorted.List;
+}
+
+# 只给测试 / 诊断用：丢掉进程内缓存（不动磁盘缓存）。
+our sub forget-path-cache(--> Nil) is export {
+    %PATH-EXE-CACHE = %();
+    %PATH-REFRESHING = %();
+}
+
+our sub path-executables(--> List) is export {
+    # 0.129.1：不能写 `%*ENV<PATH>`——Windows 上进程环境里这个键叫 `Path`，
+    # `%*ENV` 又是大小写敏感的 Hash，直接索引会得到 Nil，于是整张表为空。
+    my Str $path = env-var('PATH');
+    return %PATH-EXE-CACHE{$path}.List if %PATH-EXE-CACHE{$path}:exists;
+    my Str $key = path-cache-key($path);
+    my IO::Path $cf = path-cache-path();
+    my %hit = path-cache-load($cf, $key);
+    if %hit<names> {
+        my @names = %hit<names>.List;
+        %PATH-EXE-CACHE{$path} = @names.List;
+        # 过期就先给旧表，后台补一次；%PATH-REFRESHING 保证一轮只补一次。
+        if (now.Int - (%hit<saved-at> // 0)) > PATH-CACHE-TTL && !%PATH-REFRESHING{$path} {
+            %PATH-REFRESHING{$path} = True;
+            start {
+                try {
+                    my @fresh = path-scan($path);
+                    %PATH-EXE-CACHE{$path} = @fresh.List;
+                    path-cache-save($cf, $key, @fresh);
+                }
+                %PATH-REFRESHING{$path}:delete;
+            }
+        }
+        return @names;
+    }
+    my @sorted = path-scan($path);
     %PATH-EXE-CACHE{$path} = @sorted.List;
+    path-cache-save($cf, $key, @sorted);
     @sorted.List;
 }
 

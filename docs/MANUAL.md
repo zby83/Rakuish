@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**0.141.1**（API v3）
+适用版本：**0.142.0**（API v3）
 
 本文是使用手册；规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
 [`HANDOFF.md`](../HANDOFF.md)。Rakuish 不是 bash 兼容层：**命令是 Raku，
@@ -2144,6 +2144,10 @@ RAKUISH_SNAPSHOT / RAKUISH_NO_SNAPSHOT / RAKUISH_SNAPSHOT_MAX
 
 # 分页（0.92）
 RAKUISH_PAGER=auto|always|never      # explore 默认分页；always 覆盖所有超一页输出
+
+# 补全表缓存（0.142）
+RAKUISH_PATH_CACHE=<路径>            # `! <Tab>` 的 PATH 可执行表缓存（默认 ~/.rakuish/path-executables.json）
+RAKUISH_PATH_CACHE=off|none|0        # 关闭缓存：既不读也不写，每次按 Tab 都真扫（本机 ~1.2 s）
 
 # 流式与启动层（0.90）
 ! --capture cmd / ! --timeout-ms N cmd / ! --no-timeout cmd

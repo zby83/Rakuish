@@ -409,4 +409,77 @@ if $*DISTRO.is-win {
     like out('help cat'), /'--enc=编码'/, 'help cat 说明 --enc 选项';
 }
 
+# ── PATH 可执行表的磁盘缓存（0.142.0 / V-346）────────────────────────
+# 背景：本机 system32 一个目录就 4667 个条目，全表扫一遍 ~1.2 s；以前 CLI 在
+# 启动时 `start { path-executables() }` 预热，于是「刚启动就卡」。现在表落盘，
+# 键 = 平台 + PATH + PATHEXT。这里只断行为，不断时间（CI 不测性能）。
+{
+    use JSON::Fast;
+    my $cache  = $*TMPDIR.IO.add("rakuish-path-cache-{$*PID}.json");
+    my $dir-a  = $*TMPDIR.IO.add("rakuish-pathdir-a-{$*PID}");
+    my $dir-b  = $*TMPDIR.IO.add("rakuish-pathdir-b-{$*PID}");
+    $cache.unlink if $cache.e;
+    for ($dir-a, $dir-b) -> $d {
+        $d.mkdir unless $d.e;
+    }
+    LEAVE { try { for ($dir-a, $dir-b) -> $d { $d.dir>>.unlink; $d.rmdir } } }
+    my @files-a = ("{$dir-a}/foo.exe", "{$dir-a}/bar.cmd");
+    my @files-b = ("{$dir-b}/baz.exe",);
+    for (|@files-a, |@files-b) -> $f {
+        my $p = $f.IO;
+        $p.spurt('');
+        try { $p.chmod(0o755) };   # POSIX 要可执行位；Windows 只看扩展名
+    }
+
+    my Str $old-path  = (%*ENV<PATH> // '').Str;
+    my Bool $had-cache = (%*ENV<RAKUISH_PATH_CACHE>:exists);
+    my Str $old-cache = (%*ENV<RAKUISH_PATH_CACHE> // '').Str;
+    LEAVE {
+        %*ENV<PATH> = $old-path;
+        %*ENV<RAKUISH_PATH_CACHE> = $old-cache if $had-cache;
+        %*ENV<RAKUISH_PATH_CACHE>:delete unless $had-cache;
+        Rakuish::REPL::Shell::forget-path-cache();
+        $cache.unlink if $cache.e;
+    }
+
+    %*ENV<PATH> = $dir-a.Str;
+    %*ENV<RAKUISH_PATH_CACHE> = $cache.Str;
+    Rakuish::REPL::Shell::forget-path-cache();
+
+    my @cold = Rakuish::REPL::Shell::path-executables();
+    my Str $want-a = $*DISTRO.is-win ?? 'foo' !! 'foo.exe';
+    ok @cold.grep({ $_ eq $want-a }).elems > 0, "冷扫描列出 {$want-a}";
+    ok $cache.e, '冷扫描把表写进磁盘缓存';
+
+    # 命中：把缓存里的名字换成哨兵再忘掉进程内缓存 —— 若真的读了盘，
+    # 返回的就是哨兵（而不是重新扫描出来的 foo）。
+    my %c = try { from-json($cache.slurp) } // %();
+    $cache.spurt(to-json %( |%c, names => ('z-cache-sentinel',) ));
+    Rakuish::REPL::Shell::forget-path-cache();
+    my @hit = Rakuish::REPL::Shell::path-executables();
+    is @hit.elems, 1, '命中磁盘缓存（没有回去重新扫描）';
+    is @hit[0], 'z-cache-sentinel', '返回的是缓存里的名字';
+
+    # PATH 一变（键里的 PATH 变了）→ 缓存失效，重新扫描。
+    %*ENV<PATH> = $dir-b.Str;
+    Rakuish::REPL::Shell::forget-path-cache();
+    my @changed = Rakuish::REPL::Shell::path-executables();
+    my Str $want-b = $*DISTRO.is-win ?? 'baz' !! 'baz.exe';
+    ok @changed.grep({ $_ eq $want-b }).elems > 0, 'PATH 变了就重新扫描（缓存按 PATH 失效）';
+    nok @changed.grep({ $_ eq 'z-cache-sentinel' }).elems, '旧表的哨兵没有漏进来';
+
+    # `RAKUISH_PATH_CACHE=off`：既不读也不写。
+    %*ENV<PATH> = $dir-a.Str;
+    %*ENV<RAKUISH_PATH_CACHE> = 'off';
+    Rakuish::REPL::Shell::forget-path-cache();
+    my @off = Rakuish::REPL::Shell::path-executables();
+    ok @off.grep({ $_ eq $want-a }).elems > 0, 'off 时直接扫描（不读缓存）';
+
+    $cache.unlink if $cache.e;
+    %*ENV<RAKUISH_PATH_CACHE> = 'off';
+    Rakuish::REPL::Shell::forget-path-cache();
+    Rakuish::REPL::Shell::path-executables();
+    nok $cache.e, 'off 时不写磁盘缓存';
+}
+
 done-testing;
