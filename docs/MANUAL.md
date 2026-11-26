@@ -3,7 +3,8 @@
 适用版本：**0.144.0**（API v3）
 
 本文是使用手册；规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
-[`HANDOFF.md`](../HANDOFF.md)。Rakuish 不是 bash 兼容层：**命令是 Raku，
+[`HANDOFF.md`](../HANDOFF.md)，完整开发文档（架构、原理、选型理由、坑、逐功能实现与开发规范）见
+[`DEVELOPMENT.md`](DEVELOPMENT.md)。Rakuish 不是 bash 兼容层：**命令是 Raku，
 外部命令只接 argv，Shell 薄层只负责日常文件操作的观感**。
 
 0.83 起交互式 REPL 是**两个进程**（前端 + 求值引擎），0.84 起带会话快照，
