@@ -102,4 +102,35 @@ for @deps -> $dep {
     ok $readme.contains("`{$dep}`"), "README 的依赖段提到 {$dep}";
 }
 
+# ── 变更日志守卫（0.141.0 / 评审 P3 3.4 + 3.5）─────────────────────────────
+# 评审说「46 天 93 个 tag，用户无法跟踪」，且仓库一直没有 CHANGELOG 与英文 README。
+# 两者都补上之后，同样的漂移问题会重演：版本升了却忘了写日志、README 互链断掉。
+# 这里把「每版必有一节日志」和「中英 README 互相指得到」都变成断言。
+my Str $changelog = 'CHANGELOG.md'.IO.slurp;
+my Str $readmeEn  = 'README.en.md'.IO.slurp;
+
+# 版本节标题形如 `## 0.140.0 — 2026-11-26`
+my @vheads = $changelog.lines.grep({ $_ ~~ /^ '##' \s+ <[\d.]>+ \s+ '—' \s+ \d+ '-' \d+ '-' \d+ $/ }).List;
+ok @vheads.elems > 0, "CHANGELOG 里解析出 {@vheads.elems} 个版本节（防空跑）";
+
+# 最新一版必须是当前版本，且必须有日期：发版与写日志不能只做一半
+my Str $first = @vheads.elems ?? ~@vheads[0] !! '';
+my Str $first-v = $first ~~ /^ '##' \s+ (<[\d.]>+) \s+ / ?? ~$0 !! '';
+is $first-v, $metav, "CHANGELOG 的第一节是当前版本（读出「{$first}」）";
+ok $first ~~ / '—' \s+ \d+ '-' \d+ '-' \d+ $/, 'CHANGELOG 的最新一节带日期';
+
+# 更早的 tag 只保留 git log；本文件从 0.123.0 起逐版本记录
+ok $changelog.contains('## 发布节奏'), 'CHANGELOG 有「发布节奏」一节';
+ok $changelog.contains('Keep a Changelog'), 'CHANGELOG 说明了自己遵循的格式';
+
+# 英文 README（P3.5）：至少要有入口与指向真值的链接，不能是孤立文件
+ok 'README.en.md'.IO.f, 'README.en.md 存在';
+ok $readmeEn.contains('[`CHANGELOG.md`](CHANGELOG.md)'), '英文 README 指向 CHANGELOG';
+ok $readmeEn.contains('[`docs/MANUAL.md`](docs/MANUAL.md)'), '英文 README 指向 MANUAL';
+ok $readmeEn.contains('[`README.md`](README.md)'), '英文 README 指向中文 README';
+ok $readmeEn.contains('English table of contents'), '英文 README 有文档索引（English table of contents）';
+ok $readme.contains('[`README.en.md`](README.en.md)'), '中文 README 指向英文 README';
+ok $readme.contains('[`CHANGELOG.md`](CHANGELOG.md)'), '中文 README 指向 CHANGELOG';
+ok $manual.contains('本文是使用手册'), 'MANUAL 仍自称使用手册（英文 README 的指向不是空话）';
+
 done-testing;

@@ -44,7 +44,10 @@ TTY 后台作业 API 见 [`docs/ADR-0031-job-control-api.md`](docs/ADR-0031-job-
 > **最新复核见 [`docs/AUDIT-2026-11-18.md`](docs/AUDIT-2026-11-18.md)**（真机 + SPEC 审计，0.101.1 / 0.101.2；前次为 [`docs/AUDIT-2026-11-17.md`](docs/AUDIT-2026-11-17.md)），
 > **完整使用手册见 [`docs/MANUAL.md`](docs/MANUAL.md)**。
 
-当前版本：**`0.140.0`**（以 `META6.json` 为准，`api = 3`）。
+英文入口见 [`README.en.md`](README.en.md)（安装、快速开始、核心 API、MANUAL 英文目录）；
+逐版本的新增 / 变更 / 修复见 [`CHANGELOG.md`](CHANGELOG.md)。
+
+当前版本：**`0.141.0`**（以 `META6.json` 为准，`api = 3`）。
 本地复核：`bash tools/ci.sh`（套件 + 真终端两层，报告 `tmp/ci-report.txt`）；
 云端 CI 自动触发未启用，见 [`docs/CI.md`](docs/CI.md)。
 
@@ -886,6 +889,11 @@ t/57 / t/58 / t/59    交互手感：纯函数（模糊/建议/错误态标记�
                       字段渲染与动作（灰字/逐词接受/菜单/Ctrl-R）、真 PTY 冒烟（POSIX）
 t/60                  手感后续引擎侧集成：In/Out 引用补全、跨格声明消除命令误标
 t/61                  junction 结果契约：`1|2` 的构造 / 三格式 + display 渲染 / `_` 与 `Out[n]`
+t/62 … t/82           0.116 之后陆续补充（每个文件名就是它守的契约）：
+                      use/import、方法补全、`who`/`rerun`、notebook 前端、Jupyter 包装、
+                      audit 命令、source、导出、Arrow IPC（读 / 写分批 / 快路径）、
+                      Windows Job Object、`MAIN` 分派、buf 渲染、Ctrl-C 子进程、
+                      Table 上的 SQL、P0 回归、显示协议、`store`、`errors` + `recall`
 tools/tty-check.py      真 TTY 交互自检（Linux/WSL；驱动 REPL + 嵌套子进程）
 tools/tty-termios-win.py Windows 控制台模式快照/恢复自查（真 ConPTY；无控制台时自动经 winpty 重启）
 tools/tty-cjk-win.py   Windows 中文输入自检（真 ConPTY：中文回显 / ls 中文目录 / say 中文，0.76.1）
