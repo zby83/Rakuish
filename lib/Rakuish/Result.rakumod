@@ -45,6 +45,10 @@ class X::Rakuish::Encoding  is X::Rakuish::V3 is export { }
 class X::Rakuish::LockConflict is X::Rakuish::V3 is export { }
 # 数据引擎错误统一门面：不把驱动堆栈原样抛给 REPL / Agent（0.64）。
 class X::Rakuish::Data is X::Rakuish::V3 is export { }
+# 0.133.0 / ADR-0051：引擎协议（父进程 <-> 求值子进程）的契约错误。
+# 版本不符、帧缺字段、未知帧类型都走它 —— 以前这些情况会被 `// 默认值`
+# 吞掉，前端看到空字符串而不是报错（静默坏掉）。
+class X::Rakuish::Protocol is X::Rakuish::V3 is export { }
 
 # ── 文件元数据 ────────────────────────────────────────────────────────
 class Stat is export {

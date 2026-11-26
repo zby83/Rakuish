@@ -1,0 +1,84 @@
+# ADR-0051 · 引擎协议契约：版本握手与帧校验
+
+- **日期**：2026-11-26
+- **对象**：`Rakuish::Eval`（Client）、`Rakuish::Eval::Server`、新增 `Rakuish::Eval::Protocol`
+- **状态**：**已实施（0.133.0）**。条款：SPEC V-335；回归见 `t/41`。
+- **输入**：V3 架构审计「硬伤 2：Engine 协议无契约、无版本、无 schema」
+- **相关**：ADR-0021（引擎子进程）、ADR-0024（chunk 帧）、ADR-0048（display 帧）、
+  ADR-0037（notebook 前端）
+
+## 1. 问题
+
+引擎协议（一行一个 JSON）从 0.83 起长到 0.132：`ready` / `result` / `chunk` /
+`tty` / `job` / `child` / `input_request` / `completions` / `marks` / `key` /
+`inspect` / `info` / `history` / `prompt` / `rc` / `restored` / `error` / `fatal`，
+字段一路加。但：
+
+1. **没有版本**。升级后 REPL 不重启引擎，就会「新前端 + 旧引擎」；第三方前端
+   或远程引擎更是无从判断。两端没有任何协商机制。
+2. **没有 schema**。字段名只存在于 Server 的 Hash 字面量与 Client 的
+   `// 默认值` 里。改一个名字（`text` → `rendered`），Client 读到 `Any`，
+   `// ''` 兜底 → 前端显示空字符串，**不抛异常、不报错**。
+3. **error 帧被当普通终帧**。引擎自己报的协议/序列化错误（`event=error`）
+   走到 `Client.request` 时没有对应分支，落在「seq 匹配就返回」那条路上；
+   Proxy 读不到 `ok`/`err`，用户看到一个空结果。
+4. 帧形状散落：0.132 的 P2.5 往 `result-frame` 里塞 `ename/evalue/traceback`
+   时连函数签名都没改 —— 没有任何地方能 review「契约变了」。
+
+## 2. 决策
+
+**把协议收成一个模块：`Rakuish::Eval::Protocol`。**
+
+1. **`PROTOCOL-VERSION`**（当前 `1`）独立于 META6 的 `api<3>`：api 是模块 API，
+   协议是进程间线格式，各自演进。协议版本从 1 开始（0.83–0.132 的既有线格式，
+   本 ADR 首次把它写成契约）。
+2. **双向握手**：
+   - 引擎的 `ready` 帧带 `protocol`；Client 启动时比对，不符/缺失抛
+     `X::Rakuish::Protocol`。缺字段的提示是「多半是升级残留的旧引擎进程，
+     退出 REPL 重开即可」——这正是运维时最常踩的那种。
+   - Client 的**每个请求**带 `protocol`；Server 在分发前校验，不符就发
+     `fatal` 帧并退出循环（不猜、不降级）。
+3. **帧形状单一来源**：
+   - `EvalReply` 类：`result` 帧的字段、默认值、`to-hash` / `from-hash`。
+     Server 用它构造，Client 用它解构。带连字符的字段（`exit-code`）
+     用 Hash 摊平传（`:exit-code` 在 Raku 里不是合法命名参数）。
+   - `FRAME-FIELDS` 表：其余终帧（completions / marks / key / inspect / info /
+     history / prompt / rc / restored）的必填字段。
+   - `check-frame`：终帧校验入口。缺字段、未知帧类型 → `X::Rakuish::Protocol`
+     （异常里带原始帧 JSON）；`error` 帧 → 折成一条失败的 `result` 帧。
+4. 版本不匹配时**不做兼容映射**：同一份安装里两端必然同版本；出现不一致就是
+   「该重启/该升级」，明确报错比猜测安全。
+
+## 3. 边界
+
+- **只管终帧与握手**。中间帧（`chunk` / `tty` / `job` / `child` /
+  `input_request`）仍在 `Client.request` 的 `given` 里就地处理 —— 它们的
+  消费点是父进程的副作用（打印、终端交接、stdin），不是数据契约。
+- **不做 typed class 全覆盖**。只有 `result` 帧值得 typed（字段最多、跨
+  3 个前端消费）；其余用字段表校验，避免为 8 个 2~9 字段的帧各造一个类。
+- **不改线格式**：字段名/嵌套（`display.displays`）与 0.132 完全一致，
+  所以升级不需要迁移；变的只是「两端都按同一份定义检查」。
+- **不做远程引擎的防御性校验**：今天引擎是同机同版本子进程。真要支持远程，
+  才需要在 Client 侧校验 JSON 类型（现在 `from-hash` 只验存在性与基本类型
+  转换）。
+
+## 4. 代价
+
+- `result` 帧多一次 `from-hash` → `to-hash` 的往返（十几微秒，跑在每格一次
+  的路径上，实测无感）。
+- 新增一个模块与一条 META6 provides（`t/51` 守护）。
+- 协议再改字段时，必须同时改 `EvalReply` 与（若语义变了）`PROTOCOL-VERSION`。
+
+## 5. 验收
+
+`t/41` 第 ⑤ 组（17 条）：
+
+| 场景 | 期望 |
+|---|---|
+| `PROTOCOL-VERSION` | 存在且为 1 |
+| 真引擎启动 | `client.protocol == PROTOCOL-VERSION`（握手成功） |
+| ready 缺 `protocol` / 版本 99 | `X::Rakuish::Protocol` |
+| `EvalReply` 往返 | `text` / `display` / `displays` / `exit-code` 都不丢 |
+| result 缺字段 / 未知终帧 | `X::Rakuish::Protocol` |
+| `event=error` 帧 | 折成 `result`、`ok=False`、消息进 `err` |
+| 真引擎 `die` | 失败格仍带 `ename`（P2.5 形状不被破坏） |

@@ -6,6 +6,7 @@ use Rakuish::Kernel;
 use Rakuish::Audit;
 use Rakuish::Eval;
 use Rakuish::Eval::Proxy;
+use Rakuish::Eval::Protocol;
 use JSON::Fast;
 
 # 41-eval-worker.t —— 求值引擎子进程（0.83.0 / ADR-0021）
@@ -307,6 +308,60 @@ nok $client.cwd.contains("\n"), 'ready 的 cwd 是单行（协议按行切帧）
     nok $px.render($r).contains('ok:'), '安静成功不出现 ok: 字段';
     nok $px.render($r).contains('op:'), '安静成功不出现 op: 字段';
     $c.shutdown;
+}
+
+# ── ⑤ 协议契约（0.133.0 / ADR-0051）────────────────────────────────
+# 以前协议没有版本、没有 schema：字段改名后 Client 用 `// 默认值` 兜底，
+# 前端拿到空字符串/0，不抛异常也不报错。这里把契约本身钉住（纯函数 +
+# 真引擎的握手结果），协议版本升级时这些断言会一起要求改。
+{
+    my constant P = Rakuish::Eval::Protocol;
+
+    is P::PROTOCOL-VERSION, 1, '协议版本常量存在且为 1（独立于 api<3>）';
+    is $client.protocol, P::PROTOCOL-VERSION, '真引擎握手协商到同一版本';
+
+    # ready 必须自报版本。旧引擎（0.132.x 及以前）没有这个字段 —— 升级时
+    # 残留的进程会命中这条，报错要可操作，而不是「字段读到 Any」。
+    ok P::check-ready(%(event => 'ready', protocol => 1)).defined,
+        'ready 合法则通过';
+    throws-like { P::check-ready(%(event => 'ready')) },
+        X::Rakuish::Protocol, 'ready 缺 protocol → Protocol 异常';
+    throws-like { P::check-ready(%(event => 'ready', protocol => 99)) },
+        X::Rakuish::Protocol, 'ready 版本不符 → Protocol 异常';
+
+    # result 帧：构造/解构都走 EvalReply，往返不丢字段。
+    my %args =
+        seq      => 1, ok => True, code => 0, text => 'T', out => 'O', err => '',
+        index    => 2, cwd => '/w', config => %(a => 1), elapsed => '0.1s',
+        exit     => False, 'exit-code' => 0,
+        display  => %(format => 'text'),
+        displays => [%(format => 'text')],
+    ;
+    my %frame = P::EvalReply.new(|%args).to-hash;
+    is %frame<event>, 'result', 'to-hash 带 event=result';
+    my $back = P::EvalReply.from-hash(%frame);
+    is $back.text, 'T', 'from-hash 往返 text';
+    is $back.display<format>, 'text', 'display 往返';
+    is $back.displays.List.elems, 1, 'displays 往返';
+    is $back.exit-code, 0, '带连字符的字段（exit-code）往返';
+
+    # 缺字段 → 抛（不再静默读成 Any）；未知终帧同理。
+    throws-like { P::EvalReply.from-hash(%(seq => 1, ok => True)) },
+        X::Rakuish::Protocol, 'result 缺字段 → Protocol 异常';
+    throws-like { P::check-frame(%(seq => 1, event => 'no-such-frame')) },
+        X::Rakuish::Protocol, '未知终帧 → Protocol 异常';
+
+    # 引擎自报的 error 帧折成失败 result：以前它会被当普通终帧返回，
+    # Proxy 读不到 ok/err，前端显示一个空结果（静默坏掉）。
+    my %e = P::check-frame(%(seq => 1, event => 'error', message => 'boom'));
+    is %e<event>, 'result', 'error 帧 → result 形状';
+    nok %e<ok>, 'error 帧 ok=False';
+    like %e<err>, /boom/, 'error 消息进 err';
+
+    # 真引擎的失败格仍带结构化错误（P2.5 的形状没被契约改动破坏）。
+    my %bad = P::check-frame($client.eval('die "contract"', :!tty));
+    nok %bad<ok>, '真引擎失败格 ok=False';
+    ok (%bad<ename> // '').chars > 0, '真引擎失败格带 ename';
 }
 
 $client.shutdown;

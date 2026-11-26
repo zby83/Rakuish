@@ -25,6 +25,7 @@ use Rakuish::Snapshot;
 use Rakuish::Result;
 use Rakuish::Display;       # 0.109.0：notebook 要的 MIME 分档
 use Rakuish::Data::Table;
+use Rakuish::Eval::Protocol;   # 0.133.0 / ADR-0051：协议契约（版本 + 帧）
 use JSON::Fast;
 
 # 只有这一处写协议流。任何 `say` 都会污染 stdout，所以统一走 emit。
@@ -61,39 +62,9 @@ my sub read-msg(--> Hash) {
 # markdown/json 的计算与传输 —— 同一格在 TTY 下的字节数与 0.108 完全一致。
 my sub result-frame($session, $r, Str $line, Str $text, Duration $dt,
                     Bool :$with-display = False, :@displays --> Hash) {
-    my %f = (
-        seq        => $*SEQ,
-        event      => 'result',
-        ok         => ?$r.ok,
-        op         => $r.op,
-        code       => $r.code,
-        # 渲染好的完整展示文本（含 Out[n] 标签与颜色）。父进程直接打印，
-        # 不在父进程重算 —— 那样会要求把任意 Raku 值跨进程传过去。
-        text       => $text,
-        out        => $r.out,
-        err        => $r.err,
-        index      => $session.index,
-        cwd        => $session.sys.cwd.Str,
-        config     => $session.config,
-        elapsed    => $dt.Str,
-        exit       => ?$session.exit-requested,
-        exit-code  => $session.exit-code,
-        hint       => $session.next-hint($line, $r),
-        no-newline => ?$r.no-newline,
-        # 0.90.0 / ADR-0024：输出已经通过 chunk 帧实时送走，父进程不要再打印 text。
-        streamed   => ?$r.streamed,
-    );
-    # 0.132.0 / P2.5：失败时附带结构化错误信息 —— Jupyter 前端据此渲染
-    # 红色回溯（ename/evalue/traceback 是 Jupyter error reply 的标准字段）。
-    unless $r.ok {
-        my $ex = try { $session.last-error };
-        if $ex.defined {
-            %f<ename>     = $ex.^name;
-            my $ev = (try { $session.last-error-text } // '').Str;
-            %f<evalue>    = $ev.chars ?? $ev !! $ex.^name;
-            %f<traceback> = (try { $session.collect-traceback }) // ();
-        }
-    }
+    # 0.133.0 / ADR-0051：形状由 Rakuish::Eval::Protocol::EvalReply 定义，
+    # 这里只负责填值 —— 字段名/默认值只有一份，Client 用同一个类解构。
+    my %display;
     if $with-display {
         # 内容级展示（零 ANSI、无 `Out[n]` 标签）：与 `text` 是两种东西，
         # 前者给「另一个前端怎么渲染」，后者给「终端直接打印什么」。
@@ -101,10 +72,8 @@ my sub result-frame($session, $r, Str $line, Str $text, Duration $dt,
         # application/json 四档 —— Jupyter 的 execute_result 正是这个形状。
         #
         # 0.123.0 / V-324：display 是展示层，算不出来也不能让引擎死。
-        # `bundle-from` 内部已有 JSON 降级；这里再兜一层，覆盖 junction 之类
-        # 会在分派处就出事的怪值。
         my $display = try { Rakuish::Display::bundle-from($r).to-hash(:mime) };
-        %f<display> = $display.defined
+        %display = $display.defined
             ?? $display
             !! %(
                 ok      => ?$r.ok,
@@ -114,11 +83,45 @@ my sub result-frame($session, $r, Str $line, Str $text, Duration $dt,
                 content => ($r.err.chars ?? $r.err !! ''),
                 meta    => %( kind => 'error', source => 'error' ),
             );
-        # 0.124.0 / ADR-0048 P1：一格里的 `display()` 调用。前端按序发
-        # `display_data`；空列表不占键（旧前端完全不受影响）。
-        %f<display><displays> = @displays.List if @displays.elems;
     }
-    %f;
+    # 0.132.0 / P2.5：失败时附带结构化错误信息（Jupyter error reply 的标准
+    # 字段）。字段只在失败且拿得到异常时出现 —— `EvalReply.to-hash` 决定。
+    my $ex = $r.ok ?? Any !! (try { $session.last-error });
+    my Str $ename = '';
+    my Str $evalue = '';
+    my @traceback;
+    if $ex.defined {
+        $ename  = $ex.^name;
+        my $ev  = (try { $session.last-error-text } // '').Str;
+        $evalue = $ev.chars ?? $ev !! $ename;
+        @traceback = (try { $session.collect-traceback }) // ();
+    }
+    # 带连字符的字段名用 Hash 摊平传（`exit-code` 这类不能写成 `:exit-code`）。
+    my %fields =
+        seq          => $*SEQ,
+        ok           => ?$r.ok,
+        op           => $r.op,
+        code         => $r.code,
+        text         => $text,
+        out          => $r.out,
+        err          => $r.err,
+        index        => $session.index,
+        cwd          => $session.sys.cwd.Str,
+        config       => $session.config,
+        elapsed      => $dt.Str,
+        exit         => ?$session.exit-requested,
+        'exit-code'  => $session.exit-code,
+        hint         => $session.next-hint($line, $r),
+        'no-newline' => ?$r.no-newline,
+        # 0.90.0 / ADR-0024：输出已经通过 chunk 帧实时送走，父进程不要再打印 text。
+        streamed     => ?$r.streamed,
+        display      => %display,
+        displays     => @displays.List,
+        ename        => $ename,
+        evalue       => $evalue,
+        traceback    => @traceback.List,
+    ;
+    Rakuish::Eval::Protocol::EvalReply.new(|%fields).to-hash;
 }
 
 sub serve-engine(--> Nil) is export {
@@ -227,6 +230,9 @@ sub serve-engine(--> Nil) is export {
 
     emit %(
         event   => 'ready',
+        # 0.133.0 / ADR-0051：协议版本必须是 ready 的第一手信息 —— 前端据此
+        # 判断「对面是不是同一代」。升级后残留的旧引擎进程会在这里被拦下。
+        protocol => Rakuish::Eval::Protocol::PROTOCOL-VERSION,
         pid     => $*PID,
         cwd     => $session.sys.cwd.Str,
         config  => $session.config,
@@ -243,6 +249,20 @@ sub serve-engine(--> Nil) is export {
         last unless %msg.elems;          # EOF：父进程退出
         $*SEQ = (%msg<seq> // 0).Int;
         my Str $cmd = (%msg<cmd> // '').Str;
+
+        # 0.133.0 / ADR-0051：请求必须自报协议版本（Client 每条都带）。
+        # 没带 = 旧客户端；不一致 = 升级中途。两种都明确报错，不猜。
+        unless (%msg<protocol> // 0).Int == Rakuish::Eval::Protocol::PROTOCOL-VERSION {
+            emit %(
+                seq   => $*SEQ,
+                event => 'fatal',
+                message => "引擎协议版本不符：本引擎 v"
+                    ~ Rakuish::Eval::Protocol::PROTOCOL-VERSION
+                    ~ " / 请求 v{(%msg<protocol> // '缺失')}。"
+                    ~ "前后端来自同一份安装时，退出 REPL 重开即可。",
+            );
+            last;
+        }
 
         given $cmd {
             when 'eval' {

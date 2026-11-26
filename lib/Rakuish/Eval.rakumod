@@ -17,6 +17,7 @@ unit module Rakuish::Eval;
 
 use Rakuish::Result;
 use Rakuish::Data::Table;
+use Rakuish::Eval::Protocol;   # 0.133.0 / ADR-0051：协议契约（版本 + 帧）
 use JSON::Fast;
 # 0.117.0 / V-309：Windows Job Object。非 Windows 上这个模块只是几条
 # 声明（native 符号调用时才解析），所有调用点都被 `supported()` 挡着。
@@ -54,6 +55,9 @@ class Client is export {
     has Str  $.cwd is rw = '';
     has %.config is rw;
     has Int  $.plugins is rw = 0;
+    # 0.133.0 / ADR-0051：握手协商到的协议版本（0 = 还没握手）。
+    # 只做诊断/测试用；版本不符在 start() 里就已经抛 X::Rakuish::Protocol。
+    has Int  $.protocol is rw = 0;
     has @.plugin-names is rw;
     has Int  $.index is rw = 0;
     has Int  $.restarts is rw = 0;
@@ -157,6 +161,10 @@ class Client is export {
             X::Rakuish::Eval::Dead.new(
                 detail => '引擎未返回 ready：' ~ to-json(%ready, :!pretty)).throw;
         }
+        # 0.133.0 / ADR-0051：握手校验协议版本。旧引擎不带 protocol、
+        # 版本不一致都给可操作的报错，而不是让后面的字段静默读成空值。
+        Rakuish::Eval::Protocol::check-ready(%ready);
+        $!protocol = Rakuish::Eval::Protocol::PROTOCOL-VERSION;
         $!cwd     = (%ready<cwd> // '').Str;
         %!config  = (%ready<config> // %{}).Hash;
         $!plugins = (%ready<plugins> // 0).Int;
@@ -394,6 +402,10 @@ class Client is export {
             $!ext-command = False;
             self!drop-child-job;
         }
+        # 0.133.0 / ADR-0051：每个请求都带协议版本 —— 引擎据此判断
+        # 「这个客户端是不是同一代」。握手已经在 start() 做过，这里是
+        # 双向确认（引擎不会接受一个没带版本的请求）。
+        %req<protocol> = Rakuish::Eval::Protocol::PROTOCOL-VERSION;
         self!send(%req);
         loop {
             my %h = self!receive;
@@ -441,7 +453,7 @@ class Client is export {
                     %h<code> = 130;
                     %h<ok>   = False;
                 }
-                return %h;
+                return Rakuish::Eval::Protocol::check-frame(%h);
             }
             # 理论上不会出现：协议是串行的。真出现了就丢掉旧帧，
             # 因为等一个永远不会来的 seq 只会把前端挂住。

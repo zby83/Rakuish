@@ -2986,6 +2986,31 @@ open-data('x.arrow')
 
 ---
 
+## 3.64 引擎协议契约（V-335，0.133.0 / ADR-0051）
+
+**V-335**：父进程 ↔ 求值子进程的协议有版本号与帧校验，契约只在
+`Rakuish::Eval::Protocol` 一处定义。
+
+- `PROTOCOL-VERSION = 1`，**独立于** META6 的 `api<3>`（模块 API 与线格式
+  各自演进）。
+- 握手：引擎 `ready` 帧带 `protocol`，Client 启动时比对；缺失/不符抛
+  `X::Rakuish::Protocol`（缺失的文案直指「升级残留的旧引擎进程」）。
+  Client 的每个请求也带 `protocol`，Server 分发前校验，不符发 `fatal` 并退出。
+- 帧形状：`result` 帧由 `EvalReply` 类定义（`to-hash` / `from-hash`，
+  含 `display` / `displays` / `ename` / `evalue` / `traceback` / `exit-code`）；
+  其余终帧（completions / marks / key / inspect / info / history / prompt /
+  rc / restored）由 `FRAME-FIELDS` 表列出必填字段。
+- 校验：缺字段、未知终帧类型 → `X::Rakuish::Protocol`（异常带原始帧 JSON）。
+  `event=error` 帧折成一条失败 `result`（`ok=False`，消息进 `err`）——
+  以前它被当普通终帧，Proxy 读不到 `ok`/`err`，前端显示空结果。
+- 不做兼容映射：同安装两端必然同版本，不一致就是「重启或升级」。
+- 边界：中间帧（`chunk` / `tty` / `job` / `child` / `input_request`）仍就地
+  处理；线格式与 0.132 完全一致（只加校验，不改字段）。
+- 测试：`t/41` 第 ⑤ 组（17 条）：版本常量、真引擎握手、ready 缺字段/版本
+  不符、`EvalReply` 往返、缺字段/未知终帧、`error` 帧折叠、失败格 ename。
+
+---
+
 ## 4. Sys API（V-20x）
 
 **V-201**：路径一律 `IO::Path`，不自建 `Platform::Path`。
