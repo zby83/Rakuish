@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.154.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.154.1）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -3660,11 +3660,12 @@ method !clear-pending(--> Nil) { @!pending = (); Nil }
 
 `&!input-handler` / `&!read-line` 无需任何改动：它们本来就是公开可调用属性（`self.input-handler` / `self.read-line`）。
 
-### 3.83.3 两个测试预期陷阱（不是行为变更）
+### 3.83.3 测试预期陷阱（不是行为变更）
 
 1. **值格的 `.out` 是空的**：`eval-line('$x + 1').out` 为 `''`，值在 `.value`；`render` 才把它格式化成 `Out[n] = …`。断言 `source` 带回输出时，脚本里要写 `say`。
 2. **`recall` 的编号随历史增长漂移**：守卫里写死 `recall 2`，前面多跑一条 `recall --help` 就取到别的行。要按 `$s.history.elems` 动态算编号。
 3. **`paste` 的两种判定**：`self.input-handler.defined` 表示引擎 / notebook 模式（stdin 是协议流）→ 「不可用」；未定义时读 `$*IN`，EOF → 「没有读到内容」。两者都是 `code=1`。
+4. **测试不许读真 stdin**（0.154.1）：没有 `read-line` 时 `paste` 会落回 `$*IN.get`。`zef install .` 在真终端下把 tty 交给测试（WSL 实测 stdin = `/dev/pts/6`），断言会一直等回车，安装看起来像卡死。断言前先 `my $*IN = Test-EOF-In.new`（`method get(--> Nil) { Nil }`）遮蔽。
 
 ### 3.83.4 结构不变量（`t/88-replay-split.t`，64 条）
 

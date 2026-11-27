@@ -1,6 +1,6 @@
 # Rakuish 交接文档
 
-- **版本**：`0.154.0`（API v3）
+- **版本**：`0.154.1`（API v3）
 - **日期**：2026-11-27
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → ~~ADR-0002（Agent 服务，**已撤销**）~~ → [`docs/ADR-0019-local-full-privilege-shell.md`](docs/ADR-0019-local-full-privilege-shell.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
@@ -39,8 +39,8 @@ raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # Linux / WSL 全套（首选入口）
 bash tools/ci.sh             # 平台无关 CI 入口 → tmp/ci-report.txt
 zef install . --force-install
-rakuish --version            # 0.154.0
-git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.154.0
+rakuish --version            # 0.154.1
+git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.154.1
 ```
 
 无 TTY 的构建机：`Terminal::API` 上游测试会中断 `zef install .`，按
@@ -55,7 +55,7 @@ git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.154.0
 | 入口 | `bin/rakuish`（唯一） |
 | 可选依赖 | `DB::DuckDB:ver<1.2.2+>`（依赖 `Alien::Libduckdb:ver<1.2.1+>`）、`DB::SQLite` |
 | 核心依赖 | `JSON::Fast`、`Terminal::LineEditor`、`Terminal::API` |
-| 最新 tag | `v0.154.0`（V-358 补全路径面 / V-359 启动账本 + `ADR-0068`：Tab 补全补上 `.` / `..` / `~` 与「命令位的文件名」，路径候选收敛到 `Shell.!path-candidates` 一处，命令在前、当前 cwd 文件在后（各限 50），路径形态短路，命令位大小写不敏感；会话层 `(@names, |@shell)` 漏展平让首位候选变成 Array，已改 `(|@names, |@shell)`。启动账本：`rakuish -e '1+1'` 630 ms 里 406 ms（68%）是 Rakudo 固定成本（启动 147 + `-Ilib` 仓库索引 186 + 编译入口 73），Session 只有 108 ms；方案 A 上限 24 ms、方案 B 省 108 ms 但等于放弃「脚本与 REPL 同一条会话」，两个都不做。回归 `t/92` 31 条） |
+| 最新 tag | `v0.154.1`（V-360 安装卡死修复：`t/88-replay-split.t` 的两条 `paste` 断言直接读真 `$*IN`；`zef install .` 在 WSL 里把终端（`/dev/pts/6`）交给测试进程，`paste` 就一直等回车 —— 实测卡 30 分钟、进程停在 `wait_woken`。改为 `class Test-EOF-In { method get(--> Nil) { Nil } }` + `my $*IN = ...` 遮蔽后再断言；Windows 的 `prove6` 恰好给的是 EOF 句柄，所以一直没暴露。规则写进 `docs/DEVELOPMENT.md` §8.7 与 SPEC §3.83.3 第 4 条。断言数不变：88 个文件 / 4,338 条） |
 | CI | `tools/ci.sh` 双平台实测；**云端自动触发未启用**（`docs/CI.md`） |
 
 **安装时如果 precomp 或 `rakuish.exe` 被锁**：先结束残留 `rakuish` / `rakudo`

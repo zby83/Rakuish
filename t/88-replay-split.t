@@ -130,9 +130,16 @@ is $s.eval-line('$x').value, 5, '脚本里的顶层 my 留在会话里（source 
 
 like $s.eval-line('paste --help').out, /'用法: paste'/, 'paste --help 给用法';
 is $s.eval-line('paste x').code, 2, 'paste 带参数返回 2';
-# 普通 Session 没有输入回调 → 走 $*IN；测试进程的 stdin 立刻 EOF。
-is $s.eval-line('paste').code, 1, '无输入回调且 stdin 为空时 paste 报错';
-like $s.eval-line('paste').err, /'没有读到内容'/, '报的是「没有读到内容」，不是「不可用」';
+# 普通 Session 没有输入回调 → 走 $*IN。这里**必须遮蔽 $*IN**：测试进程的
+# stdin 不保证是 EOF —— zef / prove 在真终端下会把终端交给测试，`paste`
+# 就会一直等回车，整个安装看起来像卡死（0.154.0 在 WSL 里就是这样）。
+# 遮蔽成「立刻 EOF 的假 stdin」，断言的是 paste 的分支，不是测试进程的 fd。
+class Test-EOF-In { method get(--> Nil) { Nil } }
+{
+    my $*IN = Test-EOF-In.new;
+    is $s.eval-line('paste').code, 1, '无输入回调且 stdin 为空时 paste 报错';
+    like $s.eval-line('paste').err, /'没有读到内容'/, '报的是「没有读到内容」，不是「不可用」';
+}
 
 # 引擎 / notebook 模式会挂输入回调（stdin 是协议流）→ 必须拒绝。
 my $engine-like = Rakuish::REPL::Session.new(:snapshot-on(False),

@@ -1047,6 +1047,7 @@ Windows 上 `prove6` 建议在**去掉 Git `usr/bin` 的 PATH** 下再跑一遍�
 - 夹具在**测试开头**清理（`$*PID` 会复用；中断时结尾清理不执行）。
 - 涉及 `Failure` 的断言用压力循环 + `$*ERR` 重定向（`Failure` 在 DESTROY 时才吐）。
 - 平台条件块要写清楚：Windows/Linux 断言数不同是正常的，不要强行统一数字。
+- **测试不许读真 stdin**：`paste` 在没有 `read-line` 时落回 `$*IN.get`。`zef install .` 会把终端交给测试进程（WSL 下实测 stdin = `/dev/pts/6`），断言会一直等回车——整个安装看起来像卡死（0.154.1 的成因）。要先用 `my $*IN = Test-EOF-In.new`（`class Test-EOF-In { method get(--> Nil) { Nil } }`）遮蔽，再断言分支。
 - 新模块必须进 `META6.json` 的 `provides`（`t/51` 守）；`t/52` 会 require 每个模块做编译冒烟。
 
 ### 8.8 ADR 与 SPEC 规范

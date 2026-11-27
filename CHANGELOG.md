@@ -14,6 +14,20 @@
 
 ---
 
+## 0.154.1 — 2026-11-27
+
+真终端下 `zef install .` 卡死（V-360）
+
+**修复**
+- `t/88-replay-split.t` 的两条 `paste` 断言直接读真 `$*IN`：`zef install .` 在 WSL 里把终端（`/dev/pts/6`）交给测试进程，于是 `paste` 一直等回车——安装看起来像卡死（实测卡了 30 分钟，同一条测试进程 `wait_woken`）。
+  现在用 `class Test-EOF-In { method get(--> Nil) { Nil } }` + `my $*IN = ...` 遮蔽后再断言。Windows 的 `prove6` 恰好给的是 EOF 句柄，所以一直没暴露。
+- 附带记入 [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) §8.7 的测试规范与 SPEC §3.83.3 的第 4 条陷阱：**测试不许读真 stdin**。
+
+**测试**
+- 断言数量不变（88 个文件 / 4,338 条）。新增验证方式是「在真 pty 下跑」：`t/88` 在 pty 下由挂死变为 3 秒 64/64。
+
+---
+
 ## 0.154.0 — 2026-11-27
 
 Tab 补全的路径面（V-358）+ 启动账本（V-359 / ADR-0068）
