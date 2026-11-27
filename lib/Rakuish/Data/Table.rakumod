@@ -231,24 +231,29 @@ method !numeric(Str $col --> List) {
     @out.List;
 }
 
-method sum(Str $col --> Num) {
+# 0.155.0 / ADR-0069：**空列的聚合是 NULL，不是 0。**
+#   `sum` / `mean` 原来在空列上返回 `0e0`，`min` / `max` 返回 `Nil` —— 同一个
+#   「没有值」在 Table 里有两个答案，而 SQL（以及 Duckula）回的是 NULL。现在
+#   统一成 `Any`（Rakuish 里 NULL 的值表示），和 `$t.sql(...)` 拿回的空值同
+#   口径；调用方用 `.defined` 判断，别指望 `+ 0`。
+method sum(Str $col --> Any) {
     my @v = self!numeric($col);
-    @v.elems ?? @v.sum.Num !! 0e0;
+    @v.elems ?? @v.sum.Num !! Any;
 }
 
-method mean(Str $col --> Num) {
+method mean(Str $col --> Any) {
     my @v = self!numeric($col);
-    @v.elems ?? @v.sum / @v.elems !! 0e0;
+    @v.elems ?? (@v.sum / @v.elems).Num !! Any;
 }
 
 method min(Str $col --> Any) {
     my @v = self!numeric($col);
-    @v.elems ?? @v.min !! Nil;
+    @v.elems ?? @v.min !! Any;
 }
 
 method max(Str $col --> Any) {
     my @v = self!numeric($col);
-    @v.elems ?? @v.max !! Nil;
+    @v.elems ?? @v.max !! Any;
 }
 
 method distinct(*@cols --> Rakuish::Data::Table) {

@@ -1,6 +1,6 @@
 # Rakuish 交接文档
 
-- **版本**：`0.154.1`（API v3）
+- **版本**：`0.155.0`（API v3）
 - **日期**：2026-11-27
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → ~~ADR-0002（Agent 服务，**已撤销**）~~ → [`docs/ADR-0019-local-full-privilege-shell.md`](docs/ADR-0019-local-full-privilege-shell.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
@@ -39,8 +39,8 @@ raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # Linux / WSL 全套（首选入口）
 bash tools/ci.sh             # 平台无关 CI 入口 → tmp/ci-report.txt
 zef install . --force-install
-rakuish --version            # 0.154.1
-git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.154.1
+rakuish --version            # 0.155.0
+git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.155.0
 ```
 
 无 TTY 的构建机：`Terminal::API` 上游测试会中断 `zef install .`，按
@@ -48,14 +48,14 @@ git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.154.1
 
 | 项 | 当前值 |
 |---|---|
-| Windows 测试 | 88 个文件 / 4338 条断言（t/43 在该平台 skip 12 条，t/56 / t/59 整段 skip；`prove6` 在**去掉 Git `usr/bin` 的 PATH** 上也复跑过，防夹具依赖 Git 自带 exe） |
+| Windows 测试 | 89 个文件 / 4377 条断言（t/43 在该平台 skip 12 条，t/56 / t/59 整段 skip；`prove6` 在**去掉 Git `usr/bin` 的 PATH** 上也复跑过，防夹具依赖 Git 自带 exe） |
 | Linux 测试 | 与 Windows 同一套断言，但**断言数更少**：平台条件块（`t/02` / `t/10` / `t/43` / `t/56` / `t/59` / `t/71` …）在 Linux 上整段跳过 —— 别再写成一个相同的数字。0.142.0 修掉了 `t/10` 的两条 Linux 红（大小写不敏感断言、`! dir` 假定无 `dir.exe`），**Linux 侧待复测**确认 `not ok` = 0（本机无 Linux 发行版，见下） |
 | `META6.api` | 3 |
 | 模块 provides | 55 |
 | 入口 | `bin/rakuish`（唯一） |
-| 可选依赖 | `DB::DuckDB:ver<1.2.2+>`（依赖 `Alien::Libduckdb:ver<1.2.1+>`）、`DB::SQLite` |
+| 可选依赖 | `DB::DuckDB:ver<1.3.1+>`（依赖 `Alien::Libduckdb:ver<1.2.1+>`）、`DB::SQLite`；`Table.sql` 另需 `Duckula:ver<0.38+>`（它自己要求 `DB::DuckDB:ver<1.4.3+>`） |
 | 核心依赖 | `JSON::Fast`、`Terminal::LineEditor`、`Terminal::API` |
-| 最新 tag | `v0.154.1`（V-360 安装卡死修复：`t/88-replay-split.t` 的两条 `paste` 断言直接读真 `$*IN`；`zef install .` 在 WSL 里把终端（`/dev/pts/6`）交给测试进程，`paste` 就一直等回车 —— 实测卡 30 分钟、进程停在 `wait_woken`。改为 `class Test-EOF-In { method get(--> Nil) { Nil } }` + `my $*IN = ...` 遮蔽后再断言；Windows 的 `prove6` 恰好给的是 EOF 句柄，所以一直没暴露。规则写进 `docs/DEVELOPMENT.md` §8.7 与 SPEC §3.83.3 第 4 条。断言数不变：88 个文件 / 4,338 条） |
+| 最新 tag | `v0.155.0`（V-361 / ADR-0069 与 Duckula 的边界：**关系代数归 Duckula，值表示 / 显示 / 交互归 Rakuish**。空列聚合从 `0`/`Nil` 统一成 NULL（`Any`），与 SQL 同口径；SQL 报错不再只取 `lines[0]`，`X::Rakuish::V3` 加可选 `hint`（detail 一行 + `Candidate bindings` / `LINE 1` + `^^^^`），无 hint 时 message 逐字不变；`Table.describe` 决定**不改名**（跨层契约：DSL / Engine 角色 / REPL 命令 / t/25 / ADR-0006），两套 schema 分属 Table 与 Frame；`Table` 冻结，不再加 `group-by` / `having` / 窗口 / `pivot` / `rolling`，需要时走 `$t.sql`；依赖地板收成 `DUCKULA-MIN-VERSION v0.38.0` / `DUCKULA-DB-VERSION v1.4.3` / `ENGINE-DB-VERSION v1.3.1` 三个常量，清掉过期的 `0.36+` / `1.2.2+`。`t/93` 39 条。全套件 89 个文件 / 4,377 条） |
 | CI | `tools/ci.sh` 双平台实测；**云端自动触发未启用**（`docs/CI.md`） |
 
 **安装时如果 precomp 或 `rakuish.exe` 被锁**：先结束残留 `rakuish` / `rakudo`

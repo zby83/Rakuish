@@ -15,7 +15,15 @@ use Rakuish::Result::Renderer;
 # ── 异常族 ────────────────────────────────────────────────────────────
 class X::Rakuish::V3 is Exception is export {
     has Str $.detail is required;
-    method message(--> Str) { $!detail }
+    # 0.155.0 / ADR-0069：`hint` 是「同一件事的第二段」——detail 保持一行
+    # （日志、单行状态栏、`Result.err` 都是一行一条），hint 放换行后的补充
+    # （SQL 的 Candidate bindings / LINE 1 + `^^^^` 这类定位信息）。
+    # 没有 hint 时 message 与之前逐字相同，不改变既有报错文本。
+    has Str $.hint;
+    method message(--> Str) {
+        return $!detail unless $!hint.defined && $!hint.chars;
+        $!detail ~ "\n" ~ $!hint;
+    }
 }
 
 class X::Rakuish::NotFound is X::Rakuish::V3 is export { }

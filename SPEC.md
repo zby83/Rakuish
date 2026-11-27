@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.154.1）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.155.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -3951,6 +3951,119 @@ Session 自身模块加载约 108 ms（444 − 312）。
 下次重看这件事的条件：用户抱怨的是**装机态**启动、Session 的传递依赖图变化、
 或 Rakudo 改进了 `-Ilib` 仓库索引。
 
+## 3.89 与 Duckula 的边界：关系代数归 Duckula（V-361，0.155.0 / ADR-0069）
+
+Duckula 是借用 DuckDB 的 DataFrame 层。两个项目都在处理表格数据，本节把「谁
+说了算」写死，往后加功能先看这一节。
+
+### 3.89.1 边界宪章
+
+> **Duckula 拥有关系代数，Rakuish 拥有值的表示、显示、交互与格式边界。**
+
+`Rakuish::Data::Table` 是「列类型 + Hash 行 + 显示/导出」的最小容器，**不是**
+DataFrame。`where` / `select` / `join` / `sort-by` / `limit` / `offset` /
+`distinct` 是小数据糖（表行数在上百量级），需要 `group-by` / `having` / 窗口时
+走 `$t.sql(...)`。
+
+| 能力 | 归谁 | 位置 |
+|---|---|---|
+| 关系代数 | Duckula（SQL） | `$t.sql` / `DSL.sql` → `lib/Rakuish/Data/Duck.rakumod` |
+| 值表示 / NULL 语义 | Rakuish | `lib/Rakuish/Data/Table.rakumod` |
+| 显示 / 导出（CSV / Arrow / Markdown） | Rakuish | `Table.render` / `Display` |
+| 类型系统（`types`、CSV 推断） | Rakuish | `lib/Rakuish/Data/Table.rakumod` |
+| SQL 类型 ↔ Rakuish 类型 | 过渡期两份 | `duck-type`（Rakuish）vs `dtype-from-sql`（Duckula） |
+| `Frame` 的生命周期 | Duckula | 只在 `table-from-frame` 内部出现，绝不出现在返回值 |
+
+**冻结清单**：`Table` 不再新增 `group-by` / `having` / `window` / `pivot` /
+`rolling`。新增这些名字的需求一律回答「用 `.sql`」。
+
+### 3.89.2 空列的聚合是 NULL
+
+| 列内容 | `sum` | `mean` | `min` / `max` |
+|---|---|---|---|
+| `1, NULL, 3` | `4` | `2` | `1` / `3` |
+| `NULL, NULL` | `Any` | `Any` | `Any`（0.155.0 之前：`0`/`0`/`Nil`） |
+| 零行 | `Any` | `Any` | `Any` |
+
+与 `$t.sql('select sum(x) from t')` 同口径（SQL 的空列聚合就是 NULL）。
+调用方用 `.defined` 判断，别用 `+ 0` 或 `// 0` —— 那正是 0.155.0 之前 Table
+单方面发明的语义。`--> Num` 标注改成 `--> Any`：`Any` 不是 `Num`，旧标注会
+强行把 NULL 变成 0。
+
+### 3.89.3 报错不截断：`detail` 一行 + `hint` 后半
+
+`X::Rakuish::V3`（`lib/Rakuish/Result.rakumod:16-19`）：
+
+```raku
+class X::Rakuish::V3 is Exception is export {
+    has Str $.detail is required;
+    has Str $.hint;                      # 0.155.0 / ADR-0069
+    method message(--> Str) {
+        return $!detail unless $!hint.defined && $!hint.chars;
+        $!detail ~ "\n" ~ $!hint;
+    }
+}
+```
+
+SQL 桥把 DuckDB 的报错拆两段：第一行进 `detail`（保留 `SQL 执行失败:` 前缀），
+其余（`Candidate bindings: ...` / `LINE 1: ...` + `^^^^`）进 `hint`。**没有
+hint 时 `message` 与 0.154.1 逐字相同** —— 日志、单行状态栏、`Result.err`
+的消费方不受影响。
+
+### 3.89.4 `describe` 的两套 schema 不合并
+
+| 对象 | 列 |
+|---|---|
+| `Table.describe`（也 `describe($t)`） | `name type nullable non_null distinct total sample` |
+| Duckula `Frame.describe`（SQL `SUMMARIZE`） | `column_name column_type min max approx_unique avg std q25 q50 q75 count null_percentage` |
+
+它们是**两种对象的同名方法**。Rakuish 从不把 `Frame` 交给用户（`table-from-frame`
+是唯一出口，返回 `Table`），所以用户在 Rakuish 里只会看到第一种。
+
+`Table.describe` **不改名**（ADR-0069 §3.4 记录了这条建议的自我推翻）：它是跨层
+契约 —— `DSL.describe`（`lib/Rakuish/DSL.rakumod:140`）、`Engine` 角色的
+`describe` 契约（`lib/Rakuish/Data/Table.rakumod:161`）、REPL `describe` 命令
+（`lib/Rakuish/REPL/Session.rakumod:2211`、`:2216`）、`t/25-describe-complete.t`
+的 20+ 条断言、`docs/DEVELOPMENT.md:541` 的用法。
+
+### 3.89.5 依赖地板只有一个真相
+
+`lib/Rakuish/Data/Duck.rakumod` 顶部：
+
+```raku
+our constant DUCKULA-MIN-VERSION = v0.38.0;   # columns-typed 的引入版本
+our constant DUCKULA-DB-VERSION  = v1.4.3;    # Duckula 自己 META6 的地板
+our constant ENGINE-DB-VERSION   = v1.3.1;    # Engine 直连路径的地板
+```
+
+报错文案引用常量；`lib/Rakuish/Data.rakumod` 里过期的 `Duckula:ver<0.36+>` 与
+`DB::DuckDB:ver<1.2.2+>` 已改正为 0.38+ / 1.3.1+。两条路径地板不同**是有意的**：
+走 Duckula 就满足 Duckula 的地板，走 Engine 直连只要 1.3.1（decimal 修正）。
+
+### 3.89.6 结构不变量（`t/93-duck-boundary.t`，39 条）
+
+1. 空列/零行聚合 9 条：`sum` / `mean` / `min` / `max` 全部 `.defined` 为假。
+2. 非空列聚合 4 条：数值结果与 0.154.1 一致（NULL 单元格被跳过，不参与计数）。
+3. `hint` 语义 6 条：无 hint 逐字相同；有 hint 时行数 = `detail.lines + hint.lines`；
+   `message` 以 detail 开头；`detail` 自身仍是单行；`hint` 不是必填。
+4. `describe` 3 条：列集合恒为 7 列、逐列一行、没有 `column_name`。
+5. 冻结 6 条：`Table` 源码里没有 `method group-by|having|window|pivot|rolling`，
+   但仍有 `method sql`（逃生口）。
+6. 地板 7 条：三个常量的值、两处过期字面量已清除、`Data.rakumod` 的提示与常量
+   同值、`Duck.rakumod` 的报错引用常量。
+7. 与 SQL 对齐 8 条（Duckula 缺席时 `skip`）：SQL 的空列 `sum` 也是 NULL、
+   `count(*)` 不受 NULL 影响、未知列报错仍是 `X::Rakuish::Data`、`detail` 单行、
+   `hint` 带候选行、`message` 两段。
+
+### 3.89.7 本版不做
+
+- `duck-type` 退役改用 `Duckula::Dtype::dtype-from-sql`（要么改上游导出面，要么
+  把 Duckula 变成编译期依赖）。
+- 合并 `Engine::DuckDB` 与 `Duck.rakumod` 两个适配层（前者服务行流，后者服务
+  列式 Table；合并 = Duckula 变必选）。
+- 统一 `join` 默认值（`Table` 是 `left`、SQL 是 `inner`）：改默认会静默改变既有
+  脚本结果，保留差异并在使用时显式传 `:how`。
+- 把 `Frame` 交给用户（会把 Duckula 类型漏进 `store` / `snapshot` / `cells`）。
 ## 4. Sys API（V-20x）
 
 **V-201**：路径一律 `IO::Path`，不自建 `Platform::Path`。

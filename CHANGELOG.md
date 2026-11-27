@@ -14,6 +14,29 @@
 
 ---
 
+## 0.155.0 — 2026-11-27
+
+与 Duckula 的边界：关系代数归 Duckula（V-361 / ADR-0069）
+
+**变更**
+- **空列的聚合改成 NULL**（`Table.sum` / `mean` / `min` / `max`）。之前空列 `sum` / `mean` 答 `0e0`、`min` / `max` 答 `Nil` —— 同一个「没有值」在 `Table` 里有两个答案，而 SQL / Duckula 回的是 NULL。现在统一返回 `Any`，与 `$t.sql(...)` 拿回的空值同口径。`--> Num` 标注随之改为 `--> Any`（旧标注会强行把 NULL 变 0）。非空列结果不变。
+- **SQL 报错不再截断。** `X::Rakuish::V3` 新增可选 `has Str $.hint`，`message` 在 hint 存在时返回 `detail ~ "\n" ~ hint`。`Table.sql` 的 DuckDB 报错拆成两段：第一行进 `detail`（保留 `SQL 执行失败:` 前缀），`Candidate bindings` / `LINE 1: ...` + `^^^^` 进 `hint`。没有 hint 的异常文本与 0.154.1 **逐字相同**。
+- **依赖地板收成三个常量**（`lib/Rakuish/Data/Duck.rakumod` 顶部）：`DUCKULA-MIN-VERSION = v0.38.0`（`columns-typed` 的引入版本）、`DUCKULA-DB-VERSION = v1.4.3`（Duckula 自己 META6 的地板）、`ENGINE-DB-VERSION = v1.3.1`（Engine 直连路径）。报错文案引用常量，不再写裸版本号。
+- **`Table` 的关系代数冻结**：不新增 `group-by` / `having` / 窗口 / `pivot` / `rolling`；需要时走 `$t.sql(...)`。边界宪章写进 SPEC §3.89.1。
+
+**修复**
+- `lib/Rakuish/Data.rakumod` 两处过期的依赖提示：`Duckula:ver<0.36+>` → `0.38+`（`columns-typed` 是 0.38.0 才有的，写 0.36 会装出静默降级的组合）、`DB::DuckDB:ver<1.2.2+>` → `1.3.1+`（与同文件另一处一致）。
+- `Table.describe` **没有**改名（审计建议过、查证后自我推翻）：它是跨层契约（`DSL.describe`、`Engine` 角色、REPL `describe` 命令、`t/25` 的 20+ 条断言、ADR-0006）。SPEC §3.89.4 写清两套 schema 分属 `Table` 与 `Frame`，而 Rakuish 从不把 `Frame` 交给用户。
+
+**测试**
+- 新增 `t/93-duck-boundary.t` **39 条**：空列/零行聚合 9、非空不变 4、`hint` 语义 6、`describe` schema 3、冻结 6、依赖地板 7、与 SQL 对齐 8（Duckula 缺席时 `skip`）。
+- 全套件 89 个文件 / 4,377 条断言 / PASS（0.154.1 是 88 / 4,338）。
+
+**文档**
+- 新建 [`docs/ADR-0069-rakuish-duckula-boundary.md`](docs/ADR-0069-rakuish-duckula-boundary.md)（八节：审计结果全表、边界宪章、三处行为变更、`describe` 的反转记录、没采用的四个方案、不变量、守卫清单、给 Duckula 的五件契约）。
+- SPEC 新增 §3.89（3.89.1 边界宪章 / 3.89.2 空列即 NULL / 3.89.3 `hint` / 3.89.4 两套 describe / 3.89.5 地板常量 / 3.89.6 39 条不变量 / 3.89.7 本版不做）；ADR-INDEX 69 份；HANDOFF 与 README 版本链。
+
+---
 ## 0.154.1 — 2026-11-27
 
 真终端下 `zef install .` 卡死（V-360）

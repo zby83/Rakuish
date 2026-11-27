@@ -17,6 +17,20 @@ use JSON::Fast;
 use Rakuish::Result;
 use Rakuish::Data::Table;
 
+# ── 依赖地板（0.155.0 / ADR-0069）────────────────────────────────────
+# 这几个数字以前散在 `Data.rakumod` 的报错文案里，而且互相矛盾（Duckula
+# 0.36 / 0.38、DB::DuckDB 1.2.2 / 1.3.1）。现在收成常量，报错统一引用。
+#
+# `columns-typed` 是 Duckula **为这座桥**写的列式回读入口（Duckula v0.38.0
+# 起，docstring 原文：「给 Rakuish::Data::Duck 的 table-from-frame 用」）。
+# 更老的 Duckula 桥仍可用，但会静默退回行式回读（5 万行慢 4 s 量级）。
+our constant DUCKULA-MIN-VERSION = v0.38.0;
+# Duckula 自己的 META6 要求 DB::DuckDB:ver<1.4.3+>；Rakuish 的 Engine 直连
+# 路径只要 1.3.1+（decimal 的修正在 1.3.1）。两条路径地板不同是**有意的**：
+# 走 Duckula 就要满足 Duckula 的地板。
+our constant DUCKULA-DB-VERSION = v1.4.3;
+our constant ENGINE-DB-VERSION  = v1.3.1;
+
 # 运行时加载 Duckula 并取 Session 类。
 # 不能写 `require ::('Duckula')`：那是「按变量名软查找」，在我们这种模块
 # 作用域里会静默返回 Nil（实测）。字面 `require Duckula` 才会真正加载
@@ -373,7 +387,9 @@ our sub query(%tables, Str $query --> Rakuish::Data::Table) is export {
     my $sess-class;
     try { $sess-class = duck-session-class() };
     X::Rakuish::Unsupported.new(
-        :detail('Table.sql 需要 Duckula（DuckDB 的 DataFrame 层）；请先 zef install Duckula')
+        :detail('Table.sql 需要 Duckula（DuckDB 的 DataFrame 层）；请先 zef install ' ~
+                'Duckula:ver<' ~ DUCKULA-MIN-VERSION ~ '+>（它要求 DB::DuckDB:ver<' ~
+                DUCKULA-DB-VERSION ~ '+>）')
     ).throw unless $sess-class.^can('new').elems;
     X::Rakuish::Data.new(:detail('至少要有一张表')).throw unless %tables.elems;
     X::Rakuish::Data.new(:detail('SQL 不能为空')).throw unless $query.trim.chars;
@@ -414,9 +430,19 @@ our sub query(%tables, Str $query --> Rakuish::Data::Table) is export {
         # 用任何一个 Frame 上的 SQL 入口执行；查询里写的就是上面注册的表名。
         $frame = $sess.sql($query);
     }
-    X::Rakuish::Data.new(
-        :detail('SQL 执行失败: ' ~ (($err // '未知错误').Str.lines[0] // ''))
-    ).throw if $err.defined;
+    # 0.155.0 / ADR-0069：**别再截断到第一行**。DuckDB 的 Binder Error 把
+    # 定位信息放在后面几行（`Candidate bindings: ...` / `LINE 1: ...` + `^^^^`），
+    # 只留第一行等于把「哪个名字写错了」这一半扔了。detail 仍是一行（日志与
+    # 单行状态栏要一行一条），后面几行进 `hint`，`message` 会拼成两段。
+    if $err.defined {
+        my Str $full = ($err // '未知错误').Str;
+        my @lines = $full.lines;
+        my Str $head = @lines.elems ?? @lines[0] !! '';
+        my Str $rest = @lines.elems > 1 ?? @lines[1 .. *].join("\n") !! '';
+        my %args = :detail('SQL 执行失败: ' ~ $head);
+        %args<hint> = $rest if $rest.chars;
+        X::Rakuish::Data.new(|%args).throw;
+    }
 
     table-from-frame($frame);
 }
