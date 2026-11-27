@@ -14,6 +14,29 @@
 
 ---
 
+## 0.153.0 — 2026-11-27
+
+会话命令改为数据驱动命令表（V-357 / ADR-0067）
+
+**变更**
+- `!eval-line-body` 里分派 22 条会话命令的 106 行 `if` / `elsif` 链改成 `SESSION-COMMANDS` 数据表 + 单个 `!dispatch-command` 分派器。表项字段：`name` / `mode`（`exact` | `argv` | `only-argv`）/ `alias`（仅 `tb`：`debug`、`backtrace`）/ `arg`（`raw` | `trim` | `const` | `none`）/ `m`（方法名，不带 `!`）。新增命令从「改一个 547 行的方法、手抄命中条件」变成「加一行」。
+- `history` 的内联文本逻辑提成 `method !cmd-history(--> Result)`，表项统一走「名字 → 方法」。
+- 表项存方法名字符串而非闭包：`self!"$m"(...)` 对类内方法、以及 role 组合进来的私有方法都可达（21 个方法里 12 个住在八个 role 里）。
+- 返回值语义与 `!dispatch-bang` 一致：`Result` = 已处理，`Nil` = 未命中且继续往下走。`set` 家族 / `名字?` / 历史替换 / `!` 分发 / shell 兜底 / Raku 五段仍留在链上，顺序不变。
+- `lib/Rakuish/REPL/Session.rakumod` **2,376 → 2,352 行**（82 insertions / 106 deletions）。无新模块，`META6.json` provides 仍 55。
+
+**修复**
+- Raku 字符类 `<[...]>` 里 `\t` 不展开：分派器初版写 `/^ $name <[ \t ]> /`，对 `'recall 1'` 不匹配，导致所有带参命令（`recall 1` / `source x` / `store -l` / `unalias nosuch`）落回 Raku 报 `Undeclared routine`。改为 `[ ' ' | \t ]`。
+
+**测试**
+- 新增 `t/91-command-table.t`（**159 条**）：表存在且 22 项、无重名、名字集合固定；每项 `mode` / `arg` / `m` 合法（66 条）；每个 `m` 在 9 个文件里都有定义（22 条）；`tb` 的 `alias`、`whos` 的 `const` 特例；分派器存在且只出现一次；22 条「旧 `if` 链分支已消失」；规模 `> 2,200` 且 `< 2,400`；运行时 24 条逐命令 `op` 断言，以及 `set` 三形态 / `set -x` / `history?` / `!echo` / 裸 `unalias` 仍按原路径、`!!` 不进 history、`rerun 1` 带回值。
+- 等价性另用 35 条输入与 0.152.0 逐条对比 `op` / `ok` / `code` / `out`（`git stash` 切换版本），`Compare-Object` 零差异。
+- 回归：`t/05` 160/160、`t/19` 98/98、`t/34` 59/59、`t/40` 51/51、`t/67` 19/19、`t/82` 88/88、`t/84` 34/34、`t/85` 50/50、`t/86` 41/41、`t/87` 46/46、`t/88` 64/64、`t/89` 51/51、`t/90` 63/63、`t/53` 4/4。
+- 全套件 `prove6 -Ilib t/`：**87 个文件 / 4,307 条断言 / 全部通过**（0.152.0 是 86 / 4,148）。
+
+**文档**
+- 新建 `docs/ADR-0067-session-command-table.md`（八节；§3 记录两条语言层取证：`self!"$n"` 动态分派、`<[ \t ]>` 不展开转义）。
+- SPEC 新增 §3.86（表与分派器 / 命中模式与参数传递 / 表项存方法名 / 结构不变量 159 条 / 本版不做）；ADR-INDEX 67 份。
 ## 0.152.0 — 2026-11-27
 
 Session 拆分第七步：`!` 命令行分发 role（V-356 / ADR-0066）+ `follow` 的 GC 噪声修复

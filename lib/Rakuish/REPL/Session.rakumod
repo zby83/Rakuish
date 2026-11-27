@@ -1432,6 +1432,85 @@ method !finish(Str $line, Result $r --> Nil) {
     }
 }
 
+# ── 会话命令表：名字 → 方法（0.153.0 / V-357 / ADR-0067）──────────────
+#
+# 这里之前是 106 行 if 链：每条命令一段
+#   `if $t.trim eq 'x' || $t.trim.starts-with('x ') { return self!cmd-x($t) }`。
+# 现在「有哪些命令」是数据（下面这张表），「怎么分流」只有 !dispatch-command 一处。
+# 新增一个无状态会话命令 = 加一行；改某个命令的取参口径 = 改一行。
+#
+# 字段：
+#   name   主名：整行的第一个词。
+#   mode   'exact'     只认整行就是 name（history / whos / tb 及别名）；
+#          'argv'      认 name 本身，也认 name 后跟空白再跟参数；
+#          'only-argv' 只认 name 后跟参数（裸写名字保持老行为：落回 Raku / Shell）。
+#   alias  额外的精确别名（目前只有 tb 的 debug / backtrace）。
+#   arg    交给处理方法的实参：
+#            'raw'   整行（trim-leading 之后，保留行尾空白）
+#            'trim'  去掉首尾空白（errors / recall / paste / store 的历史口径）
+#            'const' 固定串（whos 就是 `who -l`）
+#            'none'  不带参
+#   m      处理方法名（不带 `!`；同类或 role 里的私有方法都能动态调）。
+#
+# 顺序无关（名字互不为前缀）；保持与旧 if 链同序只是为了 diff 好读。
+my constant SESSION-COMMANDS = (
+    %( name => 'history',  mode => 'exact',     arg => 'none',  m => 'cmd-history' ),
+    %( name => 'perf',     mode => 'argv',      arg => 'raw',   m => 'cmd-perf' ),
+    %( name => 'tb',       mode => 'exact',     arg => 'raw',   m => 'cmd-tb',
+       alias => <debug backtrace> ),
+    %( name => 'errors',   mode => 'argv',      arg => 'trim',  m => 'cmd-errors' ),
+    %( name => 'log',      mode => 'argv',      arg => 'raw',   m => 'cmd-log' ),
+    %( name => 'audit',    mode => 'argv',      arg => 'raw',   m => 'cmd-audit' ),
+    %( name => 'hint',     mode => 'argv',      arg => 'raw',   m => 'cmd-hint' ),
+    %( name => 'plugin',   mode => 'argv',      arg => 'raw',   m => 'cmd-plugin' ),
+    %( name => 'describe', mode => 'argv',      arg => 'raw',   m => 'cmd-describe' ),
+    %( name => 'who',      mode => 'argv',      arg => 'raw',   m => 'cmd-who' ),
+    %( name => 'whos',     mode => 'exact',     arg => 'const', m => 'cmd-who',
+       const => 'who -l' ),
+    %( name => 'rerun',    mode => 'argv',      arg => 'raw',   m => 'cmd-rerun' ),
+    %( name => 'recall',   mode => 'argv',      arg => 'trim',  m => 'cmd-recall' ),
+    %( name => 'source',   mode => 'argv',      arg => 'raw',   m => 'cmd-source' ),
+    %( name => 'paste',    mode => 'argv',      arg => 'trim',  m => 'cmd-paste' ),
+    %( name => 'store',    mode => 'argv',      arg => 'trim',  m => 'cmd-store' ),
+    %( name => 'cells',    mode => 'argv',      arg => 'raw',   m => 'cmd-cells' ),
+    %( name => 'alias',    mode => 'argv',      arg => 'raw',   m => 'cmd-alias' ),
+    %( name => 'unalias',  mode => 'only-argv', arg => 'raw',   m => 'cmd-unalias' ),
+    %( name => 'config',   mode => 'argv',      arg => 'raw',   m => 'cmd-config' ),
+    %( name => 'hook',     mode => 'argv',      arg => 'raw',   m => 'cmd-hook' ),
+    %( name => 'explore',  mode => 'argv',      arg => 'raw',   m => 'cmd-explore' ),
+);
+
+# 表的分流器：命中返回 Result，未命中返回 Nil（调用方用 .defined 判断后继续往下）。
+# 名字后跟空格或制表符才算 argv（不含换行）：多行续行不该被误认成「命令 + 参数」。
+method !dispatch-command(Str $t) {
+    my Str $head = $t.trim;
+    for SESSION-COMMANDS -> %c {
+        my Str $name = %c<name>;
+        my Bool $hit = do given %c<mode> {
+            when 'exact'     { $head eq $name }
+            when 'only-argv' { so $head ~~ /^ $name [ ' ' | \t ] / }
+            default          { $head eq $name || so $head ~~ /^ $name [ ' ' | \t ] / }
+        };
+        $hit = so %c<alias>.list.first({ $head eq $_ })
+            if !$hit && %c<alias>;
+        next unless $hit;
+
+        my Str $m = %c<m>;
+        given %c<arg> {
+            when 'none'  { return self!"$m"() }
+            when 'trim'  { return self!"$m"($head) }
+            when 'const' { return self!"$m"(%c<const>) }
+            default      { return self!"$m"($t) }
+        }
+    }
+    Nil
+}
+
+# 命令表项 history 的实现（0.153.0 从 !eval-line-body 搬出，行为不变）。
+method !cmd-history(--> Result) {
+    my Str $text = @!history.kv.map(-> $i, $v { "{$i + 1}  {$v}" }).join("\n");
+    return Result.new(:ok, :op<history>, :value(@!history.List), :out($text));
+}
 method !eval-line-body(Str $line --> Result) {
     # 预填缓冲只活到下一格（0.140.0 / V-344）：recall 把它放进去，前端在下一次
     # 提示符之前用 take-prefill 读走；用户真敲了别的行，它就是过期的了。
@@ -1466,96 +1545,9 @@ method !eval-line-body(Str $line --> Result) {
         return Result.new(:ok, :op<set>, :value($on), :out($msg));
     }
 
-    # shell 习惯的 history：显示本会话已执行行。
-    if $t.trim eq 'history' {
-        my Str $text = @!history.kv.map(-> $i, $v { "{$i + 1}  {$v}" }).join("\n");
-        return Result.new(:ok, :op<history>, :value(@!history.List), :out($text));
-    }
-
-    # perf：查看每格耗时。不引入 %magic —— 耗时是会话数据，prompt 也读它。
-    if $t.trim eq 'perf' || $t.trim.starts-with('perf ') {
-        return self!cmd-perf($t);
-    }
-
-    # 0.132.0 / §4.9i：post-mortem lite（IPython 的 %tb / %debug，只回放不改帧）。
-    if $t.trim eq 'tb' || $t.trim eq 'debug' || $t.trim eq 'backtrace' {
-        return self!cmd-tb($t);
-    }
-
-    # 0.140.0 / P2.2：错误显示分级（%xmode 的等价物：short / full）。
-    if $t.trim eq 'errors' || $t.trim.starts-with('errors ') {
-        return self!cmd-errors($t.trim);
-    }
-
-    # 0.75.0 / ADR-0012 §5：会话日志（与 config/alias 同级的普通会话命令）。
-    if $t.trim eq 'log' || $t.trim.starts-with('log ') {
-        return self!cmd-log($t);
-    }
-
-    # 0.112.0：结构化审计账本（与上面的文本会话日志 log 不是一回事）。
-    if $t.trim eq 'audit' || $t.trim.starts-with('audit ') {
-        return self!cmd-audit($t);
-    }
-
-    # 0.66：hints（会话数据查询）与 plugin（显式本地 Raku 插件）。
-    # 仍然不是 %magic：它们是普通会话命令，与 config/alias/hook 同级。
-    if $t.trim eq 'hint' || $t.trim.starts-with('hint ') {
-        return self!cmd-hint($t);
-    }
-    if $t.trim eq 'plugin' || $t.trim.starts-with('plugin ') {
-        return self!cmd-plugin($t);
-    }
-
-    # 0.69：describe 是值 API 的会话入口（不是 %magic、不是文本报告）。
-    # 只拦「首词是 describe 且后面是普通参数」；describe(...) 这类 Raku 调用
-    # 仍交给 EVAL，由 DSL.describe 处理。
-    if $t.trim eq 'describe' || $t.trim.starts-with('describe ') {
-        return self!cmd-describe($t);
-    }
-
-    # 0.108.0 / V-299：会话状态总览与重跑（IPython 的 who / whos / %rerun）。
-    # 三个都是**纯会话数据**：读 %!state / @.decls / @!history，不 EVAL。
-    if $t.trim eq 'who' || $t.trim.starts-with('who ') {
-        return self!cmd-who($t);
-    }
-    if $t.trim eq 'whos' {
-        return self!cmd-who('who -l');
-    }
-    if $t.trim eq 'rerun' || $t.trim.starts-with('rerun ') {
-        return self!cmd-rerun($t);
-    }
-
-    # 0.140.0 / P2.7：把历史放回输入行（IPython 的 %recall）。与 rerun 共用
-    # 编号；差别只在「不执行」。
-    if $t.trim eq 'recall' || $t.trim.starts-with('recall ') {
-        return self!cmd-recall($t.trim);
-    }
-
-    # 0.114.0 / V-306：在会话里跑脚本文件（shell 的 source / IPython 的 %run）。
-    # 名字不用 `run`：`run` 是 Raku 自带的 sub（`run 'git', 'status'`），
-    # 抢过来就等于把语言拆了半边。
-    if $t.trim eq 'source' || $t.trim ~~ /^ 'source' \s / {
-        return self!cmd-source($t);
-    }
-
-    # 0.138.0 / V-342：块输入。`paste` 后面有参数时按 Raku 值语义处理？
-    # 不 —— 它只接受 `--help`/`-h`，其余一律当块输入的起手，参数无意义。
-    if $t.trim eq 'paste' || $t.trim.starts-with('paste ') {
-        return self!cmd-paste($t.trim);
-    }
-
-    # 0.139.0 / V-343：跨会话变量库（IPython 的 %store）。名字不用 `save`：
-    # api 组里已有 `save-data`（Table 落盘），两个都叫 save 会互相歧义。
-    # 也不用 `export`：那是 Shell 的会话 env 导出。
-    if $t.trim eq 'store' || $t.trim.starts-with('store ') {
-        return self!cmd-store($t.trim);
-    }
-
-    # 0.115.0 / V-307：格记录（看 / 导出）。名字不能用 `export`：
-    # 那是 Shell 的环境变量导出（`export FOO=1`，t/10 守着）。
-    if $t.trim eq 'cells' || $t.trim ~~ /^ 'cells' \s / {
-        return self!cmd-cells($t);
-    }
+    # 会话命令：名字 → 方法是数据，分流只有 !dispatch-command 一处（ADR-0067）。
+    my $cmd = self!dispatch-command($t);
+    return $cmd if $cmd.defined;
 
     # 0.108.0 / V-299：`名字?` = doc（IPython 的 `x?`）。Raku 没有后缀 `?`
     # 运算符，所以「整行只有 名字?」今天本来就是语法错误 —— 接过来不抢语义。
@@ -1565,22 +1557,6 @@ method !eval-line-body(Str $line --> Result) {
         return self!cmd-question(~$<n>);
     }
 
-    # 配置 / alias：会话级命令，不交给 Shell 参数解析。
-    if $t.trim eq 'alias' || $t.trim.starts-with('alias ') {
-        return self!cmd-alias($t);
-    }
-    if $t.trim.starts-with('unalias ') {
-        return self!cmd-unalias($t);
-    }
-    if $t.trim eq 'config' || $t.trim.starts-with('config ') {
-        return self!cmd-config($t);
-    }
-    if $t.trim eq 'hook' || $t.trim.starts-with('hook ') {
-        return self!cmd-hook($t);
-    }
-    if $t.trim eq 'explore' || $t.trim.starts-with('explore ') {
-        return self!cmd-explore($t);
-    }
     # 历史替换只认整行 !! / !$ / !n；`!cmd` 仍是外部命令。
     # `set +o histexpand` 关闭后，`!!` 会落回外部命令（不存在 → 127），
     # 这是显式选项，不是静默退化。

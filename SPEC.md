@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.152.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.153.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -3800,6 +3800,72 @@ my $size = $f.e ?? (try { $f.f ?? $f.s.Int !! Nil }) !! Nil;
 
 渲染段（346 行）仍是唯一成块候选，但朝外 13 个属性 / 8 个辅助，边界宽一倍；求值核心（`!eval-raku` / `!pure-decl` / `!scan-cell`）不动。另一种收尾是把 `!eval-line-body` 的 if 链改成数据驱动命令表（不跨文件）。可观察差异：无。
 
+## 3.86 会话命令表：if 链 → 数据（V-357，0.153.0 / ADR-0067）
+
+`!eval-line-body` 原本用 106 行 `if` / `elsif` 分派 22 条会话命令，每一支手抄命中条件
+（`$t eq 'perf' || $t.starts-with('perf ')`）。本版把它变成**一张表 + 一个分派器**：命令清单
+成为可读数据，新增命令只需加一行，且不再可能「裸名能用、带参失效」。
+
+### 3.86.1 表与分派器
+
+`SESSION-COMMANDS`（`lib/Rakuish/REPL/Session.rakumod`，插在 `!eval-line-body` 之前）共 **22 项**，
+字段：`name`（命令名，不带 `!`）、`mode`、`alias`（额外名字，仅 `tb`）、`arg`、`m`（方法名，不带 `!`）。
+
+分派器 `!dispatch-command(Str $t)`：规范化 `$head = $t.trim`，逐项按 `mode` 判命中（别名只按精确匹配），
+未命中 `next`；命中后按 `arg` 调 `self!"$m"(...)`；全部未命中返回 `Nil`。
+`!eval-line-body` 侧只剩两行：
+
+```raku
+my $cmd = self!dispatch-command($t);
+return $cmd if $cmd.defined;      # Nil = 不是会话命令，继续往下走
+```
+
+返回值语义与 ADR-0066 的 `!dispatch-bang` 一致：`Result` = 已处理，`Nil` = 未命中。
+**表可任意重排**：22 个名字互不前缀（`argv` 模式要求名字后跟空白，故 `who` 不会吃掉 `whos`）。
+
+### 3.86.2 命中模式与参数传递
+
+| `mode` | 命中条件 | 用于 |
+|---|---|---|
+| `exact` | `$head eq $name` | `history` / `who` / `whos` / `rerun` |
+| `only-argv` | `$head ~~ /^ $name [ ' ' \| \t ] /` | 必须带参数的命令 |
+| `argv` | 两者或 | 带参可选（`perf` / `log` / `cells` …） |
+
+| `arg` | 传给方法的实参 | 例子 |
+|---|---|---|
+| `raw` | 整行 `$t`（含前导空白） | `!cmd-perf($t)` |
+| `trim` | `$t.trim` | `!cmd-recall($head)` |
+| `const` | 表里的固定串 | `whos` → `!cmd-who('who -l')` |
+| `none` | 无参 | `history` |
+
+**语言层硬约束**：Raku 字符类的 `<[...]>` 里 `\t` **不**展开成制表符。`/^ $name <[ \t ]> /` 对
+`'recall 1'` 不匹配（初版即因此让所有带参命令落回 Raku）。必须写 `[ ' ' | \t ]`（或 `<[ \x20 \t ]>`）。
+
+### 3.86.3 表项存方法名，不存闭包
+
+`self!"$n"(...)` 是动态私有方法分派的正确写法：`self."!$n"(...)` 会报
+`No such method '!hi' … did you mean 'self!"hi"()'?`，从类外调 `!dyn` 会报
+`Calling private method 'dyn' must be fully qualified …`（后者是外部调用的限制）。
+`self!"$n"` 在类内、以及**对 role 组合进来的私有方法**都可达 —— 21 个方法里 12 个住在八个 role 里。
+因此表项是纯数据（字符串），`t/91` 才能「读表 + 断言每个方法真实存在」。
+
+### 3.86.4 结构不变量（`t/91` 159 条）
+
+- 表存在、以 `\n);` 正常结束、22 项、无重名，名字集合固定为 22 个；
+- 每项 `mode` / `arg` / `m` 合法（66 条）；每个 `m` 在 9 个文件（Session + 八个 role）里都有定义（22 条）；
+- 特例：`tb` 的 `alias` = `<debug backtrace>`；`whos` 的 `arg=const` 且 `const='who -l'`；
+- 分派器存在、含 `self!"$m"`、`!eval-line-body` 含 `self!dispatch-command($t)`、全文件只出现一次；
+- 22 条逐命令断言「旧 `if` 链分支已消失」（`starts-with('<name> ')` 与 `eq '<name>'` 都不再出现）；
+- 规模：Session 行数 `> 2,200` 且 `< 2,400`；
+- 运行时：24 条逐命令 `op` 断言；`set` / `set -o` / `set -e` 仍 `op=set`、`set -x` 仍落回 `eval`、
+  `history?` 仍 `op=doc`、`!echo table-ok` 仍 `exec`、裸 `unalias` 落回 Raku；`!!` 仍能重跑且不进 history；
+- 等价性不靠断言覆盖率：35 条输入与 0.152.0（`git stash`）逐条对比 `op` / `ok` / `code` / `out`，零差异。
+
+### 3.86.5 本版不做
+
+`set` 家族（解析型三条正则）、`名字?`（任意标识符正则）、历史替换（受两个开关控制、要重走 `eval-line`）、
+`!` 分发（ADR-0066）、shell 兜底与 Raku 本身 —— 这五段仍留在 `!eval-line-body` 的链上，顺序不变。
+`!help` 自动生成命令列表留到后续版本（那属于 `!help` 输出变更，不是纯重构）。
 ## 4. Sys API（V-20x）
 
 **V-201**：路径一律 `IO::Path`，不自建 `Platform::Path`。
