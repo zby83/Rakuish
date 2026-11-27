@@ -571,6 +571,8 @@ say "共 {+@changed} 个改动";
 - `exec` 的 stdout / stderr 默认各最多 1 MiB；超出会截断并标记。
 - 默认超时 30 秒，超时 `code=124`、`Result.timed-out` 为 True。
 - `Result.value` 是结构化附加信息（例如 `exe` / `argv` / `truncated`）。
+- 想测命令实际跑了多久就看 `$r.elapsed`（墙钟）；多次基准用 `timed` /
+  `bench` / `perf`，见 §8.8。
 - 不在 `!` 行里的 `$` 是 Raku 变量；`!` 行里的 `$VAR` 不会展开。
 
 ### 4.3 管道：`! a | b | c`
@@ -1801,7 +1803,9 @@ my @squares = peach(@nums, { $_**2 }, :degree(8));
 - 只适合纯计算 / 无共享副作用的任务；不要在块里改同一个 Hash / 文件。
 - IO 密集任务并发度别开太大，磁盘和进程启动会成为瓶颈。
 
-### 8.8 计时：`timed` / `bench` / `perf`
+### 8.8 计时：`timed` / `bench` / `perf`（Raku 代码与外部命令）
+
+Raku 代码：
 
 ```raku
 my $r = timed { (1..1_000_000).sum };
@@ -1816,16 +1820,53 @@ $b.value<mean>
 $b.value<max>
 ```
 
+外部命令不需要另一套 API：`exec` 返回的 `Result` 上就有 `elapsed`。
+
+```raku
+my $r = exec('ping', '-n', '3', '127.0.0.1');   # 裸命令名走 PATH
+$r.elapsed            # Duration，例如 2.066s：spawn → 收割的墙钟
+$r.elapsed.Num        # 秒
+```
+
+要跑多次看分布，就用 `timed` / `bench` 包住 `exec`：
+
+```raku
+timed { exec('ping', '-n', '3', '127.0.0.1') }.elapsed.Num
+
+my $b = bench { exec('ping', '-n', '1', '127.0.0.1') }, :repeat(5);
+$b.out                  # 5 次 · min … ms · mean … ms · max … ms · 总 … ms
+$b.value<mean> * 1000   # 毫秒
+```
+
+`!` 行（含管道、`! --pipe`）不把 `Result` 交到你手上，但整格照样被入口计时，
+看 prompt 或 `perf` 即可；要用 shell 语法又想要 `Result`，就换成 `cmd-result`：
+
+```raku
+timed { cmd-result('! git log --oneline | head -n 5') }.elapsed
+```
+
+（`cmd-result` 要有 REPL 会话；裸脚本里没有，见 §6.11 的同类限制。）
+
 ```bash
 perf 20        # 最近 20 格耗时与平均/最慢
 ```
 
 **关键点**
 
-- `timed` 返回 `Result`，`.elapsed` 是 `Duration`，`.value` 是块的结果。
-- `bench` 的 `min/mean/max` 单位是秒。
-- `perf` 的数据来自入口对每格的统一计时，不含历史重放。
+- `timed` 返回 `Result`，`.elapsed` 是 `Duration`，`.value` 是块的结果；
+  `.elapsed` 是**总和**，`:repeat(N)` 时单次时长约除以 N。
+- `bench` 的 `min/mean/max` 单位是秒，`out` 里是排好版的毫秒摘要。
+- `perf` 的数据来自入口对每格的统一计时（shell / `!` / Raku 三类格都算），
+  不含历史重放；`repl.perf-hist` 是原始记录。
 - 计时包含求值本身，不含你在 REPL 里打字的时间。
+- `elapsed` 是**墙钟**：含进程启动、管道泵送、`await`，不是子进程 CPU 时间；
+  要纯进程耗时，用外部 `Measure-Command` / `hyperfine` 交叉验证。
+- 失败 / 超时也照样有 `elapsed`：先看 `$r.ok` / `$r.code`（启动失败 `127`、
+  超时 `124`、取消 `137`），否则会把一个无意义的数字当成结论。
+- `exec` 默认 30 秒超时、stdout/stderr 各 1 MiB，两者都会影响测量；长任务显式
+  给 `:timeout-ms`，测吞吐时别拿被截断的输出做基准。
+- REPL 不保留上一格的 `Result`，`_` / `Out[n]` 里也拿不到 `elapsed`；要精确数字
+  就当场 `exec` / `timed`，事后查 `perf` 或 `repl.perf-hist`。
 
 ### 8.9 把可能失败的操作收敛成 `Result`：`try-op`
 
@@ -2834,6 +2875,7 @@ stdout 绑到 `$*ERR` 的真句柄，仍是同一块控制台。termios 快照�
 | `peach @items, { ... }` | 并行 map |
 | `timed { ... }` / `timed(:repeat(10)) { ... }` | 计时 |
 | `bench { ... }` / `perf` | 基准 / 最近耗时 |
+| `exec(...).elapsed` | 单次外部命令的墙钟 |
 | `try-op('op', { ... })` | 把异常收敛成 `Result` |
 | `store NAME` / `store -r NAME` | 跨会话存取 |
 | `RAKUISH_SNAPSHOT` / `RAKUISH_NO_SNAPSHOT` / `RAKUISH_SNAPSHOT_MAX` | 快照控制 |
