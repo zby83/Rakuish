@@ -1,10 +1,10 @@
-# ADR 决策索引（0.153.0）
+# ADR 决策索引（0.154.0）
 
-> **本文件是仓库内 67 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
+> **本文件是仓库内 68 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
 > 逐条理由看各 ADR 原文。资料库另有一篇《Rakuish 0.80.0 状态与决策索引》，
 > 它是外部分析文档，**不作为仓库真值源**。
 >
-> 更新：2026-11-27 · 版本：0.153.0 · 条目数：67
+> 更新：2026-11-27 · 版本：0.154.0 · 条目数：68
 
 ## 1. 决策总表
 
@@ -79,6 +79,7 @@
 | [0066](ADR-0066-session-exec-split.md) | Session 拆分第七步：`!` 命令行分发 role | 0.152.0 | 已实施 | `Session.rakumod` 2,679 → 2,376 行。拆出 `Session::Exec`（`!dispatch-bang`，343 行）：`!` 行的元选项（`--tty` / `--pipe` / `--pipefail` / `--capture` / `--stdin` / `--timeout-ms`）、Windows cmd 内建重写、引擎内管道 / 父进程管道 / 透传 / TTY 四类分支原样搬走，逻辑一行未改。退出语义用返回值表达：`Result` = 已处理，`Nil` = 不是 `!` 命令（`!=` / `!~~` 必须落回 Raku 求值）。零新增公开面（`$.sys` 8/8、`$.index` 2/15、`$.stream-out` 2/2），六个共享辅助（`!split-argv` / `!split-pipeline` / `!unclosed-quote` / `!remember` / `!strict-result` / `!emit-chunk`）留 Session。顺带修掉 `Sys::FS.follow` 轮询里 `.l` 的 Failure（每轮全套件 stderr 的 unhandled Failure 噪声）。条款 V-356，结构守卫 `t/90-exec-split.t` 63 条 |
 
 | [0067](ADR-0067-session-command-table.md) | 会话命令改为数据驱动命令表 | 0.153.0 | 已实施 | `!eval-line-body` 里 106 行 `if` 链（22 条会话命令）改成 `SESSION-COMMANDS` 数据表（`name` / `mode` = exact &#124; argv &#124; only-argv / `alias` / `arg` = raw &#124; trim &#124; const &#124; none / `m` 方法名）+ 单个 `!dispatch-command` 分派器；表可重排（名字互不前缀）。表项存方法名字符串而非闭包 —— 探针证明 `self!"$n"(...)` 对 role 组合进来的私有方法同样可达。`set` 家族 / `名字?` / 历史替换 / `!` 分发 / shell / Raku 五段留链上。Raku 字符类 `<[ \t ]>` 不展开转义，必须写 `[ &#39; &#39; &#124; \t ]`。35 条输入与 0.152.0 逐条对比零差异。Session 2,376 → 2,352 行（82 + / 106 −），无新模块（provides 仍 55）。条款 V-357，结构守卫 t/91 159 条 |
+| [0068](ADR-0068-startup-budget.md) | 启动账本与「不拆脚本通路」 | 0.154.0 | 已实施 | `rakuish -e '1+1'` 630 ms、脚本 601–608 ms、`rakuish --version` 220 ms、裸 `raku -e 1` 137–147 ms。拆账：Rakudo 启动 147 + `-Ilib` 仓库索引 186（55 个模块；site 仓库只 +40，装机态脚本约 450 ms）+ 编译 `bin/rakuish` 73 = 约 406 ms（68%），Session 自身 108 ms。方案 A（CLI 的 13 个 eager use 改按模式 require）上限 24 ms → 不做；方案 B（脚本走不经过 Session 的薄通路）省 108 ms → 否决，脚本模式的意义就是跑在同一条 Session 上（who / store / 快照 / audit / 历史 / hook / `set -o`）。预编译必须保留（关掉后 `use Result` 2,189 ms、`use CLI` >9 s）。条款 V-359 |
 ## 2. 决策演变链
 
 | 阶段 | 输入 | 决策 | 结果 |

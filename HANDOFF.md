@@ -1,6 +1,6 @@
 # Rakuish 交接文档
 
-- **版本**：`0.153.0`（API v3）
+- **版本**：`0.154.0`（API v3）
 - **日期**：2026-11-27
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → ~~ADR-0002（Agent 服务，**已撤销**）~~ → [`docs/ADR-0019-local-full-privilege-shell.md`](docs/ADR-0019-local-full-privilege-shell.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
@@ -39,8 +39,8 @@ raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # Linux / WSL 全套（首选入口）
 bash tools/ci.sh             # 平台无关 CI 入口 → tmp/ci-report.txt
 zef install . --force-install
-rakuish --version            # 0.153.0
-git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.153.0
+rakuish --version            # 0.154.0
+git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.154.0
 ```
 
 无 TTY 的构建机：`Terminal::API` 上游测试会中断 `zef install .`，按
@@ -48,14 +48,14 @@ git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.153.0
 
 | 项 | 当前值 |
 |---|---|
-| Windows 测试 | 87 个文件 / 4307 条断言（t/43 在该平台 skip 12 条，t/56 / t/59 整段 skip；`prove6` 在**去掉 Git `usr/bin` 的 PATH** 上也复跑过，防夹具依赖 Git 自带 exe） |
+| Windows 测试 | 88 个文件 / 4338 条断言（t/43 在该平台 skip 12 条，t/56 / t/59 整段 skip；`prove6` 在**去掉 Git `usr/bin` 的 PATH** 上也复跑过，防夹具依赖 Git 自带 exe） |
 | Linux 测试 | 与 Windows 同一套断言，但**断言数更少**：平台条件块（`t/02` / `t/10` / `t/43` / `t/56` / `t/59` / `t/71` …）在 Linux 上整段跳过 —— 别再写成一个相同的数字。0.142.0 修掉了 `t/10` 的两条 Linux 红（大小写不敏感断言、`! dir` 假定无 `dir.exe`），**Linux 侧待复测**确认 `not ok` = 0（本机无 Linux 发行版，见下） |
 | `META6.api` | 3 |
 | 模块 provides | 55 |
 | 入口 | `bin/rakuish`（唯一） |
 | 可选依赖 | `DB::DuckDB:ver<1.2.2+>`（依赖 `Alien::Libduckdb:ver<1.2.1+>`）、`DB::SQLite` |
 | 核心依赖 | `JSON::Fast`、`Terminal::LineEditor`、`Terminal::API` |
-| 最新 tag | `v0.153.0`（V-357 / ADR-0067：会话命令改为数据驱动命令表 —— `!eval-line-body` 里 106 行 `if` 链（22 条命令）改成 `SESSION-COMMANDS` 表 + 单个 `!dispatch-command` 分派器（字段 `name` / `mode` / `alias` / `arg` / `m`），表可任意重排；表项存方法名字符串而非闭包（`self!"$m"` 对 role 组合进来的私有方法同样可达）；`set` 家族 / `名字?` / 历史替换 / `!` 分发 / shell / Raku 五段留链上。`Session.rakumod` 2,376 → 2,352 行；无新模块（provides 仍 55）。`t/91` 159 条结构守卫；另用 35 条输入与 0.152.0 逐条对比零差异。对外行为不变）。更早的补打与规则见 §9 |
+| 最新 tag | `v0.154.0`（V-358 补全路径面 / V-359 启动账本 + `ADR-0068`：Tab 补全补上 `.` / `..` / `~` 与「命令位的文件名」，路径候选收敛到 `Shell.!path-candidates` 一处，命令在前、当前 cwd 文件在后（各限 50），路径形态短路，命令位大小写不敏感；会话层 `(@names, |@shell)` 漏展平让首位候选变成 Array，已改 `(|@names, |@shell)`。启动账本：`rakuish -e '1+1'` 630 ms 里 406 ms（68%）是 Rakudo 固定成本（启动 147 + `-Ilib` 仓库索引 186 + 编译入口 73），Session 只有 108 ms；方案 A 上限 24 ms、方案 B 省 108 ms 但等于放弃「脚本与 REPL 同一条会话」，两个都不做。回归 `t/92` 31 条） |
 | CI | `tools/ci.sh` 双平台实测；**云端自动触发未启用**（`docs/CI.md`） |
 
 **安装时如果 precomp 或 `rakuish.exe` 被锁**：先结束残留 `rakuish` / `rakudo`

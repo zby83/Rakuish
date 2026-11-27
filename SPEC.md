@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.153.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.154.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -3866,6 +3866,90 @@ return $cmd if $cmd.defined;      # Nil = 不是会话命令，继续往下走
 `set` 家族（解析型三条正则）、`名字?`（任意标识符正则）、历史替换（受两个开关控制、要重走 `eval-line`）、
 `!` 分发（ADR-0066）、shell 兜底与 Raku 本身 —— 这五段仍留在 `!eval-line-body` 的链上，顺序不变。
 `!help` 自动生成命令列表留到后续版本（那属于 `!help` 输出变更，不是纯重构）。
+## 3.87 补全的路径面（V-358，0.154.0）
+
+补全在 0.154.0 之前只补「命令名 + 参数位路径」，`. ` / `..` / `~` 与「命令位的文件名」
+三处是空的。本条款把路径候选收敛到 `lib/Rakuish/REPL/Shell.rakumod` 的
+`!path-candidates` 一处。
+
+### 3.87.1 三个历史洞
+
+| 输入 | 0.153.0 | 0.154.0 | 原因 |
+|---|---|---|---|
+| `cd ..<Tab>` / `ls .<Tab>` | 零候选 | `../` / `./` | Rakudo 的 `dir` 不返回 `.` / `..`，由 `!path-candidates` 合成 |
+| `~/<Tab>` | 零候选 | HOME 下的条目，候选仍带 `~/` | 扫描目录换成 `$*HOME`，但不把绝对路径吐回输入框 |
+| `~<Tab>` | 零候选 | `~/` | 光敲 `~` 的人想补的是分隔符 |
+
+隐藏文件规则不变：基名以 `.` 开头才 `:all`，否则不列。
+
+### 3.87.2 命令位：命令在前，当前目录文件名在后
+
+首词不含空格时，候选 = `fuzzy-words`（命令名 + `!` 模式的 PATH 程序）**加**当前
+cwd 的文件名（各限 50，去重后命令在前）。为什么不是「命令零命中才回退文件」：
+`set` / `source` / `store` 会吃掉 `s` 前缀，用户 cd 进项目后敲 `src/` 永远出不来。
+
+首词本身是路径形态（含 `/`、`\`，或以 `.`、`~` 开头）时**直接走路径**，不跟命令名
+较劲。命令位文件名过滤大小写不敏感（命令名都是小写，`c<Tab>` 要能看到
+`CHANGELOG.md`），参数位保持文件系统语义（区分大小写）。
+
+目录读的是**活的 cwd**，文件名侧没有任何缓存，切目录后下一次性调用就生效。
+
+### 3.87.3 一个展平 bug
+
+`lib/Rakuish/REPL/Session/Completion.rakumod` 原写 `(@names, |@shell)`：`@names`
+未被展平，整个 Array 成为候选表的第一个元素，`c<Tab>` 首位是
+`["class","constant"]`（不是 Str）。改为 `(|@names, |@shell)` 并按 `.Str` 去重。
+
+### 3.87.4 不变量
+
+`t/92-completion-paths.t` 31 条：`.`/`..`/`~/`/`~` 四类候选、隐藏文件开关、
+参数位大小写敏感、命令位大小写不敏感、命令在前文件在后、`./` 与 `dir/` 短路、
+切目录后命令位与参数位都跟新 cwd、`!` 前缀保留、无 Array 型候选。
+
+### 3.87.5 本版不做
+
+- 不缓存目录内容（活 cwd 优先于响应速度）；
+- 不改 `glob` / `ls` 的 `List[IO::Path]` 渲染（§4 规定为 basename 列表）；
+- 不做命令位「文件名优先于命令」的开关。
+
+## 3.88 启动账本与「不拆脚本通路」（V-359，0.154.0 / ADR-0068）
+
+### 3.88.1 数据（Windows，precomp 预热，3 次取最快）
+
+| 命令 | 用时 |
+|---|---|
+| `raku -e 1` | 137–147 ms |
+| `raku -Ilib -e 'use 3 行模块'` | 333 ms（仓库索引 ≈ +186 ms） |
+| `use Rakuish::REPL::Session` | 420 ms |
+| `use Rakuish::CLI`（13 个 eager use） | 444 ms |
+| `rakuish --version` | 220 ms |
+| `rakuish -e '1 + 1'` | 630 ms |
+| `rakuish 脚本.rako` | 601–608 ms |
+
+进程内插桩：`require CLI` 305 ms、`require Session` +3 ms、其余七模块 +19 ms、
+`Session.new` 17 ms；剩约 286 ms 是 Rakudo 启动 + 编译 `bin/rakuish` + 收尾。
+
+### 3.88.2 归因
+
+固定成本约 406 ms（占脚本模式 68%）：Rakudo 启动 147 + 仓库索引 186 + 编译
+`bin/rakuish` 73。仓库索引是**源码检出**特有：site 仓库加载一个模块只 +40 ms
+（`use Test` 181、`use JSON::Fast` 179，基线 138），装机态脚本约 450 ms。
+Session 自身模块加载约 108 ms（444 − 312）。
+
+预编译必须保留：`RAKUDO_NO_PRECOMPILATION=1` 时 `use Rakuish::Result` 要 2,189 ms、
+`use Rakuish::CLI` 超过 9 秒。
+
+### 3.88.3 决定
+
+- 不做「CLI 的 13 个 eager use 改成按模式 require」（上限 24 ms）；
+- 不做「脚本走一条不经过 Session 的薄通路」（省 108 ms，但脚本模式的意义就是
+  跑在同一条 Session 上：who / store / 快照 / audit / 历史 / hook / `set -o`）；
+- 已在 0.106.1 做过的按模式 `require`（`lib/Rakuish/CLI.rakumod:3-11`、`:28-31`）
+  是这条路线的上限，本版不再加码。
+
+下次重看这件事的条件：用户抱怨的是**装机态**启动、Session 的传递依赖图变化、
+或 Rakudo 改进了 `-Ilib` 仓库索引。
+
 ## 4. Sys API（V-20x）
 
 **V-201**：路径一律 `IO::Path`，不自建 `Platform::Path`。

@@ -1539,11 +1539,26 @@ method completions(Str $line, Int $pos --> List) {
     # 命令名补全：还没输入空格，或刚输入 help。
     # 前缀优先（排序不变），零前缀命中时子序列回退（V-282）。
     if $prefix !~~ /\s/ {
+        # 0.154.0 / V-358：首词已经是路径形态（`./x`、`../`、
+        # `~/`、`dir/`）时，直接按路径补，不拿命令名去模糊匹配 —— 否则
+        # `./s<Tab>` 会先跟 `sql`、`stat` 之类较劲，零命中才落回文件。
+        if $prefix.contains('/') || $prefix.contains('\\')
+           || $prefix.starts-with('.') || $prefix.starts-with('~') {
+            return self!path-candidates($bang, '', $prefix, :word).List;
+        }
         my @words = COMMANDS.List;
         # 0.103.0：`!` 的首词还包括 PATH 里的外部程序（Grep / 去重后交给
         # fuzzy-words，零命中时的子序列回退同样生效）。
         @words = (|@words, |path-executables()).unique if $bang.chars;
-        return fuzzy-words($prefix, @words).map({ $bang ~ $_ ~ ' ' }).List;
+        my @hits = fuzzy-words($prefix, @words).map({ $bang ~ $_ ~ ' ' });
+        # 当前目录的文件名也进候选表（0.154.0 / V-358）：命令在前、
+        # 文件在后，各限 50。只做「命令位零命中才回退」的话，`s<Tab>` 会被
+        # `set`/`source`/`store` 吃掉，用户 cd 进项目再敲 `src/` 就永远出不来。
+        # 目录读的是当前 cwd，切目录后立刻生效（文件名侧没有任何缓存）。
+        my @files = self!path-candidates($bang, '', $prefix, :word).head(50);
+        my @all = (|@hits, |@files).unique;
+        return @all.List if @all.elems;
+        return ();
     }
 
     my Str $cmd = ($prefix.split(/\s+/))[0] // '';
@@ -1582,6 +1597,21 @@ method completions(Str $line, Int $pos --> List) {
                    .map({ $bang ~ $before ~ $_ ~ ' ' }).List;
     }
 
+    # 路径补全只剩一次调用：`. / ..`、`~/`、隐藏文件三条规则都在
+    # !path-candidates 里（0.154.0 / V-358）。
+    self!path-candidates($bang, $before, $frag).List;
+}
+
+# 路径候选：`cmd <Tab>` 与命令位的文件名回退共用这一处。
+# 三个历史缺口都是这里补的：
+#   1. `.` / `..` —— Rakudo 的 dir 不返回这两个条目，于是 `cd ..<Tab>`、
+#      `ls .<Tab>` 永远零候选；
+#   2. `~/...` —— 扫描目录换成 $*HOME，但候选里保留用户敲的 `~/` 前缀
+#      （不把用户名下的绝对路径吐回输入框）；
+#   3. 只有 base 以 `.` 开头才列隐藏文件，`ls <Tab>` 不该冒出 .hidden。
+# :word 表示命令位（零命令命中时）：文件候选取尾随空格、目录仍取 '/'。
+method !path-candidates(Str $bang, Str $before, Str $frag,
+                        Bool :$word = False --> List) {
     my Str $dir = '';
     my Str $base = $frag;
     if $frag.contains('/') || $frag.contains('\\') {
@@ -1589,14 +1619,39 @@ method completions(Str $line, Int $pos --> List) {
         $dir = $frag.substr(0, $slash + 1);
         $base = $frag.substr($slash + 1);
     }
+
+    my Str $scan = $dir.chars ?? $dir !! '.';
+    # 光敲 `~` 的人想补的是 `~/`，不是 HOME 下名字以 `~` 开头的文件。
+    if $base eq '~' && !$dir.chars {
+        return ($bang ~ $before ~ '~/').List;
+    }
+    if $scan.starts-with('~') && $*HOME.defined {
+        my Str $rest = $scan.substr(1);
+        $rest = $rest.substr(1) if $rest.starts-with('/') || $rest.starts-with('\\');
+        $scan = $rest.chars ?? $*HOME.Str ~ '/' ~ $rest !! $*HOME.Str;
+    }
+
+    my @cand;
     my @entries = try {
-        $!sys.ls($dir.chars ?? $dir !! '.', :all($base.starts-with('.')))
+        $!sys.ls($scan, :all($base.starts-with('.')))
     } // ();
-    my @out;
     for @entries -> $e {
-        my Str $name = $e.basename;
-        next unless $name.starts-with($base);
-        @out.push($bang ~ $before ~ $dir ~ $name ~ ($e.d ?? '/' !! ''));
+        @cand.push([$e.basename, $e.d]);
+    }
+    if $base.chars && $base.starts-with('.') {
+        @cand.push(['.', True], ['..', True]);
+    }
+
+    my @out;
+    for @cand -> $c {
+        my Str $name = $c[0];
+        # 命令位按大小写不敏感筛（命令名都是小写，用户敲 `c<Tab>` 时
+        # 想看到 CHANGELOG.md）；参数位保持文件系统语义，区分大小写。
+        my Bool $hit = $word ?? $name.lc.starts-with($base.lc)
+                              !! $name.starts-with($base);
+        next unless $hit;
+        my Str $tail = $c[1] ?? '/' !! ($word ?? ' ' !! '');
+        @out.push($bang ~ $before ~ $dir ~ $name ~ $tail);
     }
     @out.sort.List;
 }

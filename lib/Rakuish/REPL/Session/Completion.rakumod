@@ -39,7 +39,11 @@ method completions(Str $line, Int $pos --> List) {
     # 会话名字在前（用户声明的优先），Shell 命令/路径在后，统一去重。
     my @names = self!session-name-completions($line, $pos);
     my @shell = $.shell.completions($line, $pos).List;
-    my @c = (@names, |@shell).grep({ .defined && .Str.chars }).unique(:as(*.Str));
+    # 0.154.0 / V-358：这里必须两个都带 `|`。写成 `(@names, |@shell)` 时
+    # @names 不会被展平——候选表首位会是一个 Array（如 ["class","constant"]），
+    # 编辑器把它插进输入行就成了 `class constant`。实测：`my @x=<a b>; (@x, |@y)`
+    # 得到 `(["a","b"], ...)`。
+    my @c = (|@names, |@shell).grep({ .defined && .Str.chars }).unique(:as(*.Str));
 
     # 公共前缀优先（V-278）：多候选共享更长前缀时，Tab 序列首位放前缀
     # 补全（首位无尾随空格），其后才是逐个候选——等价 fish 的「先补最长
