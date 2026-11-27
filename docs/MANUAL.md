@@ -2,7 +2,8 @@
 
 适用版本：**0.153.0**（API v3）
 
-本文是使用手册；规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
+本文是使用手册；按场景查具体写法见 [`COOKBOOK.md`](COOKBOOK.md)（每个配方都是
+「场景 → 代码 → 关键点 / 坑」），规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
 [`HANDOFF.md`](../HANDOFF.md)，完整开发文档（架构、原理、选型理由、坑、逐功能实现与开发规范）见
 [`DEVELOPMENT.md`](DEVELOPMENT.md)。Rakuish 不是 bash 兼容层：**命令是 Raku，
 外部命令只接 argv，Shell 薄层只负责日常文件操作的观感**。

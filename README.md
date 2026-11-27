@@ -43,6 +43,7 @@ TTY 后台作业 API 见 [`docs/ADR-0031-job-control-api.md`](docs/ADR-0031-job-
 > 审计关闭状态见 [`docs/AUDIT-STATUS-2026-11-11.md`](docs/AUDIT-STATUS-2026-11-11.md)（0.61 历史记录），
 > **最新复核见 [`docs/AUDIT-2026-11-18.md`](docs/AUDIT-2026-11-18.md)**（真机 + SPEC 审计，0.101.1 / 0.101.2；前次为 [`docs/AUDIT-2026-11-17.md`](docs/AUDIT-2026-11-17.md)），
 > **完整使用手册见 [`docs/MANUAL.md`](docs/MANUAL.md)**；
+> **按场景查用法见 [`docs/COOKBOOK.md`](docs/COOKBOOK.md)**（文件 / 管道 / 数据 / SQL / 脚本 / 会话 / notebook / 插件，含常见坑与速查表）；
 > **完整开发文档见 [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md)**（架构、原理、选型理由、走过的弯路与坑、逐功能实现与使用、开发/测试/发布规范，0.153.0）。
 
 英文入口见 [`README.en.md`](README.en.md)（安装、快速开始、核心 API、MANUAL 英文目录）；
