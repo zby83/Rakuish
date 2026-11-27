@@ -14,6 +14,33 @@
 
 ---
 
+## 0.152.0 — 2026-11-27
+
+Session 拆分第七步：`!` 命令行分发 role（V-356 / ADR-0066）+ `follow` 的 GC 噪声修复
+
+**变更**
+- `lib/Rakuish/REPL/Session.rakumod` **2,679 → 2,376 行**（5 insertions / 313 deletions）。新增 `lib/Rakuish/REPL/Session/Exec.rakumod`（`unit role Rakuish::REPL::Session::Exec`，**343 行 / 1 个方法** `!dispatch-bang`）：
+  - `!` 行的元选项：`--` / `--tty|-t` / `--pipe|-P` / `--pipefail` / `--capture` / `--stdin FILE` / `--no-timeout` / `--timeout-ms N`；
+  - `--pipe` 与 `--capture` 互斥（127）、空命令（127）、Windows cmd 内建重写；
+  - 四类执行分支：引擎内管道、父进程管道、单命令透传、`--tty` 直通。逻辑一行未改。
+- `Session` 改 `unit class … does …Commands …Config …Diagnostics …Persistence …Cells …Replay …Completion …Exec`。`META6.json` provides 54 → 55。
+- 退出语义改为返回值表达：`Result` = 已处理，`Nil` = 不是 `!` 命令。`!=` / `!~~` 仍落回 Raku 求值。Session 侧只剩四行委派。
+- 零新增公开面：区间只引用 `$.sys`（8/8）、`$.index`（2/15）、`$.stream-out`（2/2），三者早已公开。六个共享辅助（`!split-argv` / `!split-pipeline` / `!unclosed-quote` / `!remember` / `!strict-result` / `!emit-chunk`）留 Session。
+
+**修复**
+- `lib/Rakuish/Sys/FS.rakumod` 的 `follow` 轮询不再引用 `.l`：`.l` 对不存在的路径返回 **Failure 而不是抛**，布尔链里一求值就抛、`try` 接住后仍偶尔留到 GC，于是每次全套件都在 stderr 冒 `unhandled Failure detected in DESTROY … while trying to do '.l'`（`t/55` ④ 场景必现）。改为只认 `.e`（悬空符号链接本就按「文件还没回来」处理）：`my $size = $f.e ?? (try { $f.f ?? $f.s.Int !! Nil }) !! Nil;`。`t/55` 连跑 8 次与 `prove6` 单跑均无警告。
+
+**测试**
+- 新增 `t/90-exec-split.t`（**63 条**结构守卫）：role 头 / 八条 `does` 与 `use`；`!dispatch-bang` 归属正反两向；六个共享辅助留 Session；role 零私有属性引用且自带 `use`；`--> Any` + `Nil`；规模 `< 2,450` 且 `> 2,200`；provides 55。运行时覆盖：空 `!` 127、`!echo hi` 走 cmd 内建、`--capture` 非 streamed、`--pipe`+`--capture` 互斥、`--stdin` 不存在 127、`--timeout-ms nope` 127、`!echo a | findstr a`、`--tty` / `--pipe` 经注入执行器、`!=` 不是 `exec`。
+- `t/89-completion-split.t` 的反空跑下界由 `> 2,600` 放宽为 `> 2,200`（Session 已降到 2,376）。
+- 回归：`t/83` 53/53、`t/10` 164/164、`t/44` 34/34、`t/48` 24/24、`t/03` 56/56、`t/05` 160/160、`t/32` 11/11、`t/28` 14/14、`t/26` 29/29、`t/55` 21/21（stderr 干净）。
+- 全套件 `prove6 -Ilib t/`：**86 个文件 / 4,148 条断言 / 全部通过**（0.151.0 是 85 / 4,084）。
+
+**文档**
+- 新建 `docs/ADR-0066-session-exec-split.md`（八节；§4 记录 `follow` 那个 Failure 的真因与修法）。
+- `SPEC.md` 新增 **§3.85**（3.85.1 文件划分 / 3.85.2 退出语义 / 3.85.3 零新增公开面 / 3.85.4 结构不变量 63 条 / 3.85.5 顺带修复 / 3.85.6 本版不做）。
+- `docs/ADR-INDEX.md` 66 份、条目数 66、新增 0066 行；`README.md` 同步 66 份。
+
 ## 0.151.0 — 2026-11-27
 
 Session 拆分第六步：补全层 role（V-355 / ADR-0065）

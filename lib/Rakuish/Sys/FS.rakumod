@@ -212,7 +212,11 @@ method follow($p, Int :$lines = 10, :&should-stop, :&emit --> Result) {
     loop {
         if stop() { $stopped = True; last }
 
-        my $size = try { (($f.e || $f.l) && $f.f) ?? $f.s.Int !! Nil };
+        # 轮询里只认 .e：悬空符号链接本来就读不出内容，按「文件还没回来」处理。
+        # 刻意**不用 .l** —— 它对不存在的路径返回 Failure（不是抛），在布尔链里
+        # 一求值就抛；`try` 接住之后这个 Failure 仍会偶尔在 GC 时冒
+        # 「unhandled Failure detected in DESTROY」（t/55 的 stderr 噪声，0.152.0 修）。
+        my $size = $f.e ?? (try { $f.f ?? $f.s.Int !! Nil }) !! Nil;
         without $size {
             # 文件暂时消失：等它回来；重现后按新文件处理（轮转）。
             $was-missing = True;

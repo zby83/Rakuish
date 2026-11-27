@@ -1,10 +1,10 @@
-# ADR 决策索引（0.151.0）
+# ADR 决策索引（0.152.0）
 
-> **本文件是仓库内 65 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
+> **本文件是仓库内 66 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
 > 逐条理由看各 ADR 原文。资料库另有一篇《Rakuish 0.80.0 状态与决策索引》，
 > 它是外部分析文档，**不作为仓库真值源**。
 >
-> 更新：2026-11-27 · 版本：0.151.0 · 条目数：65
+> 更新：2026-11-27 · 版本：0.152.0 · 条目数：66
 
 ## 1. 决策总表
 
@@ -76,6 +76,7 @@
 | [0063](ADR-0063-session-cells-split.md) | Session 拆分第四步：格记录 / 导出簇 role | 0.149.0 | 已实施 | `Session.rakumod` 3,250 → 3,093 行。拆出 `Session::Cells`（`!cmd-cells` / `!render-cells-list` / `!render-cells-text` / `!render-cells-json`，4 个方法 / 162 行）。这一簇是**耦合最低的一刀**：区间内只有 3 处 `$!sys`，格表 `@.cells` 与 `$.skip-cell` 已是公开属性，唯一朝外的私有调用是 `!split-argv`（输入层，留 Session）。没有新增需要公开的状态，也没有语言层障碍。条款 V-353，结构守卫 `t/87-cells-split.t` 46 条（含 `skip-cell` 不自指的运行时断言） |
 | [0064](ADR-0064-session-replay-split.md) | Session 拆分第五步：输入重放簇 role | 0.150.0 | 已实施 | `Session.rakumod` 3,093 → 2,868 行。拆出 `Session::Replay`（`!cmd-recall` / `!cmd-source` / `!cmd-paste`，3 个方法 / 267 行）。**本簇零新增公开面**：仍私有的 `$!prefill` / `$!skip-record` / `@!pending` 在求值核心里还有 4 / 5 / 9 处引用，写侧改用三个窄私有入口 `!set-prefill` / `!mark-recorded` / `!clear-pending`，读侧 `take-prefill` 留 Session。规则由此细化：属性是否公开看「外部是否该看见」，不看「role 是否需要」。条款 V-354，结构守卫 `t/88-replay-split.t` 64 条 |
 | [0065](ADR-0065-session-completion-split.md) | Session 拆分第六步：补全层 role | 0.151.0 | 已实施 | `Session.rakumod` 2,868 → 2,679 行。拆出 `Session::Completion`（`completions` + `!session-name-completions` / `!method-completions` / `!completion-value` / `!resolve-type`，5 个方法 / 225 行）。**零新增公开面**：前几刀已公开 `@.out` / `@.history` / `@.decls` / `%.state` / `$.shell` / `$.engine`；类型缓存仍私有，加私有活容器入口 `!type-cache(--> Hash)`，role 用 `my %cache := self!type-cache` 绑定同一个 Hash。规则再进一步：role 要的是「能读写那块状态」，不是「那块状态对用户可见」。`error-marks` / `!known-name` / `!path-names` 留 Session（错误态标红）。条款 V-355，结构守卫 `t/89-completion-split.t` 51 条 |
+| [0066](ADR-0066-session-exec-split.md) | Session 拆分第七步：`!` 命令行分发 role | 0.152.0 | 已实施 | `Session.rakumod` 2,679 → 2,376 行。拆出 `Session::Exec`（`!dispatch-bang`，343 行）：`!` 行的元选项（`--tty` / `--pipe` / `--pipefail` / `--capture` / `--stdin` / `--timeout-ms`）、Windows cmd 内建重写、引擎内管道 / 父进程管道 / 透传 / TTY 四类分支原样搬走，逻辑一行未改。退出语义用返回值表达：`Result` = 已处理，`Nil` = 不是 `!` 命令（`!=` / `!~~` 必须落回 Raku 求值）。零新增公开面（`$.sys` 8/8、`$.index` 2/15、`$.stream-out` 2/2），六个共享辅助（`!split-argv` / `!split-pipeline` / `!unclosed-quote` / `!remember` / `!strict-result` / `!emit-chunk`）留 Session。顺带修掉 `Sys::FS.follow` 轮询里 `.l` 的 Failure（每轮全套件 stderr 的 unhandled Failure 噪声）。条款 V-356，结构守卫 `t/90-exec-split.t` 63 条 |
 
 ## 2. 决策演变链
 

@@ -72,8 +72,8 @@ for <Complete Methods SqlComplete> -> $m {
 my Int $sess-lines = $sess-text.lines.elems;
 cmp-ok $sess-lines, '<', 2750,
        "Session 行数 {$sess-lines} 低于 2,750（不再把补全层长回来）";
-cmp-ok $sess-lines, '>', 2600,
-       "Session 行数 {$sess-lines} 仍大于 2,600（防空跑：文件没被截断）";
+cmp-ok $sess-lines, '>', 2200,
+       "Session 行数 {$sess-lines} 仍大于 2,200（防空跑：文件没被截断）";
 
 # ── META6 provides：新增文件必须登记（t/51 也会查，这里显式钉住）─────
 my Str $meta = 'META6.json'.IO.slurp;

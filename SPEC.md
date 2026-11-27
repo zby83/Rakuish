@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.151.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.152.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -3739,6 +3739,67 @@ role 里 `my %cache := self!type-cache;` 绑定同一个 Hash 容器。规则因
 ### 3.84.5 本版不做
 
 渲染辅助（`!fmt` / `!render-bytes` / `!render-path-list`）仍留 Session —— 它们被 `render` 与诊断 role 同时调用，切出来会形成反向依赖。下一个候选的判据见 ADR-0065 §8。可观察差异：无。
+
+## 3.85 Session 拆分（第七步）：`!` 命令行分发 role（V-356，0.152.0 / ADR-0066）
+
+§3.84 之后 `Session.rakumod` 是 2,679 行，剩下两块大的：`!eval-line-body`（547 行，其中 `!` 命令行分发 313 行）与渲染段（346 行）。本条切 `!` 分发：**2,679 → 2,376 行**（5 insertions / 313 deletions），新文件 `Exec.rakumod` **343 行 / 1 个方法**。
+
+### 3.85.1 文件划分
+
+| 文件 | 角色 | 内容 |
+|---|---|---|
+| `lib/Rakuish/REPL/Session/Exec.rakumod` | `unit role Rakuish::REPL::Session::Exec` | `method !dispatch-bang(Str $t --> Any)` |
+| `lib/Rakuish/REPL/Session.rakumod` | `unit class … does …Commands …Config …Diagnostics …Persistence …Cells …Replay …Completion …Exec` | 分流点 + 其余 |
+
+搬走的是 `!eval-line-body` 里的 `if $t.starts-with('!') { … }` 整块：元选项解析（`--` / `--tty|-t` / `--pipe|-P` / `--pipefail` / `--capture` / `--stdin FILE` / `--no-timeout` / `--timeout-ms N`）、`--pipe` 与 `--capture` 互斥、Windows cmd 内建重写、以及四类执行分支（引擎内管道 / 父进程管道 / 透传 / `--tty`）。逻辑一行未改。
+
+留下的六个辅助不是 `!` 的私产，按调用闭包留在 Session：`!split-argv`（补全也用）/ `!split-pipeline` / `!unclosed-quote` / `!remember`（所有格共享记账）/ `!strict-result` / `!emit-chunk`。role 按名字调用它们（ADR-0060 §2 实测）。
+
+### 3.85.2 退出语义：`Result` = 已处理，`Nil` = 不是 `!` 命令
+
+以前「不是 `!` 命令」靠「嵌套 if 不命中就自然下落」表达。搬进方法后必须显式：
+
+- 返回 `Result` → Session 直接 `return`；
+- 返回 `Nil` → 落回后面的 Raku 求值（`!=` / `!~~` 是 Raku 运算符，不能当外部命令）。
+
+Session 侧只剩四行委派，`if $t.starts-with('!')` 仍留在分流点：
+
+```raku
+if $t.starts-with('!') {
+    my $bang = self!dispatch-bang($t);
+    return $bang if $bang.defined;
+}
+```
+
+### 3.85.3 零新增公开面
+
+属性引用只有三处，且都已公开：`$.sys`（8 次段内 / 8 次段外）、`$.index`（2 / 15）、`$.stream-out`（2 / 2）。这是前六刀持续公开化状态的分红（ADR-0063 §2）。对照渲染段的 13 个属性（6 个仍私有）+ 8 个私有辅助，同样的行数量级，边界宽一倍以上。
+
+`META6.json` provides 54 → 55。
+
+### 3.85.4 结构不变量（`t/90-exec-split.t`，63 条）
+
+1. 两文件都在；`unit role …::Exec` 头正确；Session 的八条 `does` 与八条 `use` 都在。
+2. **反方向**：`!dispatch-bang` 不在 Session 而在 Exec；六个共享辅助留在 Session 且不在 role。
+3. role 卫生：零私有属性引用；自带 `use Rakuish::Result;` 与 `use Rakuish::REPL::Shell;`；经 `$.sys` / `$.index` / `$.stream-out` / `self.pipe-handler` / `self.tty-handler` 读写状态；`--> Any` 且显式 `Nil`。
+4. 规模：`< 2,450` 且 `> 2,200`。
+5. `META6.json` provides 登记 Exec。
+6. 运行时：空 `!` 127；`!echo hi` 走 cmd 内建重写；`--capture` 非 streamed；`--pipe` + `--capture` 互斥；`--stdin` 不存在 127；`--timeout-ms nope` 127；`!echo a | findstr a`；`--tty` / `--pipe` 经注入执行器校验；`!=` 不是 `exec`。
+
+### 3.85.5 顺带修复：`Sys::FS.follow` 的 GC 噪声
+
+`FS.rakumod` 的轮询行原用 `$f.e || $f.l` —— `.l` 对不存在的路径返回 **Failure 而不是抛**，布尔上下文一求值就抛、`try` 接住，但该 Failure 会偶尔留到 GC，在 DESTROY 时冒 `unhandled Failure detected in DESTROY … while trying to do '.l'`（每轮全套件 stderr 都有）。改为只认 `.e`（悬空符号链接本就按「还没回来」处理）：
+
+```raku
+my $size = $f.e ?? (try { $f.f ?? $f.s.Int !! Nil }) !! Nil;
+```
+
+`t/55` 连跑 8 次、`prove6` 单跑均无 stderr 警告。规则：**布尔链里不要引用可能返回 Failure 的 `.l` / `.d` 这类谓词**；要么先 `.Bool` 消费，要么改判据。
+
+### 3.85.6 本版不做
+
+渲染段（346 行）仍是唯一成块候选，但朝外 13 个属性 / 8 个辅助，边界宽一倍；求值核心（`!eval-raku` / `!pure-decl` / `!scan-cell`）不动。另一种收尾是把 `!eval-line-body` 的 if 链改成数据驱动命令表（不跨文件）。可观察差异：无。
+
 ## 4. Sys API（V-20x）
 
 **V-201**：路径一律 `IO::Path`，不自建 `Platform::Path`。
