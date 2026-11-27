@@ -1,10 +1,10 @@
-# ADR 决策索引（0.150.0）
+# ADR 决策索引（0.151.0）
 
-> **本文件是仓库内 64 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
+> **本文件是仓库内 65 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
 > 逐条理由看各 ADR 原文。资料库另有一篇《Rakuish 0.80.0 状态与决策索引》，
 > 它是外部分析文档，**不作为仓库真值源**。
 >
-> 更新：2026-11-27 · 版本：0.150.0 · 条目数：64
+> 更新：2026-11-27 · 版本：0.151.0 · 条目数：65
 
 ## 1. 决策总表
 
@@ -75,6 +75,7 @@
 | [0062](ADR-0062-session-persistence-split.md) | Session 拆分第三步：快照 / store 层 role | 0.148.0 | 已实施 | `Session.rakumod` 3,630 → 3,250 行。拆出 `Session::Persistence`（`!init-snapshot` / `save-snapshot` / `restore-snapshot` / `restored` + `!cmd-store` / `!store-candidates` / `!store-decl-src`，7 个方法 / 417 行）。恢复 EVAL 留在 Session 的 `!eval-in-session`：role 里 EVAL 会把用户 `my class Foo` 注册到 `…::Persistence::Foo`，快照 `.raku` 前缀剥不干净（实测）。`%!restored` 因与 `restored` 方法撞名改为公开 `%.restored-info`；`@!restore-failed` 公开。条款 V-352，结构守卫 `t/86-persistence-split.t` 41 条 |
 | [0063](ADR-0063-session-cells-split.md) | Session 拆分第四步：格记录 / 导出簇 role | 0.149.0 | 已实施 | `Session.rakumod` 3,250 → 3,093 行。拆出 `Session::Cells`（`!cmd-cells` / `!render-cells-list` / `!render-cells-text` / `!render-cells-json`，4 个方法 / 162 行）。这一簇是**耦合最低的一刀**：区间内只有 3 处 `$!sys`，格表 `@.cells` 与 `$.skip-cell` 已是公开属性，唯一朝外的私有调用是 `!split-argv`（输入层，留 Session）。没有新增需要公开的状态，也没有语言层障碍。条款 V-353，结构守卫 `t/87-cells-split.t` 46 条（含 `skip-cell` 不自指的运行时断言） |
 | [0064](ADR-0064-session-replay-split.md) | Session 拆分第五步：输入重放簇 role | 0.150.0 | 已实施 | `Session.rakumod` 3,093 → 2,868 行。拆出 `Session::Replay`（`!cmd-recall` / `!cmd-source` / `!cmd-paste`，3 个方法 / 267 行）。**本簇零新增公开面**：仍私有的 `$!prefill` / `$!skip-record` / `@!pending` 在求值核心里还有 4 / 5 / 9 处引用，写侧改用三个窄私有入口 `!set-prefill` / `!mark-recorded` / `!clear-pending`，读侧 `take-prefill` 留 Session。规则由此细化：属性是否公开看「外部是否该看见」，不看「role 是否需要」。条款 V-354，结构守卫 `t/88-replay-split.t` 64 条 |
+| [0065](ADR-0065-session-completion-split.md) | Session 拆分第六步：补全层 role | 0.151.0 | 已实施 | `Session.rakumod` 2,868 → 2,679 行。拆出 `Session::Completion`（`completions` + `!session-name-completions` / `!method-completions` / `!completion-value` / `!resolve-type`，5 个方法 / 225 行）。**零新增公开面**：前几刀已公开 `@.out` / `@.history` / `@.decls` / `%.state` / `$.shell` / `$.engine`；类型缓存仍私有，加私有活容器入口 `!type-cache(--> Hash)`，role 用 `my %cache := self!type-cache` 绑定同一个 Hash。规则再进一步：role 要的是「能读写那块状态」，不是「那块状态对用户可见」。`error-marks` / `!known-name` / `!path-names` 留 Session（错误态标红）。条款 V-355，结构守卫 `t/89-completion-split.t` 51 条 |
 
 ## 2. 决策演变链
 

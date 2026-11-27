@@ -14,6 +14,31 @@
 
 ---
 
+## 0.151.0 — 2026-11-27
+
+Session 拆分第六步：补全层 role（V-355 / ADR-0065）
+
+**变更**
+- `lib/Rakuish/REPL/Session.rakumod` **2,868 → 2,679 行**（17 insertions / 203 deletions）。新增 `lib/Rakuish/REPL/Session/Completion.rakumod`（`unit role Rakuish::REPL::Session::Completion`，**225 行 / 5 个方法**）：
+  - `completions`（公开 API：CLI 的 `get-completions`、LineEditor 的 Tab）；
+  - `!session-name-completions` / `!method-completions` / `!completion-value` / `!resolve-type`。
+- `Session` 改 `unit class ... does ...Commands does ...Config does ...Diagnostics does ...Persistence does ...Cells does ...Replay does ...Completion`。`META6.json` provides 53 → 54。
+- **本簇零新增公开面**：`@.out` / `@.history` / `@.decls` / `%.state` / `$.shell` / `$.engine` 都是前几刀公开的。唯一的新入口是私有方法 `method !type-cache(--> Hash) { %!type-cache }` —— role 绑定活容器读写缓存；清空缓存那句仍留在 `!eval-raku`。
+- `!resolve-type` 的 EVAL 改走 `self!eval-in-session(...)`（SPEC §3.81.3 的硬约束）。
+- 留在 Session：`error-marks` / `!known-name` / `!path-names` —— 服务错误态标红，不属于补全管线。
+
+**修复**
+- 规则再进一步（SPEC §3.84.2）：**role 需要的是「能读写那块状态」，不是「那块状态对用户可见」** —— 私有方法当活容器入口，比公开属性便宜（不进 API、不留兼容包袱）。
+
+**测试**
+- 新增 `t/89-completion-split.t`（**51 条**结构守卫）：七条 `does` / `use`；5 个补全方法不在 Session、`error-marks` 三兄弟留在 Session；类型缓存三处仍在 Session 且 role 只经 `self!type-cache`；role 零私有属性引用、无裸 EVAL、三个 `use` 自带；`< 2,750` 且 `> 2,600`；provides 54；运行时 9 条补全路径（含 `Box.` 走通整条方法链、`Out[n]` / `In[n]`）。
+- 回归：`t/10` 164/164、`t/23` 57/57、`t/25` 69/69、`t/63` 41/41、`t/20` 55/55、`t/88` 64/64、`t/53` 4/4。
+- 全套件 `prove6 -Ilib t/`：**85 个文件 / 4,084 条断言 / 全部通过**（0.150.0 是 84 / 4,032）。
+
+**文档**
+- 新建 `docs/ADR-0065-session-completion-split.md`（八节，含「私有方法也是复合面」与管线的优先级图）。
+- `SPEC.md` 新增 **§3.84**（3.84.1 文件划分 / 3.84.2 状态与私有活容器 / 3.84.3 EVAL 与依赖 / 3.84.4 结构不变量 51 条 / 3.84.5 本版不做）。
+- `docs/ADR-INDEX.md` 65 份、条目数 65、新增 0065 行。
 ## 0.150.0 — 2026-11-27
 
 Session 拆分第五步：输入重放簇 role（V-354 / ADR-0064）

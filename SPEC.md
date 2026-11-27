@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.150.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.151.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -3680,6 +3680,65 @@ method !clear-pending(--> Nil) { @!pending = (); Nil }
 
 - 渲染辅助（`!fmt` / `!render-bytes` / `!render-path-list`）与补全簇（`completions` 系列）仍留 Session；它们的写侧（`%!type-cache`）同样可以走窄入口，见 ADR-0064 §8。
 - 可观察差异：无。
+## 3.84 Session 拆分（第六步）：补全层 role（V-355，0.151.0 / ADR-0065）
+
+§3.83 之后 `Session.rakumod` 是 2,868 行。本条把补全管线搬成第七个 role：**2,868 → 2,679 行**（17 insertions / 203 deletions，含接线），新文件 `Completion.rakumod` **225 行 / 5 个方法**。对外行为不变。
+
+### 3.84.1 文件划分
+
+| 文件 | 角色 | 内容 |
+|---|---|---|
+| `lib/Rakuish/REPL/Session/Completion.rakumod` | `unit role Rakuish::REPL::Session::Completion` | 补全管线，5 个方法 |
+| `lib/Rakuish/REPL/Session.rakumod` | `unit class ... does ...Commands does ...Config does ...Diagnostics does ...Persistence does ...Cells does ...Replay does ...Completion` | 其余 |
+
+搬走：`completions`（公开 API：CLI 的 `get-completions` 回调、LineEditor 的 Tab）+ `!session-name-completions` / `!method-completions` / `!completion-value` / `!resolve-type`。
+留下：`error-marks` / `!known-name` / `!path-names` —— 它们服务**错误态标红**（`Highlight.error-marks` 的回调注入），与补全只是碰巧都读 `@.decls`。
+`META6.json` provides 53 → 54。
+
+管线形状（顺序即优先级）：
+
+```
+completions(line, pos)
+  ├─ in-out-completions        In[n] / Out[n]
+  ├─ !method-completions       $obj. / Type::Name.
+  ├─ sql-completions           SQL 字符串上下文
+  └─ !session-name-completions + $.shell.completions
+```
+
+### 3.84.2 状态：零新增公开面，类型缓存给私有活容器
+
+本条没有公开任何新属性 —— `@.out` / `@.history` / `@.decls` / `%.state` / `$.shell` / `$.engine` 都在更早的刀里公开过（这条是 §3.82.2「拆分复利」的又一次验证）。
+
+唯一需要新入口的是 `%!type-cache`（约 4 ms/次解析，新 `use` 时整块作废）。它**不公开**，而是加一个私有方法：
+
+```raku
+method !type-cache(--> Hash) { %!type-cache }
+```
+
+role 里 `my %cache := self!type-cache;` 绑定同一个 Hash 容器。规则因此再进一步（ADR-0065 §3）：
+
+> **role 需要的是「能读写那块状态」，不是「那块状态对用户可见」。** 私有方法完全够用。
+
+配套：清空缓存的那句 `%!type-cache = %() if @uses.elems;` 仍在 `!eval-raku` 里（缓存的生命周期归求值核心，不归补全）。
+
+### 3.84.3 EVAL 与依赖
+
+- `!resolve-type` 要重放会话声明再解析类型名。EVAL 走 `self!eval-in-session(...)`（§3.81.3 的硬约束：role 里 EVAL 会把用户声明落到 role 包名下）。这里虽说只取类型对象、不写快照，仍保持「role 不 EVAL」一条线。
+- role 自己 `use`：`Rakuish::REPL::Complete`（`common-prefix` / `in-out-completions`）、`Rakuish::REPL::Methods`（`method-context` / `method-names` / `filter-names`）、`Rakuish::REPL::SqlComplete`（`sql-completions`）。Session 的 `use` 不泄漏进 role 的编译单元（§3.82.3）。
+
+### 3.84.4 结构不变量（`t/89-completion-split.t`，51 条）
+
+1. 文件都在；`unit role ...::Completion` 头正确；Session 的七条 `does` 与七条 `use` 都在。
+2. **反方向**：5 个补全方法不在 Session 而在 Completion；`error-marks` / `!known-name` / `!path-names` 留在 Session 且不在 role。
+3. 类型缓存：`has %!type-cache;`、`method !type-cache(--> Hash)`、`%!type-cache = %()` 三处都仍在 Session；role 只经 `self!type-cache`。
+4. role 零类私有属性引用；无裸 `EVAL "`；三个 `use` 都在。
+5. 规模：`< 2,750` 且 `> 2,600`（下限防空跑）。
+6. `META6.json` provides 54，含 Completion。
+7. 运行时：内置例程 / 会话变量 / 数组 / `&sub` / `use 模块` / `Box.` 方法链 / `Out[n]` / `In[n]` / 空行 List。
+
+### 3.84.5 本版不做
+
+渲染辅助（`!fmt` / `!render-bytes` / `!render-path-list`）仍留 Session —— 它们被 `render` 与诊断 role 同时调用，切出来会形成反向依赖。下一个候选的判据见 ADR-0065 §8。可观察差异：无。
 ## 4. Sys API（V-20x）
 
 **V-201**：路径一律 `IO::Path`，不自建 `Platform::Path`。
