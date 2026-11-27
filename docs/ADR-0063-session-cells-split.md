@@ -10,7 +10,7 @@
 
 `cells` 是 0.115.0（V-307）引入的**结构化格记录**导出：不带参数列出来，`--text` 导可重放脚本，`--json` 导结构化记录。它与 `history`（只有输入）、`log`（人读的文本抄本、受开关影响）三足鼎立，是很自然的一簇。
 
-结果：`Session.rakumod` **3,250 → 3,091 行**（−159 行净额），新文件 `Cells.rakumod` **182 行**（含注释头 20 行）/ 4 个方法。
+结果：`Session.rakumod` **3,250 → 3,093 行**（5 insertions / 162 deletions），新文件 `Cells.rakumod` **182 行**（含注释头 20 行）/ 4 个方法。
 
 ## 2. 为什么这一簇是「最低耦合」
 
@@ -67,6 +67,6 @@ ADR-0058（`sys.spawn` 流式 stdout）从 0.146.0 起被顺延了三次：V-350
 
 ## 7. 下一步
 
-- Session 还剩 3,091 行：求值核心（`!eval-raku` / `!eval-line-body` / `!finish`）、渲染（`render` / `!fmt` 系）、补全（`completions` 系）、recall / source / paste、vi 与按键。
+- Session 还剩 3,093 行：求值核心（`!eval-raku` / `!eval-line-body` / `!finish`）、渲染（`render` / `!fmt` 系）、补全（`completions` 系）、recall / source / paste、vi 与按键。
 - 补全簇（现约 2935–3180）依赖 `@!history`（区间外 37 处）、`%!type-cache`、`$!engine`、`$!shell`，仍然偏重；recall / source / paste 依赖 `@!pending` / `$!prefill` / `$.store-path`，需要先把多行续行的记账收敛。
 - 下一刀更现实的目标是 **recall / source / paste**（输入重放）或 **`render` 的纯展示辅助**（`!fmt` / `!render-bytes` / `!render-path-list`）—— 后者无状态，但被 `render` 与多个命令调用，搬走会让「渲染」分裂成两处，需要先想清楚边界。

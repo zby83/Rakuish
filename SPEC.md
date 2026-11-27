@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.149.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.150.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -3589,7 +3589,7 @@ C1.new.m.WHAT.^name;   # R1::Foo（不是 C1::Foo）
 
 ## 3.82 Session 拆分（第四步）：格记录 / 导出簇 role（V-353，0.149.0 / ADR-0063）
 
-§3.81 之后 `Session.rakumod` 是 3,250 行。本条把 `cells` 一式四件搬成第五个 role：**3,250 → 3,091 行**，新文件 `Cells.rakumod` **182 行**。行为不变。
+§3.81 之后 `Session.rakumod` 是 3,250 行。本条把 `cells` 一式四件搬成第五个 role：**3,250 → 3,093 行**，新文件 `Cells.rakumod` **182 行**。行为不变。
 
 ### 3.82.1 文件划分
 
@@ -3631,6 +3631,55 @@ C1.new.m.WHAT.^name;   # R1::Foo（不是 C1::Foo）
 
 补全（`completions` 系）、recall / source / paste、`render` 与 `!fmt` 系仍留 Session；下一个候选与阻塞点见 ADR-0063 §7。可观察差异：无 —— `cells` 的列表、两个导出格式、退出码都没变。
 
+## 3.83 Session 拆分（第五步）：输入重放簇 role（V-354，0.150.0 / ADR-0064）
+
+§3.82 之后 `Session.rakumod` 是 3,093 行。本条把「把已有文本重新喂给求值器」的三条命令搬成第六个 role：**3,093 → 2,868 行**（17 insertions / 242 deletions），新文件 `Replay.rakumod` **267 行 / 3 个方法**。行为不变。
+
+### 3.83.1 文件划分
+
+| 文件 | 角色 | 内容 |
+|---|---|---|
+| `lib/Rakuish/REPL/Session/Replay.rakumod` | `unit role Rakuish::REPL::Session::Replay` | `!cmd-recall` / `!cmd-source` / `!cmd-paste` |
+| `lib/Rakuish/REPL/Session.rakumod` | `unit class ... does ...Commands does ...Config does ...Diagnostics does ...Persistence does ...Cells does ...Replay` | 其余（求值、状态、渲染、补全、按键） |
+
+搬走：`!cmd-recall`（ADR-0020 / V-344）、`!cmd-source`（V-306）、`!cmd-paste`（V-342）。
+留下：`take-prefill`（前端读预填的公开 API）与三个窄私有入口（§3.83.2）。
+`META6.json` provides 52 → 53。
+
+### 3.83.2 状态：写侧用窄入口，不公开属性
+
+本簇**没有新增任何公开属性**。区间里仍私有的三个状态在求值核心里还有引用（`$!prefill` 4 处、`$!skip-record` 5 处、`@!pending` 9 处），按 §3.79.2 留在 Session；role 只做写入，而写入不是对外 API，所以用三个私有方法表达意图：
+
+```raku
+method !set-prefill(Str $s --> Nil) { $!prefill = $s; Nil }
+method !mark-recorded(--> Nil) { $!skip-record = True; Nil }
+method !clear-pending(--> Nil) { @!pending = (); Nil }
+```
+
+规则由此细化：**属性公开与否看「外部是否该看见」，不看「role 是否需要」。** role 需要写、外部不需要看 → 私有窄入口。读侧 `take-prefill` 留 Session。
+
+`&!input-handler` / `&!read-line` 无需任何改动：它们本来就是公开可调用属性（`self.input-handler` / `self.read-line`）。
+
+### 3.83.3 两个测试预期陷阱（不是行为变更）
+
+1. **值格的 `.out` 是空的**：`eval-line('$x + 1').out` 为 `''`，值在 `.value`；`render` 才把它格式化成 `Out[n] = …`。断言 `source` 带回输出时，脚本里要写 `say`。
+2. **`recall` 的编号随历史增长漂移**：守卫里写死 `recall 2`，前面多跑一条 `recall --help` 就取到别的行。要按 `$s.history.elems` 动态算编号。
+3. **`paste` 的两种判定**：`self.input-handler.defined` 表示引擎 / notebook 模式（stdin 是协议流）→ 「不可用」；未定义时读 `$*IN`，EOF → 「没有读到内容」。两者都是 `code=1`。
+
+### 3.83.4 结构不变量（`t/88-replay-split.t`，64 条）
+
+1. 两个文件都在；`unit role ...::Replay` 头正确；Session 的六条 `does` 与六条 `use` 都在。
+2. **反方向**：三条命令不在 Session 而在 Replay；`take-prefill` 在 Session 不在 role。
+3. 三个窄入口在 Session、不在 role，且 role 以 `self!name(` 调用。
+4. role 零 `$!` / `@!` / `%!` / `&!` 引用；`self.input-handler` / `self.read-line` 与自身 `use` 都在。
+5. `cmp-ok $sess-lines, '<', 2900`。
+6. `META6.json` provides 53 条，含 Replay。
+7. 运行时：`recall` 空历史 127、按历史长度算编号、`-1` 取末尾、预填只给一次；`source` 的 `say` 进 `out`、`index` 与 `history` 各只 +1、脚本里的 `my` 留存；`paste` 两种模式判定。
+
+### 3.83.5 本版不做
+
+- 渲染辅助（`!fmt` / `!render-bytes` / `!render-path-list`）与补全簇（`completions` 系列）仍留 Session；它们的写侧（`%!type-cache`）同样可以走窄入口，见 ADR-0064 §8。
+- 可观察差异：无。
 ## 4. Sys API（V-20x）
 
 **V-201**：路径一律 `IO::Path`，不自建 `Platform::Path`。

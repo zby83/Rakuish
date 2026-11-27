@@ -14,12 +14,36 @@
 
 ---
 
+## 0.150.0 — 2026-11-27
+
+Session 拆分第五步：输入重放簇 role（V-354 / ADR-0064）
+
+**变更**
+- `lib/Rakuish/REPL/Session.rakumod` **3,093 → 2,868 行**（17 insertions / 242 deletions）。新增 `lib/Rakuish/REPL/Session/Replay.rakumod`（`unit role Rakuish::REPL::Session::Replay`，**267 行 / 3 个方法**）：`!cmd-recall` / `!cmd-source` / `!cmd-paste`。
+- `Session` 改 `unit class ... does ...Commands does ...Config does ...Diagnostics does ...Persistence does ...Cells does ...Replay`。`META6.json` provides 52 → 53。
+- **本簇没有新增任何公开属性**。仍私有的 `$!prefill` / `$!skip-record` / `@!pending` 在求值核心里还有引用（4 / 5 / 9 处），role 只做写入，所以用三个窄私有入口代替公开属性：`!set-prefill` / `!mark-recorded` / `!clear-pending`。读侧 `take-prefill` 留 Session（前端公开 API）。
+- `&!input-handler` / `&!read-line` 无需改动：本来就是公开可调用属性，role 直接 `self.input-handler` / `self.read-line`。
+
+**修复**
+- 规则细化（写进 SPEC §3.83.2）：**属性公开与否看「外部是否该看见」，不看「role 是否需要」。** role 需要写、外部不需要看 → 私有窄入口；比公开一个 `is rw` 属性便宜，也不扩大界面。
+- **拆分引入的回归（已修）**：`paste` 的读行从 `&!read-line()` 改写成 `self.read-line()` 时，后者仍然是**调访问器、返回 `Block`**，不是调用闭包 —— 于是 `--` 永不匹配、`paste` 死循环，全套件跑满 600 s 超时。修法是先 `my $reader = self.read-line;` 再 `$reader()`。`t/88` 62–64 三条断言钉住它（ADR-0064 §4.3）。
+- 记录两个测试预期陷阱（不是行为变更）：值格的 `.out` 为空（值在 `.value`，`render` 才产出 `Out[n]`）；`recall` 的编号随历史增长漂移，守卫里必须按 `$s.history.elems` 动态算。`paste` 的两条路径 —— `input-handler` 已定义 = 引擎 / notebook 模式 → 「不可用」；未定义 → 读 `$*IN`，EOF → 「没有读到内容」。
+
+**测试**
+- 新增 `t/88-replay-split.t`（**64 条**结构守卫）：六条 `does` 与 `use`；三条命令不在 Session 而在 Replay；`take-prefill` 留 Session；三个窄入口在 Session 且 role 以 `self!name(` 调用；role 零 `$!` / `@!` / `%!` / `&!` 引用；`cmp-ok $sess-lines, '<', 2900`；provides 53；运行时 recall / source / paste 三条路径。
+- 回归：`t/68` 59/59、`t/82` 88/88、`t/79` 45/45、`t/51` 32/32、`t/53` 4/4。
+- 全套件 `prove6 -Ilib t/`：**84 个文件 / 4,032 条断言 / 全部通过**（0.149.0 是 83 / 3,967）。
+
+**文档**
+- 新建 `docs/ADR-0064-session-replay-split.md`（八节，含「窄入口 vs 公开属性」规则、两个测试预期陷阱、`self.read-line()` 死循环的教训）。
+- `SPEC.md` 新增 **§3.83**（3.83.1 文件划分 / 3.83.2 窄入口规则 / 3.83.3 测试预期陷阱 / 3.83.4 结构不变量 64 条 / 3.83.5 本版不做）。
+- `docs/ADR-INDEX.md` 64 份、条目数 64、新增 0064 行。
 ## 0.149.0 — 2026-11-27
 
 Session 拆分第四步：格记录 / 导出簇 role（V-353 / ADR-0063）
 
 **变更**
-- `lib/Rakuish/REPL/Session.rakumod` **3,250 → 3,091 行**（−159 行净额）。新增 `lib/Rakuish/REPL/Session/Cells.rakumod`（`unit role Rakuish::REPL::Session::Cells`，**182 行 / 4 个方法**）：`!cmd-cells` / `!render-cells-list` / `!render-cells-text` / `!render-cells-json`。
+- `lib/Rakuish/REPL/Session.rakumod` **3,250 → 3,093 行**（5 insertions / 162 deletions）。新增 `lib/Rakuish/REPL/Session/Cells.rakumod`（`unit role Rakuish::REPL::Session::Cells`，**182 行 / 4 个方法**）：`!cmd-cells` / `!render-cells-list` / `!render-cells-text` / `!render-cells-json`。
 - `Session` 改 `unit class ... does ...Commands does ...Config does ...Diagnostics does ...Persistence does ...Cells`。`META6.json` provides 51 → 52。
 - **本版不新增任何公开状态**：`cells` 要的 `@.cells` 与 `$.skip-cell` 在 0.147.0 就已公开（前者是诊断簇 `log-line` 的需求，后者是当时的预备项）。只把 3 处 `$!sys` 改 `$.sys`。
 - `!split-argv` 留在 Session（输入层），Cells 按名调用（role 调类私有方法合法，ADR-0060 §2）。

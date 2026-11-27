@@ -1,6 +1,6 @@
 # Rakuish 交接文档
 
-- **版本**：`0.149.0`（API v3）
+- **版本**：`0.150.0`（API v3）
 - **日期**：2026-11-27
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → ~~ADR-0002（Agent 服务，**已撤销**）~~ → [`docs/ADR-0019-local-full-privilege-shell.md`](docs/ADR-0019-local-full-privilege-shell.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
@@ -39,8 +39,8 @@ raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # Linux / WSL 全套（首选入口）
 bash tools/ci.sh             # 平台无关 CI 入口 → tmp/ci-report.txt
 zef install . --force-install
-rakuish --version            # 0.149.0
-git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.149.0
+rakuish --version            # 0.150.0
+git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.150.0
 ```
 
 无 TTY 的构建机：`Terminal::API` 上游测试会中断 `zef install .`，按
@@ -48,14 +48,14 @@ git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.149.0
 
 | 项 | 当前值 |
 |---|---|
-| Windows 测试 | 83 个文件 / 3967 条断言（t/43 在该平台 skip 12 条，t/56 / t/59 整段 skip；`prove6` 在**去掉 Git `usr/bin` 的 PATH** 上也复跑过，防夹具依赖 Git 自带 exe） |
+| Windows 测试 | 84 个文件 / 4032 条断言（t/43 在该平台 skip 12 条，t/56 / t/59 整段 skip；`prove6` 在**去掉 Git `usr/bin` 的 PATH** 上也复跑过，防夹具依赖 Git 自带 exe） |
 | Linux 测试 | 与 Windows 同一套断言，但**断言数更少**：平台条件块（`t/02` / `t/10` / `t/43` / `t/56` / `t/59` / `t/71` …）在 Linux 上整段跳过 —— 别再写成一个相同的数字。0.142.0 修掉了 `t/10` 的两条 Linux 红（大小写不敏感断言、`! dir` 假定无 `dir.exe`），**Linux 侧待复测**确认 `not ok` = 0（本机无 Linux 发行版，见下） |
 | `META6.api` | 3 |
-| 模块 provides | 52 |
+| 模块 provides | 53 |
 | 入口 | `bin/rakuish`（唯一） |
 | 可选依赖 | `DB::DuckDB:ver<1.2.2+>`（依赖 `Alien::Libduckdb:ver<1.2.1+>`）、`DB::SQLite` |
 | 核心依赖 | `JSON::Fast`、`Terminal::LineEditor`、`Terminal::API` |
-| 最新 tag | `v0.149.0`（V-353 / ADR-0063：Session 拆分第四步 —— `cells` 一式四件拆成 `Session::Cells`（`!cmd-cells` / `!render-cells-list` / `!render-cells-text` / `!render-cells-json`，4 个方法 / 182 行），`Session.rakumod` 3,250 → 3,091 行。**本刀零新增公开状态**：`@.cells` 与 `$.skip-cell` 在 0.147.0 就已公开（拆分复利），只把 3 处 `$!sys` 改 `$.sys`。`!split-argv` 留 Session（输入层），role 按名调用。Cells 自备 `use JSON::Fast;` —— Session 的 `use` 不泄漏进 role 编译单元。另改编号规则：草案 ADR 不再预占条款号 / 测试文件名，实施时取下一个空位。`t/87` 46 条结构守卫。对外行为不变）。更早的补打与规则见 §9 |
+| 最新 tag | `v0.150.0`（V-354 / ADR-0064：Session 拆分第五步 —— `recall` / `source` / `paste` 拆成 `Session::Replay`（3 个方法 / 267 行），`Session.rakumod` 3,093 → 2,868 行。**本簇零新增公开面**：`$!prefill` / `$!skip-record` / `@!pending` 仍私有，写侧用三个窄私有入口 `!set-prefill` / `!mark-recorded` / `!clear-pending`，读侧 `take-prefill` 留 Session —— 规则细化成「属性公开与否看外部是否该看见，不看 role 是否需要」。`t/88` 64 条结构守卫。对外行为不变）。更早的补打与规则见 §9 |
 | CI | `tools/ci.sh` 双平台实测；**云端自动触发未启用**（`docs/CI.md`） |
 
 **安装时如果 precomp 或 `rakuish.exe` 被锁**：先结束残留 `rakuish` / `rakudo`
