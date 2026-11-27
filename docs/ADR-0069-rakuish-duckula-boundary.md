@@ -200,3 +200,40 @@ our constant ENGINE-DB-VERSION   = v1.3.1;    # Engine 直连路径的地板
   改成「编译期可选」的一层薄适配；那是另一个 ADR。
 - `Table.describe` 与 `SUMMARIZE` 的差异目前只在 SPEC 里写；如果将来 Rakuish
   暴露 Duckula 的 Frame（本 ADR 明确不做），这条要重新审。
+
+## 9. 上游回音（0.155.2，2026-11-27）
+
+Duckula 侧在 v0.54.0 回应了本 ADR 第 8 节的五件契约（Duckula commit `665fb1d` +
+`0719544`，HEAD = `origin/master`；Windows 53 文件 / 1,855 项、WSL 同样 1,855 项，
+`tools/check-cookbook.raku` 87/87）。逐条：
+
+1. **`columns-typed` 转正**：不新增代码，把 docstring 写成三条硬契约（List 长度
+   == `names.elems`、每列长度 == `elems`、NULL 是 `Any`），注明「v0.54.0 起签名
+   稳定」。→ 本 ADR 的地板从 `v0.38.0` 提到 **`v0.54.0`**：桥依赖的是形状，
+   而形状从这一版起才被承诺。
+2. **`ipc-buf` 不用修**：上游用 pyarrow 26.0.1 做了回归——`write-ipc(:format<file>)`、
+   `(:format<stream>)`、`ipc-buf` 三路都能读 TIMESTAMPTZ（`timestamp[us, tz=Asia/Shanghai]`），
+   DATE 是 `date32[day]`，微秒 `.123456` 未被截断；DuckDB 读回仍是 TIMESTAMPTZ。
+   §2.4 里「0.33.1 读不了」从现在起只能当**历史**读，不能当现状引用。
+   → 本桥仍然不写 IPC，但 `lib/Rakuish/Data/Duck.rakumod` 头部注释必须改：理由
+   从「上游坏了」换成「不新增耦合」（编码侧是自研的 `Rakuish::Data::Arrow`，
+   零原生依赖；让上游写 IPC 等于把桥的正确性绑到别人的序列化细节上）。
+3. **惰性 `head(n)`**：本来就有（`plan-limit`，`explain` 里能看到 `LIMIT`；
+   `head(3).head(1)`、`head(0)` 都成立），上游只补了测试。
+4. **类型映射表**：进 Duckula 的 `ARCHITECTURE.md §8.63` 与 README。值得记的一条：
+   Arrow 没有 int128，`HUGEINT` → `decimal128(38,0)`。
+5. **`read-arrow` / `append-arrow`**：前者冻结签名，后者新增。`append-arrow` 的
+   实现有个值得抄的教训——DuckDB 的 `INSERT ... BY NAME` 对**缺失列静默填 NULL**
+   （实测 `insert into t by name select 1 as a` 在 `t(a,b)` 上得到 `(1, None)`），
+   所以它先比列名集合再插入（`missing in file: b` / `not in table: c`）。
+
+**没有跟着改的两条**（仍是本 ADR 的结论）：
+
+- `join` 默认值（`Table` 是 `left`、SQL 是 `inner`）、`describe` 两套 schema：
+  维持各自默认，只补文档。上游同此结论。
+- `duck-type` 退役与两个 DuckDB 适配层合并：仍卡在「Duckula 是运行时可选还是
+  编译期可选」这个前提上（§8 第二条）。
+
+测试随之从 39 条增至 **42 条**：新增「`0.38+` 也已清掉」「旧注释『等上游修』已消失」
+「注释里记下了上游修好的版本 0.53.0」三条。地板断言改成 `0.54.0`。
+

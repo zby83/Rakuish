@@ -14,6 +14,25 @@
 
 ---
 
+## 0.155.2 — 2026-11-27
+
+Duckula 上游回音：地板提到 0.54.0，ipc-buf 的旧注释作废（V-363）
+
+**变更**
+- `DUCKULA-MIN-VERSION` 从 `v0.38.0` 提到 **`v0.54.0`**（`lib/Rakuish/Data/Duck.rakumod` 顶部）。0.38.0 只说明「有 `columns-typed`」；0.54.0 起它的 docstring 才是三条硬契约（List 长度 == `names.elems`、每列长度 == `elems`、NULL 是 `Any`）。桥依赖的是形状，不是方法的存在性。
+- `lib/Rakuish/Data.rakumod` 的安装提示从 `Duckula:ver<0.38+>` 改为 `0.54+`；`HANDOFF.md`、`README.md`、`docs/MANUAL.md` 里同一个地板一并改齐（README / MANUAL 之前还停在 0.36+）。
+
+**修复**
+- `lib/Rakuish/Data/Duck.rakumod` 头部注释里「0.33.1 的 `ipc-buf` 产坏流……等上游修」作废：Duckula 0.53.0 已修好（上游用 pyarrow 26.0.1 回归，`write-ipc(:format<file>)` / `(:format<stream>)` / `ipc-buf` 三路都能读 TIMESTAMPTZ，DATE 为 `date32[day]`，微秒未被截断）。桥**仍然不写 IPC**，但理由从「上游坏了」改成「不新增耦合」——编码侧是自研的 `Rakuish::Data::Arrow`（纯 Raku、零原生依赖），让上游写 IPC 等于把桥的正确性绑到别人的序列化细节上。
+- 顺带把同一段头部注释里过时的路径描述改准：主路径早已是 0.134.0 的 `CREATE TABLE` + Appender 直插（老路径降为兜底），不是「一律写临时 Arrow 文件」。
+
+**测试**
+- `t/93-duck-boundary.t` 39 → **42 条**：新增「`Duckula:ver<0.38+>` 也已清掉」「旧注释『等上游修』已消失」「注释记下了上游修好的版本 0.53.0」三条，地板断言改成 `0.54.0`。
+
+**文档**
+- `docs/ADR-0069-rakuish-duckula-boundary.md` 新增 §9「上游回音」：五件契约的逐条结果（含 `append-arrow` 用严格列集比对的原因——DuckDB `INSERT ... BY NAME` 对缺失列静默填 NULL），以及「没跟着改的两条」。
+- `SPEC.md` §3.89.5 更新地板与理由；新增 §3.89.8「上游回音」；§3.89.6 计数 39 → 42。
+
 ## 0.155.1 — 2026-11-27
 
 Linux / WSL 上 `zef install .` 因测试跨平台问题失败（V-362）

@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**0.155.1**（API v3）
+适用版本：**0.155.2**（API v3）
 
 本文是使用手册；按场景查具体写法见 [`COOKBOOK.md`](COOKBOOK.md)（每个配方都是
 「场景 → 代码 → 关键点 / 坑」），规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
@@ -1620,7 +1620,7 @@ ipc-batch-count(slurp('big.arrow', :bin));     # → 20，不用装 pyarrow 就�
 
 夹具是 pyarrow 生成的真实文件（`t/fixtures/arrow/`，随仓库提交，测试不依赖
 pyarrow）；写出的文件也用 pyarrow `open_file` / `open_stream` 读回核对过。
-快路依赖 `DB::DuckDB:ver<1.3.1+>` + `Duckula:ver<0.36+>` + DuckDB 的 `nanoarrow`
+快路依赖 `DB::DuckDB:ver<1.3.1+>` + `Duckula:ver<0.54+>` + DuckDB 的 `nanoarrow`
 扩展（`INSTALL nanoarrow FROM community`）；缺任何一个就自动走原路，不报错。
 
 两条读路径**必须逐值一致**（t/78 用同一份文件跑两遍比对列名 / 类型 / 每一行）：

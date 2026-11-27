@@ -462,7 +462,7 @@ our sub open-data(Rakuish::Sys $sys, Str $path, Bool :$raw = False,
         # 嵌套 / 时区这类快路不收的。）
         X::Rakuish::Unsupported.new(
             :detail('压缩的 Arrow IPC 只有标量列能读，而且要 DuckDB 解压：'
-                ~ 'zef install DB::DuckDB:ver<1.3.1+> Duckula:ver<0.38+>，'
+                ~ 'zef install DB::DuckDB:ver<1.3.1+> Duckula:ver<0.54+>，'
                 ~ '再装 nanoarrow 扩展（INSTALL nanoarrow FROM community）。'
                 ~ '也可以用 duckdb 先解压成未压缩文件')
         ).throw if Rakuish::Data::Arrow::ipc-compressed-file($abs);

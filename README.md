@@ -44,12 +44,12 @@ TTY 后台作业 API 见 [`docs/ADR-0031-job-control-api.md`](docs/ADR-0031-job-
 > **最新复核见 [`docs/AUDIT-2026-11-18.md`](docs/AUDIT-2026-11-18.md)**（真机 + SPEC 审计，0.101.1 / 0.101.2；前次为 [`docs/AUDIT-2026-11-17.md`](docs/AUDIT-2026-11-17.md)），
 > **完整使用手册见 [`docs/MANUAL.md`](docs/MANUAL.md)**；
 > **按场景查用法见 [`docs/COOKBOOK.md`](docs/COOKBOOK.md)**（文件 / 管道 / 数据 / SQL / 脚本 / 会话 / notebook / 插件，含常见坑与速查表）；
-> **完整开发文档见 [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md)**（架构、原理、选型理由、走过的弯路与坑、逐功能实现与使用、开发/测试/发布规范，0.155.1）。
+> **完整开发文档见 [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md)**（架构、原理、选型理由、走过的弯路与坑、逐功能实现与使用、开发/测试/发布规范，0.155.2）。
 
 英文入口见 [`README.en.md`](README.en.md)（安装、快速开始、核心 API、MANUAL 英文目录）；
 逐版本的新增 / 变更 / 修复见 [`CHANGELOG.md`](CHANGELOG.md)。
 
-当前版本：**`0.155.1`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.155.2`**（以 `META6.json` 为准，`api = 3`）。
 本地复核：`bash tools/ci.sh`（套件 + 真终端两层，报告 `tmp/ci-report.txt`）；
 云端 CI 自动触发未启用，见 [`docs/CI.md`](docs/CI.md)。
 
@@ -495,7 +495,7 @@ $t.where({ .<type> eq 'file' })
 my $json = open-data('data.json');           # .json → Record/Table
 my $csv  = open-data('data.csv');            # .csv → Table
 my $arr  = open-data('events.arrow');        # .arrow/.feather → Table（标量列有 DuckDB 就走它，否则自研读）
-# 快路要 DB::DuckDB:ver<1.3.0+> + Duckula:ver<0.36+> + nanoarrow 扩展；缺了自动回落
+# 快路要 DB::DuckDB:ver<1.3.0+> + Duckula:ver<0.54+> + nanoarrow 扩展；缺了自动回落
 save-data('out.json', $json);                # 按扩展名写 JSON/CSV/Arrow/文本
 save-data('out.arrow', $arr);                # 二进制列式，pandas/polars/duckdb 能直接读
 save-data('big.arrow', $arr, :batch-size(50_000));   # 大表：拆成多个 RecordBatch（0.121）

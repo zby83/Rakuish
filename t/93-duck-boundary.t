@@ -77,8 +77,9 @@ ok $tbl-src.contains('method sql'),
     '需要关系代数时走 .sql（唯一的逃生口）';
 
 # ── 5. 依赖地板只有一个真相 ──────────────────────────────────────
-is Rakuish::Data::Duck::DUCKULA-MIN-VERSION.Str, '0.38.0',
-    'Duckula 地板 = v0.38.0（columns-typed 从这个版本起）';
+# v0.54.0 是 Duckula 把 `columns-typed` 的签名写成硬契约的版本（形状被承诺）。
+is Rakuish::Data::Duck::DUCKULA-MIN-VERSION.Str, '0.54.0',
+    'Duckula 地板 = v0.54.0（columns-typed 的签名从这版起是硬契约）';
 is Rakuish::Data::Duck::DUCKULA-DB-VERSION.Str, '1.4.3',
     '走 Duckula 时 DB::DuckDB 地板 = Duckula 自己 META6 的 1.4.3';
 is Rakuish::Data::Duck::ENGINE-DB-VERSION.Str, '1.3.1',
@@ -86,11 +87,18 @@ is Rakuish::Data::Duck::ENGINE-DB-VERSION.Str, '1.3.1',
 
 my Str $data-src = 'lib/Rakuish/Data.rakumod'.IO.slurp;
 nok $data-src.contains('Duckula:ver<0.36+>'), '过期的 Duckula 地板 0.36 已清掉';
+nok $data-src.contains('Duckula:ver<0.38+>'), '过期的 Duckula 地板 0.38 已清掉';
 nok $data-src.contains('DB::DuckDB:ver<1.2.2+>'), '过期的 DB::DuckDB 地板 1.2.2 已清掉';
-ok $data-src.contains('Duckula:ver<0.38+>'), 'Data.rakumod 的安装提示与常量同值';
+ok $data-src.contains('Duckula:ver<0.54+>'), 'Data.rakumod 的安装提示与常量同值';
 
 my Str $duck-src = 'lib/Rakuish/Data/Duck.rakumod'.IO.slurp;
 ok $duck-src.contains('DUCKULA-MIN-VERSION'), '桥的报错引用常量，不写字面量';
+# 0.155.2：上游在 0.53.0 修好了 ipc-buf（TIMESTAMPTZ 三路可读），桥仍不写
+# IPC，但理由已经从「上游坏了」改成「不新增耦合」。旧注释不能留。
+nok $duck-src.contains('等上游修'),
+    '「等上游修 ipc-buf」的旧注释已清掉（上游 0.53.0 已修）';
+ok $duck-src.contains('0.53.0'),
+    '桥注释记下了上游修好的版本（0.53.0），不是含糊的「已修」';
 
 # ── 6. 与 SQL 的对齐（需要 Duckula / DuckDB）──────────────────────
 my $probe = try { $t.sql('select count(*) as c from t') };

@@ -7,11 +7,17 @@ unit module Rakuish::Data::Duck;
 #   · 编码：Table → `.arrow` 文件走 Rakuish::Data::Arrow（纯 Raku，零原生依赖）
 #   · 计算：Table → SQL 走 Duckula（DuckDB 的 DataFrame 层）
 #
-# 桥本身只做两件事：把 Table 写成临时 Arrow IPC 文件交给 Duckula 的
-# `read-arrow`，再把查询结果的 Frame 读回 Table。**不让 Duckula 写 IPC**：
-# 0.33.1 的 `ipc-buf` 在 timestamp / date 列上会产出 pyarrow 与 Arrow::IPC
-# 都读不了（前者报 Not an Arrow file，后者直接段错误）的字节流 —— 已在
-# ADR-0043 记录，等上游修；回读走 Frame 的 Raku 值，不碰那条路径。
+# 桥做两件事：把 Table 搬进 DuckDB（主路径 CREATE TABLE + Appender 直插，
+# 0.134.0 起；失败回落到自研 Arrow 写临时文件 + `read-arrow`），再把查询
+# 结果的 Frame 读回 Table。
+#
+# **不让 Duckula 写 IPC**：0.33.1 的 `ipc-buf` 在 timestamp / date 列上会产出
+# pyarrow 与 Arrow::IPC 都读不了（前者报 Not an Arrow file，后者直接段错误）
+# 的字节流 —— 见 ADR-0043。上游在 0.53.0 修好了这条路径（Duckula 侧
+# 2026-11-27 用 pyarrow 26.0.1 回归：file / stream / ipc-buf 三路都能读
+# TIMESTAMPTZ）。本桥仍然不碰它，理由从「上游坏了」改成「不新增耦合」：
+# 编码侧是自研的 Rakuish::Data::Arrow（纯 Raku、零原生依赖），让上游写 IPC
+# 等于把桥的正确性绑到别人的序列化细节上。回读依旧走 Frame 的 Raku 值。
 
 use JSON::Fast;
 use Rakuish::Result;
@@ -22,9 +28,12 @@ use Rakuish::Data::Table;
 # 0.36 / 0.38、DB::DuckDB 1.2.2 / 1.3.1）。现在收成常量，报错统一引用。
 #
 # `columns-typed` 是 Duckula **为这座桥**写的列式回读入口（Duckula v0.38.0
-# 起，docstring 原文：「给 Rakuish::Data::Duck 的 table-from-frame 用」）。
+# 起）。v0.54.0 起它的签名被写成三条硬契约（Duckula `Frame.rakumod:191` 的
+# docstring）：List 长度 == `names.elems`、每列长度 == `elems`、NULL 是 `Any`。
+# 地板提到 0.54.0 是因为「形状被承诺」比「有这个方法」强 —— 桥依赖的是形状，
+# 不是存在性。
 # 更老的 Duckula 桥仍可用，但会静默退回行式回读（5 万行慢 4 s 量级）。
-our constant DUCKULA-MIN-VERSION = v0.38.0;
+our constant DUCKULA-MIN-VERSION = v0.54.0;
 # Duckula 自己的 META6 要求 DB::DuckDB:ver<1.4.3+>；Rakuish 的 Engine 直连
 # 路径只要 1.3.1+（decimal 的修正在 1.3.1）。两条路径地板不同是**有意的**：
 # 走 Duckula 就要满足 Duckula 的地板。

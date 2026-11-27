@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.155.1）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.155.2）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -4031,16 +4031,21 @@ hint 时 `message` 与 0.154.1 逐字相同** —— 日志、单行状态栏、
 `lib/Rakuish/Data/Duck.rakumod` 顶部：
 
 ```raku
-our constant DUCKULA-MIN-VERSION = v0.38.0;   # columns-typed 的引入版本
+our constant DUCKULA-MIN-VERSION = v0.54.0;   # columns-typed 的签名成为硬契约
 our constant DUCKULA-DB-VERSION  = v1.4.3;    # Duckula 自己 META6 的地板
 our constant ENGINE-DB-VERSION   = v1.3.1;    # Engine 直连路径的地板
 ```
 
-报错文案引用常量；`lib/Rakuish/Data.rakumod` 里过期的 `Duckula:ver<0.36+>` 与
-`DB::DuckDB:ver<1.2.2+>` 已改正为 0.38+ / 1.3.1+。两条路径地板不同**是有意的**：
-走 Duckula 就满足 Duckula 的地板，走 Engine 直连只要 1.3.1（decimal 修正）。
+报错文案引用常量；`lib/Rakuish/Data.rakumod` 里过期的 `Duckula:ver<0.36+>`、
+`Duckula:ver<0.38+>` 与 `DB::DuckDB:ver<1.2.2+>` 都已清掉，现为 `0.54+` / `1.3.1+`。
+两条路径地板不同**是有意的**：走 Duckula 就满足 Duckula 的地板，走 Engine 直连只要
+1.3.1（decimal 修正）。
 
-### 3.89.6 结构不变量（`t/93-duck-boundary.t`，39 条）
+地板从 0.38.0 提到 0.54.0 的理由不是「多了功能」，而是**形状被承诺**了：0.54.0 起
+`columns-typed` 的 docstring 写成三条硬契约（List 长度 == `names.elems`、每列长度
+== `elems`、NULL 是 `Any`）。桥依赖的是形状，不是方法的存在性。
+
+### 3.89.6 结构不变量（`t/93-duck-boundary.t`，42 条）
 
 1. 空列/零行聚合 9 条：`sum` / `mean` / `min` / `max` 全部 `.defined` 为假。
 2. 非空列聚合 4 条：数值结果与 0.154.1 一致（NULL 单元格被跳过，不参与计数）。
@@ -4049,8 +4054,9 @@ our constant ENGINE-DB-VERSION   = v1.3.1;    # Engine 直连路径的地板
 4. `describe` 3 条：列集合恒为 7 列、逐列一行、没有 `column_name`。
 5. 冻结 6 条：`Table` 源码里没有 `method group-by|having|window|pivot|rolling`，
    但仍有 `method sql`（逃生口）。
-6. 地板 7 条：三个常量的值、两处过期字面量已清除、`Data.rakumod` 的提示与常量
-   同值、`Duck.rakumod` 的报错引用常量。
+6. 地板 9 条：三个常量的值、三处过期字面量已清除（`0.36` / `0.38` / `1.2.2`）、
+   `Data.rakumod` 的提示与常量同值、`Duck.rakumod` 的报错引用常量、旧注释
+   「等上游修」已消失且记下了上游修好的版本（`0.53.0`）。
 7. 与 SQL 对齐 8 条（Duckula 缺席时 `skip`）：SQL 的空列 `sum` 也是 NULL、
    `count(*)` 不受 NULL 影响、未知列报错仍是 `X::Rakuish::Data`、`detail` 单行、
    `hint` 带候选行、`message` 两段。
@@ -4064,6 +4070,23 @@ our constant ENGINE-DB-VERSION   = v1.3.1;    # Engine 直连路径的地板
 - 统一 `join` 默认值（`Table` 是 `left`、SQL 是 `inner`）：改默认会静默改变既有
   脚本结果，保留差异并在使用时显式传 `:how`。
 - 把 `Frame` 交给用户（会把 Duckula 类型漏进 `store` / `snapshot` / `cells`）。
+
+### 3.89.8 上游回音（0.155.2）
+
+ADR-0069 给 Duckula 的五件契约在上游 v0.54.0 全部回应（Duckula 侧 commit
+`665fb1d` + `0719544`，Windows 53 文件 / 1,855 项、WSL 同样 1,855 项全绿）：
+
+| 契约 | 上游结果 | 对 Rakuish 的影响 |
+|---|---|---|
+| `columns-typed` 转正 | 补成三条硬契约，注明 v0.54.0 起签名稳定 | 地板 0.38.0 → **0.54.0** |
+| `ipc-buf` 修 TIMESTAMPTZ | **0.53.0 已修**；pyarrow 26.0.1 回归：`write-ipc(:format<file>)` / `(:format<stream>)` / `ipc-buf` 三路都能读 TIMESTAMPTZ，DATE 为 `date32[day]`，微秒 `.123456` 未截 | 桥仍不写 IPC，但注释里的「等上游修」必须删掉——理由改为「不新增耦合」 |
+| 惰性 `head(n)` | 本来就有（`plan-limit`，`explain` 里可见 `LIMIT`） | 无 |
+| 类型映射表 | 进 Duckula 的 `ARCHITECTURE.md §8.63` 与 README。值得记：Arrow 没有 int128，`HUGEINT → decimal128(38,0)` | 无 |
+| `read-arrow` / `append-arrow` | 前者冻结签名，后者新增；`append-arrow` 用**严格列集比对**，因为 DuckDB `INSERT ... BY NAME` 对缺失列静默填 NULL | 无（Rakuish 只用 `read-arrow`） |
+
+三处不一致按 ADR 保持各自默认：`join` 默认值（`Table` 是 `left`、SQL 是 `inner`）、
+`describe` 的两套 schema、两个 DuckDB 适配层。
+
 ## 4. Sys API（V-20x）
 
 **V-201**：路径一律 `IO::Path`，不自建 `Platform::Path`。
