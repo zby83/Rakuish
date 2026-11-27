@@ -110,9 +110,12 @@ like $bad-stdin.err, /'不存在'/, '--stdin 的报错点名文件不存在';
 my $bad-timeout = $s.eval-line('! --timeout-ms nope echo hi');
 is $bad-timeout.code, 127, '--timeout-ms 非整数是 127';
 
-# 引擎内管道（@pipe-segs > 1 的分支）
-my $pipe = $s.eval-line('!echo a | findstr a');
-ok $pipe.ok, '!echo a | findstr a 执行成功（管道分支在 role 里）';
+# 引擎内管道（@pipe-segs > 1 的分支）。第二段必须是**两端都跑得动**的过滤器：
+# `findstr` 只有 Windows 有、`grep` 只有类 Unix 有。0.155.0 这里写死 findstr，
+# 于是 `zef install .` 在 Linux / WSL 上必然红（0.155.1 修）。
+my Str $filter = $*DISTRO.is-win ?? 'findstr a' !! 'grep a';
+my $pipe = $s.eval-line('!echo a | ' ~ $filter);
+ok $pipe.ok, "!echo a | {$filter} 执行成功（管道分支在 role 里）";
 is $pipe.out.trim, 'a', '管道末段的输出被捕获';
 
 # `--tty` 走注入的执行器（不碰真终端）

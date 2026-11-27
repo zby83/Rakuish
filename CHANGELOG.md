@@ -14,6 +14,24 @@
 
 ---
 
+## 0.155.1 — 2026-11-27
+
+Linux / WSL 上 `zef install .` 因测试跨平台问题失败（V-362）
+
+**修复**
+- `t/90-exec-split.t` 的管道断言写死 `!echo a | findstr a`。`findstr` 是 Windows 命令，Linux 上没有 —— Windows 上全绿，`zef install .` 在 WSL / Linux 上红在 t/90（zef 遇第一个失败文件即中断，用户看到的是「安装失败」）。
+  现在按平台选过滤器：`my Str $filter = $*DISTRO.is-win ?? 'findstr a' !! 'grep a';`，断言消息里带上实际用的命令。
+- 顺带核对整个测试目录里其它 Windows 专属命令：`t/10` 的 `! dir /b` 整段在 `if $*DISTRO.is-win` 里；`t/83` 的 `findstr` 只出现在「预期失败（无执行器）」与「注入假执行器（不真 spawn）」两处，平台无关。唯一真会 spawn 的元凶是 t/90。
+
+**测试**
+- Linux / WSL 实测：89 个测试文件逐个跑，`not ok` 全部为 **0**（扫描脚本 `tmp/scan-linux.sh`，结果 `0 t/01…0 t/93`）。
+- Windows 全套件与之前一致：89 个文件 / 4,377 条断言。
+- 记入 `docs/DEVELOPMENT.md` §8.7：**测试不许依赖某一平台独有的外部命令**（`findstr`/`grep`、`dir`/`ls`），管道类断言按 `$*DISTRO.is-win` 选命令或整段 skip。
+
+**文档**
+- `docs/DEVELOPMENT.md` §8.7 新增平台命令规范；HANDOFF 最新 tag 行更新。无新增 ADR（计数仍 69）。
+
+---
 ## 0.155.0 — 2026-11-27
 
 与 Duckula 的边界：关系代数归 Duckula（V-361 / ADR-0069）
