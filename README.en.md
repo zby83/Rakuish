@@ -250,6 +250,8 @@ lib/Rakuish/
   DSL.rakumod               short subs + session binding + cmd bridge
   Command.rakumod           command protocol / registry
   REPL/Session.rakumod      the session: evaluation, continuation, rendering, history
+REPL/Session/Commands.rakumod  session commands, extracted as a role (0.146 / ADR-0060)
+REPL/Session/Config.rakumod    config / aliases / set -o / hooks / plugins (role; 0.146)
   REPL/Shell.rakumod        daily-command thin layer (single command-name source)
   Eval.rakumod              engine client: protocol / crash detection / restart
   Eval/Server.rakumod       engine process entry (Session lives here)

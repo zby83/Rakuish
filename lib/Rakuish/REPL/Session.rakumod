@@ -1,4 +1,8 @@
-unit class Rakuish::REPL::Session;
+use Rakuish::REPL::Session::Commands;   # 0.146.0：会话命令层（ADR-0060 / V-350）
+use Rakuish::REPL::Session::Config;     # 0.146.0：配置 / 别名 / 选项 / hook 层
+
+unit class Rakuish::REPL::Session does Rakuish::REPL::Session::Commands
+                                  does Rakuish::REPL::Session::Config;
 
 # Rakuish::REPL::Session —— API v3 的会话与求值器（ADR-0001 §2.3 / 设计 §5）。
 #
@@ -121,6 +125,9 @@ class _RakuishIn {
 #   noglob      → Shell 薄层不展开 * ?
 #   noexpand    → Shell 薄层不展开 $NAME / ~
 #   histexpand  → 是否认整行 !! / !$ / !n
+# 0.146.0 / ADR-0060：声明留在这里，由 Rakuish::REPL::Session::Config 的
+# 方法经**公开访问器**（`$.xtrace` 等）读写 —— role 读不到类声明的私有
+# 属性，但读得到公开访问器，而且 `is rw` 的写回经实测会真正落到本对象。
 has Bool $.xtrace     is rw = False;
 has Bool $.noglob     is rw = False;
 has Bool $.noexpand   is rw = False;
@@ -177,9 +184,8 @@ method last-error-text(--> Str) is export { $!last-error-text }
 # 三种类型各有各的错：编译错误（fix 语法）、运行错误（fix 数据/逻辑）、
 # 被拒绝（Rakuish 自己判定的失败，改代码没用，要换做法）—— 头一行就分清楚，
 # 用户不必先读一屏 backtrace 才知道自己错在哪一层。
-has Str $.error-mode is rw = 'short';
-has Str $!last-error-kind = '';
-has Str $!last-error-loc  = '';
+# 三个属性随 `!cmd-errors` 一起搬进 Rakuish::REPL::Session::Commands（0.146.0）：
+# `!eval-raku` 的 CATCH 写它们，而「类方法读 role 声明的私有属性」是允许的。
 method last-error-kind(--> Str) is export { $!last-error-kind }
 method last-error-loc(--> Str)  is export { $!last-error-loc }
 
@@ -330,226 +336,10 @@ submethod TWEAK() {
     self!init-snapshot;
 }
 
-# ── 配置 / alias ─────────────────────────────────────────────────────
-method config-path(--> IO::Path) {
-    my $env = %*ENV<RAKUISH_CONFIG>;
-    return IO::Path.new($env) if $env.defined && $env.chars;
-    my $home = try { $*HOME } // $*CWD;
-    $home.add('.rakuish-config.json');
-}
-
-method !load-config(--> Nil) {
-    my $p = self.config-path;
-    return unless $p.e;
-    my $data = try { from-json($p.slurp) };
-    %!config = $data.Hash if $data ~~ Hash;
-    Nil
-}
-
-method !save-config(--> Nil) {
-    my $p = self.config-path;
-    try { $p.parent.mkdir unless $p.parent.d; $p.spurt(to-json(%!config, :pretty)); }
-    Nil
-}
-
-# ── set -o 选项（0.90.0 / ADR-0025）──────────────────────────────────
-# 每个选项都必须有执行点；这张表同时是 `set -o` 的列表输出与测试的真值源。
-method !option-names(--> List) {
-    <errexit histexpand noglob noexpand xtrace>.List;
-}
-
-method !option-table(--> Hash) {
-    %(
-        errexit    => $!strict,
-        histexpand => $!histexpand,
-        noglob     => $!noglob,
-        noexpand   => $!noexpand,
-        xtrace     => $!xtrace,
-    );
-}
-
-method !set-option(Str $name, Bool $on --> Bool) {
-    given $name.lc {
-        when 'errexit'    { $!strict     = $on }
-        when 'histexpand' { $!histexpand = $on }
-        when 'noglob' {
-            $!noglob = $on;
-            $!shell.noglob = $on if $!shell.defined;
-        }
-        when 'noexpand' {
-            $!noexpand = $on;
-            $!shell.noexpand = $on if $!shell.defined;
-        }
-        when 'xtrace'     { $!xtrace = $on }
-        default           { return False }
-    }
-    True
-}
-
-# 公开只读视图：`repl.options` 可在 Rc / 插件里查，不必再猜。
-method options(--> Hash) { self!option-table }
-
-method !aliases(--> Hash) {
-    my $a = %!config<aliases>;
-    $a ~~ Hash ?? $a !! %();
-}
-
-method !expand-alias(Str $line --> Str) {
-    my Str $out = $line;
-    my %a = self!aliases;
-    for ^10 {
-        my @parts = $out.split(/\s+/, 2);
-        last unless @parts.elems;
-        my Str $name = @parts[0];
-        last unless %a{$name}:exists;
-        my Str $rest = @parts.elems > 1 ?? @parts[1] !! '';
-        $out = %a{$name}.Str ~ ($rest.chars ?? ' ' ~ $rest !! '');
-    }
-    $out
-}
-
-method !cmd-alias(Str $raw --> Result) {
-    my Str $t = $raw.trim;
-    if $t eq 'alias' {
-        my @lines = self!aliases.keys.sort.map({ "{$_}={self!aliases{$_}}" });
-        return Result.new(:ok, :op<alias>, :value(self!aliases),
-                          :out(@lines.join("\n")));
-    }
-    my Str $rest = $t.substr(5).trim;
-    if $rest.starts-with('--') {
-        return Result.new(:!ok, :code(2), :op<alias>,
-                          :err('用法: alias [name=command]'));
-    }
-    my Int $eq = $rest.index('=');
-    my Str $name;
-    my Str $value;
-    if $eq.defined {
-        $name  = $rest.substr(0, $eq).trim;
-        $value = $rest.substr($eq + 1).trim;
-    }
-    else {
-        my @p = $rest.split(/\s+/, 2);
-        $name = @p[0] // '';
-        $value = @p.elems > 1 ?? @p[1] !! '';
-    }
-    return Result.new(:!ok, :code(2), :op<alias>,
-                      :err('用法: alias name=command')) unless $name.chars;
-    if !$value.chars {
-        %!config<aliases>{$name}:delete;
-    }
-    else {
-        %!config<aliases>{$name} = $value;
-    }
-    self!save-config;
-    Result.new(:ok, :op<alias>, :value($name), :out("alias {$name}={$value}"));
-}
-
-method !cmd-unalias(Str $raw --> Result) {
-    my Str $name = $raw.trim.substr(8).trim;
-    return Result.new(:!ok, :code(2), :op<unalias>,
-                      :err('用法: unalias name')) unless $name.chars;
-    %!config<aliases>{$name}:delete;
-    self!save-config;
-    Result.new(:ok, :op<unalias>, :value($name), :out("unalias {$name}"));
-}
-
-method !cmd-config(Str $raw --> Result) {
-    my Str $t = $raw.trim;
-    my @args = $t.split(/\s+/);
-    if @args.elems <= 1 {
-        my @lines = %!config.keys.sort.map({
-            my $v = %!config{$_};
-            "{$_}={$v ~~ Str ?? $v !! to-json($v, :!pretty)}"
-        });
-        return Result.new(:ok, :op<config>, :value(%!config),
-                          :out(@lines.join("\n")));
-    }
-    my Str $sub = @args[1];
-    if $sub eq 'get' && @args.elems >= 3 {
-        my Str $k = @args[2];
-        return Result.new(:!ok, :code(1), :op<config>, :err("没有配置: {$k}"))
-            unless %!config{$k}:exists;
-        return Result.new(:ok, :op<config>, :value(%!config{$k}),
-                          :out(%!config{$k}.Str));
-    }
-    if $sub eq 'set' && @args.elems >= 4 {
-        my Str $k = @args[2];
-        my Str $v = @args[3..*].join(' ');
-        %!config{$k} = $v;
-        self!save-config;
-        return Result.new(:ok, :op<config>, :value($v), :out("{$k}={$v}"));
-    }
-    if $sub eq 'unset' && @args.elems >= 3 {
-        my Str $k = @args[2];
-        %!config{$k}:delete;
-        self!save-config;
-        return Result.new(:ok, :op<config>, :value($k), :out("unset {$k}"));
-    }
-    Result.new(:!ok, :code(2), :op<config>,
-               :err('用法: config [get KEY|set KEY VALUE|unset KEY]'))
-}
-
-method !hooks(--> Hash) {
-    my $h = %!config<hooks>;
-    $h ~~ Hash ?? $h !! %();
-}
-
-method run-hooks(Str $event --> List) {
-    my %h = self!hooks;
-    return () unless %h{$event} ~~ Positional;
-    my @res;
-    for %h{$event}.List -> $code {
-        @res.push(self.eval-line($code.Str));
-        last if $!exit-requested;
-    }
-    @res.List;
-}
-
-method !cmd-hook(Str $raw --> Result) {
-    my Str $t = $raw.trim;
-    my @args = $t.split(/\s+/);
-    if @args.elems <= 1 {
-        my @lines;
-        for self!hooks.keys.sort -> $e {
-            @lines.push("{$e}:");
-            @lines.push("  {$_}") for self!hooks{$e}.List;
-        }
-        return Result.new(:ok, :op<hook>, :value(self!hooks),
-                          :out(@lines.join("\n")));
-    }
-    my Str $sub = @args[1];
-    if $sub eq 'add' && @args.elems >= 4 {
-        my Str $event = @args[2];
-        my Str $code = @args[3..*].join(' ');
-        my %h = self!hooks;
-        %h{$event} //= [];
-        %h{$event}.push($code);
-        %!config<hooks> = %h;
-        self!save-config;
-        return Result.new(:ok, :op<hook>, :value($code),
-                          :out("hook {$event} += {$code}"));
-    }
-    if $sub eq 'clear' && @args.elems >= 3 {
-        my Str $event = @args[2];
-        my %h = self!hooks;
-        %h{$event}:delete;
-        %!config<hooks> = %h;
-        self!save-config;
-        return Result.new(:ok, :op<hook>, :value($event),
-                          :out("hook {$event} cleared"));
-    }
-    if $sub eq 'run' && @args.elems >= 3 {
-        my Str $event = @args[2];
-        my @rs = self.run-hooks($event);
-        my Str $out = @rs.map({ $_.out.chomp }).grep(*.chars).join("\n");
-        my Str $err = @rs.map({ $_.err.chomp }).grep(*.chars).join("\n");
-        my Bool $all-ok = so @rs.map(*.ok).all;
-        return Result.new(:ok($all-ok), :op<hook>,
-                          :value(@rs.List), :out($out), :err($err));
-    }
-    Result.new(:!ok, :code(2), :op<hook>,
-               :err('用法: hook [add EVENT CODE|clear EVENT|run EVENT]'))
-}
+# ── 配置 / alias / 选项 / hook 见
+#    lib/Rakuish/REPL/Session/Config.rakumod（0.146.0 / ADR-0060）────────
+# 那一组方法的 `!` 私有方法在这里照样可调用（role 已组合进本类），
+# 差别只是实现搬到了另一个文件。
 
 method !cmd-explore(Str $raw --> Result) {
     my Str $arg = $raw.trim.substr(7).trim;
@@ -2718,31 +2508,19 @@ method !cmd-tb(Str $raw --> Result) {
     Result.new(:ok, :op<tb>, :value($text), :out($text));
 }
 
-# ── 0.140.0 / P2.2 / V-344：errors [short|full] ──────────────────────
-# 只切**显示**，不改判定：求值行为、Result.ok/code、异常对象都照旧。
-method !cmd-errors(Str $raw --> Result) {
-    my Str $t = $raw.trim;
-    my Str $arg = $t.chars > 6 ?? $t.substr(6).trim !! '';
-    my Str $usage = '用法: errors [short|full]'
-        ~ "\n  不带参数：显示当前分级"
-        ~ "\n  short（默认）：一行「类型: 消息（第 N 格第 M 行）」，不跟 backtrace"
-        ~ "\n  full：同一行 + 完整回放帧（等价 repl.trace = True）"
-        ~ "\n  类型分三种：编译错误 / 运行错误 / 被拒绝（X::Rakuish::* 自己判定的失败）";
-    return Result.new(:ok, :op<errors>, :value($usage), :out($usage))
-        if $arg eq '--help' || $arg eq '-h';
-    if !$arg.chars {
-        my Str $desc = $!error-mode eq 'full'
-            ?? '完整回放（错误头 + backtrace 帧）'
-            !! '一行（类型: 消息，能定位时附 文件:行）';
-        my Str $out = "错误显示: {$!error-mode} —— {$desc}";
-        return Result.new(:ok, :op<errors>, :value($!error-mode), :out($out));
+# ── errors / question / describe / plugin 等命令见
+#    lib/Rakuish/REPL/Session/Commands.rakumod（0.146.0 / ADR-0060）────────
+# 说明：`!cmd-errors` 的三个属性也随它搬过去了 —— `!eval-raku` 的 CATCH
+# 在类里写它们，而「类方法读 role 声明的私有属性」是允许的。
+
+# 0.132.0 / P1.3：cursor_start 纯函数 —— 光标前最后一个单词边界就是
+# prefix 起点。供 Session 内部调用。
+sub prefix-start(Str $line, Int $pos --> Int) {
+    my Int $s = $pos - 1;
+    while $s >= 0 && $line.substr($s, 1) ~~ /<:alpha> | <:digit> | '_' | '$' | '@' | '%' | '::'/ {
+        $s--;
     }
-    my Str $mode = $arg.lc;
-    unless $mode eq 'short' || $mode eq 'full' {
-        return Result.new(:!ok, :code(2), :op<errors>, :err($usage));
-    }
-    $!error-mode = $mode;
-    Result.new(:ok, :op<errors>, :value($mode), :out("错误显示: {$mode}"));
+    $s + 1;
 }
 
 method !render-trace(--> Str) {
@@ -3937,53 +3715,6 @@ method !cmd-describe(Str $raw --> Result) {
 
     Result.new(:ok, :op<describe>, :value($table),
                :out($table.to-text(:max-rows(50))))
-}
-
-method !cmd-plugin(Str $raw --> Result) {
-    my @p = $raw.trim.split(/\s+/, 3);
-    my Str $sub = @p[1] // 'list';
-    my Str $arg = (@p[2] // '').trim;
-    my Str $usage = '用法: plugin [list|load PATH|unload NAME|info NAME]';
-    given $sub {
-        when 'list' {
-            my $table = $!plugins.list;
-            Result.new(:ok, :op<plugin>, :value($table),
-                       :out($table.elems ?? $table.to-text !! '（未加载插件）'))
-        }
-        when 'info' {
-            return Result.new(:!ok, :code(2), :op<plugin>, :err($usage))
-                unless $arg.chars;
-            Result.new(:ok, :op<plugin>, :value($arg),
-                       :out($!plugins.info($arg)))
-        }
-        when 'load' {
-            return Result.new(:!ok, :code(2), :op<plugin>, :err($usage))
-                unless $arg.chars;
-            $!plugins.load($!sys, $!commands, $arg,
-                           :enabled($!plugins.enabled(%!config)))
-        }
-        when 'unload' {
-            return Result.new(:!ok, :code(2), :op<plugin>, :err($usage))
-                unless $arg.chars;
-            $!plugins.unload($!commands, $arg)
-        }
-        when 'help' | '--help' | '-?' {
-            Result.new(:ok, :op<help>, :value<plugin>, :out($usage))
-        }
-        default {
-            Result.new(:!ok, :code(2), :op<plugin>, :err($usage))
-        }
-    }
-}
-
-# 0.132.0 / P1.3：cursor_start 纯函数 —— 光标前最后一个单词边界就是
-# prefix 起点。供 Session 内部调用。
-sub prefix-start(Str $line, Int $pos --> Int) {
-    my Int $s = $pos - 1;
-    while $s >= 0 && $line.substr($s, 1) ~~ /<:alpha> | <:digit> | '_' | '$' | '@' | '%' | '::'/ {
-        $s--;
-    }
-    $s + 1;
 }
 
 method completions(Str $line, Int $pos --> List) {

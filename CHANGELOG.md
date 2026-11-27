@@ -14,6 +14,57 @@
 
 ---
 
+## 0.146.0 — 2026-11-27
+
+Session 拆分第一步：两个 role + 公开访问器（V-350 / ADR-0060）
+
+**变更**
+- `lib/Rakuish/REPL/Session.rakumod` **4,304 → 4,035 行**。拆出两个 role：
+  - `lib/Rakuish/REPL/Session/Commands.rakumod`（`unit role ...::Commands`）：
+    `!cmd-errors` 与它独占的三个属性（`$.error-mode` / `$!last-error-kind` /
+    `$!last-error-loc`）—— 后者是唯一搬走的属性，因为 `!eval-raku` 的 `CATCH`
+    在类里写它们，而命令在 role 里读。
+  - `lib/Rakuish/REPL/Session/Config.rakumod`（`unit role ...::Config`）：
+    配置 / 别名 / `set -o` 选项 / hook / plugin 共 **16 个方法**（`config-path`
+    `!load-config` `!save-config` `!option-names` `!option-table` `!set-option`
+    `options` `!aliases` `!expand-alias` `!cmd-alias` `!cmd-unalias` `!cmd-config`
+    `!hooks` `run-hooks` `!cmd-hook` `!cmd-plugin`）。
+- `Session` 改成 `unit class Rakuish::REPL::Session does ...Commands does ...Config;`
+  （`use` 两条写在 `unit` 之前 —— `does` 在声明处就要解析到 role 名）。
+- **定下往后拆分的属性归属规则**：属性一律留在 `Session.rakumod`，role 方法经
+  公开访问器（`$.x` / `%.x` / `@.x`）读写；只有「类方法也必须写」的属性才随方法
+  搬进 role。依据是四条实测：`trusts` 在 Rakudo v2026.11 **未实现**（四种写法
+  全部 `Unable to parse class definition`）；role 方法读**类声明**的私有属性报
+  `Attribute %!h not declared in role R1`；role 方法读**类公开访问器** → 读、写
+  标量、写哈希、改数组、写布尔、调另一对象方法**六项全过**，且写回落到原对象。
+- 划分依据是可测量的耦合度：`%!config` 在命令内 18 次、命令外 **0** 次（天然
+  子系统），而 `@!decls` 5/33、`%!state` 9/26、`@!history` 15/23 与求值核心强
+  耦合，**不许**整组搬走。
+- `META6.json` provides 加两条（`Rakuish::REPL::Session::Commands` /
+  `...::Config`），47 → 49 条。行为完全不变。
+
+**修复**
+- 编号冲突：`docs/ADR-0058-process-handle-stream.md`（草案）原写「实现时新增
+  V-350 起条款、回归 `t/84`」，与本次实际用掉的 V-350 / `t/84` 撞车，草案里的
+  预留改为 **V-351 / `t/85-spawn-stream.t`**（草案尚未实施，改预留无成本）。
+
+**测试**
+- 新增 `t/84-session-split.t`（**34 条**结构守卫）：三文件存在、两个 `unit role`
+  头正确、`Session` 的两条 `does` 与两条 `use` 都在；**反方向**断言
+  `!cmd-errors` 不在 Session、7 个搬走的命令/辅助方法不在 Session 而在 Config
+  （`run-hooks` / `options` 同理）；规模上限 `cmp-ok $sess-lines, '<', 4150`
+  （比拆分前的 4,304 小、比现在的 4,035 宽松 —— 允许增长，不允许把命令搬回来）；
+  运行时 `$s.options` 仍 5 项且名字不变、`run-hooks('no-such-event')` 为空、
+  `$s.histexpand` 为真。
+- 回归：`t/82` 88/88、`t/37` 91/91、`t/51` 32/32、`t/05`/`t/10`/`t/18` 全绿。
+
+**文档**
+- 新建 `docs/ADR-0060-session-split.md`（七节：背景 / 四次探针 / 决定 /
+  没采用的三个方案 / 不变量 / 结构守卫清单 / 下一步）。
+- `SPEC.md` 新增 §3.76（五个小节），其中 §3.76.2 的属性归属规则是往后拆分的
+  硬约束。
+- `docs/ADR-INDEX.md` 60 份、条目数 60、新增 0060 行。
+
 ## 0.145.0 — 2026-11-27
 
 管道透传：`! --pipe a | b`、`--pipefail`、`--stdin FILE`（V-349 / ADR-0059）
