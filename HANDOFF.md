@@ -1,6 +1,6 @@
 # Rakuish 交接文档
 
-- **版本**：`0.147.0`（API v3）
+- **版本**：`0.148.0`（API v3）
 - **日期**：2026-11-27
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → ~~ADR-0002（Agent 服务，**已撤销**）~~ → [`docs/ADR-0019-local-full-privilege-shell.md`](docs/ADR-0019-local-full-privilege-shell.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
@@ -39,8 +39,8 @@ raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # Linux / WSL 全套（首选入口）
 bash tools/ci.sh             # 平台无关 CI 入口 → tmp/ci-report.txt
 zef install . --force-install
-rakuish --version            # 0.147.0
-git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.147.0
+rakuish --version            # 0.148.0
+git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.148.0
 ```
 
 无 TTY 的构建机：`Terminal::API` 上游测试会中断 `zef install .`，按
@@ -48,14 +48,14 @@ git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.147.0
 
 | 项 | 当前值 |
 |---|---|
-| Windows 测试 | 81 个文件 / 3878 条断言（t/43 在该平台 skip 12 条，t/56 / t/59 整段 skip；`prove6` 在**去掉 Git `usr/bin` 的 PATH** 上也复跑过，防夹具依赖 Git 自带 exe） |
+| Windows 测试 | 82 个文件 / 3920 条断言（t/43 在该平台 skip 12 条，t/56 / t/59 整段 skip；`prove6` 在**去掉 Git `usr/bin` 的 PATH** 上也复跑过，防夹具依赖 Git 自带 exe） |
 | Linux 测试 | 与 Windows 同一套断言，但**断言数更少**：平台条件块（`t/02` / `t/10` / `t/43` / `t/56` / `t/59` / `t/71` …）在 Linux 上整段跳过 —— 别再写成一个相同的数字。0.142.0 修掉了 `t/10` 的两条 Linux 红（大小写不敏感断言、`! dir` 假定无 `dir.exe`），**Linux 侧待复测**确认 `not ok` = 0（本机无 Linux 发行版，见下） |
 | `META6.api` | 3 |
-| 模块 provides | 50 |
+| 模块 provides | 51 |
 | 入口 | `bin/rakuish`（唯一） |
 | 可选依赖 | `DB::DuckDB:ver<1.2.2+>`（依赖 `Alien::Libduckdb:ver<1.2.1+>`）、`DB::SQLite` |
 | 核心依赖 | `JSON::Fast`、`Terminal::LineEditor`、`Terminal::API` |
-| 最新 tag | `v0.147.0`（V-351 / ADR-0061：Session 拆分第二步 —— 诊断 / 渲染簇拆成 `Session::Diagnostics`（`!cmd-explore` / `!cmd-perf` / `!cmd-tb` / `!cmd-audit` / `!cmd-log` / `!cmd-hint` / `!cmd-who` + 10 个辅助方法，共 17 个方法 / 436 行），`Session.rakumod` 4,035 → 3,630 行。role 一律经公开属性 / 访问器读写状态。两处访问器陷阱记入 ADR：`method log-path { $.log-path }` 自递归 → MoarVM 内存 panic；手写只读 `log-path` 挡住 role 的写 → `Cannot modify an immutable Str`。最终删掉 `log-path` / `log-lines` 手写方法、由 `is rw` 属性自带访问器承担，只留 `log-active`（读 `$!log-on`）。`t/85` 50 条结构守卫。对外行为不变；唯一可观察差异是 `log-lines` 现在返回活 Array 而非 List 拷贝）。更早的补打与规则见 §9 |
+| 最新 tag | `v0.148.0`（V-352 / ADR-0062：Session 拆分第三步 —— 快照 / store 拆成 `Session::Persistence`（`!init-snapshot` / `save-snapshot` / `restore-snapshot` / `restored` + `!cmd-store` / `!store-candidates` / `!store-decl-src`，7 个方法 / 417 行），`Session.rakumod` 3,630 → 3,250 行。恢复 EVAL 留在 Session 的 `!eval-in-session`：EVAL 的词法包决定用户 `my class Foo` 的命名空间，在 role 里 EVAL 会得到 `…::Persistence::Foo`，快照 `.raku` 前缀剥不干净（实测）。`%!restored` 与公开方法 `restored` 撞名 → 公开属性改名 `%.restored-info`；`@!restore-failed` 公开。`t/86` 41 条结构守卫。对外行为不变）。更早的补打与规则见 §9 |
 | CI | `tools/ci.sh` 双平台实测；**云端自动触发未启用**（`docs/CI.md`） |
 
 **安装时如果 precomp 或 `rakuish.exe` 被锁**：先结束残留 `rakuish` / `rakudo`

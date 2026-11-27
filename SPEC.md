@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.147.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.148.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -3538,6 +3538,54 @@ V-349 之前的 `lib/Rakuish/REPL/Session.rakumod` 是 4,304 行、65 个属性�
 ### 3.80.5 本版不做
 
 `!cmd-rerun` / `!cmd-cells` / vi / 求值核心仍留 Session；下一个候选簇与阻塞点见 ADR-0061 §7。唯一可观察差异：`log-lines` 返回活 Array 而非 List 拷贝（无代码/测试依赖旧形状）。
+
+## 3.81 Session 拆分（第三步）：快照 / store 层 role（V-352，0.148.0 / ADR-0062）
+
+§3.80 之后 `Session.rakumod` 是 3,630 行。本条把「跨会话保存 / 恢复」这一族搬成第四个 role：**3,630 → 3,250 行**（15 insertions / 395 deletions），新文件 `Persistence.rakumod` **417 行**。行为不变。
+
+### 3.81.1 文件划分
+
+| 文件 | 角色 | 内容 |
+|---|---|---|
+| `lib/Rakuish/REPL/Session/Persistence.rakumod` | `unit role Rakuish::REPL::Session::Persistence` | 快照（ADR-0022）+ 跨会话变量库（ADR-0053），7 个方法 |
+| `lib/Rakuish/REPL/Session.rakumod` | `unit class ... does ...Commands does ...Config does ...Diagnostics does ...Persistence` | 其余（求值、状态、渲染、补全、按键） |
+
+搬走：`!init-snapshot` / `save-snapshot` / `restore-snapshot` / `restored` / `!cmd-store` / `!store-candidates` / `!store-decl-src`。
+留下：`!state-alias`（求值状态别名，`!eval-raku` 调它，不属于快照）与 `!eval-in-session`（见 §3.81.3）。
+`META6.json` provides 50 → 51。
+
+### 3.81.2 状态暴露
+
+- `%!restored` → 公开属性 **`%.restored-info`**：它不能直接叫 `%.restored` —— 会与既有公开方法 `restored` 撞名（同名方法/属性访问器只能留一个）。改名只动内部，`restored` 的返回形状不变。
+- `@!restore-failed` → 公开属性 `@.restore-failed`。
+- 其余全部走既有公开面：`$.snapshot-on` / `$.snapshot-path` / `$.store-path` / `$.index` / `$.sys` / `%.state` / `@.decls`。
+
+### 3.81.3 EVAL 的词法包（**硬约束**）
+
+role 里 `EVAL` 出来的用户声明落在 **role 的包名**下。实测：
+
+```raku
+role R1 { method m { EVAL 'my class Foo { ... }; Foo.new' } }; class C1 does R1 { }
+C1.new.m.WHAT.^name;   # R1::Foo（不是 C1::Foo）
+```
+
+快照恢复要把值里的 `Rakuish::REPL::Session::Foo.new(...)` 剥成本类前缀再交给 prelude 里的 `my class Foo`。若在 role 里 EVAL，新值会写成 `Rakuish::REPL::Session::Persistence::Foo.new(...)`，前缀剥不干净 → 恢复出的类型找不到。所以：
+
+- EVAL 只留在 Session：`method !eval-in-session(Str $code) { EVAL $code }`；
+- Persistence 的两处恢复调用 `self!eval-in-session(...)`（role 调类私有方法合法，ADR-0060 §2 实测）。
+
+### 3.81.4 结构不变量（`t/86-persistence-split.t`，41 条）
+
+1. 文件都在；`unit role ...::Persistence` 头正确；Session 的四条 `does` 与四条 `use` 都在。
+2. **反方向**：`!init-snapshot` / `save-snapshot` / `restore-snapshot` / `!cmd-store` / `!store-candidates` / `!store-decl-src` / `restored` 不在 Session 而在 Persistence；`!state-alias` / `!eval-in-session` 留在 Session 且不在 role。
+3. 状态：`%.restored-info` / `@.restore-failed` 是公开属性；Session 里没有 `%!restored` / `@!restore-failed`；role 里没有任何类私有属性引用。
+4. 规模上限 `cmp-ok $sess-lines, '<', 3300`（比现在的 3,250 宽松，比拆分前的 3,630 紧）。
+5. `META6.json` provides 有 Persistence 条目（总 51 条）。
+6. 运行时：`save-snapshot` / `restore-snapshot` / `restored` 在实例上；`restored` 空 Hash；TWEAK 里的 `!init-snapshot` 跑过（`snapshot-path` 含 `session-`）；`store -l` / `store --help` / `store -d` 走 role。
+
+### 3.81.5 本版不做
+
+`!cmd-cells` / 补全 / 渲染 / recall 仍留 Session；下一个候选簇与阻塞点见 ADR-0062 §8。可观察差异：无 —— 快照文件格式、`store` 输出、`restored` 返回值都没变。
 
 ## 4. Sys API（V-20x）
 

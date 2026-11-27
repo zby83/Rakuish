@@ -14,6 +14,33 @@
 
 ---
 
+## 0.148.0 — 2026-11-27
+
+Session 拆分第三步：快照 / store 层 role（V-352 / ADR-0062）
+
+**变更**
+- `lib/Rakuish/REPL/Session.rakumod` **3,630 → 3,250 行**（15 insertions / 395 deletions）。新增 `lib/Rakuish/REPL/Session/Persistence.rakumod`（`unit role Rakuish::REPL::Session::Persistence`，**417 行 / 7 个方法**）：
+  - 快照（ADR-0022）：`!init-snapshot` / `save-snapshot` / `restore-snapshot` / `restored`；
+  - 跨会话变量库（ADR-0053）：`!cmd-store` / `!store-candidates` / `!store-decl-src`。
+- `Session` 改 `unit class ... does ...Commands does ...Config does ...Diagnostics does ...Persistence`。`META6.json` provides 50 → 51。
+- 按 §3.79.2 的规则只公开两个属性：`%!restored` → `%.restored-info`（不能叫 `%.restored`：与公开方法 `restored` 撞名）、`@!restore-failed` → `@.restore-failed`。其余全部走既有公开面（`$.snapshot-on` / `$.snapshot-path` / `$.store-path` / `$.index` / `$.sys` / `%.state` / `@.decls`）。
+- 恢复用的 EVAL 留在 Session：新增 `method !eval-in-session(Str $code) { EVAL $code }`，role 调它。
+
+**修复**
+- 拆分中钉死一条硬约束：**role 里 EVAL，用户 `my class Foo` 会落到 role 包名下**（实测 `R1::Foo`）。快照 `.raku` 的前缀是 `Rakuish::REPL::Session::`，在 role 里 EVAL 会得到 `…::Persistence::Foo`，剥不干净 → 恢复出的用户类型找不到。这是 SPEC §3.81.3 的由来。
+- 编号顺延：本版用掉 V-352 / `t/86`，ADR-0058（草案）的预留再顺延为 **V-353 / `t/87-spawn-stream.t`**。
+
+**测试**
+- 新增 `t/86-persistence-split.t`（**41 条**结构守卫）：role 头 / 四条 `does` 与 `use`；7 个方法不在 Session 而在 Persistence；`!state-alias` / `!eval-in-session` 留在 Session；`%.restored-info` / `@.restore-failed` 公开且无私有残留；`cmp-ok $sess-lines, '<', 3300`；provides 51；运行时 `restored` 空 Hash、`snapshot-path` 含 `session-`、`store -l` / `--help` / `-d` 走 role。
+- 回归：`t/84` 34/34、`t/85` 50/50、`t/14` 7/7、`t/18` 70/70、`t/19` 98/98、`t/34` 59/59、`t/40` 51/51、`t/42` 58/58、`t/45` 48/48、`t/51` 32/32、`t/64` 63/63、`t/67` 19/19、`t/81` 54/54、`t/82` 88/88。
+- 全套件 `prove6 -Ilib t/`：**82 个文件 / 3,920 条断言 / 全部通过**（0.147.0 是 81 / 3,878）。
+
+**文档**
+- 新建 `docs/ADR-0062-session-persistence-split.md`。
+- `SPEC.md` 新增 **§3.81**（3.81.1 文件划分 / 3.81.2 状态暴露 / 3.81.3 EVAL 词法包 / 3.81.4 结构不变量 41 条 / 3.81.5 本版不做）。
+- `docs/ADR-INDEX.md` 62 份、条目数 62、新增 0062 行；ADR-0058 行的预留改 V-353 / `t/87`。
+- `docs/ADR-0058-process-handle-stream.md` 的预留（V-352 / `t/86`）全文顺延为 V-353 / `t/87`。
+
 ## 0.147.0 — 2026-11-27
 
 Session 拆分第二步：诊断 / 渲染簇 role（V-351 / ADR-0061）
@@ -30,7 +57,7 @@ Session 拆分第二步：诊断 / 渲染簇 role（V-351 / ADR-0061）
 - 拆分中撞到两个访问器陷阱，已写进 SPEC §3.80.3 作为硬约束：
   - `method log-path { $.log-path }` 自递归（`$.x` 是方法调用）→ `MoarVM panic: Memory allocation failed; could not allocate 131072 bytes`；
   - 手写只读 `log-path` 遮蔽 `is rw` 属性的写访问器 → role 写 `$.log-path` 报 `Cannot modify an immutable Str ()`。
-- 编号顺延：本版用掉 V-351 / `t/85`，ADR-0058（草案）的预留再顺延为 **V-352 / `t/86-spawn-stream.t`**。
+- 编号顺延：本版用掉 V-351 / `t/85`，ADR-0058（草案）的预留再顺延为 **V-352 / `t/86-spawn-stream.t`**（0.148.0 用掉 V-352 / `t/86` 后，草案再顺延为 **V-353 / `t/87`**）。
 
 **测试**
 - 新增 `t/85-diagnostics-split.t`（**50 条**结构守卫）：四文件 / 三个 role 头 / 三条 `does` 与 `use`；7 条命令与 10 个辅助不在 Session；`log-active` 留在 Session 且不在 role；`log-path` 无手写方法；`cmp-ok $sess-lines, '<', 3700`；provides 50 与 Diagnostics 条目；运行时 `who` / `perf` / `tb` / `log` / `hint` 与空 `collect-traceback`。

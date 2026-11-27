@@ -8,8 +8,8 @@
   [ADR-0056](ADR-0056-engine-pipeline.md) / [ADR-0057](ADR-0057-parent-pipeline.md)（`!` 管道）、
   V-136（jobs）、V-140（`_` / `Out[n]`）、V-901（不实现 bash 语法）
 - 影响文件（预计）：`lib/Rakuish/Sys/Proc.rakumod`、`lib/Rakuish/Sys.rakumod`、
-  `lib/Rakuish/DSL.rakumod`、`SPEC.md`（新增 V-352…）、`docs/MANUAL.md`、
-  `docs/DEVELOPMENT.md`、`t/86-spawn-stream.t`
+  `lib/Rakuish/DSL.rakumod`、`SPEC.md`（新增 V-353…）、`docs/MANUAL.md`、
+  `docs/DEVELOPMENT.md`、`t/87-spawn-stream.t`
 
 ---
 
@@ -138,7 +138,7 @@ MANUAL，不能让用户以为是 bug。
 | ADR-0021 | 引擎崩溃会留下孤儿进程：句柄随引擎死亡失效，父进程重启后无法回收——写进已知边界，不承诺跨崩溃存活 |
 
 **版本与协议**：纯新增 API，不需要升协议版本；实现时按次版本（0.145.0）升，
-SPEC 新增 V-352 起条款，回归放 `t/86-spawn-stream.t`。
+SPEC 新增 V-353 起条款，回归放 `t/87-spawn-stream.t`。
 
 ---
 
@@ -176,7 +176,7 @@ SPEC 新增 V-352 起条款，回归放 `t/86-spawn-stream.t`。
 - `Sys.spawn` 公开（薄封装内部 `Sys::Proc.spawn`），加 `:capture`、`timeout-ms => 0` 默认。
 - `Handle` 公开 `stdout-chunks` / `stdout-lines` / `stderr-lines` / `pid` / `done`；
   `wait` / `cancel` 保持现有语义并对契约补注释。
-- `t/86-spawn-stream.t` 断言：
+- `t/87-spawn-stream.t` 断言：
   - 逐行计数与预期一致；`>\ 1MB` 输出流式读完不截断；
   - 提前 `last` + `cancel` → `code` 非零、进程已收、无残留；
   - `:capture` 时 `out` 与流内容一致；默认时 `out` 为空、`streamed=True`；
@@ -188,7 +188,7 @@ SPEC 新增 V-352 起条款，回归放 `t/86-spawn-stream.t`。
 
 - `sys.with-spawn` 块形式 + `LEAVE` 兜底。
 - 会话结束 reap；审计补一条 warning（若采用未决项 2 的建议）。
-- SPEC V-352… 条款；`docs/DEVELOPMENT.md` §5.2 追加一段。
+- SPEC V-353… 条款；`docs/DEVELOPMENT.md` §5.2 追加一段。
 
 ### 不做
 
@@ -204,4 +204,4 @@ SPEC 新增 V-352 起条款，回归放 `t/86-spawn-stream.t`。
    进程 RSS 观察双重验证）。
 3. `spawn` 的失败、取消、正常结束三种收尾都给出 `ok/code/err`，且 `Result`
    契约与 `exec` 一致。
-4. 全部既有测试不变；新增 `t/86` 通过；ADR 计数与文档互链由 `t/51` 守护。
+4. 全部既有测试不变；新增 `t/87` 通过；ADR 计数与文档互链由 `t/51` 守护。
