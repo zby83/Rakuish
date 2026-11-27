@@ -1,6 +1,6 @@
 # Rakuish 交接文档
 
-- **版本**：`0.146.0`（API v3）
+- **版本**：`0.147.0`（API v3）
 - **日期**：2026-11-27
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → ~~ADR-0002（Agent 服务，**已撤销**）~~ → [`docs/ADR-0019-local-full-privilege-shell.md`](docs/ADR-0019-local-full-privilege-shell.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
@@ -39,8 +39,8 @@ raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # Linux / WSL 全套（首选入口）
 bash tools/ci.sh             # 平台无关 CI 入口 → tmp/ci-report.txt
 zef install . --force-install
-rakuish --version            # 0.146.0
-git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.146.0
+rakuish --version            # 0.147.0
+git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.147.0
 ```
 
 无 TTY 的构建机：`Terminal::API` 上游测试会中断 `zef install .`，按
@@ -48,14 +48,14 @@ git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.146.0
 
 | 项 | 当前值 |
 |---|---|
-| Windows 测试 | 80 个文件 / 3827 条断言（t/43 在该平台 skip 12 条，t/56 / t/59 整段 skip；`prove6` 在**去掉 Git `usr/bin` 的 PATH** 上也复跑过，防夹具依赖 Git 自带 exe） |
+| Windows 测试 | 81 个文件 / 3878 条断言（t/43 在该平台 skip 12 条，t/56 / t/59 整段 skip；`prove6` 在**去掉 Git `usr/bin` 的 PATH** 上也复跑过，防夹具依赖 Git 自带 exe） |
 | Linux 测试 | 与 Windows 同一套断言，但**断言数更少**：平台条件块（`t/02` / `t/10` / `t/43` / `t/56` / `t/59` / `t/71` …）在 Linux 上整段跳过 —— 别再写成一个相同的数字。0.142.0 修掉了 `t/10` 的两条 Linux 红（大小写不敏感断言、`! dir` 假定无 `dir.exe`），**Linux 侧待复测**确认 `not ok` = 0（本机无 Linux 发行版，见下） |
 | `META6.api` | 3 |
-| 模块 provides | 49 |
+| 模块 provides | 50 |
 | 入口 | `bin/rakuish`（唯一） |
 | 可选依赖 | `DB::DuckDB:ver<1.2.2+>`（依赖 `Alien::Libduckdb:ver<1.2.1+>`）、`DB::SQLite` |
 | 核心依赖 | `JSON::Fast`、`Terminal::LineEditor`、`Terminal::API` |
-| 最新 tag | `v0.146.0`（V-350 / ADR-0060：Session 拆分第一步 —— `Session.rakumod` 4,304 → 4,035 行，拆出 `Session::Commands`（`!cmd-errors` + 它独占的三个属性）与 `Session::Config`（配置 / 别名 / `set -o` / hook / plugin 共 16 个方法）。**定下属性归属规则**：属性一律留 Session，role 方法走公开访问器（依据：`trusts` 在 Rakudo v2026.11 未实现；role 读类私有属性报 `Attribute %!h not declared in role R1`；role 读公开访问器六项全过且写回落原对象）。`t/84` 34 条结构守卫。行为完全不变）。更早的补打与规则见 §9 |
+| 最新 tag | `v0.147.0`（V-351 / ADR-0061：Session 拆分第二步 —— 诊断 / 渲染簇拆成 `Session::Diagnostics`（`!cmd-explore` / `!cmd-perf` / `!cmd-tb` / `!cmd-audit` / `!cmd-log` / `!cmd-hint` / `!cmd-who` + 10 个辅助方法，共 17 个方法 / 436 行），`Session.rakumod` 4,035 → 3,630 行。role 一律经公开属性 / 访问器读写状态。两处访问器陷阱记入 ADR：`method log-path { $.log-path }` 自递归 → MoarVM 内存 panic；手写只读 `log-path` 挡住 role 的写 → `Cannot modify an immutable Str`。最终删掉 `log-path` / `log-lines` 手写方法、由 `is rw` 属性自带访问器承担，只留 `log-active`（读 `$!log-on`）。`t/85` 50 条结构守卫。对外行为不变；唯一可观察差异是 `log-lines` 现在返回活 Array 而非 List 拷贝）。更早的补打与规则见 §9 |
 | CI | `tools/ci.sh` 双平台实测；**云端自动触发未启用**（`docs/CI.md`） |
 
 **安装时如果 precomp 或 `rakuish.exe` 被锁**：先结束残留 `rakuish` / `rakudo`

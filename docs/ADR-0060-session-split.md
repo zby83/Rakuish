@@ -1,7 +1,7 @@
 # ADR-0060：Session 拆分步 —— 语言层允许什么、不允许什么
 
 - 状态：已实施（0.146.0 / SPEC V-350）
-- 相关：[ADR-0036](ADR-0036-line-editor.md)（不做行编辑注入）、[ADR-0051](ADR-0051-engine-protocol-contract.md)（协议帧）、SPEC §3.76
+- 相关：[ADR-0036](ADR-0036-line-editor.md)（不做行编辑注入）、[ADR-0051](ADR-0051-engine-protocol-contract.md)（协议帧）、SPEC §3.79
 - 取证方式：Rakudo Star **v2026.11**（本机 Windows）四次探针 + 全套件回归
 
 ## 1. 背景

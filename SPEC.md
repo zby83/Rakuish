@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.146.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.147.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -3451,11 +3451,11 @@ notebook 的读端脱离主循环所在线程。
 
 ---
 
-## 3.76 Session 拆分：两个 role + 公开访问器（V-350，0.146.0 / ADR-0060）
+## 3.79 Session 拆分（第一步）：两个 role + 公开访问器（V-350，0.146.0 / ADR-0060）
 
 V-349 之前的 `lib/Rakuish/REPL/Session.rakumod` 是 4,304 行、65 个属性、126 个方法的单文件。本条把其中两块按**子系统边界**搬出成 role，并定下往后拆分必须遵守的规则。
 
-### 3.76.1 文件划分
+### 3.79.1 文件划分
 
 | 文件 | 角色 | 内容 |
 |---|---|---|
@@ -3465,7 +3465,7 @@ V-349 之前的 `lib/Rakuish/REPL/Session.rakumod` 是 4,304 行、65 个属性�
 
 `use` 语句必须写在 `unit` 之前 —— `does` 在声明处就要解析到 role 名。三个文件都要登记进 `META6.json` 的 `provides`（`t/51` 守着「lib 下有文件但 provides 里没有」）。
 
-### 3.76.2 属性归属规则（**新增，后续拆分一律遵守**）
+### 3.79.2 属性归属规则（**新增，后续拆分一律遵守**）
 
 > **属性默认留在 `Session.rakumod`，role 方法经公开访问器（`$.x` / `%.x` / `@.x`）读写。**
 > 只有「类方法也必须写」的属性才随方法搬进 role。
@@ -3480,23 +3480,64 @@ V-349 之前的 `lib/Rakuish/REPL/Session.rakumod` 是 4,304 行、65 个属性�
 
 唯一搬走的属性是 `$.error-mode` / `$!last-error-kind` / `$!last-error-loc` —— `!eval-raku` 的 `CATCH` 在类里写后两个，而 `!cmd-errors` 在 role 里读它们。类方法读 role 声明属性是允许的。
 
-### 3.76.3 划分依据是可测量的耦合度
+### 3.79.3 划分依据是可测量的耦合度
 
 拆哪儿不靠感觉。对 45 个可搬方法统计「属性引用落在命令内 / 命令外」：
 
 - `%!config` 18 / **0** → 天然子系统，先切它；
 - `@!decls` 5 / **33**、`%!state` 9 / **26**、`@!history` 15 / **23**、`@!sys` 11 / 19、`@!out` 4 / 14 → 与求值核心强耦合，**不许**整组搬走（否则 role 反向拥有会话核心状态）。
 
-### 3.76.4 结构不变量（`t/84-session-split.t`，34 条）
+### 3.79.4 结构不变量（`t/84-session-split.t`，34 条）
 
 1. 三个文件都在；两个 role 的 `unit role` 头正确；Session 的两条 `does` 与两条 `use` 都在。
 2. **反方向**：`!cmd-errors` 不在 Session；`!cmd-alias` / `!cmd-unalias` / `!cmd-config` / `!cmd-hook` / `!cmd-plugin` / `!expand-alias` / `!save-config` 不在 Session 而在 Config；`run-hooks` / `options` 同理。
 3. 规模上限 `cmp-ok $sess-lines, '<', 4150` —— 比拆分前的 4,304 小、比现在的 4,035 宽松：允许正常增长，不允许把命令搬回来。
 4. 运行时：`$s.options` 仍是 5 项且名字不变；`run-hooks('no-such-event')` 为空；`$s.histexpand` 为真 —— 证明 role 真的读到了公开访问器，不是只搬了文本。
 
-### 3.76.5 本版不做
+### 3.79.5 本版不做
 
 把 21 条 `!cmd-*` 整体搬走需要先决定「`%!state` / `@!decls` 等私有状态要不要成为公开 API，或改成闭包宿主传给协作者对象」。那是独立决策，留给后续版本（ADR-0060 §7 已列出下一个簇与阻塞点）。
+
+## 3.80 Session 拆分（第二步）：诊断 / 渲染簇 role（V-351，0.147.0 / ADR-0061）
+
+§3.79 之后 `Session.rakumod` 仍有 4,035 行。本条把诊断 / 渲染这一族搬成第三个 role：**4,035 → 3,630 行**（93 insertions / 498 deletions），新文件 `Diagnostics.rakumod` **436 行**。
+
+### 3.80.1 文件划分
+
+| 文件 | 角色 | 内容 |
+|---|---|---|
+| `lib/Rakuish/REPL/Session/Diagnostics.rakumod` | `unit role Rakuish::REPL::Session::Diagnostics` | 诊断 / 渲染层，17 个方法 |
+| `lib/Rakuish/REPL/Session.rakumod` | `unit class ... does ...Commands does ...Config does ...Diagnostics` | 其余（求值、状态、快照、渲染、补全、按键） |
+
+搬走的 7 条命令：`!cmd-explore` / `!cmd-perf` / `!cmd-tb` / `!cmd-audit` / `!cmd-log` / `!cmd-hint` / `!cmd-who`；
+随行的 10 个辅助：`perf-report` / `!render-trace` / `collect-traceback` / `!source-line` / `log-line` / `hint-text` / `next-hint` / `!sigil-rank` / `!value-type` / `!value-size`。
+
+`use` 三条写在 `unit` 之前；`META6.json` provides 49 → 50。
+
+### 3.80.2 状态暴露与访问器（§3.79.2 规则的第一次实战）
+
+- 诊断簇要用 `@.decls` / `@.out` / `@.cells` / `%.hinted` / `%.state` / `@.perf-hist` / `@.history` / `$.bt` / `$.audit` / `$.sys` / `$.shell` / `$.commands` / `$.live-out` / 日志四属性。0.147.0 把仍是私有的 8 个（`@!decls` / `@!out` / `@!cells` / `%!hinted` 与 `$!log-on` / `$!log-path` / `$!log-seq` / `@!log-lines`）改成 `has` 公开属性并全文改写引用；顺带公开 `$.expanding` / `$.skip-cell`（不在本簇，属预备）。
+- `$!last-error` / `$!last-error-text` **不公开**：tb / traceback 改调既有公开方法 `self.last-error` / `self.last-error-text`。
+- 三条历史日志访问器只留一条：`log-active` 留在 Session（`method log-active(--> Bool) { $!log-on }`，名字与属性 `log-on` 不同，无冲突）；`log-path` / `log-lines` **删掉手写方法**，由 `has Str $.log-path is rw` / `has @.log-lines is rw` 的属性访问器承担读写。
+
+### 3.80.3 两个访问器陷阱（**硬约束**）
+
+1. **自递归**：`method log-path(--> Str) { $.log-path }` 里 `$.x` 是方法调用而非属性读取，方法调自己 → 递归到内存耗尽，MoarVM 报 `Memory allocation failed; could not allocate 131072 bytes`（不是 "too much recursion"）。
+2. **只读方法遮蔽写访问器**：手写只读 `log-path` 后，role 里 `$.log-path = $path` → `Cannot modify an immutable Str ()`；方法体改 `$!log-path` 也不行，role 读不到类的私有属性。
+
+规则：**不要给 `is rw` 公开属性手写同名只读访问器**；需要只读别名时另起名字（`log-active` ↔ `log-on`）。
+
+### 3.80.4 结构不变量（`t/85-diagnostics-split.t`，50 条）
+
+1. 四个文件都在；三个 role 的 `unit role` 头正确；Session 的三条 `does` 与三条 `use` 都在。
+2. **反方向**：7 条命令不在 Session；10 个辅助不在 Session 而在 Diagnostics；`log-active` 留在 Session 且不在 role；`log-path` 没有手写方法。
+3. 规模上限 `cmp-ok $sess-lines, '<', 3700`（比现在的 3,630 宽松，比拆分前的 4,035 紧）。
+4. `META6.json` provides 50 条且有 Diagnostics 条目。
+5. 运行时：`who` / `perf` / `tb` / `log` / `hint` 可用，无异常时 `collect-traceback` 返回空 —— 证明 role 真的读到了公开状态。
+
+### 3.80.5 本版不做
+
+`!cmd-rerun` / `!cmd-cells` / vi / 求值核心仍留 Session；下一个候选簇与阻塞点见 ADR-0061 §7。唯一可观察差异：`log-lines` 返回活 Array 而非 List 拷贝（无代码/测试依赖旧形状）。
 
 ## 4. Sys API（V-20x）
 

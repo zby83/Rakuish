@@ -1,8 +1,10 @@
 use Rakuish::REPL::Session::Commands;   # 0.146.0：会话命令层（ADR-0060 / V-350）
 use Rakuish::REPL::Session::Config;     # 0.146.0：配置 / 别名 / 选项 / hook 层
+use Rakuish::REPL::Session::Diagnostics; # 0.147.0：诊断 / 渲染层（ADR-0061 / V-351）
 
 unit class Rakuish::REPL::Session does Rakuish::REPL::Session::Commands
-                                  does Rakuish::REPL::Session::Config;
+                                  does Rakuish::REPL::Session::Config
+                                  does Rakuish::REPL::Session::Diagnostics;
 
 # Rakuish::REPL::Session —— API v3 的会话与求值器（ADR-0001 §2.3 / 设计 §5）。
 #
@@ -246,7 +248,7 @@ has Bool $.strict is rw = False;   # set -e 等价：失败格请求退出
 # 捕获模式下已经 say 的内容会**随缓冲区一起丢**（实测：MAIN 里先打印再
 # exit，用户什么都看不到）。REPL 仍捕获（Out[n] / `_` 靠它）。
 has Bool $!code-stream = False;
-has Bool $!expanding = False;      # 防历史替换递归
+has Bool $.expanding is rw = False;      # 防历史替换递归
 # 0.77.0 / ADR-0015 §3：输入序与格号分离。
 #   · $!index  = 格号（成功求值/执行的格），`Out[n]` 与 perf 用它；
 #   · @!history = 输入序，`history` 显示与 `!n` / `!!` 的编号用它。
@@ -258,10 +260,10 @@ has Bool $!skip-record = False;    # `!!` 的外层不重复记（内层已记�
 
 # 0.75.0 / ADR-0012 §5：会话日志。状态只在内存，落盘一律经 Sys（V-125），
 # 不能照抄 !save-config 的裸 .spurt —— 那是配置文件的既有例外。
-has Bool $!log-on = False;
-has Str  $!log-path = '';
-has Int  $!log-seq = 0;
-has @!log-lines;
+has Bool $.log-on is rw = False;
+has Str  $.log-path is rw = '';
+has Int  $.log-seq is rw = 0;
+has @.log-lines is rw;
 
 # 0.124.0 / ADR-0048 P1：`display()` 的两条路。
 #   · want-display 为真（notebook）：把展示收集进 @!displays，随结果帧交给前端；
@@ -274,7 +276,7 @@ has @!displays;
 has Str $.accum is rw = '';      # 兼容旧字段；不再用于整份重 EVAL
 has Int $.shown is rw = 0;       # 已展示过的 stdout 长度（当前格）
 has %.state;                    # 跨格持久化的顶层 my/our/state 变量
-has @!decls;                    # 跨格持久化的纯 sub/class/use 声明
+has @.decls is rw;                    # 跨格持久化的纯 sub/class/use 声明
 has %!type-cache;               # 0.107.0：补全时按名字解析出的类型对象
 # 0.131.0 / §4.9l：上一格实际生成了多少条 `my $x := %STATE<...>` 别名。
 # 只为「本格真的可能用到」的会话变量生成（见 !eval-raku）——长会话里
@@ -285,7 +287,7 @@ has Int $.prelude-aliases is rw = 0;
 has Int $.prelude-decls is rw = 0;
 
 # ── 会话快照（0.84.0 / ADR-0022）──────────────────────────────────────
-# 每格成功后把 `%!state` + `@!decls` 写到磁盘，崩溃重启时可以重放。
+# 每格成功后把 `%!state` + `@.decls` 写到磁盘，崩溃重启时可以重放。
 # 快照只存**声明 + 纯值**：语句格不重放（`write` / `! rm` 幂等性不成立）。
 has Str  $.snapshot-path is rw = '';
 has Bool $.snapshot-on   is rw = True;
@@ -293,15 +295,15 @@ has Str  $.store-path is rw = '';  # 空串 = 走 Rakuish::Store::store-path
 has      %!restored;            # 最近一次恢复的摘要（给前端展示）
 has      @!restore-failed;      # 恢复失败的变量名
 has @!pending;                  # 多行续行缓冲
-has @!out;                      # 成功结果历史；Out[1] 是第一个成功格
-# 0.115.0 / V-307：格记录（cell record）。与 @!out / @!history 的区别是
+has @.out is rw;                      # 成功结果历史；Out[1] 是第一个成功格
+# 0.115.0 / V-307：格记录（cell record）。与 @.out / @!history 的区别是
 # **一格一条**，带输入、渲染文本、成败与耗时 —— 导出时才有东西可写。
-has @!cells;
+has @.cells is rw;
 has Int $!cell-seq = 0;
 # `export` 自己不进格记录：否则每导出一次就多一格，继续导出时把上一次的
 # `export ...` 也写进文件（自指），而且 count 与用户看到的格数永远差 1。
-has Bool $!skip-cell = False;
-has %!hinted;                   # hints 去重：同一首词只提示一次
+has Bool $.skip-cell is rw = False;
+has %.hinted;                   # hints 去重：同一首词只提示一次
 # 0.112.0：审计账本由 Kernel 注入（同一实例）。独立 Session（测试 / 工具）
 # 默认有一本纯内存账，命令可用但查不到别的进程的记录。
 has $.audit is rw = Rakuish::Audit.new;
@@ -340,46 +342,10 @@ submethod TWEAK() {
 #    lib/Rakuish/REPL/Session/Config.rakumod（0.146.0 / ADR-0060）────────
 # 那一组方法的 `!` 私有方法在这里照样可调用（role 已组合进本类），
 # 差别只是实现搬到了另一个文件。
-
-method !cmd-explore(Str $raw --> Result) {
-    my Str $arg = $raw.trim.substr(7).trim;
-    my $value;
-    if $arg.chars {
-        my $path = try { $!sys.resolve($arg) };
-        return Result.new(:!ok, :code(1), :op<explore>,
-                          :err("路径不存在: {$arg}")) unless $path.defined;
-        my $loaded = try {
-            $path.d
-                ?? $!sys.ls-table($arg)
-                !! Rakuish::Data::open-data($!sys, $arg)
-        };
-        return Result.new(:!ok, :code(1), :op<explore>,
-                          :err($!.message)) unless $loaded.defined;
-        $value = $loaded;
-    }
-    else {
-        $value = @!out.elems ?? @!out[*-1] !! Nil;
-        return Result.new(:!ok, :code(1), :op<explore>,
-                          :err('没有可探索的上一格结果')) unless $value.defined;
-    }
-
-    $value = Rakuish::Data::tableify($value)
-        if $value ~~ Hash | Positional && $value !~~ Rakuish::Data::Table;
-    return Result.new(:!ok, :code(1), :op<explore>,
-                      :err('explore 需要 Table / 可表格化的数据'))
-        unless $value ~~ Rakuish::Data::Table | Str;
-
-    # 每页行数按终端高度算（留 2 行给提示符与 "-- more --"）。
-    # 高度未知时退回 Pager 的默认 20 —— 这就是 height 的执行点，
-    # 没有它 `height` 只是一个被存起来的数字（V-211 的同一把尺子）。
-    my $pager = Rakuish::Data::Pager.new(:page-size(self.pager-page-size));
-    # 这里要的是 live-out 而不是 tty：分页要往**真 stdout** 写、再读**真 stdin**。
-    my Bool $tty = $!live-out;
-    $tty = False if (%*ENV<RAKUISH_PAGER> // '') eq 'never';
-    my Str $text = $pager.page($value, :interactive($tty));
-    Result.new(:ok, :op<explore>, :value($value),
-               :out($tty ?? '' !! $text));
-}
+#
+# ── 诊断 / 渲染（explore / perf / tb / audit / log / hint / who）见
+#    lib/Rakuish/REPL/Session/Diagnostics.rakumod（0.147.0 / ADR-0061）──
+# 同上：role 里的方法调本类的 `!` 私有辅助也是按名查的，不需要再搬。
 
 # ── `!` 的 argv 分词：只处理空格与引号，其余元字符原样当参数 ──────────
 # 不做 $VAR / * / ? / > / && / ; / heredoc / 命令替换。
@@ -720,7 +686,7 @@ method !init-snapshot(--> Nil) {
 method save-snapshot(--> Nil) {
     return unless $!snapshot-on && $!snapshot-path.chars;
     my %snap = Rakuish::Snapshot::capture(
-        %!state, @!decls,
+        %!state, @.decls,
         :cwd($!sys.cwd.Str),
         :session('local'),
         :rakuish(($?DISTRIBUTION.meta<version> // '').Str),
@@ -745,7 +711,7 @@ method restore-snapshot(%snap --> Hash) {
         my Str $src = (%d<src> // '').Str;
         next unless $src.chars;
         @srcs.push($src);
-        @!decls.push(%(
+        @.decls.push(%(
             key       => (%d<key>  // '').Str,
             src       => $src,
             name      => (%d<name> // '').Str,
@@ -875,7 +841,7 @@ method !pure-decl(Str $src --> Hash) {
     }
 
     # 0.114.0：`our sub f {}` 也是顶层声明，但旧正则只认 `my`，于是它既
-    # 进不了 @!decls（下一格看不见），又因为缺 `;` 连编译都过不去。
+    # 进不了 @.decls（下一格看不见），又因为缺 `;` 连编译都过不去。
     # 0.125.0：扩展到 constant / enum / subset（S2c）。sub/class/role/grammar
     # 路径保持不变（要求纯声明格）；新类型允许混合格 — 截断到结束位置存。
     my $m = $t ~~ /^ [ ['my'|'our'] \s+ ]? [multi \s+]* (sub|class|role|grammar|constant|enum|subset) \s+ (\S+) /;
@@ -1097,8 +1063,8 @@ method !remember(Result $r --> Nil) {
     # 0.124.0 / ADR-0048：`display($v)` 返回哨兵 —— 它已经自己输出过内容，
     # 不能顶掉 `_`（与 V-321 内省同一条原则）。
     return if $r.value ~~ Rakuish::Display::Shown;
-    @!out.push($r.value);
-    @!out.shift while @!out.elems > 1000;
+    @.out.push($r.value);
+    @.out.shift while @.out.elems > 1000;
     Nil
 }
 
@@ -1114,23 +1080,23 @@ method !eval-raku(Str $src --> Result) {
     #   · class / role / grammar：直接原位替换缓存，当前 cell 只引用类型名。
     #     否则重定义被继承的类型时，依赖它的声明会排在它前面（编译失败）。
     my Int $slot = -1;
-    my @saved-decls = @!decls.List;
+    my @saved-decls = @.decls.List;
     # 0.106.2：混着其它语句的 cell（`use X; say 1`）不算纯声明格，
     # 但里面的顶层 `use` 必须留下 —— 它只是加载 + 导入，重放无副作用。
     my @uses = self!collect-uses($cell-code);
     for @uses -> $u {
-        next if @!decls.first({ .<key> eq $u<key> });
-        @!decls.push($u);
+        next if @.decls.first({ .<key> eq $u<key> });
+        @.decls.push($u);
     }
     if %decl<key> {
-        $slot = @!decls.first({ .<key> eq %decl<key> }, :k) // -1;
+        $slot = @.decls.first({ .<key> eq %decl<key> }, :k) // -1;
         if $is-type {
-            if $slot >= 0 { @!decls[$slot] = %decl }
-            else          { @!decls.push(%decl) }
+            if $slot >= 0 { @.decls[$slot] = %decl }
+            else          { @.decls.push(%decl) }
             $cell-code = %decl<name>;
         }
         elsif $slot >= 0 {
-            @!decls = @!decls.grep({ .<key> ne %decl<key> }).List;
+            @.decls = @.decls.grep({ .<key> ne %decl<key> }).List;
         }
     }
 
@@ -1165,9 +1131,9 @@ method !eval-raku(Str $src --> Result) {
     # 旧对象的方法跨 EVAL 仍可调用（方法在编译期已绑定，实测），所以值不需要
     # 靠「重放它的类」才能用；只有源码里点了类型名才需要重放。
     my constant ALWAYS-REPLAY = ('use', 'enum');
-    my %name-idx;                       # 声明名 => @!decls 序号
+    my %name-idx;                       # 声明名 => @.decls 序号
     my %keep;                           # 序号 => 无条件重放
-    for @!decls.kv -> $i, %d {
+    for @.decls.kv -> $i, %d {
         my Str $key  = (%d<key> // '').Str;
         my Str $kind = $key.split(':')[0];
         my Str $name = (%d<name> // '').Str;
@@ -1199,7 +1165,7 @@ method !eval-raku(Str $src --> Result) {
         next if %picked{$i}:exists;
         next if %keep{$i}:exists;
         %picked{$i} = True;
-        my Str $d-src = (@!decls[$i]<src> // '').Str;
+        my Str $d-src = (@.decls[$i]<src> // '').Str;
         for prelude-tokens($d-src).keys -> $t {
             my Str $bare = $t ~~ /^ <[$@%&]> / ?? $t.substr(1) !! $t;
             for $bare, $t -> $cand {
@@ -1208,8 +1174,8 @@ method !eval-raku(Str $src --> Result) {
         }
     }
 
-    my @kept-idx = @!decls.keys.grep({ %keep{$_} || %picked{$_} });
-    my @kept-src = @kept-idx.map({ (@!decls[$_]<src> // '').Str });
+    my @kept-idx = @.decls.keys.grep({ %keep{$_} || %picked{$_} });
+    my @kept-src = @kept-idx.map({ (@.decls[$_]<src> // '').Str });
 
     my Str $reach-src = $cell-code;
     $reach-src ~= "\n" ~ @kept-src.join("\n") if @kept-src.elems;
@@ -1225,7 +1191,7 @@ method !eval-raku(Str $src --> Result) {
     $!prelude-aliases = $alias-count;
     $!prelude-decls   = @kept-idx.elems;
     for @kept-idx -> $i {
-        my Str $s = (@!decls[$i]<src> // '').Str;
+        my Str $s = (@.decls[$i]<src> // '').Str;
         # 0.132.1 / V-334：旧快照里可能存着「裸声明」的 src（当时扫描器只把
         # class/role/grammar 改成 `my`，enum/subset 漏了）。重放前统一补 `my`：
         # 否则它会装进 GLOBAL，第二格起整场会话 Redeclaration。
@@ -1249,8 +1215,8 @@ method !eval-raku(Str $src --> Result) {
     my $value;
     my Str $err = '';
     my Bool $ok = True;
-    my $last = @!out.elems ?? @!out[*-1] !! Any;
-    my @out  = (Any, |@!out);
+    my $last = @.out.elems ?? @.out[*-1] !! Any;
+    my @out  = (Any, |@.out);
 
     {
         # 部分编译期异常（典型：跨格引用未声明类型）的 .message / .gist
@@ -1338,11 +1304,11 @@ method !eval-raku(Str $src --> Result) {
         # 新的 use 可能带来新类型；类型补全缓存整块作废（重建一次约 4ms）。
         %!type-cache = %() if @uses.elems;
         if %decl<key> && !$is-type {
-            if $slot >= 0 && $slot <= @!decls.elems {
-                @!decls.splice($slot, 0, %decl);
+            if $slot >= 0 && $slot <= @.decls.elems {
+                @.decls.splice($slot, 0, %decl);
             }
             else {
-                @!decls.push(%decl);
+                @.decls.push(%decl);
             }
         }
         $!accum = $src;
@@ -1359,7 +1325,7 @@ method !eval-raku(Str $src --> Result) {
     }
     else {
         # 声明格求值失败时回滚，不能把上一格可用的旧声明弄丢。
-        @!decls = @saved-decls.List if %decl<key>;
+        @.decls = @saved-decls.List if %decl<key>;
     }
     # 0.123.0 / V-320：声明格的值（`sub` 对象 / `use` 的返回值）不是结果，
     # 不进 `_` / `Out[n]`，也不渲染 —— 与 IPython 的 `def` 一致。
@@ -1491,7 +1457,7 @@ method run-rc(Str $src, Str :$label = 'rc' --> Hash) {
 # rc 里的命令不该占用 Out[n] / history / perf：它们不是用户敲的格。
 method !reset-counters(--> Nil) {
     $!index = 0;
-    @!out = ();
+    @.out = ();
     @!history = ();
     @!perf-hist = ();
     $!exit-requested = False;
@@ -1542,7 +1508,7 @@ method !finish(Str $line, Result $r --> Nil) {
     # 0.115.0 / V-307：格记录在同一处落账。渲染文本要等前端算完才有，
     # 所以这里只记「引擎知道的部分」，`log-line` 再补 rendered。
     ++$!cell-seq;
-    @!cells.push(%(
+    @.cells.push(%(
         seq   => $!cell-seq,
         index => $!index,
         input => $input,
@@ -1551,11 +1517,11 @@ method !finish(Str $line, Result $r --> Nil) {
         code  => $r.code,
         ms    => $r.elapsed.defined ?? ($r.elapsed.Num * 1000).Int !! 0,
     ));
-    @!cells.shift while @!cells.elems > 500;
-    if $!skip-cell {
-        @!cells.pop;
+    @.cells.shift while @.cells.elems > 500;
+    if $.skip-cell {
+        @.cells.pop;
         $!cell-seq--;
-        $!skip-cell = False;
+        $.skip-cell = False;
     }
 }
 
@@ -1641,7 +1607,7 @@ method !eval-line-body(Str $line --> Result) {
     }
 
     # 0.108.0 / V-299：会话状态总览与重跑（IPython 的 who / whos / %rerun）。
-    # 三个都是**纯会话数据**：读 %!state / @!decls / @!history，不 EVAL。
+    # 三个都是**纯会话数据**：读 %!state / @.decls / @!history，不 EVAL。
     if $t.trim eq 'who' || $t.trim.starts-with('who ') {
         return self!cmd-who($t);
     }
@@ -1711,7 +1677,7 @@ method !eval-line-body(Str $line --> Result) {
     # 历史替换只认整行 !! / !$ / !n；`!cmd` 仍是外部命令。
     # `set +o histexpand` 关闭后，`!!` 会落回外部命令（不存在 → 127），
     # 这是显式选项，不是静默退化。
-    if !$!expanding && $!histexpand
+    if !$.expanding && $!histexpand
        && $t.trim ~~ /^ '!' ('!' | '$' | '-'? \d+) $/ {
         return Result.new(:!ok, :code(127), :op<history>,
                           :err('历史为空')) unless @!history.elems;
@@ -1733,9 +1699,9 @@ method !eval-line-body(Str $line --> Result) {
         }
         return Result.new(:!ok, :code(127), :op<history>,
                           :err("历史项为空: {$spec}")) unless $expanded.chars;
-        $!expanding = True;
+        $.expanding = True;
         my $r = self.eval-line($expanded);
-        $!expanding = False;
+        $.expanding = False;
         # 内层已经把**展开后的真实命令**记进 history；`!!` 这一行本身不再记，
         # 否则用户敲一次 `!!`，history 里会多出一条不存在的命令。
         $!skip-record = True;
@@ -2450,63 +2416,20 @@ method render(Result $r --> Str) {
 # ── 计时：入口对每一格统一写入，perf 命令读 ─────────────────────────
 # 这是「%time 的 Raku 原生替代」的一半：不用文本魔法，耗时是会话数据，
 # 既能显示在 prompt 上，也能作为值查（repl.perf-hist）。
+# 读取侧（perf-report / !cmd-perf）在 Diagnostics.rakumod。
 method note-timing(Duration $d, Str $src, Bool $ok = True --> Nil) {
     if $!perf {
         @!perf-hist.push([$!index, ($d.Num * 1000).Int, $src.substr(0, 60), $ok]);
     }
 }
 
-method perf-report(Int :$limit = 10 --> Str) {
-    return '还没有计时记录。' unless @!perf-hist.elems;
-    my @rows = @!perf-hist.tail($limit max 1);
-    my @lines;
-    for @rows -> $row {
-        my ($idx, $ms, $src, $ok) = @$row;
-        my Str $text = $src.subst(:g, "\n", ' ');
-        $text = $text.substr(0, 42) ~ '...' if $text.chars > 43;
-        my Str $flag = $ok ?? 'ok' !! 'ERR';
-        @lines.push(sprintf('#%-4d %8d ms  %-3s %s', $idx, $ms, $flag, $text));
-    }
-    my @all = @!perf-hist.map({ .[1] });
-    my Str $avg = @all.elems ?? sprintf('%.1f', @all.sum / @all.elems) !! '0';
-    my Int  $max = @all.elems ?? @all.max !! 0;
-    @lines.push("共 {@!perf-hist.elems} 格 · 平均 {$avg} ms · 最慢 {$max} ms");
-    @lines.join("\n")
-}
-
-method !cmd-perf(Str $raw --> Result) {
-    my @args = $raw.trim.split(/\s+/).skip(1);
-    if @args.grep({ .Str eq '--help' || .Str eq '-?' }).elems {
-        return Result.new(:ok, :op<help>, :value('perf'),
-                          :out($!shell.usage('perf')));
-    }
-    my Int $n = @args.elems ?? ((try { @args[0].Int }) // 10) !! 10;
-    $n = 1   if $n < 1;
-    $n = 200 if $n > 200;
-    Result.new(:ok, :op<perf>, :value(@!perf-hist.List),
-               :out(self.perf-report(:limit($n))))
-}
-
-# ── 0.132.0 / §4.9i：post-mortem lite（tb / debug / backtrace）──────────
-# 只回放**上一格失败**的异常：异常族、消息、backtrace 帧与源码行。
-# 刻意不做帧内求值：Raku 的 EVAL 没有可持久化的调试帧，假装能 pdb-next
-# 才是撒谎。IPython 的 `%tb` 就是这个层次。
-method !cmd-tb(Str $raw --> Result) {
-    my Str $cmd = $raw.trim;
-    my Str $usage = $!shell.usage($cmd);
-    my Str $text;
-    if !$!bt {
-        $text = '异常回放已关闭（repl.bt = False）；打开后下一格失败才会记录。';
-    }
-    elsif !$!last-error.defined {
-        $text = '还没有异常可回放：先让一格求值失败。';
-    }
-    else {
-        $text = self!render-trace;
-    }
-    $text ~= "\n\n" ~ $usage if $cmd eq 'debug';
-    Result.new(:ok, :op<tb>, :value($text), :out($text));
-}
+# ── 会话日志的公开读法留在本类（ADR-0061 §2.2）────────────────────────
+# `has $.log-path is rw` / `has @.log-lines is rw` 自带同名读写访问器，
+# 不能再手写覆盖：手写版是只读的，role 里 `$.log-path = $path` 会报
+# "Cannot modify an immutable Str"；而方法体若写 `$.log-path` 又会查回
+# 自己形成自递归（症状是 MoarVM panic: Memory allocation failed）。
+# 只有 `log-active` 是独立名字（属性叫 log-on），必须留下。
+method log-active(--> Bool) { $!log-on }
 
 # ── errors / question / describe / plugin 等命令见
 #    lib/Rakuish/REPL/Session/Commands.rakumod（0.146.0 / ADR-0060）────────
@@ -2523,337 +2446,9 @@ sub prefix-start(Str $line, Int $pos --> Int) {
     $s + 1;
 }
 
-method !render-trace(--> Str) {
-    my @lines = self.collect-traceback;
-    @lines.join("\n");
-}
-
-# 0.132.0 / P2.5：返回帧列表（Jupyter error.traceback 要的形状）。
-# 与 !render-trace 共享同一套帧过滤/源码行逻辑，只是返回数组不 join。
-# Server 侧需要调它，所以是 public 方法。
-method collect-traceback(--> List) {
-    my $ex = $!last-error;
-    return () unless $ex.defined;
-    my @lines;
-    @lines.push("异常: {$ex.^name}");
-    if $!last-error-text.chars && $!last-error-text ne $ex.^name {
-        @lines.push("消息: {$!last-error-text}");
-    }
-    my $bt = try { $ex.backtrace };
-    my @frames = $bt.defined ?? $bt.list.List !! ();
-    my Int $shown = 0;
-    my %src-cache;
-    for @frames -> $f {
-        next if (try { $f.is-hidden }) // False;
-        my Str $file = (try { $f.file } // '').Str;
-        next if $file.starts-with('SETTING::');
-        last if $shown >= 12;
-        $shown++;
-        my Str $sub  = (try { $f.subname } // '').Str;
-        my Int $line = (try { $f.line } // 0).Int;
-        my Str $loc = $file.chars
-            ?? ($line > 0 ?? "{$file}:{$line}" !! $file)
-            !! ($line > 0 ?? "行 {$line}" !! '?');
-        @lines.push($sub.chars ?? "  at {$sub} ({$loc})" !! "  at {$loc}");
-        my Str $src = self!source-line($file, $line, %src-cache);
-        @lines.push("     {$src}") if $src.chars;
-    }
-    @lines.push('  （没有可显示的帧）') unless $shown;
-    @lines.List;
-}
-
-# 帧的源码行：只读本地真实文件，读不到就静默跳过（EVAL 帧的 file 是伪路径）。
-method !source-line(Str $file, Int $line, %cache --> Str) {
-    return '' unless $file.chars && $line > 0;
-    my $cached = %cache{$file};
-    unless $cached.defined {
-        my $io = $file.IO;
-        $cached = $io.e && $io.f && $io.s < 2_000_000
-            ?? ((try { $io.lines.List }) // False)
-            !! False;
-        %cache{$file} = $cached;
-    }
-    return '' unless $cached && $cached.elems >= $line;
-    my Str $s = $cached[$line - 1].trim;
-    $s.chars > 160 ?? $s.substr(0, 157) ~ '...' !! $s;
-}
-
-# ── 0.75.0 / ADR-0012 §5：会话日志 ─────────────────────────────────
-method log-active(--> Bool) { $!log-on }
-method log-path(--> Str)    { $!log-path }
-method log-lines(--> List)  { @!log-lines.List }
-
-# 入口主循环每格调一次：那是唯一同时拿得到「输入行 + Result + 渲染文本」的地方。
-# Session.render 在 TTY 下会加 ANSI，日志必须纯文本，所以先剥掉 SGR 序列。
-method log-line(Str $line, Result $r, Str $rendered --> Nil) {
-    # 0.115.0：格记录要的是「终端看到的东西」，与日志开关无关。
-    if @!cells.elems {
-        @!cells[*-1]<rendered> = $rendered.subst(/ \e \[ <[0..9;]>* m /, :g, '');
-    }
-    return unless $!log-on;
-    my Str $plain = $rendered.subst(/ \e \[ <[0..9;]>* m /, :g, '');
-    ++$!log-seq;
-    my Str $mark = $r.ok ?? '=' !! '!';
-    my Str $entry = "[{$!log-seq}] > $line\n[{$!log-seq}] $mark $plain";
-    @!log-lines.push($entry);
-    if $!log-path.chars {
-        try { $!sys.append($!log-path, $entry ~ "\n") };
-    }
-}
-
-# 0.112.0 / V-303：按来源分账。和 `log` 的区别是这里查结构化审计记录，
-# 不是给人看的会话抄本；账本可能跨进程，所以走 Audit.by-origin / origin-summary。
-method !cmd-audit(Str $raw --> Result) {
-    my @args = $raw.trim.split(/\s+/).skip(1);
-    if @args.grep({ .Str eq '--help' || .Str eq '-?' }).elems {
-        return Result.new(:ok, :op<help>, :value('audit'),
-                          :out($!shell.usage('audit')));
-    }
-    my $audit = $!audit;
-    unless $audit.defined {
-        return Result.new(:!ok, :code(1), :op<audit>,
-                          :err('本会话没有审计账本（Kernel 未注入）'));
-    }
-
-    my Str $arg = @args.elems ?? @args[0].Str !! '';
-    my Bool $flag = $arg.starts-with('--origin');
-    if $flag && @args.elems < 2 {
-        return Result.new(:!ok, :code(2), :op<audit>,
-                          :err('用法: audit --origin ORIGIN'));
-    }
-    my Str $origin = $flag ?? @args[1].Str
-                   !! ($arg eq 'summary' ?? '' !! $arg);
-
-    unless $origin.chars {
-        my %s = $audit.origin-summary;
-        my Str $out = '（审计账本为空）';
-        if %s.elems {
-            my @rows = %s.keys.sort.map(-> Str $o {
-                my %v = %s{$o};
-                sprintf '%-8s %5d %4d %6d', $o, %v<total>, %v<ok>, %v<failed>;
-            });
-            $out = ("origin     total   ok  failed",
-                    '-------  ------  --  ------', |@rows).join("\n");
-        }
-        return Result.new(:ok, :op<audit>, :value(%s), :out($out));
-    }
-
-    my @rows = $audit.by-origin($origin);
-    unless @rows.elems {
-        return Result.new(:ok, :op<audit>, :value([].List),
-                          :out("origin={$origin} 没有记录"));
-    }
-    my @lines = "origin={$origin}（{@rows.elems} 条）";
-    for @rows -> %e {
-        my Str $detail = (%e<detail> // '').Str;
-        $detail = $detail.substr(0, 37) ~ '…' if $detail.chars > 38;
-        @lines.push(sprintf '%4s  %-19s %-10s %-2s %3s  %s',
-            %e<seq> // '?', (%e<ts> // '').Str.substr(0, 19),
-            (%e<op> // '').Str, ?%e<ok> ?? 'ok' !! 'NO',
-            (%e<code> // '?').Str, $detail);
-    }
-    Result.new(:ok, :op<audit>, :value(@rows.List), :out(@lines.join("\n")));
-}
-
-method !cmd-log(Str $raw --> Result) {
-    my @args = $raw.trim.split(/\s+/).skip(1);
-    if @args.grep({ .Str eq '--help' || .Str eq '-?' }).elems {
-        return Result.new(:ok, :op<help>, :value('log'),
-                          :out($!shell.usage('log')));
-    }
-    my Str $sub = @args.elems ?? @args[0].Str !! 'status';
-    given $sub {
-        when 'start' {
-            if @args.elems > 2 {
-                return Result.new(:!ok, :code(2), :op<log>,
-                                  :err('用法: log start [路径]'));
-            }
-            my Str $path = @args.elems == 2
-                ?? @args[1].Str
-                !! ((try { $*HOME.add('.rakuish-session.log').Str })
-                    // '.rakuish-session.log');
-            my $resolved = try { $!sys.resolve($path) };
-            unless $resolved.defined {
-                return Result.new(:!ok, :code(1), :op<log>,
-                                  :err("路径不可用: $path"));
-            }
-            my Str $header = '# Rakuish 会话日志 · ' ~ DateTime.now.Str ~ "\n";
-            my $w = try { $!sys.write($path, $header, :mkdir) };
-            unless $w.defined {
-                return Result.new(:!ok, :code(1), :op<log>,
-                                  :err("无法写日志: $path"));
-            }
-            $!log-on = True;
-            $!log-path = $path;
-            $!log-seq = 0;
-            @!log-lines = ();
-            return Result.new(:ok, :op<log>, :value($path),
-                              :out("日志已开启: $path"));
-        }
-        when 'stop' {
-            if @args.elems > 1 {
-                return Result.new(:!ok, :code(2), :op<log>,
-                                  :err('用法: log stop'));
-            }
-            $!log-on = False;
-            my Int $n = @!log-lines.elems;
-            my Str $where = $!log-path.chars ?? "（$!log-path）" !! '';
-            return Result.new(:ok, :op<log>, :value($n),
-                              :out("日志已关闭；共 $n 格$where"));
-        }
-        when 'show' {
-            if @args.elems > 1 {
-                return Result.new(:!ok, :code(2), :op<log>,
-                                  :err('用法: log show'));
-            }
-            my Str $text = @!log-lines.elems
-                ?? @!log-lines.join("\n") !! '（没有记录）';
-            return Result.new(:ok, :op<log>, :value(@!log-lines.List),
-                              :out($text));
-        }
-        when 'status' {
-            my Str $state = $!log-on
-                ?? "日志开启：$!log-path（" ~ @!log-lines.elems ~ ' 格）'
-                !! '日志未开启（log start [路径]）';
-            return Result.new(:ok, :op<log>, :value($!log-on), :out($state));
-        }
-        default {
-            return Result.new(:!ok, :code(2), :op<log>,
-                              :err('用法: log [start [路径]|stop|show]'));
-        }
-    }
-}
-
 # ── 0.66：Vi/Helix 状态、hints、插件（ADR-0003）─────────────────────
 method vi(--> ViState)   { vi-state() }
 method vi-keys(--> Hash) { vi-actions() }
-
-method hint-text(Str $line = '' --> Str) {
-    my Str $t = $line.chars ?? $line
-              !! (@!history.elems ?? @!history[*-1] !! '');
-    hint-for($t, :shell($!shell), :registry($!commands))
-}
-
-# 入口每格调用：失败优先给下一步建议；成功时给一次性的命令用法提示。
-method next-hint(Str $line, Result $r --> Str) {
-    unless $r.ok {
-        my Str $advice = result-hint($r, $line);
-        return $advice if $advice.chars;
-    }
-    my Str $ctx = hint-for($line, :shell($!shell), :registry($!commands));
-    return '' unless $ctx.chars;
-    my Str $key = $line.trim.words[0] // '';
-    return '' if %!hinted{$key}:exists;
-    %!hinted{$key} = True;
-    $ctx
-}
-
-method !cmd-hint(Str $raw --> Result) {
-    my @p = $raw.trim.split(/\s+/, 2);
-    my Str $h = self.hint-text(@p[1] // '');
-    Result.new(:ok, :op<hint>, :value($h),
-               :out($h.chars ?? $h !! '（该输入没有上下文提示）'))
-}
-
-# ── who / whos / rerun / `名字?`（0.108.0 / V-299）──────────────────────
-# 数据源只有三处：%!state（变量）、@!decls（sub/class/use）、@!history（输入序）。
-# 这一层不 EVAL、不碰 Sys —— 与 history / perf 同级，属于会话自省。
-# 显示只用「名字（ASCII）+ 类型（ASCII）+ 大小（可能在行尾）」三列，
-# 不对齐 CJK 表头：宽字符按 chars 算宽度必然错位，宁可不做那半列。
-method !sigil-rank(Str $name --> Int) {
-    given $name.substr(0, 1) {
-        when '$' { 0 }
-        when '@' { 1 }
-        when '%' { 2 }
-        default  { 3 }
-    }
-}
-
-method !value-type($v --> Str) {
-    # 类型对象本身 `.defined` 为假，但类型名仍是有效信息，不能丢。
-    my $t = try { $v.WHAT.^name };
-    my Str $name = ($t.defined ?? $t.Str !! 'Any');
-    $v.defined ?? $name !! $name ~ '（未赋值）';
-}
-
-method !value-size($v --> Str) {
-    return '—' unless $v.defined;
-    # `elems` 不是所有类型都有；一个怪对象不该让 whos 整条崩掉。
-    my $s = try {
-        if    $v ~~ Str         { "{$v.chars} 字符" }
-        elsif $v ~~ Associative { "{$v.elems} 键" }
-        elsif $v ~~ Positional  { "{$v.elems} 项" }
-        else                    { '—' }
-    };
-    ($s.defined ?? $s.Str !! '—');
-}
-
-method !cmd-who(Str $raw --> Result) {
-    my @p = $raw.trim.split(/\s+/, 2);
-    my Str $flag = (@p[1] // '').trim;
-    my Str $usage = '用法: who [-l]'
-        ~ "\n  不带参数：列出变量名（带 sigil）"
-        ~ "\n  -l（= whos）：变量类型/大小 + 可见的 sub/class/use";
-    if $flag.chars && $flag ne '-l' && $flag ne '--long' {
-        return Result.new(:!ok, :code(2), :op<who>, :err($usage));
-    }
-
-    my @names = %!state.keys.sort(
-        { (self!sigil-rank($^a), $^a) cmp (self!sigil-rank($^b), $^b) });
-
-    if !$flag.chars {
-        my Str $text = @names.elems
-            ?? @names.join('  ')
-            !! '（本会话还没有变量；`my $x = 1` 之后再看）';
-        return Result.new(:ok, :op<who>, :value(@names.List), :out($text));
-    }
-
-    my @var-rows;
-    my Int $w-name = 0;
-    my Int $w-type = 0;
-    for @names -> $name {
-        my Str $type = self!value-type(%!state{$name});
-        my Str $size = self!value-size(%!state{$name});
-        $w-name = $name.chars if $name.chars > $w-name;
-        $w-type = $type.chars if $type.chars > $w-type;
-        @var-rows.push([$name, $type, $size]);
-    }
-
-    my @decl-rows;
-    for @!decls -> $d {
-        my Str $key = ($d<key> // '').Str;
-        next unless $key.chars;
-        if $key ~~ /^ 'use:' $<src>=(.+) $/ {
-            my Str $mod = $<src>.Str
-                .subst(/^ 'use' \s+ /, '')
-                .subst(/\s* ';' \s* $/, '').trim;
-            @decl-rows.push(['use', $mod]);
-        }
-        elsif $key ~~ /^ $<kind>=(\w+) ':' $<name>=(.+) $/ {
-            @decl-rows.push([$<kind>.Str, $<name>.Str]);
-        }
-    }
-
-    my @lines;
-    @lines.push("变量（{@var-rows.elems}）:");
-    if @var-rows.elems {
-        for @var-rows -> $r {
-            @lines.push('  ' ~ $r[0] ~ (' ' x ($w-name - $r[0].chars + 2))
-                             ~ $r[1] ~ (' ' x ($w-type - $r[1].chars + 2))
-                             ~ $r[2]);
-        }
-    }
-    else {
-        @lines.push('  （无）');
-    }
-    if @decl-rows.elems {
-        @lines.push('', "声明（{@decl-rows.elems}）:");
-        for @decl-rows -> $r {
-            @lines.push('  ' ~ $r[0] ~ (' ' x (8 - $r[0].chars)) ~ $r[1]);
-        }
-    }
-    Result.new(:ok, :op<who>, :value(@names.List), :out(@lines.join("\n")));
-}
 
 method !cmd-rerun(Str $raw --> Result) {
     my @p = $raw.trim.split(/\s+/, 2);
@@ -2883,9 +2478,9 @@ method !cmd-rerun(Str $raw --> Result) {
     my Str $src = @!history[$idx];
     # 与 `!!` 同一套路：内层照常记账（Out[n] / history 都算这次真的执行了），
     # 外层 `rerun 3` 这一行不再记 —— 否则历史里会多出「rerun 3」这种假命令。
-    $!expanding = True;
+    $.expanding = True;
     my $r = self.eval-line($src);
-    $!expanding = False;
+    $.expanding = False;
     $!skip-record = True;
     $r;
 }
@@ -3017,15 +2612,15 @@ method !cmd-source(Str $raw --> Result) {
 
     {
         # 脚本内部的行不是用户敲的格：Out[n] / history / perf 必须回到运行前，
-        # 否则一个 300 行的脚本会把格号顶到 300 开外。`@!decls` / `%!state`
+        # 否则一个 300 行的脚本会把格号顶到 300 开外。`@.decls` / `%!state`
         # **不**回滚 —— 那正是 source 要留下的东西。
         my Int  $saved-index = $!index;
-        my @saved-out  = @!out.List;
+        my @saved-out  = @.out.List;
         my @saved-hist = @!history.List;
         my @saved-perf = @!perf-hist.List;
         LEAVE {
             $!index = $saved-index;
-            @!out = @saved-out;
+            @.out = @saved-out;
             @!history = @saved-hist;
             @!perf-hist = @saved-perf;
         }
@@ -3261,7 +2856,7 @@ method !cmd-store(Str $raw --> Result) {
                 next;
             }
             my @srcs;
-            for @!decls -> $d {
+            for @.decls -> $d {
                 my Str $s = self!store-decl-src($d);
                 @srcs.push($s) if $s.chars;
             }
@@ -3318,7 +2913,7 @@ method !cmd-store(Str $raw --> Result) {
         my Str $type = (%c<type> // 'Any').Str;
         my Str $raku = (%c<raku> // 'Any').Str;
         my Str $short = $type.split('::').tail;
-        my @dep = @!decls.grep(-> $d {
+        my @dep = @.decls.grep(-> $d {
             my Str $n = ($d<name> // '').Str;
             $n.chars && ($n eq $short || $raku.contains('::' ~ $n ~ '.'));
         }).List;
@@ -3430,8 +3025,8 @@ method !cmd-paste(Str $raw --> Result) {
 # 名字不叫 `export`：那是 Shell 薄层的环境变量导出（`export FOO=1`），
 # 抢过来等于把 shell 习惯拆掉半边（t/10 立刻会红）。
 method !cmd-cells(Str $raw --> Result) {
-    # 无论成功失败都不把自己记进格表（见 $!skip-cell 的注释）。
-    LEAVE { $!skip-cell = True }
+    # 无论成功失败都不把自己记进格表（见 $.skip-cell 的注释）。
+    LEAVE { $.skip-cell = True }
     my Str $usage = '用法: cells [--json|--text] [<文件|->]'
         ~ "\n  不带参数：列出本会话的格记录（编号 / 状态 / 耗时 / 输入）"
         ~ "\n  --text  导出可重放脚本：只写输入，可直接 `rakuish 文件` 或 `source 文件`"
@@ -3465,14 +3060,14 @@ method !cmd-cells(Str $raw --> Result) {
     # 不带输出文件 = 看记录（这是最常用的；导出要求显式给路径或 `-`）。
     if !$path.chars {
         return Result.new(:ok, :op<cells>,
-                          :out(self!render-cells-list(@!cells.List)));
+                          :out(self!render-cells-list(@.cells.List)));
     }
-    unless @!cells.elems {
+    unless @.cells.elems {
         return Result.new(:!ok, :code(1), :op<cells>,
                           :err('cells: 还没有可导出的格'));
     }
 
-    my @cells = @!cells.List;
+    my @cells = @.cells.List;
     my Str $text = $fmt eq 'json' ?? self!render-cells-json(@cells)
                                   !! self!render-cells-text(@cells);
 
@@ -3614,15 +3209,15 @@ method inspect-name(Str $name --> Hash) {
     # 这里在调用点做最小作用域隔离：只回滚格号与结果历史，history 仍由外层
     # `!finish` 记（用户确实敲了这一行）。
     my Int $saved-index = $!index;
-    my @saved-out = @!out.List;
+    my @saved-out = @.out.List;
     my $r = self!eval-line-body('doc ' ~ $name);
     $!index = $saved-index;
-    @!out = @saved-out;
+    @.out = @saved-out;
     if !$r.ok {
         # 本会话声明的 class/role/grammar：Introspect 在自己的编译单元里看不见，
         # 但类型对象本身能通过「重放声明」取到（!resolve-type），够给一份摘要。
         my Str $kind = '';
-        for @!decls -> $d {
+        for @.decls -> $d {
             my Str $k = ($d<key> // '').Str;
             for <class role grammar> -> $c {
                 $kind = $c if $k eq "{$c}:{$name}";
@@ -3651,7 +3246,7 @@ method inspect-name(Str $name --> Hash) {
             }
         }
         # 本会话声明的 sub：同样在 Introspect 之外，但至少别报「找不到」。
-        if @!decls.first({ (.<key> // '').Str eq "sub:{$name}" }) {
+        if @.decls.first({ (.<key> // '').Str eq "sub:{$name}" }) {
             return %(ok => False,
                 text => "{$name} 是本会话声明的 sub；doc 看不到跨格声明"
                         ~ "（`&{$name}.signature` 仍可在下一格打印签名）");
@@ -3659,7 +3254,7 @@ method inspect-name(Str $name --> Hash) {
         # doc 的 Introspect 是「零 EVAL」，看不到本会话 use 进来的模块（既有边界）。
         # 但 `JSON::Fast?` 这种问法是自然的 —— 至少说清楚它确实已经导入。
         my Bool $imported = False;
-        for @!decls -> $d {
+        for @.decls -> $d {
             my Str $k = ($d<key> // '').Str;
             next unless $k.starts-with('use:use ');
             # `use Foo :tag;` 也认：只比第一个词（先剥掉结尾分号）。
@@ -3698,7 +3293,7 @@ method !cmd-describe(Str $raw --> Result) {
         $table = try { $!engine.describe($arg) };
     }
     else {
-        my $last = @!out.elems ?? @!out[*-1] !! Nil;
+        my $last = @.out.elems ?? @.out[*-1] !! Nil;
         if $last ~~ Rakuish::Data::Table {
             $table = try { $last.describe };
         }
@@ -3720,7 +3315,7 @@ method !cmd-describe(Str $raw --> Result) {
 method completions(Str $line, Int $pos --> List) {
     # In[n] / Out[n] 引用补全（V-285 / V-322）：两者长度不同 —— `In` 是输入
     # 历史（含失败格与会话命令），`Out` 只记成功结果，所以分开传。
-    my @refs = in-out-completions($line, $pos, @!out.elems,
+    my @refs = in-out-completions($line, $pos, @.out.elems,
                                   :in-count(@!history.elems));
     return @refs.List if @refs.elems;
 
@@ -3752,7 +3347,7 @@ method completions(Str $line, Int $pos --> List) {
 }
 
 # ── 会话名字补全（0.127.0 / §4.7）──────────────────────────────────────
-# 来源：%!state（变量，含 sigil）、@!decls（sub/class/role/grammar/constant/enum/subset/use）。
+# 来源：%!state（变量，含 sigil）、@.decls（sub/class/role/grammar/constant/enum/subset/use）。
 # 只补全「用户自己声明过的」名字 —— 比 Jedi/raku-lang server 窄，但零外部依赖。
 method !session-name-completions(Str $line, Int $pos --> List) {
     my Str $prefix = $line.substr(0, $pos min $line.chars);
@@ -3762,7 +3357,7 @@ method !session-name-completions(Str $line, Int $pos --> List) {
     if $prefix ~~ /^ use \s+ (\S*) $/ {
         my Str $frag = ~$0;
         my @mods;
-        for @!decls -> $d {
+        for @.decls -> $d {
             next unless ($d<key> // '') ~~ /^ use:/;
             my Str $src = ~($d<src> // '');
             if $src ~~ /^ use \s+ (\w+ [ '::' \w+ ]*) \s* ';'? \s* $/ {
@@ -3790,7 +3385,7 @@ method !session-name-completions(Str $line, Int $pos --> List) {
         }
         # sub 名加 & 前缀（Raku sub 可以 &name() 调用）
         if $sigil eq '&' {
-            for @!decls.grep({ ($_<key> // '') ~~ /^ sub:/ }) -> $d {
+            for @.decls.grep({ ($_<key> // '') ~~ /^ sub:/ }) -> $d {
                 my Str $n = ($d<key> // '') ~~ /^ sub ':' (\w+) $/ ?? ~$0 !! next;
                 push @out, "&$n" if $n.starts-with($frag);
             }
@@ -3804,7 +3399,7 @@ method !session-name-completions(Str $line, Int $pos --> List) {
         my Str $frag = ~$0;
         my @out;
         # 声明过的类型 / 例程 / 常量
-        for @!decls -> $d {
+        for @.decls -> $d {
             my Str $k = ~($d<key> // '');
             next if $k ~~ /^ use:/;
             my Str $n = $k ~~ /^ \w+ ':' (\w+) $/ ?? ~$0 !! next;
@@ -3816,7 +3411,7 @@ method !session-name-completions(Str $line, Int $pos --> List) {
             push @out, $n if $n.starts-with($frag);
         }
         # 已 use 的模块名（JSON::Fast, DB::DuckDB ...）—— 支持 bare 标识符
-        for @!decls -> $d {
+        for @.decls -> $d {
             next unless ($d<key> // '') ~~ /^ use:/;
             my Str $src = ~($d<src> // '');
             if $src ~~ /^ use \s+ (\w+ [ '::' \w+ ]*) / {
@@ -3849,7 +3444,7 @@ method !session-name-completions(Str $line, Int $pos --> List) {
 
 # ── 方法名补全（0.107.0 / V-298）─────────────────────────────────────
 # `$db.` / `DB::DuckDB.` 之后 Tab 出方法名。解析规则在 Methods（纯函数），
-# 取值和类型解析在这里：只有会话知道 %!state、@!out 和已 use 的模块。
+# 取值和类型解析在这里：只有会话知道 %!state、@.out 和已 use 的模块。
 method !method-completions(Str $line, Int $pos --> List) {
     my %ctx = method-context($line, $pos);
     return () unless %ctx<target>:exists;
@@ -3886,13 +3481,13 @@ method !method-completions(Str $line, Int $pos --> List) {
 # 目标值：跨格变量 / 结果引用走会话状态，类型名走 !resolve-type。
 method !completion-value(Str $target --> Any) {
     return %!state{$target} if %!state{$target}:exists;
-    return (@!out.elems ?? @!out[*-1] !! Any) if $target eq '_';
-    # 与显示口径一致：显示 `Out[n]` 对应 @!out[n-1]（EVAL 里给用户看到的
-    # `Out` 是 `(Any, |@!out)`，前面的 Any 只是占位）。
+    return (@.out.elems ?? @.out[*-1] !! Any) if $target eq '_';
+    # 与显示口径一致：显示 `Out[n]` 对应 @.out[n-1]（EVAL 里给用户看到的
+    # `Out` 是 `(Any, |@.out)`，前面的 Any 只是占位）。
     # `In[n]` 是输入历史、没有值，不参与方法补全。
     if $target ~~ /^ 'Out' '[' (\d+) ']' $/ {
         my Int $n = +$0;
-        return ($n >= 1 && $n <= @!out.elems) ?? @!out[$n - 1] !! Any;
+        return ($n >= 1 && $n <= @.out.elems) ?? @.out[$n - 1] !! Any;
     }
     self!resolve-type($target);
 }
@@ -3908,7 +3503,7 @@ method !resolve-type(Str $name --> Any) {
         # 0.108.0：prelude 从「只重放 use」扩到「重放全部声明」——
         # 本会话里 `class Box {}` 之后，`Box.<Tab>` 和 `Box?` 都要能用。
         # 失败的声明在 try 里静默，和以前一样退化成 Any（不给候选）。
-        my @pre = @!decls.map({ (.<src> // '').Str }).grep({ .chars });
+        my @pre = @.decls.map({ (.<src> // '').Str }).grep({ .chars });
         my Str $prelude = @pre.map(-> $s {
             $s ~~ /^ use \s / && !$s.trim-trailing.ends-with(';') ?? $s ~ ';' !! $s
         }).join("\n");
@@ -3953,11 +3548,11 @@ method !path-names(--> Set) {
     %path-names-cache{$path} = set %names.keys;
 }
 
-# 引擎侧名字可见性（V-286）：跨格 sub/class/use 声明（@!decls 的 <name>）
+# 引擎侧名字可见性（V-286）：跨格 sub/class/use 声明（@.decls 的 <name>）
 # 与跨格 my 变量（%!state 的带 sigil 键）。消除「上一格定义的无括号
 # listop（foo bar）被当成未知命令标红」的误报——这些名字只有引擎知道。
 method !known-name(Str $w --> Bool) {
-    return True if @!decls.first({ (.<name> // '') eq $w });
+    return True if @.decls.first({ (.<name> // '') eq $w });
     for '$', '@', '%', '&' -> $sigil {
         return True if %!state{"$sigil$w"}:exists;
     }

@@ -14,6 +14,35 @@
 
 ---
 
+## 0.147.0 — 2026-11-27
+
+Session 拆分第二步：诊断 / 渲染簇 role（V-351 / ADR-0061）
+
+**变更**
+- `lib/Rakuish/REPL/Session.rakumod` **4,035 → 3,630 行**（93 insertions / 498 deletions）。新增 `lib/Rakuish/REPL/Session/Diagnostics.rakumod`（`unit role Rakuish::REPL::Session::Diagnostics`，**436 行 / 17 个方法**）：
+  - 命令：`!cmd-explore` / `!cmd-perf` / `!cmd-tb` / `!cmd-audit` / `!cmd-log` / `!cmd-hint` / `!cmd-who`；
+  - 辅助：`perf-report` / `!render-trace` / `collect-traceback` / `!source-line` / `log-line` / `hint-text` / `next-hint` / `!sigil-rank` / `!value-type` / `!value-size`。
+- `Session` 改 `unit class ... does ...Commands does ...Config does ...Diagnostics`。`META6.json` provides 49 → 50。
+- 按 §3.79.2 的规则把诊断簇要用的 8 个私有状态改公开：`$!log-on` / `$!log-path` / `$!log-seq` / `@!log-lines` / `@!decls` / `@!out` / `@!cells` / `%!hinted` → `$.` / `@.` / `%.`；顺带公开 `$.expanding` / `$.skip-cell`（不在本簇，属预备）。`$!last-error` / `$!last-error-text` 保持私有，role 改调公开的 `last-error` / `last-error-text`。
+- 日志访问器收敛：`log-active` 留在 Session（读 `$!log-on`）；`log-path` / `log-lines` 删掉手写只读方法，由 `has Str $.log-path is rw` / `has @.log-lines is rw` 的属性访问器承担。`log-lines` 因此返回活 Array 而非 List 拷贝（无代码/测试依赖旧形状）。
+
+**修复**
+- 拆分中撞到两个访问器陷阱，已写进 SPEC §3.80.3 作为硬约束：
+  - `method log-path { $.log-path }` 自递归（`$.x` 是方法调用）→ `MoarVM panic: Memory allocation failed; could not allocate 131072 bytes`；
+  - 手写只读 `log-path` 遮蔽 `is rw` 属性的写访问器 → role 写 `$.log-path` 报 `Cannot modify an immutable Str ()`。
+- 编号顺延：本版用掉 V-351 / `t/85`，ADR-0058（草案）的预留再顺延为 **V-352 / `t/86-spawn-stream.t`**。
+
+**测试**
+- 新增 `t/85-diagnostics-split.t`（**50 条**结构守卫）：四文件 / 三个 role 头 / 三条 `does` 与 `use`；7 条命令与 10 个辅助不在 Session；`log-active` 留在 Session 且不在 role；`log-path` 无手写方法；`cmp-ok $sess-lines, '<', 3700`；provides 50 与 Diagnostics 条目；运行时 `who` / `perf` / `tb` / `log` / `hint` 与空 `collect-traceback`。
+- 回归：`t/84` 34/34、`t/14` 7/7、`t/19` 98/98、`t/34` 59/59、`t/40` 51/51、`t/64` 63/63、`t/67` 19/19、`t/82` 88/88。
+- 全套件 `prove6 -Ilib t/`：**81 个文件 / 3,878 条断言 / 全部通过**（0.146.0 是 80 / 3,827）。
+
+**文档**
+- 新建 `docs/ADR-0061-session-diagnostics-split.md`。
+- `SPEC.md` 修正编号：Session 拆分第一步由误编的 §3.76 改为 **§3.79**（子节 3.79.1–3.79.5）；新增 **§3.80**（诊断 / 渲染簇，其中 §3.80.3 是访问器陷阱的硬约束）。
+- `docs/ADR-INDEX.md` 61 份、条目数 61、新增 0061 行。
+- `docs/ADR-0060-session-split.md` 的 `SPEC §3.76` 引用改 §3.79。
+
 ## 0.146.0 — 2026-11-27
 
 Session 拆分第一步：两个 role + 公开访问器（V-350 / ADR-0060）
@@ -46,7 +75,7 @@ Session 拆分第一步：两个 role + 公开访问器（V-350 / ADR-0060）
 **修复**
 - 编号冲突：`docs/ADR-0058-process-handle-stream.md`（草案）原写「实现时新增
   V-350 起条款、回归 `t/84`」，与本次实际用掉的 V-350 / `t/84` 撞车，草案里的
-  预留改为 **V-351 / `t/85-spawn-stream.t`**（草案尚未实施，改预留无成本）。
+  预留改为 **V-351 / `t/85-spawn-stream.t`**（草案尚未实施，改预留无成本）。0.147.0 用掉 V-351 / `t/85` 后，草案再顺延为 **V-352 / `t/86-spawn-stream.t`**。
 
 **测试**
 - 新增 `t/84-session-split.t`（**34 条**结构守卫）：三文件存在、两个 `unit role`
@@ -61,7 +90,7 @@ Session 拆分第一步：两个 role + 公开访问器（V-350 / ADR-0060）
 **文档**
 - 新建 `docs/ADR-0060-session-split.md`（七节：背景 / 四次探针 / 决定 /
   没采用的三个方案 / 不变量 / 结构守卫清单 / 下一步）。
-- `SPEC.md` 新增 §3.76（五个小节），其中 §3.76.2 的属性归属规则是往后拆分的
+- `SPEC.md` 新增 §3.79（五个小节；当时误编为 §3.76，0.147.0 修正），其中 §3.79.2 的属性归属规则是往后拆分的
   硬约束。
 - `docs/ADR-INDEX.md` 60 份、条目数 60、新增 0060 行。
 
