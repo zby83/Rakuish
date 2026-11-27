@@ -246,6 +246,10 @@ method spawn(Str $exe, *@args,
              :%env,
              :$in,
              :&in-chunks,
+             # 0.145.0 / V-349：stdin 直接接文件（`! --stdin FILE`）。
+             # 内部仍走 in-chunks（边读边写、有背压），不把整份文件读进内存。
+             # 收 Str 也行 —— 协议帧跨进程传不了 IO::Path 的容器语义。
+             :$stdin-file,
              Int :$timeout-ms,
              Int :$max-bytes,
              Str :$op = 'exec',
@@ -257,14 +261,35 @@ method spawn(Str $exe, *@args,
     X::Rakuish::Path.new(:detail("exec: 可执行文件不能为空")).throw
         unless $exe.chars;
 
-    # 两个 stdin 来源互斥。静默挑一个会让「我明明传了」变成静默丢数据。
+    my IO::Path $sf = $stdin-file.defined ?? $stdin-file.IO !! Nil;
+
+    # 三个 stdin 来源互斥。静默挑一个会让「我明明传了」变成静默丢数据。
     X::Rakuish::Unsupported.new(
-        :detail('spawn: :in 与 :&in-chunks 只能给一个（前者整份写，后者边算边写）')
-    ).throw if $in.defined && &in-chunks.defined;
+        :detail('spawn: :in / :&in-chunks / :stdin-file 只能给一个'
+                ~ '（整份写 / 边算边写 / 从文件读）')
+    ).throw if ($in.defined ?? 1 !! 0) + (&in-chunks.defined ?? 1 !! 0)
+              + ($sf.defined ?? 1 !! 0) > 1;
+
+    # 文件来源在本地落成一个生成器，后面走**同一套** feed-task：
+    # 16KB 攒块、`await write` 背压、子进程早关 stdin 时立刻停读。
+    my &chunks = &in-chunks;
+    if $sf.defined {
+        &chunks = -> {
+            gather {
+                my $fh = open $sf, :bin;
+                LEAVE { try { $fh.close } }
+                loop {
+                    my $buf = $fh.read(16384);
+                    last unless $buf.defined && $buf.elems;
+                    take $buf;
+                }
+            }
+        };
+    }
 
     my Str $child-cwd = $cwd.defined ?? $cwd.Str !! $*CWD.Str;
     my %child-env = %env.elems ?? %env.Hash !! %*ENV.Hash;
-    my Bool $has-in = $in.defined || &in-chunks.defined;
+    my Bool $has-in = $in.defined || &chunks.defined;
 
     my $proc = $has-in
         ?? Proc::Async.new($exe, |@args, :w)
@@ -298,7 +323,7 @@ method spawn(Str $exe, *@args,
 
     # stdin 写入不能阻塞 spawn：子进程不读 stdin 时，await write 会永久卡住，
     # 而 timeout 要等 Handle 返回后才生效。放到后台任务，wait()/cancel() 仍能工作。
-    if &in-chunks.defined {
+    if &chunks.defined {
         # 0.93.0 / ADR-0028：生成器式 stdin。`&in-chunks` 是一个返回 Iterable 的
         # Callable，这里逐块 `await write` —— **await 就是背压**：子进程不读，
         # 生成器就停在下一个 pull-one 上，整条流不会被预先算进内存。
@@ -314,7 +339,7 @@ method spawn(Str $exe, *@args,
             };
             {
                 CATCH { default { $feed-ok = False; $handle.feed-error = .message } }
-                my $it = in-chunks().iterator;
+                my $it = chunks().iterator;
                 my $buf = Buf.new;
                 loop {
                     my $chunk = $it.pull-one;
@@ -365,10 +390,17 @@ method spawn-pipeline(@stages,
                       :&on-out,
                       :&on-err,
                       Int :$timeout-ms,
-                      Int :$max-bytes --> Result) {
+                      Int :$max-bytes,
+                      # 0.145.0 / V-349：`! --pipe` 的透传语义。
+                      #   no-capture  末段输出只走 on-out，不攒进 Result.out；
+                      #   pipefail    退出码取**最右**非零段（shell 的 pipefail）；
+                      #   stdin-file  第 0 段的 stdin 从这个文件流式接入。
+                      Bool :$no-capture = False,
+                      Bool :$pipefail = False,
+                      :$stdin-file --> Result) {
 
-    X::Rakuish::Unsupported.new(:detail('pipeline 至少需要两段')).throw
-        if @stages.elems < 2;
+    X::Rakuish::Unsupported.new(:detail('pipeline 至少需要一段')).throw
+        if @stages.elems < 1;
 
     my Int $cap = $max-bytes // $!max-bytes;
     my Int $tm  = $timeout-ms // $!default-timeout-ms;
@@ -407,7 +439,11 @@ method spawn-pipeline(@stages,
             # 段间接线复用 ADR-0028 的生成器式 stdin，而不是另写一套泵：
             # 下游的 feed-task 逐块 `await write`（背压），上游 EOF 时自动
             # close-stdin；下游先关（head -1）时 in-early 立刻停止拉取。
-            if $i > 0 {
+            if $i == 0 && $stdin-file.defined {
+                # `--stdin FILE`：首段不吃继承来的 stdin，改从文件流式接入。
+                %o<stdin-file> = $stdin-file;
+            }
+            elsif $i > 0 {
                 my $up = @handles[$i - 1];
                 %o<in-chunks> = -> {
                     gather {
@@ -475,7 +511,9 @@ method spawn-pipeline(@stages,
             if $emit-ok && &on-out.defined {
                 $emit-ok = (try { on-out($piece); True }) // False;
             }
-            $out = clip-bytes($out ~ $piece, $cap, $truncated);
+            # 0.145.0 / V-349：透传时一个字节都不攒 —— 输出已经由 on-out
+            # 直写终端，再攒一份只会白吃内存、还会诱使调用方重放。
+            $out = clip-bytes($out ~ $piece, $cap, $truncated) unless $no-capture;
         }
     };
 
@@ -520,7 +558,10 @@ method spawn-pipeline(@stages,
     $err ~= ($err.chars ?? "\n" !! '') ~ $broken if $broken.chars && !$timed-out;
 
     my @stage-info;
-    my Int $code = 0;
+    my Int $last-code = 0;
+    # 0.145.0 / V-349：pipefail = 取**最右**非零段。按段序覆盖，最后留下的
+    # 就是最靠右的那个非零码；全零时仍是 0。
+    my Int $fail-code = 0;
     for @specs.kv -> $i, $sp {
         my $p = try { @handles[$i].promise.result };
         # 0.144.0 / V-348：被信号收掉的进程没有 exitcode（Nil），旧代码一律记 1
@@ -537,10 +578,12 @@ method spawn-pipeline(@stages,
                 $ec = ($sig.defined && $sig.Int > 0) ?? (128 + $sig.Int) !! 1;
             }
         }
-        $code = $ec if $i == @specs.end;
+        $last-code = $ec if $i == @specs.end;
+        $fail-code = $ec if $ec != 0;
         @stage-info.push(%( exe => $sp[0], argv => $sp[1].List,
                             code => $ec, ok => ($ec == 0) ));
     }
+    my Int $code = $pipefail ?? $fail-code !! $last-code;
     $code = 124 if $timed-out;
 
     Result.new(

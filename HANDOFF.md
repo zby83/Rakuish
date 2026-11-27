@@ -1,7 +1,7 @@
 # Rakuish 交接文档
 
-- **版本**：`0.144.0`（API v3）
-- **日期**：2026-11-26
+- **版本**：`0.145.0`（API v3）
+- **日期**：2026-11-27
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → ~~ADR-0002（Agent 服务，**已撤销**）~~ → [`docs/ADR-0019-local-full-privilege-shell.md`](docs/ADR-0019-local-full-privilege-shell.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
 
@@ -39,8 +39,8 @@ raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # Linux / WSL 全套（首选入口）
 bash tools/ci.sh             # 平台无关 CI 入口 → tmp/ci-report.txt
 zef install . --force-install
-rakuish --version            # 0.144.0
-git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.144.0
+rakuish --version            # 0.145.0
+git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.145.0
 ```
 
 无 TTY 的构建机：`Terminal::API` 上游测试会中断 `zef install .`，按
@@ -48,14 +48,14 @@ git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.144.0
 
 | 项 | 当前值 |
 |---|---|
-| Windows 测试 | 79 个文件 / 3770 条断言（t/43 在该平台 skip 12 条，t/56 / t/59 整段 skip；`prove6` 在**去掉 Git `usr/bin` 的 PATH** 上也复跑过，防夹具依赖 Git 自带 exe） |
+| Windows 测试 | 79 个文件 / 3791 条断言（t/43 在该平台 skip 12 条，t/56 / t/59 整段 skip；`prove6` 在**去掉 Git `usr/bin` 的 PATH** 上也复跑过，防夹具依赖 Git 自带 exe） |
 | Linux 测试 | 与 Windows 同一套断言，但**断言数更少**：平台条件块（`t/02` / `t/10` / `t/43` / `t/56` / `t/59` / `t/71` …）在 Linux 上整段跳过 —— 别再写成一个相同的数字。0.142.0 修掉了 `t/10` 的两条 Linux 红（大小写不敏感断言、`! dir` 假定无 `dir.exe`），**Linux 侧待复测**确认 `not ok` = 0（本机无 Linux 发行版，见下） |
 | `META6.api` | 3 |
 | 模块 provides | 47 |
 | 入口 | `bin/rakuish`（唯一） |
 | 可选依赖 | `DB::DuckDB:ver<1.2.2+>`（依赖 `Alien::Libduckdb:ver<1.2.1+>`）、`DB::SQLite` |
 | 核心依赖 | `JSON::Fast`、`Terminal::LineEditor`、`Terminal::API` |
-| 最新 tag | `v0.144.0`（V-348 / ADR-0057：`! --tty a \| b` 由父进程执行 —— 仅第 0 段继承真终端 stdin，段间照旧 Channel 泵，末段输出捕获进 `Result`（`streamed=False`）；无 hook / 非 TTY → 127，绝不回退引擎内；Ctrl-C 整组收 Job、引擎不重启、`code=130`。协议新增 `pipe-exec` 中间帧，版本仍为 2。`t/83` 32 条、`t/41` 新增 8 条）。更早的补打与规则见 §9 |
+| 最新 tag | `v0.145.0`（V-349 / ADR-0059：管道透传 —— `! --pipe`（`-P`）末段输出不捕获、逐块直写终端，`out`/`err` 为空、`streamed=True`，默认 `timeout-ms=0`；worker 经 `pipe-exec` 由父进程执行，`-e`/脚本本进程执行；与 `--capture` 互斥（127）。`--pipefail` 取最右非零段；`--stdin FILE` 绝对路径 + 16 KiB 分块背压。协议 `pipe-exec` 加四个可选键，版本仍为 2。`t/83` 53 条）。更早的补打与规则见 §9 |
 | CI | `tools/ci.sh` 双平台实测；**云端自动触发未启用**（`docs/CI.md`） |
 
 **安装时如果 precomp 或 `rakuish.exe` 被锁**：先结束残留 `rakuish` / `rakudo`

@@ -573,7 +573,17 @@ class Client is export {
                     :err('引擎请求交互式管道，但父进程没有注册执行器'));
         }
         else {
-            my $got = try { $hook(@stages.List) };
+            # 0.145.0 / V-349：把 P1/P2 的开关交给父侧执行器。没有附加
+            # 选项时仍按老签名调用（旧 hook 闭包没有 slurpy）。
+            my %opts;
+            %opts<no-capture> = True if ?($h<no-capture> // False);
+            %opts<pipefail>   = True if ?($h<pipefail> // False);
+            my Str $sf = ($h<stdin-file> // '').Str;
+            %opts<stdin-file> = $sf if $sf.chars;
+            %opts<timeout-ms> = ($h<timeout-ms>).Int if $h<timeout-ms>.defined;
+            my $got = %opts.elems
+                ?? (try { $hook(@stages.List, |%opts) })
+                !! (try { $hook(@stages.List) });
             $r = $got.defined && $got ~~ Rakuish::Result::Result
                 ?? $got
                 !! Rakuish::Result::Result.new(:!ok, :code(127), :op<exec>,

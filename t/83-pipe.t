@@ -119,4 +119,78 @@ my $sys = Rakuish::Sys.new;
     like $rbar.err, /'空段'|'不支持'/, '! 行：|| 报「空段」而不是静默当两段';
 }
 
+# ── ⑤ P1/P2：--pipe / --pipefail / --stdin（0.145.0 / V-349）────────
+#
+# P1 的边界写在 ADR-0059：Windows 上没法把真终端 fd 交给子进程，所以「透传」
+# 是**数据层**的 —— 父进程/本进程泵出直写，不攒、不截断、默认不设总超时。
+{
+    my $sess = Rakuish::REPL::Session.new(:color(False));
+    my Str $q = q{'} ~ $raku ~ q{'};
+
+    # --pipe + --capture 是自相矛盾的要求，必须明确拒绝。
+    my $rc = $sess.eval-line('! --pipe --capture ' ~ $q ~ ' --version');
+    nok $rc.ok, '--pipe --capture：互斥 → 失败';
+    is $rc.code, 127, '--pipe --capture：冒号口径 127';
+    like $rc.err, /'互斥'/, '--pipe --capture：说明是互斥而不是静默挑一个';
+
+    # --pipefail：退出码取最右非零段（默认取末段）。
+    my $rf = $sess.eval-line('! --pipefail ' ~ $q ~ q{ -e 'exit 3'} ~ ' | '
+                             ~ $q ~ q{ -e 'print $*IN.slurp'});
+    is $rf.code, 3, '--pipefail：3|0 → 取前段的 3';
+    nok $rf.ok, '--pipefail：非零即失败';
+    my $rdef = $sess.eval-line('! ' ~ $q ~ q{ -e 'exit 3'} ~ ' | '
+                               ~ $q ~ q{ -e 'print $*IN.slurp'});
+    is $rdef.code, 0, '默认：3|0 → 仍取末段的 0';
+
+    my $rl = $sess.eval-line('! --pipefail ' ~ $q ~ q{ -e 'exit 0'} ~ ' | '
+                             ~ $q ~ q{ -e '$*IN.slurp; exit 4'} ~ ' | '
+                             ~ $q ~ q{ -e '$*IN.slurp; exit 2'});
+    is $rl.code, 2, '--pipefail：全非零取最右那个（0|4|2 → 2）';
+
+    # --stdin：首段 stdin 从文件流式接入（路径经 Sys 解析成绝对路径）。
+    my $tmp = $*CWD.add(".rakuish-t83-stdin-{$*PID}.txt");
+    $tmp.spurt("alpha\nbeta\n");
+    LEAVE { try { unlink $tmp } }
+    my $rs = $sess.eval-line('! --stdin ' ~ $tmp.Str ~ ' ' ~ $q
+                             ~ q{ -e 'say $*IN.lines.join("|")'});
+    ok $rs.ok, '--stdin：命令正常退出';
+    is $rs.out.trim, 'alpha|beta', '--stdin：首段确实从文件读到了 stdin';
+
+    my $rn = $sess.eval-line('! --stdin ' ~ $tmp.Str ~ '-nope ' ~ $q ~ ' --version');
+    nok $rn.ok, '--stdin：文件不存在 → 失败';
+    is $rn.code, 127, '--stdin：文件不存在 → 127';
+    like $rn.err, /'不存在'/, '--stdin：错误说明指向文件不存在';
+
+    # --pipe 的开关要**原样**过协议交给父进程执行器（worker 模式真正跑管道的是它）。
+    my $sess2 = Rakuish::REPL::Session.new(:color(False));
+    my %seen;
+    my @seen-stages;
+    my Int $calls = 0;
+    $sess2.pipe-handler = -> @stages, *%opts {
+        ++$calls;
+        %seen = %opts;
+        @seen-stages = @stages;
+        Rakuish::Result::Result.new(:ok, :code(0), :op<exec>,
+            :out('should-not-replay'));
+    };
+    my $rp = $sess2.eval-line('! --pipe --pipefail --stdin ' ~ $tmp.Str ~ ' '
+                              ~ $q ~ q{ -e 'print $*IN.slurp'} ~ ' | '
+                              ~ $q ~ q{ -e 'print $*IN.slurp'});
+    is $calls, 1, '--pipe：交父进程执行器一次';
+    ok ?%seen<no-capture>, '--pipe：no-capture 传到父进程';
+    ok ?%seen<pipefail>, '--pipefail：pipefail 传到父进程';
+    # 路径经 Sys.resolve 归一化（Windows 上分隔符统一成 /），比较用同一口径。
+    is %seen<stdin-file>, $sess2.sys.resolve($tmp.Str).Str, '--stdin：绝对路径传到父进程';
+    is %seen<timeout-ms>, 0, '--pipe：默认不设总超时（timeout-ms=0）';
+    is @seen-stages.elems, 2, '--pipe：父进程收到两段';
+    is $rp.out, '', '--pipe：父进程已直写终端，Result.out 不再复述';
+    ok $rp.streamed, '--pipe：结果标 streamed，render 不重放';
+
+    # 真端到端：单进程模式下 `--pipe` 的输出必须落到 stdout（不是 Result.out）。
+    my $e2e = $sys.exec($raku, '-I', 'lib', 'bin/rakuish', '-e',
+        '! --pipe ' ~ $q ~ q{ -e 'print "e2e-out"'} ~ ' | '
+        ~ $q ~ q{ -e 'print $*IN.slurp'});
+    is $e2e.out.trim, 'e2e-out', '--pipe（-e）：末段输出直写 stdout';
+}
+
 done-testing;

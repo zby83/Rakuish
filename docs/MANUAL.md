@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**0.144.0**（API v3）
+适用版本：**0.145.0**（API v3）
 
 本文是使用手册；规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
 [`HANDOFF.md`](../HANDOFF.md)，完整开发文档（架构、原理、选型理由、坑、逐功能实现与开发规范）见
@@ -1048,7 +1048,7 @@ argv-only：
   `Sys.exec` / 脚本里的 `exec` 不加这层；`! --tty` 单命令也不经过它
   （`! --tty a | b` 的每段要经过，0.144）。
 
-### 管道（0.143 / V-347 / ADR-0056；交互式变体 0.144 / V-348 / ADR-0057）
+### 管道（0.143 / V-347 / ADR-0056；交互式 0.144 / V-348；透传 0.145 / V-349）
 
 `!` 行支持**顶层单个** `|`，把前一条的 stdout 接到后一条的 stdin：
 
@@ -1086,6 +1086,30 @@ argv-only：
   回退引擎内（第 0 段会吃掉协议 stdin）。
 - Ctrl-C：POSIX 下整组子进程与父同 pgid，由终端直接收信号；Windows 下父侧
   收养整组 Job 并 terminate。引擎不重启，最终 `code=130`。
+
+**透传与 `--pipefail` / `--stdin`（0.145 / V-349 / ADR-0059）**：`--pipe`
+（`-P`）让末段输出**不捕获**、逐块直写终端，解决捕获模型的三个硬限制
+（1 MiB 截断、`raw-out` 无条件累积、30 s 误杀长任务）。
+
+```text
+! --pipe make                        # 输出直接漏到终端，不截断不累积
+! -P git log --oneline | head -n 20  # 末段直写；head 退出后上游即停
+! --pipefail a | b | c               # 退出码取最右非零段
+! --stdin input.txt wc -l            # 首段 stdin 从文件流式接入
+```
+
+- `--pipe` 下 `Result.out` / `.err` 为空串、`streamed=True`（结束不重放）；
+  `ok` / `code` / `value<stages>` 照旧。启动失败是例外，`err` 保留。
+- 与 `--capture` **互斥**：同时写直接 `127`（透传就是不捕获）。
+- 默认**不设总超时**；显式 `--timeout-ms N` 仍生效（`0` 也是不超时）。
+- `--pipefail` 取**最右**非零段，捕获式管道同样可用；超时 `124` / 取消 `137` /
+  启动失败 `127` 优先于段码。
+- `--stdin FILE` 的路径按会话 root 解析成绝对路径，16 KiB 分块 + 背压读取；
+  缺参 / 路径无效 / 文件不存在 → `127`。
+- 交互式 REPL 里这条路径由**父进程**执行（引擎 stdout 是协议流）；`-e`、
+  脚本、stdin 管道在本进程执行。
+- **边界**：这是数据层透传，子进程 stdout 仍是管道（`isatty=0`），颜色 / 进度条 /
+  TUI 仍不成立；要真终端语义请用 `! --tty`（两者目的不同）。
 
 ### 输出流式与超时（0.90 / ADR-0024）
 
@@ -2195,6 +2219,8 @@ RAKUISH_PATH_CACHE=off|none|0        # 关闭缓存：既不读也不写，每�
 
 # 流式与启动层（0.90）
 ! --capture cmd / ! --timeout-ms N cmd / ! --no-timeout cmd
+! --pipe cmd / ! -P a | b              # 透传：末段直写、不捕获、默认无总超时（0.145）
+! --pipefail a | b / ! --stdin FILE cmd # 最右非零退出码 / 首段 stdin 从文件（0.145）
 ~/.rakuish/rc.raku · RAKUISH_RC / RAKUISH_NO_RC
 repl.prompt = -> { ... } / repl.options
 set -o NAME / set +o NAME / set -o

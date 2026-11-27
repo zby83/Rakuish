@@ -14,6 +14,55 @@
 
 ---
 
+## 0.145.0 — 2026-11-27
+
+管道透传：`! --pipe a | b`、`--pipefail`、`--stdin FILE`（V-349 / ADR-0059）
+
+**新增**
+- `! --pipe`（`-P`）：末段 stdout / stderr **不捕获**，逐块直写当前进程的
+  stdout / stderr。`Result.out` / `.err` 为空、`streamed=True`，结束不重放；
+  `ok` / `code` / `value<stages>` 照旧。`start-failed` 例外，`err` 保留。
+  与 `--capture` **互斥**，同时出现 → `127`。
+- 执行位置：交互式 REPL（worker）经 `pipe-exec` 中间帧交**父进程**执行
+  （引擎 stdout 是协议流）；`-e` / 脚本 / stdin 管道在**本进程**执行。
+  worker 下无执行器 → `127`，绝不把原始输出写进协议流。
+- `--pipe` 默认 `timeout-ms=0`（不设总时限），显式 `--timeout-ms N` 仍生效。
+- `--pipefail`：退出码取**最右**非零段（全 0 才 0），捕获式管道同样可用；
+  超时 `124` / 取消 `137` / 启动失败 `127` 优先于段码。
+- `--stdin FILE`：首段 stdin 从文件流式接入。路径经 `Sys.resolve` 解析为
+  绝对路径（root 沙箱）；缺参 / 路径无效 / 文件不存在 → `127`。
+- `Sys::Proc.spawn` 新增 `:stdin-file`（16 KiB 分块 + `await` 背压；
+  与 `:in` / `:&in-chunks` 三来源互斥）；`spawn-pipeline` 新增
+  `:pipefail` / `:stdin-file` / `:no-capture`，段数下限放宽到 1
+  （单命令按一段管道处理）。
+- 协议：`pipe-exec` 中间帧新增四个**可选**键 `no-capture` / `pipefail` /
+  `stdin-file` / `timeout-ms`；`PROTOCOL-VERSION` 仍为 2。hook 无附加选项时
+  仍按老签名调用（兼容旧闭包）。
+
+**变更**
+- `!` 元选项从 `--tty` / `--capture` / `--timeout-ms` / `--no-timeout`
+  扩展为另加 `--pipe` / `--pipefail` / `--stdin`；默认行为（捕获、取末段码、
+  30 s 总时限）完全不变。
+
+**边界**
+- 这是**数据层**透传：子进程 stdout 仍是管道（`isatty=0`），颜色 / 进度条 /
+  TUI 仍不成立；真终端语义走 `--tty` / `pty-exec`。不做 dup2 / PTY。
+- 不做 ADR-0058 的 C 方案（公开 `sys.spawn` 流式 API）；ADR-0058 仍是草案。
+
+**文档**
+- 新增 [`docs/ADR-0059-pipe-passthrough.md`](docs/ADR-0059-pipe-passthrough.md)；
+  `ADR-0058` 的条款号改为 V-350（避免占号）。
+- SPEC 新增 §3.78 / V-349，并同步 V-118 / V-203 / V-901；
+  MANUAL 新增「透传与 pipefail」小节；DEVELOPMENT §5.3 补实现说明。
+
+**测试**
+- `t/83-pipe.t` 53 条（新增 ⑤ 组 21 条）：互斥 127；`--pipefail` 的
+  `3|0` 与 `0|4|2`；`--stdin` 读文件 / 不存在 127；fake hook 收到四个选项、
+  `out == ''`、`streamed`；`-e` 端到端末段直写 stdout。
+- 全量（Windows `prove6 -Ilib t`）：79 个文件 / 3791 条断言，全绿。
+
+---
+
 ## 0.144.0 — 2026-11-26
 
 交互式管道：`! --tty a | b`（V-348 / ADR-0057）

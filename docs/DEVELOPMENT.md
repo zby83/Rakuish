@@ -1,6 +1,6 @@
 # Rakuish 完整开发文档
 
-- **版本**：0.144.0（API v3，协议 v2）
+- **版本**：0.145.0（API v3，协议 v2）
 - **日期**：2026-11-27
 - **对象**：接手开发者、长期维护者、想理解「为什么是现在这样」的人
 - **定位**：本文是**开发视角**的总文档。用户视角看 [`MANUAL.md`](MANUAL.md)；条款真值看 [`SPEC.md`](../SPEC.md)；决策原文看 [`ADR-INDEX.md`](ADR-INDEX.md) 与各 ADR。
@@ -10,7 +10,7 @@
 > 刚接手 → §1 → §2 → §3 → §4 → §7 → §8；
 > 想推翻某个设计 → 先读 §6 和对应的 ADR，那里记录了「为什么没选另一条路」。
 
-**本文的事实口径**：0.144.0 的仓库状态。测试 79 个 `.t`、Windows 侧 3770 条断言；模块 `provides` 47 项；ADR 57 份（0001–0057）。数值若与代码冲突，以代码和 `SPEC.md` 为准，并请顺手修正本文。
+**本文的事实口径**：0.145.0 的仓库状态。测试 79 个 `.t`、Windows 侧 3791 条断言；模块 `provides` 47 项；ADR 59 份（0001–0059）。数值若与代码冲突，以代码和 `SPEC.md` 为准，并请顺手修正本文。
 
 ---
 
@@ -396,6 +396,7 @@ display(<<<HTML>>>);      # 显式声明 MIME，Notebook 按档渲染
 |---|---|---|---|---|
 | 文本管道（引擎内） | `! a \| b` | 引擎子进程 | 字节流 | 普通命令串联 |
 | 交互式文本管道 | `! --tty a \| b` | **父进程** | 字节流，首段吃真终端 | 首段需要键盘（`more`、`fzf`） |
+| 透传文本管道 | `! --pipe a \| b` | 父进程 / 本进程 | 字节流，末段直写终端 | 大输出、长任务、不截断 |
 | 结构化管道 | `stream(...).where(...).exec(...)` | 引擎内 | 记录/`Hash` 流 | 过滤、连接、喂回子进程 |
 
 **引擎内 `! a | b`（0.143 / ADR-0056）**
@@ -415,6 +416,29 @@ display(<<<HTML>>>);      # 显式声明 MIME，Notebook 按档渲染
 - 固定无超时（`--timeout-ms` 在 `--tty` 下无效）。
 - stdin 不是 TTY / 没有父执行器（notebook）→ `code=127`，**绝不**回退引擎内（会吃掉协议 stdin）。
 - Ctrl-C：POSIX 整组同 pgid，终端直接发信号；Windows 父侧收整组 Job 并 terminate；引擎不重启，`code=130`。
+
+**透传 `! --pipe a | b`（0.145 / V-349 / ADR-0059）**
+
+- 末段 stdout / stderr **不捕获**：`spawn-pipeline(:no-capture)` 读一块就经
+  `on-out` / `on-err` 写当前进程的 `$*OUT` / `$*ERR`，`Result.out` / `.err`
+  为空、`streamed=True`，结束不重放。
+- 执行位置：worker 里引擎发 `pipe-exec` 帧（带 `no-capture`），父进程执行；
+  `-e` / 脚本 / stdin 管道没有 hook，`Session` 直接调本进程的 `pipe-exec`。
+- 单命令 `! --pipe cmd` 按「一段的管道」走同一路径，因此 `spawn-pipeline`
+  的段数下限放宽到 1。
+- 默认 `timeout-ms=0`（不设总时限），显式 `--timeout-ms N` 仍生效。
+- `--pipefail` 在 `spawn-pipeline` 内逐段记码，取**最右**非零段；
+  捕获式管道同样可用。`124` / `137` / `127` 优先于段码。
+- `--stdin FILE`：Session 用 `Sys.resolve` 解析绝对路径（worker 读文件的是
+  父进程），`spawn` 的 `:stdin-file` 以 16 KiB 分块 + `await write` 背压喂入；
+  文件缺失 / 路径无效 → `127`。
+- `--pipe` 与 `--capture` 互斥 → `127`；worker 无执行器同样 `127`，
+  **绝不**把原始输出写进协议管道。
+- 协议：`pipe-exec` 帧新增四个**可选**键（`no-capture` / `pipefail` /
+  `stdin-file` / `timeout-ms`），`PROTOCOL-VERSION` 仍为 2；hook 无选项时
+  按老签名调用，兼容旧闭包。
+- **诚实边界**：数据层透传，子进程 stdout 仍是管道（`isatty=0`），
+  上色 / 进度条 / TUI 仍要靠 `--tty`；不是 dup2 / PTY。
 
 **结构化管道**见 §5.6.4。
 
@@ -1401,6 +1425,8 @@ recent(10);                 cmd('hello', @args);        help('api');
 | [`ADR-0037-notebook-frontend.md`](ADR-0037-notebook-frontend.md) | Notebook 协议 |
 | [`ADR-0044-arrow-read-routing.md`](ADR-0044-arrow-read-routing.md) | Arrow 读侧分流 |
 | [`ADR-0057-parent-pipeline.md`](ADR-0057-parent-pipeline.md) | 0.144 交互式管道 |
+| [`ADR-0058-process-handle-stream.md`](ADR-0058-process-handle-stream.md) | 进程句柄与流式 stdout（草案） |
+| [`ADR-0059-pipe-passthrough.md`](ADR-0059-pipe-passthrough.md) | 0.145 管道透传 |
 | [`HANDOFF.md`](../HANDOFF.md) | 交接：现状、规则、剩余缺口 |
 | [`docs/CI.md`](CI.md) | 构建机/无 TTY 安装 |
 | [`docs/HANDOFF-2026-11-24-arrow.md`](HANDOFF-2026-11-24-arrow.md) | Arrow 三仓库交接 |

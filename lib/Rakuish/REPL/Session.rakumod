@@ -1972,6 +1972,14 @@ method !eval-line-body(Str $line --> Result) {
             # `--no-timeout`。它们仍属于 rakuish 的分发层，子进程只收到 argv。
             my Bool $tty-mode = False;
             my Bool $capture  = False;
+            # 0.145.0 / V-349：P1/P2 的三个元选项，与上面几个一样只作用于整条
+            # 管道（都只认第 1 段开头的 token）。
+            #   --pipe      末段输出不捕获，直写终端（透传）
+            #   --pipefail  退出码取最右非零段
+            #   --stdin F   首段 stdin 从文件流式接入
+            my Bool $pipe-mode  = False;
+            my Bool $pipefail   = False;
+            my Str  $stdin-file = '';          # 已按会话 cwd / root 解析成绝对路径
             my Int  $timeout-ms = -1;          # -1 = 用 Sys 的默认（30s）
             while @argv.elems {
                 my Str $head = @argv[0].Str;
@@ -1979,8 +1987,44 @@ method !eval-line-body(Str $line --> Result) {
                 if $head eq '--tty' || $head eq '-t' {
                     $tty-mode = True; @argv.shift; next;
                 }
+                if $head eq '--pipe' || $head eq '-P' {
+                    $pipe-mode = True; @argv.shift; next;
+                }
+                if $head eq '--pipefail' {
+                    $pipefail = True; @argv.shift; next;
+                }
                 if $head eq '--capture' {
                     $capture = True; @argv.shift; next;
+                }
+                if $head eq '--stdin' {
+                    @argv.shift;
+                    my $raw = @argv.shift;
+                    unless $raw.defined && $raw.Str.chars {
+                        return self!strict-result(Result.new(
+                            :!ok, :code(127), :op<exec>,
+                            :err('! --stdin 需要一个文件路径')));
+                    }
+                    # 路径解析交给 Sys（root 沙箱 + 会话 cwd）；解析结果必须是
+                    # **绝对路径**：worker 模式下真正读文件的是父进程。
+                    my $path;
+                    my Str $perr = '';
+                    {
+                        CATCH { default { $perr = .message } }
+                        $path = $!sys.resolve($raw.Str);
+                    }
+                    unless $path.defined {
+                        return self!strict-result(Result.new(
+                            :!ok, :code(127), :op<exec>,
+                            :err('! --stdin 的路径无效: '
+                                 ~ ($perr.chars ?? $perr !! $raw.Str))));
+                    }
+                    unless $path.e && $path.f {
+                        return self!strict-result(Result.new(
+                            :!ok, :code(127), :op<exec>,
+                            :err('! --stdin 的文件不存在: ' ~ $path.Str)));
+                    }
+                    $stdin-file = $path.Str;
+                    next;
                 }
                 if $head eq '--no-timeout' {
                     $timeout-ms = 0; @argv.shift; next;
@@ -1998,6 +2042,11 @@ method !eval-line-body(Str $line --> Result) {
                     next;
                 }
                 last;
+            }
+            if $pipe-mode && $capture {
+                return self!strict-result(Result.new(
+                    :!ok, :code(127), :op<exec>,
+                    :err('! --pipe 与 --capture 互斥（透传就是不捕获）')));
             }
             return self!strict-result(Result.new(:!ok, :code(127), :op<exec>,
                               :err('! 后面没有命令'))) unless @argv.elems;
@@ -2041,6 +2090,42 @@ method !eval-line-body(Str $line --> Result) {
                     }
                     @stages.push([$x, |@a.map(*.Str)]);
                 }
+                my %popt = :no-capture, :pipefail($pipefail);
+                %popt<stdin-file> = $stdin-file if $stdin-file.chars;
+                if $pipe-mode {
+                    # 0.145.0 / V-349（P1）：透传 —— 末段输出直写终端、不攒进
+                    # Result、默认不设总超时。worker 模式必须交父进程（只有它的
+                    # stdout 是真终端）；单进程模式在本进程跑，$*OUT 就是 stdout。
+                    # worker 里没有执行器时明确 127，**绝不**把原始输出写进协议
+                    # 管道（那会把 REPL 的 NDJSON 流冲垮）。
+                    %popt<timeout-ms> = $timeout-ms >= 0 ?? $timeout-ms !! 0;
+                    my $hook = self.pipe-handler;
+                    if $hook.defined {
+                        my $got = try { $hook(@stages.List, |%popt) };
+                        $r = ($got.defined && $got ~~ Result)
+                            ?? $got
+                            !! Result.new(:!ok, :code(127), :op<exec>,
+                                    :err('管道执行器返回了非 Result: '
+                                         ~ ($got // 'Any').raku));
+                    }
+                    else {
+                        my &on-out = -> Str $t { try { $*OUT.print($t); $*OUT.flush } };
+                        my &on-err = -> Str $t { try { $*ERR.print($t); $*ERR.flush } };
+                        $r = $!sys.pipe-exec(@stages, |%popt,
+                                             :on-out(&on-out), :on-err(&on-err));
+                    }
+                    # 输出已在跑的时候写掉了；out/err 留空，避免 render 重放。
+                    # 启动失败是例外 —— 那时没有任何输出，err 必须留给 render。
+                    my %v = ($r.value ~~ Hash) ?? %($r.value) !! %();
+                    unless ?(%v<start-failed> // False) {
+                        $r = Result.new(:ok($r.ok), :code($r.code), :op($r.op),
+                                        :out(''), :err(''),
+                                        :value($r.value), :elapsed($r.elapsed),
+                                        :streamed(True));
+                    }
+                    self!remember($r);
+                    return self!strict-result($r);
+                }
                 if $tty-mode {
                     # 0.144.0 / V-348：只有父进程的 stdin 是真终端 —— 把整条
                     # 管道交给它，首段继承终端、段间照旧泵、末段输出捕获回来
@@ -2053,7 +2138,14 @@ method !eval-line-body(Str $line --> Result) {
                             :err('交互式管道需要父进程执行器，但当前没有注册'
                                  ~ '（引擎内不能把终端交给首段）')));
                     }
-                    my $got = try { $hook(@stages.List) };
+                    my %topts;
+                    %topts<pipefail> = True if $pipefail;
+                    %topts<stdin-file> = $stdin-file if $stdin-file.chars;
+                    %topts<timeout-ms> = $timeout-ms if $timeout-ms >= 0;
+                    # 无附加选项时仍按老签名调用 —— 旧的 hook 闭包没有 slurpy。
+                    my $got = %topts.elems
+                        ?? (try { $hook(@stages.List, |%topts) })
+                        !! (try { $hook(@stages.List) });
                     $r = $got.defined && $got ~~ Result
                         ?? $got
                         !! Result.new(:!ok, :code(127), :op<exec>,
@@ -2071,6 +2163,9 @@ method !eval-line-body(Str $line --> Result) {
                     return self!strict-result($r);
                 }
                 my %pto = $timeout-ms >= 0 ?? ('timeout-ms' => $timeout-ms) !! %();
+                # 0.145.0 / V-349：另两个开关对「捕获式管道」同样生效。
+                %pto<pipefail> = True if $pipefail;
+                %pto<stdin-file> = $stdin-file if $stdin-file.chars;
                 my Bool $pstream = $!stream-out && !$capture;
                 if $pstream {
                     my &emit-out = -> Str $t { self!emit-chunk('out', $t) };
@@ -2091,7 +2186,38 @@ method !eval-line-body(Str $line --> Result) {
                 self!remember($r);
                 return self!strict-result($r);
             }
-            if $tty-mode {
+            if $pipe-mode {
+                # 0.145.0 / V-349（P1）：单条命令也按「一段的管道」透传 ——
+                # 走同一个 pipe-exec 执行器，语义与 `a | b` 完全一致，不必
+                # 为一条命令再写一套直写逻辑。
+                my @stages = ([$exe.Str, |@argv.map(*.Str)],);
+                my %popt = :no-capture, :pipefail($pipefail);
+                %popt<stdin-file> = $stdin-file if $stdin-file.chars;
+                %popt<timeout-ms> = $timeout-ms >= 0 ?? $timeout-ms !! 0;
+                my $hook = self.pipe-handler;
+                if $hook.defined {
+                    my $got = try { $hook(@stages.List, |%popt) };
+                    $r = ($got.defined && $got ~~ Result)
+                        ?? $got
+                        !! Result.new(:!ok, :code(127), :op<exec>,
+                                :err('管道执行器返回了非 Result: '
+                                     ~ ($got // 'Any').raku));
+                }
+                else {
+                    my &on-out = -> Str $t { try { $*OUT.print($t); $*OUT.flush } };
+                    my &on-err = -> Str $t { try { $*ERR.print($t); $*ERR.flush } };
+                    $r = $!sys.pipe-exec(@stages, |%popt,
+                                         :on-out(&on-out), :on-err(&on-err));
+                }
+                my %v = ($r.value ~~ Hash) ?? %($r.value) !! %();
+                unless ?(%v<start-failed> // False) {
+                    $r = Result.new(:ok($r.ok), :code($r.code), :op($r.op),
+                                    :out(''), :err(''),
+                                    :value($r.value), :elapsed($r.elapsed),
+                                    :streamed(True));
+                }
+            }
+            elsif $tty-mode {
                 my $hook = self.tty-handler;
                 if $hook.defined {
                     # worker 模式：交回父进程执行（ADR-0021 §4）。
@@ -2112,6 +2238,8 @@ method !eval-line-body(Str $line --> Result) {
             }
             else {
                 my %to = $timeout-ms >= 0 ?? ('timeout-ms' => $timeout-ms) !! %();
+                # 0.145.0 / V-349（P2）：单条命令的 stdin 也可以从文件来。
+                %to<stdin-file> = $stdin-file if $stdin-file.chars;
                 my Bool $want-stream = $!stream-out && !$capture;
                 if $want-stream {
                     my &emit-out = -> Str $t { self!emit-chunk('out', $t) };

@@ -171,10 +171,16 @@ sub serve-engine(--> Nil) is export {
     # 发 pipe-exec 中间帧（stages = [[exe, argv...], …]），同步等父进程回
     # resume 的嵌套 `pipe` Hash，再重建 Result。等待期间同样吞掉 Ctrl-C：
     # 前台子进程与引擎共享控制台，引擎被信号带走会让整个会话丢状态。
-    $session.pipe-handler = -> @stages {
-        emit %( seq => $*SEQ, event => 'pipe-exec',
+    $session.pipe-handler = -> @stages, *%opts {
+        my %frame = %( seq => $*SEQ, event => 'pipe-exec',
                 stages => @stages.map(
                     -> $s { [$s.List[0].Str, |$s.List[1 .. *].map(*.Str)] }).List );
+        # 0.145.0 / V-349：P1/P2 的开关原样带给父进程 —— 真正执行管道的是它。
+        %frame<no-capture> = True if %opts<no-capture>;
+        %frame<pipefail>   = True if %opts<pipefail>;
+        %frame<stdin-file> = %opts<stdin-file>.Str if %opts<stdin-file>.defined;
+        %frame<timeout-ms> = %opts<timeout-ms>.Int if %opts<timeout-ms>.defined;
+        emit %frame;
         my $tap = try { signal(SIGINT).tap(-> $ {}) };
         my %res = read-msg();
         try { $tap.close if $tap.defined };

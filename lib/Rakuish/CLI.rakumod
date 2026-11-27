@@ -64,7 +64,7 @@ sub arm-linger-guard(--> Nil) {
     Nil
 }
 
-my constant FALLBACK_VERSION = '0.144.0';   # 与 META6.json 同步（t/51 守护）
+my constant FALLBACK_VERSION = '0.145.0';   # 与 META6.json 同步（t/51 守护）
 
 # 0.80.0：**默认开启**的统一审计。落盘路径按
 #   RAKUISH_AUDIT 环境变量 → $*HOME/.rakuish/audit.jsonl → 纯内存（都不可用时）
@@ -453,9 +453,11 @@ if $tty {
         }),
         # 0.144.0 / V-348 / ADR-0057：`! --tty a | b` 的整条管道也交给父进程
         # —— 只有它的 stdin 是真终端，第 0 段才能边读键盘边往管道里写。
+        # 0.145.0 / V-349：`--pipe` 的透传同样落在父进程 —— 末段输出直写
+        # 终端、不攒、不设总超时；`--pipefail` / `--stdin` 原样透传。
         # 与 tty-exec 同款 CATCH 形状；每次重设 child-cb，因为 `cd` 会与引擎
         # 同步并重建 Proxy 的 Sys。
-        :pipe-exec(-> @stages {
+        :pipe-exec(-> @stages, *%opts {
             {
                 CATCH { default {
                     return Result.new(
@@ -466,7 +468,21 @@ if $tty {
                 $sess.sys.proc.set-child-cb(-> @pids {
                     $engine.adopt-command(@pids);
                 });
-                $sess.sys.pipe-exec(@stages, :timeout-ms(0));
+                my Bool $transparent = ?(%opts<no-capture> // False);
+                my Int $tm = (%opts<timeout-ms> // -1).Int;
+                my %o = :timeout-ms($tm >= 0 ?? $tm !! 0);
+                %o<no-capture> = True if $transparent;
+                %o<pipefail> = True if %opts<pipefail>;
+                %o<stdin-file> = %opts<stdin-file>.Str
+                    if %opts<stdin-file>.defined;
+                if $transparent {
+                    $sess.sys.pipe-exec(@stages, |%o,
+                        :on-out(-> Str $t { try { $*OUT.print($t); $*OUT.flush } }),
+                        :on-err(-> Str $t { try { $*ERR.print($t); $*ERR.flush } }));
+                }
+                else {
+                    $sess.sys.pipe-exec(@stages, |%o);
+                }
             }
         }),
         # 0.96.0 / ADR-0031：作业控制在持有真终端 + 作业表的父进程执行。
