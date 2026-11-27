@@ -14,6 +14,30 @@
 
 ---
 
+## 0.149.0 — 2026-11-27
+
+Session 拆分第四步：格记录 / 导出簇 role（V-353 / ADR-0063）
+
+**变更**
+- `lib/Rakuish/REPL/Session.rakumod` **3,250 → 3,091 行**（−159 行净额）。新增 `lib/Rakuish/REPL/Session/Cells.rakumod`（`unit role Rakuish::REPL::Session::Cells`，**182 行 / 4 个方法**）：`!cmd-cells` / `!render-cells-list` / `!render-cells-text` / `!render-cells-json`。
+- `Session` 改 `unit class ... does ...Commands does ...Config does ...Diagnostics does ...Persistence does ...Cells`。`META6.json` provides 51 → 52。
+- **本版不新增任何公开状态**：`cells` 要的 `@.cells` 与 `$.skip-cell` 在 0.147.0 就已公开（前者是诊断簇 `log-line` 的需求，后者是当时的预备项）。只把 3 处 `$!sys` 改 `$.sys`。
+- `!split-argv` 留在 Session（输入层），Cells 按名调用（role 调类私有方法合法，ADR-0060 §2）。
+
+**修复**
+- Cells 自己写 `use JSON::Fast;`：Session 的 `use` 不泄漏进 role 的编译单元，`to-json` 漏了只在运行时才报 `Undeclared routine`。规则写进 SPEC §3.82.3。
+- **编号规则改进**：ADR-0058（草案）不再预占条款号与测试文件名。它在 0.146.0 / 0.147.0 / 0.148.0 三轮里被顺延三次（V-350→V-351→V-352→V-353），每次改五处，而实施一次都没发生。改为「实施时取当时的下一个空位」，草案本身不再跟着动（ADR-0063 §6）。
+
+**测试**
+- 新增 `t/87-cells-split.t`（**46 条**结构守卫）：role 头 / 五条 `does` 与 `use`；4 个方法不在 Session 而在 Cells；`!split-argv` 留 Session；`@.cells` / `$.skip-cell` 公开；Cells 无私有属性引用；`cmp-ok $sess-lines, '<', 3150`；provides 52；运行时列表 / `--text` / `--json` / 写文件 / `skip-cell` 不自指 / 未知选项 `code=2`。
+- 回归：`t/69` 59/59（cells 主要行为覆盖）、`t/73` 16/16、`t/37` 91/91、`t/53` 4/4、`t/84` 34/34、`t/85` 50/50、`t/86` 41/41、`t/51` 32/32。
+- 全套件 `prove6 -Ilib t/`：**83 个文件 / 3,967 条断言 / 全部通过**（0.148.0 是 82 / 3,920）。
+
+**文档**
+- 新建 `docs/ADR-0063-session-cells-split.md`（七节：复利效应、零新增公开面、role 自备 `use`、结构不变量 46 条、草案编号规则改进）。
+- `SPEC.md` 新增 **§3.82**（3.82.1 文件划分 / 3.82.2 状态：不新增公开面 / 3.82.3 role 自备依赖 / 3.82.4 结构不变量 46 条 / 3.82.5 本版不做）。
+- `docs/ADR-INDEX.md` 63 份、条目数 63、新增 0063 行；ADR-0058 行改为「草案不预占号」。
+- `docs/ADR-0058-process-handle-stream.md`：五处预留改成「号在实施时分配」，并加一段规则说明。
 ## 0.148.0 — 2026-11-27
 
 Session 拆分第三步：快照 / store 层 role（V-352 / ADR-0062）

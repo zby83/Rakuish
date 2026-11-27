@@ -1,10 +1,10 @@
-# ADR 决策索引（0.148.0）
+# ADR 决策索引（0.149.0）
 
-> **本文件是仓库内 62 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
+> **本文件是仓库内 63 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
 > 逐条理由看各 ADR 原文。资料库另有一篇《Rakuish 0.80.0 状态与决策索引》，
 > 它是外部分析文档，**不作为仓库真值源**。
 >
-> 更新：2026-11-27 · 版本：0.148.0 · 条目数：62
+> 更新：2026-11-27 · 版本：0.149.0 · 条目数：63
 
 ## 1. 决策总表
 
@@ -68,11 +68,12 @@
 | [0055](ADR-0055-path-executable-cache.md) | PATH 可执行表落盘缓存 | 0.142.0 | 已实施 | 删掉 CLI 启动预热（本机 1.1 s 扫盘就是「刚启动就卡」）；补全表改三级查找（进程内 → 磁盘，键 = 平台 + PATH + PATHEXT → 真扫描）。按 PATH 失效而非按时间，过期先给旧表后台补。条款 V-346，回归 t/10 |
 | [0056](ADR-0056-engine-pipeline.md) | 引擎内管道 `! a \| b` | 0.143.0 | 已实施 | 语法糖只落 `!` 行（不经 Raku grammar）：只切引号外顶层 `\|`，stdout 串联、stderr 各段独立、退出码取末段、不实现 pipefail。段间复用 `:&in-chunks` 做 Channel 泵（背压 / 早停 / EOF 自动关 stdin），不是 dup2；Windows 整条管道一次性收养进一个 Job。条款 V-347，回归 t/83 |
 | [0057](ADR-0057-parent-pipeline.md) | 父进程交互式管道 `! --tty a \| b` | 0.144.0 | 已实施 | `--tty` + 管道由父进程执行（引擎 stdin 是协议流）：仅第 0 段继承真终端，段间仍 Channel 泵，末段输出捕获进 `Result`（`streamed=False`）。无 hook / 非 TTY → 127，绝不回退引擎内；超时固定 0；Ctrl-C 整组收 Job、引擎不重启、`code=130`。协议新增 `pipe-exec` 中间帧，版本仍为 2。条款 V-348，回归 t/83 / t/41 |
-| [0058](ADR-0058-process-handle-stream.md) | 进程句柄与流式 stdout（`sys.spawn`） | — | **草案**（未实施） | 公开 `sys.spawn` 返回 `Handle`，stdout 用惰性 Seq（拉模型）做背压，默认不累积、不设总超时；`wait`/`cancel` 幂等，`with-spawn` 用 `LEAVE` 兜底收尾。不做 `Supply` 数据通道、不加管道语法、不进 jobs 表。不改变 `!` 行为，协议仍 v2；实现时新增 V-353… 与 `t/87` |
+| [0058](ADR-0058-process-handle-stream.md) | 进程句柄与流式 stdout（`sys.spawn`） | — | **草案**（未实施） | 公开 `sys.spawn` 返回 `Handle`，stdout 用惰性 Seq（拉模型）做背压，默认不累积、不设总超时；`wait`/`cancel` 幂等，`with-spawn` 用 `LEAVE` 兜底收尾。不做 `Supply` 数据通道、不加管道语法、不进 jobs 表。不改变 `!` 行为，协议仍 v2；**草案不预占号**：条款号与测试文件在实施时取下一个空位（0.149.0 起） |
 | [0059](ADR-0059-pipe-passthrough.md) | 管道透传 `! --pipe a \| b` / `--pipefail` / `--stdin FILE` | 0.145.0 | 已实施 | `--pipe`（`-P`）末段输出不捕获、逐块直写当前进程 stdout（worker 交父进程 `pipe-exec`，单进程本地执行），`out`/`err` 为空、`streamed=True`；默认 `timeout-ms=0`，显式仍生效；`--pipe` 与 `--capture` 互斥（127）。`--pipefail` 取最右非零段，捕获式管道同样生效；`--stdin FILE` 经 `Sys.resolve` 绝对路径 + 16 KiB 分块背压。**数据层透传**：子进程 stdout 仍是管道（`isatty=0`），真终端语义仍走 `--tty`。协议 `pipe-exec` 帧加四个可选键，版本仍 2。条款 V-349，回归 t/83 |
 | [0060](ADR-0060-session-split.md) | Session 拆分步：两个 role + 公开访问器 | 0.146.0 | 已实施 | `Session.rakumod` 4,304 → 4,035 行。拆出 `Session::Commands`（`!cmd-errors` + 它独占的三个属性）与 `Session::Config`（配置 / 别名 / `set -o` / hook / plugin 共 16 个方法）。**定下属性归属规则**：属性一律留 Session，role 方法走公开访问器 —— 依据是 `trusts` 在 Rakudo v2026.11 未实现、role 读类私有属性报 `Attribute %!h not declared in role R1`、而 role 读公开访问器六项全过且写回落原对象。条款 V-350，结构守卫 `t/84-session-split.t` 34 条 |
 | [0061](ADR-0061-session-diagnostics-split.md) | Session 拆分第二步：诊断 / 渲染簇 role | 0.147.0 | 已实施 | `Session.rakumod` 4,035 → 3,630 行。拆出 `Session::Diagnostics`（`!cmd-explore` / `!cmd-perf` / `!cmd-tb` / `!cmd-audit` / `!cmd-log` / `!cmd-hint` / `!cmd-who` + 10 个辅助方法，共 17 个方法 / 436 行）。诊断簇经公开属性 / 访问器读写 `@.decls` / `@.out` / `@.cells` / 日志四属性 / `%.hinted` / `%.state` / `@.perf-hist` 等；`log-active` 因名字与属性 `log-on` 不同而留在 Session，`log-path` / `log-lines` 删掉手写只读方法、改由 `is rw` 属性的访问器承担（两个访问器陷阱见 ADR §3）。条款 V-351，结构守卫 `t/85-diagnostics-split.t` 50 条 |
 | [0062](ADR-0062-session-persistence-split.md) | Session 拆分第三步：快照 / store 层 role | 0.148.0 | 已实施 | `Session.rakumod` 3,630 → 3,250 行。拆出 `Session::Persistence`（`!init-snapshot` / `save-snapshot` / `restore-snapshot` / `restored` + `!cmd-store` / `!store-candidates` / `!store-decl-src`，7 个方法 / 417 行）。恢复 EVAL 留在 Session 的 `!eval-in-session`：role 里 EVAL 会把用户 `my class Foo` 注册到 `…::Persistence::Foo`，快照 `.raku` 前缀剥不干净（实测）。`%!restored` 因与 `restored` 方法撞名改为公开 `%.restored-info`；`@!restore-failed` 公开。条款 V-352，结构守卫 `t/86-persistence-split.t` 41 条 |
+| [0063](ADR-0063-session-cells-split.md) | Session 拆分第四步：格记录 / 导出簇 role | 0.149.0 | 已实施 | `Session.rakumod` 3,250 → 3,091 行。拆出 `Session::Cells`（`!cmd-cells` / `!render-cells-list` / `!render-cells-text` / `!render-cells-json`，4 个方法 / 162 行）。这一簇是**耦合最低的一刀**：区间内只有 3 处 `$!sys`，格表 `@.cells` 与 `$.skip-cell` 已是公开属性，唯一朝外的私有调用是 `!split-argv`（输入层，留 Session）。没有新增需要公开的状态，也没有语言层障碍。条款 V-353，结构守卫 `t/87-cells-split.t` 46 条（含 `skip-cell` 不自指的运行时断言） |
 
 ## 2. 决策演变链
 

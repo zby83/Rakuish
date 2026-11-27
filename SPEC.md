@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.148.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.149.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -3586,6 +3586,50 @@ C1.new.m.WHAT.^name;   # R1::Foo（不是 C1::Foo）
 ### 3.81.5 本版不做
 
 `!cmd-cells` / 补全 / 渲染 / recall 仍留 Session；下一个候选簇与阻塞点见 ADR-0062 §8。可观察差异：无 —— 快照文件格式、`store` 输出、`restored` 返回值都没变。
+
+## 3.82 Session 拆分（第四步）：格记录 / 导出簇 role（V-353，0.149.0 / ADR-0063）
+
+§3.81 之后 `Session.rakumod` 是 3,250 行。本条把 `cells` 一式四件搬成第五个 role：**3,250 → 3,091 行**，新文件 `Cells.rakumod` **182 行**。行为不变。
+
+### 3.82.1 文件划分
+
+| 文件 | 角色 | 内容 |
+|---|---|---|
+| `lib/Rakuish/REPL/Session/Cells.rakumod` | `unit role Rakuish::REPL::Session::Cells` | 格记录的查看与导出，4 个方法 |
+| `lib/Rakuish/REPL/Session.rakumod` | `unit class ... does ...Commands does ...Config does ...Diagnostics does ...Persistence does ...Cells` | 其余（求值、状态、渲染、补全、按键） |
+
+搬走：`!cmd-cells` / `!render-cells-list` / `!render-cells-text` / `!render-cells-json`。
+留下：`!split-argv`（输入层，role 按名调用）、`@.cells` 的写入方（`!finish` / `!eval-line-body`）—— role 只读格表。
+`META6.json` provides 51 → 52。
+
+### 3.82.2 状态：这一刀不新增公开面
+
+`cells` 需要两样状态，**都在 0.147.0 就已公开**：
+
+- `@.cells`（0.147.0 公开，诊断簇的 `log-line` 要写 `@.cells[*-1]<rendered>`）；
+- `$.skip-cell`（0.147.0 作为 `!cmd-cells` 的预备项顺手公开）。
+
+只把 3 处 `$!sys` 改 `$.sys`。**这是拆分复利**：上一刀为别人的需求公开的属性，这一刀白拿。反例是「每刀只公开刚好要的」，成本会线性累加。
+
+### 3.82.3 role 里要自己 `use` 依赖
+
+`!render-cells-json` 用 `to-json`。Session 里的 `use JSON::Fast;` **不会**泄漏进 role 的编译单元 —— 漏写会在运行时才报 `Undeclared routine: to-json`（编译期不报，因为 `to-json` 在 role 里是未声明的裸子例程调用，只有走到那行才失败）。所以 Cells 自己写了 `use JSON::Fast;`。
+
+规则：**凡 role 里用到的导出子例程 / 类型，role 文件自己 `use`**，不要假设宿主类导入过。
+
+### 3.82.4 结构不变量（`t/87-cells-split.t`，46 条）
+
+1. 文件都在；`unit role ...::Cells` 头正确；Session 四条既有 `does` 未被回退，第五条 `does ...Cells` 与 `use` 都在。
+2. **反方向**：`!cmd-cells` / `!render-cells-list` / `!render-cells-text` / `!render-cells-json` 不在 Session，而在 Cells。
+3. `!split-argv` 留在 Session 且不在 Cells；Cells 经 `self!split-argv` 调用。
+4. `@.cells` / `$.skip-cell` 是公开属性；Cells 无任何 `$!` / `@!` / `%!` 引用；Cells 不写 `$!sys`。
+5. `cmp-ok $sess-lines, '<', 3150`。
+6. `META6.json` provides 52 条，含 Cells。
+7. 运行时：空会话列表文案；`1+1` 后格数为 1；列表含输入与 `ok`；连跑 `cells` 后格数仍为 1（`skip-cell` 不自指）；`--json -` 的 `format` / `count`；`--text -` 的 `no worries;` 与句末 `;`；写文件的 `--text` / `--json` 两条路径；未知选项 `code=2`。
+
+### 3.82.5 本版不做
+
+补全（`completions` 系）、recall / source / paste、`render` 与 `!fmt` 系仍留 Session；下一个候选与阻塞点见 ADR-0063 §7。可观察差异：无 —— `cells` 的列表、两个导出格式、退出码都没变。
 
 ## 4. Sys API（V-20x）
 
