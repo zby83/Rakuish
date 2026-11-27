@@ -948,6 +948,73 @@ method!find-top-level-gt(Str $src --> Int) {
     return -1;
 }
 
+# 0.156.0 / ADR-0070：把一格切成顶层语句（只在深度 0 的 `;` 处切）。
+# 用途是「逐条试 !pure-decl」，不是改代码 —— 真正的纯声明格仍走 %decl 老路，
+# 这里只处理「声明和别的语句混在一格」的形状（`my $a = 1; sub f { 42 }`）。
+# 引号、注释、括号/方括号/花括号里的 `;` 一律不算边界。
+method !top-statements(Str $src --> List) {
+    my @ch = $src.comb;
+    my Int $n = @ch.elems;
+    my Str $quote = '';
+    my Bool $esc = False;
+    my Int $depth = 0;
+    my Int $start = 0;
+    my @out;
+    my Int $i = 0;
+    while $i < $n {
+        my Str $c = @ch[$i];
+        if $quote ne '' {
+            if $quote eq '"' && $esc { $esc = False }
+            elsif $quote eq '"' && $c eq '\\' { $esc = True }
+            elsif $c eq $quote { $quote = '' }
+            $i++; next;
+        }
+        if $c eq q{'} || $c eq q{"} { $quote = $c; $i++; next }
+        if $c eq '#' {
+            while $i < $n && @ch[$i] ne "\n" { $i++ }
+            next;
+        }
+        if $c eq '(' || $c eq '[' || $c eq '{' { $depth++ }
+        elsif $c eq ')' || $c eq ']' || $c eq '}' { $depth-- if $depth > 0 }
+        elsif $c eq ';' && $depth == 0 {
+            @out.push($src.substr($start, $i - $start + 1));
+            $start = $i + 1;
+        }
+        $i++;
+    }
+    @out.push($src.substr($start)) if $start < $n;
+    @out.grep({ $_.trim.chars }).List;
+}
+
+# 0.156.0 / ADR-0070：混合格里的顶层声明。
+# 历史行为：`!pure-decl` 的正则锚在格首，格子只要不是「一条纯声明」就整格不进
+# @.decls —— 于是 `my $a = 1; sub f { 42 }` 里的 f 下一格直接 Undeclared
+# routine（词法声明随 EVAL 块结束而消失，prelude 重放是唯一的跨格手段）。
+method !decls-in-cell(Str $src --> List) {
+    my @out;
+    for self!top-statements($src) -> Str $st {
+        my %d = self!pure-decl($st) // %();
+        next unless %d<key>;
+        # 只收 sub / use。类型（class/role/grammar）与 constant/enum/subset 的
+        # 声明体是**声明期求值**的，混合格每格重放会把副作用带进后续每一格 ——
+        # 这是 ADR-0050 与 t/18 第 21/23 条的红线（`class Mixed {…}; …` 不被
+        # 缓存、含 phaser 的声明不被缓存），这里不为补全去破它。
+        my Str $kind = %d<key>.Str.split(':')[0];
+        next unless $kind eq 'sub' || $kind eq 'use';
+        @out.push(%d);
+    }
+    @out.List;
+}
+
+# 同名列的原位替换（与 !eval-raku 里纯声明格的处理保持一致：先删后插等价于
+# 原位覆盖，只是这里不需保留顺序敏感性 —— 混合格里各声明彼此独立）。
+method !put-decl(%decl --> Nil) {
+    my Int $slot = @.decls.first({ .<key> eq %decl<key> }, :k) // -1;
+    if $slot >= 0 { @.decls[$slot] = %decl }
+    else          { @.decls.push(%decl) }
+    Nil;
+}
+
 # 0.106.2：从任意 cell 里挑出顶层 `use` 语句（每行一条、必须已有 `;`，
 # 扫描阶段保证）。用于「use 和其它语句混在一格」时也不丢导入。
 method !collect-uses(Str $code --> List) {
@@ -981,6 +1048,10 @@ method !eval-raku(Str $src --> Result) {
     my Str $cell-code = %scanned<code>;
     my %decl = self!pure-decl($cell-code) // %();
     my Bool $is-type = so %decl<is-type>;
+    # 0.156.0 / ADR-0070：声明不在格首时（`my $a = 1; sub f { 42 }`）整格不是纯
+    # 声明格，%decl 为空 —— 但这些顶层声明同样必须进 @.decls，否则下一格就
+    # Undeclared routine。只在没有 %decl 时扫，纯声明格的结果一动不动。
+    my @mixed-decls = %decl<key> ?? () !! self!decls-in-cell($cell-code);
 
     # 声明进入 prelude 的方式：
     #   · sub / use：当前 cell 自己声明，成功后按原位插回缓存；
@@ -1218,6 +1289,8 @@ method !eval-raku(Str $src --> Result) {
                 @.decls.push(%decl);
             }
         }
+        # 混合格里的声明：只在成功时记。失败格不必回滚 —— 这些根本没进去过。
+        for @mixed-decls -> %d { self!put-decl(%d) }
         $!accum = $src;
         # 0.123.0 / V-320：纯声明格不是「一个结果」。
         # IPython 的 `def f(): ...` 只推进 `In[n]`，不产生 `Out[n]`；这里过去

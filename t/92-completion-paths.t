@@ -105,4 +105,15 @@ ok @c.elems > 0, '`c` 有候选';
 ok @c.all ~~ Str, '每个候选都是 Str（没有嵌套 Array）';
 nok @c.first({ $_.WHAT ~~ Array }).defined, '没有 Array 型候选';
 
+# ── 8. 字符串字面量里的路径（0.156.0 / V-364）──────────────────────────
+$s.eval-line('cd ' ~ $base.absolute);
+my @sp = $s.completions("open-data('pkg/", 15);
+ok @sp.elems > 0, '字符串里的路径有候选';
+ok @sp.first({ .Str eq "open-data('pkg/alpha.raku" }).defined,
+    '候选把开头的引号原样拼回去';
+nok $s.completions('open-data("pkg/', 15).elems,
+    '双引号字符串不猜（会插值，候选全是幻觉）';
+nok $s.completions("say 'hello world", 16).elems,
+    '片段里有空白时不当路径补';
+
 done-testing;

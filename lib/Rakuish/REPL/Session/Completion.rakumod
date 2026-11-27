@@ -35,6 +35,15 @@ method completions(Str $line, Int $pos --> List) {
     my @sql = sql-completions($line, $pos, :engine($.engine));
     return @sql.List if @sql.elems;
 
+    # 0.156.0 / V-364：字符串字面量里的路径（`open-data('tmp/`）。
+    # Shell 对含引号的前缀返回空，这里把引号之后的部分当路径补，并把引号
+    # 原样拼回去。只认单引号 —— 双引号里 `$var/` 会插值，候选全是幻觉。
+    my @str-path = self!string-path-prefix($line, $pos);
+    if @str-path.elems {
+        my @c = $.shell.path-completions(@str-path[1], :before(@str-path[0]));
+        return @c.List if @c.elems;
+    }
+
     # 0.127.0 / §4.7：会话名字补全（变量 / sub / class / 模块名）+ Shell 补全合并。
     # 会话名字在前（用户声明的优先），Shell 命令/路径在后，统一去重。
     my @names = self!session-name-completions($line, $pos);
@@ -55,6 +64,31 @@ method completions(Str $line, Int $pos --> List) {
                         && !@c.first({ .Str eq $cp });
     }
     @c.List;
+}
+
+# 0.156.0 / V-364：光标前的「未闭合单引号」前缀。
+# 返回 (引号之前含引号的原文, 引号之后的片段)；不在字符串里、或用双引号
+# （会插值 $var/...，补出来全是错的）、或片段里有空白（多半是句子不是路径）
+# 都返回空列表。
+method !string-path-prefix(Str $line, Int $pos --> List) {
+    my Str $pre = $line.substr(0, $pos min $line.chars);
+    my Int $open = -1;
+    my Bool $in = False;
+    my Int $i = 0;
+    my @ch = $pre.comb;
+    while $i < @ch.elems {
+        my Str $c = @ch[$i];
+        if $c eq '"' { return () }                 # 双引号字符串：不猜
+        if $c eq q{'} {
+            if $in { $in = False; $open = -1 }
+            else   { $in = True;  $open = $i }
+        }
+        $i++;
+    }
+    return () unless $in && $open >= 0;
+    my Str $frag = $pre.substr($open + 1);
+    return () if $frag ~~ /\s/;
+    ($pre.substr(0, $open + 1), $frag).List;
 }
 
 # ── 会话名字补全（0.127.0 / §4.7）──────────────────────────────────────

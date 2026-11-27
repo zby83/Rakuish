@@ -90,7 +90,10 @@ ok $sess-text.contains(q{'set' \s+ <[-+]> 'o'}),
 # ── 6. 规模与历史上的 if 链 ────────────────────────────────────────
 my Int $sess-lines = $sess-text.lines.elems;
 ok $sess-lines > 2200, "Session 行数 {$sess-lines} 仍大于 2,200（防空跑）";
-ok $sess-lines < 2400, "Session 行数 {$sess-lines} 低于 2,400（没有又长回去）";
+# 0.156.0：混合格声明那三个辅助方法（!top-statements / !decls-in-cell /
+# !put-decl）加进来 +70 行上下，上界从 2,400 放到 2,500。命令表本身没有变长，
+# 这条断言的意图是「if 链没有偷偷回来」，不是「文件不许涨行」。
+ok $sess-lines < 2500, "Session 行数 {$sess-lines} 低于 2,500（没有又长回去）";
 
 # ── 7. 逐条走一遍：表项确实能通到各自的处理方法 ────────────────────
 my $s = Rakuish::REPL::Session.new;

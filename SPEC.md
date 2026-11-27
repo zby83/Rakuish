@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.155.2）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.156.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -4086,6 +4086,73 @@ ADR-0069 给 Duckula 的五件契约在上游 v0.54.0 全部回应（Duckula 侧
 
 三处不一致按 ADR 保持各自默认：`join` 默认值（`Table` 是 `left`、SQL 是 `inner`）、
 `describe` 的两套 schema、两个 DuckDB 适配层。
+
+## 3.90 混合格声明 / 字符串路径 / 可调用显示（V-364，0.156.0 / ADR-0070）
+
+### 3.90.1 改了哪三个点（没有新模块）
+
+| 位置 | 改动 | 性质 |
+|---|---|---|
+| `lib/Rakuish/REPL/Session.rakumod` | 新增 `!top-statements` / `!decls-in-cell` / `!put-decl`，`!eval-raku` 加一条混合格旁路 | 修状态丢失 |
+| `lib/Rakuish/REPL/Shell.rakumod` | 新增公开 `path-completions(Str $frag, Str :$before)` | 补全入口 |
+| `lib/Rakuish/REPL/Session/Completion.rakumod` | 新增 `!string-path-prefix`，`completions` 在 SQL 之后接字符串路径 | 补全入口 |
+| `lib/Rakuish/Display.rakumod` | 标量分支前加 `Callable` 分支 | 修空白格 |
+
+provides 不变（55），ADR 计数 69 → 70。
+
+### 3.90.2 声明不在格首时也要跨格存活
+
+规则：`!eval-raku` 在 `%decl` 为空（即不是纯声明格）时，把 `$cell-code` 按**顶层分号**切成若干语句，逐条试 `!pure-decl`，带 `key` 的记进 `@.decls` —— 只在求值成功后写。
+
+顶层分号的判据：深度 0 且不在引号 / 注释里。`(`/`[`/`{` 增加深度，`)`/`]`/`}`` 减少深度；`#` 到行尾全部跳过。
+
+| 输入 | `@.decls` |
+|---|---|
+| `my $a = 1; sub f { 42 }` | `sub:f` |
+| `sub f { 42 }; say 1` | 走纯声明格老路（`sub:f`，本格不产出 `Out[n]`） |
+| `my $a = 1; class C { }` | 不记（类型声明体是声明期求值，重放会带副作用） |
+| `my $a = 1; constant K = 7` | 不记（同一条理由） |
+| `if True { sub inner { 1 } }` | 不记（不是顶层） |
+| `sub bad { 1 }; no-such-routine` | 不记（格失败） |
+| `my $t = 'a;b'; sub q1 { 7 }` | `sub:q1`（字符串里的分号不是边界） |
+
+历史理由与取证见 ADR-0070 §2.1：这条不是补全缺口，是**求值核心的跨格可见性**缺口，`who` / `store` / 快照 / prelude 全部受同一个 `@.decls` 支配。
+
+### 3.90.3 字符串字面量里的路径补全
+
+入口分工：
+
+- 参数位的路径仍走 `Shell.completions`（0.154.0 的 `!path-candidates`）。
+- 字符串内的路径走 `Shell.path-completions($frag, :$before)` —— `:before` 是**开引号及其之前**的原文，候选把它原样拼回去。
+
+`Completion.completions` 的顺序：`In/Out` 引用 → 方法名 → SQL → **字符串路径** → 会话名字 + Shell。
+
+三个拒绝条件（都是 `!string-path-prefix` 里的硬判据）：
+
+1. 双引号字符串 —— 会插值，候选是幻觉；
+2. 片段含空白 —— 是句子不是路径；
+3. 引号已闭合 —— 不在字符串里，交给原流程。
+
+### 3.90.4 可调用对象的显示
+
+`Bundle` 对 `$v ~~ Callable` 产出：`sub helper-demo(Int $x --> Int) { … }` 这样的文本摘要；markdown 用 ```raku 围栏，html 用 `pre-block`，`json` 只放文本摘要（代码对象不可序列化，也会漏地址），`meta<kind>` = `callable`。
+
+种类词用小写分类（`sub` / `method` / `routine` / `block` / `callable`）而不是 `.WHAT.^name`：后者对带签名的 sub 给出 `Sub+{Callable[Int]}`。
+
+实现注意：`"{ … }"` 在双引号里是块插值（`…` 是 stub 操作符），运行期会 `Stub code executed`；必须用单引号串拼 `$head ~ ' { … }'`。
+
+### 3.90.5 结构不变量
+
+- `t/94-mixed-decl.t` 27 条：混合格 sub 存活（值 / `key` / `src` / 下一格可调）、补全与 `who -l` 可见、声明在格首仍是声明格（`value` 为 `Any`）、`our sub` 存活而 `class` / `constant` 不记、块内不记、失败格不记、纯语句格零声明、字符串分号不是边界。
+- `t/92-completion-paths.t` 35 条（+4）：字符串路径有候选、保留开引号、双引号不给、含空白不给。
+- `t/80-display-protocol.t` 52 条（+11）：`text` 非空、`meta<kind>` 为 `callable`、具名 sub 带名字与签名、`Block` 分类、`json` 是字符串、子进程 stderr 无 `coerced to string`。
+
+### 3.90.6 本版不做
+
+- 不改 `EVAL` 的块作用域（`do { }` 是整个会话设计的根）。
+- 不把顶层声明提升成 `our` / GLOBAL 符号（重定义会 `Redeclaration of symbol`）。
+- 双引号字符串不做路径补全。
+- 纯声明格的处理路径一行不动（类型格改写、`$slot` 顺序、失败回滚保持原样）。
 
 ## 4. Sys API（V-20x）
 

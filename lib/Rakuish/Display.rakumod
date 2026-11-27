@@ -384,6 +384,37 @@ our sub bundle-from(Result $r, Int :$max-rows = 200, :%seed --> Bundle) is expor
     }
 
     # ⑧ 标量：Str / Int / Num / Bool / IO::Path / Ratio … 都能 .Str。
+    #
+    # 例外：**可调用对象**（Block / Sub / Method）。它们的 `.Str` 在 Rakudo 上
+    # 会打一行 `Sub object coerced to string (please use .gist or .raku to do
+    # that)` 并返回空串 —— 于是 `bundle-of(sub { 42 })` 得到一个 0 字符的
+    # text：stderr 噪声 + 空白格，正是「静默出错」那类（0.156.0 修）。
+    # 这里给出「名字 + 签名」的可读摘要；匿名块没有名字，就只给类型与签名。
+    if $v ~~ Callable {
+        # 用「小写种类词」而不是 `.WHAT.^name`：带签名参数化的 Sub 会给出
+        # `Sub+{Callable[Int]}` 这种给编译器看的名字，显示上毫无意义。
+        my Str $type = $v ~~ Routine
+            ?? ($v ~~ Sub ?? 'sub' !! ($v ~~ Method ?? 'method' !! 'routine'))
+            !! ($v ~~ Block ?? 'block' !! 'callable');
+        my Str $name = '';
+        $name = $v.name.Str if $v ~~ Routine && $v.name.defined;
+        my $sig = try { $v.signature };
+        my Str $sig-text = $sig.defined ?? $sig.gist !! '';
+        my Str $head = $name.chars ?? "$type $name" !! $type;
+        # 花括号用普通字符串拼，别让它进了插值（`"{{ … }}"` 会被当成块调用）。
+        my Str $txt = $head ~ ($sig-text.chars ?? $sig-text !! '') ~ ' { … }';
+        $txt = $txt ~ $elapsed-line if $elapsed-line.chars;
+        return Bundle.new(
+            :text($txt),
+            :markdown('```raku' ~ "\n" ~ $txt ~ "\n```"),
+            :html(pre-block($txt)),
+            # JSON 不能放代码对象：给摘要字符串（也避免把内存地址漏出去）。
+            :json([$txt]),
+            :meta(%(%meta, kind => 'callable', type => $type,
+                    name => ($name.chars ?? $name !! Any))),
+        );
+    }
+
     if $v.defined {
         my $txt = $v.Str;
         $txt = $txt ~ $elapsed-line if $elapsed-line.chars;

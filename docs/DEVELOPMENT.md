@@ -846,7 +846,7 @@ Raku 线程无法强杀，`EVAL` 也不保证线程安全；`exit`、段错误�
 | 引擎内分页 | 代码集中 | 引擎 stdout 是协议流，会写坏帧并吞请求（0.89 事故） |
 | 全量重放声明 | prelude 逻辑简单 | 40 声明约 109ms/格；切片后 9–13ms |
 | 自研 Arrow 全栈 | 无依赖、类型可控 | 嵌套/字典/压缩工程量过大；读写分路更划算 |
-| 用 DuckDB 写 Arrow | 少写一个写入器 | Duckula `ipc-buf` 对时间类型产坏流，pyarrow 报 Not an Arrow file |
+| 用 DuckDB 写 Arrow | 少写一个写入器 | 当年是因为 Duckula `ipc-buf` 对时间类型产坏流（pyarrow 报 Not an Arrow file）。**0.53.0 起上游已修**，现在仍不选它的理由换成「不新增耦合」：写侧是自研纯 Raku（零原生依赖），让上游写 IPC 就把桥的正确性绑到别人的序列化细节上（ADR-0069 §9） |
 | Windows 上也做 fg/bg | 体验一致 | `CTRL_C_EVENT` 不能定向到进程组；Job 只解决回收，不解决作业控制 |
 
 ## 7. 走过的弯路与踩过的坑
@@ -928,7 +928,7 @@ Raku 线程无法强杀，`EVAL` 也不保证线程安全；`exit`、段错误�
 | 31 | Arrow 写出脏数据 | `"abc".Int` 是 0，不核类型 | `check-batch` 逐列核，报行列 |
 | 32 | 截断 Arrow 文件让进程 SIGSEGV（rc=139） | `decode-ipc` 对越界元数据无边界检查，`try` 接不住 | 先走自研读（边界齐全），只在 `UnsupportedType` 回退 |
 | 33 | 压缩 Arrow 读出 24 / 4.6e16 怪值 | `Arrow::IPC` 0.1.0 不解压也不报错 | 读前检查 `BodyCompression`，直接拒绝 |
-| 34 | Duckula 写出的 IPC 任何库都读不了 | `ipc-buf` 对 timestamp/date 产坏流 | 只让 Duckula 读/算，写侧自研 |
+| 34 | Duckula 写出的 IPC 任何库都读不了 | `ipc-buf` 对 timestamp/date 产坏流（0.53.0 已修，此坑已失效，保留作历史） | 只让 Duckula 读/算，写侧自研（理由现为「不新增耦合」） |
 | 35 | `my %m = try {...}` 抛 `X::Hash::Store::OddNumber` | try 返回 Nil，赋值在 try 外的 `%m` 上 | 先绑标量再查 Hash |
 | 36 | 5 万行 Arrow 解码慢 4.6 倍 | 全交包解码 | 标量走自研，嵌套才回退 |
 | 37 | `stream` 列名写错刷 20 万条警告 | 每行 warn | 每个来源只提示一次 |

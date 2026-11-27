@@ -1602,6 +1602,14 @@ method completions(Str $line, Int $pos --> List) {
     self!path-candidates($bang, $before, $frag).List;
 }
 
+# 0.156.0 / V-364：给「字符串字面量里的路径」用的公开入口。
+# `open-data('tmp/` 这种前缀不是 shell 词，走不到 completions 的参数位分支；
+# Session 的补全 role 需要在字符串上下文里单独要一次路径候选。$before 是
+# 引号之前（含引号）的原文，候选要把它原样拼回去，用户输入框里才是一条完整行。
+method path-completions(Str $frag, Str :$before = '' --> List) {
+    self!path-candidates('', $before, $frag).List;
+}
+
 # 路径候选：`cmd <Tab>` 与命令位的文件名回退共用这一处。
 # 三个历史缺口都是这里补的：
 #   1. `.` / `..` —— Rakudo 的 dir 不返回这两个条目，于是 `cd ..<Tab>`、

@@ -14,6 +14,29 @@
 
 ---
 
+## 0.156.0 — 2026-11-27
+
+混合格里的声明、字符串里的路径、可调用对象的显示（V-364 / ADR-0070）
+
+**新增**
+- 字符串字面量里的路径补全：`open-data('pkg/al<Tab>` 现在给 `open-data('pkg/alpha.raku`。Shell 新增公开入口 `path-completions(Str $frag, Str :$before)`（复用 0.154.0 的 `!path-candidates`），`Completion` 新增 `!string-path-prefix`（只认未闭合的单引号；片段含空白放弃；双引号字符串不猜，因为会插值）。顺序在 SQL 之后、会话名字之前。
+- `Display` 给 `Callable` 单独一支：`sub helper-demo(Int $x --> Int) { … }` / `block($a, $b) { … }`，kind 为 `callable`，markdown 用 ```raku 围栏、html 用 `pre-block`，`json` 只放这段文本摘要。notebook 里显示 `&f` / `&MAIN` 不再是空白格。
+
+**修复**
+- **声明不在格首时跨格丢失**（严重）：`my $a = 1; sub f { 42 }` 之前整格不进 `@.decls`（`!pure-decl` 的正则锚在格首），而词法声明随 `EVAL` 块结束消失，于是下一格 `f` 直接 `Undeclared routine`。现在 `!eval-raku` 在非纯声明格上按**顶层分号**切语句（引号 / 注释 / 括号内不算边界），逐条试 `!pure-decl`，带 `key` 的在**成功**后记入 `@.decls`（同 key 原位替换）。同一个 bug 顺带修好了 `who` 少列、`store` 少存、快照少一条的连带症状。纯声明格的处理路径（类型格改写、`$slot` 顺序、失败回滚）一行未动。
+- 块内声明（`if True { sub inner {…} }`）仍**不**记录；失败格里的声明不留痕。
+- `bundle-of(sub { 42 })` 的 `text` 从空串变成可读摘要，stderr 也不再打 `Sub object coerced to string`。
+
+**测试**
+- 新增 `t/94-mixed-decl.t` **27 条**：混合格 sub / class / our sub / constant 存活、下一格可调用、补全与 `who -l` 可见、声明在格首仍是声明格（`value` 为 `Any`）、块内不记、失败格不记、纯语句格零声明、字符串里的分号不是语句边界。
+- `t/92-completion-paths.t` 31 → **35 条**（字符串路径有候选、保留开引号、双引号不给、含空白不给）；`t/80-display-protocol.t` 41 → **52 条**（含子进程复跑确认 stderr 无 `coerced to string`）。
+- 全套件 `prove6 -Ilib t/`：90 个文件 / 4,422 条断言 / 全部通过（0.155.2 是 89 / 4,380）。
+
+**文档**
+- 新 ADR-0070（八节：取证 / 三个决定 / 六个没采用的方案 / 不变量 / 结构守卫 / 下一步），SPEC 新增 **§3.90**（3.90.1 改动点表 / 3.90.2 混合格规则与边界表 / 3.90.3 字符串路径的三个拒绝条件 / 3.90.4 Callable 显示与 `"{ … }"` 块插值陷阱 / 3.90.5 不变量 / 3.90.6 本版不做）。
+- 顺手把 A 类文档漂移修掉：`docs/DEVELOPMENT.md` 的「选型理由」表与踩坑表第 34 条不再说「Duckula `ipc-buf` 产坏流」是现在不选它的理由（0.53.0 起已修，理由改为「不新增耦合」）；`HANDOFF.md` 顶部版本行改成 0.156.0 / DB::DuckDB 1.4.3 / Duckula 0.54.0。
+
+---
 ## 0.155.2 — 2026-11-27
 
 Duckula 上游回音：地板提到 0.54.0，ipc-buf 的旧注释作废（V-363）

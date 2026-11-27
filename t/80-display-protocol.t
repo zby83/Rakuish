@@ -144,4 +144,39 @@ class SvgOnly {
        '同一格里的 display 与结果分开收集';
 }
 
+# ── 问：可调用对象（Block / Sub）──────────────────────────────────
+# 0.156.0 修：`.Str` 对 Sub 会打 `Sub object coerced to string` 并返回空串，
+# 于是 bundle 得到一个 0 字符的 text（stderr 噪声 + 空白格）。改成给
+# 「种类 + 名字 + 签名」的摘要。
+{
+    my $bs = bundle-of(sub { 42 });
+    ok $bs.text.chars > 0, '匿名 sub 的 text 不是空的（0.156.0 之前是 0 字符）';
+    is $bs.meta<kind>, 'callable', 'meta.kind 标明可调用对象';
+    ok $bs.text.starts-with('sub'), '匿名 sub 用种类词打头，不用 Sub+{Callable[Int]}';
+
+    my sub helper-demo(Int $x --> Int) { $x + 1 }
+    my $bn = bundle-of(&helper-demo);
+    ok $bn.text.contains('helper-demo'), '有名字的 sub 摘要里带名字';
+    ok $bn.text.contains('Int $x'), '摘要里带签名（能看出怎么调）';
+    is $bn.meta<name>, 'helper-demo', 'meta.name 带名字，便于下游引用';
+
+    my $bb = bundle-of(-> $a, $b { $a + $b });
+    ok $bb.text.starts-with('block'), 'Block 也走同一分支（种类词是 block）';
+    ok $bb.text.contains('$a'), 'Block 的签名也带上了';
+
+    my $list = $bs.json;
+    ok $list ~~ Positional && $list.elems == 1 && $list[0] ~~ Str,
+       'json 是字符串摘要：JSON 装不下代码对象，也不该漏内存地址';
+}
+
+# 端到端：回归里那一半是「stderr 上有 coercion 告警」，进程内断言不到，起子进程看。
+{
+    my Str $code = 'use Rakuish::Display; say bundle-of(sub { 42 }).text.chars > 0';
+    my $proc = run($*EXECUTABLE.Str, '-Ilib', '-e', $code, :out, :err);
+    my Str $out = $proc.out.slurp(:close);
+    my Str $err = $proc.err.slurp(:close);
+    is $out.trim, 'True', '子进程里 bundle-of(sub) 也产出非空 text';
+    nok $err.contains('coerced to string'), 'stderr 上不再有 coercion 告警';
+}
+
 done-testing;
