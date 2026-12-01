@@ -399,8 +399,15 @@ if $*DISTRO.is-win {
     like $e.out, /'hi'/, '! echo hi 拿到子进程输出';
     like $s.eval-line('! echo a & b').out, /'a & b'/,
         'cmd 内建参数里的 & 是字面量（不当命令分隔）';
-    is $s.eval-line('! echo a>b').out.trim, 'a>b',
-        '> 是字面参数（不重定向、不写文件）';
+    # 0.162：顶层、引号外的 `>` 由分发层先摘成重定向，不再当字面参数。
+    my IO::Path $gt = $base.add("gt-{$*PID}.txt");
+    my $rgt = $s.eval-line('! echo a>' ~ $gt.Str);
+    ok $rgt.ok, '! echo a>file 成功（重定向由分发层摘走）';
+    is (($gt.e ?? $gt.slurp.trim !! '')), 'a', '> 把 stdout 写进文件（0.162）';
+    is $rgt.out, '', '被重定向的 stdout 不再进 Result';
+    try { $gt.unlink };
+    is $s.eval-line('! echo "a>b"').out.trim, 'a>b',
+        '引号内的 > 仍是字面参数';
     like $s.eval-line('! echo %PATH%').out, /'%PATH%'/,
         '%VAR% 不展开（V-123 的 argv-only 不变）';
     # `! dir` 的回落只在「PATH 上没有真 dir.exe」时生效（真 exe 优先，ADR-0049 §2）。

@@ -64,7 +64,7 @@ sub arm-linger-guard(--> Nil) {
     Nil
 }
 
-my constant FALLBACK_VERSION = '0.161.4';   # 与 META6.json 同步（t/51 守护）
+my constant FALLBACK_VERSION = '0.162.0';   # 与 META6.json 同步（t/51 守护）
 
 # 0.80.0：**默认开启**的统一审计。落盘路径按
 #   RAKUISH_AUDIT 环境变量 → $*HOME/.rakuish/audit.jsonl → 纯内存（都不可用时）
@@ -146,9 +146,12 @@ sub help-text(--> Str) {
       rakuish --help / --version    本说明 / 版本号
 
     输入（只有两类）
-      ! git status             argv 分词 → sys.exec（> $ * && 原样当参数）
+      ! git status             argv 分词 → sys.exec（$ * && 原样当参数）
       ! a | b                  顶层、引号外的 | 是管道（0.143 / ADR-0056）
+      ! cmd > f / >> f         顶层、引号外的重定向（0.162）；另有 < 2> 2>> 2>&1
+      ! cmd 2> e               只有这六个；> 2> 只写末段，2>&1 不讲究顺序
       ! --tty a | b            交互式管道：父进程执行，首段接终端（0.144）
+      ! -- cmd > x             -- 之后全部按字面量（不重定向）
       其它全部                 Raku 表达式（%foo<a> 就是哈希访问，不是魔法命令）
       没有 %magic、没有 auto-shell、没有反引号 shellq、没有 bash 语法
 

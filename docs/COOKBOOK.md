@@ -21,14 +21,16 @@ Rakuish 里只有四类东西，混用是最常见的错误来源：
 | `!` 外部命令 | `! git status --short` | 只做 argv 分词，起进程 |
 | Shell 薄层命令 | `cd`、`ls -lh`、`cp -r`、`grep -n` | 翻译成 `Sys` 调用 |
 | `!` 管道（0.143+） | `! git log --oneline \| head -n 5` | 顶层、引号外的 `\|` 才切段 |
+| `!` 重定向（0.162+） | `! make 2>&1 > build.log` | 顶层、引号外的 `>` `>>` `<` `2>` `2>>` `2>&1` |
 
 三条硬规则，记住能省掉 80% 的困惑：
 
 1. **非 `!` 行是 Raku 表达式，路径必须加引号。**
    `save-data(tmp/a.csv, $t)` 会把 `tmp/a.csv` 当除法表达式，报
    `Undeclared routine: tmp`；写成 `save-data("tmp/a.csv", $t)`。
-2. **`!` 只接 argv，不是 shell。** 重定向、`$VAR`、`&&`、glob、命令替换都不解释；
-   `|` 是唯一例外（0.143 起，且必须在顶层、引号外）。
+2. **`!` 只接 argv，不是 shell。** `$VAR`、`&&`、glob、命令替换都不解释；
+   两个例外都在顶层、引号外：`|` 是管道（0.143），`>` `>>` `<` `2>` `2>>`
+   `2>&1` 是重定向（0.162）。其余写法仍原样当参数。
 3. **Shell 薄层不是第三套语言。** 它没有变量、没有管道、没有 `for`；需要这些就用
    Raku 写。
 
@@ -516,18 +518,19 @@ for glob('photos/*.jpeg') -> $f {
 `!` 只按空格与引号切 argv，然后直接起进程：
 
 - 引号只是用来保住空格，**不会**做变量展开、命令替换、转义序列。
-- `>`、`>>`、`2>`、`$VAR`、`&&`、`*`、`?`、`$(...)` 全部原样作为参数。
+- `>`、`>>`、`<`、`2>`、`2>>`、`2>&1` 在顶层、引号外是重定向（0.162，见 4.16）；
+  `$VAR`、`&&`、`*`、`?`、`$(...)` 仍原样作为参数。
 - 未闭合的引号直接返回 `127`，不会把残片当命令执行。
-- 要重定向 / 过滤 / 循环，用 Raku 写（见 4.3、4.7）。
+- 要过滤 / 循环，用 Raku 写（见 4.3、4.7）；要落盘优先用 4.16。
 
 ```raku
-# 错：这不是 shell，> 会原样传给程序
-! echo hi > out.txt
-
-# 对：在 Raku 里写
-my $r = exec('echo', 'hi');
-write('out.txt', $r.out);
+! echo hi > out.txt        # 0.162 起：stdout 写进 out.txt
+! echo hi ">" out.txt      # 引号内的 > 是字面量
+! -- echo hi > out.txt     # -- 之后全部字面量（含 >）
 ```
+
+也别忘了直接拿结果：`exec` 返回 `Result`，`res.out` / `res.err` 都在手里，
+比先落盘再读回来更直接。
 
 **Windows**
 
@@ -584,7 +587,8 @@ say "共 {+@changed} 个改动";
 
 **语义**
 
-- 只有**顶层、引号外**的单个 `|` 才切段；`||`、引号里的 `|`、重定向都不算。
+- 只有**顶层、引号外**的单个 `|` 才切段；`||` 和引号里的 `|` 都不算。
+  重定向是同一层的一个独立阶段（见 4.16），先切段、再逐段摘重定向。
 - 每一段仍只做 argv 分词，不经过 shell。
 - 默认捕获**末段**的 stdout / stderr，整条管道的超时仍是 30 秒。
 - 退出码默认取末段；`--pipefail` 取最右非零段。
@@ -594,7 +598,7 @@ my $r = cmd-result('! ls | grep .raku');
 $r.out.lines.elems;
 ```
 
-**不支持**：`&&`、`||`、`;`、`2>`、`tee`、进程替换。需要这些就用 Raku 串起来。
+**不支持**：`&&`、`||`、`;`、`tee`、进程替换。需要这些就用 Raku 串起来。
 
 ### 4.4 大输出直写终端：`! --pipe` / `! -P`
 
@@ -803,7 +807,7 @@ say $r.out;    # True
 |---|---|
 | `for f in *.txt; do ...; done` | `for glob('*.txt') -> $f { ... }` |
 | `if cmd; then ...; fi` | `if exec('cmd').ok { ... }` |
-| `cmd > out` | `write('out', exec('cmd').out)` |
+| `cmd > out` | `! cmd > out`（0.162）或 `write('out', exec('cmd').out)` |
 | `cmd1 \| cmd2` | `! cmd1 \| cmd2`（或 `cmd-result`） |
 | `out=$(cmd)` | `my $out = exec('cmd').out` |
 | `xargs grep foo` | `glob('*').map({ exec('grep', 'foo', $_.Str) })` |
@@ -812,6 +816,41 @@ say $r.out;    # True
 | `sleep 10 && rm x` | `sleep 10; rm('x')`（失败检查用 `.ok`） |
 | `cmd &` | `sys.spawn('cmd')` |
 | `$?` | `Result.code` |
+
+### 4.16 重定向：`>` `>>` `<` `2>` `2>>` `2>&1`
+
+0.162 起，`!` 行的顶层、引号外支持这六个运算符，写法与 bash 一致：
+
+```bash
+! git log > log.txt          # stdout 覆盖写
+! make >> build.log          # stdout 追加
+! grep TODO < source.pl6     # 首段 stdin 来自文件
+! cmd 2> err.txt             # stderr 落盘
+! cmd 2>> err.txt            # stderr 追加
+! cmd 2>&1 > both.txt        # stderr 跟随 stdout，一起进文件
+```
+
+**关键点**
+
+- 被重定向的那一路不再进 `Result`，也不回显到屏幕；没被重定向的照旧
+  （`! cmd 2> err.txt` 里 stdout 仍然显示）。
+- 管道里 `>` / `2>` 只能写在**末段**，`<` 只能写在**首段**（后面的 stdin
+  已被上一段占用）。越界会得到 127 和一句明确的错。
+- `2>&1` 与 `2>` 的书写顺序**不影响**结果 —— 它就是「stderr 跟随 stdout
+  的目标」。这是刻意和 bash 不同的地方（bash 里 fd 顺序有讲究）。
+- 引号内的 `>` 是字面量；`! --` 之后整行都按字面量。
+- 没有反斜杠转义：要传字面量运算符就加引号（`! echo ">" x`）。
+- 目标路径按会话 cwd / root 解析；目录不存在、无权限都是 127，
+  不会静默把输出丢掉。
+
+**要拿输出做后续计算，别用重定向**
+
+`exec` 直接把 stdout / stderr 放在 `Result` 里，省掉「落盘再读回来」：
+
+```raku
+my $r = exec('git', 'status', '--short');
+$r.out.lines.grep(*.contains('src'));
+```
 
 ---
 
@@ -2599,7 +2638,9 @@ help()                    # 帮助里会带上插件命令
 | 现象 | 原因 | 改法 |
 |---|---|---|
 | `Undeclared routine: tmp` | 非 `!` 行里写了裸路径 `tmp/a.csv` | 路径加引号：`"tmp/a.csv"` |
-| `!` 后面的 `>` 没重定向 | `!` 只做 argv 分词，不是 shell | 用 `sys.exec` 的 `:on-out`，或写 Raku 落盘 |
+| `!` 后面的 `>` 没重定向 | 版本 < 0.162，或 `>` 在引号内 / `! --` 之后 | 升级；或用 `sys.exec` 的 `:on-out` 自己落盘 |
+| `! cmd > f` 报「只能写在末段」 | 管道里把 `>` 写到了非末段 | 重定向只作用于末段 stdout；中间段请自己拆 |
+| `! cmd 2>&2` 报「不支持 fd 级」 | 只实现了 `2>&1` | 用 `sys.exec` 的 `:on-err`，或把 stderr 落盘再处理 |
 | `! echo $HOME` 打出字面量 | `!` 不做变量展开 | 用 `sys.exec('echo', $*HOME)`，或写 Raku 表达式 |
 | `! a && b` 报错 | 不认 `&&` | 分两次调用，按 `ok` 判断 |
 | `! cat a.txt` 退出码 127 | Windows 没有 `cat.exe` | 不带 `!` 写 `cat a.txt`（Shell 薄层），或 `read("a.txt")` |

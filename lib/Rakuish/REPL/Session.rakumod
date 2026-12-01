@@ -364,9 +364,10 @@ submethod TWEAK() {
 # 同上：role 里的方法调本类的 `!` 私有辅助也是按名查的，不需要再搬。
 
 # ── `!` 的 argv 分词：只处理空格与引号，其余元字符原样当参数 ──────────
-# 不做 $VAR / * / ? / > / && / ; / heredoc / 命令替换。
-# 0.143.0 / V-347：唯一的例外是**顶层引号外**的 `|` —— 它由 !split-pipeline
-# 在分词之前切成多段（每段各自 argv 分词），不是 argv 里的字符。
+# 不做 $VAR / * / ? / && / ; / heredoc / 命令替换。
+# 顶层引号外的 `|`（0.143.0 / V-347）先切成多段；0.162.0 起，段内顶层
+# 引号外的 `>` `>>` `<` `2>` `2>>` `2>&1` 再由 !split-redirect 摘出来。
+# 两者都只在 `!` 行生效，不进 Raku 表达式，也不是 bash 兼容层。
 method !unclosed-quote(Str $s --> Bool) {
     my Str $q = '';
     my Bool $escape = False;
@@ -437,6 +438,10 @@ method !split-pipeline(Str $s --> List) {
     @out.push($cur);
     @out.map(*.trim).List
 }
+
+# 0.162.0：`>` / `>>` / `<` / `2>` / `2>>` / `2>&1` 的切分是 `!` 分发层的
+# 私事（不进 Raku 表达式、也不服务补全），实现放在
+# Rakuish::REPL::Session::Exec 的 `!split-redirect`。
 
 # ── 顶层声明状态化（替代整份历史重 EVAL）────────────────────────────
 # Raku 的 EVAL 不能跨调用保留词法 my；为了同时做到「my 跨格」和

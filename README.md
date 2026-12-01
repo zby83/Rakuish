@@ -21,7 +21,7 @@ Raku 源码直接求值，`!` 直接起进程——同一用户能做的事，Ra
 > CSV 方言 / describe / 补全增强见 [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md)，
 > 交互式子进程 TTY 直通见 [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)，
 > 输入中断与 SQL 补全形态见 [`docs/ADR-0008-input-interrupt-sql-forms.md`](docs/ADR-0008-input-interrupt-sql-forms.md)，
-> 77 份 ADR 的决策索引见 [`docs/ADR-INDEX.md`](docs/ADR-INDEX.md)，
+> 78 份 ADR 的决策索引见 [`docs/ADR-INDEX.md`](docs/ADR-INDEX.md)，
 全权限 shell 后的策略收敛见 [`docs/ADR-0020-policy-slim.md`](docs/ADR-0020-policy-slim.md)，
 求值引擎子进程见 [`docs/ADR-0021-eval-worker.md`](docs/ADR-0021-eval-worker.md)，
 会话快照见 [`docs/ADR-0022-session-snapshot.md`](docs/ADR-0022-session-snapshot.md)，
@@ -44,12 +44,12 @@ TTY 后台作业 API 见 [`docs/ADR-0031-job-control-api.md`](docs/ADR-0031-job-
 > **最新复核见 [`docs/AUDIT-2026-11-18.md`](docs/AUDIT-2026-11-18.md)**（真机 + SPEC 审计，0.101.1 / 0.101.2；前次为 [`docs/AUDIT-2026-11-17.md`](docs/AUDIT-2026-11-17.md)），
 > **完整使用手册见 [`docs/MANUAL.md`](docs/MANUAL.md)**；
 > **按场景查用法见 [`docs/COOKBOOK.md`](docs/COOKBOOK.md)**（文件 / 管道 / 数据 / SQL / 脚本 / 会话 / notebook / 插件，含常见坑与速查表）；
-> **完整开发文档见 [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md)**（架构、原理、选型理由、走过的弯路与坑、逐功能实现与使用、开发/测试/发布规范，0.161.4）。
+> **完整开发文档见 [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md)**（架构、原理、选型理由、走过的弯路与坑、逐功能实现与使用、开发/测试/发布规范，0.162.0）。
 
 英文入口见 [`README.en.md`](README.en.md)（安装、快速开始、核心 API、MANUAL 英文目录）；
 逐版本的新增 / 变更 / 修复见 [`CHANGELOG.md`](CHANGELOG.md)。
 
-当前版本：**`0.161.4`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.162.0`**（以 `META6.json` 为准，`api = 3`）。
 本地复核：`bash tools/ci.sh`（套件 + 真终端两层，报告 `tmp/ci-report.txt`）；
 云端 CI 自动触发未启用，见 [`docs/CI.md`](docs/CI.md)。
 
@@ -111,7 +111,8 @@ notebook 里跑过的操作可用 `audit notebook` 查账本（0.112 起）。
 
 | 你敲的 | 处理 |
 |---|---|
-| `! git status` | argv 分词（空格 + 引号）后交给 `sys.exec`；`>` `$` `*` `&&` **原样当参数**；顶层引号外的 `\|` 是管道（0.143 / V-347） |
+| `! git status` | argv 分词（空格 + 引号）后交给 `sys.exec`；`$` `*` `&&` **原样当参数**；顶层引号外的 `\|` 是管道（0.143 / V-347） |
+| `! make 2>&1 > build.log` | 顶层引号外的重定向（0.162）：`>` `>>` `<` `2>` `2>>` `2>&1`；只写末段，`2>&1` 不看书写顺序；`! --` 之后全部字面量 |
 | `! --tty more \| findstr x` | 交互式管道（0.144 / V-348）：整条交父进程执行，首段接终端 stdin，末段输出捕获进 `Out[n]`；无 TTY / 无执行器时报 127 |
 | `! --pipe make` | 透传管道（0.145 / V-349）：末段输出不捕获、逐块直写终端，不累积、默认不设总超时；`--pipefail` 取最右非零码，`--stdin FILE` 喂首段 |
 | `cd ..` / `ls docs` / `stat .` / `read file` | 内置命令 + **裸字面路径**改写成函数调用；`$var` / 表达式 / 引号参数仍按 Raku |
@@ -156,8 +157,8 @@ rakuish> recall 3                 # 把历史第 3 条放回输入行（只回�
 `store`（跨会话变量库：`store $x @rows` / `store -l` / `store -r x` / `store -d x`，
 小时级持久化走快照而不是它，0.139）、`errors short|full`（错误头一行给类型与位置，
 full 附回放帧，0.140）、`recall [n]`（历史放回预填缓冲、只回显不执行，0.140）。
-它只翻译这些命令，不是第二套 shell：管道、重定向、子 shell 不支持
-（`!` 行的顶层 `|` 是另外一条路，见上表）；
+它只翻译这些命令，不是第二套 shell：薄层本身不支持管道、重定向、子 shell
+（`!` 行的顶层 `|` 与 `>` `>>` 等重定向是另外一条路，见上表）；
 参数里的 `$NAME` 按会话 env 展开，`~` 展开到家目录。
 
 **没有** auto-shell：裸打 `git status` 会得到 Raku 的「未声明例程」编译错误——
@@ -931,8 +932,9 @@ Windows 与 Linux 都跑同一套断言。Windows 侧的部分差异是**如实�
 
 ## 明确不支持
 
-bash / POSIX 语法本身：管道、重定向、变量展开、glob、heredoc、`&&` 短路语义、
-`$?`。需要这些能力就写 Raku（方法链、`Supply`、`.subst`、正则）。
+bash / POSIX 语法本身：变量展开、glob、heredoc、`&&` 短路语义、
+`$?`。管道与重定向只以 `!` 行顶层、引号外的窄形式存在（0.143 / 0.162），
+其余需要这些能力就写 Raku（方法链、`Supply`、`.subst`、正则）。
 完整清单见 [`SPEC.md`](SPEC.md) §7。
 
 引擎子进程侧还有三条明确不做（[ADR-0021](docs/ADR-0021-eval-worker.md) §9）：

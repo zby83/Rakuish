@@ -1,10 +1,10 @@
-# ADR 决策索引（0.161.4）
+# ADR 决策索引（0.162.0）
 
-> **本文件是仓库内 77 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
+> **本文件是仓库内 78 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
 > 逐条理由看各 ADR 原文。资料库另有一篇《Rakuish 0.80.0 状态与决策索引》，
 > 它是外部分析文档，**不作为仓库真值源**。
 >
-> 更新：2026-11-27 · 版本：0.161.4 · 条目数：77
+> 更新：2026-12-01 · 版本：0.162.0 · 条目数：78
 
 ## 1. 决策总表
 
@@ -89,6 +89,7 @@
 | [0075](ADR-0075-py-arrow-and-command.md) | 大表的 Arrow 专线与 `py` 会话命令 | 0.160.0 | 已实施 | ① **Arrow 专线**：列式 JSON 对 30 万 × 10 列要转 300 万单元格，而两边都已有 Arrow（Rakuish 自研纯 Raku IPC 读写、Python 有 pyarrow）——用**文件**交换（file format 有 footer、两侧都已支持），不必给任何一侧加绑定。② **自适应让知道大小的一方决定**：新 op `table-out-auto` 在 Python 侧按真实行数选线（小表回列式 payload、大表写 .arrow），一次往返；阈值 `PY-ARROW-ROWS = 20_000` 是唯一来源（`is export`），pyarrow 缺失时恒列式（慢但不报错）。③ **空表例外**：零列表的 schema `fields` 为 null，pyarrow 报 `Unexpected null field Schema.fields`，故 `put-table` 直接分流到列式（空表没有数据要传，不为边角改全局格式）。④ **`py` 命令**（数据驱动表加一行）：`py <code>` / `py --table` / `py --image` / `py --close` / 用法；默认形态回退链 eval →（`mode=exec` 提示）exec →（不可 JSON 化）table → image，`--table`/`--image` 不回退，未知 `--flag` 给 `code 2` 用法而非 SyntaxError。代价：Session +95 行（2,425 → 2,520），`t/95` 冻结线抬到 2,600（ADR-0071 冻结的是求值核心与再拆分，不是命令面）。守卫 `t/100` 40 条 + `t/99` 增 14 条 Arrow 段 + `t/91` 165 条 |
 | [0076](ADR-0076-charts-and-mime.md) | 图表生态接入与 Jupyter 显示协议：`py --mime` 收 mime 包 | 0.161.0 | 已实施 | 终端看图不是刚需；图走 ADR-0048/0074 的 mime 通路，不新增展示分支。钩子按 `_repr_mimebundle_` → 单档 `_repr_png_`/`_repr_html_`/… → `savefig` 合并（plotly 7 的 mimebundle 为空、`_repr_html_` 有 7,425 字符，实测）。`MPLBACKEND` 用 `setdefault("Agg")`；单档上限 1 MiB 记入 `dropped`。t/101 25 条。 |
 | [0077](ADR-0077-cat-highlighting.md) | `cat` 对 .raku/.rakumod/.rakutest/.rakupod 着色 | 0.161.0 | 已实施 | `Highlight` 新增 `highlight-source`，代码行复用 `highlight-line`，自己只维护引号/heredoc/pod 跨行状态。三个闸门：`--color` 强制、`--no-color` 关闭、默认 `$.tty && $.color`；管道里不掺 ANSI；pod 正文不染。不变式：去 ANSI 后逐字节相等。顺带修 `cat a b` 拼成一个路径。t/102 18 条。 |
+| [0078](ADR-0078-redirection.md) | `!` 行重定向 `>` `>>` `<` `2>` `2>>` `2>&1` | 0.162.0 | 已实施 | 只在 `!` 分发层、argv 分词前、顶层引号外摘出六个运算符；不实现 bash 的 fd 表，`2>&1` 与书写顺序无关（stderr 跟随 stdout 目标）。`>` / `2>` 只能写末段、`<` 只能写首段，越界 127；引号内与 `! --` 之后是字面量；`2>` 只在 token 起点识别；无反斜杠转义。目标过 `Sys.resolve`，失败 127；被重定向的流不进 `Result`。`--tty` 互斥；worker 下 `--pipe` 只重定向 stderr 无协议帧，127。`*>` / `--out` 方案记录在 ADR §4 未采用。条款 V-376，回归 t/103 42 条 + t/10 同步。 |
 ## 2. 决策演变链
 
 | 阶段 | 输入 | 决策 | 结果 |

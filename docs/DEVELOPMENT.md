@@ -811,6 +811,7 @@ hook clear start
 | Arrow 读写三路 | 0.116/0.120.1 | 包读慢 4.6 倍且越界段错误；包写需 CData 视图 | 写自研；读先自研、只在 `UnsupportedType` 回退；SQL 交 DuckDB | 全交 `Arrow::IPC`（坏文件段错误）；让 Duckula 写 IPC（坏流）；自研嵌套/字典解码 |
 | 只支持 Rakudo | 0.121.1 | 文档/测试处处拿 rakupp 当第二参照物 | 纯 Raku、单运行时；示例统一 `raku` | 运行时探测、能力分支、第二套 CI |
 | 引擎内管道 | 0.143 | `!` 只能单进程，`\|` 是普通字符 | 只在 `!` 行切顶层 `\|`；stderr 各段独立；退出码取末段 | 管道语法；dup2（`Proc::Async` 无重定向）；pipefail |
+| `!` 重定向 | 0.162 | 落盘只有 Raku 或长元选项，`>` 被当成普通参数 | 分词前逐段摘 `>` `>>` `<` `2>` `2>>` `2>&1`；末段 `>` / 首段 `<`；`2>&1` 与顺序无关；文件走 `on-out` 回调 | `*>` 前缀（`!` 不经 Raku 解析，冲突不存在）；fd 级 `2>&2` 与 bash 顺序语义；`Sys` 加 `:out-file`（要维护两套收尾） |
 | 交互式管道 | 0.144 | `--tty` 要真终端，但引擎 stdin 是协议流 | 父进程执行整条管道；新增 `pipe-exec` 帧，协议仍 v2 | 回退引擎（吃掉协议 stdin）；父子 chunk 流（与 `Out[n]` 回放冲突）；升协议版本 |
 | job control 只做前台 | 0.73 | 子进程与 REPL 同组，Ctrl-C 双杀 | `posix_spawnp` + `SETPGROUP` + `tcsetpgrp` + 自建 `waitpid` | 换后端（不解决）；Windows 作业控制（`CTRL_C_EVENT` 不可定向） |
 | TTY 直通 | 0.70/0.72 | 交互式子进程要真键盘/终端 | `! --tty` 零捕获直通；`pty-exec` 是显式双开关的捕获入口 | 进程内 PTY 模拟（与行编辑器冲突）；默认 tty-exec |
