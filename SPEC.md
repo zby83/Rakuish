@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.159.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.160.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -4346,6 +4346,62 @@ Image → to-mime → bundle-from-mime → Bundle.extra-mime → Bundle.to-mime
 - 不做终端内图像渲染（那是 `Display` 的降级档问题，不是桥）。
 - 不传 DataFrame / 绘图对象句柄（违反 ADR-0073 §3.1）。
 
+## 3.94 大表的 Arrow 专线与 `py` 会话命令（V-369，0.160.0 / ADR-0075）
+
+### 3.94.1 线格式与阈值
+
+| 方向 | 小表（< 20,000 行） | 大表（≥ 20,000 行，且有 pyarrow） |
+|---|---|---|
+| Raku → Python | 列式 JSON（`table-in`） | `write-ipc-file` 写临时 .arrow → `table-in-arrow` |
+| Python → Raku | `table-out-auto` 回列式 payload | `table-out-auto` 写 .arrow → `read-ipc-file` |
+
+阈值常量 `PY-ARROW-ROWS = 20_000`（`Rakuish::Py` 导出）是**唯一来源**；
+Python 侧只接收传进来的 `threshold`，不内置默认。用 file format（有 footer）而不是
+stream format（无 footer）—— 因为两侧都已有能力，不必新增格式代码。
+
+### 3.94.2 自适应由「知道大小的一方」决定
+
+`table-out-auto` 让 Python 侧求出结果后按真实行数选线，一次往返；
+Raku 侧先问大小再决定会变成两次往返，且表达式有副作用时"问的大小"不是"回来的大小"。
+pyarrow 缺失时 `mode` 恒为 `json`（大表慢一点，不报错、不降级语义）。
+
+### 3.94.3 空表的例外
+
+零列表走我们的写入器会产出 `fields` 为 null 的 schema，pyarrow 读它报
+`OSError: Unexpected null field Schema.fields in flatbuffer-encoded metadata`。
+处理：`put-table` 里 `if $arrow && $table.columns.elems == 0` 直接走列式 ——
+空表没有数据要传，为它改 schema 编码等于让边界情况动所有非空表的格式。
+
+### 3.94.4 `py` 命令
+
+| 形态 | 行为 |
+|---|---|
+| `py <code>` | eval；失败且含 `mode=exec` 改 exec；再失败且含「不可 JSON 化」依次试 table / image |
+| `py --table <code>` | 明确要表格（走 3.94.2 的自适应）；拿不到报错，不给半张表 |
+| `py --image <code>` | 明确要图（走 `Image.to-mime`，notebook 可见，ADR-0074 §3） |
+| `py --close` | 幂等关 worker；之后再用自动重启 |
+| `py` / `--help` / `help` | 用法（`code 0`） |
+| 其它 `--flag` | 用法 + `code 2`（不许变成 Python 的 SyntaxError） |
+
+`--table` / `--image` **不回退**。命令表加一行（ADR-0067）：`%( name => 'py', mode => 'argv', arg => 'trim', m => 'cmd-py' )`。
+
+### 3.94.5 不变量
+
+- `t/99` 增 14 条 Arrow 段（共 35 条）：两条线逐行 / 类型 / 列序一致、自适应强制两档一致、
+  空表回落不报错、非表格返回 `Nil`。
+- `t/100-py-command.t` 40 条：用法 / 裸 py / 未知 flag(`code 2`) / 表达式 / 赋值走 exec /
+  变量累积 / 对象拒绝带类型 / `--table` 三条（行数、列序、类型）+ 失败报错 / `--image` 魔数 +
+  `to-mime` 两档 / `--close` 幂等 + 重启 / 结构四条（表里有 `py`、`!cmd-py` 在 Session、
+  走自适应、无新增展示分支）。
+- `t/91` 165 条（+2）：表项 23、`py` 的 op 派发、Session 行数上界 2,600。
+- Session 2,425 → 2,520 行（`!cmd-py` + 三个辅助 95 行）；`t/95` 冻结线 2,500 → 2,600。
+
+### 3.94.6 本版不做
+
+- 不走 Arrow stream 管道（要自己写分块对齐，只省一次落盘）。
+- 不给 Raku 侧加 pyarrow 绑定（守住「纯 Raku、零原生依赖」）。
+- 不为一条命令新增 role（ADR-0071 判据 #2 不满足：它有四个入口）。
+- 不加 `py --status`（信息已写在 `--help` 里，不重复放两处）。
 ## 4. Sys API（V-20x）
 
 **V-201**：路径一律 `IO::Path`，不自建 `Platform::Path`。

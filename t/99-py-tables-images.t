@@ -84,4 +84,44 @@ is %wire<content>, $img.Str, '终端那条 content 仍是摘要';
 is $w.get-image('42'), Nil, '不是图像就返回 Nil（不猜）';
 is $w.get-image("b'not-an-image'"), Nil, '不像图片的字节返回 Nil（魔数不匹配）';
 
+# ── ③ Arrow 专线（大表）：两条线语义必须一致（0.160.0 / V-369 / ADR-0075）──
+# 判据不是"Arrow 能不能用"，而是"同一条数据走两条线结果一样不"——
+# 传输层换了不该改变值 / 类型 / 列序。
+if !py-arrow-available() {
+    skip '本机没有 pyarrow，跳过 Arrow 专线', 14;
+}
+else {
+    my $rows = (1..5).map({ my $i = $_; { a => $i, b => "s{$i}", c => ($i %% 2) } }).List;
+    my $src = Rakuish::Data::Table.from-rows($rows);
+
+    my $put-ok = py-put-table('arr', $src, :arrow);
+    ok $put-ok.ok, 'put-table(:arrow) 成功';
+    is $put-ok.value, 5, '送进去 5 行';
+
+    my $via-arrow = py-get-table('arr', :arrow);
+    ok $via-arrow.defined, 'get-table(:arrow) 拿得回来';
+    is $via-arrow.columns.raku, $src.columns.raku, 'Arrow 线：列名与顺序一致';
+    is $via-arrow.types.raku, $src.types.raku, 'Arrow 线：类型一致（int / str / bool 不降级）';
+    is-deeply $via-arrow.rows.List, $src.rows.List, 'Arrow 线：逐行值一致';
+
+    my $via-json = py-get-table('arr');
+    is-deeply $via-json.rows.List, $via-arrow.rows.List, '两条线（列式 / Arrow）逐行一致';
+
+    # 自适应：阈值 1 强制 Arrow，阈值 1000 强制列式 —— 结果必须一样
+    my $auto-arrow = py-get-table-auto('arr', :threshold(1));
+    my $auto-json = py-get-table-auto('arr', :threshold(1000));
+    is-deeply $auto-arrow.rows.List, $auto-json.rows.List, '自适应：强制 Arrow 与强制列式结果一致';
+    is $auto-arrow.types.raku, $auto-json.types.raku, '自适应：两条线类型一致';
+
+    # 空表：Arrow 的 schema 没有字段（pyarrow 读 zero-field schema 会报
+    # "Unexpected null field Schema.fields"），必须自动回落列式而不是炸。
+    my $empty = Rakuish::Data::Table.from-rows([]);
+    my $e = py-put-table('emp', $empty, :arrow);
+    ok $e.ok, '空表走 :arrow 不报错（自动回落列式）';
+
+    # 不是表格 → Nil，且这跟 Arrow 开关无关
+    is py-get-table('arr.head(2)["a"].tolist()', :arrow), Nil, 'Arrow 线也只认表格（list 返回 Nil）';
+
+    py-close();
+}
 done-testing;

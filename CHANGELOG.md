@@ -14,6 +14,33 @@
 
 ---
 
+## 0.160.0 — 2026-12-01
+
+大表的 Arrow 专线、`py` 会话命令（V-369 / ADR-0075）
+
+**新增**
+- **`py` 会话命令**（数据驱动命令表加一行，ADR-0067）：`py 1 + 1` 在常驻 Python 里求值并拿回 `2`；`py x = 41` 自动落回 `exec`（提示 `mode=exec` 时）；`py --table df[df.a > 1]` 拿回 Table；`py --image plt.gcf()` 拿回图像（notebook 里可见）；`py --close` 幂等关闭，之后再用自动重启。默认形态的回退链是 `eval → exec → table → image`；`--table` / `--image` 明确点名时不回退；认不出的 `--flag` 给用法与 `code 2`（不变成 Python 的 SyntaxError）。
+- **大表自动走 Arrow**：新 op `table-out-auto` 让 **Python 侧**按真实行数选线（它才知道结果多大），小表沿列式 JSON、大表写 .arrow 给 Raku 读。阈值 `PY-ARROW-ROWS = 20_000`（`Rakuish::Py` 导出，唯一来源）。反方向 `py-put-table` 同样在 ≥ 阈值且有 pyarrow 时自动走 Arrow。
+- 显式开关：`py-put-table($name, $table, :arrow(True/False))`、`py-get-table($code, :arrow(...))`、`py-get-table-auto($code, :threshold(...))`、`py-arrow-available()`。
+
+**修复**
+- **空表不进 Arrow 线**：零列表走我们的 IPC 写入器会产出 `fields` 为 null 的 schema，pyarrow 读它报 `读 Arrow 失败：OSError: Unexpected null field Schema.fields in flatbuffer-encoded metadata`。`put-table` 里改为直接分流到列式 —— 空表没有数据要传，为边角情况改 schema 编码会动到所有非空表的格式。
+- `PY-ARROW-ROWS` 的导出写法：`our constant X = 20_000 is export;` 报 `Two terms in a row`，正确的是 `our constant X is export = 20_000;`。
+
+**测试**
+- 新增 `t/100-py-command.t` **40 条**：用法 / 裸 `py` / 未知 flag（`code 2`）/ 表达式 / 赋值走 exec / 变量跨命令累积 / 对象拒绝且理由带类型 / `--table` 三条（行数、列序、`int` 不降级）+ 失败报错 / `--image` 魔数 + `to-mime` 两档 / `--close` 幂等 + 重启 / 结构四条（表里有 `py`、`!cmd-py` 在 Session、走自适应、没有新增展示分支）。
+- `t/99-py-tables-images.t` 24 → **35 条**（Arrow 段 14 条）：`put-table(:arrow)` 往返、列名与顺序一致、类型不降级（int / str / bool）、逐行一致、**两条线（列式 / Arrow）逐行一致**、自适应强制两档一致、空表回落不报错、非表格返回 `Nil`。
+- `t/91-command-table.t` 163 → **165 条**：表项 22 → 23、`py` 的 op 派发、Session 行数上界 2,500 → 2,600。
+- 全套件 `prove6 -Ilib t/`：**96 个文件 / 4,627 条断言 / PASS**。
+
+**变更**
+- Session 2,425 → **2,520 行**（`!cmd-py` + `!py-usage` / `!py-table` / `!py-image` 共 95 行）。`t/95` 的冻结线从 2,500 抬到 2,600，理由写进 ADR-0075 §6：ADR-0071 冻结的是求值核心与已有 role 的再拆分，不是会话命令面。
+
+**文档**
+- 新建 `docs/ADR-0075-py-arrow-and-command.md`（九节：为什么用文件不用管道 / 互操作实测 / 自适应归属 / 命令形态与回退链 / 代价 / 没采用的五种方案 / 不变量 / 下一步）。
+- `SPEC.md` 新增 **§3.94 大表的 Arrow 专线与 `py` 会话命令**（3.94.1 线格式与阈值 / 3.94.2 自适应归属 / 3.94.3 空表例外 / 3.94.4 命令形态 / 3.94.5 不变量 / 3.94.6 本版不做）。
+- ADR 74 → **75 份**；provides 仍 56；版本链 0.160.0（15 处）。
+
 ## 0.159.0 — 2026-12-01
 
 表格直传与图像回流：数据栈的两种货币（V-368 / ADR-0074）

@@ -46,11 +46,11 @@ my Str @modes   = @chunks.map({ field($_, 'mode') });
 my Str @args    = @chunks.map({ field($_, 'arg') });
 my Str @methods = @chunks.map({ field($_, 'm') });
 
-is @chunks.elems, 22, '命令表有 22 项';
+is @chunks.elems, 23, '命令表有 23 项';
 is @names.unique.elems, @names.elems, '命令表里没有重名（重名会让后一项永远不可达）';
 
 my Str @want = <history perf tb errors log audit hint plugin describe who whos rerun
-                recall source paste store cells alias unalias config hook explore>;
+                recall source paste store cells alias unalias config hook explore py>;
 is @names.join(' '), @want.join(' '), '表项的名字与顺序与旧 if 链完全一致（行为不变的前提）';
 
 for @chunks.kv -> $i, $c {
@@ -93,7 +93,7 @@ ok $sess-lines > 2200, "Session 行数 {$sess-lines} 仍大于 2,200（防空跑
 # 0.156.0：混合格声明那三个辅助方法（!top-statements / !decls-in-cell /
 # !put-decl）加进来 +70 行上下，上界从 2,400 放到 2,500。命令表本身没有变长，
 # 这条断言的意图是「if 链没有偷偷回来」，不是「文件不许涨行」。
-ok $sess-lines < 2500, "Session 行数 {$sess-lines} 低于 2,500（没有又长回去）";
+ok $sess-lines < 2600, "Session 行数 {$sess-lines} 低于 2,600（没有又长回去）";
 
 # ── 7. 逐条走一遍：表项确实能通到各自的处理方法 ────────────────────
 my $s = Rakuish::REPL::Session.new;
@@ -123,6 +123,7 @@ my %fresh = (
     config   => 'config',
     hook     => 'hook',
     explore  => 'explore /definitely/no/such/path',
+    py       => 'py --help',
 );
 
 my %op-for = (
@@ -131,6 +132,8 @@ my %op-for = (
     describe => 'describe', who => 'who', whos => 'who', rerun => 'rerun', recall => 'recall',
     source => 'source', paste => 'paste', store => 'store', cells => 'cells',
     alias => 'alias', unalias => 'unalias', config => 'config', hook => 'hook', explore => 'explore',
+    # py 只在有 Python 3 的机器上才有 op；没有时它的 op 仍是 py（用法 / 报错也是 Result）
+    py => 'py',
 );
 
 for @want -> $n {

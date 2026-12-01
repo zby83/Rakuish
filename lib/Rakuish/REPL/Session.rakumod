@@ -4,6 +4,7 @@ use Rakuish::REPL::Session::Diagnostics; # 0.147.0：诊断 / 渲染层（ADR-00
 use Rakuish::REPL::Session::Persistence; # 0.148.0：快照 / store 层（ADR-0062 / V-352）
 use Rakuish::REPL::Session::Cells;       # 0.149.0：格记录查看 / 导出层（ADR-0063 / V-353）
 use Rakuish::REPL::Session::Replay;      # 0.150.0：recall / source / paste（ADR-0064 / V-354）
+use Rakuish::Py;                          # 0.160.0：`py` 命令 / Python 常驻 worker（ADR-0073 / ADR-0075）
 use Rakuish::REPL::Session::Completion;  # 0.151.0：补全层（ADR-0065 / V-355）
 use Rakuish::REPL::Session::Exec;        # 0.152.0：`!` 命令行分发（ADR-0066 / V-356）
 
@@ -1551,6 +1552,7 @@ my constant SESSION-COMMANDS = (
     %( name => 'config',   mode => 'argv',      arg => 'raw',   m => 'cmd-config' ),
     %( name => 'hook',     mode => 'argv',      arg => 'raw',   m => 'cmd-hook' ),
     %( name => 'explore',  mode => 'argv',      arg => 'raw',   m => 'cmd-explore' ),
+    %( name => 'py',       mode => 'argv',      arg => 'trim',  m => 'cmd-py' ),
 );
 
 # 表的分流器：命中返回 Result，未命中返回 Nil（调用方用 .defined 判断后继续往下）。
@@ -2262,6 +2264,99 @@ method inspect-name(Str $name --> Hash) {
     %(ok => ?$r.ok, text => ($r.ok ?? $r.out !! $r.err));
 }
 
+# ── `py`：把常驻 Python 会话当同一个工作台用（0.160.0 / V-369 / ADR-0075）
+#
+# 三种形态，都走同一个常驻 worker（`Rakuish::Py`）：
+#   py <code>           先按表达式求值；失败且提示「语句用 exec」就改 exec；
+#                        失败且提示「不可 JSON 化」就依次试表格 / 图像
+#   py --table <code>   明确要回一张 Table（大表自动走 Arrow，见 Py 里的阈值）
+#   py --image <code>   明确要回一张图（走 Image.to-mime，notebook 里可见）
+#
+# 不做的事：不写 `py --` 之类的转发语法，也不做对象句柄（ADR-0073 §3.1）。
+method !cmd-py(Str $raw --> Result) {
+    my Str $body = $raw.trim;
+    $body = $body.substr(2).trim if $body.starts-with('py');
+    my Str $usage = '用法: py <代码> | py --table <代码> | py --image <代码> | py --close'
+        ~ "\n  py 1 + 1                 在常驻 Python 里求值（可跨命令累积变量）"
+        ~ "\n  py --table df.head(5)    把表格拿回 Raku（大表走 Arrow）"
+        ~ "\n  py --image plt.gcf()     把图像拿回 Raku（notebook 里直接显示）"
+        ~ "\n  py --close               关掉 worker（下次用会重启）"
+        ~ "\n  worker 脚本：tools/py/rakuish_py_worker.py（RAKUISH_PY / RAKUISH_PY_WORKER 可覆盖）";
+
+    return Result.new(:ok, :op<py>, :out($usage)) if !$body.chars || $body eq '--help' || $body eq '-h';
+    return Result.new(:ok, :op<py>, :out($usage)) if $body eq 'help';
+
+    if !py-available() {
+        return Result.new(:!ok, :code(1), :op<py>,
+            :err("py: 找不到 Python 3（试过 {py-exe()}；用 RAKUISH_PY 指定解释器）"));
+    }
+    if !worker-script-found() {
+        return Result.new(:!ok, :code(1), :op<py>,
+            :err("py: 找不到 worker 脚本 {worker-script()}（源码树里应是 tools/py/rakuish_py_worker.py）"));
+    }
+
+    # --close：幂等，不算错误
+    if $body eq '--close' || $body eq 'close' {
+        py-close();
+        return Result.new(:ok, :op<py>, :out('已关闭 Python worker（下次 py 会重启）'));
+    }
+
+    # --table / --image：形态明确，不做回退（回退会把「我要表」变成「拿到图」）
+    for ('--table', '--image') -> Str $flag {
+        next unless $body.starts-with($flag);
+        my Str $code = $body.substr($flag.chars).trim;
+        return self!py-usage($usage) unless $code.chars;
+        return $flag eq '--table' ?? self!py-table($code) !! self!py-image($code);
+    }
+
+    # 认不出的 --flag 直接给用法：把它当 Python 代码去 eval 只会得到
+    # SyntaxError，反而掩盖了「你敲错了子命令」。
+    return self!py-usage($usage) if $body.starts-with('-');
+
+    # 默认：表达式优先，失败按错误信息升级
+    my $r = py-eval($body);
+    # worker 的提示原文是「语句请用 mode=exec」；匹配整个片段而不是猜措辞。
+    if !$r.ok && $r.err.contains('mode=exec') {
+        $r = py-exec($body);
+        return Result.new(:ok, :op<py>, :out('')) if $r.ok;
+    }
+    if $r.ok {
+        return Result.new(:ok, :op<py>, :value($r.value));
+    }
+    if $r.err.contains('不可 JSON 化') {
+        my $tbl = try { py-get-table($body) };
+        return Result.new(:ok, :op<py>, :value($tbl)) if $tbl.defined;
+        my $img = try { py-get-image($body) };
+        return Result.new(:ok, :op<py>, :value($img)) if $img.defined;
+    }
+    Result.new(:!ok, :code(1), :op<py>, :err("py: {$r.err}"));
+}
+
+method !py-usage(Str $usage --> Result) { Result.new(:!ok, :code(2), :op<py>, :err($usage)) }
+
+# 表格形态：大表自动走 Arrow（Py 里的阈值），拿不到就明确报错而不是给半张表。
+method !py-table(Str $code --> Result) {
+    my Bool $arrow = py-arrow-available();
+    my $t = try { py-get-table-auto($code) };
+    return Result.new(:!ok, :code(1), :op<py>,
+        :err("py --table: 拿回表格失败（表达式：{$code}；Arrow={$arrow ?? 'on' !! 'off'}）"))
+        unless $t.defined;
+    # 单引号串不插值，常量得显式拼（这里踩过一次：输出了字面 {PY-ARROW-ROWS}）。
+    my Str $note = $arrow
+        ?? ('（≥ ' ~ PY-ARROW-ROWS ~ ' 行自动走 Arrow）')
+        !! '（pyarrow 不可用，全走列式 JSON）';
+    Result.new(:ok, :op<py>, :value($t),
+        :out("py --table: {$t.rows.elems} 行 × {$t.columns.elems} 列 {$note}"));
+}
+
+# 图像形态：走 Image.to-mime，于是 notebook / html 里直接可见（ADR-0074 §3）。
+method !py-image(Str $code --> Result) {
+    my $img = try { py-get-image($code) };
+    return Result.new(:!ok, :code(1), :op<py>,
+        :err("py --image: 拿回图像失败（表达式：{$code}；要 matplotlib Figure / PIL Image / 图片字节 / 图片路径）"))
+        unless $img.defined;
+    Result.new(:ok, :op<py>, :value($img));
+}
 # `名字?` 的入口：只是把 inspect-name 的哈希包成 Result（走原有渲染路径）。
 method !cmd-question(Str $name --> Result) {
     my %h = self.inspect-name($name);

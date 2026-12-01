@@ -236,12 +236,145 @@ def handle_image_out(req: dict) -> str:
               bytes=len(blob))
 
 
+# ── Arrow 专线（0.160.0 / V-369 / ADR-0075）────────────────────────────
+#
+# 列式 JSON 适合几万行以内：一次全量过内存，没有压缩，也没有列式统计。
+# 再大就该用数据栈自己的交换格式 —— Arrow IPC 文件。这条专线只做"搬"，
+# 不做语义：读写都交给 pyarrow，Raku 侧的读写是自研纯 Raku（ADR-0043）。
+#
+# 为什么是**文件**而不是管道：Raku 侧的 Arrow 实现读的是文件格式（footer 在尾部，
+# 需要随机访问）；管道只支持 stream 格式，且要求分块边界对齐。用临时文件换取
+# "两边都能独立验证"。
+
+
+def _need_pyarrow():
+    try:
+        import pyarrow as pa
+        import pyarrow.ipc as ipc
+    except ImportError:
+        raise RuntimeError("Arrow 专线需要 pyarrow（pip install pyarrow）") from None
+    return pa, ipc
+
+
+def arrow_available() -> bool:
+    try:
+        _need_pyarrow()
+    except RuntimeError:
+        return False
+    return True
+
+
+def handle_table_in_arrow(req: dict) -> str:
+    name = req.get("name")
+    path = req.get("path")
+    if not isinstance(name, str) or not name:
+        return fail("table-in-arrow 缺 name")
+    if not isinstance(path, str) or not path:
+        return fail("table-in-arrow 缺 path（Raku 侧写好的 .arrow 文件）")
+    try:
+        _pa, ipc = _need_pyarrow()
+        pd = _need_pandas()
+    except RuntimeError as exc:
+        return fail(str(exc))
+    try:
+        with open(path, "rb") as fh:
+            table = ipc.open_file(fh).read_all()
+        frame = table.to_pandas()
+    except Exception as exc:  # noqa: BLE001
+        return fail(f"读 Arrow 失败：{type(exc).__name__}: {exc}")
+    NAMESPACE[name] = frame
+    return ok(None, rows=int(frame.shape[0]), columns=int(frame.shape[1]))
+
+
+def handle_table_out_arrow(req: dict) -> str:
+    code = req.get("code")
+    path = req.get("path")
+    if not isinstance(code, str):
+        return fail("table-out-arrow 缺 code（表达式）")
+    if not isinstance(path, str) or not path:
+        return fail("table-out-arrow 缺 path（要写出的 .arrow 文件）")
+    try:
+        pa, ipc = _need_pyarrow()
+    except RuntimeError as exc:
+        return fail(str(exc))
+    try:
+        value = eval(compile(code, "<rakuish-py>", "eval"), NAMESPACE)  # noqa: S307
+    except Exception as exc:  # noqa: BLE001
+        return fail(f"{type(exc).__name__}: {exc}")
+    try:
+        payload = _column_payload(value)
+    except TypeError as exc:
+        return fail(str(exc))
+    # 从列式 JSON 建 pyarrow Table：与 table-out 同一套单元格归一，
+    # 所以"能列式回来的"就能 Arrow 回来（反之亦然）。
+    try:
+        table = pa.table({c: payload["columns-data"][i]
+                          for i, c in enumerate(payload["columns"])})
+        with ipc.new_file(path, table.schema) as writer:
+            writer.write_table(table)
+    except Exception as exc:  # noqa: BLE001
+        return fail(f"写 Arrow 失败：{type(exc).__name__}: {exc}")
+    return ok(None, rows=int(table.num_rows), columns=int(table.num_columns))
+
+
+def handle_table_out_auto(req: dict) -> str:
+    """按行数自己决定用哪条线：小表列式 JSON，大表 Arrow。
+
+    为什么让 Python 侧决定：只有它知道结果有多大。Raku 侧先问一次大小再决定，
+    就变成两次往返，还可能拿到"问的时候小、回来变大"的假象。
+    """
+    code = req.get("code")
+    if not isinstance(code, str):
+        return fail("table-out-auto 缺 code（表达式）")
+    threshold = req.get("threshold", 20000)
+    if not isinstance(threshold, int) or threshold < 0:
+        threshold = 20000
+    try:
+        value = eval(compile(code, "<rakuish-py>", "eval"), NAMESPACE)  # noqa: S307
+    except Exception as exc:  # noqa: BLE001
+        return fail(f"{type(exc).__name__}: {exc}")
+    try:
+        payload = _column_payload(value)
+    except TypeError as exc:
+        return fail(str(exc))
+    rows = int(payload.get("rows", len(payload["columns-data"][0]) if payload["columns-data"] else 0))
+    path = req.get("path")
+    if rows >= threshold and isinstance(path, str) and path:
+        try:
+            pa, ipc = _need_pyarrow()
+        except RuntimeError:
+            # pyarrow 不在就安心走列式；"大"只是慢一点，不是错误。
+            pa = None
+        if pa is not None:
+            try:
+                table = pa.table({c: payload["columns-data"][i]
+                                  for i, c in enumerate(payload["columns"])})
+                with ipc.new_file(path, table.schema) as writer:
+                    writer.write_table(table)
+            except Exception as exc:  # noqa: BLE001
+                return fail(f"写 Arrow 失败：{type(exc).__name__}: {exc}")
+            return ok(None, mode="arrow", rows=int(table.num_rows),
+                      columns=int(table.num_columns), path=path)
+    # 列式分支：直接把 table-out 的 payload 摊平（`columns` 是名字数组，
+    # 不要再传一次整数 `columns=` —— ok() 会报 multiple values）。
+    return ok(None, mode="json", rows=rows,
+              **{k: payload[k] for k in ("columns", "columns-data")})
+
+
 def handle(req: dict) -> str:
     op = req.get("op")
     if op == "table-in":
         return handle_table_in(req)
     if op == "table-out":
         return handle_table_out(req)
+    if op == "table-out-auto":
+        return handle_table_out_auto(req)
+    if op == "table-in-arrow":
+        return handle_table_in_arrow(req)
+    if op == "table-out-arrow":
+        return handle_table_out_arrow(req)
+    if op == "arrow-available":
+        return ok(arrow_available())
     if op == "image-out":
         return handle_image_out(req)
 

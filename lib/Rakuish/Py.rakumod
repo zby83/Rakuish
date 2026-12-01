@@ -22,6 +22,7 @@ unit module Rakuish::Py;
 use JSON::Fast;
 use Rakuish::Result;
 use Rakuish::Data::Table;
+use Rakuish::Data::Arrow;
 
 # worker 脚本的位置：`RAKUISH_PY_WORKER` 优先，其次按源码树相对路径找。
 # 注意这里是**三个** parent：$?FILE = lib/Rakuish/Py.rakumod
@@ -107,6 +108,17 @@ sub table-from-payload(%p, $class) {
     $class.from-rows(@rows.List, :@cols);
 }
 
+#| Arrow 专线用的临时文件。文件名带 pid 与序号，避免并发 / 残留互相踩。
+my Int $TMP-SEQ = 0;
+our sub py-temp-file(Str $tag --> IO::Path) is export {
+    $TMP-SEQ++;
+    $*TMPDIR.add("rakuish-py-{$*PID}-{$TMP-SEQ}-{$tag}.arrow");
+}
+
+#| 大表阈值：到这个行数，put/get 自动改走 Arrow（前提是两侧都有 pyarrow）。
+#| 数字不是拍的：列式 JSON 在这个量级要几百毫秒并占几百 MB 内存，而 Arrow 是
+#| 一份映射文件 + 一次拷贝（见 ADR-0075 §2 的测量）。
+our constant PY-ARROW-ROWS is export = 20_000;
 #| 常驻 worker。`call` 可以反复调，命名空间在 Python 侧累积。
 class Worker is export {    has Proc $.proc is rw;
     has Bool $.started = False;
@@ -166,7 +178,20 @@ class Worker is export {    has Proc $.proc is rw;
     }
 
     #| 把一张 Rakuish Table 送进 Python，命名空间里多出 `$name`（pandas DataFrame）。
-    method put-table(Str $name, $table --> Result) {
+    #| `:arrow` 走 Arrow IPC 文件（大表），否则走列式 JSON。
+    method put-table(Str $name, $table, Bool :$arrow = False --> Result) {
+        # 零列表（空表 / 只有列名没有值）没有 schema 可写：我们的 Arrow 写入器
+        # 会产出一个 fields 为 null 的 schema，pyarrow 读它报
+        # "Unexpected null field Schema.fields"（实测）。空表本来就是零成本，
+        # 直接走列式，不必绕 Arrow。
+        if $arrow && $table.columns.elems == 0 {
+            return self!put-table-columnar($name, $table);
+        }
+        return self!put-table-arrow($name, $table) if $arrow;
+        self!put-table-columnar($name, $table);
+    }
+
+    method !put-table-columnar(Str $name, $table --> Result) {
         my %payload = table-payload($table);
         my %resp = self!op(%(op => 'table-in', :$name, |%payload));
         return Result.new(:!ok, :op<py>, :code(1), :err((%resp<err> // '未知错误').Str))
@@ -174,11 +199,54 @@ class Worker is export {    has Proc $.proc is rw;
         Result.new(:ok, :op<py>, :value(%resp<rows> // 0));
     }
 
-    #| 求一个表达式，把表格结果拿回 Raku。
-    method get-table(Str $code --> Rakuish::Data::Table) {
+    #| Arrow 专线：Raku 侧写临时 .arrow（自研纯 Raku 写入器），Python 侧 pyarrow 读。
+    method !put-table-arrow(Str $name, $table --> Result) {
+        my $tmp = py-temp-file('in');
+        LEAVE { $tmp.unlink if $tmp.e }
+        try { Rakuish::Data::Arrow::write-ipc-file($table, $tmp.Str) };
+        return Result.new(:!ok, :op<py>, :code(1), :err("写 Arrow 失败：{$!.message}")) if $!;
+        my %resp = self!op(%(op => 'table-in-arrow', :$name, path => $tmp.Str));
+        return Result.new(:!ok, :op<py>, :code(1), :err((%resp<err> // '未知错误').Str))
+            unless (%resp<ok> // False);
+        Result.new(:ok, :op<py>, :value(%resp<rows> // 0));
+    }
+
+    #| 求一个表达式，把表格结果拿回 Raku。`:arrow` 走 Arrow IPC 文件（大表）。
+    method get-table(Str $code, Bool :$arrow = False --> Rakuish::Data::Table) {
+        if $arrow {
+            my $tmp = py-temp-file('out');
+            LEAVE { $tmp.unlink if $tmp.e }
+            my %resp = self!op(%(op => 'table-out-arrow', :$code, path => $tmp.Str));
+            return Nil unless (%resp<ok> // False);
+            return Nil unless $tmp.e;
+            my $t = try { Rakuish::Data::Arrow::read-ipc-file($tmp.Str) };
+            return $t.defined ?? $t !! Nil;
+        }
         my %resp = self!op(%(op => 'table-out', :$code));
         return Nil unless (%resp<ok> // False);
         table-from-payload(%resp, Rakuish::Data::Table);
+    }
+
+    #| 自适应取表：**让 Python 侧按行数自己选**列式还是 Arrow。
+    #| 只有它知道结果多大；Raku 侧先问一次再决定就多一次往返，
+    #| 还会出现「问的时候小、回来变大」的假象。
+    method get-table-auto(Str $code, Int :$threshold = PY-ARROW-ROWS --> Rakuish::Data::Table) {
+        my $tmp = py-temp-file('auto');
+        LEAVE { $tmp.unlink if $tmp.e }
+        my %resp = self!op(%(op => 'table-out-auto', :$code,
+                             path => $tmp.Str, :$threshold));
+        return Nil unless (%resp<ok> // False);
+        if (%resp<mode> // '') eq 'arrow' {
+            return Nil unless $tmp.e;
+            my $t = try { Rakuish::Data::Arrow::read-ipc-file($tmp.Str) };
+            return $t.defined ?? $t !! Nil;
+        }
+        table-from-payload(%resp, Rakuish::Data::Table);
+    }
+    #| Python 侧有 pyarrow 吗（Arrow 专线的前提）。
+    method arrow-available(--> Bool) {
+        my %resp = self!op(%(op => 'arrow-available'));
+        (%resp<ok> // False) && (%resp<value> // False) ?? True !! False;
     }
 
     #| 求一个表达式，把图像结果拿回 Raku（`Image`，自带 `to-mime`）。
@@ -225,12 +293,29 @@ our sub py-eval(Str $code --> Result) is export { py-worker().eval($code) }
 our sub py-exec(Str $code --> Result) is export { py-worker().exec($code) }
 
 #| 表格直传：`py-put-table('df', $t)` 之后 Python 侧就有 `df`（pandas DataFrame）。
-our sub py-put-table(Str $name, $table --> Result) is export {
-    py-worker().put-table($name, $table);
+#| 行数 ≥ `PY-ARROW-ROWS` 时自动改走 Arrow（两侧都有 pyarrow 的话）。
+our sub py-put-table(Str $name, $table, Bool :$arrow? --> Result) is export {
+    my Bool $use = $arrow.defined ?? $arrow !! False;
+    if !$arrow.defined && $table.rows.elems >= PY-ARROW-ROWS {
+        $use = py-worker().arrow-available;
+    }
+    py-worker().put-table($name, $table, :arrow($use));
 }
 
 #| 表格回传：`py-get-table('df[df.a > 1]')` → Rakuish Table（失败返回 Nil）。
-our sub py-get-table(Str $code) is export { py-worker().get-table($code) }
+#| 注意：行数在**取回之前**还不可知，所以这里只能显式 `:arrow`，
+#| 或者由调用方按 `py-arrow-rows` 自己判断。
+our sub py-get-table(Str $code, Bool :$arrow? --> Rakuish::Data::Table) is export {
+    py-worker().get-table($code, :arrow($arrow.defined ?? $arrow !! False));
+}
+
+#| 自适应取表：行数 ≥ PY-ARROW-ROWS 时由 Python 侧自己写 Arrow（它知道结果多大）。
+our sub py-get-table-auto(Str $code, Int :$threshold = PY-ARROW-ROWS --> Rakuish::Data::Table) is export {
+    py-worker().get-table-auto($code, :$threshold);
+}
+
+#| Python 侧的 Arrow 能力（pyarrow 装了没有）。
+our sub py-arrow-available(--> Bool) is export { py-worker().arrow-available }
 
 #| 图像回传：`py-get-image('fig')` → `Image`（失败返回 Nil）。
 our sub py-get-image(Str $code) is export { py-worker().get-image($code) }
