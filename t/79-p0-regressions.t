@@ -159,4 +159,29 @@ sub session(--> Rakuish::REPL::Session) { Rakuish::REPL::Session.new }
         'V-325 install.sh 的依赖说明不再谎称「只有 JSON::Fast」';
 }
 
+# ── 0.161.3：未定义值要显示（类型对象 / Nil）─────────────────────────
+# 用户 2026-12-01 报障：`Int` / `Int.WHAT` 在 rakuish 里什么都不显示。
+# 根因是 render 里那个分支读 `$!cell-source`，而 `!finish` 在 render 之前就清空了它
+# —— 分支从未执行过。这里钉住「显示规则」与「声明格仍不显示」两侧。
+{
+    my $s = session;
+    my $t1 = $s.eval-line('Int');
+    ok $t1.ok, '0.161.3 类型对象求值成功';
+    like $s.render($t1), /'Out[1] = (Int)'/, '0.161.3 类型对象显示成 (Int)';
+
+    my $t2 = $s.eval-line('Int.WHAT');
+    like $s.render($t2), /'Out[2] = (Int)'/, '0.161.3 .WHAT 也显示类型';
+
+    my $t3 = $s.eval-line('Nil');
+    like $s.render($t3), /'Out[3] = Nil'/, '0.161.3 Nil 显示成 Nil';
+
+    # 声明格必须仍然静默（V-320 的硬要求），不能被新分支顺手改坏。
+    my $decl = $s.eval-line('sub render-probe($x) { $x }');
+    nok $s.render($decl).contains('Out['), '0.161.3 声明格仍不渲染 Out[n]';
+
+    # 有值格不受影响。
+    my $v = $s.eval-line('6 * 7');
+    like $s.render($v), /'Out[4] = 42'/, '0.161.3 有值格编号不受影响';
+}
+
 done-testing;

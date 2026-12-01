@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.161.2）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.161.3）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -836,7 +836,14 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
 | `WriteResult` | `wrote N bytes to PATH` |
 | `IO::Path` | 路径字符串 |
 | `Result` | 优先命令 stdout / stderr，回退 `text` |
+| 类型对象（`Int` / `Int.WHAT`） | `Out[n] = (Int)` |
+| `Nil` | `Out[n] = Nil` |
 | 其它 | `Out[n] = .raku` |
+
+- **V-374（0.161.3）**：未定义值必须显示 —— 类型对象渲染成 `(Int)`，
+  `Nil` 渲染成 `Nil`。判据是「这一格有没有值格号」而不是 `value.defined`：
+  `Nil` 装进 `Result` 后与 `Any` 在值层不可分，按 `^name` 区分。声明格
+  （`sub` / `class` …）仍然不渲染 `Out[n]`（V-320），渲染器据本格源码判定。
 
 这些只是展示层，值本身仍是原来的类型，`.grep` / `.map` / `.value` 不受影响。
 

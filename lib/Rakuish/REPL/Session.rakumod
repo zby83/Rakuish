@@ -267,6 +267,11 @@ has Bool $.expanding is rw = False;      # 防历史替换递归
 # （config / alias / log …）两个都不进 —— 用户敲过的那行凭空消失，
 # `!!` 重放的是上一格。
 has Str  $!cell-source = '';       # 本格的完整源码（多行拼接后），供 !finish 记账
+# 0.161.3：render 需要知道「这一格是什么」才能决定要不要打印 Out[n]
+# （声明格不打印、Nil/类型对象要打印）。`!finish` 会把 cell-source 清空，
+# 而 render 在那之后才被调用 —— 以前 2047 行那个分支因此永远进不去，
+# 于是 `Int` / `Int.WHAT` 静默。这里留一份渲染期的副本。
+has Str  $!render-source = '';
 has Bool $!skip-record = False;    # `!!` 的外层不重复记（内层已记展开结果）
 
 # 0.75.0 / ADR-0012 §5：会话日志。状态只在内存，落盘一律经 Sys（V-125），
@@ -1446,6 +1451,7 @@ method !reset-counters(--> Nil) {
     @!pending = ();
     set-continuation('');
     $!cell-source = '';
+    $!render-source = '';
     Nil
 }
 
@@ -1479,6 +1485,7 @@ method !finish(Str $line, Result $r --> Nil) {
         return;
     }
     my Str $src = $!cell-source;
+    $!render-source = $src;     # render 在 !finish 之后才跑，留副本判「是不是声明格」
     $!cell-source = '';
     # 空行、续行中间态（`for ... {` 只敲了一半）都不是「用户提交的一行」。
     return unless $line.trim.chars;
@@ -2042,12 +2049,18 @@ method render(Result $r --> Str) {
     # 应该有 Out 行。Raku 里 Nil 是合法求值结果，用户输入了就该看到 "Nil"。
     # 注意：声明格（sub/class/module/constant）也是 value-defined=False，
     # 但 P0 V-320 特意要求它们不渲染 Out — 用声明关键字前缀过滤。
-    # cell-source 为空时（独立调 render，比如测试里的 $s.render($decl)）
-    # 跳过这个分支 — 这种场景下无法从外部判断是不是声明。
+    # 0.161.3：源码取 `!render-source`（`!finish` 清 cell-source 之前留的副本）。
+    # 以前这里读 `$!cell-source`，但它永远已经被清空 → 整个分支是死代码，
+    # `Int` / `Int.WHAT` / `Nil` 都静默（2026-12-01 用户报障）。
+    # 源码为空（独立调 render，比如测试里的 `$s.render($decl)`）时仍跳过。
     elsif $r.ok && !$r.value-defined && $r.op ne 'shell' && $r.op ne 'shell-eval'
-         && $!cell-source.chars
-         && $!cell-source !~~ /^ \s* (sub | class | grammar | role | module | enum | constant | subset | multi | proto) <|w>/ {
-        my $g = try { $r.value.gist } // 'Nil';
+         && $!render-source.chars
+         && $!render-source !~~ /^ \s* (sub | class | grammar | role | module | enum | constant | subset | multi | proto) <|w>/ {
+        # 未定义值有两种：类型对象（`Int`、`Int.WHAT`）与 `Nil`。
+        # Raku REPL 把类型对象显示成 `(Int)`，把 Nil 显示成 `Nil`；
+        # 但 Nil 赋进 `Mu` 属性后已经是 `Any`，两者在值层不可分 ——
+        # 用 `^name` 区分：`Any` 按 Nil 显示，其余按类型对象。
+        my Str $g = $r.value.^name eq 'Any' ?? 'Nil' !! '(' ~ $r.value.^name ~ ')';
         @lines.push(paint("Out[{$!index}] =", %CLR<dim>, self!color-on) ~ ' ' ~ $g);
     }
     @lines.push(paint('错误: ' ~ $r.err.trim, %CLR<red>, self!color-on)) if $r.err.chars;
