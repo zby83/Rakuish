@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.161.1）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.161.2）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -4381,7 +4381,7 @@ pyarrow 缺失时 `mode` 恒为 `json`（大表慢一点，不报错、不降级
 
 | 形态 | 行为 |
 |---|---|
-| `py <code>` | eval；失败且含 `mode=exec` 改 exec；再失败且含「不可 JSON 化」依次试 table / image |
+| `py <code>` | eval（成功时回显 `.gist`：`py 1 + 1` → `2`）；失败且含 `mode=exec` 改 exec；再失败且含「不可 JSON 化」依次试 table / image |
 | `py --table <code>` | 明确要表格（走 3.94.2 的自适应）；拿不到报错，不给半张表 |
 | `py --image <code>` | 明确要图（走 `Image.to-mime`，notebook 可见，ADR-0074 §3） |
 | `py --close` | 幂等关 worker；之后再用自动重启 |
@@ -4394,8 +4394,8 @@ pyarrow 缺失时 `mode` 恒为 `json`（大表慢一点，不报错、不降级
 
 - `t/99` 增 14 条 Arrow 段（共 35 条）：两条线逐行 / 类型 / 列序一致、自适应强制两档一致、
   空表回落不报错、非表格返回 `Nil`。
-- `t/100-py-command.t` 40 条：用法 / 裸 py / 未知 flag(`code 2`) / 表达式 / 赋值走 exec /
-  变量累积 / 对象拒绝带类型 / `--table` 三条（行数、列序、类型）+ 失败报错 / `--image` 魔数 +
+- `t/100-py-command.t` 42 条：用法 / 裸 py / 未知 flag(`code 2`) / 表达式 / 赋值走 exec /
+  变量累积 / 成功时 `out` 回显值 / 对象拒绝带类型 / `--table` 三条（行数、列序、类型）+ 失败报错 / `--image` 魔数 +
   `to-mime` 两档 / `--close` 幂等 + 重启 / 结构四条（表里有 `py`、`!cmd-py` 在 Session、
   走自适应、无新增展示分支）。
 - `t/91` 165 条（+2）：表项 23、`py` 的 op 派发、Session 行数上界 2,600。

@@ -2285,7 +2285,7 @@ method !cmd-py(Str $raw --> Result) {
         ~ "\n  py --image <表达式>      图像（PNG，notebook / html 里可见）"
         ~ "\n  py --mime <表达式>       Jupyter 显示协议：plotly 的 text/html、altair 的 vega-lite…"
         ~ "\n  py --close               关掉 worker（下次用会重启）"
-        ~ "\n  worker 脚本：tools/py/rakuish_py_worker.py（RAKUISH_PY / RAKUISH_PY_WORKER 可覆盖）";
+        ~ "\n  worker 脚本：resources/tools/py/rakuish_py_worker.py（RAKUISH_PY / RAKUISH_PY_WORKER 可覆盖）";
 
     return Result.new(:ok, :op<py>, :out($usage)) if !$body.chars || $body eq '--help' || $body eq '-h';
     return Result.new(:ok, :op<py>, :out($usage)) if $body eq 'help';
@@ -2329,7 +2329,12 @@ method !cmd-py(Str $raw --> Result) {
         return Result.new(:ok, :op<py>, :out('')) if $r.ok;
     }
     if $r.ok {
-        return Result.new(:ok, :op<py>, :value($r.value));
+        # 0.161.2：以前只塞 :value 不塞 :out，命令层不渲染值 → `py 1 + 1` 静默成功，
+        # 看起来像没执行。这里把值按 .raku 回显（Str 原样，None 写 None），
+        # 与 `--table` / `--image` 各自打印摘要的做法一致。
+        my $v = $r.value;
+        my Str $shown = !$v.defined ?? 'None' !! ($v ~~ Str ?? ~$v !! $v.gist);
+        return Result.new(:ok, :op<py>, :value($v), :out($shown));
     }
     # 回退链的后三档：表格 → 图像 → mime 包。
     # 这里**不能**写 `my $x = try { … }`（失败值可能是 VMNull，`.defined` 会再炸，

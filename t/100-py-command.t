@@ -11,7 +11,7 @@ use Rakuish::REPL::Session;
 # 没有 Python 3 时整份 skip 并 exit 0（CI 干净机器不因缺 Python 变红）。
 
 unless py-available() {
-    skip '找不到 Python 3（RAKUISH_PY 可指定解释器），跳过 py 命令测试', 27;
+    skip '找不到 Python 3（RAKUISH_PY 可指定解释器），跳过 py 命令测试', 28;
     done-testing;
     exit 0;
 }
@@ -46,6 +46,7 @@ sub run(Str $line) { $s.eval-line($line) }
     ok $r.ok, 'py 1 + 1 成功';
     is $r.value, 2, '值拿回 Raku';
     is $r.op, 'py', 'op 标记为 py';
+    is $r.out.trim, '2', '成功时把值回显出来（否则看起来像没执行，0.161.2）';
 
     my $st = run('py py_x = 41');
     ok $st.ok, '赋值语句也成功（eval 失败 → 自动改 exec）';
