@@ -1563,7 +1563,13 @@ method completions(Str $line, Int $pos --> List) {
         my Str $lead = $rest ~~ /^(\s+)/ ?? ~$0 !! '';
         $bang = '!' ~ $lead;
         $prefix = $rest.substr($lead.chars);
-        return () unless $prefix.chars;   # 只有 `!`：不猜，等用户继续敲
+        if !$prefix.chars {
+            # 只有 `!`：不猜，等用户继续敲。`! `（带空格）则补 PATH 里的
+            # 外部程序 —— 这是「下一词是命令」的位置，列文件没有意义
+            # （0.161.4：以前这里两种情况都返回空，`! <Tab>` 看起来像坏了）。
+            return () unless $bang.contains(' ');
+            return path-executables().map({ $bang ~ $_ ~ ' ' }).List;
+        }
     }
 
     return () if $prefix ~~ /<[$@%&()\[\]{};|<>]>/;
@@ -1614,8 +1620,11 @@ method completions(Str $line, Int $pos --> List) {
 
     # 0.103.0：`! --tty <Tab>` / `! -t <Tab>` 的第二词也是外部程序名，
     # 不是文件路径；带 / 或 \ 时才当作路径片段交给下面的路径补全。
+    # 0.161.4：`$frag` 为空时也要补 —— `! --tty <Tab>` 的下一词是程序名，
+    # 以前 `$frag.chars` 的门槛把它挡掉，落到下面的路径补全，列出一堆文件。
     if $bang.chars && ($cmd eq '--tty' || $cmd eq '-t')
-       && $frag.chars && !$frag.contains('/') && !$frag.contains('\\') {
+       && !$frag.contains('/') && !$frag.contains('\\')
+       && !$frag.starts-with('-') {
         return fuzzy-words($frag, path-executables())
             .map({ $bang ~ $before ~ $_ ~ ' ' }).List;
     }

@@ -1,6 +1,7 @@
 use Test;
 use Rakuish::Sys;
 use Rakuish::REPL::Session;
+use Rakuish::REPL::Shell;
 
 # t/10 —— REPL 的日常 shell 观感层
 # 目标：cd/ls/cat/rm/cp/... 的常用写法符合用户习惯，但底层仍是 Sys。
@@ -329,6 +330,21 @@ is out('echo $ev'), 'hello-var', '带 $var 的 echo 交回 Raku 变量';
     my @opt = $s.completions('! ls --', 7);
     ok @opt.elems > 0, '! 模式选项补全仍可用';
     is $s.completions('!', 1).elems, 0, '只有 ! 时不猜';
+
+    # 0.161.4：`! ` 后面是「下一词 = 命令」的位置，补 PATH 外部程序；
+    # `! --tty ` 同理（以前门槛要求片段非空，落到路径补全，列出一堆文件）。
+    my Str $exe = path-executables().first // '';
+    ok $exe.chars, '测试环境 PATH 里有可执行文件';
+
+    my @all = $s.completions('! ', 2);
+    ok @all.elems > 0, '`! ` 按 Tab 补外部命令（不再空）';
+    ok @all.all.starts-with('! '), '`! ` 的候选都带 `! ` 前缀';
+    ok @all.grep({ $_ eq '! ' ~ $exe ~ ' ' }).elems > 0,
+        '`! ` 的候选包含 PATH 里的程序名';
+
+    my @tty = $s.completions('! --tty ', 8);
+    ok @tty.grep({ $_ eq '! --tty ' ~ $exe ~ ' ' }).elems > 0,
+        '`! --tty ` 按 Tab 补外部命令而不是文件';
     is $s.completions('cat a.t', 7).elems > 0, True, '非 ! 模式行为不变';
 
     # 0.129.1：Windows 进程环境里 PATH 的键名是 `Path`（`PATHEXT` 又是大写），
