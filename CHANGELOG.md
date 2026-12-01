@@ -14,6 +14,34 @@
 
 ---
 
+## 0.158.0 — 2026-12-01
+
+借生态的第三层、`try` 探测清扫、`duck-type` 的去留（V-367 / ADR-0073 + ADR-0069 §10）
+
+**新增**
+- **`Rakuish::Py`：值级 + 常驻的 Python 桥**（ADR-0073 的 L3）。`py-eval('1 + 1')` 拿回 `2`，`py-exec('x = 41')` 之后 `py-eval('x + 1')` 是 `42` —— 命名空间跨调用累积，`import numpy` 付一次。协议是一行 JSON 一问一答；worker 脚本在 `tools/py/rakuish_py_worker.py`，解释器 `RAKUISH_PY` 优先（Windows 默认 `python`，其余 `python3`）。
+- **三条硬约束**：① 只传数据 —— 返回值必须 JSON 化，对象/句柄明确拒绝且理由带类型（`值不可 JSON 化：本桥只传数据，不传对象句柄（得到 object）`）；② 常驻但不猜状态，桥不维护影子状态；③ 失败是一等公民 —— Python 异常折成 `Result(:!ok, :code(1), :op<py>, :err(…))` 并保留异常类名，失败后 worker 仍可用。
+- `py-available()` **真跑一次** `-c 'sys.exit(0 if sys.version_info[0]==3 else 1)'`，不猜命令是否存在；`worker-script()` 支持 `RAKUISH_PY_WORKER` 覆盖。
+
+**修复**
+- **依赖探测统一清扫**（0.157.0 那条洞的收尾）：`t/01` / `t/18` / `t/19` / `t/65` 里残留的 `my $x = try { … }` 全部改成「默认值 + `CATCH`」；`lib/Rakuish/Data.rakumod` 的 Arrow 快路（`read-arrow-native`）、`lib/Rakuish/Data/Duck.rakumod` 的 DuckDB 会话构造（`arrow-native-available` 与 `read-arrow-native` 两处 `$sess-class.new`）、`lib/Rakuish/REPL/Keymap.rakumod` 的三级回落链（vi → 中断子类 → 原生 CLIInput）同样改成 `attempt` 形态。
+- **更正 0.157.0 的措辞**：`try` 的失败值**不一定**是 `VMNull`。实测同为 Rakudo v2026.11，普通的 `die` / `X::….new(...).throw` / `require 不存在的模块` 都是 `Any`（`.defined` 安全）；只有「可选依赖缺失 → 深层抛 `X::Rakuish::Data` → 穿过带返回类型约束的多层调用」这条路上才观测到 `VMNull`。`docs/ADR-0072` §2/§6 与 `docs/DEVELOPMENT.md` §8.7 已按「可观测边界」改写，结论不变：别赌是哪一种，用默认值 + `CATCH`。
+
+**变更**
+- **`duck-type` 不退役**（ADR-0069 §10）：审计里提过改用 Duckula 的 `dtype-from-sql`，复审后不采纳。两条可验证的理由：① 输出不是同一套词汇（`duck-type` 给七种 kind；`dtype-from-sql` 实测 `BIGINT`→`Int64`、`VARCHAR`→`string`、`DECIMAL(10,2)`→原样），换过去只是搬家；② `duck-type` 零依赖，而 `dtype-from-sql` 要 Duckula 在场，Duckula 是**运行时可选**依赖（桥用字面 `require Duckula;`），把纯映射挂上去会把便利依赖升级成硬依赖。两个 DuckDB 适配层同理不合并（直连 `DB::DuckDB` 与走 Duckula 是两种依赖策略）。
+
+**测试**
+- 新增 `t/98-py-bridge.t` **23 条**：值级往返（int/str/list/dict/None/True）、常驻（`x = 41` → `x + 1` = 42）、`import` 同命名空间、对象拒绝 + 理由含契约与类型、`1/0` 保留 `ZeroDivisionError`、`eval` 写语句的提示、失败后仍可用、`close` 幂等。本机无 Python 3 时整份 skip 并 `exit 0`。
+- 新增 `t/97-duck-type-parity.t` **24 条**：16 条 kind 映射 + 未知类型一律 `str` 的 fail-safe + 大小写不敏感，5 条结构不变量（字面 `require Duckula;`、无 `require ::()` 软查找、不是 `use Duckula`、地板仍 `v0.54.0`、`duck-type` 本体不引用 Duckula）。
+- `t/01` 129、`t/18` 70、`t/19` 98、`t/65` 123 全过（清扫后行为不变）。
+- 全套件 `prove6 -Ilib t/`：**94 个文件 / 4,546 条断言 / PASS**。
+
+**文档**
+- 新建 `docs/ADR-0073-ecosystem-borrowing-and-python-bridge.md`（七节：三层 / 三条硬约束 / 协议 / 没采用的五种方案 / 不变量 / 下一步）。
+- `docs/ADR-0069` 追加 **§10 `duck-type` 与两个 DuckDB 适配层：不退役、不合并**（含实测词汇表与「什么情况下重看」）。
+- `SPEC.md` 新增 **§3.92 借生态三层与 Python 值级桥**（3.92.1 三层表 / 3.92.2 协议 / 3.92.3 三条硬约束 / 3.92.4 装载与可诊断性 / 3.92.5 不变量 / 3.92.6 本版不做）。
+- provides 55 → **56**（新增 `Rakuish::Py`）；ADR 72 → **73 份**；版本链 0.158.0（15 处）。
+
 ## 0.157.0 — 2026-12-01
 
 Session 拆分冻结、云端 CI 配方、上手页与评审现状（V-365 / ADR-0071 + ADR-0072）

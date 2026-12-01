@@ -1,4 +1,12 @@
 use Test;
+
+# 0.158.0 / V-366：探测依赖/能力时不用 `my $x = try { … }` 再 `.defined` ——
+# try 的失败值不保证是 Nil（实测拿到过 VMNull，`.defined` 会再抛）。
+sub attempt(&code) {
+    my $out = Nil;
+    { CATCH { default { $out = Nil } }; $out = code() }
+    $out;
+}
 use Rakuish::Sys;
 use Rakuish::REPL::Session;
 
@@ -156,7 +164,7 @@ LEAVE {
 }
 my $fast-sys = Rakuish::Sys.new(
     :root($glob-fast), :cwd($glob-fast), :max-entries(2));
-my $fast-hits = try { $fast-sys.glob('*.jpg') };
+my $fast-hits = attempt { $fast-sys.glob('*.jpg') };
 ok $fast-hits.defined, '普通 glob 不因深层子目录超限';
 is $fast-hits.elems, 1, '*.jpg 只命中当前目录';
 is $fast-hits[0].basename, 'a.jpg', '当前目录的 jpg 正确返回';

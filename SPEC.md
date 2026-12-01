@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.157.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.158.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -4223,6 +4223,63 @@ provides 不变（55），ADR 计数 69 → 70。
 - 不拆渲染段（`render` + `!render-*`）。
 - 不按行数硬拆方法（`> 400 行` 是"重看"的触发条件，不是拆分许可）。
 - 不为拆而公开私有属性 —— 公开与否看**外部是否该看见**（ADR-0064 §2），不看 role 是否需要。
+
+## 3.92 借生态三层与 Python 值级桥（V-367，0.158.0 / ADR-0073）
+
+### 3.92.1 三层与各自的现状
+
+| 层 | 形态 | 现状 | 证明 |
+|---|---|---|---|
+| L1 进程级 | `! python x.py`、`stream().exec('python', …)` | 有（0.152.0） | `t/90` |
+| L2 格式级 | CSV / Parquet / Arrow IPC；DuckDB + `Arrow::IPC` | 有（0.118–0.134） | `t/74` / `t/75` / `t/78` |
+| L3 值级 + 常驻 | `py-eval` / `py-exec`，Python 进程常驻 | **本版新增** | `t/98` |
+
+Rakuish 只承诺「值的表示 / 交互 / 边界」；关系代数归 Duckula（ADR-0069），
+数值 / 绘图 / 机器学习归借来的生态（ADR-0073 §1）。
+
+### 3.92.2 桥的协议（一行 JSON，一问一答）
+
+```
+→ {"code": "1 + 1", "mode": "eval"}     ← {"ok": true,  "value": 2}
+→ {"code": "x = 41", "mode": "exec"}    ← {"ok": true,  "value": null}
+→ {"code": "1 / 0",  "mode": "eval"}    ← {"ok": false, "err": "ZeroDivisionError: division by zero"}
+```
+
+- `mode` 只有 `eval` / `exec`；`eval` 里写语句会失败并提示「语句用 exec」。
+- 协议按**行**：一个请求炸掉不影响进程，失败之后 worker 仍可用。
+- 退出：`quit`；Raku 侧 `close` 幂等，`END` 兜底。
+
+### 3.92.3 三条硬约束
+
+1. **只传数据**：返回值必须 JSON 可表示（标量 / list / dict / None / bool）。
+   对象与句柄**明确拒绝**，且理由带实际类型：
+   `值不可 JSON 化：本桥只传数据，不传对象句柄（得到 object）`。
+2. **常驻但不猜状态**：命名空间跨调用累积（`py-exec('x = 41')` 后 `py-eval('x + 1')` = 42），
+   但桥不维护影子状态、不做变量同步；Rakuish 侧只有 JSON 行，Python 侧只有 `NAMESPACE`。
+3. **失败是一等公民**：Python 异常折成 `Result(:!ok, :code(1), :op<py>, :err(…))`，
+   保留异常类名；不抛到 Raku 侧（与 ADR-0021/0023 的 Result 语义一致）。
+
+### 3.92.4 装载与可诊断性
+
+- 解释器：`RAKUISH_PY` 优先；Windows 默认 `python`，其余 `python3`。
+  `py-available()` **真跑一次** `-c 'sys.exit(0 if sys.version_info[0]==3 else 1)'`，不猜命令是否存在。
+- worker 脚本：`RAKUISH_PY_WORKER` 优先，否则 `$?FILE.IO.parent.parent.parent.add('tools/py/rakuish_py_worker.py')`
+  —— 相对源码树是**三个** parent（多写一个就跑出仓库，踩过）。
+- 没有 Python 3 时 `t/98` 整份 skip 并 `exit 0`（干净 CI 不因缺 Python 变红）。
+
+### 3.92.5 不变量
+
+- `t/98-py-bridge.t` 23 条：值级往返（int / str / list / dict / None / True）、常驻（exec 后可见）、
+  `import` 在同一命名空间、对象拒绝 + 理由含契约与类型、`1/0` 保留异常类名、`eval` 写语句的提示、
+  失败后仍可用、`close` 幂等。
+- provides 55 → 56（新增 `Rakuish::Py`）。
+
+### 3.92.6 本版不做
+
+- 不做对象句柄 / `pyimport` / pickle（ADR-0073 §5：复杂度不该进交互层）。
+- 不做表格直传（`Table` ↔ Python DataFrame）—— 关系代数归 Duckula，要传就先过格式层。
+- 不加 `py` 交互命令（命令表加一条是一行，等体验面需要时再定）。
+- 不在 CI 里强装 Python。
 
 ## 4. Sys API（V-20x）
 

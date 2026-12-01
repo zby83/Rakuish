@@ -10,6 +10,15 @@ use Rakuish::Sys::FS;
 # 断言纪律（HANDOFF §7.18）：每条「不含 X」都要配一条「必须含 Y」，
 # 每条异常路径都要用**当前**异常类型断言，不用文案匹配。
 
+# 0.158.0 / V-366：不要用 `my $x = try { … }` 再去 `.defined` / `so`。
+# try 的失败值不保证是 Nil —— 干净机器上（可选依赖缺失）实测拿到过 VMNull，
+# 而 VMNull 连 `.defined` / 布尔上下文都会再抛一次，于是"探测失败 → 跳过/走别的路"
+# 变成崩溃。这里统一用 CATCH 把失败折成 Nil。
+sub attempt(&code) {
+    my $out = Nil;
+    { CATCH { default { $out = Nil } }; $out = code() }
+    $out;
+}
 sub rmtree(IO::Path $d) {
     return unless $d.e || $d.l;
     unless $d.l {
@@ -125,7 +134,7 @@ if $*DISTRO.is-win {
     try { $sys.write('big.txt', $big); CATCH { default { $lim = $_ } } }
     isa-ok $lim, X::Rakuish::Limit, '默认 1 MiB：写大字符串抛 Limit';
 
-    my $ok = try { $sys.write('big.txt', $big, :max-bytes(4 * 1024 * 1024)) };
+    my $ok = attempt { $sys.write('big.txt', $big, :max-bytes(4 * 1024 * 1024)) };
     ok $ok.defined, 'write 可用 :max-bytes 单次抬高（不必重建 Sys）';
     is $base.add('big.txt').s, 1024 * 1024 + 16, '单次抬高后确实写全';
     try { $base.add('big.txt').unlink };
@@ -172,7 +181,7 @@ sub limit-msg(&code --> Str) {
     like $cp-err, /'max-bytes'/, '消息给出路（:max-bytes(N) / Sys.new）';
     nok $base.add('cp-limit.txt').e, '超限时没有留下半个目标文件';
     # 单次抬高之后同一份文件能复制
-    my $raised = try { $small2.cp('a.txt', 'cp-raised.txt', :max-bytes(1024)) };
+    my $raised = attempt { $small2.cp('a.txt', 'cp-raised.txt', :max-bytes(1024)) };
     ok ($raised.defined && $raised.ok), 'cp 接受单次 :max-bytes 抬高';
 }
 
@@ -238,7 +247,7 @@ ok $base.add('a.txt').e, 'rm 只删目标，不误伤同级文件';
 my $target = $base.add('link-target.txt');
 $target.spurt('keep me');
 my $link = $base.add('link.txt');
-my Bool $can-link = so try { symlink($target.Str, $link.Str); True };
+my Bool $can-link = (attempt { symlink($target.Str, $link.Str); True }) ?? True !! False;
 if $can-link {
     is $sys.stat('link.txt').type, 'symlink', 'stat 认出符号链接';
     ok $sys.rm('link.txt', :dry-run).ok, 'rm 链接 dry-run 可预览';
@@ -280,7 +289,7 @@ if $*DISTRO.is-win {
 else {
     my $root-sys = Rakuish::Sys.new(
         :root(IO::Path.new('/')), :cwd(IO::Path.new('/')));
-    my $st = try { $root-sys.stat('/bin/ls') };
+    my $st = attempt { $root-sys.stat('/bin/ls') };
     ok $st.defined, 'root=/ 时含中间 symlink 的 /bin/ls 可通过';
 }
 

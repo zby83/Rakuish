@@ -610,9 +610,18 @@ sub make-cli(Str :$style = 'emacs', Str :$start-mode = 'insert',
     &GET-COMPLETIONS = &get-completions if &get-completions.defined;
     &GET-MARKS       = &get-marks       if &get-marks.defined;
 
+# 0.158.0 / V-366：三级回落链（vi → 中断子类 → 原生 CLIInput）每一步都可能因为
+# 依赖升级而构造失败。不能写 `$cli = try { X.new }` 再 `if $cli.defined` ——
+# try 的失败值不保证是 Nil（实测拿到过 VMNull，`.defined` 会再抛），那样
+# "回落"就变成"整个 REPL 起不来"。用 CATCH 折成 Nil，回落链才是链。
+sub attempt-new(&code) {
+    my $out = Nil;
+    { CATCH { default { $out = Nil } }; $out = code() }
+    $out;
+}
     my $cli;
     if $style.lc eq 'vi' || $style.lc eq 'helix' {
-        $cli = try { ViCLIInput.new(:&get-completions) };
+        $cli = attempt-new { ViCLIInput.new(:&get-completions) };
         if $cli.defined {
             my Int $bound = bind-vi-keys($cli);
             # 一个都没绑上说明依赖内部结构变了，退回安全路径。
@@ -621,12 +630,12 @@ sub make-cli(Str :$style = 'emacs', Str :$start-mode = 'insert',
     }
     unless $cli.defined {
         # emacs 也走中断子类：三种 edit-mode 的 Ctrl-C 语义必须一致。
-        $cli = try { InterruptCLIInput.new(:&get-completions) };
+        $cli = attempt-new { InterruptCLIInput.new(:&get-completions) };
     }
     # 依赖升级导致子类构造失败时仍给出可用的行编辑器；此时 Ctrl-C 退回
     # 0.70 行为（abort == EOF），由 HANDOFF §10 如实记录，不假装修好。
     unless $cli.defined {
-        $cli = try { Terminal::LineEditor::CLIInput.new(:&get-completions) };
+        $cli = attempt-new { Terminal::LineEditor::CLIInput.new(:&get-completions) };
     }
     apply-keymap($cli, $style) if $cli.defined;
     if $cli.defined {

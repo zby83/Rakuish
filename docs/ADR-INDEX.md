@@ -1,10 +1,10 @@
-# ADR 决策索引（0.157.0）
+# ADR 决策索引（0.158.0）
 
-> **本文件是仓库内 72 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
+> **本文件是仓库内 73 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
 > 逐条理由看各 ADR 原文。资料库另有一篇《Rakuish 0.80.0 状态与决策索引》，
 > 它是外部分析文档，**不作为仓库真值源**。
 >
-> 更新：2026-11-27 · 版本：0.157.0 · 条目数：72
+> 更新：2026-11-27 · 版本：0.158.0 · 条目数：73
 
 ## 1. 决策总表
 
@@ -84,6 +84,7 @@
 | [0070](ADR-0070-mixed-cell-decls-and-string-paths.md) | 混合格里的声明、字符串里的路径、可调用对象的显示 | 0.156.0 | 已实施 | 三个互不相关的体验缺口，同一种形状：跨格可见性在某条不常走的路径上没被维持。① **声明不在格首**（`my $a = 1; sub f { 42 }`）时整格不进 `@.decls` —— `!pure-decl` 的正则锚在格首，而词法声明随 EVAL 块结束消失，于是下一格报 Undeclared routine。修法：`!top-statements` 按顶层分号切（引号 / 注释 / 括号内不算边界）+ `!decls-in-cell` 逐条试 `!pure-decl` + `!put-decl` 同 key 原位替换，只在成功时写；纯声明格路径一行不动。② 字符串字面量里的路径无候选（Shell 按空白切词，`'tmp/` 不是合法前缀）：Shell 加公开 `path-completions`，Completion 加 `!string-path-prefix`（只认单引号、片段含空白放弃、SQL 上下文优先）。③ Callable 显示成空白格并打 Sub object coerced to string：Display 加 Callable 分支（小写分类词而非 `.WHAT.^name`；json 只放文本摘要）。Raku 陷阱：双引号里的花括号是块插值（… 是 stub），必须单引号拼接。provides 仍 55。条款 V-364，结构守卫 t/94 26 条 + t/92 +4 条 + t/80 +11 条 |
 | [0071](ADR-0071-session-split-freeze.md) | Session 拆分到此为止 | 0.157.0 | 已实施 | 八刀把 4,304 行降到 2,425 行（2,259 行在八个 role 里），本版把「不拆」写成决定：再拆须同时满足四条（朝外零私有状态读取 / 单入口 / 有专属测试 / byte-identical）。证据是耦合测量——`!eval-raku` 285 行读 **19** 种私有属性、`!error-loc` 131 行 **17** 种，搬走等于让 role 反向拥有会话状态；渲染段 13 个属性里 6 个私有且被所有命令反向调用。八刀共 4 次回归**全部在接缝**（访问器同名 / 可调用属性 / role 的 use / 测试的环境假设），无一在搬走的逻辑里，其中只有测试环境那一类流出到 0.154.0 / 0.155.0。唯一机械干净的候选 `!scan-cell` + `!pure-decl`（450 行、0 私有属性）也明确不做。守卫 `t/95` 55 条 |
 | [0072](ADR-0072-cloud-ci.md) | 云端 CI 启用 | 0.157.0 | 已实施 | 0.120.1 曾拒绝「放一个永远不会响的 YAML」；本版把问题拆成「能不能装到绿」与「GitHub 第一次跑会不会绿」两问：前者用 WSL2 + 全新 Rakudo 预编译 tarball + 新装三个依赖跑通 `bash tools/ci.sh`（等价复现），后者**仍未验证**且照实写进 ADR 与 `docs/CI.md`。决定：入口只有 `tools/ci.sh`、Rakudo 用官方 tarball（自带 zef，不用 rakubrew——未 init 时直接报错）、依赖失败不许吞、报告当制品上传、只做 Linux 一条腿。守卫 `t/96` 18 条 |
+| [0073](ADR-0073-ecosystem-borrowing-and-python-bridge.md) | 借生态的三层与「只传数据」的 Python 桥 | 0.158.0 | 已实施 | 把「生态先借」落成可检验的三层：L1 进程级（`! python`，0.152.0 已有）、L2 格式级（CSV/Parquet/Arrow + DuckDB，0.118–0.134 已有）、L3 值级 + 常驻（本版新增 `Rakuish::Py`）。L3 三条硬约束：**只传数据**（对象/句柄明确拒绝且理由带类型，不做 PyCall 式代理——句柄生命周期/GC/析构顺序那一套复杂度不该进交互层）、**常驻但不猜状态**（命名空间累积，桥不维护影子状态）、**失败是一等公民**（Python 异常折成 `Result(:!ok)` 并保留异常类名，失败后 worker 仍可用）。协议是一行 JSON 一问一答；解释器与 worker 脚本都可被 `RAKUISH_PY` / `RAKUISH_PY_WORKER` 覆盖；`py-available()` 真跑一次而不是猜命令存在。没采用：对象句柄、pickle 传对象、每问起新进程、走 Arrow 传表（关系代数归 Duckula）、CI 强装 Python。守卫 `t/98` 23 条（无 Python 时整份 skip 且 `exit 0`）。同批还定下 `duck-type` 不退役（ADR-0069 §10）与 `t/97` 24 条 |
 ## 2. 决策演变链
 
 | 阶段 | 输入 | 决策 | 结果 |

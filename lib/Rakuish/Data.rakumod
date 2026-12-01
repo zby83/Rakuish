@@ -452,7 +452,12 @@ our sub open-data(Rakuish::Sys $sys, Str $path, Bool :$raw = False,
             my @kinds = (try { Rakuish::Data::Arrow::ipc-column-kinds-file($abs) }) // ();
             if fast-arrow-ok(@kinds) {
                 require Rakuish::Data::Duck;
-                my $fast = try { Rakuish::Data::Duck::read-arrow-native($abs) };
+                # 0.158.0 / V-366：不能写 `my $fast = try { … }; return $fast if $fast.defined` ——
+                # try 的失败值不保证是 Nil（可选依赖缺失那条路上实测是 VMNull，
+                # 而 `VMNull.defined` 会再抛）。下表要的是"没读到就回落"，所以用 CATCH 折成 Nil。
+                my $fast = Nil;
+                { CATCH { default { $fast = Nil } };
+                  $fast = Rakuish::Data::Duck::read-arrow-native($abs) }
                 return $fast if $fast.defined;
             }
         }

@@ -236,4 +236,46 @@ Duckula 侧在 v0.54.0 回应了本 ADR 第 8 节的五件契约（Duckula commi
 
 测试随之从 39 条增至 **42 条**：新增「`0.38+` 也已清掉」「旧注释『等上游修』已消失」
 「注释里记下了上游修好的版本 0.53.0」三条。地板断言改成 `0.54.0`。
+## 10. `duck-type` 与两个 DuckDB 适配层：不退役、不合并（0.158.0 / V-367 补记）
 
+§8 第二条把这两件事挂在「Duckula 是运行时可选还是编译期可选」这个前提上。现在这个前提
+查清了，结论是**都保持现状**，理由如下。
+
+### 10.1 `duck-type` 不退役
+
+审计里的建议是「改用 Duckula 的 `dtype-from-sql`」。复审后不采纳，两条理由都是可验证的：
+
+1. **输出不是同一个词汇。** `duck-type` 给 Rakuish 的七种 kind（`int` / `num` / `str` /
+   `bool` / `datetime` / `list` / `map`），`dtype-from-sql` 给 `Duckula::Dtype` 的名字。
+   实测（Duckula 0.57.0）：`BIGINT` → `Int64`、`VARCHAR` → `string`、`DECIMAL(10,2)` → 原样
+   `DECIMAL(10,2)`、`TIMESTAMP WITH TIME ZONE` → 原样。换过去不是删代码，是**搬家** ——
+   还得再写一张 Dtype 名 → kind 的表，净增代码。
+2. **依赖方向会反过来。** `duck-type` 是纯字符串映射、零依赖；`dtype-from-sql` 要 Duckula
+   在场。而 Duckula 是**运行时可选**依赖：桥用字面 `require Duckula;` 装载它
+   （`Duck.rakumod:44-45` 记着「不能写 `require ::('Duckula')`，软查找会静默返回 Nil」）。
+   把纯映射挂到可选依赖上，会让「读 duckdb 结果集」这条本来不需要 Duckula 的路
+   也变成必须装 Duckula —— 那是把一个便利依赖升级成硬依赖。
+
+落地方式是「一份实现 + 一条结构不变量」：`t/97-duck-type-parity.t` 24 条，
+前 19 条钉映射表（含未知类型一律 `str` 的 fail-safe、大小写不敏感），后 5 条钉
+"`Duck.rakumod` 里 Duckula 仍是字面 `require`、没有 `require ::()` 软查找、不是 `use`、
+地板仍是 `v0.54.0`、`duck-type` 本体不引用 Duckula"。
+
+### 10.2 两个 DuckDB 适配层不合并
+
+`lib/Rakuish/Data/Engine/DuckDB.rakumod`（直连 `DB::DuckDB`，供 `open-db` / `stream` /
+`open-data --allow-external`）与 `lib/Rakuish/Data/Duck.rakumod`（走 Duckula，供 `.sql` /
+`DSL.sql`）看着像重复，实际是**两种依赖策略**：
+
+- 前者服务"我只想连一个 DuckDB 文件查一下"，不该要求装 Duckula；
+- 后者服务"我要 DataFrame 语义"，能装 Duckula 的人才用。
+
+合并的代价是让前者也依赖 Duckula，等于把可选的 DataFrame 层变成所有人的前置。
+两边的值口径差异（decimal / time / tz / binary）已经在 `Data.rakumod:363-369` 记明，
+并靠 `FAST-ARROW-KINDS` 白名单 + `t/78` 逐列 `eqv` 兜住 —— 这是"承认两份、把差异钉住"，
+不是"假装只有一份"。
+
+### 10.3 什么情况下重看
+
+- Duckula 进了标准库或成为无可争议的硬依赖（那时 `duck-type` 只是个薄别名）；
+- 或者 `dtype-from-sql` 改成直接返回七种 kind 之一（那时它是同一份函数的更好实现）。

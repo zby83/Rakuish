@@ -198,7 +198,10 @@ our sub arrow-native-available(--> Bool) is export {
     try { $sess-class = duck-session-class() };
     return False unless $sess-class.^can('new').elems;
 
-    my $sess = try { $sess-class.new };
+    # 0.158.0 / V-366：= try … + .defined 在失败时可能是 VMNull（.defined 会再抛）。
+    # 这里要的是「构造不出来就当不可用」，用 CATCH 折成 Nil。
+    my $sess = Nil;
+    { CATCH { default { $sess = Nil } }; $sess = $sess-class.new }
     return False unless $sess.defined;
     my Bool $ok = (try { $sess.conn.arrow-available }) // False;
     try { $sess.close };
@@ -212,7 +215,8 @@ our sub read-arrow-native(Str $path) {
     try { $sess-class = duck-session-class() };
     return Nil unless $sess-class.^can('new').elems;
 
-    my $sess = try { $sess-class.new };
+    my $sess = Nil;
+    { CATCH { default { $sess = Nil } }; $sess = $sess-class.new }
     return Nil unless $sess.defined;
     LEAVE { try { $sess.close } }
 

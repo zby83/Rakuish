@@ -1,4 +1,12 @@
 use Test;
+
+# 0.158.0 / V-366：探测依赖/能力时不用 `my $x = try { … }` 再 `.defined` ——
+# try 的失败值不保证是 Nil（实测拿到过 VMNull，`.defined` 会再抛）。
+sub attempt(&code) {
+    my $out = Nil;
+    { CATCH { default { $out = Nil } }; $out = code() }
+    $out;
+}
 use Rakuish::Sys;
 use Rakuish::Result;
 use Rakuish::Command;
@@ -75,7 +83,7 @@ is keymap-preset('helix')<Alt-x>, 'delete-to-end', 'helix 预设 Alt-x 删到行
 ok vi-actions()<Escape> eq 'vi-normal', 'ESC 绑定 vi-normal';
 ok vi-actions()<vi-i> eq 'vi-insert', 'i 绑定 vi-insert';
 
-my $plain = try { Terminal::LineEditor::CLIInput.new(:get-completions(-> $l, $p { () })) };
+my $plain = attempt { Terminal::LineEditor::CLIInput.new(:get-completions(-> $l, $p { () })) };
 if $plain.defined {
     my Int $ok-count = 0;
     for keymap-preset('vi').kv -> $k, $a {

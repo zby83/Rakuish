@@ -32,16 +32,18 @@
 
 第一轮 RED 是本轮**最有价值的产出**，它把三条只能靠"干净机器"才暴露的假设打掉了：
 
-1. **`try` 的失败值不是 `Nil`，是 `VMNull`。** 五份测试用
-   `my $probe = try { 需要依赖的调用 }; if !$probe.defined { skip ... }` 做依赖探测 ——
-   在 Rakudo v2026.11 上，try 块抛异常时赋出来的是 `VMNull`，而 `VMNull` 连 `.defined`
-   都会再抛一次。于是"缺依赖 → 干净地 skip"在执行时变成"缺依赖 → MoarVM 崩溃"。
+1. **`try` 的失败值不可依赖。** 五份测试用
+   `my $probe = try { 需要依赖的调用 }; if !$probe.defined { skip ... }` 做依赖探测。
+   Rakudo v2026.11 上实测：普通的 `die` / `X::….new(...).throw` / `require 不存在的模块`
+   赋出来都是 **`Any`**（`.defined` 安全）；但「可选依赖缺失 → 深层抛 `X::Rakuish::Data`
+   → 穿过带返回类型约束的多层调用」这条路上赋出来是 **`VMNull`**，而 `VMNull` 连
+   `.defined` 都会再抛一次。于是"缺依赖 → 干净地 skip"在执行时变成"缺依赖 → 崩溃"。
    开发机上这些依赖都装着，`try` 永远走成功分支，所以这个洞**只会在干净机器上炸** ——
-   正好就是 CI 这台机器。修法：默认 False + `CATCH { default { … } }`。
+   正好就是 CI 这台机器。修法：默认 False + `CATCH { default { … } }`（别赌是哪一种失败值）。
 2. **`done-testing` 只声明计划，不停止执行。** 探测失败后写
    `skip $why, $n; done-testing;` 会照样往下跑到需要依赖的代码上。必须再 `exit 0;`。
-3. **`cmd-open` 也有同一个 VMNull 洞**：`open --external` 在缺 DuckDB 时不是给出可读错误，
-   而是 MoarVM 崩溃（`No such method 'defined' for invocant of type 'VMNull'`，栈顶
+3. **`cmd-open` 也有同一个洞**：`open --external` 在缺 DuckDB 时不是给出可读错误，
+   而是崩溃（`No such method 'defined' for invocant of type 'VMNull'`，栈顶
    `Shell.rakumod` 的 `cmd-open`）。这是**用户能碰到的真 bug**，不只影响测试。
 
 这三条合起来说明一件事：`docs/CI.md` §4 原先那句"可选依赖缺失时相关用例按既有语义跳过"
@@ -123,7 +125,7 @@ runner 镜像差异（预装了什么、有没有 TTY）。
 3. 依赖安装失败必须让 job 失败；`--force-test` 只用于上游自测。
 4. `docs/CI.md` 首行状态只在实际绿跑后改，且必须带日志链接。
 5. 工作流文件受 `t/96-cloud-ci.t` 守卫（入口、版本来源、制品上传、无 `|| true`）。
-6. **依赖探测不许用 `= try { … }` + `.defined`**：失败值是 `VMNull`，`.defined` 自己会抛。
+6. **依赖探测不许用 `= try { … }` + `.defined`**：失败值可能是 `VMNull`（见 §2 第 1 条的实测边界），`.defined` 自己会抛。
    要默认 False + `CATCH`（或先声明后赋值）。`skip` 之后必须 `exit 0`，因为
    `done-testing` 不停执行。这条写进 `docs/DEVELOPMENT.md` §8.7 的测试规范。
 7. 库代码里凡是"可能因为缺可选依赖而抛"的调用，也走 `CATCH`（`cmd-open` 就是这么修的）。

@@ -8,6 +8,14 @@ use Rakuish::Eval;
 use Rakuish::Eval::Proxy;
 use Rakuish::Audit;
 
+# 0.158.0 / V-366：帧解析 / 能力探测不用 `try { … }` 再 `.defined` 或 `//`。
+# try 的失败值不保证是 Nil（实测拿到过 VMNull，`.defined` / 布尔上下文都会再抛）。
+sub attempt(&code) {
+    my $out = Nil;
+    { CATCH { default { $out = Nil } }; $out = code() }
+    $out;
+}
+
 # ══════════════════════════════════════════════════════════════════
 # 65-notebook-frontend.t —— notebook 协议适配层（0.109.0 / V-300）
 # ══════════════════════════════════════════════════════════════════
@@ -185,7 +193,7 @@ $proc.close-stdin;
 try { await $lines-done }
 try { await $p }
 
-my @f = @frames.map({ (try { from-json($_) }) }).grep(*.defined).map(*.Hash);
+my @f = @frames.map({ (attempt { from-json($_) }) }).grep(*.defined).map(*.Hash);
 ok @f.elems >= 5, "子进程输出 ready + busy + 响应 + idle + shutdown（{@f.elems} 帧）";
 
 my %ready = @f[0];
@@ -228,7 +236,7 @@ sub kill-pid(Int $pid --> Bool) {
     my @cmd = $*DISTRO.is-win
         ?? ('taskkill', '/F', '/PID', ~$pid)
         !! ('kill', '-9', ~$pid);
-    my $ok = try { run(|@cmd, :out, :err).exitcode == 0 } // False;
+    my $ok = (attempt { run(|@cmd, :out, :err).exitcode == 0 }) ?? True !! False;
     so $ok;
 }
 
@@ -237,12 +245,12 @@ my $proc2 = Proc::Async.new($*EXECUTABLE.Str, '-Ilib', 'bin/rakuish-notebook', :
 $proc2.stdout.lines.tap(-> $l { @f2.push($l) });
 my $p2 = $proc2.start;
 ok wait-for(@f2, *.contains('"event":"ready"')), '第二个桥发出 ready';
-my Int $epid = ((try { from-json(@f2[0])<engine_pid> }) // 0).Int;
+my Int $epid = ((attempt { from-json(@f2[0])<engine_pid> }) // 0).Int;
 ok $epid > 0, 'ready 帧里的引擎 pid 可用';
 
 if kill-pid($epid) {
     ok wait-for(@f2, *.contains('"kind":"dead"')), '空闲期死亡推送 engine/dead';
-    my %dead = (try { from-json(@f2.first(*.contains('"kind":"dead"'))) }) // %();
+    my %dead = (attempt { from-json(@f2.first(*.contains('"kind":"dead"'))) }) // %();
     is %dead<event>, 'engine', '死亡帧的 event 是 engine';
     nok %dead<alive>, '死亡帧 alive=false';
     ok (%dead<reason> // '').chars > 0, '死亡帧带原因';
@@ -250,7 +258,7 @@ if kill-pid($epid) {
     # 下一条输入自动重启，并推一帧 engine/restart。
     $proc2.say(to-json(%(op => 'execute', code => '6 * 7', id => 'r1'), :!pretty));
     ok wait-for(@f2, *.contains('"kind":"restart"')), '重启后推送 engine/restart';
-    my %rs = (try { from-json(@f2.first(*.contains('"kind":"restart"'))) }) // %();
+    my %rs = (attempt { from-json(@f2.first(*.contains('"kind":"restart"'))) }) // %();
     is %rs<event>, 'engine', '重启帧的 event 是 engine';
     ok %rs<ok>, '重启帧 ok=true';
     is %rs<restarts>, 1, '重启帧带累计重启次数';
@@ -262,7 +270,7 @@ if kill-pid($epid) {
     # 注意别在 `->` 块里写 `return`：那是 Block 不是 Routine（顶层会报
     # 「Attempt to return outside of any Routine」），所以写成单表达式。
     my &reply-of = -> $raw, Str $id {
-        my $h = try { from-json($raw) };
+        my $h = attempt { from-json($raw) };
         so $h.defined
             && $h ~~ Hash
             && !($h<event>:exists)          # busy 也带 op=execute，跳过推送帧
@@ -270,7 +278,7 @@ if kill-pid($epid) {
             && (($h<op> // '') eq 'execute');
     }
     ok wait-for(@f2, -> $raw { reply-of($raw, 'r1') }), '重启后那一格的响应回来了';
-    my %failed = (try {
+    my %failed = (attempt {
         from-json(@f2.first(-> $raw { reply-of($raw, 'r1') }))
     }) // %();
     is %failed<id>, 'r1', '重启后那一格的响应仍然对得上 id';
@@ -337,7 +345,7 @@ Rakuish::Kernel::Notebook::serve(
     read-line   => -> { @inbox.shift },
     write-frame => -> Str $json { $frame-lock.protect: { @raw-frames.push($json) } },
 );
-my @sf = @raw-frames.map({ (try { from-json($_) }) }).grep(*.defined).map(*.Hash);
+my @sf = @raw-frames.map({ (attempt { from-json($_) }) }).grep(*.defined).map(*.Hash);
 ok @sf.elems >= 5, "回调驱动完整跑完：ready + busy + 响应 + idle + shutdown（{@sf.elems} 帧）";
 is @sf[0]<event>, 'ready', '回调模式第一帧仍是 ready';
 ok @sf.first({ (.<op> // '') eq 'kernel_info' && (.<ok> // False) }).defined,
@@ -368,7 +376,7 @@ Rakuish::Kernel::Notebook::serve(
     read-line   => -> { @inbox2.shift },
     write-frame => -> Str $json { $frame-lock.protect: { @raw2.push($json) } },
 );
-my @fr2 = @raw2.map({ (try { from-json($_) }) }).grep(*.defined).map(*.Hash);
+my @fr2 = @raw2.map({ (attempt { from-json($_) }) }).grep(*.defined).map(*.Hash);
 my %ir = @fr2.first({ (.<event> // '') eq 'input_request' }) // %();
 ok %ir.elems, 'prompt 真的发出 input_request 帧（而不是写进该格捕获缓冲）';
 is (%ir<prompt> // 'x'), 'name? ', 'input_request 带着 prompt 的文案';
