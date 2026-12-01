@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.158.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.159.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -4280,6 +4280,71 @@ Rakuish 只承诺「值的表示 / 交互 / 边界」；关系代数归 Duckula�
 - 不做表格直传（`Table` ↔ Python DataFrame）—— 关系代数归 Duckula，要传就先过格式层。
 - 不加 `py` 交互命令（命令表加一条是一行，等体验面需要时再定）。
 - 不在 CI 里强装 Python。
+
+## 3.93 Python 桥的表格与图像专线（V-368，0.159.0 / ADR-0074）
+
+### 3.93.1 两条专线与各自的线格式
+
+| 专线 | 请求 | 响应 | 落成的 Raku 值 |
+|---|---|---|---|
+| 表格去 | `{"op":"table-in","name":"df","columns":[…],"columns-data":[[…],…]}` | `{ok,rows,columns}` | —— |
+| 表格回 | `{"op":"table-out","code":"<表达式>"}` | `{ok,columns,columns-data}` | `Rakuish::Data::Table` |
+| 图像回 | `{"op":"image-out","code":"<表达式>"}` | `{ok,mime,base64,bytes}` | `Rakuish::Py::Image` |
+
+Raku API：`py-put-table($name, $t)` → `Result`；`py-get-table('<expr>')` → `Table | Nil`；
+`py-get-image('<expr>')` → `Image | Nil`。
+
+### 3.93.2 表格为什么列式、为什么必须 pandas
+
+- 列式与 pandas / Arrow 的布局一致（不转置）、类型不漂（每列同质、一起过桥，
+  `int` 回来还是 `int`）、键不重复。
+- Python 侧第一步 `import pandas`，失败即报 `表格直传需要 pandas（pip install pandas）`。
+  **不退化**成 dict-of-lists：那会把契约变成两套，而"直传"的意义就是进数据栈。
+- 回传只认 `DataFrame` / `Series` / `list[dict]` / `dict[str, list]`；其余报错并列出这四种。
+- 单元格归一：`NaN → null`、`bytes → base64`、有时间 `isoformat` 的转 ISO、numpy 标量走 `.item()`。
+
+### 3.93.3 图像为什么 base64、按什么认类型
+
+- Jupyter 的协议要求 `image/*` 是 base64 字符串，因此线上就是
+  `{"mime":"image/png","base64":"…","bytes":51}`；`bytes` 单独给是为了摘要不必解码。
+- 认四种输入：`savefig` 的图形对象、PIL `Image`、图片字节、图片文件路径。
+- **类型看魔数**（PNG / JPEG / GIF87a / GIF89a；SVG 无魔数，看开头 `<svg` 或含 `<svg` 的 XML），
+  不看扩展名与类名；判不出来时错误里带前 8 字节。
+
+### 3.93.4 展示接通：`Image.to-mime`
+
+```raku
+method to-mime(--> Hash) {
+    %m{'text/plain'} = self.Str;    # 终端摘要，零 ANSI
+    %m{$!mime}       = $!data;      # base64，给富前端
+}
+```
+
+走的是 ADR-0048 P1 的既有对象协议，**没有新增展示分支**：
+
+```
+Image → to-mime → bundle-from-mime → Bundle.extra-mime → Bundle.to-mime
+      → 线上 mime 字典 → kernel._mime_payload → Jupyter data
+```
+
+终端摘要形如 `py-image image/png（51 B；终端不显示，notebook / html 里可见）`，
+不含 ANSI、不含 base64。
+
+### 3.93.5 不变量
+
+- `t/99-py-tables-images.t` 24 条：put→改→get 的类型与值（`int` 不拍成 `str`）、
+  `get-table('42')` 为 `Nil`、图像魔数识别、字节数、base64 非空、
+  `to-mime` 双档且 `image/png` 载荷等于 base64 原文、走完 wire 仍在、
+  终端摘要零 ANSI 且不含 base64、非表格 / 非图像返回 `Nil`。
+- 无 Python 3 时 skip 24；无 pandas 时 skip 11 并继续跑图像部分。
+
+### 3.93.6 本版不做
+
+- 不做 Arrow / Parquet 的表格专线（大表走 L2 的 `open-data` / DuckDB）。
+- 不做无 pandas 的退化实现。
+- 不做 data URL 形式（MIME 已是 Bundle 的键，不需要自描述）。
+- 不做终端内图像渲染（那是 `Display` 的降级档问题，不是桥）。
+- 不传 DataFrame / 绘图对象句柄（违反 ADR-0073 §3.1）。
 
 ## 4. Sys API（V-20x）
 

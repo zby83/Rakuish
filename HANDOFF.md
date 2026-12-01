@@ -1,6 +1,6 @@
 # Rakuish 交接文档
 
-- **版本**：`0.158.0`（API v3）
+- **版本**：`0.159.0`（API v3）
 - **日期**：2026-11-27
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → ~~ADR-0002（Agent 服务，**已撤销**）~~ → [`docs/ADR-0019-local-full-privilege-shell.md`](docs/ADR-0019-local-full-privilege-shell.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
@@ -10,7 +10,7 @@
 > 走过的弯路与踩过的坑、新增功能/协议/数据的落点与发布流程。首次接手先通读它。
 >
 > **Arrow 数据通路另有一份交接**：[`docs/HANDOFF-2026-11-24-arrow.md`](docs/HANDOFF-2026-11-24-arrow.md)
-> —— 跨 Rakuish / DB::DuckDB / Duckula 三仓库的分层、当前版本（0.158.0 / 1.4.3 / 0.54.0）、
+> —— 跨 Rakuish / DB::DuckDB / Duckula 三仓库的分层、当前版本（0.159.0 / 1.4.3 / 0.54.0）、
 > 以及唯一遗留的「C data 逐层读」旁路（含改法、验收标准、坑）。接了 Arrow 相关任务先读它。
 
 ---
@@ -39,7 +39,7 @@ raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # Linux / WSL 全套（首选入口）
 bash tools/ci.sh             # 平台无关 CI 入口 → tmp/ci-report.txt
 zef install . --force-install
-rakuish --version            # 0.158.0
+rakuish --version            # 0.159.0
 git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.156.0
 ```
 
@@ -48,14 +48,14 @@ git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.156.0
 
 | 项 | 当前值 |
 |---|---|
-| Windows 测试 | 94 个文件 / 4546 条断言（t/43 在该平台 skip 12 条，t/56 / t/59 整段 skip；`prove6` 在**去掉 Git `usr/bin` 的 PATH** 上也复跑过，防夹具依赖 Git 自带 exe） |
+| Windows 测试 | 95 个文件 / 4570 条断言（t/43 在该平台 skip 12 条，t/56 / t/59 整段 skip；`prove6` 在**去掉 Git `usr/bin` 的 PATH** 上也复跑过，防夹具依赖 Git 自带 exe） |
 | Linux 测试 | 与 Windows 同一套断言，但**断言数更少**：平台条件块（`t/02` / `t/10` / `t/43` / `t/56` / `t/59` / `t/71` …）在 Linux 上整段跳过 —— 别再写成一个相同的数字。0.142.0 修掉了 `t/10` 的两条 Linux 红（大小写不敏感断言、`! dir` 假定无 `dir.exe`），**Linux 侧待复测**确认 `not ok` = 0（本机无 Linux 发行版，见下） |
 | `META6.api` | 3 |
 | 模块 provides | 56 |
 | 入口 | `bin/rakuish`（唯一） |
 | 可选依赖 | `DB::DuckDB:ver<1.3.1+>`（依赖 `Alien::Libduckdb:ver<1.2.1+>`）、`DB::SQLite`；`Table.sql` 另需 `Duckula:ver<0.54+>`（它自己要求 `DB::DuckDB:ver<1.4.3+>`） |
 | 核心依赖 | `JSON::Fast`、`Terminal::LineEditor`、`Terminal::API` |
-| 最新 tag | `v0.158.0`（V-367 借生态三层 + Python 值级桥：① **L3 桥 `Rakuish::Py`**（ADR-0073）—— `py-eval('1 + 1')` 拿回 2、`py-exec('x = 41')` 后 `py-eval('x + 1')` 是 42，命名空间跨调用累积；协议是一行 JSON 一问一答，worker 在 `tools/py/rakuish_py_worker.py`。三条硬约束：**只传数据**（对象/句柄明确拒绝且理由带类型，不做 PyCall 式代理）、**常驻但不猜状态**、**失败是一等公民**（Python 异常折成 `Result(:!ok)` 并保留异常类名，失败后 worker 仍可用）。没采用：句柄代理 / pickle / 每问起新进程 / 走 Arrow 传表（关系代数归 Duckula）/ CI 强装 Python。② **`duck-type` 不退役**（ADR-0069 §10）—— 输出不是同一套词汇（`BIGINT`→`Int64`）、且 `dtype-from-sql` 要 Duckula 在场而 Duckula 是运行时可选依赖，把纯映射挂上去会把便利依赖升级成硬依赖；两个 DuckDB 适配层同理不合并。③ **依赖探测清扫收尾**——`t/01`/`t/18`/`t/19`/`t/65` 与 Arrow 快路、DuckDB 会话构造、Keymap 三级回落链全部改成「默认值 + `CATCH`」；并更正 0.157.0 的措辞：`try` 的失败值不一定 `VMNull`（普通 `die`/`throw`/`require` 都是 `Any`），只有「可选依赖缺失 → 深层抛 `X::Rakuish::Data` → 穿过带返回类型约束的多层调用」才观测到。`t/97` 24 条 / `t/98` 23 条；全套件 94 个文件 / 4,546 条；provides 56，ADR 73 份） |
+| 最新 tag | `v0.159.0`（V-368 表格直传与图像回流：① **表格**——`py-put-table('df', $t)` 进 pandas、`py-get-table('df[df.a > 1]')` 回 Rakuish Table；线上是列式 JSON（`columns` + `columns-data`），与 pandas/Arrow 布局一致不转置、每列同质所以 `int` 回来还是 `int`、列名只出现一次。硬前提是 pandas（缺了报「pip install pandas」，不退化——退化会把契约变成两套）。② **图像**——`py-get-image('fig')` 回 `Rakuish::Py::Image`，线上 base64（Jupyter 对 image/* 的要求）；认 savefig 图形 / PIL Image / 字节 / 文件路径，类型按**魔数**判（PNG/JPEG/GIF；SVG 看 `<svg`），判不出来时错误里带前 8 字节。③ **展示自动接通**——`Image.to-mime` 用的就是 ADR-0048 P1 的对象协议，于是 bundle 自然多出 `image/png` 档、terminal 只给零 ANSI 摘要，没有新增展示分支。单元格归一：NaN→null、bytes→base64、时间→ISO、numpy 标量→.item()。`t/99` 24 条（无 Python 3 skip 24；无 pandas skip 11 后继续跑图像）；全套件 95 个文件 / 4,570 条；ADR 74 份，provides 仍 56） |
 | CI | `tools/ci.sh` 双平台实测；云端配方已端到端复现（`docs/CI.md` §5.1、`.github/workflows/ci.yml`），**Gitee 上仍不会自动触发** |
 
 **安装时如果 precomp 或 `rakuish.exe` 被锁**：先结束残留 `rakuish` / `rakudo`

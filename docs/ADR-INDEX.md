@@ -1,10 +1,10 @@
-# ADR 决策索引（0.158.0）
+# ADR 决策索引（0.159.0）
 
-> **本文件是仓库内 73 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
+> **本文件是仓库内 74 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
 > 逐条理由看各 ADR 原文。资料库另有一篇《Rakuish 0.80.0 状态与决策索引》，
 > 它是外部分析文档，**不作为仓库真值源**。
 >
-> 更新：2026-11-27 · 版本：0.158.0 · 条目数：73
+> 更新：2026-11-27 · 版本：0.159.0 · 条目数：74
 
 ## 1. 决策总表
 
@@ -85,6 +85,7 @@
 | [0071](ADR-0071-session-split-freeze.md) | Session 拆分到此为止 | 0.157.0 | 已实施 | 八刀把 4,304 行降到 2,425 行（2,259 行在八个 role 里），本版把「不拆」写成决定：再拆须同时满足四条（朝外零私有状态读取 / 单入口 / 有专属测试 / byte-identical）。证据是耦合测量——`!eval-raku` 285 行读 **19** 种私有属性、`!error-loc` 131 行 **17** 种，搬走等于让 role 反向拥有会话状态；渲染段 13 个属性里 6 个私有且被所有命令反向调用。八刀共 4 次回归**全部在接缝**（访问器同名 / 可调用属性 / role 的 use / 测试的环境假设），无一在搬走的逻辑里，其中只有测试环境那一类流出到 0.154.0 / 0.155.0。唯一机械干净的候选 `!scan-cell` + `!pure-decl`（450 行、0 私有属性）也明确不做。守卫 `t/95` 55 条 |
 | [0072](ADR-0072-cloud-ci.md) | 云端 CI 启用 | 0.157.0 | 已实施 | 0.120.1 曾拒绝「放一个永远不会响的 YAML」；本版把问题拆成「能不能装到绿」与「GitHub 第一次跑会不会绿」两问：前者用 WSL2 + 全新 Rakudo 预编译 tarball + 新装三个依赖跑通 `bash tools/ci.sh`（等价复现），后者**仍未验证**且照实写进 ADR 与 `docs/CI.md`。决定：入口只有 `tools/ci.sh`、Rakudo 用官方 tarball（自带 zef，不用 rakubrew——未 init 时直接报错）、依赖失败不许吞、报告当制品上传、只做 Linux 一条腿。守卫 `t/96` 18 条 |
 | [0073](ADR-0073-ecosystem-borrowing-and-python-bridge.md) | 借生态的三层与「只传数据」的 Python 桥 | 0.158.0 | 已实施 | 把「生态先借」落成可检验的三层：L1 进程级（`! python`，0.152.0 已有）、L2 格式级（CSV/Parquet/Arrow + DuckDB，0.118–0.134 已有）、L3 值级 + 常驻（本版新增 `Rakuish::Py`）。L3 三条硬约束：**只传数据**（对象/句柄明确拒绝且理由带类型，不做 PyCall 式代理——句柄生命周期/GC/析构顺序那一套复杂度不该进交互层）、**常驻但不猜状态**（命名空间累积，桥不维护影子状态）、**失败是一等公民**（Python 异常折成 `Result(:!ok)` 并保留异常类名，失败后 worker 仍可用）。协议是一行 JSON 一问一答；解释器与 worker 脚本都可被 `RAKUISH_PY` / `RAKUISH_PY_WORKER` 覆盖；`py-available()` 真跑一次而不是猜命令存在。没采用：对象句柄、pickle 传对象、每问起新进程、走 Arrow 传表（关系代数归 Duckula）、CI 强装 Python。守卫 `t/98` 23 条（无 Python 时整份 skip 且 `exit 0`）。同批还定下 `duck-type` 不退役（ADR-0069 §10）与 `t/97` 24 条 |
+| [0074](ADR-0074-py-tables-and-images.md) | 表格与图像过桥：列式传输、pandas 硬前提、base64 与魔数 | 0.159.0 | 已实施 | L3 桥原本只过 JSON 值，于是 pandas 的 DataFrame 撞「不可 JSON 化」、matplotlib/PIL 的产物根本出不去。两条专线补上数据栈的两种货币：**表格列式传输**（`columns` + `columns-data`，与 pandas/Arrow 布局一致不转置、每列同质所以 int 回来还是 int、键只出现一次）、**图像 base64**（Jupyter 对 image/* 就要求 base64 字符串）。取舍都写在明面上：表格直传**硬前提是 pandas**（缺了就报「pip install pandas」，不退化——退化会把契约变成两套）；图像**按魔数**认 PNG/JPEG/GIF/SVG 而不看扩展名与类名，判不出来时错误里带前 8 字节。展示侧一个 `Image.to-mime` 接进 ADR-0048 P1 的既有对象协议，于是 `bundle-of(Image)` 自然多出 `image/png` 档、终端只给零 ANSI 摘要——没有新增展示分支。没采用：Arrow/Parquet 专线（大表走 L2）、无 pandas 的退化实现、data URL、终端内图像渲染、表/图句柄。守卫 `t/99` 24 条（无 Python 3 skip 24；无 pandas skip 11 后继续跑图像） |
 ## 2. 决策演变链
 
 | 阶段 | 输入 | 决策 | 结果 |

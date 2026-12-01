@@ -14,6 +14,30 @@
 
 ---
 
+## 0.159.0 — 2026-12-01
+
+表格直传与图像回流：数据栈的两种货币（V-368 / ADR-0074）
+
+**新增**
+- **表格直传**：`py-put-table('df', $t)` 把 Rakuish `Table` 送进 Python，命名空间里就多一个 pandas DataFrame；`py-get-table('df[df.a > 1]')` 把 DataFrame 拿回 `Rakuish::Data::Table`。线上是**列式** JSON（`columns` + `columns-data`）—— 与 pandas / Arrow 布局一致（不转置）、每列同质所以 `int` 回来还是 `int`（不会被拍成 `"1"`）、列名只出现一次。
+- **图像回流**：`py-get-image('fig')` 拿回 `Rakuish::Py::Image`，线上是 `{mime, base64, bytes}`（Jupyter 对 `image/*` 要求 base64 字符串）。认四种输入：`savefig` 的图形对象、PIL `Image`、图片字节、图片文件路径；**类型按魔数判**（PNG / JPEG / GIF87a / GIF89a；SVG 看开头 `<svg`），不看扩展名与类名。
+- **展示自动接通**：`Image.to-mime` 给的正是 ADR-0048 P1 的对象协议，于是 `bundle-of($img)` 自然多出 `image/png` 档、`Bundle.to-mime` 把它带进线上 mime 字典、kernel 直接送到 Jupyter `data`。终端只显示摘要（`py-image image/png（51 B；终端不显示，notebook / html 里可见）`，零 ANSI、不含 base64）——**没有为图像新增展示分支**。
+
+**变更**
+- 表格直传的**硬前提是 pandas**：缺了就报 `表格直传需要 pandas（pip install pandas）`，不退化成 dict-of-lists（那会把契约变成两套；`df['c'] = df['a'] * 10` 这类用法只有 DataFrame 支持）。
+- 回传只认 `DataFrame` / `Series` / `list[dict]` / `dict[str, list]`；其余报错并列出这四种。形状不对时 `py-get-table` / `py-get-image` 返回 `Nil`（不抛、不给半成品），与 `py-eval` 的 `Result` 语义分工一致。
+- 单元格归一：`NaN → null`、`bytes → base64`、有时间 `isoformat` 的转 ISO 字符串、numpy 标量走 `.item()`、其余 `str()`。
+
+**测试**
+- 新增 `t/99-py-tables-images.t` **24 条**：put → Python 侧改表 → get 回来的列名 / 行数 / 类型 / 值（`int` 与新增计算列都是 `int`）、`get-table('42')` 为 `Nil`、图像魔数识别与字节数、base64 非空、`to-mime` 双档且 `image/png` 载荷等于 base64 原文、走完 bundle → wire 仍在、终端摘要零 ANSI 且不含 base64、非表格 / 非图像返回 `Nil`。无 Python 3 时 skip 24；无 pandas 时 skip 11 并继续跑图像部分（干净 CI 不受影响）。
+- `t/98` 23 条、`t/80` 52 条、`t/65` 123 条复跑全绿。
+- 全套件 `prove6 -Ilib t/`：**95 个文件 / 4,570 条断言 / PASS**。
+
+**文档**
+- 新建 `docs/ADR-0074-py-tables-and-images.md`（六节：为什么列式 / 为什么必须 pandas / 为什么 base64 / 为什么看魔数 / 五种没采用的方案 / 不变量）。
+- `SPEC.md` 新增 **§3.93 Python 桥的表格与图像专线**（3.93.1 线格式表 / 3.93.2 列式与 pandas / 3.93.3 base64 与魔数 / 3.93.4 `Image.to-mime` 接通展示链 / 3.93.5 不变量 / 3.93.6 本版不做）。
+- 版本链 0.159.0（15 处）；ADR 73 → **74 份**；provides 不变（56）。
+
 ## 0.158.0 — 2026-12-01
 
 借生态的第三层、`try` 探测清扫、`duck-type` 的去留（V-367 / ADR-0073 + ADR-0069 §10）
