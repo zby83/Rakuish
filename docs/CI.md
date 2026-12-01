@@ -242,30 +242,67 @@ python），记 `console=skip`、**不算失败也不算出绿**——报告里�
   数据栈的可选依赖（`DB::DuckDB` / `DB::SQLite`）缺失时相关用例按既有语义跳过。
 - 不需要 root、不需要网络、（Windows 侧）不需要管理员权限。
 
-## 5. 云端触发：启用配方（本版未启用）
+## 5. 云端触发：启用配方（0.157.0 起工作流已入库，云端仍待首次绿跑）
+
+### 0.157.0 的更新（ADR-0072）
+
+上面那条决定保留，但 0.157.0 把问题拆成了两个：
+
+- **"在干净机器上从零装到绿"能不能做到？** —— 能，已实测。见下面 §5.1。
+- **"GitHub 上第一次跑会不会绿？"** —— **仍然没验证**。所以本文首行状态不动。
+
+`.github/workflows/ci.yml` 已入库，它就是三条纪律的载体：入口只有 `bash tools/ci.sh`、
+Rakudo 用官方预编译 tarball、依赖装不上就失败。远端仍是 Gitee，**这份文件不会自己触发**；
+要触发有两条路：镜像到 GitHub（Actions 直接跑），或在 Gitee Go 里按 §5.1 的命令手搓流水线。
+
+### 5.1 已实测的安装步骤（Linux，无 TTY，无需 sudo）
+
+```bash
+# ① Rakudo：官方预编译 tarball，19.9 MB，解压即用，自带 zef
+curl -fsSL -o /tmp/rakudo.tar.gz \
+  https://rakudo.org/dl/rakudo/rakudo-moar-2026.11-01-linux-x86_64-gcc.tar.gz
+mkdir -p "$HOME/rakudo"
+tar -xzf /tmp/rakudo.tar.gz -C "$HOME/rakudo" --strip-components=1
+export PATH="$HOME/rakudo/bin:$HOME/rakudo/share/perl6/site/bin:$PATH"
+raku -v                                  # Welcome to Rakudo™ v2026.11.
+
+# ② 依赖（--force-test 只跳上游自测，Rakuish 自己的测试照跑）
+zef install --force-install JSON::Fast
+zef install --force-test --force-install Terminal::API
+zef install --force-install Terminal::LineEditor
+
+# ③ 入口：与本地完全相同
+bash tools/ci.sh
+```
+
+实测记录（0.157.0，WSL2 / Ubuntu，全新 tarball + 新装依赖）：`JSON::Fast rc=0`、
+`Terminal::API rc=0`、`Terminal::LineEditor rc=0`，`bash tools/ci.sh` 在 90 个测试文件上绿。
+**注意**：`rakubrew download` 不能直接用（未 init 的 shell 会报
+"The shell hook required to run rakubrew … seems not to be installed"），别走那条路。
 
 ### Gitee Go（当前远端）
 
 1. 仓库网页端 → 流水线 / Gitee Go → 新建流水线，选「自定义」；
 2. 配置文件路径用 `.workflow/*.yml`（Gitee Go 的仓库内格式，
    `version: '1.0'` + `stages/steps` + `triggers`），或用网页可视化编排；
-3. 构建步骤只填一条：`bash tools/ci.sh`；
+3. 构建步骤填 §5.1 的三段命令，最后一条是 `bash tools/ci.sh`；
 4. 触发：`push` 到 `main` 与 PR。
 
-**关键前提**：构建机镜像里要有 §4 的 Rakudo 与依赖。
-Gitee 公共构建机没有预装 Rakudo，需要先准备安装步骤或自定义镜像——
-这一步没做，所以流水线即使建了也会在 `env.sh` 处 exit 2。
+**关键前提**：构建机镜像里要有 §4 的 Rakudo 与依赖——用 §5.1 的 tarball 步骤即可，
+不需要预装。
 
-### GitHub Actions（若将来镜像 / 迁移到 GitHub）
+### GitHub Actions（若镜像 / 迁移到 GitHub）
 
-`.github/workflows/ci.yml` 的两个 job 只需分别执行 `bash tools/ci.sh`
-（Linux 用 `ubuntu-latest`、Windows 用 `windows-latest` + Git Bash），
-**同样要先装 Rakudo**。不要在干净 runner 上直接套用，否则必然 FAIL
-——那不是 CI 通过了，是 CI 如实报「环境没准备好」。
+`.github/workflows/ci.yml` 已经写好（单一 Linux job，缓存 Rakudo 与 `~/.raku`，
+失败也上传 `tmp/ci-report.txt` / `tmp/ci-runner.log` / `tmp/console.log`）。
+它不会在 Gitee 上触发——这是仓库远端决定的，不是文件的问题。
+Windows job 暂时没有：console 层要 winpty / ConPTY，云端 runner 上没法保证，
+与其挂一个必然 skip 的腿，不如等真要了再加（ADR-0072 §5）。
 
 ## 6. 明确未验证 / 未承诺
 
-- 云端自动触发**未启用**（Gitee Go 需网页端开通，本会话无法验证）。
+- **云端自动触发未启用**（远端是 Gitee，`ci.yml` 不会自己跑；第一次绿跑还没有日志链接）。
+  已实测的是**安装 + 入口**这条链路（§5.1），不是云端 runner 本身。
 - Windows 云端 runner 未验证；本地 Windows 是 Git Bash + 本机 Rakudo Star 2026.09。
 - `assertions` 是 TAP `^ok ` 行数（或 prove6 的 `Tests=`），
   不是独立重算的断言真值；与 `t/51` 守的 provides、`t/52` 的模块冒烟是互补关系。
@@ -282,3 +319,4 @@ Gitee 公共构建机没有预装 Rakudo，需要先准备安装步骤或自定�
 `bash tools/ci.sh` 在推送前跑一次，结果写进提交说明。
 等真的把云端触发接通（并且第一次绿跑有日志链接可查）之后，
 再把本文首行状态从「云端未启用」改掉 —— 不要提前改。
+（0.157.0 只把「能不能装、能不能跑」证掉了，首行状态**没动**，理由见 §5 与 ADR-0072 §2。）

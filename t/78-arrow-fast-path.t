@@ -28,6 +28,25 @@ plan 35;
 
 my $sys = Rakuish::Sys.new(:root($*CWD));
 
+# 0.157.0 / V-365：这份测试的核心是「两条路逐值一致」，而两条路都需要
+# 能读 .arrow —— 没有 Arrow::IPC 时整份跳过，而不是在中途炸掉。
+# 判据别用 `my $p = try {...}` + `.defined`：try 的失败值是 VMNull，
+# 连 `.defined` 都会抛（见 t/74 同一段注释）。
+my Bool $arrow-ok = False;
+{
+    CATCH { default { $arrow-ok = False } }
+    # 用 **nested.arrow** 做探针，不用 basic.arrow：标量文件有纯 Raku 读入器兜底，
+    # 没有 Arrow::IPC 也能读；这份测试后半段要读嵌套 / 字典编码的文件，
+    # 那才是真正需要 Arrow::IPC 的地方。
+    $arrow-ok = open-data($sys, 't/fixtures/arrow/nested.arrow').defined;
+}
+if !$arrow-ok {
+    skip 'Arrow::IPC 未安装（.arrow 读不了），整份跳过', 35;
+    done-testing;
+    # done-testing 只声明计划，**不停执行** —— 不 exit 就会继续跑到需要依赖的代码上。
+    exit 0;
+}
+
 sub op(Str $name, Str :$mode = '' --> Rakuish::Data::Table) {
     my $saved-n = %*ENV<RAKUISH_ARROW_NATIVE>;
     my $saved-r = %*ENV<RAKUISH_ARROW_RAKU>;

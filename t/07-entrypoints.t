@@ -109,6 +109,12 @@ ok %help<out>.contains('Raku 原生'), 'help 标明 Raku 原生环境';
 ok %help<out>.contains('没有 %magic'), 'help 明确无 magic 分流';
 nok %help<out>.contains('--v2'),      'help 不再提 --v2';
 nok %help<out>.contains('%magic /'),  'help 不再有 magic 用法段落';
+# 0.157.0：一页 quickstart 在最前面（ADR-0071 同批）。判据是「前 15 行里就有」，
+# 不是「全文有」—— 藏到手册中段的速查不算上手页。
+my @help-head = %help<out>.lines.head(15);
+ok @help-head.grep(*.contains('五分钟上手')).elems == 1, 'help 前 15 行里有「五分钟上手」小节';
+ok @help-head.grep(*.contains('! git status')).elems == 1,   '上手页讲清了 ! 是外部命令';
+ok @help-head.grep(*.contains('Tab 补全')).elems == 1,       '上手页点名了 Tab 补全';
 
 # ── ⑤ -e：一个 REPL 格 ──────────────────────────────────────────
 my %e1 = invoke($BIN, '-e', '1 + 1');

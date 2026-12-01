@@ -1,0 +1,102 @@
+use Test;
+
+use Rakuish::REPL::Session;
+
+# ADR-0071「Session 拆分到此为止」的结构守卫。
+#
+# 这里守的不是「文件越小越好」，而是三条会**悄悄退化**的东西：
+#   ① 求值核心与渲染段回到（或被搬出）Session —— 它们没有边界；
+#   ② 出现第九个 role 文件而没人更新 SPEC / ADR —— 冻结决定被绕过；
+#   ③ role 里又开始读私有状态 —— 接缝重新变成隐式契约。
+#
+# 测不了的部分（方法之间怎么调、搬完是否 byte-identical）属于审阅范围，
+# 0.156.0 起由 ADR-0071 §3 的四条判据把关，不是测试能自动判的。
+
+my $root = $*CWD;
+my $lib  = $root.add('lib/Rakuish/REPL');
+my $sess = $lib.add('Session.rakumod');
+my $role-dir = $lib.add('Session');
+
+ok $sess.e, 'Session.rakumod 存在';
+ok $role-dir.d, 'Session/ 目录存在';
+
+my Str $sess-text = $sess.slurp;
+my Int $sess-lines = $sess-text.lines.elems;
+
+# ── 规模上下界 ────────────────────────────────────────────────────
+# 上界 = 冻结没有失守（0.152.0 起就是 2,376，0.156.0 是 2,425）。
+# 下界 = 没有把求值核心也搬走（否则下面几条会先红，这里是双保险）。
+cmp-ok $sess-lines, '<', 2_500, "Session 行数 {$sess-lines} 在冻结线以内（< 2,500）";
+cmp-ok $sess-lines, '>', 2_200, "Session 行数 {$sess-lines} 没有空壳化（> 2,200）";
+
+# ── 八个 role，不多不少 ───────────────────────────────────────────
+my @role-files = $role-dir.dir.grep({ .extension eq 'rakumod' }).sort(*.basename);
+is @role-files.elems, 8, 'Session/ 下正好 8 个 role 文件（第九个要先改 SPEC §3.91 与 ADR-0071）';
+
+my @expected = <
+    Cells Commands Completion Config Diagnostics Exec Persistence Replay
+>;
+is-deeply @role-files.map(*.basename).List, @expected.map({ "{$_}.rakumod" }).List,
+    '八个 role 文件就是这八个（名字与顺序）';
+
+my @role-texts;
+for @role-files -> $f {
+    my Str $text = $f.slurp;
+    @role-texts.push($text);
+    ok $text.contains("unit role Rakuish::REPL::Session::{$f.basename.subst('.rakumod')};"),
+        "{$f.basename} 声明为 role";
+}
+ok @role-texts.elems == 8, '八个 role 都可读';
+
+# ── Session 的 does 列表 ──────────────────────────────────────────
+my Str $does-block = $sess-text.lines.grep({ .contains('does Rakuish::REPL::Session::') }).join("\n");
+is $does-block.match(:g, /'does Rakuish::REPL::Session::' (\w+)/).elems, 8,
+    'Session 组合了 8 个 role（does 列表长度）';
+for @expected -> $r {
+    ok $does-block.contains("does Rakuish::REPL::Session::{$r}"), "Session does {$r}";
+}
+
+# ── 求值核心留在 Session，且不在任何 role 里 ──────────────────────
+# 这五个是「会话本身」：状态在它们手里，搬走等于让 role 反向拥有会话状态。
+my @core = <!eval-raku !pure-decl !scan-cell !error-loc !eval-line-body>;
+for @core -> $m {
+    ok $sess-text.contains("method {$m}("), "求值核心 {$m} 留在 Session";
+    my @in-roles = @role-texts.grep({ .contains("method {$m}(") }).elems;
+    is @in-roles, 0, "求值核心 {$m} 不在任何 role 里";
+}
+
+# 渲染段同理：它是被依赖方（朝外 13 个属性里 6 个私有），搬走只会把依赖倒过来。
+ok $sess-text.contains('method render('), 'render 留在 Session';
+is @role-texts.grep({ .contains('method render(') }).elems, 0, 'render 不在任何 role 里';
+
+# ── 接缝规则：role 不许读会话的私有状态、必须自带 use ──────────────
+# 判别式要排除两种合法情形，否则测的是噪声不是规则：
+#   ① 注释里提到私有名（讲解为何不搬）；
+#   ② `$!.message` —— 这是 Raku 的异常变量，不是会话状态。
+# Commands 例外：ADR-0060 允许「类方法也必须写的属性」随方法搬走，
+# 它确实拥有三个（last-error-kind / last-error-loc / error-mode）。
+my regex priv-state { <[$@%&]>\!<[A..Za..z_]> [<[A..Za..z_]>|<[0..9]>|\-]* }
+my @commands-owned = <last-error-kind last-error-loc error-mode>;
+for @role-files -> $f {
+    my Str $name = $f.basename;
+    my @lines = $f.slurp.lines.grep({ !.trim.starts-with('#') })>>.subst(/\$\!\./, '', :g);
+    my Str $code = @lines.join("\n");
+    my @hits = $code.match(:g, /<priv-state>/).list.map(*.Str).unique.sort;
+    @hits = @hits.grep({ my $h = $_; !@commands-owned.grep({ $h.contains($_) }).elems }) if $name eq 'Commands.rakumod';
+    is @hits.elems, 0, "{$name} 不读会话的私有状态（ADR-0060 §3.2 / 0071 §8.1）";
+}
+for @role-files -> $f {
+    my Str $text = $f.slurp;
+    ok $text.lines.grep({ .trim.starts-with('use ') }).elems > 0,
+        "{$f.basename} 自带 use（ADR-0063：Session 的 use 不泄漏进 role）";
+}
+
+# ── 冻结决定本身要可查 ────────────────────────────────────────────
+my $adr = $root.add('docs/ADR-0071-session-split-freeze.md');
+ok $adr.e, 'ADR-0071 存在';
+ok $adr.slurp.contains('四条**同时**满足才动') || $adr.slurp.contains('四条'),
+    'ADR-0071 写了再拆的判据';
+ok $root.add('SPEC.md').slurp.contains('## 3.91'),
+    'SPEC 有 §3.91（冻结章节）';
+
+done-testing;

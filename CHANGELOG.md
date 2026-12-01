@@ -14,6 +14,33 @@
 
 ---
 
+## 0.157.0 — 2026-12-01
+
+Session 拆分冻结、云端 CI 配方、上手页与评审现状（V-365 / ADR-0071 + ADR-0072）
+
+**变更**
+- **Session 拆分到此为止**（ADR-0071）：八刀把 `Session.rakumod` 从 4,304 行降到 2,425 行（−44%），2,259 行在八个 role 里。本版把判据、耦合测量与回归账写成决定：再拆必须同时满足四条（朝外零私有状态读取 / 只有一个入口 / 有专属测试 / 搬完 byte-identical）；求值核心（`!eval-raku` 19 个私有属性、`!error-loc` 17 个）与渲染段（被依赖方、13 个属性里 6 个私有）明确不拆。
+- `rakuish --help` 前面加**五分钟上手**（12 行）：`!` 是外部命令、表达式即命令、短命令、`open-data` / `sql`、`who` / `history` / `tb` / `store` / `cells`、脚本入口。手册部分原样保留在后面。
+- 新增 `.github/workflows/ci.yml`（ADR-0072）：入口只有 `bash tools/ci.sh`，Rakudo 用官方预编译 tarball（自带 zef），依赖装不上即失败，报告当制品上传。远端仍是 Gitee，**这份文件不会自己触发**；`docs/CI.md` 首行状态照旧是「云端自动触发未启用」。
+
+**修复**
+- **缺可选依赖时 `open --external` 直接崩**（用户可见）：`cmd-open` 写的是 `my $data = try { open-data(...) }; … unless $data.defined`，在 Rakudo v2026.11 上 try 抛异常时赋出来的是 `VMNull`（不是 `Nil`），`VMNull.defined` 会再抛 —→ `No such method 'defined' for invocant of type 'VMNull'`，本该是一句「需要 DB::DuckDB」的可读错误。改成 CATCH 记账 + 两条正常错误路径。这是干净机器跑 CI 才暴露的（开发机上 DuckDB 装着，try 永远走成功分支）。
+- 五份测试的依赖探测同一个洞（`t/10` / `t/74` / `t/76` / `t/78` / `t/93`）：探测失败时不是 skip 而是 MoarVM 崩溃；另外 `done-testing` 只声明计划不停止执行，`skip` 之后必须 `exit 0`。修完在干净 Rakudo 上 `bash tools/ci.sh` 由 FAIL 转绿。
+- `docs/REVIEW-VS-IPYTHON-2026-11-24.md` 顶部加「现状更新」横幅：§4 的 8 条缺陷在 0.156.0 全部复测已修（含 4.7 补全：`$al` / `@ar` / `use JSO` / `helpe` / `open-data('pkg/al` / `In[` / `Out[` 全部有候选），§0.2 的 47 分标注为历史值、同表重估约 69。避免有人拿着 0.122.3 的分数当现值。
+
+**测试**
+- 新增 `t/95-split-freeze.t` **55 条**：八个 role 文件就是这八个（名字与顺序）、Session 的 `does` 列表长度、求值核心五个方法与 `render` 留在 Session 且不在任何 role、role 不读会话私有状态（排除注释与 `$!.message`，`Commands` 的三个自有属性例外）、role 自带 `use`、规模上下界（2,200 < 行数 < 2,500）、ADR-0071 与 SPEC §3.91 存在。
+- 新增 `t/96-cloud-ci.t` **18 条**：工作流存在且第一行非注释是 `name:`、只调 `bash tools/ci.sh`（不另写 prove6 / 逐文件命令）、没有 `|| true` 与 `continue-on-error`、Rakudo 版本单来源且不低于 `docs/CI.md` 的下限、上传 `ci-report.txt`、ADR-0072 与 `docs/CI.md` 双向指向。
+- `t/07-entrypoints.t` 56 → **59 条**：`--help` 前 15 行里就有「五分钟上手」，且点明 `!` 是外部命令、Tab 补全。
+- 全套件 `prove6 -Ilib t/`（Windows）：**92 个文件 / 4,498 条断言 / PASS**。
+- **干净机器复跑**（WSL2 / Ubuntu / 全新 Rakudo v2026.11 tarball + 只装三个核心依赖）：`bash tools/ci.sh` 第一轮 **FAIL** —— `not_ok=0` 却有 12 个问题，全是进程崩溃（`rc=255` / `plan=0`）；修掉「修复」里那两处 VMNull 洞后 **PASS**：`files=92 assertions=4468 not_ok=0 console=pass`。Linux 比 Windows 少 30 条是平台条件块整段跳过（HANDOFF 一貫如此记），两边 `not ok` 都是 0。
+
+**文档**
+- 新建 `docs/ADR-0071-session-split-freeze.md`（八节 + 何时重看）、`docs/ADR-0072-cloud-ci.md`（八节，§2 明说「GitHub 第一次绿跑未验证」）。
+- `SPEC.md` 新增 **§3.91 Session 拆分冻结**（3.91.1 现状表 / 3.91.2 四条判据 / 3.91.3 耦合测量 / 3.91.4 回归账 / 3.91.5 不变量 / 3.91.6 本版不做）。
+- `docs/CI.md` §5 重写：给出**已实测**的三段安装命令（tarball → 依赖 → `bash tools/ci.sh`），并写明 `rakubrew download` 未 init 时不可用；§6 / §7 保持「云端未启用」的诚实口径。
+- ADR 70 → **72 份**；版本链 0.157.0（15 处）。
+
 ## 0.156.0 — 2026-11-27
 
 混合格里的声明、字符串里的路径、可调用对象的显示（V-364 / ADR-0070）

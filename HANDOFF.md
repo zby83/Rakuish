@@ -1,6 +1,6 @@
 # Rakuish 交接文档
 
-- **版本**：`0.156.0`（API v3）
+- **版本**：`0.157.0`（API v3）
 - **日期**：2026-11-27
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → ~~ADR-0002（Agent 服务，**已撤销**）~~ → [`docs/ADR-0019-local-full-privilege-shell.md`](docs/ADR-0019-local-full-privilege-shell.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
@@ -10,7 +10,7 @@
 > 走过的弯路与踩过的坑、新增功能/协议/数据的落点与发布流程。首次接手先通读它。
 >
 > **Arrow 数据通路另有一份交接**：[`docs/HANDOFF-2026-11-24-arrow.md`](docs/HANDOFF-2026-11-24-arrow.md)
-> —— 跨 Rakuish / DB::DuckDB / Duckula 三仓库的分层、当前版本（0.156.0 / 1.4.3 / 0.54.0）、
+> —— 跨 Rakuish / DB::DuckDB / Duckula 三仓库的分层、当前版本（0.157.0 / 1.4.3 / 0.54.0）、
 > 以及唯一遗留的「C data 逐层读」旁路（含改法、验收标准、坑）。接了 Arrow 相关任务先读它。
 
 ---
@@ -39,7 +39,7 @@ raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # Linux / WSL 全套（首选入口）
 bash tools/ci.sh             # 平台无关 CI 入口 → tmp/ci-report.txt
 zef install . --force-install
-rakuish --version            # 0.156.0
+rakuish --version            # 0.157.0
 git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.156.0
 ```
 
@@ -48,15 +48,15 @@ git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.156.0
 
 | 项 | 当前值 |
 |---|---|
-| Windows 测试 | 90 个文件 / 4422 条断言（t/43 在该平台 skip 12 条，t/56 / t/59 整段 skip；`prove6` 在**去掉 Git `usr/bin` 的 PATH** 上也复跑过，防夹具依赖 Git 自带 exe） |
+| Windows 测试 | 92 个文件 / 4498 条断言（t/43 在该平台 skip 12 条，t/56 / t/59 整段 skip；`prove6` 在**去掉 Git `usr/bin` 的 PATH** 上也复跑过，防夹具依赖 Git 自带 exe） |
 | Linux 测试 | 与 Windows 同一套断言，但**断言数更少**：平台条件块（`t/02` / `t/10` / `t/43` / `t/56` / `t/59` / `t/71` …）在 Linux 上整段跳过 —— 别再写成一个相同的数字。0.142.0 修掉了 `t/10` 的两条 Linux 红（大小写不敏感断言、`! dir` 假定无 `dir.exe`），**Linux 侧待复测**确认 `not ok` = 0（本机无 Linux 发行版，见下） |
 | `META6.api` | 3 |
 | 模块 provides | 55 |
 | 入口 | `bin/rakuish`（唯一） |
 | 可选依赖 | `DB::DuckDB:ver<1.3.1+>`（依赖 `Alien::Libduckdb:ver<1.2.1+>`）、`DB::SQLite`；`Table.sql` 另需 `Duckula:ver<0.54+>`（它自己要求 `DB::DuckDB:ver<1.4.3+>`） |
 | 核心依赖 | `JSON::Fast`、`Terminal::LineEditor`、`Terminal::API` |
-| 最新 tag | `v0.156.0`（V-364 混合格声明 / 字符串路径 / 可调用显示：① `my $a = 1; sub f { 42 }` 这类「声明不在格首」的格子过去整格不进 `@.decls`，词法声明随 `EVAL` 结束消失 → 下一格 `Undeclared routine`；现在按顶层分号切语句逐条试 `!pure-decl`，只收 `sub` / `use`，只在成功时写（`class` / `constant` 仍不缓存，守住 ADR-0050 的「声明期副作用不许每格重放」红线，`t/18` 第 21 条）。② 字符串字面量里的路径补全：Shell 新增公开 `path-completions`，Completion 新增 `!string-path-prefix`（只认单引号、片段含空白放弃、SQL 优先）。③ `Callable` 显示：`sub helper-demo(Int $x --> Int) { … }`，不再空白格、不再打 `Sub object coerced to string`；`"{ … }"` 在双引号里是块插值（`…` 是 stub），必须单引号拼接。顺带修 A 类文档漂移（DEVELOPMENT 选型理由表与踩坑第 34 条不再拿 ipc-buf 当现由）。`t/94` 27 条 / `t/92` 35 条 / `t/80` 52 条；全套件 90 个文件 / 4,422 条） |
-| CI | `tools/ci.sh` 双平台实测；**云端自动触发未启用**（`docs/CI.md`） |
+| 最新 tag | `v0.157.0`（V-365 Session 拆分冻结 / 云端 CI / 五分钟上手：① **拆分冻结**（ADR-0071）—— 八刀把 `Session.rakumod` 从 4,304 行降到 2,425 行（2,259 行在八个 role 里），再把「不拆」写成决定：再拆须同时满足四条（朝外零私有状态读取 / 单入口 / 有专属测试 / byte-identical）；证据是 `!eval-raku` 285 行读 **19** 种私有属性、`!error-loc` 131 行 **17** 种，渲染段 13 个属性里 6 个私有且被所有命令反向调用；八刀共 4 次回归**全在接缝**（访问器同名 / 可调用属性 / role 的 use / 测试的环境假设）。② **云端 CI**（ADR-0072）—— 入口只有 `bash tools/ci.sh`，Rakudo 用官方预编译 tarball（自带 zef，`rakubrew download` 未 init 时不可用），依赖装不上即失败；远端是 Gitee，`ci.yml` 不会自己触发，`docs/CI.md` 首行仍是「未启用」。③ `rakuish --help` 前 12 行是五分钟上手；`REVIEW-VS-IPYTHON` 顶部加「现状更新」横幅（§4 八条缺陷已全部复测修复）。顺带修两个只会在干净机器上现形的 bug：`cmd-open` 与五份测试的依赖探测都用 `= try {…}` + `.defined`，而 try 的失败值是 **VMNull**（`VMNull.defined` 会再抛）；且 `done-testing` 不停止执行，`skip` 后必须 `exit 0`。`t/95` 55 条 / `t/96` 18 条 / `t/07` 59 条；全套件 92 个文件 / 4,498 条） |
+| CI | `tools/ci.sh` 双平台实测；云端配方已端到端复现（`docs/CI.md` §5.1、`.github/workflows/ci.yml`），**Gitee 上仍不会自动触发** |
 
 **安装时如果 precomp 或 `rakuish.exe` 被锁**：先结束残留 `rakuish` / `rakudo`
 进程；Windows 上测试/交互进程可能持有 precomp 内存映射。不是代码 bug。

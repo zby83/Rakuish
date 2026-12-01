@@ -101,10 +101,18 @@ ok $duck-src.contains('0.53.0'),
     '桥注释记下了上游修好的版本（0.53.0），不是含糊的「已修」';
 
 # ── 6. 与 SQL 的对齐（需要 Duckula / DuckDB）──────────────────────
-my $probe = try { $t.sql('select count(*) as c from t') };
-if !$probe.defined {
+# 同上（0.157.0 / V-365）：`my $p = try {...}` + `.defined` 在缺依赖时
+# 会因为 VMNull 再炸一次，用 CATCH 显式记账。
+my Bool $duck-ok = False;
+{
+    CATCH { default { $duck-ok = False } }
+    $duck-ok = $t.sql('select count(*) as c from t').defined;
+}
+if !$duck-ok {
     skip 'Duckula / DuckDB 未安装，跳过 SQL 边界对齐测试', 8;
     done-testing;
+    # done-testing 只声明计划，**不停执行** —— 不 exit 就会继续跑到需要依赖的代码上。
+    exit 0;
 }
 
 my $sq = $nulls.sql('select sum(x) as s, count(*) as c from t');

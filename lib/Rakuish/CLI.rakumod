@@ -64,7 +64,7 @@ sub arm-linger-guard(--> Nil) {
     Nil
 }
 
-my constant FALLBACK_VERSION = '0.156.0';   # 与 META6.json 同步（t/51 守护）
+my constant FALLBACK_VERSION = '0.157.0';   # 与 META6.json 同步（t/51 守护）
 
 # 0.80.0：**默认开启**的统一审计。落盘路径按
 #   RAKUISH_AUDIT 环境变量 → $*HOME/.rakuish/audit.jsonl → 纯内存（都不可用时）
@@ -126,6 +126,18 @@ sub rc-path(--> Str) {
 sub help-text(--> Str) {
     q:to/END/;
     Rakuish · Raku 原生命令与脚本环境（API v3）
+
+    五分钟上手（下面才是参考手册，用到再查）
+      rakuish                 进 REPL；Ctrl-D 或 exit 退出
+      1 + 1                   普通 Raku 表达式就是命令；值存进 Out[n]，_ 是上一个值
+      ! git status            开头一个 ! = 外部命令（参数原样传，不是 bash 语法）
+      ls / cd / pwd           Raku 实现的短命令；Tab 补全文件名、命令、变量、方法
+      open-data 'a.csv'       读 CSV / Parquet / Arrow / SQL 得到 Table；
+                              $t.sql('select * from t') 走 DuckDB，$t.where(...) 是甜头
+      who / history           本会话声明了哪些名字 / 之前敲过什么
+      tb / errors             上一次异常的回溯 / 本会话的错误清单
+      store / cells           跨会话变量库 / 本会话每一格的记录（--text 可重放）
+      rakuish foo.raku        跑脚本：同一个 Session、同样预加载 DSL
 
     用法
       rakuish                       启动 REPL

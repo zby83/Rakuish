@@ -1,5 +1,27 @@
 # Rakuish 对标 IPython 评审（0.122.3）
 
+> ## ⚠ 现状更新（0.157.0，2026-12-01）—— 本文是 0.122.3 的快照，分数不要再当现值引用
+>
+> 有人在 0.157.0 上按本文 §4 逐条复现过，**8 条缺陷全部已修**：
+>
+> | § | 当年的缺陷 | 现在的状态 |
+> |---|---|---|
+> | 4.1 | 前奏顺序锁死会话 | 已修（ADR-0050 prelude 切片）：`my $y=7` 后定义 `sub uses-y {$y+1}`，求值得 8 |
+> | 4.2 | notebook 遇不可 JSON 化值杀引擎 | 已修：`bundle-of(3+4i)` 降级 text，不抛、不杀引擎 |
+> | 4.3 | `say` + 值丢结果 | 已修：`say "hi"; 42` → `out=hi` **且** `value=42` |
+> | 4.4 | CSV 全列 `str`，数值聚合坏掉 | 已修：`sum("amt")`=60、`mean`=20 |
+> | 4.5 | 内省污染 `_` 与 `Out[n]` | 已修：`40+2` → `ls?` → `_` 仍是 42 |
+> | 4.6 | `help` 与 `help()` 两套表 | 已修：同一个命令注册表（19 行文本 / 74 条 `CommandSpec`） |
+> | 4.7 | 变量 / sub / 模块名补全为空 | **0.156.0 收尾**：`$al`→`$alpha`、`@ar`→`@arr`、`use JSO`→`use JSON::Fast`、`helpe`→`helper2`、`open-data('pkg/al`→`…alpha.raku`、`In[`/`Out[` 都有候选 |
+> | 4.8 | `In[` 候选执行必报错 | 已修：`In[1]` 正常求值 |
+>
+> §3 的四个结构面同样都动了：显示协议 `Rakuish::Display::Bundle`（ADR-0048）、
+> prelude 切片与跨会话 store（ADR-0050 / 0053）、错误模式与 recall（ADR-0054）、块粘贴（ADR-0052）。
+> §0.2 表里的 **47 分是 0.122.3 的历史值**；按同一张表重估约为 **69**（口径提醒：重估不是重跑 540 行）。
+>
+> 仍然成立的两项：调试器（pdb 级）与生态（§5）—— 这两条与代码质量无关，别指望靠补命令消掉。
+> 当前状态看 [`../HANDOFF.md`](../HANDOFF.md) 与 [`../SPEC.md`](../SPEC.md)。
+
 > 日期：2026-11-24 · 基线：`HEAD = 2db01d2`（0.122.3）· 平台：Windows 11 + Rakudo Star 2026.11
 > 方法：通读 `lib/` 全部 45 个模块、`SPEC.md` / `MANUAL.md` / 47 份 ADR，逐条对照 IPython 9.x 与 ipykernel，
 > 并用真进程复现（`raku -Ilib bin/rakuish`、`bin/rakuish-notebook`）。

@@ -79,20 +79,29 @@ like out('help open'), /^ '用法: open'/, 'open --help/help 有用法';
 {
     my $many = $base.add('many-rows.csv');
     $many.spurt("id,name\n" ~ (1..50).map({ "{$_},n{$_}" }).join("\n") ~ "\n");
-    my $r = $s.eval-line('open --external --limit 5 many-rows.csv');
-    ok $r.ok, 'open --limit 成功';
-    is $r.value.rows.elems, 5, '--limit 真的只取 5 行';
-    like $r.out, /'只取了前 5 行'/, '输出里写明只取了前 5 行';
-    my $all = $s.eval-line('open --external many-rows.csv');
-    is $all.value.rows.elems, 50, '不带 --limit 仍是全量（不静默截断）';
-    my $zero = $s.eval-line('open --external --limit 0 many-rows.csv');
-    is $zero.value.rows.elems, 50, '--limit 0 = 不限';
-    my $bad = $s.eval-line('open --external --limit abc many-rows.csv');
-    nok $bad.ok, '非法 --limit 明确报错';
-    like $bad.err, /'需要非负整数'/, '错误说明 --limit 的要求';
-    # 空格与等号两种写法都认
-    my $eq = $s.eval-line('open --external --limit=3 many-rows.csv');
-    is $eq.value.rows.elems, 3, '--limit=N 等号写法也生效';
+    # 0.157.0 / V-365：--external 走 DuckDB。没装 DuckDB 的机器（比如干净的 CI
+    # 构建机）上，cmd-open 会返回一条可读错误；这里按次跳过这 8 条，
+    # 而不是让整个文件在第一个 --external 上炸掉。
+    my $probe = $s.eval-line('open --external many-rows.csv');
+    if !$probe.ok {
+        skip "需要 DB::DuckDB（--external 走 DuckDB），跳过 open --limit：{$probe.err}", 8;
+    }
+    else {
+        my $r = $s.eval-line('open --external --limit 5 many-rows.csv');
+        ok $r.ok, 'open --limit 成功';
+        is $r.value.rows.elems, 5, '--limit 真的只取 5 行';
+        like $r.out, /'只取了前 5 行'/, '输出里写明只取了前 5 行';
+        my $all = $s.eval-line('open --external many-rows.csv');
+        is $all.value.rows.elems, 50, '不带 --limit 仍是全量（不静默截断）';
+        my $zero = $s.eval-line('open --external --limit 0 many-rows.csv');
+        is $zero.value.rows.elems, 50, '--limit 0 = 不限';
+        my $bad = $s.eval-line('open --external --limit abc many-rows.csv');
+        nok $bad.ok, '非法 --limit 明确报错';
+        like $bad.err, /'需要非负整数'/, '错误说明 --limit 的要求';
+        # 空格与等号两种写法都认
+        my $eq = $s.eval-line('open --external --limit=3 many-rows.csv');
+        is $eq.value.rows.elems, 3, '--limit=N 等号写法也生效';
+    }
 }
 
 # ── 内置命令帮助 ────────────────────────────────────────────────────

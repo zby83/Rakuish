@@ -1237,12 +1237,21 @@ method !cmd-open(@args --> Result) {
     }
     return self!err('open', '用法: open [--raw] [--external] [--limit N] 文件')
         unless @paths.elems == 1;
-    my $data = try {
-        Rakuish::Data::open-data($!sys, @paths[0], :$raw,
-                                 :allow-external($external),
-                                 |(%(:max-rows($limit)) if $limit > 0))
-    };
-    return self!err('open', $!.message) unless $data.defined;
+    # 0.157.0 / V-365：这里**不能**写 `my $data = try { ... }` 然后 `$data.defined`。
+    # 在 Rakudo v2026.11 上，try 块抛异常时赋出来的是 **VMNull**（不是 Nil），
+    # 而 VMNull 连 `.defined` / 布尔上下文都会炸 —— 于是"缺 Arrow::IPC / DuckDB 时
+    # 给出可读报错"变成了 MoarVM 崩溃（干净机器上跑 t/10 就是这么红的）。
+    # 用 CATCH 记下异常，正常路径与失败路径都不碰 VMNull。
+    my $data;
+    my $err;
+    try {
+        $data = Rakuish::Data::open-data($!sys, @paths[0], :$raw,
+                                         :allow-external($external),
+                                         |(%(:max-rows($limit)) if $limit > 0));
+        CATCH { default { $err = $_ } }
+    }
+    return self!err('open', $err.message) if $err.defined;
+    return self!err('open', "打不开: {@paths[0]}") unless $data.defined;
     my Str $out = $data ~~ Rakuish::Data::Table
         ?? $data.to-text
         !! $data ~~ Str

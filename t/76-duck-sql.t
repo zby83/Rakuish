@@ -28,14 +28,21 @@ sub caught(&code) {
     $err;
 }
 
-my $probe = try {
-    Rakuish::Data::Table.new(:columns(<a>), :rows([{ a => 1 }]), :types({ a => 'int' }))
-        .sql('select count(*) as c from t');
-};
-my Bool $have = $probe.defined;
+# 0.157.0 / V-365：探测要写成「默认 False + CATCH 里显式改回」，不能用
+# `my $probe = try {...}` —— Rakudo v2026.11 上 try 抛异常时赋出来的是
+# VMNull（不是 Nil），`VMNull.defined` 自己会抛，于是"缺依赖 → skip"
+# 变成"缺依赖 → 崩溃"（干净机器上跑 CI 就是死在这一行）。
+my Bool $have = False;
+{
+    CATCH { default { $have = False } }
+    $have = Rakuish::Data::Table.new(:columns(<a>), :rows([{ a => 1 }]), :types({ a => 'int' }))
+        .sql('select count(*) as c from t').defined;
+}
 if !$have {
     skip 'Duckula / DuckDB 未安装，跳过 Table.sql 联合处理测试', 43;
     done-testing;
+    # done-testing 只声明计划，**不停执行** —— 不 exit 就会继续跑到需要依赖的代码上。
+    exit 0;
 }
 
 my $t = Rakuish::Data::Table.new(

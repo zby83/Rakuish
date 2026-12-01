@@ -28,6 +28,22 @@ plan 43;
 
 my $sys = Rakuish::Sys.new(:root($*CWD));
 
+# 0.157.0 / V-365：没有 Arrow::IPC 时整份跳过。
+# 判据不能写成 `my $p = try { open-data(...) }; if !$p.defined` —— 在 Rakudo
+# v2026.11 上 try 抛异常赋出来的是 VMNull（不是 Nil），`.defined` 会再炸一次，
+# 于是"缺依赖 → skip"变成"缺依赖 → MoRVM 崩溃"（干净机器上就是这样红的）。
+my Bool $arrow-ok = False;
+{
+    CATCH { default { $arrow-ok = False } }
+    $arrow-ok = open-data($sys, 't/fixtures/arrow/nested.arrow').defined;
+}
+if !$arrow-ok {
+    skip 'Arrow::IPC 未安装（嵌套 / 字典编码的 .arrow 读不了），整份跳过', 43;
+    done-testing;
+    # done-testing 只声明计划，**不停执行** —— 不 exit 就会继续跑到需要依赖的代码上。
+    exit 0;
+}
+
 sub op(Str $name --> Rakuish::Data::Table) {
     open-data($sys, "t/fixtures/arrow/$name");
 }

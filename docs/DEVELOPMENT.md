@@ -1050,6 +1050,12 @@ Windows 上 `prove6` 建议在**去掉 Git `usr/bin` 的 PATH** 下再跑一遍�
 - **测试不许依赖某一平台独有的外部命令**：`findstr` 只有 Windows 有、`grep` 只有类 Unix 有、`dir` 只有 Windows 的 cmd 内建。管道/过滤器类断言要么按 `$*DISTRO.is-win` 选命令，要么整段 `if $*DISTRO.is-win`。0.155.1 的成因：`t/90` 写死 `!echo a | findstr a`，Windows 绿、`zef install .` 在 WSL 上红在第一个测试文件（zef 遇到失败即中断，用户看到的就是「安装失败」）。
 - **测试不许读真 stdin**：`paste` 在没有 `read-line` 时落回 `$*IN.get`。`zef install .` 会把终端交给测试进程（WSL 下实测 stdin = `/dev/pts/6`），断言会一直等回车——整个安装看起来像卡死（0.154.1 的成因）。要先用 `my $*IN = Test-EOF-In.new`（`class Test-EOF-In { method get(--> Nil) { Nil } }`）遮蔽，再断言分支。
 - 新模块必须进 `META6.json` 的 `provides`（`t/51` 守）；`t/52` 会 require 每个模块做编译冒烟。
+- **依赖探测不许写 `my $p = try { … }; if !$p.defined`**：在 Rakudo v2026.11 上，try 块抛异常时赋出来的是 **`VMNull`**（不是 `Nil`），而 `VMNull` 连 `.defined` / 布尔上下文都会再抛一次 —— "缺依赖 → 干净 skip"变成"缺依赖 → MoarVM 崩溃"。正确写法是**默认 False + `CATCH`**：
+  ```raku
+  my Bool $have = False;
+  { CATCH { default { $have = False } }; $have = 需要依赖的那句().defined }
+  ```
+  而且 `skip` 之后必须 `exit 0` —— `done-testing` 只声明计划，**不停止执行**，否则会继续跑到需要依赖的代码上（0.157.0 的成因：干净机器上 CI 一次红 6 个文件，其中 `Shell.rakumod` 的 `cmd-open` 也中了同一个洞，`open --external` 在缺 DuckDB 时直接崩而不是给可读错误）。
 
 ### 8.8 ADR 与 SPEC 规范
 
