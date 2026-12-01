@@ -2296,7 +2296,7 @@ method !cmd-py(Str $raw --> Result) {
     }
     if !worker-script-found() {
         return Result.new(:!ok, :code(1), :op<py>,
-            :err("py: 找不到 worker 脚本 {worker-script()}（源码树里应是 tools/py/rakuish_py_worker.py）"));
+            :err("py: 找不到 worker 脚本 {worker-script()}（源码树里应是 resources/tools/py/rakuish_py_worker.py；也可用 RAKUISH_PY_WORKER 指定）"));
     }
 
     # --close：幂等，不算错误

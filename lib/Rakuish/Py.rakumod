@@ -24,13 +24,42 @@ use Rakuish::Result;
 use Rakuish::Data::Table;
 use Rakuish::Data::Arrow;
 
-# worker 脚本的位置：`RAKUISH_PY_WORKER` 优先，其次按源码树相对路径找。
-# 注意这里是**三个** parent：$?FILE = lib/Rakuish/Py.rakumod
-#   → lib/Rakuish → lib → 仓库根。多写一个 parent 就跑到仓库外面去了（踩过）。
+# worker 脚本的位置：`RAKUISH_PY_WORKER` 优先，其次认安装后的 resources，
+# 最后才按源码树/暂存树逐级向上找 `resources/tools/py/rakuish_py_worker.py`。
+# 0.161.0 的写法是「$?FILE 往上数三个 parent」——在源码树里对，但 `zef install`
+# 的 Testing 阶段模块从别处加载，数 parent 会跑到仓库外（实测
+# `C:\Users\Administrator\tools\py\...`，Windows 与 WSL 同时复现）。资源是唯一
+# 不依赖目录形状的锚点：文件放在 `resources/` 下、由 META6 的 `resources` 声明，
+# 安装器会复制到 `.../site/resources/<hash>`。
 our sub worker-script(--> IO::Path) is export {
     my Str $env = (%*ENV<RAKUISH_PY_WORKER> // '').trim;
     return $env.IO if $env.chars;
-    $?FILE.IO.parent.parent.parent.add('tools/py/rakuish_py_worker.py');
+
+    # `%?RESOURCES` 在源码树（-Ilib）里也能查到条目，但指向的 `lib/resources/...`
+    # 并不存在；条目缺失时 AT-KEY 给的是未定义的 Distribution::Resource 类型对象。
+    # 所以要同时验「已定义」和「文件真在」，验不过就走下面的向上找。
+    my $res = %?RESOURCES{'tools/py/rakuish_py_worker.py'};
+    if $res.defined {
+        my $cand = $res.IO;
+        return $cand if $cand.e;
+    }
+
+    my Str $rel = 'resources/tools/py/rakuish_py_worker.py';
+    my Str $rel-old = 'tools/py/rakuish_py_worker.py';
+    for ($?FILE.IO.parent, $*CWD) -> $start {
+        my $dir = $start;
+        while $dir.defined && $dir.Str.chars > 1 {
+            for ($rel, $rel-old) -> $r {
+                my $cand = $dir.add($r);
+                return $cand if $cand.e;
+            }
+            my $up = $dir.parent;
+            last if !$up.defined || $up.Str eq $dir.Str;
+            $dir = $up;
+        }
+    }
+    # 都没有：给一个最可能的路径，让报错本身可读。
+    $?FILE.IO.parent.parent.parent.add($rel);
 }
 
 our sub worker-script-found(--> Bool) is export { worker-script().e }

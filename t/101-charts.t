@@ -26,7 +26,7 @@ sub run(Str $line) { $s.eval-line($line) }
 
 # ── 结构不变量：先钉住三条约定 ─────────────────────────────────────
 {
-    my Str $worker = $*CWD.add('tools/py/rakuish_py_worker.py').slurp;
+    my Str $worker = worker-script().slurp;
     my Str $py = $*CWD.add('lib/Rakuish/Py.rakumod').slurp;
     my Str $sess = $*CWD.add('lib/Rakuish/REPL/Session.rakumod').slurp;
 

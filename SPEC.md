@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.161.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.161.1）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -4263,13 +4263,18 @@ Rakuish 只承诺「值的表示 / 交互 / 边界」；关系代数归 Duckula�
 
 - 解释器：`RAKUISH_PY` 优先；Windows 默认 `python`，其余 `python3`。
   `py-available()` **真跑一次** `-c 'sys.exit(0 if sys.version_info[0]==3 else 1)'`，不猜命令是否存在。
-- worker 脚本：`RAKUISH_PY_WORKER` 优先，否则 `$?FILE.IO.parent.parent.parent.add('tools/py/rakuish_py_worker.py')`
-  —— 相对源码树是**三个** parent（多写一个就跑出仓库，踩过）。
+- worker 脚本：`RAKUISH_PY_WORKER` 优先；其次 `%?RESOURCES{'tools/py/rakuish_py_worker.py'}`
+  （文件在 `resources/` 下，由 META6 的 `resources` 声明，安装后落在 `site/resources/<hash>`）；
+  最后从 `$?FILE` / `$*CWD` 向上找 `resources/tools/py/rakuish_py_worker.py`。
+  不数 `$?FILE` 的 parent —— `zef install` 的 Testing 阶段会数到仓库外（0.161.0 实测）。
+- worker 脚本必须作为 **resource** 安装（`META6.json` 的 `resources` 声明），这是唯一与
+  目录形状无关的锚点；`%?RESOURCES{'k'}` 在文件缺失时返回**未定义的类型对象**，对它 `.IO`
+  得到 `Slip (Empty)`，所以判断必须写成 `.defined && .IO.e`（0.161.1）。
 - 没有 Python 3 时 `t/98` 整份 skip 并 `exit 0`（干净 CI 不因缺 Python 变红）。
 
 ### 3.92.5 不变量
 
-- `t/98-py-bridge.t` 23 条：值级往返（int / str / list / dict / None / True）、常驻（exec 后可见）、
+- `t/98-py-bridge.t` 25 条（其中 3 条结构断言在 skip 之前）：值级往返（int / str / list / dict / None / True）、常驻（exec 后可见）、
   `import` 在同一命名空间、对象拒绝 + 理由含契约与类型、`1/0` 保留异常类名、`eval` 写语句的提示、
   失败后仍可用、`close` 幂等。
 - provides 55 → 56（新增 `Rakuish::Py`）。

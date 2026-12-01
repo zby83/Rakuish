@@ -2,7 +2,7 @@
 
 - **状态**：已采纳（0.159.0）
 - **日期**：2026-12-01
-- **相关**：ADR-0073（L3 桥与三条硬约束）、ADR-0048 P1（`to-mime` 与 `extra-mime`）、`lib/Rakuish/Py.rakumod`、`tools/py/rakuish_py_worker.py`、`t/99-py-tables-images.t`
+- **相关**：ADR-0073（L3 桥与三条硬约束）、ADR-0048 P1（`to-mime` 与 `extra-mime`）、`lib/Rakuish/Py.rakumod`、`resources/tools/py/rakuish_py_worker.py`、`t/99-py-tables-images.t`
 - **测试**：`t/99-py-tables-images.t`（24 条；无 Python 3 时 skip 24，无 pandas 时 skip 11）
 
 ## 1. 问题

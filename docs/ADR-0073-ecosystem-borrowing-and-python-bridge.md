@@ -2,7 +2,7 @@
 
 - **状态**：已采纳（0.158.0）
 - **日期**：2026-12-01
-- **相关**：ADR-0043（Table ⟷ DuckDB）、ADR-0069（与 Duckula 的边界）、`lib/Rakuish/Py.rakumod`、`tools/py/rakuish_py_worker.py`、`t/98-py-bridge.t`
+- **相关**：ADR-0043（Table ⟷ DuckDB）、ADR-0069（与 Duckula 的边界）、`lib/Rakuish/Py.rakumod`、`resources/tools/py/rakuish_py_worker.py`、`t/98-py-bridge.t`
 - **测试**：`t/98-py-bridge.t`（23 条，本机无 Python 3 时整份 skip）
 
 ## 1. 背景
@@ -80,9 +80,11 @@ Python 异常不抛到 Raku 侧，折成 `Result(:!ok, :code(1), :op<py>, :err(.
 
 - `mode` 只有 `eval` / `exec`；`eval` 里写语句会失败，并提示"语句用 exec"（比让用户自己猜好）。
 - `quit` 关进程；`close` 幂等，`END` 里也会关。
-- worker 脚本位置：`RAKUISH_PY_WORKER` 优先，否则按源码树相对路径找
-  （`$?FILE.IO.parent.parent.parent.add('tools/py/rakuish_py_worker.py')` —— **三个** parent；
-  多写一个就跑到仓库外面去了，踩过）。
+- worker 脚本位置：`RAKUISH_PY_WORKER` 优先；其次 `%?RESOURCES{'tools/py/rakuish_py_worker.py'}`
+  （0.161.1 起文件放在 `resources/` 下、由 META6 的 `resources` 声明，安装器复制到
+  `site/resources/<hash>`）；都没有时从 `$?FILE` / `$*CWD` 逐级向上找
+  `resources/tools/py/rakuish_py_worker.py`。**不要**数 `$?FILE` 的 parent：
+  `zef install` 的 Testing 阶段会数到仓库外（0.161.0 实测 `C:\Users\Administrator\tools\py\...`）。
 - 解释器：`RAKUISH_PY` 优先；Windows 默认 `python`，其它 `python3`；
   `py-available()` 真跑一次 `-c 'sys.exit(0 if sys.version_info[0]==3 else 1)'` 而不是猜命令存在。
 

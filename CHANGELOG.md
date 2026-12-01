@@ -14,6 +14,23 @@
 
 ---
 
+## 0.161.1 — 2026-12-01
+
+`zef install` 时装不上：Python worker 脚本按源码树路径找（V-372，补 ADR-0073 的路径规则）
+
+**修复**
+- **`zef install .` 在 Testing 阶段失败**（`t/100-py-command.t` 8 红）：`worker-script()` 用 `$?FILE.IO.parent.parent.parent` 数父目录，但 `zef` 装包时模块不是从仓库加载 —— WSL 实测找 `/home/zby/tools/py/rakuish_py_worker.py`、Windows 实测找 `C:\Users\Administrator\tools\py\...`，于是 `py 1 + 1` 报「找不到 worker 脚本」、`py --image` 连锁 `No such method 'mime' for invocant of type 'Mu'`。改为三级解析：`RAKUISH_PY_WORKER` → `%?RESOURCES{'tools/py/rakuish_py_worker.py'}` → 从 `$?FILE` / `$*CWD` 向上找 `resources/tools/py/...`。
+- worker 脚本从 `tools/py/` 移到 `resources/tools/py/`，`META6.json` 增加 `"resources"` 声明 —— 安装器把它复制到 `site/resources/<hash>`，这是唯一与目录形状无关的锚点。
+- 踩坑记录：`%?RESOURCES{'k'}` 在文件缺失时返回**未定义的类型对象**（不是 `Nil`、不是 `False`），对它调 `.IO` 得到 `Slip (Empty)` → `Type check failed for return value; expected IO::Path`。判断必须写成 `.defined && .IO.e`。
+
+**测试**
+- `t/98-py-bridge.t` 23 → **25** 条：新增三条结构断言（META6 声明了 resource / 源码树与安装态都找得到 / 路径落在 `resources/` 下），且放在 `py-available()` skip **之前** —— 没有 Python 的环境也能验到这条安装契约。
+- `t/101-charts.t` 不再硬编码 `tools/py/...`，改用 `worker-script()`；`t/100` 41 条、`t/101` 25 条全绿。
+- 全套件 `prove6 -Ilib t/`：**98 个文件 / 4,673 条断言 / 全部通过**。
+
+**文档**
+- ADR-0073 §4 的「三个 parent」段改写为三级解析规则（含两个实测路径）；ADR-0074 的路径引用同步；SPEC §3.92.4 增补 resource 规则与 `%?RESOURCES` 的坑。
+
 ## 0.161.0 — 2026-12-01
 
 图表生态接入（`py --mime`）、`cat` 的 Raku 源码着色（V-370 / V-371，ADR-0076 + ADR-0077）

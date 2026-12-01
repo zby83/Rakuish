@@ -11,16 +11,24 @@ use Rakuish::Py;
 #   ① 常驻：两次调用之间 Python 侧的命名空间累积（否则每次重付 import，L3 退化成 L2）；
 #   ② 只传数据：返回值必须能 JSON 化，对象/句柄要**明确拒绝**并说明理由；
 #   ③ 失败是一等公民：Python 异常折成 Result(:!ok)，不是抛到 Raku 侧。
+#
+# 0.161.1：worker 脚本必须作为 resource 安装（`zef install` 的 Testing 阶段
+# `$?FILE` 不再指向仓库，按 parent 数路径会跑到仓库外，t/100 会在安装时红）。
+
+my %meta = from-json('META6.json'.IO.slurp);
+ok (%meta<resources> // []).first({ $_ eq 'tools/py/rakuish_py_worker.py' }).defined,
+    'META6 的 resources 声明了 worker 脚本（安装后才有稳定锚点）';
+ok worker-script-found(), 'worker 脚本在源码树或安装后的 resources 里找得到';
+ok worker-script().Str.contains('resources'), 'worker 脚本位于 resources/ 下';
 
 unless py-available() {
-    skip '本机没有可用的 Python 3（设 RAKUISH_PY 指向解释器），跳过 L3 桥', 16;
+    skip '本机没有可用的 Python 3（设 RAKUISH_PY 指向解释器），跳过 L3 桥', 22;
     done-testing;
     exit 0;
 }
 
-ok worker-script-found(), 'worker 脚本在源码树里找得到';
-
 my $w = Worker.new;
+LEAVE { $w.close }
 LEAVE { $w.close }
 
 # ── ① 值级：基本类型的往返 ────────────────────────────────────────

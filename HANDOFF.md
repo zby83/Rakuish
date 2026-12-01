@@ -1,6 +1,6 @@
 # Rakuish 交接文档
 
-- **版本**：`0.161.0`（API v3）
+- **版本**：`0.161.1`（API v3）
 - **日期**：2026-11-27
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → ~~ADR-0002（Agent 服务，**已撤销**）~~ → [`docs/ADR-0019-local-full-privilege-shell.md`](docs/ADR-0019-local-full-privilege-shell.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
@@ -10,7 +10,7 @@
 > 走过的弯路与踩过的坑、新增功能/协议/数据的落点与发布流程。首次接手先通读它。
 >
 > **Arrow 数据通路另有一份交接**：[`docs/HANDOFF-2026-11-24-arrow.md`](docs/HANDOFF-2026-11-24-arrow.md)
-> —— 跨 Rakuish / DB::DuckDB / Duckula 三仓库的分层、当前版本（0.161.0 / 1.4.3 / 0.54.0）、
+> —— 跨 Rakuish / DB::DuckDB / Duckula 三仓库的分层、当前版本（0.161.1 / 1.4.3 / 0.54.0）、
 > 以及唯一遗留的「C data 逐层读」旁路（含改法、验收标准、坑）。接了 Arrow 相关任务先读它。
 
 ---
@@ -39,8 +39,8 @@ raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # Linux / WSL 全套（首选入口）
 bash tools/ci.sh             # 平台无关 CI 入口 → tmp/ci-report.txt
 zef install . --force-install
-rakuish --version            # 0.161.0
-git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.156.0
+rakuish --version            # 0.161.1
+git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.161.1
 ```
 
 无 TTY 的构建机：`Terminal::API` 上游测试会中断 `zef install .`，按
@@ -48,14 +48,14 @@ git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.156.0
 
 | 项 | 当前值 |
 |---|---|
-| Windows 测试 | 98 个文件 / 4671 条断言（t/43 在该平台 skip 12 条，t/56 / t/59 整段 skip；`prove6` 在**去掉 Git `usr/bin` 的 PATH** 上也复跑过，防夹具依赖 Git 自带 exe） |
+| Windows 测试 | 98 个文件 / 4673 条断言（t/43 在该平台 skip 12 条，t/56 / t/59 整段 skip；`prove6` 在**去掉 Git `usr/bin` 的 PATH** 上也复跑过，防夹具依赖 Git 自带 exe） |
 | Linux 测试 | 与 Windows 同一套断言，但**断言数更少**：平台条件块（`t/02` / `t/10` / `t/43` / `t/56` / `t/59` / `t/71` …）在 Linux 上整段跳过 —— 别再写成一个相同的数字。0.142.0 修掉了 `t/10` 的两条 Linux 红（大小写不敏感断言、`! dir` 假定无 `dir.exe`），**Linux 侧待复测**确认 `not ok` = 0（本机无 Linux 发行版，见下） |
 | `META6.api` | 3 |
 | 模块 provides | 56 |
 | 入口 | `bin/rakuish`（唯一） |
 | 可选依赖 | `DB::DuckDB:ver<1.3.1+>`（依赖 `Alien::Libduckdb:ver<1.2.1+>`）、`DB::SQLite`；`Table.sql` 另需 `Duckula:ver<0.54+>`（它自己要求 `DB::DuckDB:ver<1.4.3+>`） |
 | 核心依赖 | `JSON::Fast`、`Terminal::LineEditor`、`Terminal::API` |
-| 最新 tag | `v0.161.0`（V-370 图表 mime 通路 + V-371 `cat` 着色：① **`py --mime <expr>`** —— Python 对象按 Jupyter 显示协议收成 mime 包（`Rakuish::Py::MimeBundle`），matplotlib / plotly / sympy 同一通路；钩子按 `_repr_mimebundle_()` → `_repr_png_`/`_repr_svg_`/`_repr_html_`/`_repr_json_`/`_repr_latex_` → `savefig` **合并**（plotly 7.2.0 的 mimebundle 返回空 dict、`_repr_html_` 有 7,425 字符，实测）；`MPLBACKEND` 用 `setdefault("Agg")`（本机默认 tkagg 会开窗/无显示时抛错）；单档上限 1 MiB，超出整档丢弃记入 `dropped`；拿不到档时错误带 `py --image plt.gcf()` 提示。终端只有 `text/plain` 摘要，图在 notebook/html 里可见，**没有新增展示分支**。② **`cat` 着色** —— `.raku`/`.rakumod`/`.rakutest`/`.rakupod` 在交互终端自动着色（`$.tty && $.color`），`--color` 强制、`--no-color` 关闭，管道里不掺 ANSI；`highlight-source` 复用 `highlight-line` 的 token 规则，自己维护引号 / heredoc / pod 跨行状态；pod 正文不染、`=begin code` 块内染；硬不变式：去 ANSI 后逐字节相等。③ **顺带修 `cat a b`** —— `split-read-opts` 返回嵌套 List 让两个路径拼成一个（`read` 同形态）。`t/101` 25 条 / `t/102` 18 条 / `t/100` 41 条；ADR 77 份） |
+| 最新 tag | `v0.161.1`（V-372 `zef install` 修复：worker 脚本从 `tools/py/` 移到 `resources/tools/py/` 并在 `META6.json` 声明 `resources`，`worker-script()` 改为 `RAKUISH_PY_WORKER` → `%?RESOURCES` → 向上找三级解析 —— 之前按 `$?FILE` 数三个 parent，`zef` 装包时数到仓库外（WSL `/home/zby/tools/py/...`、Windows `C:\Users\Administrator\tools\py\...`），Testing 阶段 t/100 八红；`t/98` 23→25 条结构断言放在 skip 之前；全套件 98 / 4,673） |
 | CI | `tools/ci.sh` 双平台实测；云端配方已端到端复现（`docs/CI.md` §5.1、`.github/workflows/ci.yml`），**Gitee 上仍不会自动触发** |
 
 **安装时如果 precomp 或 `rakuish.exe` 被锁**：先结束残留 `rakuish` / `rakudo`
