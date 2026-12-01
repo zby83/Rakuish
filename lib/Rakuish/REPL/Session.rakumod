@@ -2276,10 +2276,14 @@ method inspect-name(Str $name --> Hash) {
 method !cmd-py(Str $raw --> Result) {
     my Str $body = $raw.trim;
     $body = $body.substr(2).trim if $body.starts-with('py');
-    my Str $usage = '用法: py <代码> | py --table <代码> | py --image <代码> | py --close'
+    my Str $usage = '用法: py <代码> | py --table <代码> | py --image <代码> | py --mime <代码> | py --close'
         ~ "\n  py 1 + 1                 在常驻 Python 里求值（可跨命令累积变量）"
+        ~ "\n  画图（matplotlib）：py import matplotlib.pyplot as plt"
+        ~ "\n                      py fig, ax = plt.subplots(); ax.plot([1,2],[1,4])"
+        ~ "\n                      py --image plt.gcf()     ← 或者直接 py plt.gcf()"
         ~ "\n  py --table df.head(5)    把表格拿回 Raku（大表走 Arrow）"
-        ~ "\n  py --image plt.gcf()     把图像拿回 Raku（notebook 里直接显示）"
+        ~ "\n  py --image <表达式>      图像（PNG，notebook / html 里可见）"
+        ~ "\n  py --mime <表达式>       Jupyter 显示协议：plotly 的 text/html、altair 的 vega-lite…"
         ~ "\n  py --close               关掉 worker（下次用会重启）"
         ~ "\n  worker 脚本：tools/py/rakuish_py_worker.py（RAKUISH_PY / RAKUISH_PY_WORKER 可覆盖）";
 
@@ -2301,12 +2305,16 @@ method !cmd-py(Str $raw --> Result) {
         return Result.new(:ok, :op<py>, :out('已关闭 Python worker（下次 py 会重启）'));
     }
 
-    # --table / --image：形态明确，不做回退（回退会把「我要表」变成「拿到图」）
-    for ('--table', '--image') -> Str $flag {
+    # --table / --image / --mime：形态明确，不做回退（回退会把「我要表」变成「拿到图」）
+    for ('--table', '--image', '--mime') -> Str $flag {
         next unless $body.starts-with($flag);
         my Str $code = $body.substr($flag.chars).trim;
         return self!py-usage($usage) unless $code.chars;
-        return $flag eq '--table' ?? self!py-table($code) !! self!py-image($code);
+        given $flag {
+            when '--table' { return self!py-table($code) }
+            when '--image' { return self!py-image($code) }
+            default        { return self!py-mime($code) }
+        }
     }
 
     # 认不出的 --flag 直接给用法：把它当 Python 代码去 eval 只会得到
@@ -2323,11 +2331,16 @@ method !cmd-py(Str $raw --> Result) {
     if $r.ok {
         return Result.new(:ok, :op<py>, :value($r.value));
     }
+    # 回退链的后三档：表格 → 图像 → mime 包。
+    # 这里**不能**写 `my $x = try { … }`（失败值可能是 VMNull，`.defined` 会再炸，
+    # 见 DEVELOPMENT §8.7）；统一走 !py-attempt。
     if $r.err.contains('不可 JSON 化') {
-        my $tbl = try { py-get-table($body) };
+        my $tbl = self!py-attempt({ py-get-table-auto($body) });
         return Result.new(:ok, :op<py>, :value($tbl)) if $tbl.defined;
-        my $img = try { py-get-image($body) };
+        my $img = self!py-attempt({ py-get-image($body) });
         return Result.new(:ok, :op<py>, :value($img)) if $img.defined;
+        my $bundle = self!py-attempt({ py-get-mime($body) });
+        return Result.new(:ok, :op<py>, :value($bundle)) if $bundle.defined;
     }
     Result.new(:!ok, :code(1), :op<py>, :err("py: {$r.err}"));
 }
@@ -2349,6 +2362,23 @@ method !py-table(Str $code --> Result) {
         :out("py --table: {$t.rows.elems} 行 × {$t.columns.elems} 列 {$note}"));
 }
 
+# mime 包形态：图表生态的通用出口。plotly 给 text/html、matplotlib 给 image/png、
+# altair 给 application/vnd.vega-lite+json —— 我们只搬，不解释（ADR-0076 §2）。
+method !py-mime(Str $code --> Result) {
+    my $bundle = self!py-attempt({ py-get-mime($code) });
+    return Result.new(:!ok, :code(1), :op<py>,
+        :err("py --mime: 这个对象没有可显示的 mime（表达式：{$code}；"
+           ~ "要 matplotlib 图请用 py --image plt.gcf()）"))
+        unless $bundle.defined;
+    Result.new(:ok, :op<py>, :value($bundle));
+}
+
+# 形态探测的统一写法：失败一律得 Nil，且**不碰 VMNull**（DEVELOPMENT §8.7）。
+method !py-attempt(&code) {
+    my $out = Nil;
+    { CATCH { default { $out = Nil } }; $out = code() }
+    $out;
+}
 # 图像形态：走 Image.to-mime，于是 notebook / html 里直接可见（ADR-0074 §3）。
 method !py-image(Str $code --> Result) {
     my $img = try { py-get-image($code) };

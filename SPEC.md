@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.160.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 0.161.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -4402,6 +4402,91 @@ pyarrow 缺失时 `mode` 恒为 `json`（大表慢一点，不报错、不降级
 - 不给 Raku 侧加 pyarrow 绑定（守住「纯 Raku、零原生依赖」）。
 - 不为一条命令新增 role（ADR-0071 判据 #2 不满足：它有四个入口）。
 - 不加 `py --status`（信息已写在 `--help` 里，不重复放两处）。
+## 3.95 图表生态接入与 Jupyter 显示协议（V-370，0.161.0 / ADR-0076）
+
+### 3.95.1 三层落到实践：图不再特殊
+
+图表不是新通道，而是 ADR-0074 那条 mime 通路的**使用者**：
+
+```
+Python 对象 --(_repr_*)--> MimeBundle --to-mime--> Display 的 extra-mime
+        --> Bundle.to-mime --> notebook 的 data 字典 --> 前端渲染
+```
+
+`py --mime <expr>` 拿回 `Rakuish::Py::MimeBundle`（`%.data` / `@.dropped`），
+终端里只有 `text/plain` 摘要，图在 notebook / html 里可见。**没有新增展示分支**。
+
+### 3.95.2 `_repr_*` 钩子的合并顺序
+
+| 顺序 | 钩子 | 覆盖 |
+|---|---|---|
+| 1 | `_repr_mimebundle_(include, exclude)` | 规范入口（sympy、altair 等） |
+| 2 | `_repr_png_` / `_repr_svg_` / `_repr_html_` / `_repr_json_` / `_repr_latex_` | matplotlib、plotly、sympy |
+| 3 | `savefig(path)` | matplotlib Figure 兜底 |
+
+**实测依据**：plotly 7.2.0 的 `_repr_mimebundle_()` 返回空 dict，但
+`_repr_html_()` 有 7,425 字符 —— 只认 mimebundle 会漏掉整个 plotly。
+
+### 3.95.3 后端与上限
+
+- worker 启动处 `os.environ.setdefault("MPLBACKEND", "Agg")`：本机默认后端是
+  tkagg，不设会在无显示环境抛 `ImportError`、有显示环境弹窗；`setdefault`
+  尊重用户显式设置。
+- `MAX_MIME_CHARS = 1_000_000`：超过的档**整档丢弃**并记入 `dropped`，
+  不截断（截断的 base64 是坏数据）。
+- 拿不到任何档时错误带 `_plot_hint`（命名空间里有 `plt` 就提示
+  `py --image plt.gcf()`）。
+
+### 3.95.4 不变量
+
+1. `MimeBundle.to-mime` 只含 `mime => 字符串`。
+2. 终端摘要不含 base64、不含 ANSI。
+3. `py --image` 的四种来源与 ADR-0074 一致，不放宽。
+4. `MPLBACKEND` 只在未设置时生效。
+5. Figure 在 worker 内跨命令存活（`py plt.gcf()` 直接可用）。
+
+结构守卫：`t/101-charts.t` 25 条（结构 8 / matplotlib 9 / plotly 6 / 去向 2）。
+
+## 3.96 `cat` 的 Raku 源码着色（V-371，0.161.0 / ADR-0077）
+
+### 3.96.1 入口与三个闸门
+
+`Rakuish::REPL::Highlight` 新增 `highlight-source(Str $src, Bool :$pod)`；
+`cat` 的着色判定：
+
+```
+显式 --color  → 强制（仍只对 Raku 系扩展名生效）
+--no-color    → 关闭
+默认          → $.color && $.tty 且扩展名 ∈ {raku, rakumod, rakutest, rakupod}
+```
+
+管道 / 重定向里绝不掺 ANSI；`.txt` 即使 `--color` 也不染。
+
+### 3.96.2 跨行状态
+
+代码行复用 `highlight-line`；`highlight-source` 只维护三件事：
+
+| 状态 | 规则 |
+|---|---|
+| 未闭合引号 | `next-close` 逐行推进（`'` / `"` / `q[...]` / `qq{...}`，成对分隔符按深度） |
+| heredoc | `q:to/END/` 体整行按字符串染，直到 trim 后等于终止行 |
+| pod | 指令行染；正文不染；`=begin code`…`=end code` 内按代码染；`.rakupod` 整份按 pod |
+
+pod 正文不染是刻意的：散文里的 `$` / `#` 不是代码，染错色比不染更糟。
+
+### 3.96.3 硬不变式
+
+`strip-ansi(highlight-source($src)) eq $src` 必须逐字节成立 —— 含 `\r\n`
+与末尾换行。实现上 `split("\n", :v)` 保留换行符，行尾 `\r` 单独摘出再拼回。
+
+### 3.96.4 附带修复
+
+`!split-read-opts` 原返回 `($cap, $enc, @rest.List)`，第三个元素是整个 List，
+调用方 `my ($cap, $enc, @files) = …` 使 `cat a b` 把两个路径拼成一个
+（`read` 同形态）。改为展平 `($cap, $enc, |@rest.List)`。
+
+结构守卫：`t/102-cat-color.t` 18 条。
+
 ## 4. Sys API（V-20x）
 
 **V-201**：路径一律 `IO::Path`，不自建 `Platform::Path`。

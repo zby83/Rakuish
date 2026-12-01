@@ -43,6 +43,11 @@ import traceback
 
 NAMESPACE = {"__name__": "__rakuish__"}
 
+# matplotlib 的默认后端在这台机器上是 tkagg（会去开窗口）。worker 是**无界面**的
+# 取图管道：每次画图都弹一个窗口既慢又泄漏，所以默认压到 Agg。
+# 用 setdefault 而不是强写 —— 用户显式设了 MPLBACKEND 就尊重他。
+os.environ.setdefault("MPLBACKEND", "Agg")
+
 # 图像按魔数识别，不靠扩展名、也不靠对象的类名（类名不可靠，魔数可靠）。
 MAGIC = (
     (b"\x89PNG\r\n\x1a\n", "image/png"),
@@ -218,6 +223,137 @@ def _image_bytes(value):
     )
 
 
+# ── mime 包（0.161.0 / V-370 / ADR-0076）────────────────────────────────
+#
+# 图表生态不只有 matplotlib，也不只有 PNG。Jupyter 早就定了「对象自己说能显示成
+# 什么」的协议：`_repr_mimebundle_` / `_repr_html_` / `_repr_png_` / `_repr_svg_`
+# / `_repr_json_`。凡是为 notebook 写过的库（plotly、altair、bokeh、pandas Styler、
+# sympy…）都实现了其中几个 —— 照这个协议问一遍，等于**一次性接上整个生态**，
+# 不用为每个库写适配器。
+#
+# 顺序有意如此：多 mime 的 bundle 优先（信息最全），单 mime 钩子按"富到穷"排，
+# 最后才是 matplotlib 的 savefig（它不在 Jupyter 协议里，是图形对象自己的方法）。
+
+MAX_MIME_CHARS = 1_000_000      # 单个 mime 的字符上限（REPL 里贴 3 MB HTML 没意义）
+MIME_CHAR_CAP_NOTE = "（超过 1,000,000 字符，已丢弃）"
+
+
+def _text_of(payload, mime: str):
+    """把钩子返回值规整成 (文本, 是否已 base64)。"""
+    if payload is None:
+        return None, False
+    if isinstance(payload, (bytes, bytearray)):
+        raw = bytes(payload)
+        if mime.startswith("image/"):
+            return base64.b64encode(raw).decode("ascii"), True
+        try:
+            return raw.decode("utf-8"), False
+        except UnicodeDecodeError:
+            return None, False
+    if isinstance(payload, str):
+        return payload, False
+    if isinstance(payload, (dict, list, int, float, bool)):
+        return json.dumps(payload, ensure_ascii=False), False
+    return str(payload), False
+
+
+def _repr_bundle(value):
+    """按 Jupyter 协议问「你能显示成什么」，拿不到就返回 None。"""
+    fn = getattr(value, "_repr_mimebundle_", None)
+    if callable(fn):
+        out = None
+        for args in ((None, None), ()):
+            try:
+                out = fn(*args)
+                break
+            except TypeError:
+                continue
+            except Exception:  # noqa: BLE001
+                out = None
+                break
+        if isinstance(out, tuple):
+            out = out[0] if out else None
+        if isinstance(out, dict) and out:
+            bundle = {}
+            dropped = []
+            for mime, payload in out.items():
+                text, is_b64 = _text_of(payload, str(mime))
+                if text is None:
+                    continue
+                if len(text) > MAX_MIME_CHARS:
+                    dropped.append(f"{mime}({len(text)} 字符)")
+                    continue
+                bundle[str(mime)] = text
+            if bundle:
+                return bundle, dropped
+    # 单 mime 钩子：按"富到穷"排
+    for attr, mime in (
+        ("_repr_png_", "image/png"),
+        ("_repr_svg_", "image/svg+xml"),
+        ("_repr_html_", "text/html"),
+        ("_repr_json_", "application/json"),
+        ("_repr_latex_", "text/latex"),
+    ):
+        hook = getattr(value, attr, None)
+        if not callable(hook):
+            continue
+        try:
+            payload = hook()
+        except Exception:  # noqa: BLE001
+            continue
+        text, _ = _text_of(payload, mime)
+        if not text:
+            continue
+        dropped = []
+        if len(text) > MAX_MIME_CHARS:
+            dropped.append(f"{mime}({len(text)} 字符)")
+            continue
+        return {mime: text}, dropped
+    # matplotlib Figure 不在 Jupyter 协议里（它自己也不实现 _repr_png_），
+    # 但它有 savefig —— 这是 PNG 的通用出口。
+    savefig = getattr(value, "savefig", None)
+    if callable(savefig):
+        try:
+            buf = io.BytesIO()
+            savefig(buf, format="png")
+            return {"image/png": base64.b64encode(buf.getvalue()).decode("ascii")}, []
+        except Exception:  # noqa: BLE001
+            return None
+    return None
+
+
+def _plot_hint():
+    """画完图但表达式不是图时的下一步建议（诊断，不是魔法）。"""
+    plt = sys.modules.get("matplotlib.pyplot")
+    if plt is None:
+        return ""
+    try:
+        if plt.get_fignums():
+            return "；你刚画过图：用 `py --image plt.gcf()` 或 `py --mime plt.gcf()` 取图"
+    except Exception:  # noqa: BLE001
+        pass
+    return ""
+
+
+def handle_mime_out(req: dict) -> str:
+    code = req.get("code")
+    if not isinstance(code, str):
+        return fail("mime-out 缺 code（表达式）")
+    try:
+        value = eval(compile(code, "<rakuish-py>", "eval"), NAMESPACE)  # noqa: S307
+    except Exception as exc:  # noqa: BLE001
+        return fail(f"{type(exc).__name__}: {exc}")
+    got = _repr_bundle(value)
+    if got is None:
+        return fail(
+            "这个对象没有可显示的 mime（只认 Jupyter 的 _repr_mimebundle_ / "
+            "_repr_png_ / _repr_svg_ / _repr_html_ / _repr_json_ / _repr_latex_，"
+            "以及 matplotlib 的 savefig）"
+            f"{_plot_hint()}"
+        )
+    bundle, dropped = got
+    return ok(None, **{"mime-bundle": bundle, "dropped": dropped})
+
 def handle_image_out(req: dict) -> str:
     code = req.get("code")
     if not isinstance(code, str):
@@ -377,6 +513,8 @@ def handle(req: dict) -> str:
         return ok(arrow_available())
     if op == "image-out":
         return handle_image_out(req)
+    if op == "mime-out":
+        return handle_mime_out(req)
 
     code = req.get("code")
     if not isinstance(code, str):

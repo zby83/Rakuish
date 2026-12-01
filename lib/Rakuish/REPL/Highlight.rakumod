@@ -268,6 +268,182 @@ our sub highlight-line(Str $text, Bool :$color = True, :@marks = () --> Str) is 
     @out.join;
 }
 
+# ── 整文件着色（0.161.0 / ADR-0077）──────────────────────────────────
+# `cat` 用：代码行原样复用 highlight-line（同一套色表与 token 规则），
+# 这里只补**跨行状态**：
+#   * 未闭合引号（含 q[...] / qq(...) 的成对分隔符）；
+#   * heredoc（q:to/END/）：体按字符串整行染，直到终止行；
+#   * pod：`=begin pod` … `=end pod` 之间正文不染、指令行染；
+#     `=begin code` … `=end code` 之间仍按代码染；`.rakupod` 整份都是 pod。
+# 边界与 highlight-line 相同（ADR-0011 §4）：正则字面量 / 插值块 / heredoc
+# 体内的插值不特殊处理。
+# 不变式：去掉 ANSI 后必须与原文件逐字节相等（t/102 钉住）。
+my constant %CLOSE-OF = '[' => ']', '(' => ')', '{' => '}', '<' => '>';
+my constant %OPEN-OF  = %CLOSE-OF.invert;
+
+# 从「进入本行时的引号状态」推进到行尾，返回行尾仍未闭合的闭合记号。
+my sub next-close(Str $line, Str $close-in --> Str) {
+    my @c = $line.comb;
+    my Int $n = @c.elems;
+    my Str $close = $close-in;
+    my Int $depth = $close ne '' ?? 1 !! 0;
+    my Int $i = 0;
+    while $i < $n {
+        my Str $ch = @c[$i];
+        if $close ne '' {
+            if $ch eq '\\' { $i += 2; next }
+            if %OPEN-OF{$close}:exists && $ch eq %OPEN-OF{$close} { $depth++; $i++; next }
+            if $ch eq $close {
+                $depth--;
+                $i++;
+                $close = '' if $depth <= 0;
+                next;
+            }
+            $i++;
+            next;
+        }
+        last if $ch eq '#';
+        if $ch eq "'" || $ch eq '"' { $close = $ch; $depth = 1; $i++; next }
+        # q[...] / qq{...} / Q(...)：可带 :adverb，分隔符成对时按深度闭合。
+        my Bool $word-before = $i > 0 && so @c[$i - 1] ~~ /^<[a..z A..Z 0..9 _ -]>$/;
+        if !$word-before && ($ch eq 'q' || $ch eq 'Q') {
+            my Int $j = $i + 1;
+            $j++ if $j < $n && (@c[$j] eq 'q' || @c[$j] eq 'Q');
+            if $j < $n && @c[$j] eq ':' {
+                $j++;
+                $j++ while $j < $n && @c[$j] ~~ /^<[a..z A..Z _ -]>$/;
+            }
+            if $j < $n {
+                my Str $d = @c[$j];
+                if %CLOSE-OF{$d}:exists {
+                    $close = %CLOSE-OF{$d};
+                    $depth = 1;
+                    $i = $j + 1;
+                    next;
+                }
+                if $d !~~ /^<[a..z A..Z 0..9 _]>$/ && $d ne ' ' && $d ne "\t" {
+                    $close = $d;
+                    $depth = 1;
+                    $i = $j + 1;
+                    next;
+                }
+            }
+        }
+        $i++;
+    }
+    $close;
+}
+
+# `q:to/END/` / `qq:to<END>` 的终止行；不是 heredoc 起始行就返回 ''。
+my sub heredoc-term(Str $line --> Str) {
+    for ('qq:to', 'q:to', 'QQ:to', 'Q:to') -> Str $kw {
+        my Int $at = $line.index($kw);
+        next unless $at.defined;
+        my Int $p = $at + $kw.chars;
+        $p++ while $p < $line.chars && $line.substr($p, 1) ~~ /^<[ \t]>/;
+        return '' if $p >= $line.chars;
+        my Str $d = $line.substr($p, 1);
+        my Int $e = $line.index($d, $p + 1);
+        return '' unless $e.defined;
+        return $line.substr($p + 1, $e - $p - 1).trim;
+    }
+    '';
+}
+
+my sub paint-code(Str $line, Str $state-in --> Str) {
+    my Str $saved = $cont-close;
+    $cont-close = $state-in;
+    my Str $r = highlight-line($line);
+    $cont-close = $saved;
+    $r;
+}
+
+# `=begin code` / `=end code` / `=head1 …` 这类 pod 指令行。
+my sub pod-words(Str $line --> List) {
+    return () unless $line.starts-with('=');
+    return () unless $line ~~ /^ '=' (\w+) \s* (\w*)/;
+    ($0.Str, $1.Str);
+}
+
+our sub highlight-source(Str $src, Bool :$pod = False --> Str) is export {
+    return '' unless $src.chars;
+    my Str $state   = '';
+    my Str $heredoc = '';
+    my Bool $in-pod  = $pod;
+    my Bool $in-code = False;
+    my @out;
+    for $src.split("\n", :v).kv -> $idx, $piece {
+        if $idx % 2 == 1 { @out.push($piece); next }   # 换行符原样
+        my Str $line = $piece;
+        my Str $cr = '';
+        if $line.ends-with("\r") {
+            $cr = "\r";
+            $line = $line.substr(0, $line.chars - 1);
+        }
+
+        my Str $painted;
+        if $heredoc ne '' {
+            $painted = seg($line, S-STRING);
+            $heredoc = '' if $line.trim eq $heredoc;
+        }
+        elsif $in-code {
+            my Str $dir = '';
+            my Str $kind = '';
+            if $line ~~ /^ '=' (\w+) \s* (\w*)/ { $dir = $0.Str; $kind = $1.Str }
+            if $dir eq 'end' && ($kind eq 'code' || $kind eq 'input' || $kind eq 'output' || $kind eq 'data') {
+                $painted = seg($line, S-KEYWORD);
+                $in-code = False;
+            }
+            else {
+                $painted = paint-code($line, $state);
+                my Str $term = heredoc-term($line);
+                if $term ne '' { $state = ''; $heredoc = $term }
+                else { $state = next-close($line, $state) }
+            }
+        }
+        elsif $in-pod {
+            if $line.starts-with('=') {
+                my Str $dir = '';
+                my Str $kind = '';
+                if $line ~~ /^ '=' (\w+) \s* (\w*)/ { $dir = $0.Str; $kind = $1.Str }
+                $painted = seg($line, S-KEYWORD);
+                $in-pod = False if $dir eq 'end' && $kind eq 'pod';
+                $in-code = True
+                    if $dir eq 'begin'
+                    && ($kind eq 'code' || $kind eq 'input' || $kind eq 'output' || $kind eq 'table' || $kind eq 'data');
+            }
+            else {
+                $painted = $line;   # pod 正文不染：散文里的 `$` / `#` 不是代码
+            }
+        }
+        else {
+            my Str $dir = '';
+            my Str $kind = '';
+            if $line ~~ /^ '=' (\w+) \s* (\w*)/ { $dir = $0.Str; $kind = $1.Str }
+            if $dir eq 'begin' && $kind eq 'pod' {
+                $painted = seg($line, S-KEYWORD);
+                $in-pod = True;
+            }
+            elsif $dir eq 'begin' && ($kind eq 'code' || $kind eq 'input' || $kind eq 'output' || $kind eq 'table' || $kind eq 'data') {
+                $painted = seg($line, S-KEYWORD);
+                $in-code = True;
+            }
+            elsif $pod && $line.starts-with('=') {
+                $painted = seg($line, S-KEYWORD);
+            }
+            else {
+                $painted = paint-code($line, $state);
+                my Str $term = heredoc-term($line);
+                if $term ne '' { $state = ''; $heredoc = $term }
+                else { $state = next-close($line, $state) }
+            }
+        }
+        @out.push($painted);
+        @out.push($cr) if $cr ne '';
+    }
+    @out.join;
+}
+
 # ── 语义标记（0.100.0 / ADR-0034 §2.4 / V-280）────────────────────────
 # 纯函数（回调注入）：返回 (start, end, kind) 区间列表，kind ∈
 # bracket / command / path。默认回调恒「已知 / 存在」→ 零标记。

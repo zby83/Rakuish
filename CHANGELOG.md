@@ -14,6 +14,32 @@
 
 ---
 
+## 0.161.0 — 2026-12-01
+
+图表生态接入（`py --mime`）、`cat` 的 Raku 源码着色（V-370 / V-371，ADR-0076 + ADR-0077）
+
+**新增**
+- **`py --mime <expr>`**：把 Python 对象按 Jupyter 显示协议收成 mime 包（`Rakuish::Py::MimeBundle`）。matplotlib 的 Figure、plotly 的 Figure、sympy 的公式都能走同一条通路；终端只显示 `text/plain` 摘要，图在 notebook / html 里可见。**没有新增展示分支** —— 复用 ADR-0074 的 `to-mime` → `Display` 的 extra-mime。
+- 钩子合并顺序：`_repr_mimebundle_()` → `_repr_png_` / `_repr_svg_` / `_repr_html_` / `_repr_json_` / `_repr_latex_` → `savefig`。实测依据：plotly 7.2.0 的 `_repr_mimebundle_()` 返回空 dict，但 `_repr_html_()` 有 7,425 字符。
+- **`cat` 的 Raku 源码着色**：`.raku` / `.rakumod` / `.rakutest` / `.rakupod` 在交互终端自动着色（`$.tty && $.color`）；`cat --color` 强制、`cat --no-color` 关闭；管道 / 重定向里绝不掺 ANSI。`.rakupod` 的正文不染（散文里的 `$` / `#` 不是代码），`=begin code` 块内按代码染；heredoc 体按字符串染。
+
+**修复**
+- **`cat a b` / `read a b` 只读了一个文件**：`!split-read-opts` 返回 `($cap, $enc, @rest.List)`，第三个元素是整个 List，调用方 `my ($cap, $enc, @files) = …` 把它塞进 `@files[0]`，两个路径被拼成一个（`文件不存在: a.raku b.raku`）。改为展平返回。0.160.0 起就存在，只是没人一次 `cat` 两个文件。
+- **matplotlib 后端**：worker 启动处 `os.environ.setdefault("MPLBACKEND", "Agg")`。本机默认后端是 tkagg，不设会在无显示环境抛 `ImportError`、有显示环境弹窗；`setdefault` 尊重用户显式设置。
+
+**测试**
+- 新增 `t/101-charts.t` **25 条**：结构 8（worker 有 `MPLBACKEND` / `_repr_mimebundle_` / `mime-out`、Raku 有 `MimeBundle` / `to-mime`、命令层有 `!py-mime`、help 有 `--mime` 与 `plt.gcf()`）、matplotlib 9（建图、`py plt.gcf()` 直接可用、`--image`、`--mime` 有 `image/png`、`ax.plot()` 拿不回时契约不变）、plotly 6（`--mime` 有 `text/html` 且以 `<div` 开头、默认形态也落 mime、bundle→wire 后仍在）、去向 2。
+- 新增 `t/102-cat-color.t` **18 条**：`--color` / `--no-color` / 默认（非终端）三档、扩展名闸门（`.txt` 不染）、`.rakutest`、多文件只染 Raku 那份、pod（指令行染 / 正文原样 / code 块内染）、heredoc（体内染 / 终止后回代码）、自动档（tty + color）、**去 ANSI 后逐字节相等**（4 次）。
+- `t/100-py-command.t` 40 → **41 条**（用法里有 `--mime`）。
+- 全套件 `prove6 -Ilib t/`：**98 个文件 / 4,671 条断言 / PASS**。
+
+**文档**
+- 新建 `docs/ADR-0076-charts-and-mime.md`（九节：为什么不做终端渲染 / 通用钩子与实测 / 后端 / 上限 / 失败提示 / 没采用的五种方案 / 不变量）。
+- 新建 `docs/ADR-0077-cat-highlighting.md`（八节：为什么复用输入行规则 / 三个闸门 / 逐字节不变式 / pod 正文不染的理由 / 附带的 `cat a b` 修复 / 边界）。
+- `SPEC.md` 新增 **§3.95**（图表 mime 通路）与 **§3.96**（`cat` 着色与 `split-read-opts` 修复）。
+
+---
+
 ## 0.160.0 — 2026-12-01
 
 大表的 Arrow 专线、`py` 会话命令（V-369 / ADR-0075）

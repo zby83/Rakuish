@@ -1,10 +1,10 @@
-# ADR 决策索引（0.160.0）
+# ADR 决策索引（0.161.0）
 
-> **本文件是仓库内 75 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
+> **本文件是仓库内 77 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
 > 逐条理由看各 ADR 原文。资料库另有一篇《Rakuish 0.80.0 状态与决策索引》，
 > 它是外部分析文档，**不作为仓库真值源**。
 >
-> 更新：2026-11-27 · 版本：0.160.0 · 条目数：75
+> 更新：2026-11-27 · 版本：0.161.0 · 条目数：77
 
 ## 1. 决策总表
 
@@ -87,6 +87,8 @@
 | [0073](ADR-0073-ecosystem-borrowing-and-python-bridge.md) | 借生态的三层与「只传数据」的 Python 桥 | 0.158.0 | 已实施 | 把「生态先借」落成可检验的三层：L1 进程级（`! python`，0.152.0 已有）、L2 格式级（CSV/Parquet/Arrow + DuckDB，0.118–0.134 已有）、L3 值级 + 常驻（本版新增 `Rakuish::Py`）。L3 三条硬约束：**只传数据**（对象/句柄明确拒绝且理由带类型，不做 PyCall 式代理——句柄生命周期/GC/析构顺序那一套复杂度不该进交互层）、**常驻但不猜状态**（命名空间累积，桥不维护影子状态）、**失败是一等公民**（Python 异常折成 `Result(:!ok)` 并保留异常类名，失败后 worker 仍可用）。协议是一行 JSON 一问一答；解释器与 worker 脚本都可被 `RAKUISH_PY` / `RAKUISH_PY_WORKER` 覆盖；`py-available()` 真跑一次而不是猜命令存在。没采用：对象句柄、pickle 传对象、每问起新进程、走 Arrow 传表（关系代数归 Duckula）、CI 强装 Python。守卫 `t/98` 23 条（无 Python 时整份 skip 且 `exit 0`）。同批还定下 `duck-type` 不退役（ADR-0069 §10）与 `t/97` 24 条 |
 | [0074](ADR-0074-py-tables-and-images.md) | 表格与图像过桥：列式传输、pandas 硬前提、base64 与魔数 | 0.159.0 | 已实施 | L3 桥原本只过 JSON 值，于是 pandas 的 DataFrame 撞「不可 JSON 化」、matplotlib/PIL 的产物根本出不去。两条专线补上数据栈的两种货币：**表格列式传输**（`columns` + `columns-data`，与 pandas/Arrow 布局一致不转置、每列同质所以 int 回来还是 int、键只出现一次）、**图像 base64**（Jupyter 对 image/* 就要求 base64 字符串）。取舍都写在明面上：表格直传**硬前提是 pandas**（缺了就报「pip install pandas」，不退化——退化会把契约变成两套）；图像**按魔数**认 PNG/JPEG/GIF/SVG 而不看扩展名与类名，判不出来时错误里带前 8 字节。展示侧一个 `Image.to-mime` 接进 ADR-0048 P1 的既有对象协议，于是 `bundle-of(Image)` 自然多出 `image/png` 档、终端只给零 ANSI 摘要——没有新增展示分支。没采用：Arrow/Parquet 专线（大表走 L2）、无 pandas 的退化实现、data URL、终端内图像渲染、表/图句柄。守卫 `t/99` 24 条（无 Python 3 skip 24；无 pandas skip 11 后继续跑图像） |
 | [0075](ADR-0075-py-arrow-and-command.md) | 大表的 Arrow 专线与 `py` 会话命令 | 0.160.0 | 已实施 | ① **Arrow 专线**：列式 JSON 对 30 万 × 10 列要转 300 万单元格，而两边都已有 Arrow（Rakuish 自研纯 Raku IPC 读写、Python 有 pyarrow）——用**文件**交换（file format 有 footer、两侧都已支持），不必给任何一侧加绑定。② **自适应让知道大小的一方决定**：新 op `table-out-auto` 在 Python 侧按真实行数选线（小表回列式 payload、大表写 .arrow），一次往返；阈值 `PY-ARROW-ROWS = 20_000` 是唯一来源（`is export`），pyarrow 缺失时恒列式（慢但不报错）。③ **空表例外**：零列表的 schema `fields` 为 null，pyarrow 报 `Unexpected null field Schema.fields`，故 `put-table` 直接分流到列式（空表没有数据要传，不为边角改全局格式）。④ **`py` 命令**（数据驱动表加一行）：`py <code>` / `py --table` / `py --image` / `py --close` / 用法；默认形态回退链 eval →（`mode=exec` 提示）exec →（不可 JSON 化）table → image，`--table`/`--image` 不回退，未知 `--flag` 给 `code 2` 用法而非 SyntaxError。代价：Session +95 行（2,425 → 2,520），`t/95` 冻结线抬到 2,600（ADR-0071 冻结的是求值核心与再拆分，不是命令面）。守卫 `t/100` 40 条 + `t/99` 增 14 条 Arrow 段 + `t/91` 165 条 |
+| [0076](ADR-0076-charts-and-mime.md) | 图表生态接入与 Jupyter 显示协议：`py --mime` 收 mime 包 | 0.161.0 | 已实施 | 终端看图不是刚需；图走 ADR-0048/0074 的 mime 通路，不新增展示分支。钩子按 `_repr_mimebundle_` → 单档 `_repr_png_`/`_repr_html_`/… → `savefig` 合并（plotly 7 的 mimebundle 为空、`_repr_html_` 有 7,425 字符，实测）。`MPLBACKEND` 用 `setdefault("Agg")`；单档上限 1 MiB 记入 `dropped`。t/101 25 条。 |
+| [0077](ADR-0077-cat-highlighting.md) | `cat` 对 .raku/.rakumod/.rakutest/.rakupod 着色 | 0.161.0 | 已实施 | `Highlight` 新增 `highlight-source`，代码行复用 `highlight-line`，自己只维护引号/heredoc/pod 跨行状态。三个闸门：`--color` 强制、`--no-color` 关闭、默认 `$.tty && $.color`；管道里不掺 ANSI；pod 正文不染。不变式：去 ANSI 后逐字节相等。顺带修 `cat a b` 拼成一个路径。t/102 18 条。 |
 ## 2. 决策演变链
 
 | 阶段 | 输入 | 决策 | 结果 |

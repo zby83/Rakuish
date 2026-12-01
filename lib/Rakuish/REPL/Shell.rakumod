@@ -14,6 +14,7 @@ use Rakuish::REPL::Complete; # 模糊回退 / 公共前缀（0.100.0 / ADR-0034 
 use Rakuish::Data;
 use Rakuish::Data::Table;
 use Rakuish::REPL::Introspect;   # 对象内省（0.75.0 / ADR-0012 §3）
+use Rakuish::REPL::Highlight;    # 整文件着色（0.161.0 / ADR-0077）
 use JSON::Fast;               # 0.142.0：PATH 可执行表的磁盘缓存
 
 has Rakuish::Sys $.sys is required;
@@ -490,14 +491,29 @@ my sub parse-size(Str $s --> Int) {
         @rest.push(@a[$i]);
         $i++;
     }
-    ($cap, $enc, @rest.List);
+    # 0.161.0：这里必须**展平**返回。返回 `@rest.List` 作第三个元素时，
+    # 调用方 `my ($cap, $enc, @files) = …` 会把整个 List 塞进 @files[0]，
+    # 于是 `cat a b` 把两个路径拼成一个（"文件不存在: a b"）。
+    ($cap, $enc, |@rest.List);
 }
 
 method !cmd-cat(@args --> Result) {
-    my ($cap, $enc, @files) = self!split-read-opts(@args);
-    return self!err('cat', '用法: cat [--max-bytes=N] [--enc=编码] 文件...') unless @files.elems;
+    # 0.161.0 / ADR-0077：--color 强制、--no-color 关闭；默认只在交互终端
+    # 且会话开着颜色时，对 Raku 系扩展名着色（管道 / 重定向里绝不掺 ANSI）。
+    my Bool $want-color = False;
+    my Bool $no-color   = False;
+    my @clean;
+    for @args -> $a {
+        my Str $s = $a.Str;
+        if $s eq '--color' || $s eq '--colour' { $want-color = True; next }
+        if $s eq '--no-color' || $s eq '--no-colour' { $no-color = True; next }
+        @clean.push($a);
+    }
+    my ($cap, $enc, @files) = self!split-read-opts(@clean);
+    return self!err('cat', '用法: cat [--color|--no-color] [--max-bytes=N] [--enc=编码] 文件...') unless @files.elems;
     return self!err('cat', '--max-bytes 需要正整数（支持 K/M/G）')
         if $cap.defined && $cap <= 0;
+    my Bool $paint = $want-color || (! $no-color && $.color && $.tty);
     my Str $text = '';
     for self!expand-globs(@files) -> $p {
         my $v = $cap.defined
@@ -511,7 +527,14 @@ method !cmd-cat(@args --> Result) {
                 if $msg.contains('读取超限');
             return self!err('cat', $msg);
         }
-        $text ~= $v.Str;
+        my Str $chunk = $v.Str;
+        if $paint {
+            my Str $ext = $p.IO.extension.lc;
+            my Bool $rakuish = $ext eq 'raku' || $ext eq 'rakumod'
+                            || $ext eq 'rakutest' || $ext eq 'rakupod';
+            $chunk = highlight-source($chunk, :pod($ext eq 'rakupod')) if $rakuish;
+        }
+        $text ~= $chunk;
     }
     self!ok('cat', $text, :out($text));
 }
@@ -831,7 +854,7 @@ method usage(Str $cmd --> Str) {
         USAGE
         }
         when 'open' { "用法: open [--raw] [--external] [--limit N] 文件\n  .json → Record/Table；.csv → Table；.parquet/.pq → Table（必须 --external）；\n  .arrow/.feather/.ipc → Table（内置解析，二进制，不支持 --raw）；其它按文本\n  --limit N 只取前 N 行（大 CSV/Parquet 在 DuckDB 里就截断，物化前生效；0 = 不限）\n  CSV 方言参数只在 Raku 层：open-data(path, :allow-external, :csv-options(...))" }
-        when 'cat' { "用法: cat [--max-bytes=N] [--enc=编码] 文件...\n  原样输出文件内容；N 支持 K/M/G（默认上限 1 MiB）。\n  编码默认 utf-8；GBK/GB2312 用 --enc=gbk（内部按 gb18030 解码）" }
+        when 'cat' { "用法: cat [--color|--no-color] [--max-bytes=N] [--enc=编码] 文件...\n  原样输出文件内容；Raku 系扩展名（.raku / .rakumod / .rakutest / .rakupod）在交互终端自动着色，--color 强制、--no-color 关闭。\n  N 支持 K/M/G（默认上限 1 MiB）。\n  编码默认 utf-8；GBK/GB2312 用 --enc=gbk（内部按 gb18030 解码）" }
         when 'head' { "用法: head [-n N] 文件\n  输出前 N 行（默认 10）" }
         when 'tail' { "用法: tail [-n N] [-f|--follow] 文件\n  输出后 N 行（默认 10；-n 0 只看新增）\n  -f 轮询跟随新增内容，Ctrl-C 停止；截断 / 轮转替换后从新内容继续\n  跟随的行实时显示，不重复进结果" }
         when 'echo' { "用法: echo [-n] 文字...\n  输出参数，空格分隔；参数中的 \$NAME 按会话 env 展开" }

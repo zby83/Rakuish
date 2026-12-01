@@ -11,7 +11,7 @@ use Rakuish::REPL::Session;
 # 没有 Python 3 时整份 skip 并 exit 0（CI 干净机器不因缺 Python 变红）。
 
 unless py-available() {
-    skip '找不到 Python 3（RAKUISH_PY 可指定解释器），跳过 py 命令测试', 26;
+    skip '找不到 Python 3（RAKUISH_PY 可指定解释器），跳过 py 命令测试', 27;
     done-testing;
     exit 0;
 }
@@ -27,6 +27,7 @@ sub run(Str $line) { $s.eval-line($line) }
     like $h.out, /'用法: py'/, 'py --help 给用法';
     like $h.out, /'py --table'/, '用法里写了 --table';
     like $h.out, /'py --image'/, '用法里写了 --image';
+    like $h.out, /'py --mime'/, '用法里写了 --mime（图表生态的通用出口）';
     like $h.out, /'rakuish_py_worker.py'/, '用法里指明了 worker 脚本（可诊断）';
 
     my $bare = run('py');

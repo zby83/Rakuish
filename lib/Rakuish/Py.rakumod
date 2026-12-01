@@ -120,6 +120,24 @@ our sub py-temp-file(Str $tag --> IO::Path) is export {
 #| 一份映射文件 + 一次拷贝（见 ADR-0075 §2 的测量）。
 our constant PY-ARROW-ROWS is export = 20_000;
 #| 常驻 worker。`call` 可以反复调，命名空间在 Python 侧累积。
+#| 一组 mime 表示（Jupyter 显示协议的搬运）。图表生态里凡是为 notebook 写过的库
+#| 都能给出这个：plotly 给 text/html、matplotlib 给 image/png、altair 给
+#| application/vnd.vega-lite+json……桥只负责搬，不解释内容。
+class MimeBundle is export {
+    has %.data;                 # mime => 文本（image/* 是 base64，其余是原文）
+    has @.dropped;              # 超过上限被丢掉的 mime（带原长度，便于诊断）
+
+    method to-mime(--> Hash) { %!data.Hash }
+
+    method Str(--> Str) {
+        my @parts = %!data.kv.map(-> $m, $v { "{$m}（{$v.chars} 字符）" }).sort;
+        my Str $s = 'py-mime ' ~ @parts.join(' + ');
+        $s ~= "；已丢弃 {@.dropped.elems} 个过大的" if @!dropped.elems;
+        $s;
+    }
+
+    method gist(--> Str) { self.Str }
+}
 class Worker is export {    has Proc $.proc is rw;
     has Bool $.started = False;
     has Bool $.closed = False;
@@ -243,6 +261,16 @@ class Worker is export {    has Proc $.proc is rw;
         }
         table-from-payload(%resp, Rakuish::Data::Table);
     }
+    #| 取 mime 包：按 Jupyter 协议问「你能显示成什么」。
+    #| 拿不到就返回 Nil（调用方决定是报错还是继续试别的形态）。
+    method get-mime(Str $code --> MimeBundle) {
+        my %resp = self!op(%(op => 'mime-out', :$code));
+        return Nil unless (%resp<ok> // False);
+        my %b = %resp<mime-bundle> // %();
+        return Nil unless %b.keys;
+        my %data = %b.kv.map(-> $k, $v { $k => ($v // '').Str });
+        MimeBundle.new(:%data, :dropped((%resp<dropped> // []).List));
+    }
     #| Python 侧有 pyarrow 吗（Arrow 专线的前提）。
     method arrow-available(--> Bool) {
         my %resp = self!op(%(op => 'arrow-available'));
@@ -319,6 +347,9 @@ our sub py-arrow-available(--> Bool) is export { py-worker().arrow-available }
 
 #| 图像回传：`py-get-image('fig')` → `Image`（失败返回 Nil）。
 our sub py-get-image(Str $code) is export { py-worker().get-image($code) }
+
+#| mime 包：图表生态的通用出口（plotly 是 text/html、matplotlib 是 image/png…）。
+our sub py-get-mime(Str $code) is export { py-worker().get-mime($code) }
 
 our sub py-close() is export {
     $DEFAULT.close if $DEFAULT.defined;
