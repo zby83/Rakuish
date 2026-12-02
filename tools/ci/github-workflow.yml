@@ -1,0 +1,79 @@
+# 云端 CI（0.157.0 / V-365 / ADR-0072）
+#
+# 三条纪律，写在这里免得后来人放宽：
+#   1. 入口只有一条：`bash tools/ci.sh`。云端不另写一套测试命令 —— 本地怎么跑，
+#      云端就怎么跑（同一份退出码语义、同一份防空跑判据）。
+#   2. Rakudo 用**官方预编译 tarball**，不 build、不装 rakubrew。tarball 里自带 zef，
+#      装完即可用；版本号只在 RAKUDO_VERSION 一处。
+#   3. 依赖装不上就失败，绝不 `|| true`。CI 报红的意思是"这里没准备好"，
+#      不是"我们假装它过了"（docs/CI.md §7）。
+#
+# 这台 runner 上没有 TTY，所以 ci.sh 的 console 层（Ctrl-C 探针）会记 skip ——
+# 那是如实上报，不算通过也不算失败（docs/CI.md §3）。
+
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  RAKUDO_VERSION: '2026.11'
+
+jobs:
+  linux:
+    name: Linux / Rakudo ${{ env.RAKUDO_VERSION }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 缓存 Rakudo 与已装模块
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/rakudo
+            ~/.raku
+          key: rakudo-${{ env.RAKUDO_VERSION }}-${{ hashFiles('META6.json') }}
+          restore-keys: |
+            rakudo-${{ env.RAKUDO_VERSION }}-
+
+      - name: 装 Rakudo（预编译 tarball，自带 zef）
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/rakudo"
+          if [ ! -x "$root/bin/raku" ]; then
+            url="https://rakudo.org/dl/rakudo/rakudo-moar-${RAKUDO_VERSION}-01-linux-x86_64-gcc.tar.gz"
+            echo "下载 $url"
+            curl -fsSL -o /tmp/rakudo.tar.gz "$url"
+            mkdir -p "$root"
+            tar -xzf /tmp/rakudo.tar.gz -C "$root" --strip-components=1
+          fi
+          "$root/bin/raku" -v
+          echo "$root/bin" >> "$GITHUB_PATH"
+          echo "$root/share/perl6/site/bin" >> "$GITHUB_PATH"
+
+      - name: 装依赖
+        run: |
+          set -euo pipefail
+          # Terminal::API 的上游测试在无 TTY 环境会失败（docs/CI.md §2.1），
+          # 只跳上游的测试；Rakuish 自己的测试照常跑。
+          zef install --force-install JSON::Fast
+          zef install --force-test --force-install Terminal::API
+          zef install --force-install Terminal::LineEditor
+
+      - name: 跑套件（tools/ci.sh）
+        run: bash tools/ci.sh
+
+      - name: 上传报告
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-report
+          if-no-files-found: warn
+          path: |
+            tmp/ci-report.txt
+            tmp/ci-runner.log
+            tmp/console.log

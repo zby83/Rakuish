@@ -11,9 +11,18 @@ use Test;
 # 由 docs/CI.md 首行状态 + 日志链接把关（ADR-0072 §2 / §6.4）。
 
 my $root = $*CWD;
-my $wf = $root.add('.github/workflows/ci.yml');
 
-ok $wf.e, '.github/workflows/ci.yml 存在';
+# 工作流有两个位置：仓库里给 GitHub 用的 `.github/workflows/ci.yml`，
+# 以及发布包里的副本 `tools/ci/github-workflow.yml`。
+# raku-pm dist 不打包点目录，所以从 tarball 装的时候只能看到后者。
+# 两份都在时必须逐字节一致（防止改了一份忘了另一份）。
+my $wf-gh = $root.add('.github/workflows/ci.yml');
+my $wf-dist = $root.add('tools/ci/github-workflow.yml');
+ok $wf-gh.e || $wf-dist.e, '工作流存在（仓库或发布包副本）';
+ok !($wf-gh.e && $wf-dist.e) || $wf-gh.slurp eq $wf-dist.slurp,
+    '两份工作流逐字节一致';
+
+my $wf = $wf-gh.e ?? $wf-gh !! $wf-dist;
 my Str $y = $wf.e ?? $wf.slurp !! '';
 
 # 文件开头是注释（三条纪律），所以"第一行是 name"要看**第一条非注释行**。
