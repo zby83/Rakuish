@@ -10,16 +10,19 @@ unit module Rakuish::REPL::Highlight;
 # 清屏，而不是用绘制结果。着色只能插入**零宽**转义序列；一旦多出或少掉一个
 # 可见字符，输入区就会错位。
 #
-# 跨行状态（0.97.0）：多行续行时，第一行未闭合的引号（`"..."` / `q[...]`）
-# 会让第二行整行处在「字符串内」——但行编辑器每次只把**当前那一行**交给
+# 跨行状态（0.97.0 / 1.1.0）：多行续行时，第一行未闭合的引号（`"..."` /
+# `q[...]`）、正则字面量（`rx/.../` / `m//` / `s///`）或 heredoc（`q:to/END/`）
+# 会让后续行处在「字符串内」——但行编辑器每次只把**当前那一行**交给
 # highlight-line。set-continuation() 让 Session 把已提交的续行源码传进来，
-# highlight-line 据此算出「进入本行时期待的闭合记号」，把本行开头染对色。
-# 这是**轻量**跨行：只回答「在哪个引号里、等什么闭合」，不做完整 Raku 词法器
-# （q[] 嵌套 / 插值 / heredoc / pod 仍不染，见 MANUAL 边界）。
+# highlight-line 据此算出「进入本行时期待的闭合记号」或「heredoc 终止词」，
+# 把本行开头染对色。
+# 这是**轻量**跨行：只回答「在哪个引号/正则里、等什么闭合」和「heredoc 体到
+# 哪一行结束」，不做完整 Raku 词法器（插值 / pod / q[] 嵌套仍不染，见 MANUAL 边界）。
 #
-# 依旧刻意不做（不是遗漏）：正则字面量 / heredoc / pod / 插值块里的代码着色。
-# 它们要么需要真正的 Raku 词法器，要么在「每次按键重算一行」的热路径上不值。
-# 把半截输入染错色比不染更烦人。边界写进 MANUAL。
+# 依旧刻意不做（不是遗漏）：pod、插值块里的代码着色、正则内的语法高亮
+# （整个字面量按字符串色处理）。它们要么需要真正的 Raku 词法器，要么在
+# 「每次按键重算一行」的热路径上不值。把半截输入染错色比不染更烦人。
+# 边界写进 MANUAL。
 use Rakuish::REPL::Chrome;
 
 my constant S-RESET   = %CLR<reset>;
@@ -29,6 +32,17 @@ my constant S-NUMBER  = %CLR<yellow>;
 my constant S-VAR     = %CLR<cyan>;
 my constant S-KEYWORD = %CLR{'b-blue'};
 my constant S-ERROR   = %CLR<red>;
+
+# ── 定界符 / 正则 / heredoc 的记号表（1.1.0）──────────────────────────
+# 成对定界符：q[...] / rx{...} 这类。`<` 不在表里——它在 Raku 里同样可以配对，
+# 但代码态的 `<...>` 更多是 quote-words，跨行判定放进来会误伤。
+my constant %DELIM-CLOSE = '[' => ']', '(' => ')', '{' => '}';
+# 正则字面量（quote-like）：单段（rx// m//）与两段（s/// tr///）。
+my constant RE-ONE = set <rx m ms mm>;
+my constant RE-TWO = set <s S tr TR ss Ss>;
+# `/` 前面的裸词若是这些「吃表达式」的关键字，按正则起点处理（`say /re/`）。
+# 其余裸词（`total / count`）仍按除法，避免把常用表达式染错。
+my constant RE-PREV-KW = set <say put print note warn dd grep first any all none one so not>;
 
 # 关键字表：只收「单独出现时几乎一定是关键字」的词。变量有 $/@/%/& 前缀，
 # 走变量分支，不会被这里误伤；`say` / `put` 这类看起来像函数名的也收进来，
@@ -60,33 +74,189 @@ my sub seg(Str $s, Str $code --> Str) {
     $code ~ $s ~ S-RESET;
 }
 
+# ── 跨行扫描的公共小工具（1.1.0）─────────────────────────────────────
+my sub ws(Str $ch --> Bool) {
+    $ch eq ' ' || $ch eq "\t" || $ch eq "\n" || $ch eq "\r";
+}
+
+# 下标 $i 之前的非空白字符；行首返回 ''。
+my sub prev-sig(@c, Int $i --> Str) {
+    my Int $j = $i - 1;
+    $j-- while $j >= 0 && ws(@c[$j]);
+    $j >= 0 ?? @c[$j] !! '';
+}
+
+# 下标 $i 之前的裸词（标识符字符 + '-'），跳过空白。
+my sub prev-word(@c, Int $i --> Str) {
+    my Int $e = $i - 1;
+    $e-- while $e >= 0 && ws(@c[$e]);
+    return '' if $e < 0;
+    my Int $s = $e;
+    $s-- while $s >= 0 && @c[$s] ~~ /^<[A..Z a..z 0..9 _ -]>$/;
+    @c[($s + 1) .. $e].join;
+}
+
+# 从 $i 开始扫一个定界体：$opener 已消费，返回闭合记号**之后**的下标；
+# 扫到结尾仍未闭合返回 -1。$nested 时同种开记号可嵌套（q[...] / rx{...}）。
+my sub scan-delim(@c, Int $i is copy, Int $n, Str $opener, Str $closer, Bool $nested --> Int) {
+    my Int $depth = 0;
+    while $i < $n {
+        my Str $ch = @c[$i];
+        if $ch eq '\\' { $i += 2; next }
+        if $nested && $ch eq $opener { $depth++; $i++; next }
+        if $ch eq $closer {
+            if $depth > 0 { $depth--; $i++; next }
+            return $i + 1;
+        }
+        $i++;
+    }
+    -1;
+}
+
+# `q:to/END/` / `qq:to<END>` 的起点识别（$i 指向 q/Q）。
+# 返回 Empty（不是 heredoc）或：
+#   active=True：扫到源码结尾还没出现终止行，term 是终止词；
+#   active=False：终止行在源码里，next 是终止行之后的下标。
+my sub heredoc-at(@c, Int $i, Int $n) {
+    return Empty unless @c[$i] eq 'q' || @c[$i] eq 'Q';
+    return Empty if $i > 0 && @c[$i - 1] ~~ /^<[A..Z a..z 0..9 _]>$/;
+    my Int $j = $i + 1;
+    $j++ while $j < $n && @c[$j] eq any('q', 'Q', 'w', 'x');
+    return Empty unless $j < $n && @c[$j] eq ':';
+    $j++;
+    my Str $adv = '';
+    while $j < $n && @c[$j] ~~ /^<[A..Z a..z 0..9 ,]>$/ { $adv ~= @c[$j]; $j++ }
+    return Empty unless $adv.split(',').first(* eq 'to');
+    return Empty if $j >= $n;
+    my Str $opener = @c[$j];
+    return Empty if ws($opener) || $opener ~~ /^<[A..Z a..z 0..9 _]>$/;
+    my Str $closer = %DELIM-CLOSE{$opener} // $opener;
+    # 终止词在两个定界符之间，且必须在本行内闭合
+    my Int $k = $j + 1;
+    my Int $close-at = -1;
+    while $k < $n && @c[$k] ne "\n" {
+        if @c[$k] eq '\\' { $k += 2; next }
+        if @c[$k] eq $closer { $close-at = $k; last }
+        $k++;
+    }
+    return Empty if $close-at < 0;
+    my Str $term = @c[($j + 1) ..^ $close-at].join.trim;
+    return Empty if $term eq '';
+    # 从下一行开始找终止行（允许缩进，Raku 会剥掉公共缩进）
+    my Int $p = $close-at + 1;
+    $p++ while $p < $n && @c[$p] ne "\n";
+    $p++;
+    while $p < $n {
+        my Int $e = $p;
+        $e++ while $e < $n && @c[$e] ne "\n";
+        return %( active => False, term => '', next => $e + 1 )
+            if @c[$p ..^ $e].join.trim eq $term;
+        $p = $e + 1;
+    }
+    %( active => True, term => $term, next => $n );
+}
+
+# `/` 是否处在「表达式起点」——起点才可能是正则，否则是除法。
+my sub bare-regex-allowed(@c, Int $i --> Bool) {
+    my Str $p = prev-sig(@c, $i);
+    return True if $p eq '';
+    return True if $p eq any('=', '(', '[', '{', ',', ';', ':', '?', '!',
+                             '~', '&', '+', '-', '*', '%', '^');
+    RE-PREV-KW{prev-word(@c, $i)} // False;
+}
+
+# 识别从 $i 开始的正则字面量。返回 Empty（不是正则）或：
+#   已闭合：%( next => 闭合之后的 下标, unclosed => False )
+#   未闭合：%( close => 闭合记号, body => 内容起点, next => n,
+#             unclosed => True )——交给调用方的引号状态机继续扫。
+my sub regex-at(@c, Int $i, Int $n) {
+    my Str $ch = @c[$i];
+    my Str $op;
+    my Int $j = $i;
+    if $ch eq '/' {
+        return Empty unless bare-regex-allowed(@c, $i);
+        $op = '/';
+    }
+    else {
+        return Empty unless $ch ~~ /^<[A..Z a..z]>$/;
+        # 词边界：`$s` / `%h<m>` / `$x.m` 里的字母不是正则算子
+        return Empty if $i > 0
+            && @c[$i - 1] ~~ /^<[A..Z a..z 0..9 _ . $ @ % & < > : -]>$/;
+        my Int $e = $i;
+        $e++ while $e < $n && @c[$e] ~~ /^<[A..Z a..z]>$/;
+        $op = @c[$i ..^ $e].join;
+        return Empty unless RE-ONE{$op} || RE-TWO{$op};
+        $j = $e;
+        # :adverb（:g / :i / :2,4 …）
+        if $j < $n && @c[$j] eq ':' {
+            my Int $k = $j + 1;
+            $k++ while $k < $n && @c[$k] ~~ /^<[A..Z a..z 0..9 ,]>$/;
+            return Empty if $k == $j + 1;
+            $j = $k;
+        }
+    }
+    return Empty if $j >= $n;
+    my Str $opener = @c[$j];
+    return Empty if ws($opener) || $opener ~~ /^<[A..Z a..z 0..9 _]>$/;
+    my Str $closer = %DELIM-CLOSE{$opener} // $opener;
+    my Bool $nested = %DELIM-CLOSE{$opener}:exists;
+
+    my Int $end = scan-delim(@c, $j + 1, $n, $opener, $closer, $nested);
+    if $end < 0 {
+        return %( close => $closer, body => $j + 1, next => $n, unclosed => True );
+    }
+    return %( next => $end, unclosed => False ) unless RE-TWO{$op};
+
+    # 两段式：s/a/b/ 的第一个闭合 `/` 同时是第二段的开定界符；
+    # s{a}{b} 的第二段自带定界符。
+    if $opener eq $closer {
+        my Int $end2 = scan-delim(@c, $end, $n, $opener, $closer, False);
+        return %( close => $closer, body => $end, next => $n, unclosed => True )
+            if $end2 < 0;
+        return %( next => $end2, unclosed => False );
+    }
+    return %( next => $end, unclosed => False ) if $end >= $n;
+    my Str $opener2 = @c[$end];
+    return %( next => $end, unclosed => False )
+        if ws($opener2) || $opener2 ~~ /^<[A..Z a..z 0..9 _]>$/;
+    my Str $closer2 = %DELIM-CLOSE{$opener2} // $opener2;
+    my Int $end2 = scan-delim(@c, $end + 1, $n, $opener2, $closer2,
+                              %DELIM-CLOSE{$opener2}:exists);
+    return %( close => $closer2, body => $end + 1, next => $n, unclosed => True )
+        if $end2 < 0;
+    %( next => $end2, unclosed => False );
+}
+
 # ── 跨行引号 / 括号状态（0.97.0 / 0.100.0）────────────────────────────
-# $cont-close = 进入当前行时期待的闭合引号记号（' / " / ] / } / ) 等），
-# 空串表示代码态（正常逐 token 染色）。%cont-open = 上一行留下的**未闭合
+# $cont-close = 进入当前行时期待的闭合记号（引号 / 正则定界符），空串表示
+# 代码态（正常逐 token 染色）。$cont-heredoc = 进入当前行时所在 heredoc 的
+# 终止词，非空表示整行都在 heredoc 体里。%cont-open = 上一行留下的**未闭合
 # 开括号净数**（括号类型 → 张数）——错误态标记用它吸收跨行闭合（V-280），
 # 不把「关上一行的括号」误标成落单括号。
 my Str $cont-close = '';
+my Str $cont-heredoc = '';
 my Int %cont-open;
 
-# 扫一段（可能多行的）源码，返回 (结尾未闭合引号, 开括号净数)。
-# 只认引号/quote-like 的跨行，不认括号（括号跨行不该把下一行整行染成字符串）。
-# 规则与单行染色一致：`\` 跳下一字符；`q[...]` / `qq(...)` 取成对括号；
-# 未闭合的引号留存。行尾 `#` 注释后本行忽略。
+# 扫一段（可能多行的）源码，返回 (结尾未闭合记号, 开括号净数, heredoc 终止词)。
+# 认引号 / quote-like / 正则字面量的跨行与 heredoc 体，不认括号（括号跨行
+# 不该把下一行整行染成字符串）。规则与单行染色一致：`\` 跳下一字符；
+# `q[...]` / `rx{...}` 取成对括号；未闭合的定界符留存。行尾 `#` 注释后本行忽略。
 my sub closing-at-end(Str $src --> List) {
     my @c = $src.comb;
     my Int $n = @c.elems;
     my Int $i = 0;
     my Str $close = '';
+    my Str $heredoc = '';
     my Int %net;
     my @stack;
     my %pair = ')' => '(', ']' => '[', '}' => '{';
     while $i < $n {
         my $ch = @c[$i];
         if $close ne '' {
-            # 引号内：认转义与闭合。q[...] 的同类括号可嵌套（复用 Incomplete
-            # 的规则），但这里只需最外层的闭合记号，嵌套深度用计数。
+            # 引号 / 正则内：认转义与闭合。成对定界符的同种开记号可嵌套，
+            # 但这里只需最外层的闭合记号，嵌套深度用计数。
             if $ch eq '\\' { $i += 2; next }
-            if $close eq ']' || $close eq ')' || $close eq '}' {
+            if $close eq any(']', ')', '}') {
                 my %pair2 = ']' => '[', ')' => '(', '}' => '{';
                 if $ch eq %pair2{$close} { $i++; next }   # 同类嵌套，加深
             }
@@ -112,6 +282,24 @@ my sub closing-at-end(Str $src --> List) {
             $i++;
             next;
         }
+        # heredoc（q:to/END/）：体整段跳过；没等到终止行就把终止词传给下一行。
+        if $ch eq 'q' || $ch eq 'Q' {
+            if my %hd = heredoc-at(@c, $i, $n) {
+                if %hd<active> { $heredoc = %hd<term>; $i = $n; next }
+                $i = %hd<next>;
+                next;
+            }
+        }
+        # 正则字面量：闭合的整段跳过；未闭合转入上面的定界符状态。
+        if my %re = regex-at(@c, $i, $n) {
+            if %re<unclosed> {
+                $close = %re<close>;
+                $i = %re<body>;
+                next;
+            }
+            $i = %re<next>;
+            next;
+        }
         # q[...] / qq(...) / Q{...}：取 q/Q 后紧跟的分隔符
         if $ch eq 'q' || $ch eq 'Q' {
             my Int $j = $i + 1;
@@ -130,14 +318,15 @@ my sub closing-at-end(Str $src --> List) {
     }
     # 余下的开括号是跨行净数
     for @stack -> $ch { %net{$ch}++ }
-    ($close, %net);
+    ($close, %net, $heredoc);
 }
 
 # Session 在续行时把已提交源码传进来；提交完成/清空时传空串。
 our sub set-continuation(Str $src --> Nil) is export {
-    my ($close, $net) = closing-at-end($src);
-    $cont-close = $close;
-    %cont-open  = $net;
+    my ($close, $net, $heredoc) = closing-at-end($src);
+    $cont-close   = $close;
+    %cont-open    = $net;
+    $cont-heredoc = $heredoc;
 }
 
 # 单行着色。$color 为假时**逐字节原样返回**（不经过任何扫描）。
@@ -171,7 +360,13 @@ our sub highlight-line(Str $text, Bool :$color = True, :@marks = () --> Str) is 
         $hit ?? seg($s, S-ERROR) !! ($code.chars ?? seg($s, $code) !! $s)
     }
 
-    # 跨行续行：本行开头还在上一行未闭合的引号里。染到闭合记号（含），
+    # 跨行 heredoc：整行都在体里（终止行同样按字符串色，提交后
+    # set-continuation 会据实清掉状态）。
+    if $cont-heredoc ne '' {
+        return seg-at(@c.join, S-STRING, 0);
+    }
+
+    # 跨行续行：本行开头还在上一行未闭合的引号 / 正则里。染到闭合记号（含），
     # 之后回到正常扫描。闭合记号和转义规则与 closing-at-end 一致。
     if $cont-close ne '' {
         my Str $close = $cont-close;
@@ -221,6 +416,15 @@ our sub highlight-line(Str $text, Bool :$color = True, :@marks = () --> Str) is 
             $j = $n if $j > $n;
             @out.push(seg-at(@c[$i ..^ $j].join, S-STRING, $i));
             $i = $j;
+            next;
+        }
+
+        # ── 正则字面量：/.../、rx//、m//、s///、tr/// ──
+        # 未闭合就染到行尾（与字符串同一策略）；闭合则整段按字符串色。
+        if my %re = regex-at(@c, $i, $n) {
+            my Int $end = %re<unclosed> ?? $n !! (%re<next> // $n);
+            @out.push(seg-at(@c[$i ..^ $end].join, S-STRING, $i));
+            $i = $end;
             next;
         }
 
@@ -352,9 +556,12 @@ my sub heredoc-term(Str $line --> Str) {
 
 my sub paint-code(Str $line, Str $state-in --> Str) {
     my Str $saved = $cont-close;
+    my Str $saved-hd = $cont-heredoc;
     $cont-close = $state-in;
+    $cont-heredoc = '';
     my Str $r = highlight-line($line);
     $cont-close = $saved;
+    $cont-heredoc = $saved-hd;
     $r;
 }
 

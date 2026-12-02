@@ -207,4 +207,80 @@ nok $plain.color, '默认 color 为假（安全的默认值，别改成 True）'
     set-continuation('');
 }
 
+# ── 八、正则字面量（1.1.0 / V-381）────────────────────────────────
+# 整个字面量按字符串色；`/` 的除法歧义按「表达式起点」判定。
+{
+    set-continuation('');
+    my Str $r1 = highlight-line('my $r = /abc/;');
+    ok $r1.contains(%CLR<green> ~ '/abc/'), '正则：/.../ 按字符串色';
+    is strip-ansi($r1), 'my $r = /abc/;', '正则：纯文本等价';
+
+    nok highlight-line('my $x = 10 / 2;').contains(%CLR<green>),
+        '除法：数字后的 / 不当成正则';
+    nok highlight-line('total / count;').contains(%CLR<green>),
+        '除法：裸词后的 / 不当成正则';
+
+    ok highlight-line('say /hi/').contains(%CLR<green> ~ '/hi/'),
+        'say /re/：关键字后的 / 仍识别为正则';
+    ok highlight-line('$s ~~ s/a/b/').contains(%CLR<green> ~ 's/a/b/'),
+        's///：两段整体按字符串色';
+    ok highlight-line('$s ~~ tr/ab/cd/').contains(%CLR<green> ~ 'tr/ab/cd/'),
+        'tr///：两段整体按字符串色';
+    ok highlight-line('my $r = rx:g/ a b /;').contains(%CLR<green> ~ 'rx:g/ a b /'),
+        'rx:adverb/.../ 识别';
+
+    my Str $rc = highlight-line('my $r = /a/; # tail');
+    ok $rc.contains(%CLR<green> ~ '/a/'), '正则后仍能识别注释前的内容';
+    ok $rc.contains(%CLR<gray> ~ '# tail'), '正则后的注释照常染灰';
+
+    # 跨行：括号里未闭合的 rx/... 把下一行开头染成字符串色
+    set-continuation(('my @x = (', '  $s ~~ rx/ foo').join("\n"));
+    my Str $rx = highlight-line('bar/ , 1)');
+    ok $rx.contains(%CLR<green> ~ 'bar/'), '跨行正则：闭合前是字符串色';
+    is strip-ansi($rx), 'bar/ , 1)', '跨行正则：纯文本等价';
+    ok $rx.contains(%CLR<yellow> ~ '1'), '跨行正则：闭合后恢复数字色';
+    set-continuation('');
+}
+
+# ── 九、heredoc 体（1.1.0 / V-382）────────────────────────────────
+# q:to/END/ 之后的行整行都是字符串体，直到终止行。
+{
+    set-continuation(('my %h = %(', '  t => q:to/END/;', 'first body').join("\n"));
+    my Str $b1 = highlight-line('second body');
+    ok $b1.starts-with(%CLR<green>), 'heredoc：体内整行字符串色';
+    is strip-ansi($b1), 'second body', 'heredoc：体内纯文本等价';
+
+    my Str $term = highlight-line('END');
+    ok $term.contains(%CLR<green>), 'heredoc：终止行也按字符串色';
+
+    # 终止行已提交 → 下一行恢复正常代码态
+    set-continuation(('my %h = %(', '  t => q:to/END/;', 'body', 'END',
+                      '  n => 1,').join("\n"));
+    my Str $after = highlight-line('  n => 2,');
+    nok $after.contains(%CLR<green>), 'heredoc：结束后不再是字符串色';
+    ok $after.contains(%CLR<yellow> ~ '2'), 'heredoc：结束后数字恢复黄色';
+}
+
+# Session 集成：heredoc 块在续行期间把状态交给高亮器，提交后整体求值。
+{
+    my $sh = Rakuish::REPL::Session.new(:color(True));
+    set-continuation('');
+    is $sh.eval-line('my %h = %(').op, 'more', 'Session：开括号判为续行';
+    is $sh.eval-line('  t => q:to/END/,').op, 'more',
+        'Session：heredoc 声明仍在续行';
+    my Str $hb = highlight-line('body line');
+    ok $hb.contains(%CLR<green>), 'Session 续行后：heredoc 体整行字符串色';
+    is strip-ansi($hb), 'body line', 'Session 续行后：heredoc 体纯文本等价';
+    is $sh.eval-line('body line').op, 'more', 'Session：heredoc 体内仍续行';
+    is $sh.eval-line('END').op, 'more', 'Session：终止行后仍因括号续行';
+
+    my Str $after = highlight-line('  n => 1,');
+    nok $after.contains(%CLR<green>), 'Session 续行后：heredoc 结束后恢复代码态';
+
+    my $fin = $sh.eval-line(');');
+    ok $fin.ok, 'Session：heredoc 块整体求值成功';
+    is $sh.eval-line('%h<t>.trim').value, 'body line', 'Session：heredoc 值正确';
+    set-continuation('');
+}
+
 done-testing;

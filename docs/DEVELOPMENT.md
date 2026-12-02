@@ -361,7 +361,7 @@ display(<<<HTML>>>);      # 显式声明 MIME，Notebook 按档渲染
 **边界**
 
 - `html` 在 0.78 时明确「不承诺」，0.124 起通过 `display()` 走 `text/html`；普通值不自动转 HTML。
-- 词法高亮只做单行（多行引号可延续），不染正则/heredoc/pod/插值块。
+- 词法高亮以单行为主；0.97 起多行引号可延续，1.1.0 起正则字面量与 heredoc 体也染色（V-270 / V-381 / V-382），仍不染 pod / 插值块。
 - 类型对象身份不跨格，见 §4.3。
 
 ### 5.2 `!`：外部命令
@@ -687,6 +687,7 @@ store -f other.json $x
 | 灰字建议 | 自动 | 历史优先 + 补全候选缓存；`Alt-→` 逐词接受 |
 | 候选菜单 | 多次 Tab / ShiftTab | 打印菜单后重画 prompt（不拥有输入循环，见 ADR-0036） |
 | 历史检索 | Ctrl-R | 鱼式循环检索；ESC 退出 |
+| 符号输入 | Ctrl-X，名字 + Enter/Tab | `REPL::UnicodeInput` 符号表；`decode-keyname` 改写接受/取消键，`do-edit` 拦截提示与重画 |
 | Vi/Helix | `config set edit-mode vi\|helix\|emacs`；`vi-start insert\|normal` | `REPL::Keymap` 绑定；模式状态由前端维护 |
 | 输入行高亮 | 自动 | `REPL::Highlight.highlight-line`，单行词法 |
 | 结果着色 | 自动 | `Chrome`/render；`NO_COLOR`、`RAKUISH_PAGER=never` 等会关色 |
@@ -695,6 +696,7 @@ store -f other.json $x
 **关键约束**
 
 - 高亮/建议压在 `visible-input-field-string` 这一个点上，宽度不变式（光标列 = 可见字符数）不能破。
+- 符号输入（V-383）：Enter/Tab 是 special action，`do-edit` 拦不到，必须在 `decode-keyname` 里改写键名；恢复光标要在 `buffer.replace` 前保存 pos（替换会把光标扔到行尾）。模式内方向键/历史键返回 `ignore` 吞掉，否则 `replace-input-field` 会换掉模式字段。
 - `Highlight`/`Keymap` 依赖 `Terminal::LineEditor` 的内部字段（`scroll-cursor`、`available-width` 等）；升级上游要先跑「重开清单」。
 - 行编辑器是上游的 `react whenever` 闭包，**不从外部改输入循环**。要重开（fork/推上游）需满足 ADR-0036 的三个触发条件，并按其五步清单做，不许当补丁。
 

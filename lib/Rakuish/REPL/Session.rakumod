@@ -2554,6 +2554,7 @@ method key-bindings(--> Hash) {
         'Up'          => '历史上一格',
         'Down'        => '历史下一格',
         'Ctrl-R'      => '循环历史检索（首按以当前行为查询串，连按走向更旧的匹配）',
+        'Ctrl-X'      => '符号输入模式（∈ ∉ ∪ ⊆ 😄；输入名字后 Enter 插入，Esc 取消）',
         'CursorRight' => '接受灰字建议（无建议时右移一格）',
         'Ctrl-F'      => '同 CursorRight',
         'ShiftTab'    => '列出补全候选（分栏菜单）',

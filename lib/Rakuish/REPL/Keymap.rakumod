@@ -19,6 +19,7 @@ use Terminal::LineEditor;
 use Rakuish::REPL::Highlight;   # 输入行着色（0.74.0 / ADR-0011 §4）
 use Rakuish::REPL::Chrome;      # %CLR 色表（建议串灰字）
 use Rakuish::REPL::Complete;    # suggest-suffix 等纯函数（0.100.0 / ADR-0034）
+use Rakuish::REPL::UnicodeInput; # 符号表（1.2.0 / ADR-0079）
 
 # 高亮开关：入口按颜色能力每格刷新。默认开，但非 TTY 时入口会关掉。
 my Bool $HL-ON = True;
@@ -40,6 +41,12 @@ my List $SUG-CACHE-VAL = ().List;
 my Bool $SEARCH-ACTIVE = False;                # Ctrl-R 检索态（V-281）
 my Str $SEARCH-QUERY = '';                     # 检索查询串（首按存入，可为空）
 my Int  $SEARCH-DEPTH = 0;                     # 第几条匹配（1 = 最近）
+# 符号输入模式（1.2.0 / ADR-0079）：Ctrl-X 进入，把当前行暂存、换成 `\`，
+# 输入名字后 Enter/Tab 插入字符，Esc/Ctrl-C/Ctrl-X 取消。状态是模块级单例，
+# 与行编辑器一致；prompt / make-cli 开头重置，避免跨行残留。
+my Bool $UNI-MODE      = False;
+my Str  $UNI-SAVED-BUF = '';
+my Int  $UNI-SAVED-POS = 0;
 
 our sub set-completion-provider(&f --> Nil) is export { &GET-COMPLETIONS = &f }
 our sub set-marks-provider(&f --> Nil)       is export { &GET-MARKS = &f }
@@ -251,6 +258,8 @@ my class HlField is Terminal::LineEditor::ScrollingSingleLineInput::ANSI {
     method visible-input-field-string() {
         # 关掉高亮、或这是掩码输入（密码）时，原样交给父类。
         return callsame() unless $HL-ON && !$.mask.defined;
+        # 符号输入模式下缓冲区只是 `\名字`，不是 Raku 代码：不染色、不给建议。
+        return callsame() if $UNI-MODE;
 
         my Int $sp    = $.scroll-cursor.pos;
         my Str $buf   = $.buffer.contents;
@@ -308,6 +317,50 @@ my class HlField is Terminal::LineEditor::ScrollingSingleLineInput::ANSI {
         $string ~= ' ' x ($avail - $shown-w - $sug-w);
         $string ~= $last < $end ?? $.right-scroll-mark !! $.right-no-scroll-mark;
         $string;
+    }
+
+    # ── 符号输入模式（1.2.0 / ADR-0079）─────────────────────────────
+    # Ctrl-X：暂存当前行与光标，把缓冲区换成 `\`，进入名字输入态。
+    # 密码行（mask 已定义）拒绝进入 —— 掩码输入里连名字都不该回显。
+    method edit-unicode-input(--> Bool) {
+        return False if $UNI-MODE || $.mask.defined;
+        $UNI-SAVED-BUF = $.buffer.contents;
+        $UNI-SAVED-POS = $.insert-cursor.pos;
+        $.buffer.replace(0, $UNI-SAVED-BUF.chars, chr(92));
+        $UNI-MODE = True;
+        True
+    }
+
+    # 恢复原行 + 原光标。**顺序不能反**：buffer.replace 会把光标挪到末尾，
+    # 所以 save 下来的 pos 必须在 replace 之后用 move-to 放回去。
+    method !restore-unicode-buffer(--> Nil) {
+        $.buffer.replace(0, $.buffer.contents.chars, $UNI-SAVED-BUF);
+        $.insert-cursor.move-to($UNI-SAVED-POS);
+        $UNI-MODE = False;
+        Nil
+    }
+
+    # Enter/Tab：把 `\name` 换成字符；未知名字退回字面量 `\name`（不报错、
+    # 不吞输入）。空名字等同取消。
+    method edit-unicode-accept(--> Bool) {
+        return False unless $UNI-MODE;
+        my Str $name = $.buffer.contents.trim;
+        $name = $name.substr(1).trim while $name.starts-with(chr(92));
+        if !$name.chars {
+            self!restore-unicode-buffer;
+            return True;
+        }
+        my Str $char = symbol-char($name);
+        self!restore-unicode-buffer;
+        self.edit-insert-string($char.chars ?? $char !! (chr(92) ~ $name));
+        True
+    }
+
+    # Esc / Ctrl-C / 再按 Ctrl-X：丢弃名字输入，原行原样回来。
+    method edit-unicode-cancel(--> Bool) {
+        return False unless $UNI-MODE;
+        self!restore-unicode-buffer;
+        True
     }
 
     # ── 动作：接受灰字建议（V-277）──────────────────────────────────
@@ -401,6 +454,17 @@ my class HlField is Terminal::LineEditor::ScrollingSingleLineInput::ANSI {
         if $action eq 'complete-list' {
             return self.complete-list-string();
         }
+        # 符号输入（1.2.0 / ADR-0079）：edit-* 只回 Bool，装不下提示行与重画，
+        # 所以与候选菜单一样在 do-edit 层拦截、返回整段输出。
+        if $action eq 'unicode-input' {
+            return '' unless self.edit-unicode-input;
+            self.force-pos-to-start;
+            return "\r\n"
+                 ~ %CLR<gray>
+                 ~ '符号输入：名字 + Enter（in / notin / smile），Esc 取消'
+                 ~ %CLR<reset> ~ "\r\n"
+                 ~ $PROMPT ~ self.refresh-string(True);
+        }
         $SEARCH-ACTIVE = False unless $action eq 'history-search';
         callsame();
     }
@@ -411,6 +475,19 @@ my class InterruptCLIInput is Terminal::LineEditor::CLIInput {
 
     method decode-keyname($input) {
         my $key = callsame();
+        # 符号输入模式（1.2.0 / ADR-0079）：模式内只认「接受 / 取消 / 编辑」，
+        # 其余已定义键（方向键、历史键、Ctrl-R…）一律吞掉 —— 它们会触发
+        # replace-input-field，把模式字段换掉；可打印字符（$key 未定义）
+        # 照旧走插入，名字就是这么敲进去的。
+        if $UNI-MODE && $key.defined {
+            my Str $k = $key;
+            return 'unicode-accept' if $k eq any('Ctrl-M', 'Ctrl-J', 'Ctrl-I');
+            return 'unicode-cancel' if $k eq any('Escape', 'Ctrl-[', 'Ctrl-C', 'Ctrl-X');
+            return $k if $k eq any('Backspace', 'Ctrl-H', 'Delete',
+                'CursorLeft', 'CursorRight', 'CursorHome', 'CursorEnd',
+                'Left', 'Right', 'Home', 'End');
+            return 'ignore';
+        }
         $!interrupted = True if $key.defined && $key eq 'Ctrl-C';
         $key
     }
@@ -424,6 +501,7 @@ my class InterruptCLIInput is Terminal::LineEditor::CLIInput {
 
     method prompt(Str:D $prompt = '', Str :$mask --> Str) {
         $!interrupted = False;
+        $UNI-MODE = False;   # 新的一行：符号输入态不跨行（1.2.0 / ADR-0079）
         # 菜单重画要用 prompt（ADR-0034 §2.3）；密码行不记，菜单也不该出现。
         $PROMPT = $prompt unless $mask.defined;
         my $in = callsame();
@@ -491,6 +569,8 @@ my class ViCLIInput is InterruptCLIInput {
     }
 
     method decode-keyname($input) {
+        # 符号输入模式优先于模态：`\名字` 期间不能被 normal 模式抢走按键。
+        return callsame() if $UNI-MODE;
         return 'Escape' if $input ~~ Str && $input.chars == 1 && $input.ord == 27;
         if vi-state().mode ne 'insert' && $input ~~ Str
            && $input.chars == 1 && $input.ord >= 32 && $input.ord < 127 {
@@ -597,12 +677,27 @@ sub bind-interaction-keys($cli --> Int) is export {
     for %binds.kv -> $k, $v {
         try { $cli.bind-key($k, $v); $n++ }
     }
+    # 1.2.0 / ADR-0079：符号输入。只在自己的字段类上绑——回退到原生
+    # CLIInput 时 edit-unicode-* 不存在，ensure-valid-keymap-action 会拒掉。
+    my %uni = (
+        'Ctrl-X'         => 'unicode-input',
+        'unicode-accept' => 'unicode-accept',
+        'unicode-cancel' => 'unicode-cancel',
+    );
+    # 注意：input-class 是**类型对象**，`.defined` 恒假；只能直接查 ^can。
+    my $ic = try { $cli.input-class };
+    if $ic.^can('edit-unicode-input') {
+        for %uni.kv -> $k, $v {
+            try { $cli.bind-key($k, $v); $n++ }
+        }
+    }
     $n
 }
 
 # 构造行编辑器：vi/helix 用子类；任何异常都回退到原生 CLIInput。
 sub make-cli(Str :$style = 'emacs', Str :$start-mode = 'insert',
              :&get-completions, :&get-marks --> Any) is export {
+    $UNI-MODE = False;   # 新建编辑器时清掉上一条残留（1.2.0 / ADR-0079）
     vi-state().start-mode = $start-mode.lc eq 'normal' ?? 'normal' !! 'insert';
     vi-state().set-mode(vi-state().start-mode);
 
