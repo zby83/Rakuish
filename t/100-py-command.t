@@ -11,7 +11,7 @@ use Rakuish::REPL::Session;
 # 没有 Python 3 时整份 skip 并 exit 0（CI 干净机器不因缺 Python 变红）。
 
 unless py-available() {
-    skip '找不到 Python 3（RAKUISH_PY 可指定解释器），跳过 py 命令测试', 28;
+    skip '找不到 Python 3（RAKUISH_PY 可指定解释器），跳过 py 命令测试', 30;
     done-testing;
     exit 0;
 }
@@ -54,6 +54,15 @@ sub run(Str $line) { $s.eval-line($line) }
 
     my $n = run('py py_x + 1');
     is $n.value, 42, '变量跨命令累积（常驻）';
+
+    # 0.163.0：`print(...)` 以前直接写到 worker 的协议通道上，把 JSON 应答冲掉，
+    # 得到「Python worker 回了非 JSON：hello」。现在收进 stdout 字段随响应回来。
+    my $pr = run("py print('hello-py')");
+    ok $pr.ok, 'py print(...) 成功（不再冲掉协议）';
+    like $pr.out, /'hello-py'/, 'print 的内容当普通输出显示';
+
+    my $pr2 = run("py print(chr(97))");
+    ok $pr2.ok, 'print 后 worker 仍可用';
 
     my $obj = run('py object()');
     nok $obj.ok, '不可 JSON 化的对象被拒绝';

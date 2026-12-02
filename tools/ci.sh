@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # tools/ci.sh —— 平台无关的最小 CI 入口（0.80.1 / 发布工程化 A 路线）
 #
-# 目标：把「41 文件 / 1891 断言 + 真终端契约全绿」从**仓库自述**变成
+# 目标：把「99 文件 / 4737 断言 + 真终端契约全绿」从**仓库自述**变成
 #       「任何人一条命令可复核」。
 #   Linux / WSL : bash tools/ci.sh   → bash tools/run-all.sh
 #   Windows     : bash tools/ci.sh   → prove6 -Ilib t
@@ -24,7 +24,7 @@
 # （tools/run-all.sh 头部注释记过这个坑）。
 #
 # ⚠ 本脚本**不安装 Rakudo**：构建机需预装 Rakudo（建议 ≥ 2025.12）+
-#   zef 依赖（JSON::Fast / Terminal::LineEditor / Terminal::API）。
+#   zef 依赖（JSON::Fast / Terminal::LineEditor / Terminal::API / Arrow::IPC）。
 #   缺 raku 时 env.sh 会 exit 2，这里如实记 FAIL，绝不静默跳过或降级。
 # ⚠ 云端自动触发（Gitee Go / GitHub Actions）本版**未启用**，见 docs/CI.md。
 #   本脚本是「可复核的入口」，不是「已接好托管 CI」的声明。

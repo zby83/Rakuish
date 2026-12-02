@@ -44,12 +44,12 @@ TTY 后台作业 API 见 [`docs/ADR-0031-job-control-api.md`](docs/ADR-0031-job-
 > **最新复核见 [`docs/AUDIT-2026-11-18.md`](docs/AUDIT-2026-11-18.md)**（真机 + SPEC 审计，0.101.1 / 0.101.2；前次为 [`docs/AUDIT-2026-11-17.md`](docs/AUDIT-2026-11-17.md)），
 > **完整使用手册见 [`docs/MANUAL.md`](docs/MANUAL.md)**；
 > **按场景查用法见 [`docs/COOKBOOK.md`](docs/COOKBOOK.md)**（文件 / 管道 / 数据 / SQL / 脚本 / 会话 / notebook / 插件，含常见坑与速查表）；
-> **完整开发文档见 [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md)**（架构、原理、选型理由、走过的弯路与坑、逐功能实现与使用、开发/测试/发布规范，0.162.0）。
+> **完整开发文档见 [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md)**（架构、原理、选型理由、走过的弯路与坑、逐功能实现与使用、开发/测试/发布规范，0.163.0）。
 
 英文入口见 [`README.en.md`](README.en.md)（安装、快速开始、核心 API、MANUAL 英文目录）；
 逐版本的新增 / 变更 / 修复见 [`CHANGELOG.md`](CHANGELOG.md)。
 
-当前版本：**`0.162.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`0.163.0`**（以 `META6.json` 为准，`api = 3`）。
 本地复核：`bash tools/ci.sh`（套件 + 真终端两层，报告 `tmp/ci-report.txt`）；
 云端 CI 自动触发未启用，见 [`docs/CI.md`](docs/CI.md)。
 
@@ -66,8 +66,10 @@ rakuish --version
 
 运行期依赖：`JSON::Fast`、`Terminal::LineEditor`（REPL 行编辑/历史）、
 `Terminal::API`（0.72.4 起的宿主 termios 快照；原本是 LineEditor 的传递依赖，
-现在显式声明）、`Arrow::IPC`（Arrow IPC 读写；没装时 `Data` 按可选依赖降级，
-`.arrow` 相关入口会给出安装提示）。测试用 `Test`（Rakudo 自带）。
+现在显式声明）、`Arrow::IPC`（Arrow IPC 读写，**硬依赖**，由 `zef install .`
+自动安装；若环境里确实缺它，嵌套 / 字典编码的 `.arrow` 读取会降级并给出安装提示）。
+测试用 `Test`（Rakudo 自带）。最低 Rakudo 版本 **2025.12**（`pty-exec` 依赖
+`Proc::Async` 的 `:pty`）。
 
 > 无 TTY 的构建机 / 容器：`Terminal::API` 的上游测试会失败并中断安装，
 > 按 `docs/CI.md` §2.1 的顺序用 `--force-test --force-install` 先装依赖。

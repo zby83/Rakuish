@@ -35,6 +35,7 @@ stderr 不参与协议（留给 Python 自己的警告），调用方可以照�
 """
 
 import base64
+import contextlib
 import io
 import json
 import os
@@ -520,11 +521,19 @@ def handle(req: dict) -> str:
     if not isinstance(code, str):
         return fail("请求缺 code（字符串）")
     mode = req.get("mode") or "eval"
+
+    # 0.163.0：用户在 py 里 print(...) 是本能操作。以前它的输出直接落到
+    # worker 的 stdout —— 也就是协议通道上 —— 应答被冲掉，Raku 侧只看到
+    # 「Python worker 回了非 JSON：hello」。现在把 print 收进缓冲区，
+    # 作为 stdout 字段随响应回去，由 `!cmd-py` 当普通输出显示。
+    buf_out, buf_err = io.StringIO(), io.StringIO()
     try:
-        if mode == "exec":
-            exec(compile(code, "<rakuish-py>", "exec"), NAMESPACE)  # noqa: S102
-            return ok(None)
-        value = eval(compile(code, "<rakuish-py>", "eval"), NAMESPACE)  # noqa: S307
+        with contextlib.redirect_stdout(buf_out), contextlib.redirect_stderr(buf_err):
+            if mode == "exec":
+                exec(compile(code, "<rakuish-py>", "exec"), NAMESPACE)  # noqa: S102
+                value = None
+            else:
+                value = eval(compile(code, "<rakuish-py>", "eval"), NAMESPACE)  # noqa: S307
     except SyntaxError as exc:
         # eval 模式下用户写了语句（如 `x = 1`）是很常见的失误，给出可读提示。
         return fail(f"SyntaxError: {exc.msg}（语句请用 mode=exec）")
@@ -535,8 +544,16 @@ def handle(req: dict) -> str:
             detail = f"{detail}（{tb[-2].strip() if len(tb) > 1 else tb[-1].strip()}）"
         return fail(detail)
 
+    extra = {}
+    printed = buf_out.getvalue()
+    warned = buf_err.getvalue()
+    if printed:
+        extra["stdout"] = printed
+    if warned:
+        extra["stderr"] = warned
+
     try:
-        return ok(value)
+        return ok(value, **extra)
     except (TypeError, ValueError):
         return fail(
             "值不可 JSON 化：本桥只传数据，不传对象句柄"

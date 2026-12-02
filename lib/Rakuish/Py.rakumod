@@ -204,10 +204,17 @@ class Worker is export {    has Proc $.proc is rw;
         return Result.new(:!ok, :op<py>, :code(127), :err("找不到 Python 解释器（{$!exe}）")) unless self!ensure();
         my %resp = self!exchange(to-json(%(:$code, :$mode), :!pretty));
         my Bool $ok = (%resp<ok> // False) ?? True !! False;
+        # 0.163.0：`print(...)` 的输出被 worker 捞进 stdout 字段，随 Result.out
+        # 回给命令层。它和 `value` 是两条通道：前者是副作用，后者是表达式值。
+        my Str $printed = (%resp<stdout> // '').Str;
+        my Str $warned = (%resp<stderr> // '').Str;
+        $printed ~= $warned if $warned.chars;
         if $ok {
-            return Result.new(:ok, :op<py>, :value(%resp<value>));
+            return Result.new(:ok, :op<py>, :value(%resp<value>), :out($printed));
         }
-        Result.new(:!ok, :op<py>, :code(1), :err((%resp<err> // '未知错误').Str));
+        my Str $msg = (%resp<err> // '未知错误').Str;
+        $msg = $printed ~ $msg if $printed.chars;
+        Result.new(:!ok, :op<py>, :code(1), :err($msg));
     }
 
     #| 求一个表达式：`$w.eval('1 + 1')` → 2，`$w.eval('[i*i for i in range(3)]')` → [0,1,4]

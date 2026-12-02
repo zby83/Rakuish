@@ -36,3 +36,5 @@ v/
 # Python 探针的字节码缓存（tools/*.py 每次运行都会生成）
 __pycache__/
 *.pyc
+# 本地生成的 HTML 版手册（发布包也不带，见 .distignore）
+docs/MANUAL.html

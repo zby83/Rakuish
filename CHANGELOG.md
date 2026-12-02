@@ -12,6 +12,36 @@
 > 只保留 `git tag` 与 `git log`，不在此重复誊写——它们由 0.123.0 之前的
 > `docs/AUDIT-FIXES-*.md` 与 `docs/ROADMAP-2026-11-11.md` 覆盖。
 
+## 0.163.0 — 2026-12-02
+
+正式发布前的收口：`py` 的 `print` 不再冲掉协议，全角 `！` 给出可读错误，
+本地脚手架不再进发布包。
+
+### 修复
+
+- `py print(...)` 以前把内容直接写到 worker 的 stdout —— 也就是 JSON 协议
+  通道 —— 应答被冲掉，用户只看到「Python worker 回了非 JSON：hello」。
+  现在求值期间用 `redirect_stdout` / `redirect_stderr` 收进缓冲区，随响应
+  作为 `stdout` / `stderr` 字段回来，`!cmd-py` 先显示打印再显示值；exec 只
+  打印不取值时不再补一行 `None`。`py print('a'); 7`（eval 失败改 exec 的
+  那条路径）同样保留打印。
+- 行首全角 `！`（U+FF01，中文输入法下常见）以前落到 Raku 求值，只得到
+  `编译错误: Bogus statement`。现在明确报「命令前缀要用半角 !」，并提示
+  去掉前缀就是 Raku 代码。
+
+### 文档
+
+- `.distignore` 补上本地脚手架 / 生成物（`patch-archive`、`giff-*.md`、
+  `probe_*.sh`、`diff_cases15.txt`、`docs/MANUAL.html`、`.screenshots`）——
+  `dist` 按目录扫描、不读 `.gitignore`，不列就会被打进发布包。
+
+### 测试
+
+- `t/100-py-command.t` 42 → 45 条：`print(...)` 成功且内容可见、print 后
+  worker 仍可用。
+- `t/05-repl-session.t` 160 → 164 条：全角 `！` 报错点名「全角 / 半角」，
+  半角 `!` 不受影响。
+- 全套件 99 个文件 / 4,730 → 4,737 条，PASS。
 ## 0.162.0 — 2026-12-01
 
 `!` 行重定向：`>` `>>` `<` `2>` `2>>` `2>&1`（V-376 / ADR-0078）。

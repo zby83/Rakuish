@@ -1,6 +1,6 @@
 # Rakuish 交接文档
 
-- **版本**：`0.162.0`（API v3）
+- **版本**：`0.163.0`（API v3）
 - **日期**：2026-12-01
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → ~~ADR-0002（Agent 服务，**已撤销**）~~ → [`docs/ADR-0019-local-full-privilege-shell.md`](docs/ADR-0019-local-full-privilege-shell.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
@@ -10,7 +10,7 @@
 > 走过的弯路与踩过的坑、新增功能/协议/数据的落点与发布流程。首次接手先通读它。
 >
 > **Arrow 数据通路另有一份交接**：[`docs/HANDOFF-2026-11-24-arrow.md`](docs/HANDOFF-2026-11-24-arrow.md)
-> —— 跨 Rakuish / DB::DuckDB / Duckula 三仓库的分层、当前版本（0.162.0 / 1.4.3 / 0.54.0）、
+> —— 跨 Rakuish / DB::DuckDB / Duckula 三仓库的分层、当前版本（0.163.0 / 1.4.3 / 0.54.0）、
 > 以及唯一遗留的「C data 逐层读」旁路（含改法、验收标准、坑）。接了 Arrow 相关任务先读它。
 
 ---
@@ -39,8 +39,8 @@ raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # Linux / WSL 全套（首选入口）
 bash tools/ci.sh             # 平台无关 CI 入口 → tmp/ci-report.txt
 zef install . --force-install
-rakuish --version            # 0.162.0
-git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.161.4
+rakuish --version            # 0.163.0
+git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.163.0
 ```
 
 无 TTY 的构建机：`Terminal::API` 上游测试会中断 `zef install .`，按
@@ -48,14 +48,14 @@ git tag --list 'v0.*'        # v0.80.0 / v0.80.1 … v0.161.4
 
 | 项 | 当前值 |
 |---|---|
-| Windows 测试 | 98 个文件 / 4685 条断言（t/43 在该平台 skip 12 条，t/56 / t/59 整段 skip；`prove6` 在**去掉 Git `usr/bin` 的 PATH** 上也复跑过，防夹具依赖 Git 自带 exe） |
+| Windows 测试 | 99 个文件 / 4,737 条断言（t/43 在该平台 skip 12 条，t/56 / t/59 整段 skip；`prove6` 在**去掉 Git `usr/bin` 的 PATH** 上也复跑过，防夹具依赖 Git 自带 exe） |
 | Linux 测试 | 与 Windows 同一套断言，但**断言数更少**：平台条件块（`t/02` / `t/10` / `t/43` / `t/56` / `t/59` / `t/71` …）在 Linux 上整段跳过 —— 别再写成一个相同的数字。0.142.0 修掉了 `t/10` 的两条 Linux 红（大小写不敏感断言、`! dir` 假定无 `dir.exe`），**Linux 侧待复测**确认 `not ok` = 0（本机无 Linux 发行版，见下） |
 | `META6.api` | 3 |
 | 模块 provides | 56 |
 | 入口 | `bin/rakuish`（唯一） |
 | 可选依赖 | `DB::DuckDB:ver<1.3.1+>`（依赖 `Alien::Libduckdb:ver<1.2.1+>`）、`DB::SQLite`；`Table.sql` 另需 `Duckula:ver<0.54+>`（它自己要求 `DB::DuckDB:ver<1.4.3+>`） |
-| 核心依赖 | `JSON::Fast`、`Terminal::LineEditor`、`Terminal::API` |
-| 最新 tag | `v0.161.4`（V-375 `!` 模式两个空片段位置：`! <Tab>` 现在补 PATH 外部程序而不是空列表，`! --tty <Tab>` 同样补程序而不是列文件名（`--tty` 分支原要求片段非空）；裸 `!` 仍不猜，`! --tty <程序> <Tab>` 之后仍是路径补全。`t/10` 164→169 条；`SPEC` §3.87.6。V-374：`Int` / `Int.WHAT` / `Nil` 求值成功却什么都不打印 —— `render` 的未定义值分支读 `$!cell-source`，而 `!finish` 在 render 前已清空它，分支从未执行；现在留 `$!render-source`，类型对象显示 `(Int)`、`Nil` 显示 `Nil`，声明格仍静默（V-320）。`t/79` 46→51 条；全套件 98 / 4,685） |
+| 核心依赖 | `JSON::Fast`、`Terminal::LineEditor`、`Terminal::API`、`Arrow::IPC`（硬依赖；最低 Rakudo 2025.12） |
+| 最新 tag | `v0.163.0`（V-377 收口：`py print(...)` 以前写到 JSON 协议通道上，应答被冲掉 → worker 用 `redirect_stdout` 收进 `stdout` 字段，`!cmd-py` 先打印再显示值；行首全角 `！` 不再只说 `Bogus statement`，改为点名「命令前缀要用半角 !」；`.distignore` 补上本地脚手架，发布包不再带 `patch-archive` / `giff-*.md` / `probe_*.sh`。`t/100` 42→45、`t/05` 160→164；全套件 99 / 4,737。V-376 的 `!` 行重定向见 `CHANGELOG.md` 0.162.0） |
 | CI | `tools/ci.sh` 双平台实测；云端配方已端到端复现（`docs/CI.md` §5.1、`.github/workflows/ci.yml`），**Gitee 上仍不会自动触发** |
 
 **安装时如果 precomp 或 `rakuish.exe` 被锁**：先结束残留 `rakuish` / `rakudo`

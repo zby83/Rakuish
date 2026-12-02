@@ -434,4 +434,15 @@ is $s6.render($one-path), $*CWD.Str, '单个 IO::Path 直接显示路径';
     like $re.err, /'协议流'/, '拒绝原因点名协议流';
 }
 
+# ── 全角 `！`（0.163.0）──────────────────────────────────────────────
+# 中文输入法下很常见；以前落到 Raku 求值只得到一句 `Bogus statement`。
+{
+    my $s = Rakuish::REPL::Session.new;
+    my $r = $s.eval-line('！ echo hi');
+    nok $r.ok, '全角 ！ 不被当成 Raku 代码静默编译';
+    like $r.err, /'全角'/, '错误点名全角叹号';
+    like $r.err, /'半角'/, '错误给出改法';
+    is $s.eval-line('! echo hi').ok, True, '半角 ! 不受影响';
+}
+
 done-testing;

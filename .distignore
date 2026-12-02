@@ -9,3 +9,14 @@ tmp/
 
 # 临时探针脚本（.gitignore 里的 _probe_* 同理）
 _probe_drive.raku
+
+# 0.163.0（正式发布前清理）：这些是本地脚手架 / 生成物，不该进发布包。
+# dist 按目录扫描、不读 .gitignore，所以必须逐条列出（不支持通配符）。
+patch-archive
+diff_cases15.txt
+giff-review.md
+giff-0.26-summary.md
+probe_daily.sh
+probe_detail.sh
+docs/MANUAL.html
+.screenshots

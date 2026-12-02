@@ -1606,6 +1606,14 @@ method !eval-line-body(Str $line --> Result) {
 
     my Str $t = $line.trim-leading;
 
+    # 0.163.0：中文输入法下 `！`（U+FF01）很常见。它落到 Raku 求值只会得到
+    # 一句 `Bogus statement`，用户根本看不出是标点的问题 —— 在这里直说。
+    if $t.starts-with('！') {
+        return Result.new(:!ok, :code(2), :op<eval>, :err(
+            "检测到全角「！」（U+FF01）：命令前缀要用半角「!」（Shift+1）\n"
+            ~ "  · 这一行如果本来就是 Raku 代码，去掉「！」再敲"));
+    }
+
     # `set`：0.90.0 起是一个真的选项系统（ADR-0025）。只实现有执行点的
     # 五个选项；不认识的明确报错，不做「存下来但没人读」的 inert 键。
     if $t.trim eq 'set' || $t.trim ~~ /^ 'set' \s+ <[-+]> 'o' $/ {
@@ -2344,7 +2352,8 @@ method !cmd-py(Str $raw --> Result) {
     # worker 的提示原文是「语句请用 mode=exec」；匹配整个片段而不是猜措辞。
     if !$r.ok && $r.err.contains('mode=exec') {
         $r = py-exec($body);
-        return Result.new(:ok, :op<py>, :out('')) if $r.ok;
+        my Str $printed = ($r.out // '').Str;
+        return Result.new(:ok, :op<py>, :out($printed.trim-trailing));
     }
     if $r.ok {
         # 0.161.2：以前只塞 :value 不塞 :out，命令层不渲染值 → `py 1 + 1` 静默成功，
@@ -2352,7 +2361,17 @@ method !cmd-py(Str $raw --> Result) {
         # 与 `--table` / `--image` 各自打印摘要的做法一致。
         my $v = $r.value;
         my Str $shown = !$v.defined ?? 'None' !! ($v ~~ Str ?? ~$v !! $v.gist);
-        return Result.new(:ok, :op<py>, :value($v), :out($shown));
+        # 0.163.0：`py print(...)` 的打印在 `$r.out` 里（worker 收进 stdout 字段）。
+        # 先打印、再显示值；exec 只打印不取值时不再补一行 `None`（与 Python REPL 一致）。
+        my Str $printed = ($r.out // '').Str;
+        my Str $out;
+        if $printed.chars {
+            $out = $printed.trim-trailing;
+            $out ~= "\n" ~ $shown if $v.defined;
+        } else {
+            $out = $shown;
+        }
+        return Result.new(:ok, :op<py>, :value($v), :out($out));
     }
     # 回退链的后三档：表格 → 图像 → mime 包。
     # 这里**不能**写 `my $x = try { … }`（失败值可能是 VMNull，`.defined` 会再炸，
