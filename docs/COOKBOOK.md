@@ -890,6 +890,10 @@ read('notes.txt').words.elems
 read('data.json').chars
 ```
 
+- `wc` 是流式计数，**不受 `max-bytes`（默认 1 MiB）整份上限约束**，几十 MB
+  的日志也能直接数；上面的 `read(...)` 写法要整份载入，会撞上限。
+- `-c` 数的是**字符数**（字素），不是字节数；`\r\n` 算一个换行、一个字符。
+
 ### 5.3 用 Raku 方法链处理文本
 
 ```raku

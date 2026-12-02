@@ -169,6 +169,89 @@ method read-lines($p, Int :$head, Int :$tail, Str :$enc = 'utf-8' --> List) {
     @lines.List;
 }
 
+# ── 流式计数（wc，1.0.2）────────────────────────────────────────────
+# `wc` 以前走 read()：整份 slurp + 用**文件大小**对比 max-bytes，于是
+# 超过 1 MiB 的文件直接报「读取超限」——可 wc 只是数行/词/字符，读的量
+# 与文件多大无关（和 head/tail 同理）。这里按块流式读、边读边累加，
+# **不受 max-bytes 约束**；路径仍走 !resolve，root 校验与 read() 同一条路。
+#
+# 语义必须与原来 `$t.lines.elems` / `$t.words.elems` / `$t.chars` 一致：
+#   · lines：Str.lines 的换行集合（\n \r \f U+2028 U+2029 U+0085），
+#     CRLF 算一个换行（也是 1 个字符：Raku 里 \r\n 是单个字素）；
+#     非空且不以换行结尾时，末行也算一行；
+#   · words：\s 分隔的非空白字素串（含 NBSP 等 Unicode 空白）；
+#   · chars：字素数（不是字节数），故 \r\n = 1、多字节 UTF-8 字符 = 1。
+# 分块解码可能把「字素」或「CRLF」切开，所以每块留最后一个字素到下一块
+# 拼起来再算（读走的路数固定，块大小与文件大小无关）。
+my constant NL-BREAK = / \r\n | <[\n\r\f]> | \x[2028] | \x[2029] | \x[85] /;
+
+method count-text($p, Str :$enc = 'utf-8' --> Hash) {
+    my IO::Path $f = self!resolve($p);
+    X::Rakuish::NotFound.new(:detail("文件不存在: {$f.Str}")).throw
+        unless $f.e || $f.l;
+    X::Rakuish::Path.new(:detail("不是普通文件: {$f.Str}")).throw
+        unless $f.f;
+
+    my Str $enc-use = normalize-enc($enc);
+    my Int $lines = 0;
+    my Int $words = 0;
+    my Int $chars = 0;
+    my Str $carry = '';             # 上一块末尾的「可能不完整」字素
+    my Str $last  = '';             # 全文最后一个字素
+    my Bool $prev-non = False;      # 上一块末尾是否非空白（跨块词判定）
+
+    {
+        CATCH {
+            default {
+                my Str $m = .message;
+                .rethrow unless $m ~~ /:i 'malformed' | 'encoding' | 'decode' | 'utf-'
+                                     | 'unknown' | 'not.*support' /;
+                X::Rakuish::Encoding.new(
+                    :detail("无法按 {$enc} 解码 {$f.Str}（可能是二进制文件或编码不支持）：{$m}\n"
+                            ~ "  · 换编码读取：read(路径, :enc<gb18030>)（GBK/GB2312）"
+                            ~ " / :enc<utf-16> / :enc<latin-1>")
+                ).throw;
+            }
+        }
+        my $fh = $f.open(:enc($enc-use), :r);
+        LEAVE { try $fh.close }
+        loop {
+            my $chunk = $fh.readchars(65536);
+            last unless $chunk.defined && $chunk.chars;
+            my @g = ($carry ~ $chunk).comb;
+            # 末尾字素可能是被块边界切开的（如 \r + \n、基字 + 组合符）：
+            # 留到下一块与后续字符重新组字再计数，避免 chars/lines 多算。
+            $carry = @g.elems ?? @g.pop !! '';
+            my Str $safe = @g.join;
+            next unless $safe.chars;
+
+            $chars += $safe.chars;
+            $lines += $safe.comb(NL-BREAK).elems;
+
+            my Int $wc = $safe.split(/\s+/, :skip-empty).elems;
+            # 跨块：上一块以非空白结尾、这一块以非空白开头 → 是同一个词，
+            # split 把它算了两遍，减掉一次。
+            $wc-- if $prev-non && $safe.substr(0, 1) !~~ /\s/;
+            $words += $wc;
+            $prev-non = $safe.substr($safe.chars - 1, 1) !~~ /\s/;
+            $last = $safe.substr($safe.chars - 1, 1);
+        }
+        # 收尾：最后留下的那个字素此刻已经确定完整。
+        if $carry.chars {
+            $chars += $carry.chars;
+            $lines += ($carry ~~ NL-BREAK) ?? 1 !! 0;
+            my Bool $sp = so $carry ~~ /\s/;
+            $words++ if !$sp && !$prev-non;
+            $prev-non = !$sp;
+            $last = $carry;
+        }
+    }
+
+    # 非空且不以换行结尾 → 末行没有终止符，也算一行（"a\nb" = 2）。
+    $lines++ if $chars > 0 && $last !~~ NL-BREAK;
+    %(:$lines, :$words, :$chars);
+}
+
 # ── follow（tail -f，0.99.0）────────────────────────────────────────
 # 轮询式跟随：定时看文件有没有长出新字节。为什么不用 inotify/kqueue：
 # 一个实现跨平台（Windows / POSIX 同一条路径），0.2s 轮询对日志场景足够

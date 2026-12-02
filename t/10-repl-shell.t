@@ -235,6 +235,31 @@ is out('grep "^one" a.txt'), 'one', 'grep 支持正则锚点';
 is out('grep -F "^one" a.txt'), '', 'grep -F 按字面匹配';
 is out('grep -i ONE a.txt'), 'one', 'grep -i 忽略大小写';
 is out('wc -l a.txt'), '3 a.txt', 'wc -l 统计行数并带文件名';
+# 1.0.2：wc 改走流式计数，不再被 read() 的 1 MiB 整份上限挡住（同 head/tail）。
+{
+    my $wl = $base.add('wc-lines.txt');
+    $wl.spurt("abc\n" x 300_000);           # 1.2 MB > 默认 1 MiB
+    is out('wc -l wc-lines.txt'), '300000 wc-lines.txt',
+        'wc -l 超过 1 MiB 仍能流式统计（绕过 max-bytes）';
+    is out('wc -w wc-lines.txt'), '300000 wc-lines.txt', 'wc -w 流式统计词数';
+    is out('wc -c wc-lines.txt'), '1200000 wc-lines.txt',
+        'wc -c 流式统计字符数（跨块边界不错算）';
+
+    $base.add('wc-notrail.txt').spurt('a b');
+    is out('wc wc-notrail.txt'), '1 2 3 wc-notrail.txt',
+        '无尾换行：末行计入行数，列顺序 l w c';
+
+    $base.add('wc-crlf.txt').spurt("a\r\nb\r\n");
+    # Raku 里 \r\n 是单个字素：2 行 / 2 词 / 4 字符（与 Str.chars 一致）
+    is out('wc -l wc-crlf.txt'), '2 wc-crlf.txt', 'CRLF 按一个换行计';
+    is out('wc -c wc-crlf.txt'), '4 wc-crlf.txt', 'CRLF 按一个字素计';
+
+    try {
+        $wl.unlink;
+        $base.add('wc-notrail.txt').unlink;
+        $base.add('wc-crlf.txt').unlink;
+    }
+}
 like out('history'), /'pwd'/, 'history 显示本会话命令';
 
 # ── Tab 补全 provider ────────────────────────────────────────────────
@@ -346,6 +371,20 @@ is out('echo $ev'), 'hello-var', '带 $var 的 echo 交回 Raku 变量';
     ok @tty.grep({ $_ eq '! --tty ' ~ $exe ~ ' ' }).elems > 0,
         '`! --tty ` 按 Tab 补外部命令而不是文件';
     is $s.completions('cat a.t', 7).elems > 0, True, '非 ! 模式行为不变';
+
+    # 1.0.2：`!` 行的补全此前只在首段有效；管道 / 重定向后的段、引号里的
+    # 路径都没有候选（用户报的「命令后的参数补全和路径补全都没有」）。
+    ok $s.completions('! cat "a.t', 10).grep({ $_ eq '! cat "a.txt"' }).elems > 0,
+        '双引号里的路径补出收尾引号';
+    ok $s.completions(q{! cat 'a.t}, 10).grep({ $_ eq q{! cat 'a.txt'} }).elems > 0,
+        '单引号里的路径补出收尾引号';
+    ok $s.completions('! ls | grep a.t', 15)
+        .grep({ $_ eq '! ls | grep a.txt' }).elems > 0,
+        '管道后的参数补路径（保留前面的管道段）';
+    my @red = $s.completions('! ls >a.t', 9);
+    ok @red.grep({ $_ eq '! ls >a.txt ' }).elems > 0, '重定向目标补路径';
+    ok @red.elems && @red.all.starts-with('! ls >'),
+        '重定向目标不混入 PATH 程序名';
 
     # 0.129.1：Windows 进程环境里 PATH 的键名是 `Path`（`PATHEXT` 又是大写），
     # 而 Rakudo 的 `%*ENV` 是大小写敏感 Hash —— 以前这里直接 `%*ENV<PATH>`，

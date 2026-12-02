@@ -38,7 +38,11 @@ method completions(Str $line, Int $pos --> List) {
     # 0.156.0 / V-364：字符串字面量里的路径（`open-data('tmp/`）。
     # Shell 对含引号的前缀返回空，这里把引号之后的部分当路径补，并把引号
     # 原样拼回去。只认单引号 —— 双引号里 `$var/` 会插值，候选全是幻觉。
-    my @str-path = self!string-path-prefix($line, $pos);
+    # 1.0.2：`!` 行不走这里 —— Shell 已能补引号内路径并补上收尾引号，
+    # 这里抢先接管会丢掉收尾引号（`! cat 'a.t` 补成 `! cat 'a.txt`）。
+    my @str-path = $line.starts-with('!')
+        ?? ()
+        !! self!string-path-prefix($line, $pos);
     if @str-path.elems {
         my @c = $.shell.path-completions(@str-path[1], :before(@str-path[0]));
         return @c.List if @c.elems;

@@ -1212,16 +1212,14 @@ method !cmd-wc(@args --> Result) {
 
     my @rows;
     for @files -> $file {
-        my $text = try { $!sys.read($file) };
-        return self!err('wc', $!.message) unless $text.defined;
-        my Str $t = $text.Str;
-        my Int $l = $t.lines.elems;
-        my Int $w = $t.words.elems;
-        my Int $c = $t.chars;
+        # 1.0.2：改走流式计数 —— wc 只数行/词/字符，读的量与文件多大无关，
+        # 不该像 read() 那样被 1 MiB 的整份大小上限挡住（同 head/tail 的豁免）。
+        my $cnt = try { $!sys.count-text($file) };
+        return self!err('wc', $!.message) unless $cnt.defined;
         my @cols;
-        @cols.push($l) if $lines;
-        @cols.push($w) if $words;
-        @cols.push($c) if $chars;
+        @cols.push($cnt<lines>) if $lines;
+        @cols.push($cnt<words>) if $words;
+        @cols.push($cnt<chars>) if $chars;
         @cols.push($file);
         @rows.push(@cols.join(' '));
     }
@@ -1558,42 +1556,67 @@ method completions(Str $line, Int $pos --> List) {
     # 现在剥掉感叹号（连同其后的空白，原样记在 $bang 里），走同一套
     # argv 补全；返回值是「完整替换行」，所以每处结果都要把 $bang 加回。
     my Str $bang = '';
+    my Str $keep = '';             # 完整行前缀：! + 前面各段 + 分隔符 + 空白
+    my Bool $path-only = False;    # 当前段在重定向目标位，只可能是路径
     if $prefix.starts-with('!') {
         my Str $rest = $prefix.substr(1);
         my Str $lead = $rest ~~ /^(\s+)/ ?? ~$0 !! '';
         $bang = '!' ~ $lead;
-        $prefix = $rest.substr($lead.chars);
+        $rest = $rest.substr($lead.chars);
+        # 1.0.2：按 `|` / `>` / `<` 把光标前的部分切段，只补最后一段；
+        # 前面各段原样保留在 $keep 里。以前这里的 `|<>` 守卫会把整行
+        # 直接判空，于是 0.162 的管道 / 重定向后面按 Tab 毫无反应。
+        my ($head, $seg, $op) = self!bang-split($rest);
+        $keep = $bang ~ $head;
+        $prefix = $seg;
+        $path-only = $op eq '>' || $op eq '<';
         if !$prefix.chars {
             # 只有 `!`：不猜，等用户继续敲。`! `（带空格）则补 PATH 里的
             # 外部程序 —— 这是「下一词是命令」的位置，列文件没有意义
             # （0.161.4：以前这里两种情况都返回空，`! <Tab>` 看起来像坏了）。
-            return () unless $bang.contains(' ');
-            return path-executables().map({ $bang ~ $_ ~ ' ' }).List;
+            return () unless $keep.contains(' ');
+            # 重定向目标位（`! ls > <Tab>`）补路径；管道后补命令名。
+            return $path-only
+                ?? self!path-candidates($keep, '', '', :word).List
+                !! path-executables().map({ $keep ~ $_ ~ ' ' }).List;
         }
     }
 
-    return () if $prefix ~~ /<[$@%&()\[\]{};|<>]>/;
+    # 非 `!` 行保持旧口径：Raku 代码里的标点不该触发文件补全。
+    return () if !$keep.chars && $prefix ~~ /<[$@%&()\[\]{};|<>]>/;
 
     # 命令名补全：还没输入空格，或刚输入 help。
     # 前缀优先（排序不变），零前缀命中时子序列回退（V-282）。
     if $prefix !~~ /\s/ {
+        # 重定向目标位（`! ls >a.t`）只可能是路径，不列 PATH 里的程序名。
+        return self!path-candidates($keep, '', $prefix, :word).List
+            if $path-only;
+        # 1.0.2：首词在引号里（`! "C:\Program Files\...`）也补路径，
+        # 候选要带上收尾引号，否则替换整行后引号不配对。
+        my Str $close = '';
+        my Str $word = $prefix;
+        my Str $c0 = $word.substr(0, 1);
+        if $word.chars && ($c0 eq '"' || $c0 eq q{'} ) {
+            $close = $c0;
+            $word = $word.substr(1);
+        }
         # 0.154.0 / V-358：首词已经是路径形态（`./x`、`../`、
         # `~/`、`dir/`）时，直接按路径补，不拿命令名去模糊匹配 —— 否则
         # `./s<Tab>` 会先跟 `sql`、`stat` 之类较劲，零命中才落回文件。
-        if $prefix.contains('/') || $prefix.contains('\\')
-           || $prefix.starts-with('.') || $prefix.starts-with('~') {
-            return self!path-candidates($bang, '', $prefix, :word).List;
+        if $close.chars || $word.contains('/') || $word.contains('\\')
+           || $word.starts-with('.') || $word.starts-with('~') {
+            return self!path-candidates($keep, $close, $word, :word, :$close).List;
         }
         my @words = COMMANDS.List;
         # 0.103.0：`!` 的首词还包括 PATH 里的外部程序（Grep / 去重后交给
         # fuzzy-words，零命中时的子序列回退同样生效）。
-        @words = (|@words, |path-executables()).unique if $bang.chars;
-        my @hits = fuzzy-words($prefix, @words).map({ $bang ~ $_ ~ ' ' });
+        @words = (|@words, |path-executables()).unique if $keep.chars;
+        my @hits = fuzzy-words($word, @words).map({ $keep ~ $_ ~ ' ' });
         # 当前目录的文件名也进候选表（0.154.0 / V-358）：命令在前、
         # 文件在后，各限 50。只做「命令位零命中才回退」的话，`s<Tab>` 会被
         # `set`/`source`/`store` 吃掉，用户 cd 进项目再敲 `src/` 就永远出不来。
         # 目录读的是当前 cwd，切目录后立刻生效（文件名侧没有任何缓存）。
-        my @files = self!path-candidates($bang, '', $prefix, :word).head(50);
+        my @files = self!path-candidates($keep, '', $word, :word).head(50);
         my @all = (|@hits, |@files).unique;
         return @all.List if @all.elems;
         return ();
@@ -1607,7 +1630,7 @@ method completions(Str $line, Int $pos --> List) {
     if $cmd eq 'help' && $prefix ~~ /^ 'help' \s+ (\S*)$/ {
         my Str $frag = ~$0;
         return COMMANDS.grep({ .starts-with($frag) })
-            .sort.map({ $bang ~ 'help ' ~ $_ ~ ' ' }).List;
+            .sort.map({ $keep ~ 'help ' ~ $_ ~ ' ' }).List;
     }
 
     my Int $start = $prefix.chars;
@@ -1616,17 +1639,29 @@ method completions(Str $line, Int $pos --> List) {
     }
     my Str $before = $prefix.substr(0, $start);
     my Str $frag = $prefix.substr($start);
+    # 1.0.2：引号里的路径（`! cat "t/10<Tab>`）。Session 的字符串补全只认
+    # 单引号，双引号在 `!` 行里以前没有任何候选；这里剥掉开引号扫描，
+    # 命中文件时把收尾引号补回去。
+    my Str $close = '';
+    if $frag.chars {
+        my Str $c0 = $frag.substr(0, 1);
+        if $c0 eq '"' || $c0 eq q{'} {
+            $close = $c0;
+            $before = $before ~ $close;
+            $frag = $frag.substr(1);
+        }
+    }
     return () if $frag.contains('$');
 
     # 0.103.0：`! --tty <Tab>` / `! -t <Tab>` 的第二词也是外部程序名，
     # 不是文件路径；带 / 或 \ 时才当作路径片段交给下面的路径补全。
     # 0.161.4：`$frag` 为空时也要补 —— `! --tty <Tab>` 的下一词是程序名，
     # 以前 `$frag.chars` 的门槛把它挡掉，落到下面的路径补全，列出一堆文件。
-    if $bang.chars && ($cmd eq '--tty' || $cmd eq '-t')
+    if $bang.chars && !$close.chars && ($cmd eq '--tty' || $cmd eq '-t')
        && !$frag.contains('/') && !$frag.contains('\\')
        && !$frag.starts-with('-') {
         return fuzzy-words($frag, path-executables())
-            .map({ $bang ~ $before ~ $_ ~ ' ' }).List;
+            .map({ $keep ~ $before ~ $_ ~ ' ' }).List;
     }
 
     # 0.75.0 / ADR-0012 §2：`-` / `--` 前缀补该命令的选项，别拿去当文件名找。
@@ -1635,12 +1670,54 @@ method completions(Str $line, Int $pos --> List) {
         my @opts = (OPTIONS{$cmd} // []).list;
         @opts.push('--help', '-?');
         return @opts.grep({ .Str.starts-with($frag) }).map(*.Str).sort.unique
-                   .map({ $bang ~ $before ~ $_ ~ ' ' }).List;
+                   .map({ $keep ~ $before ~ $_ ~ ' ' }).List;
     }
 
     # 路径补全只剩一次调用：`. / ..`、`~/`、隐藏文件三条规则都在
     # !path-candidates 里（0.154.0 / V-358）。
-    self!path-candidates($bang, $before, $frag).List;
+    self!path-candidates($keep, $before, $frag, :$close).List;
+}
+
+# 1.0.2：把 `!` 行光标前的部分按 shell 分隔符切段。
+# 返回 (前面各段原文, 当前段, 分隔符)。分隔符 ∈ '' / '|' / '>' / '<'；
+# 重定向（>/<）的分隔符用来判断当前词只可能是路径，管道（|）后则是命令位。
+# 引号内的分隔符不算数（`! echo "a | b"`）。
+method !bang-split(Str $s --> List) {
+    my @c = $s.comb;
+    my Str $quote = '';
+    my Int $head = 0;
+    my Str $op = '';
+    my Int $i = 0;
+    while $i < @c.elems {
+        my Str $ch = @c[$i];
+        if $quote.chars {
+            $quote = '' if $ch eq $quote;
+            $i++;
+            next;
+        }
+        if $ch eq '"' || $ch eq q{'} {
+            $quote = $ch;
+            $i++;
+            next;
+        }
+        if $ch eq '|' || $ch eq '>' || $ch eq '<' {
+            $op = $ch;
+            $i++;
+            # `>>` / `<<` 是同一个运算符，别把第二个当成新的空段
+            $i++ if $op ne '|' && $i < @c.elems && @c[$i] eq $ch;
+            $head = $i;
+            next;
+        }
+        $i++;
+    }
+    my Str $seg = $s.substr($head);
+    # 分隔符后的空白归前段，当前段从第一个非空白字符开始
+    if $seg ~~ /^(\s+)/ {
+        my Int $n = $0.chars;
+        $head += $n;
+        $seg = $seg.substr($n);
+    }
+    ($s.substr(0, $head), $seg, $op)
 }
 
 # 0.156.0 / V-364：给「字符串字面量里的路径」用的公开入口。
@@ -1659,8 +1736,10 @@ method path-completions(Str $frag, Str :$before = '' --> List) {
 #      （不把用户名下的绝对路径吐回输入框）；
 #   3. 只有 base 以 `.` 开头才列隐藏文件，`ls <Tab>` 不该冒出 .hidden。
 # :word 表示命令位（零命令命中时）：文件候选取尾随空格、目录仍取 '/'。
+# :close 是用户已经敲下的开引号（`"` / `'`）：命中文件时把收尾引号补回去，
+# 否则替换整行后引号不配对（`! cat "a.t` → `! cat "a.txt"`）。目录仍只补 '/'。
 method !path-candidates(Str $bang, Str $before, Str $frag,
-                        Bool :$word = False --> List) {
+                        Bool :$word = False, Str :$close = '' --> List) {
     my Str $dir = '';
     my Str $base = $frag;
     if $frag.contains('/') || $frag.contains('\\') {
@@ -1699,7 +1778,7 @@ method !path-candidates(Str $bang, Str $before, Str $frag,
         my Bool $hit = $word ?? $name.lc.starts-with($base.lc)
                               !! $name.starts-with($base);
         next unless $hit;
-        my Str $tail = $c[1] ?? '/' !! ($word ?? ' ' !! '');
+        my Str $tail = $c[1] ?? '/' !! ($close.chars ?? $close !! ($word ?? ' ' !! ''));
         @out.push($bang ~ $before ~ $dir ~ $name ~ $tail);
     }
     @out.sort.List;
