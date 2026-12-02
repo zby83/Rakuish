@@ -48,14 +48,14 @@ git tag --list 'v*'          # v0.80.0 … v0.163.0 / v1.0.0
 
 | 项 | 当前值 |
 |---|---|
-| Windows 测试 | 99 个文件 / 4,737 条断言（t/43 在该平台 skip 12 条，t/56 / t/59 整段 skip；`prove6` 在**去掉 Git `usr/bin` 的 PATH** 上也复跑过，防夹具依赖 Git 自带 exe） |
+| Windows 测试 | 99 个文件 / 4,738 条断言（t/43 在该平台 skip 12 条，t/56 / t/59 整段 skip；`prove6` 在**去掉 Git `usr/bin` 的 PATH** 上也复跑过，防夹具依赖 Git 自带 exe） |
 | Linux 测试 | 与 Windows 同一套断言，但**断言数更少**：平台条件块（`t/02` / `t/10` / `t/43` / `t/56` / `t/59` / `t/71` …）在 Linux 上整段跳过 —— 别再写成一个相同的数字。0.142.0 修掉了 `t/10` 的两条 Linux 红（大小写不敏感断言、`! dir` 假定无 `dir.exe`），**Linux 侧待复测**确认 `not ok` = 0（本机无 Linux 发行版，见下） |
 | `META6.api` | 3 |
 | 模块 provides | 56 |
 | 入口 | `bin/rakuish`（唯一） |
 | 可选依赖 | `DB::DuckDB:ver<1.3.1+>`（依赖 `Alien::Libduckdb:ver<1.2.1+>`）、`DB::SQLite`；`Table.sql` 另需 `Duckula:ver<0.54+>`（它自己要求 `DB::DuckDB:ver<1.4.3+>`） |
 | 核心依赖 | `JSON::Fast`、`Terminal::LineEditor`、`Terminal::API`、`Arrow::IPC`（硬依赖；最低 Rakudo 2025.12） |
-| 最新 tag | `v1.0.0`（首个 API 稳定版：`api = 3` 接口进入 semver 承诺，破坏性改动走 2.0。内容 = 0.163.0 收口 —— `py print(...)` 不再冲掉 JSON 协议、行首全角 `！` 给出改法、`.distignore` 清掉本地脚手架、`META6.json` 补 `raku >=2025.12`；全套件 99 / 4,737） |
+| 最新 tag | `v1.0.0`（首个 API 稳定版：`api = 3` 接口进入 semver 承诺，破坏性改动走 2.0。内容 = 0.163.0 收口 —— `py print(...)` 不再冲掉 JSON 协议、行首全角 `！` 给出改法、`.distignore` 清掉本地脚手架、`META6.json` 补 `raku >=2025.12`；全套件 99 / 4,738） |
 | CI | `tools/ci.sh` 双平台实测；云端配方已端到端复现（`docs/CI.md` §5.1、`.github/workflows/ci.yml`），**Gitee 上仍不会自动触发** |
 
 **安装时如果 precomp 或 `rakuish.exe` 被锁**：先结束残留 `rakuish` / `rakudo`
