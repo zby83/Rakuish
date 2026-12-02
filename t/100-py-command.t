@@ -72,18 +72,32 @@ sub run(Str $line) { $s.eval-line($line) }
 
 # ── 3. 表格（需要 pandas）──────────────────────────────────────────
 my Bool $have-pandas = run('py import pandas as pd').ok;
+
+# 回归（1.0.1）：exec 回退以前吞掉失败 —— `py import 不存在的模块` 会「成功」，
+# 于是下面这种依赖探测全部失真（WSL 上 t/100、t/101 因此变红）。
+{
+    my $missing = run('py import definitely_not_a_module_1_0_1');
+    nok $missing.ok, '导入不存在的模块必须失败（exec 回退不吞错）';
+    like $missing.err, /'ModuleNotFoundError'/, '错误里保留 Python 异常名';
+}
+
 if !$have-pandas {
-    skip '没有 pandas，跳过 --table 部分', 6;
+    skip '没有 pandas，跳过 --table 部分', 8;
 }
 else {
     run('py py_df = pd.DataFrame({"a": [1, 2, 3], "b": ["x", "y", "z"]})');
     my $t = run('py --table py_df[py_df.a > 1]');
     ok $t.ok, 'py --table 成功';
-    is $t.value.rows.elems, 2, '行数对';
-    is $t.value.columns.raku, '("a", "b")', '列名与顺序保留';
-    is $t.value.types<a>, 'int', 'int 回来还是 int（列式 / Arrow 都不降级）';
-    is $t.value.rows[0]<a>, 2, '值对';
-    like $t.out, /'行 × '/, '输出里写明行 / 列';
+    if $t.ok {
+        is $t.value.rows.elems, 2, '行数对';
+        is $t.value.columns.raku, '("a", "b")', '列名与顺序保留';
+        is $t.value.types<a>, 'int', 'int 回来还是 int（列式 / Arrow 都不降级）';
+        is $t.value.rows[0]<a>, 2, '值对';
+        like $t.out, /'行 × '/, '输出里写明行 / 列';
+    }
+    else {
+        skip 'py --table 没成功，跳过值断言', 5;
+    }
 
     my $bad = run('py --table 42');
     nok $bad.ok, '拿不回表格时明确报错（不给半张表）';

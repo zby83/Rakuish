@@ -12,6 +12,34 @@
 > 只保留 `git tag` 与 `git log`，不在此重复誊写——它们由 0.123.0 之前的
 > `docs/AUDIT-FIXES-*.md` 与 `docs/ROADMAP-2026-11-11.md` 覆盖。
 
+## 1.0.1 — 2026-12-02
+
+**WSL 装不上的根因修复**：`zef install .` 在没装 pandas / matplotlib 的机器上
+`Testing [FAIL]`，但失败点看着毫无道理 —— `No such method 'rows' for invocant
+of type 'Mu'`。真正的问题不在 pandas，而在 `py` 的 exec 回退把失败报成了成功。
+
+### 修复
+
+- `py` 命令的默认路径：`eval` 失败且错误里带「语句请用 mode=exec」时，会改走
+  `py-exec` 再试一次；但那条分支以前**无条件**返回 `Result(:ok)`，连
+  `ModuleNotFoundError` 也算成功。于是 `py import pandas as pd` 在没装 pandas
+  的机器上 `ok=True`、`err` 为空 —— 测试里 `run('py import pandas').ok` 这种
+  依赖探测全部失真，不 skip，转而对 `Mu` 调 `.rows` / `.mime` 当场炸。
+  现在 `py-exec` 失败会返回 `:!ok`（错误里保留 Python 的异常名，打印内容并入
+  `err`），依赖探测因此能正确 skip。
+- `t/100-py-command.t`：补两条回归断言 —— `py import 不存在的模块` 必须失败、
+  错误里带 `ModuleNotFoundError`；`py --table` 的值断言收进 `if $t.ok`，失败时
+  `skip` 而不是对 `Mu` 取值。
+- `t/101-charts.t`：`py plt.gcf()` 的值断言同样收进 `if $direct.ok`；两处
+  `skip` 计数按块内实际断言数校正（t/100 6 → 8、t/101 9 → 10）。
+
+### 测试
+
+- 全套件 `prove6 -Ilib t/`：**99 个文件 / 4,740 条断言 / PASS**。
+- WSL（Python 3.15，无 pandas / pyarrow / matplotlib / plotly）：`t/98` 25 条、
+  `t/99`、`t/100` 47 条、`t/101` 全部通过，缺依赖的分支正确 skip。
+- Windows（依赖齐全）：`t/98` 25、`t/99` 35、`t/100` 47、`t/101` 25，全绿。
+
 ## 1.0.0 — 2026-12-02
 
 **1.0 声明**：`api = 3` 的对外接口（模块名、公开方法签名、`!` 命令语义、

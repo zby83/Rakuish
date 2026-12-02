@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.0.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.0.1）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -4413,7 +4413,7 @@ pyarrow 缺失时 `mode` 恒为 `json`（大表慢一点，不报错、不降级
 
 `--table` / `--image` **不回退**。命令表加一行（ADR-0067）：`%( name => 'py', mode => 'argv', arg => 'trim', m => 'cmd-py' )`。
 
-**1.0.0：`print(...)` 走独立通道。** worker 求值期间用 `redirect_stdout` /
+**1.0.1：`print(...)` 走独立通道。** worker 求值期间用 `redirect_stdout` /
 `redirect_stderr` 把打印收进缓冲区，作为 `stdout` / `stderr` 字段随响应回来
 （以前它直接写到协议通道上，应答被冲掉，Raku 侧只看到
 「Python worker 回了非 JSON：hello」）。`!cmd-py` 先显示打印、再显示值；

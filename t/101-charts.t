@@ -46,7 +46,7 @@ my Bool $have-mpl = run('py import matplotlib; matplotlib.use("Agg")').ok
                  && run('py import matplotlib.pyplot as plt').ok;
 
 if !$have-mpl {
-    skip '没有 matplotlib，跳过绘图段', 9;
+    skip '没有 matplotlib，跳过绘图段', 10;
 }
 else {
     my $mk = run('py fig, ax = plt.subplots(figsize=(2,1)); ax.plot([1,2,3],[1,4,9]); ax.set_title("t")');
@@ -54,8 +54,13 @@ else {
 
     my $direct = run('py plt.gcf()');
     ok $direct.ok, 'py plt.gcf() 直接可用（不可 JSON 化 → 自动落到图像）';
-    is $direct.value.mime, 'image/png', '拿回的是 PNG';
-    ok $direct.value.bytes > 1000, "PNG 不是空壳（{$direct.value.bytes} 字节）";
+    if $direct.ok {
+        is $direct.value.mime, 'image/png', '拿回的是 PNG';
+        ok $direct.value.bytes > 1000, "PNG 不是空壳（{$direct.value.bytes} 字节）";
+    }
+    else {
+        skip 'py plt.gcf() 没成功，跳过图像值断言', 2;
+    }
 
     my $flag = run('py --image plt.gcf()');
     ok $flag.ok, 'py --image plt.gcf() 成功';

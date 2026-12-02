@@ -2351,9 +2351,14 @@ method !cmd-py(Str $raw --> Result) {
     my $r = py-eval($body);
     # worker 的提示原文是「语句请用 mode=exec」；匹配整个片段而不是猜措辞。
     if !$r.ok && $r.err.contains('mode=exec') {
-        $r = py-exec($body);
-        my Str $printed = ($r.out // '').Str;
-        return Result.new(:ok, :op<py>, :out($printed.trim-trailing));
+        my $e = py-exec($body);
+        my Str $printed = ($e.out // '').Str;
+        return Result.new(:ok, :op<py>, :out($printed.trim-trailing)) if $e.ok;
+        # 1.0.1：exec 也可能失败（`import 不存在的模块`、运行期异常）。
+        # 以前这里无条件返回 ok —— 于是 `py import pandas as pd` 在没装
+        # pandas 的机器上"成功"了，测试的依赖探测因此全部失真。
+        my Str $err = $printed.chars ?? $printed.trim-trailing ~ "\n" ~ $e.err !! $e.err;
+        return Result.new(:!ok, :code($e.code || 1), :op<py>, :err($err));
     }
     if $r.ok {
         # 0.161.2：以前只塞 :value 不塞 :out，命令层不渲染值 → `py 1 + 1` 静默成功，
