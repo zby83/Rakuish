@@ -207,6 +207,14 @@ ok $lt.get('type').List.grep(* eq 'dir').elems >= 1, 'ls-table 识别目录';
        '│ NULL │ abcde… │', ':null 标记 NULL，:max-col-width 按显示列截断';
     is $n.to-text(:box).lines[3], '│   │ abcdefghij │',
        '不传选项时保持旧行为（空串、不截断）';
+    # 1.2.5 / V-388：表头也一起截断，否则长列名照样撑破终端宽度。
+    my $h = Rakuish::Data::Table.new(
+        :columns(<a verylongcolumnname>),
+        :rows([{ a => 1, verylongcolumnname => 'x' }]),
+        :types({ a => 'int', verylongcolumnname => 'str' }),
+    );
+    is $h.to-text(:box, :max-col-width(8)).lines[1], '│ a │ verylon… │',
+       ':max-col-width 连表头一起截断';
 }
 
 {

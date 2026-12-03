@@ -447,11 +447,40 @@ my constant FRAME-MAX-ROWS = 50;
 my constant FRAME-HEAD-ROWS = 25;
 my constant FRAME-TAIL-ROWS = 25;
 
+# 1.2.5 / V-388：表格必须落在终端宽度里。magnet 链接、长 URL 这类单元格
+# 能有几百列宽，一张 4 列的表就能把屏幕撑爆 —— WSL / Windows Terminal 会
+# 硬折行，边框散架。`:max-col-width` 只截断不补宽，窄列不受影响。
+my constant MIN-COL-WIDTH = 6;
+
+method !fits-width(Str $text --> Bool) {
+    return True unless $.tty && $.width > 0;
+    # 顶框全是宽度 1 的制表符，`.chars` 就是整张表的显示宽度。
+    my $first = $text.lines.head;
+    ($first.defined ?? $first.chars !! 0) <= $.width;
+}
+
+method !col-cap(Int $cols --> Int) {
+    return 0 unless $cols > 0;
+    # 左右边框 2 + 列间分隔 3×(n-1) + 每列左右各 1 个内边距 2n
+    my Int $overhead = 2 + 3 * ($cols - 1) + 2 * $cols;
+    (($.width - $overhead) / $cols).floor max MIN-COL-WIDTH;
+}
+
+method !table-text($t, Int :$cap = 0 --> Str) {
+    my %opts = :box, :shape;
+    if $t.elems > FRAME-MAX-ROWS {
+        %opts<max-rows>  = FRAME-HEAD-ROWS;
+        %opts<tail-rows> = FRAME-TAIL-ROWS;
+    }
+    %opts<max-col-width> = $cap if $cap > 0;
+    $t.to-text(|%opts);
+}
+
 method !render-table-value($v --> Str) {
     if $v ~~ Rakuish::Data::Table {
-        return $v.to-text(:box, :shape) if $v.elems <= FRAME-MAX-ROWS;
-        return $v.to-text(:box, :shape,
-                          :max-rows(FRAME-HEAD-ROWS), :tail-rows(FRAME-TAIL-ROWS));
+        my Str $full = self!table-text($v);
+        return $full if self!fits-width($full);
+        return self!table-text($v, :cap(self!col-cap($v.columns.elems)));
     }
     my Int $total = (try { $v.shape.head.Int }) // 0;
     my Bool $truncated = $total > FRAME-MAX-ROWS;
@@ -461,7 +490,10 @@ method !render-table-value($v --> Str) {
             Rakuish::Data::Duck::table-from-frame($v);
         };
         return self!fmt($v) unless $table.defined;
-        return $table.to-text(:box, :shape);
+        my Str $full = $table.to-text(:box, :shape);
+        return $full if self!fits-width($full);
+        return $table.to-text(:box, :shape,
+                             :max-col-width(self!col-cap($table.columns.elems)));
     }
     # 1.2.4 / V-387：pandas 式「头 + … + 尾」。只显示开头看不出数据长什么
     # 样、结尾对不对；头尾各取 25 行，中间插一行省略，底部用 shape 报总数。
@@ -482,8 +514,11 @@ method !render-table-value($v --> Str) {
         );
         # 合并后的视图只有 51 行（25 + 省略 + 25），shape 必须报**原 Frame**
         # 的总行数，否则 footer 会说谎。
-        return $merged.to-text(:box)
-            ~ "\n({$total} rows × {@cols.elems} cols)";
+        my Str $footer = "\n({$total} rows × {@cols.elems} cols)";
+        my Str $full = $merged.to-text(:box) ~ $footer;
+        return $full if self!fits-width($full);
+        return $merged.to-text(:box, :max-col-width(self!col-cap(@cols.elems)))
+            ~ $footer;
     }
     # Frame 若没有 tail / head，退回 1.2.3 的「只显示前 50 行」。
     my $table = try {
@@ -491,10 +526,12 @@ method !render-table-value($v --> Str) {
         Rakuish::Data::Duck::table-from-frame($v.head(FRAME-MAX-ROWS));
     };
     return self!fmt($v) unless $table.defined;
-    my Str $text = $table.to-text(:box);
-    $text ~= "\n... 共 {$total} 行，只显示前 {FRAME-MAX-ROWS} 行"
-           ~ "\n({$total} rows × {$table.columns.elems} cols)";
-    $text;
+    my Str $suffix = "\n... 共 {$total} 行，只显示前 {FRAME-MAX-ROWS} 行"
+                   ~ "\n({$total} rows × {$table.columns.elems} cols)";
+    my Str $body = $table.to-text(:box);
+    return $body ~ $suffix if self!fits-width($body ~ $suffix);
+    $table.to-text(:box, :max-col-width(self!col-cap($table.columns.elems)))
+        ~ $suffix;
 }
 
 # ── 渲染：值用 .gist（自动截断）+ 输出预算 ───────────────────────

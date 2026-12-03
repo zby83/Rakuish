@@ -553,6 +553,8 @@ method to-text(:$max-rows, Int :$tail-rows, Bool :$index = False, Bool :$dtype =
                 |@all.skip($head-count).List).List;
     }
     if $max-col-width.defined && $max-col-width > 0 {
+        # 表头也截断：只截数据行的话，长列名照样能把表格撑出终端宽度。
+        @heads = @heads.map({ self!clip-line($_.Str, $max-col-width) }).List;
         @all = @all.map(-> $r {
             $r.map({ self!clip-cell($_, $max-col-width) }).List
         }).List;

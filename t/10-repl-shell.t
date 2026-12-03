@@ -342,6 +342,31 @@ is out('echo $ev'), 'hello-var', '带 $var 的 echo 交回 Raku 变量';
 
 }
 
+# ── 超宽表格按终端宽度截断（1.2.5 / V-388）──────────────────────────
+# magnet 链接这类单元格能有几百列宽，一张 4 列的表就把屏幕撑爆，WSL /
+# Windows Terminal 硬折行后边框散架。TTY 下按列均分预算截断。
+{
+    my Str $code = 'use Rakuish::Data::Table; Rakuish::Data::Table.new('
+        ~ ':columns(<id link>), '
+        ~ ':rows([{ id => 1, link => "magnet:?xt=urn:btih:" ~ "A" x 200 }]), '
+        ~ ':types({ id => "int", link => "str" }))';
+
+    my $w = Rakuish::REPL::Session.new;
+    $w.set-tty(True);
+    $w.set-size(:width(70), :height(30));
+    my Str $narrow = $w.render($w.eval-line($code));
+    ok $narrow.lines.map(*.chars).max <= 70,
+       "70 列终端下表格不超宽（最宽 {$narrow.lines.map(*.chars).max}）";
+    ok $narrow.contains('…'), '超长单元格被截断并补省略号';
+    ok $narrow.contains('(1 rows × 2 cols)'), '截断不影响 shape footer';
+
+    # 宽度未知（非 TTY / 管道）时不能悄悄丢数据：原样输出完整表格。
+    my $raw = Rakuish::REPL::Session.new;
+    my Str $full = $raw.render($raw.eval-line($code));
+    ok !$full.contains('…'), '宽度未知时不截断';
+    ok $full.lines.map(*.chars).max > 200, '完整链接原样保留';
+}
+
 # ── `!` 模式的补全（0.102.0）────────────────────────────────────────
 # 以前 Shell.completions 对 `!` 开头直接 return ()，`! cat a.t<Tab>` 无反应。
 {
