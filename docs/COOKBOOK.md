@@ -238,7 +238,7 @@ Out[1] = 10
 | Ctrl-R | 循环搜索历史（首按用当前输入作查询串） |
 | Ctrl-A / Ctrl-E | 行首 / 行尾 |
 | Ctrl-F / → | 接受灰字建议 |
-| ShiftTab | 列出补全候选 |
+| ShiftTab | 打开补全候选菜单（↑↓/Tab 选择、Enter 插入、Esc 取消） |
 | Tab | 补命令、路径、`help <cmd>`；`!` 模式下也补程序和路径 |
 
 `!` 模式下首词也能补：`! gi<Tab>`、`! --tty ra<Tab>`。

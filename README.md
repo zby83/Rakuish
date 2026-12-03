@@ -44,12 +44,12 @@ TTY 后台作业 API 见 [`docs/ADR-0031-job-control-api.md`](docs/ADR-0031-job-
 > **最新复核见 [`docs/AUDIT-2026-11-18.md`](docs/AUDIT-2026-11-18.md)**（真机 + SPEC 审计，0.101.1 / 0.101.2；前次为 [`docs/AUDIT-2026-11-17.md`](docs/AUDIT-2026-11-17.md)），
 > **完整使用手册见 [`docs/MANUAL.md`](docs/MANUAL.md)**；
 > **按场景查用法见 [`docs/COOKBOOK.md`](docs/COOKBOOK.md)**（文件 / 管道 / 数据 / SQL / 脚本 / 会话 / notebook / 插件，含常见坑与速查表）；
-> **完整开发文档见 [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md)**（架构、原理、选型理由、走过的弯路与坑、逐功能实现与使用、开发/测试/发布规范，1.3.1）。
+> **完整开发文档见 [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md)**（架构、原理、选型理由、走过的弯路与坑、逐功能实现与使用、开发/测试/发布规范，1.4.0）。
 
 英文入口见 [`README.en.md`](README.en.md)（安装、快速开始、核心 API、MANUAL 英文目录）；
 逐版本的新增 / 变更 / 修复见 [`CHANGELOG.md`](CHANGELOG.md)。
 
-当前版本：**`1.3.1`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`1.4.0`**（以 `META6.json` 为准，`api = 3`）。
 本地复核：`bash tools/ci.sh`（套件 + 真终端两层，报告 `tmp/ci-report.txt`）；
 云端 CI 自动触发未启用，见 [`docs/CI.md`](docs/CI.md)。
 
@@ -207,9 +207,11 @@ TTY 下使用 `Terminal::LineEditor`：Up/Down 翻历史、Ctrl-R 循环历史�
 `help unicode` 分类看码表、`help unicode <名字>` 查单个符号，完整说明见
 [docs/MANUAL.md](docs/MANUAL.md) 的「Unicode 符号输入」）、
 Ctrl-A/E 行首行尾、`→`/Ctrl-F 接受灰字建议（0.100 起，历史前缀自动建议）、
-ShiftTab 列出补全候选、**Ctrl-C 中断当前输入（0.71 起不再退出会话）**、
-Ctrl-D 退出，Tab 补全命令名、路径和 `help <命令>`（0.100 起前缀零命中时
-子序列回退、未知命令 / 缺失路径 / 括号失配标红）；历史保存在
+ShiftTab 打开补全候选菜单（↑↓/Tab 选择、Enter 插入、Esc 取消）、
+**Ctrl-C 中断当前输入（0.71 起不再退出会话）**、
+Ctrl-D 退出，Tab 补全命令名、路径和 `help <命令>`（单候选直接插入，多候选
+先补公共前缀，再无进展才弹菜单；0.100 起前缀零命中时子序列回退、未知命令 /
+缺失路径 / 括号失配标红）；历史保存在
 `~/.rakuish-history`。管道下仍走普通逐行输入。
 
 严格模式：

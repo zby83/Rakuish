@@ -47,6 +47,15 @@ my Int  $SEARCH-DEPTH = 0;                     # 第几条匹配（1 = 最近）
 my Bool $UNI-MODE      = False;
 my Str  $UNI-SAVED-BUF = '';
 my Int  $UNI-SAVED-POS = 0;
+# 候选菜单状态（V-279；1.4.0 重做为竖排高亮 + 滚动窗口）。
+# MENU-DRAWN 记录屏幕上已画的菜单行数，关闭/重画时靠它把光标移回菜单顶部。
+my Bool $MENU-OPEN   = False;
+my Int  $MENU-DRAWN  = 0;
+my List $MENU-ITEMS  = ().List;    # 原始候选（插入用）
+my List $MENU-LABELS = ().List;    # 显示文本（去尾随空白、去控制字符）
+my Int  $MENU-IDX    = 0;
+my Int  $MENU-OFF    = 0;
+my constant MENU-WIN = 8;          # 窗口最多 8 个候选项（另有 1 行计数）
 
 our sub set-completion-provider(&f --> Nil) is export { &GET-COMPLETIONS = &f }
 our sub set-marks-provider(&f --> Nil)       is export { &GET-MARKS = &f }
@@ -411,48 +420,201 @@ my class HlField is Terminal::LineEditor::ScrollingSingleLineInput::ANSI {
         True
     }
 
-    # ── 候选菜单（V-279）────────────────────────────────────────────
-    # ShiftTab → 把候选分栏打印在输入行下方，重画 prompt + 输入区（新行）。
-    # 走 do-edit 拦截返回整段输出串（edit-* 契约只回 Bool，装不下菜单）。
+    # ── 候选菜单（V-279；1.4.0 竖排高亮 + 滚动窗口）──────────────────
+    # 交互（键位在 decode-keyname / bind-interaction-keys 里）：
+    #   ↑/↓、Tab/ShiftTab 移动高亮（循环）；Enter 插入高亮项并关闭；
+    #   Esc/Ctrl-C 关闭且不改输入；其它按键先关菜单再按原语义执行。
+    # 布局：菜单画在当前输入行位置，输入行重画在菜单下方；重画/关闭时
+    # 先上移 MENU-DRAWN 行再清屏，保证不重复堆叠。每行按终端宽度截断，
+    # 避免折行破坏行数假设（ADR-0034 §2.3 的滚屏错位仍靠窗口封顶缓解）。
     method edit-complete-list(--> True) { True }   # bind-key 的 ^can 探针
 
+    # 单行宽度截断（宽字符按 2 计）
+    method !fit-width(Str $s, Int $w --> Str) {
+        my Str $out = '';
+        my Int $used = 0;
+        for $s.comb -> $ch {
+            my Int $cw = (try { self.char-width($ch) }) // 1;
+            last if $used + $cw > $w;
+            $out ~= $ch;
+            $used += $cw;
+        }
+        $out
+    }
+
+    # 候选归一化：显示文本去掉尾随空白与控制字符（防止文件名里的 ESC
+    # 注入终端），按显示文本去重；同一文本优先保留带尾随空白的原始形态
+    # —— 命令插入需要那个空格。
+    method !menu-normalize(@cands --> List) {
+        my Str @items;
+        my Str @labels;
+        my Int %seen;
+        for @cands -> $c {
+            my Str $raw = $c.Str;
+            my Str $lab = $raw.subst(/ \s+ $/, '').subst(:g, /<:Cc>/, '');
+            next unless $lab.chars;
+            if %seen{$lab}:exists {
+                my Int $i = %seen{$lab};
+                @items[$i] = $raw if $raw.chars > @items[$i].chars;
+            }
+            else {
+                %seen{$lab} = @items.elems;
+                @items.push($raw);
+                @labels.push($lab);
+            }
+        }
+        (@items.List, @labels.List)
+    }
+
+    method !menu-term-width(--> Int) {
+        (self.display-width + self.field-start) max 20
+    }
+
+    # 高亮项始终留在窗口内
+    method !menu-scroll(--> Nil) {
+        my Int $total = $MENU-ITEMS.elems;
+        my Int $win   = MENU-WIN;
+        my Int $max-off = ($total - $win) max 0;
+        $MENU-OFF = $MENU-IDX if $MENU-IDX < $MENU-OFF;
+        $MENU-OFF = $MENU-IDX - $win + 1 if $MENU-IDX >= $MENU-OFF + $win;
+        $MENU-OFF = 0 if $MENU-OFF < 0;
+        $MENU-OFF = $max-off if $MENU-OFF > $max-off;
+        Nil
+    }
+
+    method !menu-lines(--> List) {
+        my Int $total = $MENU-ITEMS.elems;
+        self!menu-scroll;
+        my Int $last = ($MENU-OFF + MENU-WIN) min $total;
+        my Int $term = self!menu-term-width;
+        my Str @lines;
+        for $MENU-OFF ..^ $last -> $i {
+            my Str $lab = self!fit-width($MENU-LABELS[$i], $term - 2);
+            if $i == $MENU-IDX {
+                @lines.push(%CLR<b-cyan> ~ '❯ ' ~ $lab ~ %CLR<reset>);
+            }
+            else {
+                @lines.push('  ' ~ $lab);
+            }
+        }
+        my Str $foot = "  {$MENU-IDX + 1}/{$total}  ↑↓/Tab 选择 · Enter 插入 · Esc 取消";
+        @lines.push(%CLR<gray> ~ self!fit-width($foot, $term) ~ %CLR<reset>);
+        @lines.List
+    }
+
+    # 画菜单 + 重画输入行；$first 为真时菜单直接占据当前输入行。
+    method !menu-paint(Bool :$first! --> Str) {
+        my Int $old = $MENU-DRAWN;
+        my Str @lines = self!menu-lines;
+        my Str $prefix = $first ?? "\r\e[J" !! "\e[{ $old }A\r\e[J";
+        $MENU-DRAWN = @lines.elems;
+        $MENU-OPEN  = True;
+        self.force-pos-to-start;
+        $prefix ~ @lines.join("\r\n") ~ "\r\n" ~ $PROMPT
+                ~ self.refresh-string(True)
+    }
+
+    # 关闭菜单，并把（可能已编辑的）输入行画回菜单原来的位置。
+    method !menu-close-paint(Bool $edited --> Str) {
+        my Int $n = $MENU-DRAWN;
+        $MENU-OPEN  = False;
+        $MENU-DRAWN = 0;
+        my Str $prefix = $n > 0 ?? "\e[{ $n }A\r\e[J" !! "\r\e[J";
+        self.force-pos-to-start;
+        $prefix ~ $PROMPT ~ self.refresh-string($edited)
+    }
+
+    # ShiftTab / Tab 无进展：载入候选并画菜单。
     method complete-list-string(--> Str) {
         return '' if $.mask.defined;
         my Str $buf = $.buffer.contents;
         my Int $pos = $.insert-cursor.pos;
-        # 显示去重按「去掉尾随空格」归一——公共前缀候选（无尾空格）与
-        # 同词候选（有尾空格）在菜单里不该出现两次。provider 异常 → 空菜单。
-        my @cands = (try { GET-COMPLETIONS($buf, $pos).List } // ())
-                       .map(*.Str)
-                       .map({ .subst(/ \s+ $/, '') })
-                       .grep(*.chars).unique.List;
-        return '' unless @cands.elems;
-
-        my &dw = -> Str $s { [+] $s.comb.map({ self.char-width($_) }) };
-        my Int $cols = (self.display-width + self.field-start) max 20;
-        my Int $wid  = @cands.map({ &dw($_) }).max min 40;
-        my Int $per  = ($cols div ($wid + 2)) max 1;
-        my Int $show = $per * 6;                 # 最多 6 行
-        my @visible  = @cands.head($show);
-        my Str @lines;
-        for @visible.rotor($per, :partial) -> @row {
-            @lines.push(@row.map({ $_ ~ ' ' x ($wid - &dw($_)) }).join('  '));
+        my List $cands = (try { GET-COMPLETIONS($buf, $pos).List } // ())
+                            .map(*.Str).grep(*.chars).List;
+        if !$cands.elems {
+            return $MENU-OPEN ?? self!menu-close-paint(False) !! '';
         }
-        my Int $rest = @cands.elems - @visible.elems;
-        @lines.push("…(+$rest)") if $rest > 0;
+        my ($items, $labels) = self!menu-normalize($cands);
+        return '' unless $items.elems;
+        $MENU-ITEMS  = $items;
+        $MENU-LABELS = $labels;
+        $MENU-IDX    = 0;
+        $MENU-OFF    = 0;
+        self!menu-paint(:first(!$MENU-OPEN))
+    }
 
-        # 菜单之后重画 prompt + 输入区：绕开「底部滚屏后存盘光标错位」
-        # （ADR-0034 §2.3），等价 bash/readline 的列表行为。
-        my Str $out = "\r\n" ~ @lines.join("\r\n") ~ "\r\n" ~ $PROMPT;
-        self.force-pos-to-start;
-        $out ~= self.refresh-string(True);
-        $out
+    # 平时 Tab：单候选直接插入；多候选先补最长公共前缀，仍无进展再开菜单。
+    method !smart-complete-string(--> Str) {
+        return '' if $.mask.defined;
+        my Str $buf = $.buffer.contents;
+        my Int $pos = $.insert-cursor.pos;
+        my Str $typed = $buf.substr(0, $pos);
+        my List $cands = (try { GET-COMPLETIONS($buf, $pos).List } // ())
+                            .map(*.Str).grep(*.chars).List;
+        return '' unless $cands.elems;
+
+        my ($items, $labels) = self!menu-normalize($cands);
+        return '' unless $items.elems;
+
+        if $items.elems == 1 {
+            return '' if $items[0] eq $typed;
+            my Bool $edited = $.buffer.replace(0, $pos, $items[0]);
+            return self.refresh-string($edited);
+        }
+        my Str $cp = common-prefix($items);
+        if $cp.chars > $typed.chars {
+            my Bool $edited = $.buffer.replace(0, $pos, $cp);
+            return self.refresh-string($edited);
+        }
+        $MENU-ITEMS  = $items;
+        $MENU-LABELS = $labels;
+        $MENU-IDX    = 0;
+        $MENU-OFF    = 0;
+        self!menu-paint(:first(True))
+    }
+
+    # Enter：插入高亮项并关闭菜单。
+    method !menu-accept-string(--> Str) {
+        return '' unless $MENU-OPEN && $MENU-ITEMS.elems;
+        my Int $idx = $MENU-IDX min ($MENU-ITEMS.elems - 1);
+        my Bool $edited = $.buffer.replace(0, self.insert-cursor.pos,
+                                          $MENU-ITEMS[$idx]);
+        self!menu-close-paint($edited)
     }
 
     # ── do-edit 统一入口：菜单拦截 + 检索态清理 ──────────────────────
     method do-edit($action, $insert?) {
+        if $action eq 'smart-complete' {
+            my Str $pre = $MENU-OPEN ?? self!menu-close-paint(False) !! '';
+            return $pre ~ self!smart-complete-string();
+        }
         if $action eq 'complete-list' {
             return self.complete-list-string();
+        }
+        if $action eq 'menu-next' || $action eq 'menu-prev' {
+            return '' unless $MENU-OPEN && $MENU-ITEMS.elems;
+            my Int $n = $MENU-ITEMS.elems;
+            $MENU-IDX = ($MENU-IDX + ($action eq 'menu-next' ?? 1 !! -1)) % $n;
+            $MENU-IDX += $n if $MENU-IDX < 0;
+            return self!menu-paint(:first(False));
+        }
+        if $action eq 'menu-accept' {
+            return self!menu-accept-string();
+        }
+        if $action eq 'menu-cancel' {
+            return '' unless $MENU-OPEN;
+            return self!menu-close-paint(False);
+        }
+        # 菜单打开时的其它动作（退格、左移、普通字符…）：先关菜单，再按
+        # 原语义执行，保证菜单关闭后按键行为与原来完全一致。
+        if $MENU-OPEN {
+            $SEARCH-ACTIVE = False unless $action eq 'history-search';
+            my Bool $edited = $insert.defined
+                ?? ($action eq 'insert-string'
+                    ?? self.edit-insert-string($insert)
+                    !! self.edit-paste-buffer($insert))
+                !! self."edit-$action"();
+            return self!menu-close-paint($edited);
         }
         # 符号输入（1.2.0 / ADR-0079）：edit-* 只回 Bool，装不下提示行与重画，
         # 所以与候选菜单一样在 do-edit 层拦截、返回整段输出。
@@ -488,6 +650,24 @@ my class InterruptCLIInput is Terminal::LineEditor::CLIInput {
                 'Left', 'Right', 'Home', 'End');
             return 'ignore';
         }
+        # 候选菜单打开时重映射方向键 / Enter / Esc（1.4.0）。可打印字符
+        # 保持 Nil（走插入，do-edit 会先关菜单），其它已定义键照原语义
+        # 交给 do-edit 关菜单后执行。
+        if $MENU-OPEN && $key.defined {
+            my Str $k = $key;
+            return 'menu-accept' if $k eq any('Ctrl-M', 'Ctrl-J', 'KeypadEnter');
+            return 'menu-cancel' if $k eq any('Escape', 'Ctrl-[', 'Ctrl-C');
+            return 'menu-prev'   if $k eq any('CursorUp', 'Ctrl-P', 'ShiftTab');
+            return 'menu-next'   if $k eq any('CursorDown', 'Ctrl-N',
+                                              'Ctrl-I', 'KeypadTab');
+            # 这些动作由 read-input 直接处理、不经过 do-edit：菜单开着时
+            # 先收敛成「关闭」，避免屏幕上的菜单块变成孤儿。
+            my Str $act = $.keymap{$k} // '';
+            return 'menu-cancel' if $act eq any(<finish abort-input abort-or-delete
+                history-start history-end history-prev history-next
+                suspend literal-next paste-start complete>);
+            return $k;
+        }
         $!interrupted = True if $key.defined && $key eq 'Ctrl-C';
         $key
     }
@@ -502,6 +682,10 @@ my class InterruptCLIInput is Terminal::LineEditor::CLIInput {
     method prompt(Str:D $prompt = '', Str :$mask --> Str) {
         $!interrupted = False;
         $UNI-MODE = False;   # 新的一行：符号输入态不跨行（1.2.0 / ADR-0079）
+        # 新的一行：菜单态不跨行（1.4.0）
+        $MENU-OPEN = False; $MENU-DRAWN = 0;
+        $MENU-ITEMS = ().List; $MENU-LABELS = ().List;
+        $MENU-IDX = 0; $MENU-OFF = 0;
         # 菜单重画要用 prompt（ADR-0034 §2.3）；密码行不记，菜单也不该出现。
         $PROMPT = $prompt unless $mask.defined;
         my $in = callsame();
@@ -517,6 +701,7 @@ my class InterruptCLIInput is Terminal::LineEditor::CLIInput {
     method special-actions() {
         my %s = callsame().keys.map({ $_ => True });
         %s<complete-list> = True;
+        %s{$_} = True for <smart-complete menu-prev menu-next menu-accept menu-cancel>;
         set(%s.keys)
     }
 }
@@ -571,6 +756,16 @@ my class ViCLIInput is InterruptCLIInput {
     method decode-keyname($input) {
         # 符号输入模式优先于模态：`\名字` 期间不能被 normal 模式抢走按键。
         return callsame() if $UNI-MODE;
+        # 菜单打开时方向键 / Enter / Esc 归菜单；normal 模式的可打印字符
+        # 仍按 vi 命令处理（do-edit 会先关菜单再执行），其余交给基类映射。
+        if $MENU-OPEN {
+            if vi-state().mode ne 'insert' && $input ~~ Str
+               && $input.chars == 1 && $input.ord >= 32 && $input.ord < 127 {
+                vi-state().pending-d = False if $input ne 'd';
+                return 'vi-' ~ $input;
+            }
+            return callsame();
+        }
         return 'Escape' if $input ~~ Str && $input.chars == 1 && $input.ord == 27;
         if vi-state().mode ne 'insert' && $input ~~ Str
            && $input.chars == 1 && $input.ord >= 32 && $input.ord < 127 {
@@ -673,6 +868,13 @@ sub bind-interaction-keys($cli --> Int) is export {
         'Alt-CursorRight'  => 'accept-suggestion-word',   # V-283 逐词接受
         'Ctrl-R'           => 'history-search',
         'ShiftTab'         => 'complete-list',
+        # 1.4.0：Tab 两段式补全 + 菜单导航（菜单打开时 decode-keyname 会把
+        # 真实按键改写成下面这些「伪键名」，所以伪键名自身也要绑上动作）。
+        'Ctrl-I'           => 'smart-complete',
+        'menu-prev'        => 'menu-prev',
+        'menu-next'        => 'menu-next',
+        'menu-accept'      => 'menu-accept',
+        'menu-cancel'      => 'menu-cancel',
     );
     for %binds.kv -> $k, $v {
         try { $cli.bind-key($k, $v); $n++ }
@@ -698,6 +900,9 @@ sub bind-interaction-keys($cli --> Int) is export {
 sub make-cli(Str :$style = 'emacs', Str :$start-mode = 'insert',
              :&get-completions, :&get-marks --> Any) is export {
     $UNI-MODE = False;   # 新建编辑器时清掉上一条残留（1.2.0 / ADR-0079）
+    $MENU-OPEN = False; $MENU-DRAWN = 0;   # 菜单态同样不跨编辑器（1.4.0）
+    $MENU-ITEMS = ().List; $MENU-LABELS = ().List;
+    $MENU-IDX = 0; $MENU-OFF = 0;
     vi-state().start-mode = $start-mode.lc eq 'normal' ?? 'normal' !! 'insert';
     vi-state().set-mode(vi-state().start-mode);
 

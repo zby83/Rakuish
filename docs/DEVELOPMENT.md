@@ -685,7 +685,7 @@ store -f other.json $x
 | `In[`/`Out[` 补全 | 输入到括号内 | `in-out-completions` |
 | 名字判定 | `foo?` | `REPL::Introspect`，引擎侧判定消除 listop 误标 |
 | 灰字建议 | 自动 | 历史优先 + 补全候选缓存；`Alt-→` 逐词接受 |
-| 候选菜单 | 多次 Tab / ShiftTab | 打印菜单后重画 prompt（不拥有输入循环，见 ADR-0036） |
+| 候选菜单 | ShiftTab / Tab 无进展 | 原位竖排菜单：8 行滚动窗口、`n/total` 计数、↑↓/Tab 选择、Enter 插入、Esc 取消；不拥有输入循环（见 ADR-0036） |
 | 历史检索 | Ctrl-R | 鱼式循环检索；ESC 退出 |
 | 符号输入 | Ctrl-X，名字 + Enter/Tab | `REPL::UnicodeInput` 符号表；`decode-keyname` 改写接受/取消键，`do-edit` 拦截提示与重画 |
 | Vi/Helix | `config set edit-mode vi\|helix\|emacs`；`vi-start insert\|normal` | `REPL::Keymap` 绑定；模式状态由前端维护 |
