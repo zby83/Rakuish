@@ -12,6 +12,52 @@
 > 只保留 `git tag` 与 `git log`，不在此重复誊写——它们由 0.123.0 之前的
 > `docs/AUDIT-FIXES-*.md` 与 `docs/ROADMAP-2026-11-11.md` 覆盖。
 
+## 1.3.0 — 2026-12-03
+
+直接运行脚本不再伪装成 REPL 格：`rakuish run <脚本> [参数...]`（CLI 与 REPL
+同款）把脚本交给**独立 `raku` 子进程**执行，由 Rakudo mainline 负责语言版本、
+`=finish`、`$*PROGRAM`、`MAIN`、`exit` 与退出码。**无 API 破坏性变化。**
+
+### 新增
+
+- **`rakuish run <脚本>`**：`bin/rakuish` 在 `require Rakuish::CLI` **之前**
+  拦截 `run` / `-r` / 裸脚本参数，只加载轻量执行器，不装载 Session / Kernel / 前端；
+  `rakuish <脚本>` 是等价简写，`-r` 是 `run` 的别名。缺文件、非脚本、
+  结构未闭合时 rc 2 并说明原因。
+- **`Rakuish::Script`**：统一执行器（`lib/Rakuish/Script.rakumod`）。
+  `command()` 拼 `raku -I<lib> -M Rakuish::DSL <脚本>`，`precheck()` 做存在性 /
+  扩展名 / 未闭合结构检查，`exec-inherit()` 用真句柄继承 stdio 并返回退出码，
+  `capture()` 并行收取 stdout/stderr 供会话内回显。
+- **REPL `run` 命令**：会话命令表第 24 项，`run <脚本> [参数...]`，结果以
+  `Rakuish::Result` 回显，不污染当前格状态。
+- **REPL `run(...)` 函数**：仅在「首个参数是存在的 Raku 脚本且无命名参数」时
+  走脚本模式，其余情形委派 `CORE::<&run>`，`run 'cmd', 'arg'` 的老用法不变。
+
+### 变更
+
+- **脚本语义回归原生**：`use v6`、`=finish`、`$*PROGRAM` 为 `IO::Path`、
+  `MAIN` 分派、`exit` / 退出码 / 信号全部由 Rakudo 处理，不再在 `do { }` 里
+  被当 REPL 格求值。
+- **DSL 的 `session()` 懒绑定**：无 `$*RAKUISH-SYS` 时才建默认 `Sys`，脚本
+  子进程只为用到它的调用付初始化成本。
+- **CLI 的 `default` 分支改为脚本模式**：`-` 开头仍是未知选项（rc 2），
+  其余一律按脚本执行（原先走 Session + Kernel 的 EVAL）。
+
+### 测试
+
+- 新增 `t/105-run-mode.t`（**44 断言**）：CLI 显式 / `-r` 别名 / 裸脚本、
+  `use v6` / `=finish` / `$*PROGRAM` IO::Path / DSL `pwd` / 参数透传、
+  缺文件与裸 `run` 的 rc 2、未闭合结构 rc 2、`MAIN` 退出码、bin 分流顺序
+  与 `-r` 识别、REPL `run` 命令与 `run(...)` 函数、`CORE` 内建委派、
+  Shell 用法 / 补全 / 命令组。
+- `t/91` 命令表 23 → 24（`source` 后加 `run`）；`t/35` / `t/40` 的
+  `make-kernel` 计数随脚本路径移出而更新；`t/51` 补 `Rakuish::Script` provides。
+  全量套件 **101 文件 / 4,982 断言**。
+
+### 文档
+
+- 版本号与测试基线同步到 `1.3.0`；CLI 帮助新增 `rakuish run` 与裸脚本用法。
+
 ## 1.2.9 — 2026-12-03
 
 宽表渲染与 DuckDB 对齐：列太多时不再把每列压成 `08424…`，而是保留放得下的

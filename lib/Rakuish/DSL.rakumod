@@ -37,9 +37,10 @@ our sub session(--> Rakuish::Sys) is export {
     # Session 求值时会绑定动态 $*RAKUISH-SYS；脚本/裸用时回退到 bind-session。
     my $s = $*RAKUISH-SYS // $SESSION;
     return $s if $s.defined;
-    X::Rakuish::Unsupported.new(
-        :detail('DSL 尚未绑定 Sys：先 bind-session($sys)，或用 Rakuish::REPL::Session 启动')
-    ).throw
+    # 1.3.0：`raku -M Rakuish::DSL 脚本` 没有 Session 绑定。给一个以当前
+    # 目录为 cwd / root 的默认 Sys，短命令（pwd / read / open-data …）才能
+    # 直接用；要别的 root 仍然可以显式 bind-session($sys)。
+    $SESSION = Rakuish::Sys.new;
 }
 
 our sub commands(--> CommandRegistry) is export {

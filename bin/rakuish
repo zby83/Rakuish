@@ -4,7 +4,9 @@
 # 用法：
 #   raku bin/rakuish                    REPL（TTY 带提示符；管道则逐行求值）
 #   raku bin/rakuish -e '1 + 1'        求值一段 Raku 后退出
-#   raku bin/rakuish foo.raku [args]   跑 Raku 脚本（预加载 DSL）
+#   raku bin/rakuish run foo.raku [args]  跑 Raku 脚本（预加载 DSL）
+#   raku bin/rakuish -r foo.raku [args]   同上（-r 是 run 的别名）
+#   raku bin/rakuish foo.raku [args]   同上（run / -r 可省略）
 #   raku bin/rakuish --help | --version
 #
 # 0.106.1：入口只做两件事 —— 加 lib 路径、调 Rakuish::CLI.run()。
@@ -17,7 +19,7 @@ use lib $?FILE.IO.parent.parent.add('lib');
 # `--version` 只读 META6.json，不必加载 CLI（0.106.1：1.2s → ~0.3s）。
 if @*ARGS.elems && (@*ARGS[0] eq '--version' || @*ARGS[0] eq '-V') {
     my $meta = $?FILE.IO.parent.parent.add('META6.json');
-    my Str $v = '1.2.9';
+    my Str $v = '1.3.0';
     if $meta.e {
         my $t = try { $meta.slurp };
         $v = $0.Str
@@ -25,6 +27,37 @@ if @*ARGS.elems && (@*ARGS[0] eq '--version' || @*ARGS[0] eq '-V') {
     }
     say "rakuish $v";
     exit 0;
+}
+
+# 1.3.0：脚本模式在 require CLI **之前**分流。普通脚本不需要 Session /
+# Kernel / 前端，也不需要当 REPL 格执行 —— 直接交给
+# `raku -I<lib> -M Rakuish::DSL 脚本`，`use v6` / `=finish` / MAIN 分派 /
+# exit 与退出码都保持 Rakudo mainline 语义。
+#   rakuish run <脚本> [参数...]
+#   rakuish -r  <脚本> [参数...]   （-r 是 run 的别名）
+#   rakuish <脚本> [参数...]
+if @*ARGS.elems {
+    my Bool $explicit-run = @*ARGS[0] eq 'run' || @*ARGS[0] eq '-r';
+    my @rest = $explicit-run ?? @*ARGS.skip(1).List !! @*ARGS;
+    my Bool $script = @rest.elems > 0 && !@rest[0].starts-with('-');
+    if $explicit-run || $script {
+        require Rakuish::Script;
+        unless @rest.elems {
+            $*ERR.say: 'rakuish: run 需要一个脚本路径（用法: rakuish run <脚本> [参数...]）';
+            exit 2;
+        }
+        if @rest[0].starts-with('-') {
+            $*ERR.say: 'rakuish: run 的用法是 rakuish run <脚本> [参数...]';
+            exit 2;
+        }
+        my Str $file = @rest[0];
+        my ($ok, Str $msg) = Rakuish::Script::precheck($file);
+        unless $ok {
+            $*ERR.say: "rakuish: {$msg}";
+            exit 2;
+        }
+        exit Rakuish::Script::exec-inherit($file, |@rest.skip(1));
+    }
 }
 
 require Rakuish::CLI;

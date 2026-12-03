@@ -46,11 +46,11 @@ my Str @modes   = @chunks.map({ field($_, 'mode') });
 my Str @args    = @chunks.map({ field($_, 'arg') });
 my Str @methods = @chunks.map({ field($_, 'm') });
 
-is @chunks.elems, 23, '命令表有 23 项';
+is @chunks.elems, 24, '命令表有 24 项（1.3.0 加了 run）';
 is @names.unique.elems, @names.elems, '命令表里没有重名（重名会让后一项永远不可达）';
 
 my Str @want = <history perf tb errors log audit hint plugin describe who whos rerun
-                recall source paste store cells alias unalias config hook explore py>;
+                recall source run paste store cells alias unalias config hook explore py>;
 is @names.join(' '), @want.join(' '), '表项的名字与顺序与旧 if 链完全一致（行为不变的前提）';
 
 for @chunks.kv -> $i, $c {
@@ -115,6 +115,7 @@ my %fresh = (
     rerun    => 'rerun',
     recall   => 'recall 1',
     source   => 'source definitely-no-such-file-xyz.raku',
+    run      => 'run definitely-no-such-file-xyz.raku',
     paste    => 'paste --help',
     store    => 'store -l',
     cells    => 'cells',
@@ -130,7 +131,7 @@ my %op-for = (
     history => 'history', perf => 'perf', tb => 'tb', debug => 'tb', backtrace => 'tb',
     errors => 'errors', log => 'log', audit => 'audit', hint => 'hint', plugin => 'plugin',
     describe => 'describe', who => 'who', whos => 'who', rerun => 'rerun', recall => 'recall',
-    source => 'source', paste => 'paste', store => 'store', cells => 'cells',
+    source => 'source', run => 'run', paste => 'paste', store => 'store', cells => 'cells',
     alias => 'alias', unalias => 'unalias', config => 'config', hook => 'hook', explore => 'explore',
     # py 只在有 Python 3 的机器上才有 op；没有时它的 op 仍是 py（用法 / 报错也是 Result）
     py => 'py',

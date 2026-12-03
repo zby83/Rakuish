@@ -64,7 +64,7 @@ sub arm-linger-guard(--> Nil) {
     Nil
 }
 
-my constant FALLBACK_VERSION = '1.2.9';   # 与 META6.json 同步（t/51 守护）
+my constant FALLBACK_VERSION = '1.3.0';   # 与 META6.json 同步（t/51 守护）
 
 # 0.80.0：**默认开启**的统一审计。落盘路径按
 #   RAKUISH_AUDIT 环境变量 → $*HOME/.rakuish/audit.jsonl → 纯内存（都不可用时）
@@ -137,12 +137,14 @@ sub help-text(--> Str) {
       who / history           本会话声明了哪些名字 / 之前敲过什么
       tb / errors             上一次异常的回溯 / 本会话的错误清单
       store / cells           跨会话变量库 / 本会话每一格的记录（--text 可重放）
-      rakuish foo.raku        跑脚本：同一个 Session、同样预加载 DSL
+      rakuish run foo.raku    跑脚本：独立编译单元，预加载 DSL，参数原样进 @*ARGS
 
     用法
       rakuish                       启动 REPL
       rakuish -e '1 + 1'            求值一段 Raku 后退出
-      rakuish foo.raku [args...]    跑 Raku 脚本（已预加载 DSL）
+      rakuish run foo.raku [args...] 跑 Raku 脚本（已预加载 DSL；use v6 / =finish / MAIN 都可用）
+      rakuish -r foo.raku [args...] 同上（-r 是 run 的别名）
+      rakuish foo.raku [args...]    同上（run / -r 可省略）
       rakuish --help / --version    本说明 / 版本号
 
     输入（只有两类）
@@ -175,7 +177,7 @@ sub help-text(--> Str) {
       每次操作一条结构化记录：origin / kind / action / ok / code / 耗时
       源码只记指纹与字节数，不记源码文本、token、文件内容、SQL 全文
       默认落盘 $*HOME/.rakuish/audit.jsonl（10k 条 / 10MB 轮转）
-      覆盖 REPL、-e、脚本、失败格、被策略拒绝的请求
+      覆盖 REPL、-e、失败格、被策略拒绝的请求（脚本模式是独立子进程，不记）
       RAKUISH_AUDIT=PATH 改路径 · RAKUISH_NO_AUDIT=1 关闭
       `log` 命令是人类可读的会话抄本，与这份审计互不影响
 
@@ -321,6 +323,27 @@ END {
 }
 
 
+# 1.3.0：脚本统一走 Rakuish::Script（独立 `raku -M Rakuish::DSL` 子进程）。
+# 不装载 Session / Kernel / 前端，也不把脚本当 REPL 格 EVAL。
+sub run-script(@rest --> Nil) {
+    unless @rest.elems {
+        $*ERR.say: 'rakuish: run 需要一个脚本路径（用法: rakuish run <脚本> [参数...]）';
+        exit 2;
+    }
+    require ::("Rakuish")::Script;
+    my Str $file = @rest[0].Str;
+    if $file.starts-with('-') {
+        $*ERR.say: 'rakuish: run 的用法是 rakuish run <脚本> [参数...]';
+        exit 2;
+    }
+    my ($ok, Str $msg) = ::("Rakuish")::Script::precheck($file);
+    unless $ok {
+        $*ERR.say: "rakuish: {$msg}";
+        exit 2;
+    }
+    exit ::("Rakuish")::Script::exec-inherit($file, |@rest.skip(1));
+}
+
 our sub run(--> Nil) {
     my @a = @*ARGS;
 
@@ -370,57 +393,18 @@ if @a.elems {
             }
             exit($r.ok ?? 0 !! 1);
         }
+        when 'run' | '-r' {
+            # 1.3.0：`rakuish run <脚本> [参数...]`，`-r` 是别名。bin/rakuish
+            # 已拦截这条路径（不装载 CLI）；这里保留同义分支，供进程内直接调 CLI.run。
+            run-script(@a.skip(1).List);
+        }
         default {
             if @a[0].starts-with('-') {
                 $*ERR.say: "rakuish: 未知选项 {@a[0]}（用 --help 查看用法）";
                 exit 2;
             }
-            # 脚本就是 Raku 脚本：整份源码作为一个 cell 求值，
-            # 与 REPL 共用同一套词法环境（sys / repl / registry + DSL），
-            # 不另建解释器、不解析 shebang、不模拟 %magic。
-            my $file = @a[0].IO;
-            unless $file.e {
-                $*ERR.say: "rakuish: 找不到脚本 {@a[0]}";
-                exit 2;
-            }
-            @*ARGS = @a.skip(1);
-            # 0.118.0 / V-311：`$*PROGRAM` / `$*PROGRAM-NAME` 指向脚本本身
-            # （独立 `raku 文件` 也是这样）。用**绝对路径**有两个理由：
-            #   · Rakudo 2026.11 的默认 USAGE 生成器在程序名没有目录成分时
-            #     会在 `strip_path_prefix` 里炸掉（rindex null），绝对路径绕开；
-            #   · 脚本里 `$*PROGRAM.parent` / `.basename` 之类不随 cwd 漂移。
-            my Str $script-src = try { $file.slurp } // '';
-            my $*PROGRAM = $file.absolute;
-            my $*PROGRAM-NAME = $file.absolute.Str;
-            setup-console();
-            require ::("Rakuish")::REPL::Session;
-            require Rakuish::REPL::Chrome;
-            require Rakuish::Sys::Term;
-            my $sess = ::("Rakuish")::REPL::Session.new(
-                :color(color-mode('auto',
-                    :tty(stdout-is-console()))));
-            # 0.90.0：stdout 是终端时 `!` 边跑边出；管道 / 测试保持「收完再出」，
-            # 免得把 `Result.out` 契约和断言一起改掉。
-            $sess.set-stream-out(stdout-is-console());
-            # 0.118.0 / V-311：脚本直接写 stdout（不进 Out 缓冲）——
-            # 脚本里 `exit` 时已经打印的内容才不会丢。
-            $sess.set-code-stream(True);
-            run-start-hooks($sess);
-            my $kernel = make-kernel($sess, shared-audit());
-            # 0.118.0：`kind<script>` 让 Session 走「一次性程序」路径 ——
-            # 整份源码一次求值，并把 `&MAIN` 交给 Rakudo 的 RUN-MAIN 做
-            # 参数解析 / 类型强转 / multi 分派 / USAGE（V-311）。
-            my $r = $kernel.execute(
-                make-request($script-src, :origin<script>, :kind<script>));
-            if $r.op eq 'more' {
-                $*ERR.say: "rakuish: 脚本 {@a[0]} 存在未闭合结构，拒绝静默不执行";
-                exit 2;
-            }
-            # 脚本模式不打印 Out[n]（那是 REPL 的格子标签）：
-            # stdout 原样透传，stderr 原样透传，值不另作展示。
-            print $r.out if $r.out.chars;
-            $*ERR.print($r.err) if $r.err.chars;
-            exit($r.ok ?? 0 !! 1);
+            # 1.3.0：脚本是独立编译单元，不再当 REPL 格 EVAL。
+            run-script(@a);
         }
     }
 }

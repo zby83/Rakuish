@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**1.2.9**（API v3）
+适用版本：**1.3.0**（API v3）
 
 本文是使用手册；按场景查具体写法见 [`COOKBOOK.md`](COOKBOOK.md)（每个配方都是
 「场景 → 代码 → 关键点 / 坑」），规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
@@ -67,7 +67,9 @@ Windows 上若 `rakuish.exe` / precomp 文件被残留 `raku` 进程占用，先
 |---|---|
 | `rakuish` | 交互 REPL；TTY 有提示符，管道下逐行求值 |
 | `rakuish -e '1 + 1'` | 求值一段 Raku，打印结果后退出 |
-| `rakuish script.raku a b` | 把整份源码当一个 cell 跑；参数进 `@*ARGS` |
+| `rakuish run script.raku a b` | **run 模式**：独立 `raku` 子进程执行脚本；参数进 `@*ARGS` |
+| `rakuish -r script.raku a b` | 同上（`-r` 是 `run` 的别名） |
+| `rakuish script.raku a b` | 等价简写（裸脚本也走 run 模式） |
 | `rakuish --help` | 启动参数帮助 |
 | `rakuish --version` | 版本 |
 | `rakuish-notebook` | notebook 前端的协议入口（一行一 JSON，0.109） |
@@ -950,8 +952,22 @@ source tool.raku 世界       # 带参数跑；文件有 sub MAIN 时按位置�
   返回），不会把引擎杀掉重来。
 - **边界**：`source` 里的 `sub MAIN` 只按**位置参数**调用；会话里不做完整的
   RUN-MAIN 分派，因为 Rakudo 的用法错误分支会直接 `exit 2` —— 那会把引擎
-  带走。需要命名参数 / 类型转换 / 多候选分派时，用 `rakuish 文件 参数`
-  （0.118 起脚本模式有完整 MAIN 分派），或在会话里手动 `MAIN(...)`。
+  带走。需要命名参数 / 类型转换 / 多候选分派时，用 `rakuish run 文件 参数`
+  （1.3.0 起脚本由独立 `raku` 子进程执行，有完整 MAIN 分派），或在会话里手动 `MAIN(...)`。
+
+### 在会话里跑脚本：`run`（1.3.0）
+
+`run 文件 [参数...]` 与 CLI 的 `rakuish run 文件` 同义：把脚本交给**独立
+`raku` 子进程**执行，`use v6`、`=finish`、`$*PROGRAM`、`MAIN`、`exit` / 退出码
+都由 Rakudo 原样处理，不污染当前会话的变量与格状态。输出以 `Rakuish::Result`
+回显（批量收完再显示，交互式脚本的实时提示不会即时出现）。
+
+```
+run tool.raku 世界          # 一次性执行；sub MAIN 按完整语义分派
+run('tool.raku', '世界')    # 函数形态；第一个参数是存在的脚本时才走 run 模式
+```
+
+`run(...)` 其余情形仍委派内建 `run`（`run 'ls', '-l'` 照旧返回 `Proc`）。
 
 ### 块输入：`paste`（0.138 / V-342）
 

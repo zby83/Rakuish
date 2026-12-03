@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.2.9）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.3.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -4732,6 +4732,27 @@ V-177 / V-178 一脉）。此前整份 `read()` 撞 1 MiB 上限直接报「读�
   因此 `help version`、Tab 补全、`help` 索引自动同步。
 - 测试：`t/37-command-table.t` 断言名单 / 用法 / 补全，且输出与
   `META6.json` 的 version 一致。
+
+## 3.107 run 模式：脚本交给独立 raku 子进程（V-390，1.3.0）
+
+**V-390**：非 REPL 执行 Raku 脚本走 **run 模式**，不再把整份源码当 REPL 格在
+`do { }` 里 EVAL：
+
+- **CLI**：`rakuish run <脚本> [参数...]`，`-r` 是同义别名，裸
+  `rakuish <脚本> [参数...]` 等价。`bin/rakuish` 在 `require Rakuish::CLI`
+  **之前**分流，只加载 `Rakuish::Script`，不装载 Session / Kernel / 前端。
+- **执行**：`raku -I<lib> -M Rakuish::DSL <脚本> [参数...]` 独立子进程，
+  stdio 用真句柄继承并返回其退出码。`use v6`、`=finish`、`$*PROGRAM`
+  （`IO::Path`）、`MAIN` 分派、`exit` / 信号全部由 Rakudo 处理。
+- **预检**：文件不存在 / 不是脚本 / 结构未闭合（`is-incomplete`）时 rc 2，
+  打印原因，不静默不执行。
+- **REPL**：会话命令 `run <脚本> [参数...]`（命令表第 24 项，结果以
+  `Rakuish::Result` 回显）；函数 `run(...)` 仅在首个参数是存在的 Raku 脚本
+  且无命名参数时走脚本模式，其余委派 `CORE::<&run>`。
+- **DSL**：`session()` 在无 `$*RAKUISH-SYS` 时才建默认 `Sys`，脚本子进程只为
+  实际调用付初始化成本。
+- 测试：`t/105-run-mode.t`（CLI / REPL / 函数 / 静态分流顺序）、`t/91` 命令表
+  24 项、`t/35` / `t/40` 的 `make-kernel` 计数、`t/51` provides。
 
 ## 4. Sys API（V-20x）
 

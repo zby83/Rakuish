@@ -65,7 +65,7 @@ my constant COMMAND-GROUPS = %(
     # 会话级命令：在 Session.eval-line 的早返回分支里处理，不经过 Shell 分发
     session => <
         history set alias unalias config hook explore perf hint plugin log audit describe
-        who whos rerun source cells paste store tb debug backtrace errors recall
+        who whos rerun source run cells paste store tb debug backtrace errors recall
     >,
     # 只有 Raku 侧 API、没有同名文本命令的名字；列进 help 供发现
     # 0.97.3：补登记后来新增、此前只在 DSL 里导出导致 help 查不到 / Tab 补不出
@@ -842,6 +842,16 @@ method usage(Str $cmd --> Str) {
           参数进 @*ARGS；给了参数且文件里有 sub MAIN 时会调用它
           脚本内部的行不占 Out[n] / history；错误按 文件:行 报出
         SRCUSE
+        }
+        when 'run' { q:to/RUNUSE/
+        用法: run <脚本> [参数...]
+          把脚本当独立 Raku 程序在子进程里执行（预加载 DSL），输出回显在会话中
+          与 `rakuish run <脚本>` 相同：use v6 / =finish / $*PROGRAM / MAIN 都是
+          真脚本语义；参数进 @*ARGS
+          与 source 的分工：source 在**当前会话**里执行、共享变量；run 是干净
+          的独立进程，脚本内部状态不回灌会话
+          函数形态：run('x.raku', 'arg')；其它参数形态仍交给内建 run
+        RUNUSE
         }
         when 'cells' { q:to/CELLUSE/
         用法: cells [--json|--text] [<文件|->]

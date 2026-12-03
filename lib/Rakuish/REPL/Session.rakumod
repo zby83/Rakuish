@@ -58,6 +58,7 @@ use Rakuish::REPL::Complete;      # 公共前缀 / suggest-suffix（0.100.0 / AD
 use Rakuish::REPL::Methods;       # 0.107.0：`$obj.` / `Type::Name.` 的方法名补全
 use Rakuish::Incomplete;          # 纯 Raku 多行续行，设计 §5.1 允许复用
 use Rakuish::Audit;               # 0.84：快照路径用同一个 FNV 指纹
+use Rakuish::Script;              # 1.3.0：run 命令（独立 raku 子进程 + DSL）
 use Rakuish::Snapshot;            # 0.84：会话快照（ADR-0022）
 use Rakuish::Store;               # 0.139：跨会话变量库（ADR-0053）
 use JSON::Fast;
@@ -1199,6 +1200,36 @@ method !eval-raku(Str $src --> Result) {
         ~ (@prelude.elems ?? "\n" !! '')
         ~ $cell-code;
 
+    # 0.136.1 / V-340 + 1.3.0：EVAL 前注入的「stdin / run」prelude。放在
+    # CATCH 之前声明，错误位置换算才能把这几行一起减掉（否则报错行号会
+    # 整体偏移 prelude 的行数）。
+    my Str $stdin-pre = do {
+        my Str $pre = '';
+        if self.input-handler.defined {
+            $pre ~= q:to/EIN/;
+            temp $*IN = _RakuishIn.new(
+                :h(-> Str $p = '' { repl.input-handler.($p) // '' })
+            );
+            my sub prompt(Str $msg = '') { $*IN.prompt($msg) };
+            EIN
+        }
+        # 1.3.0：脚本模式的函数形态。`run('x.raku')` 与 REPL 的 `run x.raku`
+        # 命令同义；其余调用（外部进程）原样交给内建 `run`，不抢语义。
+        # 判定条件与内建 run 的「第一个参数是命令」保持一致：只有确实存在
+        # 的 Raku 脚本文件才走脚本模式，且不允许带命名参数。
+        $pre ~ q:to/EIN/;
+        my sub run(*@args, *%opts) {
+            my Bool $script = !%opts && @args.elems > 0
+                && @args[0] ~~ Str
+                && @args[0].IO.e
+                && so @args[0] ~~ /:i \.(raku|p6|pl|pm6|rakumod|t)$/;
+            $script ?? repl.run-script(@args[0].Str, |@args.skip(1))
+                    !! CORE::<&run>(|@args, |%opts);
+        };
+        EIN
+    }.trim;
+    my Int $pre-extra = $stdin-pre.chars ?? $stdin-pre.lines.elems !! 0;
+
     my $cap  = CapturingOut.new;
     my $t0   = now;
     my $value;
@@ -1226,7 +1257,8 @@ method !eval-raku(Str $src --> Result) {
             # 否则 bt=False 的会话里 full 只能打出「编译错误: xxx」而没有帧。
             my Str $kind = self!error-kind($ex);
             my Str $loc  = self!error-loc($ex,
-                :prelude-lines(@prelude.elems), :cell($!cell-seq + 1));
+                :prelude-lines(@prelude.elems + $pre-extra),
+                :cell($!cell-seq + 1));
             $!last-error-kind = $kind;
             $!last-error-loc  = $loc;
             $err = "{$kind}: {$shown}";
@@ -1269,21 +1301,14 @@ method !eval-raku(Str $src --> Result) {
         # 0.132.0 / §4.9j：stdin 钩子。引擎 / notebook 模式下 input-handler 已注入
         # （Server 设置），prompt() 经它向父进程要输入，不再从协议管道读 $*IN。
         # TTY 模式下 handler 未注入，回退到原生 prompt —— 零行为变。
-        # 0.136.1 / V-340：顺手 shadow 内建 `prompt`（实测词法能盖住导入的 sub），
-        # 让 `prompt "name? "` 的文案真的进入 input_request，而不是被内建的
-        # `print` 写进本格捕获缓冲（那样用户要等整格结束才看到提示语）。
-        my Str $stdin-pre = do {
-            if repl.input-handler.defined {
-                q:to/EIN/;
-                temp $*IN = _RakuishIn.new(
-                    :h(-> Str $p = '' { repl.input-handler.($p) // '' })
-                );
-                my sub prompt(Str $msg = '') { $*IN.prompt($msg) };
-                EIN
-            }
-            else { '' }
-        };
-        $value = EVAL "no worries; do \{ $stdin-pre \n $code \n }";
+        # 0.136.1 / V-340：$stdin-pre 会 shadow 内建 `prompt`（实测词法能盖住
+        # 导入的 sub），让 `prompt "name? "` 的文案真的进入 input_request，
+        # 而不是被内建的 `print` 写进本格捕获缓冲。1.3.0 起同一段 prelude
+        # 还注入 `run`（脚本模式函数形态）。
+        my Str $ev = "no worries; do \{";
+        $ev ~= "\n" ~ $stdin-pre if $stdin-pre.chars;
+        $ev ~= "\n" ~ $code ~ "\n}";
+        $value = EVAL $ev;
     }
 
     my Str $all = $cap.text;
@@ -1401,6 +1426,18 @@ method eval-script(Str $src --> Result) {
     # 就是这样），`=finish` 在块里会报 "Missing block"。这不是 MAIN 引入的
     # 回归；需要数据段就写普通 Raku 脚本或用文件 IO。
     self!eval-raku($src ~ SCRIPT-MAIN-TRAILER);
+}
+
+# ── 脚本的 run 模式（1.3.0）──────────────────────────────────────────
+# REPL 的 `run x.raku` 命令与 `run('x.raku')` 函数都落到这里：脚本作为
+# 独立编译单元在子进程里跑（Rakuish::Script），输出收进 Result 显示在会话中，
+# 而不是把源码 EVAL 进当前词法域 —— 那会丢掉 `use v6` / `=finish` / 真
+# `$*PROGRAM`。与 `source` 的分工：source 在当前会话里执行、共享变量；
+# run 是干净的独立进程，脚本内部状态不回灌会话。
+method run-script(Str $file, *@args --> Result) {
+    my ($ok, Str $msg) = precheck($file);
+    return Result.new(:!ok, :code(2), :op<run>, :err($msg)) unless $ok;
+    capture($file, |@args, :cwd($!sys.cwd.Str));
 }
 
 # ── 启动文件（0.90.0 / ADR-0025）────────────────────────────────────
@@ -1556,6 +1593,7 @@ my constant SESSION-COMMANDS = (
     %( name => 'rerun',    mode => 'argv',      arg => 'raw',   m => 'cmd-rerun' ),
     %( name => 'recall',   mode => 'argv',      arg => 'trim',  m => 'cmd-recall' ),
     %( name => 'source',   mode => 'argv',      arg => 'raw',   m => 'cmd-source' ),
+    %( name => 'run',      mode => 'argv',      arg => 'raw',   m => 'cmd-run' ),
     %( name => 'paste',    mode => 'argv',      arg => 'trim',  m => 'cmd-paste' ),
     %( name => 'store',    mode => 'argv',      arg => 'trim',  m => 'cmd-store' ),
     %( name => 'cells',    mode => 'argv',      arg => 'raw',   m => 'cmd-cells' ),
@@ -1597,6 +1635,19 @@ method !dispatch-command(Str $t) {
 method !cmd-history(--> Result) {
     my Str $text = @!history.kv.map(-> $i, $v { "{$i + 1}  {$v}" }).join("\n");
     return Result.new(:ok, :op<history>, :value(@!history.List), :out($text));
+}
+
+# 1.3.0：`run <脚本> [参数...]`（函数形态在 EVAL prelude 里注入，复用同一个
+# run-script）。显式 `run` 命令总是当脚本，不会把 `run git status` 误当外部命令。
+my constant RUN-COMMAND = 'run';
+method !cmd-run(Str $line --> Result) {
+    my @argv = self!split-argv($line.trim).map(*.Str).List;
+    @argv.shift if @argv.elems && @argv[0] eq RUN-COMMAND;
+    unless @argv.elems {
+        return Result.new(:!ok, :code(2), :op<run>,
+            :err('用法: run <脚本> [参数...]'));
+    }
+    self.run-script(@argv[0], |@argv.skip(1));
 }
 method !eval-line-body(Str $line --> Result) {
     # 预填缓冲只活到下一格（0.140.0 / V-344）：recall 把它放进去，前端在下一次
