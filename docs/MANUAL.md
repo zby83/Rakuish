@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**1.4.0**（API v3）
+适用版本：**1.5.0**（API v3）
 
 本文是使用手册；按场景查具体写法见 [`COOKBOOK.md`](COOKBOOK.md)（每个配方都是
 「场景 → 代码 → 关键点 / 坑」），规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
@@ -333,9 +333,11 @@ TTY 下使用 `Terminal::LineEditor`：
   「最近一条包含查询串」的历史记录；连按走向更旧的匹配（到头回绕）；
   其它任何编辑动作复位查询态。鱼式模态增量搜索是明确边界（ADR-0034 §3）
 - Ctrl-X 符号输入（1.2.0 / ADR-0079）：当前行暂存并换成 `\`，输入名字后
-  Enter/Tab 把对应字符插到**原光标位置**并恢复原行；Esc / Ctrl-C / 再按
+  Enter 把对应字符插到**原光标位置**并恢复原行；Esc / Ctrl-C / 再按
   Ctrl-X 取消。名字精确匹配优先，找不到再按小写试；未知名字原样插入
-  `\名字`。常用：`in` ∈、`notin` ∉、`subset` ⊂、`subseteq` ⊆、`union` ∪、
+  `\名字`。符号模式下 Tab 走两段式（唯一前缀直接插入，多命中开菜单），
+  ShiftTab 打开「名字 + 字符」菜单（↑↓/Tab 选择、Enter 插入、Esc 关闭）。
+  常用：`in` ∈、`notin` ∉、`subset` ⊂、`subseteq` ⊆、`union` ∪、
   `intersect` ∩、`forall` ∀、`exists` ∃、`rarr` →、`implies` ⇒、`alpha` α、
   `Gamma` Γ、`smile` 😄、`heart` ❤️、`rocket` 🚀、`check` ✅。完整码表见下节
   「Unicode 符号输入」
@@ -365,8 +367,13 @@ TTY 下使用 `Terminal::LineEditor`：
 ### Unicode 符号输入（Ctrl-X，1.2.0 / ADR-0079）
 
 `Ctrl-X` 进入独立的名字输入模式：当前行与光标位置暂存，缓冲区换成 `\`。
-输入名字后 `Enter` / `Tab` 接受，字符插入**原光标位置**并恢复原行；
+输入名字后 `Enter` 接受，字符插入**原光标位置**并恢复原行；
 `Esc` / `Ctrl-C` / 再按 `Ctrl-X` 取消。
+
+- 补全（1.5.0）：`Tab` 先按前缀匹配 —— 精确名或唯一命中直接插入，多个
+  命中打开竖排菜单（名字 + 字符预览）；`ShiftTab` 直接打开菜单，空查询
+  列出整张符号表。菜单内 `↑`/`↓`/`Tab`/`ShiftTab` 选择、`Enter` 插入、
+  `Esc` 只关菜单（仍在符号输入模式）；继续敲字或退格会就地收窄菜单。
 
 - 匹配：先精确、再按小写回退（`Gamma` → Γ，`gamma` / `GAMMA` → γ）；
   名字允许带前导 `\` 与首尾空白。

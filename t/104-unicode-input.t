@@ -8,7 +8,8 @@ use Test;
 #   · 接受：插入字符到原光标处并恢复原行；未知名字退回字面量 `\name`
 #   · 取消：Esc / Ctrl-C / 再按 Ctrl-X（edit-unicode-cancel）原样恢复
 #   · 空名字接受等同取消；掩码输入拒绝进入
-#   · decode-keyname 在模式内的键名改写（Enter/Tab/Esc/Ctrl-C/Ctrl-X/可打印字符）
+#   · decode-keyname 在模式内的键名改写（Enter/Tab/ShiftTab/Esc/Ctrl-C/Ctrl-X/可打印字符）
+#   · 符号名补全菜单（1.5.0 / V-393）：Tab 两段式、ShiftTab 全表、菜单内收窄
 #   · make-cli 重置模式，符号输入态不跨行
 
 use Rakuish::REPL::Keymap;
@@ -126,7 +127,9 @@ sub fresh(:$mask --> Any) {
     $f.do-edit('unicode-input');
 
     is $cli.decode-keyname("\r"), 'unicode-accept', 'Enter → unicode-accept';
-    is $cli.decode-keyname("\t"), 'unicode-accept', 'Tab → unicode-accept';
+    is $cli.decode-keyname("\t"), 'Ctrl-I', 'Tab 交给 keymap → smart-complete';
+    is $cli.decode-keyname(Pair.new('ShiftTab', True)), 'ShiftTab',
+        'ShiftTab 交给 keymap → complete-list';
     is $cli.decode-keyname("\x1b"), 'unicode-cancel', 'Esc → unicode-cancel';
     is $cli.decode-keyname(chr(3)), 'unicode-cancel', 'Ctrl-C → unicode-cancel';
     is $cli.decode-keyname(chr(24)), 'unicode-cancel', '再按 Ctrl-X → unicode-cancel';
@@ -150,6 +153,81 @@ sub fresh(:$mask --> Any) {
     make-cli();
     is $cli.decode-keyname(chr(3)), 'Ctrl-C',
         'make-cli 重置符号输入态（不跨行残留）';
+}
+
+# ── 8. 符号名补全菜单（1.5.0 / V-393）──────────────────────────────
+{
+    my $f = fresh;
+    $f.do-edit('insert-string', 'say ');
+    $f.do-edit('unicode-input');
+    $f.do-edit('insert-string', 'a');
+
+    # 多个前缀命中：Tab 打开「名字 + 字符」菜单
+    my Str $m = strip-ansi($f.do-edit('smart-complete'));
+    ok $m.contains('alpha'), 'Tab 打开符号名菜单';
+    ok $m.contains('α'), '菜单带字符预览';
+    ok $m.contains('1/'), '菜单底部有 n/total 计数';
+    ok $m ~~ / '❯ ' .* 'alpha' /, '首项高亮';
+
+    # ↑/↓ 导航 + Enter：插入高亮符号（and → ∧）
+    $f.do-edit('menu-next');
+    $f.do-edit('menu-accept');
+    is $f.buffer.contents, 'say ∧', 'Enter 插入高亮符号';
+    is $f.insert-cursor.pos, 5, '光标落在符号之后';
+
+    # 唯一前缀：Tab 直接插入，不弹菜单
+    $f.do-edit('unicode-input');
+    $f.do-edit('insert-string', 'alp');
+    my Str $direct = $f.do-edit('smart-complete');
+    nok strip-ansi($direct).contains('❯'), '唯一前缀不弹菜单';
+    is $f.buffer.contents, 'say ∧α', '唯一前缀直接补成完整符号';
+
+    # ShiftTab：空查询列出全部名字
+    $f.do-edit('unicode-input');
+    my Str $all = strip-ansi($f.do-edit('complete-list'));
+    ok $all.contains('Gamma'), 'ShiftTab 空查询列出符号表（首屏）';
+    ok $all.contains("1/{symbol-names().elems}"),
+        '全表计数等于名字总数';
+
+    # 菜单内继续敲字：菜单不关，按新查询就地收窄
+    my Str $n1 = strip-ansi($f.do-edit('insert-string', 'a'));
+    ok $n1.contains('alpha'), '敲字后菜单按前缀收窄';
+    is $f.buffer.contents, '\\a', '敲的字进入查询缓冲区';
+    my Str $n2 = strip-ansi($f.do-edit('insert-string', 'l'));
+    ok $n2.contains('1/1'), '继续敲字收窄到唯一候选';
+    $f.do-edit('insert-string', 'p');
+    $f.do-edit('menu-accept');
+    is $f.buffer.contents, 'say ∧αα', '收窄后 Enter 插入 alpha';
+
+    # Esc 只关菜单，仍在符号输入模式；再 Esc 才退出
+    $f.do-edit('unicode-input');
+    $f.do-edit('insert-string', 'g');
+    $f.do-edit('complete-list');
+    $f.do-edit('menu-cancel');
+    is $f.buffer.contents, '\\g', 'Esc 关闭菜单但留在符号输入模式';
+    $f.do-edit('unicode-cancel');
+    is $f.buffer.contents, 'say ∧αα', '再次 Esc 取消模式、原行不变';
+}
+
+# ── 9. decode-keyname：符号菜单内的导航/选中/关闭 ─────────────────
+{
+    my $f = fresh;
+    $f.do-edit('unicode-input');
+    $f.do-edit('insert-string', 'a');
+    $f.do-edit('complete-list');
+
+    is $cli.decode-keyname("\t"), 'menu-next', 'Tab → menu-next';
+    is $cli.decode-keyname(Pair.new('ShiftTab', True)), 'menu-prev',
+        'ShiftTab → menu-prev';
+    is $cli.decode-keyname("\r"), 'menu-accept', 'Enter → menu-accept';
+    is $cli.decode-keyname("\x1b"), 'menu-cancel', 'Esc → menu-cancel';
+    is $cli.decode-keyname(chr(24)), 'unicode-cancel',
+        '菜单内 Ctrl-X 直接退出模式';
+    nok $cli.decode-keyname('a').defined, '可打印字符照旧走插入';
+
+    $f.do-edit('menu-cancel');
+    $f.do-edit('unicode-cancel');
+    is $cli.decode-keyname("\t"), 'Ctrl-I', '退出模式后 Tab 恢复普通补全';
 }
 
 done-testing;

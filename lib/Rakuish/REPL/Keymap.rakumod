@@ -372,6 +372,87 @@ my class HlField is Terminal::LineEditor::ScrollingSingleLineInput::ANSI {
         True
     }
 
+    # ── 符号名补全（1.5.0 / V-393）──────────────────────────────────
+    # 模式内的 Tab 走两段式：精确名 / 唯一前缀命中直接插入，否则打开
+    # 「名字 + 字符」竖排菜单；ShiftTab 无条件按当前查询打开菜单（空查询
+    # 列出全部名字）。菜单复用候选菜单的渲染与导航，只在接受时改走
+    # symbol-char —— 选中永远是符号，不是名字文本。
+    method !uni-query(--> Str) {
+        my Str $q = $.buffer.contents;
+        $q = $q.substr(1) while $q.starts-with(chr(92));
+        $q.trim
+    }
+
+    method !uni-matches(Str $q --> List) {
+        my Str $lc = $q.lc;
+        symbol-names().grep({ !$lc.chars || .lc.starts-with($lc) }).List
+    }
+
+    # 载入菜单条目；无命中返回 False（调用方决定关不关菜单）。
+    method !uni-menu-load(Str $q --> Bool) {
+        my List $names = self!uni-matches($q);
+        return False unless $names.elems;
+        $MENU-ITEMS  = $names;
+        $MENU-LABELS = $names.map(-> $n {
+            my Str $ch = symbol-char($n);
+            $ch.chars ?? "$n  $ch" !! $n;
+        }).List;
+        True
+    }
+
+    method !uni-open-menu(--> Str) {
+        return '' unless $UNI-MODE;
+        unless self!uni-menu-load(self!uni-query) {
+            return $MENU-OPEN ?? self!menu-close-paint(False) !! '';
+        }
+        $MENU-IDX = 0;
+        $MENU-OFF = 0;
+        self!menu-paint(:first(!$MENU-OPEN))
+    }
+
+    # 菜单开着时继续敲字 / 退格：只收窄查询并就地重画。
+    method !uni-menu-refresh(Bool $edited --> Str) {
+        return self!menu-close-paint($edited) unless $UNI-MODE;
+        unless self!uni-menu-load(self!uni-query) {
+            return self!menu-close-paint($edited);
+        }
+        $MENU-IDX = $MENU-ITEMS.elems - 1 if $MENU-IDX >= $MENU-ITEMS.elems;
+        self!menu-paint(:first(False))
+    }
+
+    # Tab：精确名 → 直接接受；唯一前缀 → 补全名字后接受；否则开菜单。
+    method !uni-tab-complete(--> Str) {
+        my Str $pre = $MENU-OPEN ?? self!menu-close-paint(False) !! '';
+        my Str $q = self!uni-query;
+        # 空名字维持 1.2.0 的「Tab 等同取消」语义。
+        unless $q.chars {
+            return $pre ~ self.refresh-string(self.edit-unicode-accept);
+        }
+        my Str $char = symbol-char($q);
+        if $char.chars {
+            return $pre ~ self.refresh-string(self.edit-unicode-accept);
+        }
+        my List $names = self!uni-matches($q);
+        if $names.elems == 1 {
+            $.buffer.replace(0, $.buffer.contents.chars, chr(92) ~ $names[0]);
+            return $pre ~ self.refresh-string(self.edit-unicode-accept);
+        }
+        $pre ~ self!uni-open-menu
+    }
+
+    # Enter：把高亮名字对应的字符插回原光标处。
+    method !uni-menu-accept(--> Str) {
+        return '' unless $MENU-OPEN && $MENU-ITEMS.elems;
+        my Int $idx = $MENU-IDX min ($MENU-ITEMS.elems - 1);
+        my Str $name = $MENU-ITEMS[$idx];
+        my Str $char = symbol-char($name);
+        self!restore-unicode-buffer;
+        my Bool $edited = $char.chars
+            ?? self.edit-insert-string($char)
+            !! self.edit-insert-string(chr(92) ~ $name);
+        self!menu-close-paint($edited)
+    }
+
     # ── 动作：接受灰字建议（V-277）──────────────────────────────────
     # 有建议且光标在行尾 → 插入；否则退化为右移一格（不改 CursorRight 的
     # 既有键义）。绑定见 bind-interaction-keys。
@@ -585,10 +666,12 @@ my class HlField is Terminal::LineEditor::ScrollingSingleLineInput::ANSI {
     # ── do-edit 统一入口：菜单拦截 + 检索态清理 ──────────────────────
     method do-edit($action, $insert?) {
         if $action eq 'smart-complete' {
+            return self!uni-tab-complete if $UNI-MODE;   # 符号名两段式（V-393）
             my Str $pre = $MENU-OPEN ?? self!menu-close-paint(False) !! '';
             return $pre ~ self!smart-complete-string();
         }
         if $action eq 'complete-list' {
+            return self!uni-open-menu if $UNI-MODE;
             return self.complete-list-string();
         }
         if $action eq 'menu-next' || $action eq 'menu-prev' {
@@ -599,13 +682,23 @@ my class HlField is Terminal::LineEditor::ScrollingSingleLineInput::ANSI {
             return self!menu-paint(:first(False));
         }
         if $action eq 'menu-accept' {
+            return self!uni-menu-accept if $UNI-MODE;
             return self!menu-accept-string();
         }
         if $action eq 'menu-cancel' {
             return '' unless $MENU-OPEN;
             return self!menu-close-paint(False);
         }
-        # 菜单打开时的其它动作（退格、左移、普通字符…）：先关菜单，再按
+        # 符号输入菜单：敲字 / 退格只收窄查询，菜单留在原地刷新（V-393）。
+        if $UNI-MODE && $MENU-OPEN
+           && ($action eq 'delete-char-back'
+               || ($action eq 'insert-string' && $insert.defined)) {
+            my Bool $edited = $action eq 'insert-string'
+                ?? self.edit-insert-string($insert)
+                !! self.edit-delete-char-back();
+            return self!uni-menu-refresh($edited);
+        }
+        # 菜单打开时的其它动作（左移、普通字符…）：先关菜单，再按
         # 原语义执行，保证菜单关闭后按键行为与原来完全一致。
         if $MENU-OPEN {
             $SEARCH-ACTIVE = False unless $action eq 'history-search';
@@ -643,7 +736,22 @@ my class InterruptCLIInput is Terminal::LineEditor::CLIInput {
         # 照旧走插入，名字就是这么敲进去的。
         if $UNI-MODE && $key.defined {
             my Str $k = $key;
-            return 'unicode-accept' if $k eq any('Ctrl-M', 'Ctrl-J', 'Ctrl-I');
+            # 符号名菜单打开时：导航 / 选中 / 关闭（1.5.0 / V-393）。
+            if $MENU-OPEN {
+                return 'menu-accept' if $k eq any('Ctrl-M', 'Ctrl-J');
+                return 'menu-cancel' if $k eq any('Escape', 'Ctrl-[', 'Ctrl-C');
+                return 'unicode-cancel' if $k eq 'Ctrl-X';
+                return 'menu-prev' if $k eq 'ShiftTab';
+                return 'menu-next' if $k eq 'Ctrl-I';
+                return $k if $k eq any('Backspace', 'Ctrl-H', 'Delete',
+                    'CursorLeft', 'CursorRight', 'CursorHome', 'CursorEnd',
+                    'Left', 'Right', 'Home', 'End');
+                return 'ignore';
+            }
+            return 'unicode-accept' if $k eq any('Ctrl-M', 'Ctrl-J');
+            # Tab / ShiftTab 交给 keymap：smart-complete 走两段式，complete-list
+            # 直接开菜单（1.5.0 起；此前 Tab 一律立即接受）。
+            return $k if $k eq any('Ctrl-I', 'ShiftTab');
             return 'unicode-cancel' if $k eq any('Escape', 'Ctrl-[', 'Ctrl-C', 'Ctrl-X');
             return $k if $k eq any('Backspace', 'Ctrl-H', 'Delete',
                 'CursorLeft', 'CursorRight', 'CursorHome', 'CursorEnd',
