@@ -235,4 +235,27 @@ ok $lt.get('type').List.grep(* eq 'dir').elems >= 1, 'ls-table 识别目录';
         'CSV：只有日期没有时刻不判 datetime';
 }
 
+# 1.2.4 / V-387：pandas 式「头 + … + 尾」截断（opt-in）。
+{
+    my @rows = (1..6).map: -> $i { %( a => $i, b => "r$i" ) };
+    my $six = Rakuish::Data::Table.from-rows(@rows);
+    my @l = $six.to-text(:box, :max-rows(2), :tail-rows(2)).lines;
+    is @l.elems, 10, '头尾模式：2 头行 + 省略行 + 2 尾行 + 提示行';
+    is @l[3], '│ 1 │ r1 │', '头部第一行';
+    is @l[5], '│ … │ …  │', '中间插一行省略（各列都是 …）';
+    is @l[6], '│ 5 │ r5 │', '尾部从倒数第 2 行开始';
+    is @l[8], '└───┴────┘', '底框闭合';
+    is @l[9], '... 共 6 行，显示前 2 行与后 2 行', '提示行说明头尾各显示多少';
+    # tail 行号用整表真实位置（4、5），省略行号是 …。
+    my @idx = $six.to-text(:box, :index, :max-rows(2), :tail-rows(2)).lines;
+    is @idx[6], '│ 4 │ 5 │ r5 │', '尾行行号是整表真实位置（0 基第 5 行 = 4）';
+    is @idx[5], '│ … │ … │ …  │', '省略行的行号是 …';
+    # 传 :shape 时不再叠中文提示：省略行 + footer 已经说清截断。
+    my Str $sp = $six.to-text(:max-rows(2), :tail-rows(2), :shape);
+    ok $sp.contains('(6 rows × 2 cols)'), 'shape footer 报整表行数';
+    ok !$sp.contains('只显示前'), '头尾模式不叠加「只显示前」提示';
+    ok $six.to-text(:max-rows(2)).contains('只显示前 2 行'),
+       '不传 :tail-rows 时保持旧行为';
+}
+
 done-testing;

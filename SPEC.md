@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.2.3）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.2.4）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -4691,6 +4691,21 @@ V-177 / V-178 一脉）。此前整份 `read()` 撞 1 MiB 上限直接报「读�
 - 内部：`!fmt` / `!render-bytes` / `!render-path-list` 从 `Session.rakumod`
   搬入 `Session/Diagnostics.rakumod`（ADR-0061），只经公开访问器读终端事实。
 - 测试：`t/11-data-table.t` 的多行 / emoji / `:null` / `:max-col-width` 断言。
+
+## 3.104 大表截断：头 + 省略行 + 尾（V-387，1.2.4）
+
+**V-387**：
+
+- `Table.to-text(:max-rows(N), :tail-rows(T))`：行数超过 `N + T` 时显示
+  前 `N` 行、一行 `…`（每列都是 `…`）、后 `T` 行；省略行的行号（`:index`
+  时）也是 `…`，尾行行号用其在整表中的真实 0 基位置。
+- 只传 `:max-rows` 时行为不变（只显示前 N 行 + 「只显示前 N 行」提示）。
+- 传 `:shape` 时不再叠加中文提示：省略行 + `(N rows × M cols)` 已表达截断；
+  不传 `:shape` 时提示改为「共 N 行，显示前 x 行与后 y 行」。
+- REPL 对超过 50 行的 `Table` 与 `Duckula::Frame` 默认采用头尾各 25 行 +
+  省略行；Frame 的 footer 报**原 Frame** 总行数（不是合并后视图的行数）。
+- `to-json` / `to-markdown` 的 `:max-rows` 语义不变（JSON 不能插省略）。
+- 测试：`t/11-data-table.t` 的头尾 / 行号 / 提示断言。
 
 ## 4. Sys API（V-20x）
 

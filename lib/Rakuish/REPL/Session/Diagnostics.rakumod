@@ -444,22 +444,56 @@ method !cmd-who(Str $raw --> Result) {
 # 大结果只物化前 N 行：转换要遍历全表，不能为了显示把百万行都搬进来；
 # 整表行数仍由 shape 行报出。
 my constant FRAME-MAX-ROWS = 50;
+my constant FRAME-HEAD-ROWS = 25;
+my constant FRAME-TAIL-ROWS = 25;
 
 method !render-table-value($v --> Str) {
-    return $v.to-text(:box, :shape) if $v ~~ Rakuish::Data::Table;
+    if $v ~~ Rakuish::Data::Table {
+        return $v.to-text(:box, :shape) if $v.elems <= FRAME-MAX-ROWS;
+        return $v.to-text(:box, :shape,
+                          :max-rows(FRAME-HEAD-ROWS), :tail-rows(FRAME-TAIL-ROWS));
+    }
     my Int $total = (try { $v.shape.head.Int }) // 0;
     my Bool $truncated = $total > FRAME-MAX-ROWS;
-    my $view = $truncated ?? $v.head(FRAME-MAX-ROWS) !! $v;
+    unless $truncated {
+        my $table = try {
+            require Rakuish::Data::Duck;
+            Rakuish::Data::Duck::table-from-frame($v);
+        };
+        return self!fmt($v) unless $table.defined;
+        return $table.to-text(:box, :shape);
+    }
+    # 1.2.4 / V-387：pandas 式「头 + … + 尾」。只显示开头看不出数据长什么
+    # 样、结尾对不对；头尾各取 25 行，中间插一行省略，底部用 shape 报总数。
+    my $head = try {
+        require Rakuish::Data::Duck;
+        Rakuish::Data::Duck::table-from-frame($v.head(FRAME-HEAD-ROWS));
+    };
+    my $tail = try {
+        Rakuish::Data::Duck::table-from-frame($v.tail(FRAME-TAIL-ROWS));
+    };
+    if $head.defined && $tail.defined {
+        my @cols = $head.columns;
+        my %ell = @cols.map({ $_.Str => '…' });
+        my $merged = Rakuish::Data::Table.new(
+            :columns(@cols),
+            :rows((|$head.rows, %ell, |$tail.rows)),
+            :types($head.types),
+        );
+        # 合并后的视图只有 51 行（25 + 省略 + 25），shape 必须报**原 Frame**
+        # 的总行数，否则 footer 会说谎。
+        return $merged.to-text(:box)
+            ~ "\n({$total} rows × {@cols.elems} cols)";
+    }
+    # Frame 若没有 tail / head，退回 1.2.3 的「只显示前 50 行」。
     my $table = try {
         require Rakuish::Data::Duck;
-        Rakuish::Data::Duck::table-from-frame($view);
+        Rakuish::Data::Duck::table-from-frame($v.head(FRAME-MAX-ROWS));
     };
     return self!fmt($v) unless $table.defined;
-    my Str $text = $table.to-text(:box, shape => !$truncated);
-    if $truncated {
-        $text ~= "\n... 共 {$total} 行，只显示前 {FRAME-MAX-ROWS} 行"
-               ~ "\n({$total} rows × {$table.columns.elems} cols)";
-    }
+    my Str $text = $table.to-text(:box);
+    $text ~= "\n... 共 {$total} 行，只显示前 {FRAME-MAX-ROWS} 行"
+           ~ "\n({$total} rows × {$table.columns.elems} cols)";
     $text;
 }
 

@@ -131,11 +131,16 @@ method !display-rows(:$max-rows --> List) {
     @!rows.head($n).List
 }
 
-method !truncation-note(:$max-rows --> Str) {
+method !truncation-note(:$max-rows, Int :$tail-rows, Bool :$shape = False --> Str) {
     my $n = self!row-limit($max-rows);
-    ($n.defined && @!rows.elems > $n)
-        ?? "\n... 共 {@!rows.elems} 行，只显示前 $n 行"
-        !! ''
+    return '' unless $n.defined && @!rows.elems > $n;
+    my Int $t = ($tail-rows.defined && $tail-rows > 0) ?? $tail-rows.Int !! 0;
+    if $t > 0 && @!rows.elems > $n + $t {
+        # 头尾模式下省略行 + shape footer 已说清「截了多少」，不再叠中文提示。
+        return '' if $shape;
+        return "\n... 共 {@!rows.elems} 行，显示前 $n 行与后 $t 行";
+    }
+    "\n... 共 {@!rows.elems} 行，只显示前 $n 行";
 }
 
 method schema(--> Rakuish::Data::Table) {
@@ -506,25 +511,53 @@ method !clip-cell(Str $s, Int $max --> Str) {
 #
 # V-385 / 1.2.2：宽度改按**显示列数**算（CJK 占 2），int/num 列右对齐；
 # `:box` 换成 Unicode 边框，给 REPL 的默认展示用（`gist` 仍是老版式）。
-method to-text(:$max-rows, Bool :$index = False, Bool :$dtype = False,
+method to-text(:$max-rows, Int :$tail-rows, Bool :$index = False, Bool :$dtype = False,
                Bool :$shape = False, Bool :$box = False,
                Str :$null, Int :$max-col-width --> Str) {
     my @headers = @!columns.map(*.Str);
     return '' unless @headers.elems;
-    my @shown = self!display-rows(:$max-rows).List;
+    # 1.2.4 / V-387：`:tail-rows` 打开 pandas 式「头 + … + 尾」。只有
+    # `max-rows + tail-rows` 都填满且确实截断时才插省略行；不传时与原来的
+    # 「只显示前 N 行」完全一致（to-markdown / to-json 也不受影响）。
+    my $limit = self!row-limit($max-rows);
+    my Int $tail = ($tail-rows.defined && $tail-rows > 0) ?? $tail-rows.Int !! 0;
+    my @source = @!rows.List;
+    my Bool $split = $limit.defined && $tail > 0
+        && @source.elems > $limit + $tail;
+    my @shown = $split
+        ?? (|@source.head($limit), |@source.tail($tail)).List
+        !! self!display-rows(:$max-rows).List;
+    my Int $head-count = $split ?? $limit.Int !! @shown.elems;
     my @heads = $index ?? ('#', |@headers) !! @headers;
     # 行号是**当前表内**的 0 基序号（Table 没有 pandas 那种可命名的 index）：
-    # limit/offset 之后从 0 重新数，别指望它等于原始行号。
-    my @all = @shown.kv.map(-> $i, $row {
+    # limit/offset 之后从 0 重新数，别指望它等于原始行号。头尾模式下尾部的
+    # 行号用它在整表里的真实位置，才看得出「后面还有多少」。
+    my @all;
+    my Int $i = 0;
+    for @shown -> $row {
         my @cells = @headers.map({ self!cell($row{$_}, :$null) });
-        $index ?? ("{$i}", |@cells) !! @cells.List;
-    }).List;
+        if $index {
+            my Str $label = $i.Str;
+            $label = (@source.elems - (@shown.elems - $i)).Str
+                if $split && $i >= $head-count;
+            @cells.unshift($label);
+        }
+        @all.push(@cells.List);
+        $i++;
+    }
+    if $split {
+        my $ell-row = $index
+            ?? ('…', |('…' xx @headers.elems)).List
+            !! ('…' xx @headers.elems).List;
+        @all = (|@all.head($head-count).List, item($ell-row),
+                |@all.skip($head-count).List).List;
+    }
     if $max-col-width.defined && $max-col-width > 0 {
         @all = @all.map(-> $r {
             $r.map({ self!clip-cell($_, $max-col-width) }).List
         }).List;
     }
-    # 数值列右对齐（数字个位对齐才看得出量级）；文本 / 时间列左对齐。
+    # 数值列右对齐（数字个位对齐才看得出量级)；文本 / 时间列左对齐。
     my @numeric = @headers.map(-> $h {
         my Str $ty = %!types{$h} // 'any';
         $ty eq 'int' || $ty eq 'num';
@@ -557,7 +590,7 @@ method to-text(:$max-rows, Bool :$index = False, Bool :$dtype = False,
     }
     # 省略提示落在数据行之后、dtypes/shape 之前：贴在最后一行后面会被
     # 读成「shape 是被截断的」，而 shape 讲的是整表。
-    my Str $note = self!truncation-note(:$max-rows);
+    my Str $note = self!truncation-note(:$max-rows, :$tail-rows, :$shape);
     @lines.push($note.trim) if $note.chars;
     @lines.push(self!dtype-line) if $dtype;
     @lines.push(self!shape-line) if $shape;
