@@ -769,27 +769,39 @@ method !help-index(--> Str) {
 }
 
 # `help unicode` —— 符号输入模式的码表与规则。
-# 表直接从 Rakuish::REPL::UnicodeInput 取，不在 help 里另抄一份，
-# 避免源码 / MANUAL / help 三处漂移（1.2.0 只把完整表写进了 MANUAL）。
+# 名字 / 字符从 Rakuish::REPL::UnicodeInput 取，分类顺序来自 SYMBOL-GROUPS，
+# 不在 help 里另抄一份，避免源码 / MANUAL / help 三处漂移。
 method !unicode-help(--> Str) {
-    my @names = symbol-names();
-    my Int $nw = @names.map(*.chars).max // 0;
-    # 一行一条：左列名字，右列字符。窄终端下也不会把两列挤在一起，
-    # 名字与字符的对应关系一眼可见（多组并排时宽字符会让列错位）。
-    my @rows = @names.map({
-        '  ' ~ .fmt("%-{$nw}s") ~ '  ' ~ %SYMBOLS{$_}
-    });
+    my Int $limit = $!width > 0 ?? (($!width - 2) max 40) !! 78;
+    my @blocks;
+    for SYMBOL-GROUPS -> $g {
+        my @lines;
+        my Str $cur = '  ';
+        for $g.value -> $n {
+            my Str $entry = "{$n} {%SYMBOLS{$n}}";
+            if $cur.chars > 2 && $cur.chars + 3 + $entry.chars > $limit {
+                @lines.push($cur);
+                $cur = '  ' ~ $entry;
+            }
+            else {
+                $cur ~= ($cur.chars > 2 ?? '   ' !! '') ~ $entry;
+            }
+        }
+        @lines.push($cur) if $cur.chars > 2;
+        @blocks.push("{$g.key}（{$g.value.elems}）\n" ~ @lines.join("\n"));
+    }
     my Str $head = q:to/UNIHELP/;
-    用法: help unicode
+    用法: help unicode [名字]
       Ctrl-X 符号输入模式：当前行与光标位置暂存，缓冲区换成 `\`；输入名字后
       Enter / Tab 把字符插入原光标位置并恢复原行；Esc / Ctrl-C / 再按 Ctrl-X 取消。
       名字精确优先，再按小写回退（Gamma → Γ，GAMMA → γ）；未知名字不报错，
       原样插入 `\名字`；空名字等同取消；密码输入拒绝进入；模式不跨行。
       范围：集合 / 逻辑、数学、箭头、希腊字母、Emoji；不做十六进制码位输入。
-      全部名字（左：名字，右：插入的字符）：
+      按分类列出（名字 + 插入的字符）：
     UNIHELP
-    $head ~ "\n" ~ @rows.join("\n")
-        ~ "\n\n  分组的完整表见 docs/MANUAL.md 的「Unicode 符号输入」。";
+    $head ~ "\n" ~ @blocks.join("\n\n")
+        ~ "\n\n  查单个名字：`help unicode <名字>`；"
+        ~ "分组完整表见 docs/MANUAL.md 的「Unicode 符号输入」。";
 }
 
 method usage(Str $cmd --> Str) {
@@ -926,7 +938,7 @@ method usage(Str $cmd --> Str) {
         when 'tb' { "用法: tb\n  回放上一格异常的异常族 / 消息 / backtrace（含源码行）\n  repl.bt=False 关闭记录，repl.trace=True 出错时自动打印" }
         when 'debug' { "用法: debug\n  同 tb（IPython 的 %debug 层次）：回放上一格失败位置\n  只回放不进入帧内求值 —— Raku 的 EVAL 没有可持久化的调试帧" }
         when 'backtrace' { "用法: backtrace\n  tb 的长名字；三个名字走同一个实现" }
-        when 'help' { "用法: help [命令|unicode]\n  不带参数列出全部内置命令；带命令显示该命令帮助\n  help unicode 查 Ctrl-X 符号输入的模式说明与完整码表" }
+        when 'help' { "用法: help [命令|unicode [名字]]\n  不带参数列出全部内置命令；带命令显示该命令帮助\n  help unicode 按分类列出 Ctrl-X 符号码表；help unicode <名字> 查单个符号" }
         when 'doc' { "用法: doc <命令名|Raku 名字>（也可直接写 `名字?`）\n  命令名显示 usage()；Raku 名字显示类型/WHY/签名/方法（零 EVAL，看不到跨格 my/our）\n  `\$x?` 显示该变量的类型与值摘要" }
         when 'pushd' { "用法: pushd 目录\n  把当前目录压栈后切换；popd 返回" }
         when 'popd' { "用法: popd\n  弹栈顶并切回；栈空时报错" }
@@ -1384,8 +1396,17 @@ method !cmd-help(@args --> Result) {
     }
     return self!ok('help', '', :out(self!help-index)) unless @args.elems;
     my Str $cmd = @args[0].Str;
-    return self!ok('help', $cmd, :out(self!unicode-help))
-        if $cmd eq 'unicode' || $cmd eq 'unicode-input';
+    if $cmd eq 'unicode' || $cmd eq 'unicode-input' {
+        my Str $q = @args.elems > 1 ?? @args[1].Str.trim !! '';
+        if $q.chars {
+            my Str $char = symbol-char($q);
+            return self!ok('help', $q, :out(
+                $char.chars
+                    ?? "  {$q} → {$char}"
+                    !! "没有这个名字: {$q}\n  用 `help unicode` 查看全部 128 个名字。"));
+        }
+        return self!ok('help', $cmd, :out(self!unicode-help));
+    }
     my Str $usage = usage-of($cmd);
     return self!err('help', "没有这个内置命令: {$cmd}") unless $usage.chars;
     self!ok('help', $cmd, :out($usage));
@@ -1660,6 +1681,11 @@ method completions(Str $line, Int $pos --> List) {
     # 命令；参数位置照常补路径。
     return () unless $bang.chars || $cmd (elem) COMMANDS;
 
+    if $cmd eq 'help' && $prefix ~~ /^ 'help' \s+ ('unicode' | 'unicode-input') \s+ (\S*)$/ {
+        my Str $frag = ~$1;
+        return symbol-names().grep({ .starts-with($frag) }).sort
+            .map({ $keep ~ 'help unicode ' ~ $_ ~ ' ' }).List;
+    }
     if $cmd eq 'help' && $prefix ~~ /^ 'help' \s+ (\S*)$/ {
         my Str $frag = ~$0;
         my @names = (|COMMANDS, 'unicode').unique;

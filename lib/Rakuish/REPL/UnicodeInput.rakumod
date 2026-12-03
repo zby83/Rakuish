@@ -152,6 +152,26 @@ our %SYMBOLS is export = %(
     'computer'    => '💻',
 );
 
+# 分类视图（`help unicode` 用）。顺序即展示顺序。这里只列名字，字符仍从
+# %SYMBOLS 取；分类与总表的并集一致性由 t/104 守着（防新增符号忘记归类）。
+our constant SYMBOL-GROUPS is export = (
+    '集合 / 逻辑' => <in notin ni notni subset supset subseteq supseteq nsubset
+                     nsupset union cup intersect cap setminus empty emptyset forall
+                     exists nexists and or not xor oplus>,
+    '数学' => <sum prod sqrt inf infinity partial nabla integral approx ne neq le
+              leq ge geq equiv pm mp times div cdot degree>,
+    '箭头' => <larr leftarrow rarr rightarrow uarr uparrow darr downarrow harr
+              leftrightarrow implies iff mapsto>,
+    '希腊字母（小写）' => <alpha beta gamma delta epsilon zeta eta theta iota kappa
+                        lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi
+                        omega>,
+    '希腊字母（大写）' => <Gamma Delta Theta Lambda Xi Pi Sigma Phi Psi Omega>,
+    'Emoji / 表情' => <smile heart thumbsup clap wave eyes thinking cool tada party
+                     rocket fire star sparkles check cross x warning bug coffee cat
+                     dog rainbow zap bulb lock key gift music book trophy 100 robot
+                     computer>,
+);
+
 # 名字 → 字符。允许前导反斜杠（用户可能连 `\` 一起敲）、允许首尾空白；
 # 精确名优先，找不到再按小写试一次。未知返回空串。
 our sub symbol-char(Str $name --> Str) is export {

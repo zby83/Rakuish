@@ -33,6 +33,12 @@ ok symbol-names.elems > 100, '符号表有一百条以上';
 ok set(<in notin union smile alpha Gamma>) ⊆ symbol-names.Set,
     '名字清单包含各类代表项';
 
+# `help unicode` 的分类视图必须覆盖总表且不重不漏（新增符号忘归类时报警）。
+my @grouped = SYMBOL-GROUPS.map({ |.value }).List;
+is @grouped.elems, %SYMBOLS.elems, '分类条目总数等于符号表';
+is @grouped.unique.elems, @grouped.elems, '分类里没有重复名字';
+ok @grouped.Set == symbol-names.Set, '分类并集等于名字清单';
+
 # ── 2. 进入 / 接受：插回原光标 ────────────────────────────────────
 my $cli = make-cli;
 ok $cli.defined, 'make-cli 构造成功';
