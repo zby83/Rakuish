@@ -367,6 +367,32 @@ is out('echo $ev'), 'hello-var', '带 $var 的 echo 交回 Raku 变量';
     ok $full.lines.map(*.chars).max > 200, '完整链接原样保留';
 }
 
+# ── 宽表：中间列折叠成 `...`（V-388 补充）────────────────────────────
+# 18 列塞进窄终端时，按列均分只会把每列压成 `08424…`，编号 / 姓名彼此
+# 不可分辨。改为与 DuckDB 一致：保留放得下的头尾列，中间折叠成一列 `...`。
+{
+    my Str $code = 'use Rakuish::Data::Table; my @c = (1..18).map({ "c{$_}" }); '
+        ~ 'my %r; for @c -> $n { %r{$n} = $n ~ "-0123456789" }; '
+        ~ 'Rakuish::Data::Table.new(:columns(@c), :rows([%r, %r]))';
+    my $w = Rakuish::REPL::Session.new;
+    $w.set-tty(True);
+    $w.set-size(:width(120), :height(40));
+    my Str $out = $w.render($w.eval-line($code));
+    ok $out.lines.map(*.chars).max <= 120,
+       "宽表仍不超宽（最宽 {$out.lines.map(*.chars).max}）";
+    ok $out.contains('│ ...'), '中间列折叠为一列 ...';
+    ok $out.contains('c1-0123456789'), '首列完整显示（不截断）';
+    ok $out.contains('c18-0123456789'), '末列完整显示（不截断）';
+    like $out, /'中间省略'/, '提示中间省略了多少列';
+    ok $out.contains('(2 rows × 18 cols)'), 'shape footer 仍报原列数';
+
+    # 宽度未知时仍是完整表格：既不能折叠列，也不能截断。
+    my $raw = Rakuish::REPL::Session.new;
+    my Str $full = $raw.render($raw.eval-line($code));
+    ok !$full.contains('...'), '非 TTY 下不折叠中间列';
+    ok $full.contains('c18-0123456789'), '非 TTY 下所有列都在';
+}
+
 # ── `!` 模式的补全（0.102.0）────────────────────────────────────────
 # 以前 Shell.completions 对 `!` 开头直接 return ()，`! cat a.t<Tab>` 无反应。
 {

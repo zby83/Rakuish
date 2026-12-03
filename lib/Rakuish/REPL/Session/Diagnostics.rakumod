@@ -452,6 +452,12 @@ my constant FRAME-TAIL-ROWS = 25;
 # 硬折行，边框散架。`:max-col-width` 只截断不补宽，窄列不受影响。
 my constant MIN-COL-WIDTH = 6;
 
+# 宽表补充（V-388）：列太多时「平均分配再每列截断」会把每列压成 `08424…`，
+# 编号 / 姓名全都分不出来（18 列挤进 200 列终端时每列只有 6 列宽）。低于这个
+# 可读宽度就不再压所有列，改为与 DuckDB 一样折叠中间列、保留头尾列，并提示
+# 用 select 收窄 —— 仍然遵守 V-388：TTY 下不超出终端宽度。
+my constant MIN-READABLE-CAP = 10;
+
 method !fits-width(Str $text --> Bool) {
     return True unless $.tty && $.width > 0;
     # 顶框全是宽度 1 的制表符，`.chars` 就是整张表的显示宽度。
@@ -476,11 +482,66 @@ method !table-text($t, Int :$cap = 0 --> Str) {
     $t.to-text(|%opts);
 }
 
+# 列太多、每列可读宽度不足时的展示：只保留放得下的前若干列，整列不截断。
+# 表体只物化「头 25 + 尾 25」行（与 V-387 同一套头尾策略），否则把 2.5 万行
+# 逐个 select 一遍太贵；行数仍在 footer 里报原表总数。
+method !render-wide-table($t, Int :$total = 0, Bool :$trim = True --> Str) {
+    my @names = $t.columns.map(*.Str);
+    my Int $cols = @names.elems;
+    my Int $rows = $total > 0 ?? $total !! $t.elems;
+    my Bool $cut = $trim && $t.elems > FRAME-MAX-ROWS;
+    my @shown = $cut
+        ?? (|$t.rows.head(FRAME-HEAD-ROWS),
+            do { my %ell = @names.map({ $_ => '…' }); %ell },
+            |$t.rows.tail(FRAME-TAIL-ROWS)).List
+        !! $t.rows.List;
+
+    # 与 DuckDB 一致：放不下的**中间列**折叠成一列 `...`，表头与结尾的列保留。
+    # 保留 k 列（k < cols）时前 ⌈k/2⌉ 列从左侧取，其余从右侧取。
+    my &pick = -> Int $k {
+        my Int $left  = ($k + 1) div 2;
+        my Int $right = $k - $left;
+        my @head = @names[^$left].List;
+        my @tail = $right > 0 ?? @names[*-$right .. *].List !! ();
+        my @keep = (|@head, '...', |@tail).List;
+        my @rows = @shown.map(-> $row {
+            my %r;
+            %r{$_} = $row{$_} for @head;
+            %r{'...'} = '...';
+            %r{$_} = $row{$_} for @tail;
+            %r;
+        }).List;
+        my %types = $t.types;
+        %types{'...'} = 'str';
+        Rakuish::Data::Table.new(:columns(@keep), :rows(@rows), :types(%types));
+    };
+    # 宽度随保留列数单调递增，二分找「放得下的最多保留列数」。
+    my Int $best = 0;
+    my Int $lo = 1;
+    my Int $hi = $cols - 1;
+    while $lo <= $hi {
+        my Int $mid = ($lo + $hi) div 2;
+        if self!fits-width(pick($mid).to-text(:box)) { $best = $mid; $lo = $mid + 1 }
+        else { $hi = $mid - 1 }
+    }
+    # 单列本身就超宽（magnet 链接）时没有可丢的列，退回按列截断。
+    return self!table-text($t, :cap(self!col-cap($cols))) if $best < 1;
+
+    my Str $note = "… 中间省略 {$cols - $best} 列"
+                 ~ "（用 select('列名', …) 或 SQL 只取需要的列）";
+    pick($best).to-text(:box) ~ "\n" ~ $note ~ "\n({$rows} rows × {$cols} cols)";
+}
+
 method !render-table-value($v --> Str) {
     if $v ~~ Rakuish::Data::Table {
         my Str $full = self!table-text($v);
         return $full if self!fits-width($full);
-        return self!table-text($v, :cap(self!col-cap($v.columns.elems)));
+        my Int $cols = $v.columns.elems;
+        my Int $cap = self!col-cap($cols);
+        # 每列只剩几列宽时，截断让 ID / 姓名彼此不可分辨；改为少显示几列、
+        # 每列保持完整（V-388 的「不超宽」仍然成立）。
+        return self!render-wide-table($v) if $cols > 1 && $cap < MIN-READABLE-CAP;
+        return self!table-text($v, :cap($cap));
     }
     my Int $total = (try { $v.shape.head.Int }) // 0;
     my Bool $truncated = $total > FRAME-MAX-ROWS;
@@ -492,8 +553,10 @@ method !render-table-value($v --> Str) {
         return self!fmt($v) unless $table.defined;
         my Str $full = $table.to-text(:box, :shape);
         return $full if self!fits-width($full);
-        return $table.to-text(:box, :shape,
-                             :max-col-width(self!col-cap($table.columns.elems)));
+        my Int $cap = self!col-cap($table.columns.elems);
+        return self!render-wide-table($table)
+            if $table.columns.elems > 1 && $cap < MIN-READABLE-CAP;
+        return $table.to-text(:box, :shape, :max-col-width($cap));
     }
     # 1.2.4 / V-387：pandas 式「头 + … + 尾」。只显示开头看不出数据长什么
     # 样、结尾对不对；头尾各取 25 行，中间插一行省略，底部用 shape 报总数。
@@ -517,8 +580,10 @@ method !render-table-value($v --> Str) {
         my Str $footer = "\n({$total} rows × {@cols.elems} cols)";
         my Str $full = $merged.to-text(:box) ~ $footer;
         return $full if self!fits-width($full);
-        return $merged.to-text(:box, :max-col-width(self!col-cap(@cols.elems)))
-            ~ $footer;
+        my Int $cap = self!col-cap(@cols.elems);
+        return self!render-wide-table($merged, :total($total), :!trim)
+            if @cols.elems > 1 && $cap < MIN-READABLE-CAP;
+        return $merged.to-text(:box, :max-col-width($cap)) ~ $footer;
     }
     # Frame 若没有 tail / head，退回 1.2.3 的「只显示前 50 行」。
     my $table = try {
@@ -530,8 +595,12 @@ method !render-table-value($v --> Str) {
                    ~ "\n({$total} rows × {$table.columns.elems} cols)";
     my Str $body = $table.to-text(:box);
     return $body ~ $suffix if self!fits-width($body ~ $suffix);
-    $table.to-text(:box, :max-col-width(self!col-cap($table.columns.elems)))
-        ~ $suffix;
+    my Int $cap = self!col-cap($table.columns.elems);
+    if $table.columns.elems > 1 && $cap < MIN-READABLE-CAP {
+        return self!render-wide-table($table, :total($total))
+            ~ "\n... 共 {$total} 行，只显示前 {FRAME-MAX-ROWS} 行";
+    }
+    $table.to-text(:box, :max-col-width($cap)) ~ $suffix;
 }
 
 # ── 渲染：值用 .gist（自动截断）+ 输出预算 ───────────────────────
