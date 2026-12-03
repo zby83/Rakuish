@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.2.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.2.1）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -2119,8 +2119,10 @@ POSIX/Windows 同一 API，不引入模块）：
   `Display::Bundle.to-hash`（零 ANSI、text/markdown/json）。执行请求带
   `display:true` 才算这一份，TTY 路径不付它的成本。承载字段叫 `bundle` ——
   `Result` 已有 `method display`（文本摘要），同名属性会被遮蔽。
-- **complete**：候选是整行替换 → `cursor_start = 0`、`cursor_end = 光标位`；
-  按单词边界给 start 会让前端把 `$db.` 再拼一次。
+- **complete**：`cursor_start` / `cursor_end` 是光标前当前词的区间（`$x.ab`
+  → 3 / 5），候选只替换这一段。`Session.completions` 给 TTY 的是「词前文本 +
+  候选」整段前缀，`Kernel::Notebook` 在这里剥掉（`$x.abs` → `abs`），否则前端
+  会把 `$x.` 再拼一次。
 - **is_complete**：本地调 `is-incomplete`（纯函数），不往返引擎；只给
   complete / incomplete 两态，不猜 invalid。
 - **inspect**：复用 `名字?` 的实现（`Session.inspect-name`），经 Server 的
@@ -4643,6 +4645,20 @@ V-177 / V-178 一脉）。此前整份 `read()` 撞 1 MiB 上限直接报「读�
   `unicode-accept`，`Esc`/`Ctrl-C`/`Ctrl-X` 改写成 `unicode-cancel`。
 - 测试：`t/104-unicode-input.t` 覆盖符号表、进入/接受/取消、行中光标恢复、
   未知名字、空名字、掩码拒绝、键名映射与 `make-cli` 重置。
+
+## 3.101 行中名字补全（V-384，1.2.1）
+
+**V-384**：会话名字补全（变量 / 数组 / `&sub` / 函数 / 类型 / 模块）以
+「光标前的当前词」为上下文，不再要求整行只有一个名字。
+
+- 当前词从光标回扫标识符字符（含 `-`、`'`、`::`），紧贴的 sigil
+  （`$ @ % &`）一并算进来；`say $al`、`my $b = @ro`、`say fro` 都能补。
+- 候选是「词前文本 + 候选」的整段前缀，与 Shell / 方法名 / SQL 补全同口径
+  （行编辑器替换 0..光标）；Notebook 的 `complete` op 按 Jupyter 只替换
+  当前词，自行剥掉词前文本。
+- 行首是 Rakuish 命令（`ls pkg/al`、`rm -r`）时，不把会话名字混进参数位，
+  路径 / 选项仍由 Shell 补全负责。
+- 测试：`t/89-completion-split.t` 的行中补全断言。
 
 ## 4. Sys API（V-20x）
 

@@ -45,7 +45,7 @@ use Rakuish::Incomplete;
 use JSON::Fast;
 
 # 与 META6.json 同步（t/51 守护）；只用于 kernel_info 的自我介绍。
-my constant KERNEL-VERSION = '1.2.0';
+my constant KERNEL-VERSION = '1.2.1';
 
 # ── 一条请求 → 一条响应（纯映射，可单测）──────────────────────────
 class Frontend is export {
@@ -149,7 +149,14 @@ class Frontend is export {
         my Int $s = $pos - 1;
         while $s >= 0 && $code.substr($s, 1) ~~ /<:alpha> | <:digit> | '_' | '$' | '@' | '%'/ { $s-- }
         my Int $start = ($s + 1) min $pos;
-        %( op => 'complete', ok => True, matches => @matches,
+        # completions 返回「词前文本 + 候选」的整段前缀（与 TTY LineEditor 的
+        # 0..光标替换口径一致）；Jupyter 只替换当前词，所以这里把前缀剥掉。
+        my Str $pre = $code.substr(0, $start);
+        my @span = @matches.map({
+            my Str $m = $_.Str;
+            $m.starts-with($pre) ?? $m.substr($pre.chars) !! $m;
+        }).List;
+        %( op => 'complete', ok => True, matches => @span,
            cursor_start => $start, cursor_end => $pos );
     }
 

@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**1.2.0**（API v3）
+适用版本：**1.2.1**（API v3）
 
 本文是使用手册；按场景查具体写法见 [`COOKBOOK.md`](COOKBOOK.md)（每个配方都是
 「场景 → 代码 → 关键点 / 坑」），规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
@@ -335,8 +335,8 @@ TTY 下使用 `Terminal::LineEditor`：
   Ctrl-X 取消。名字精确匹配优先，找不到再按小写试；未知名字原样插入
   `\名字`。常用：`in` ∈、`notin` ∉、`subset` ⊂、`subseteq` ⊆、`union` ∪、
   `intersect` ∩、`forall` ∀、`exists` ∃、`rarr` →、`implies` ⇒、`alpha` α、
-  `Gamma` Γ、`smile` 😄、`heart` ❤️、`rocket` 🚀、`check` ✅。完整表见
-  `lib/Rakuish/REPL/UnicodeInput.rakumod` 的 `%SYMBOLS`
+  `Gamma` Γ、`smile` 😄、`heart` ❤️、`rocket` 🚀、`check` ✅。完整码表见下节
+  「Unicode 符号输入」
 - Ctrl-A / Ctrl-E 行首 / 行尾
 - `→` / Ctrl-F 接受灰字建议（0.100）：见下「交互手感」
 - ShiftTab 列出补全候选（0.100）：见下「交互手感」
@@ -358,6 +358,104 @@ TTY 下使用 `Terminal::LineEditor`：
   （`SEL` → `SELECT`）；仍不解析 SQL AST
 - 0.71 起 SQL 补全还认 `q[...]` 与 `sql =>` / `:sql(` 具名形态
 - 历史文件 `~/.rakuish-history`
+
+### Unicode 符号输入（Ctrl-X，1.2.0 / ADR-0079）
+
+`Ctrl-X` 进入独立的名字输入模式：当前行与光标位置暂存，缓冲区换成 `\`。
+输入名字后 `Enter` / `Tab` 接受，字符插入**原光标位置**并恢复原行；
+`Esc` / `Ctrl-C` / 再按 `Ctrl-X` 取消。
+
+- 匹配：先精确、再按小写回退（`Gamma` → Γ，`gamma` / `GAMMA` → γ）；
+  名字允许带前导 `\` 与首尾空白。
+- 未知名字不报错：恢复原行后原样插入 `\名字`；空名字等同取消。
+- 模式内 `Backspace` / `Delete` / 左右 / `Home` / `End` 保持编辑语义；
+  历史、`Ctrl-R` 等键被吞掉；掩码输入（密码）拒绝进入；模式不跨行。
+- 范围是产品决策：只覆盖下面的符号，不做任意十六进制码位输入，也不做
+  `\名字` + Tab 自动展开。
+- 程序里使用时先 `use`（模块不在求值空间的默认导入里）：
+
+```raku
+use Rakuish::REPL::UnicodeInput;
+say symbol-char('subset');   # ⊂
+say symbol-char('GAMMA');    # γ（小写回退）
+say symbol-names.elems;      # 128
+```
+
+码表共 128 条，唯一事实源是 `lib/Rakuish/REPL/UnicodeInput.rakumod` 的 `%SYMBOLS`。
+
+#### 集合 / 逻辑（25）
+
+| 名字 | 字符 | 名字 | 字符 | 名字 | 字符 |
+|---|---|---|---|---|---|
+| in | ∈ | notin | ∉ | ni | ∋ |
+| notni | ∌ | subset | ⊂ | supset | ⊃ |
+| subseteq | ⊆ | supseteq | ⊇ | nsubset | ⊄ |
+| nsupset | ⊅ | union | ∪ | cup | ∪ |
+| intersect | ∩ | cap | ∩ | setminus | ∖ |
+| empty | ∅ | emptyset | ∅ | forall | ∀ |
+| exists | ∃ | nexists | ∄ | and | ∧ |
+| or | ∨ | not | ¬ | xor | ⊕ |
+| oplus | ⊕ | | | | |
+
+#### 数学（22）
+
+| 名字 | 字符 | 名字 | 字符 | 名字 | 字符 |
+|---|---|---|---|---|---|
+| sum | ∑ | prod | ∏ | sqrt | √ |
+| inf | ∞ | infinity | ∞ | partial | ∂ |
+| nabla | ∇ | integral | ∫ | approx | ≈ |
+| ne | ≠ | neq | ≠ | le | ≤ |
+| leq | ≤ | ge | ≥ | geq | ≥ |
+| equiv | ≡ | pm | ± | mp | ∓ |
+| times | × | div | ÷ | cdot | ⋅ |
+| degree | ° | | | | |
+
+#### 箭头（13）
+
+| 名字 | 字符 | 名字 | 字符 | 名字 | 字符 |
+|---|---|---|---|---|---|
+| larr | ← | leftarrow | ← | rarr | → |
+| rightarrow | → | uarr | ↑ | uparrow | ↑ |
+| darr | ↓ | downarrow | ↓ | harr | ↔ |
+| leftrightarrow | ↔ | implies | ⇒ | iff | ⇔ |
+| mapsto | ↦ | | | | |
+
+#### 希腊字母（小写 24）
+
+| 名字 | 字符 | 名字 | 字符 | 名字 | 字符 | 名字 | 字符 |
+|---|---|---|---|---|---|---|---|
+| alpha | α | beta | β | gamma | γ | delta | δ |
+| epsilon | ε | zeta | ζ | eta | η | theta | θ |
+| iota | ι | kappa | κ | lambda | λ | mu | μ |
+| nu | ν | xi | ξ | omicron | ο | pi | π |
+| rho | ρ | sigma | σ | tau | τ | upsilon | υ |
+| phi | φ | chi | χ | psi | ψ | omega | ω |
+
+#### 希腊字母（大写 10）
+
+| 名字 | 字符 | 名字 | 字符 | 名字 | 字符 |
+|---|---|---|---|---|---|
+| Gamma | Γ | Delta | Δ | Theta | Θ |
+| Lambda | Λ | Xi | Ξ | Pi | Π |
+| Sigma | Σ | Phi | Φ | Psi | Ψ |
+| Omega | Ω | | | | |
+
+#### Emoji / 表情（34）
+
+| 名字 | 字符 | 名字 | 字符 | 名字 | 字符 |
+|---|---|---|---|---|---|
+| smile | 😄 | heart | ❤️ | thumbsup | 👍 |
+| clap | 👏 | wave | 👋 | eyes | 👀 |
+| thinking | 🤔 | cool | 😎 | tada | 🎉 |
+| party | 🎉 | rocket | 🚀 | fire | 🔥 |
+| star | ⭐ | sparkles | ✨ | check | ✅ |
+| cross | ❌ | x | ❌ | warning | ⚠️ |
+| bug | 🐛 | coffee | ☕ | cat | 🐱 |
+| dog | 🐶 | rainbow | 🌈 | zap | ⚡ |
+| bulb | 💡 | lock | 🔒 | key | 🔑 |
+| gift | 🎁 | music | 🎵 | book | 📚 |
+| trophy | 🏆 | 100 | 💯 | robot | 🤖 |
+| computer | 💻 | | | | |
 
 ### 交互手感（0.100 / ADR-0034）
 

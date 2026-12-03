@@ -107,6 +107,21 @@ is $s.completions('&fro', 4).List.grep(* eq '&frob').elems, 1,
 is $s.completions('use JSON', 8).List.grep(* eq 'use JSON::Fast').elems, 1,
    'use 上下文补出模块名';
 
+# 1.2.1 / V-384：光标在行中间时也要补 —— 候选是「词前文本 + 候选」的整段
+# 前缀（LineEditor 替换 0..光标，与 Shell / 方法名 / SQL 补全同口径）。
+is $s.completions('say $ali', 8).List.grep(* eq 'say $alice').elems, 1,
+   '行中变量补全：say $ali → say $alice';
+is $s.completions('my $b = $ali', 12).List.grep(* eq 'my $b = $alice').elems, 1,
+   '赋值右侧补全保留词前文本';
+is $s.completions('say @ro', 7).List.grep(* eq 'say @rows').elems, 1,
+   '行中数组补全';
+is $s.completions('say &fro', 8).List.grep(* eq 'say &frob').elems, 1,
+   '行中 &sub 补全';
+is $s.completions('say fro', 7).List.grep(* eq 'say frob').elems, 1,
+   '行中函数名补全';
+is $s.completions('ls pkg/al', 9).List.grep(*.contains('alice')).elems, 0,
+   '行首是 Rakuish 命令：不把会话名字混进路径补全';
+
 # 方法名补全（!method-completions → !completion-value → !resolve-type 全链）
 $s.eval-line('class Box { method hi { 42 } }');
 my @meth = $s.completions('Box.', 4).List;

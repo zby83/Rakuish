@@ -123,8 +123,28 @@ method !session-name-completions(Str $line, Int $pos --> List) {
         return ();
     }
 
-    # ── 上下文 2：以 sigil 开头 → 变量 / &sub 补全 ──
-    if $prefix ~~ /^ (<[$@%&]>) (\S*) $/ {
+    # 行首是 Rakuish 命令时（`ls pkg/al`、`rm -r`），参数位交给 Shell 的
+    # 路径 / 选项补全，不把会话名字混进去。
+    my Str $first = ($prefix.trim-leading.split(/\s+/, 2))[0] // '';
+    return () if $prefix ~~ /\s/ && $.shell.command-names.first($first).defined;
+
+    # 光标前的「当前词」：从光标回扫标识符字符（含 `::` 与 `-`），紧贴的
+    # sigil 一并算进来。补全只针对这个词，因此 `say $al` / `my $b = $al`
+    # 这种行中间的位置也能补 —— 返回值是「词前文本 + 候选」的整段前缀，
+    # 与 Shell / 方法名 / SQL 补全的口径一致（LineEditor 替换 0..光标）。
+    my @c = $prefix.comb;
+    my Int $i = @c.elems;
+    $i-- while $i > 0 && @c[$i - 1] ~~ /<[A..Z a..z 0..9 _ \- ' :]>/;
+    my Str $tok = @c[$i ..^ @c.elems].join;
+    if $i > 0 && @c[$i - 1] ~~ /<[$@%&]>/ {
+        $i--;
+        $tok = @c[$i] ~ $tok;
+    }
+    my Str $head = @c[0 ..^ $i].join;
+    return () unless $tok.chars;
+
+    # ── 上下文 2：sigil + 名字 → 变量 / &sub 补全 ──
+    if $tok ~~ /^ (<[$@%&]>) (<[\w\-]>*) $/ {
         my Str $sigil = ~$0;
         my Str $frag  = ~$1;
         my @out;
@@ -139,13 +159,13 @@ method !session-name-completions(Str $line, Int $pos --> List) {
                 push @out, "&$n" if $n.starts-with($frag);
             }
         }
-        return @out.sort.List if @out.elems;
+        return @out.unique.sort.map({ $head ~ $_ }).List if @out.elems;
         return ();
     }
 
     # ── 上下文 3：普通标识符 → sub/class/role/grammar/constant/enum/subset + 变量名（去 sigil）──
-    if $prefix ~~ /^ (<[A..Z a..z _]> \S*) $/ {
-        my Str $frag = ~$0;
+    if $tok ~~ /^ <[A..Z a..z _]> <[\w\-]>* [ '::' <[\w\-]>* ]* $/ {
+        my Str $frag = $tok;
         my @out;
         # 声明过的类型 / 例程 / 常量
         for @.decls -> $d {
@@ -184,7 +204,7 @@ method !session-name-completions(Str $line, Int $pos --> List) {
                         IO Path Cwd Env>;
         push @out, |@builtins.grep({ .starts-with($frag) });
         my @uniq = @out.unique.sort;
-        return @uniq.List if @uniq.elems;
+        return @uniq.map({ $head ~ $_ }).List if @uniq.elems;
         return ();
     }
 

@@ -126,12 +126,14 @@ ok %mt{'text/html'}.contains('</td>'), '单元格也渲染出来';
 ok %mt{'application/json'}.starts-with('['), '同时给 application/json';
 ok %mt{'text/markdown'}.contains('|'), '同时给 text/markdown';
 
-# ── 3. complete：整行替换口径 ──────────────────────────────────────
+# ── 3. complete：只替换当前词 ──────────────────────────────────────
 my %cp = $front.handle(%(op => 'complete', code => '$x.ab', cursor_pos => 5));
 ok %cp<ok>, 'complete 成功';
 is %cp<cursor_start>, 3, 'cursor_start 是前缀起点（$x. 之后的 ab 从位置 3 开始）';
 is %cp<cursor_end>, 5, 'cursor_end 是光标位置';
-ok %cp<matches>.list.grep(* eq '$x.abs').elems, '方法补全候选';
+# cursor_start..end 是「ab」，前端只替换这一段；Session 返回的是
+# 「词前文本 + 候选」，这里必须剥掉 `$x.`，否则会拼成 `$x.$x.abs`。
+ok %cp<matches>.list.grep(* eq 'abs').elems, '方法补全候选只含当前词后缀';
 
 # ── 4. is_complete ─────────────────────────────────────────────────
 is $front.handle(%(op => 'is_complete', code => 'for 1..3 {') )<status>,
