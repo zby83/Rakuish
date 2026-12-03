@@ -149,6 +149,24 @@ ok $lt.get('type').List.grep(* eq 'dir').elems >= 1, 'ls-table 识别目录';
     ok !$trunc.lines[0].contains('dtypes'), 'dtypes 行不在表头';
 }
 
+# ── 1.2.2 / V-385：CJK 显示宽度、数值右对齐、:box 边框 ─────────────
+# `.chars` 把中文数成 1 列，终端里占 2 列，整列会错位；这里按显示宽度对齐。
+{
+    my $c = Rakuish::Data::Table.new(
+        :columns(<city amount>),
+        :rows([{ city => '北京', amount => 120.5 }, { city => '上海', amount => 300 }]),
+        :types({ city => 'str', amount => 'num' }),
+    );
+    my @box = $c.to-text(:box).lines;
+    is @box[0], '┌──────┬────────┐', ':box 顶框按显示宽度（中文占 2 列）';
+    is @box[1], '│ city │ amount │', ':box 表头带左右内边距';
+    is @box[3], '│ 北京 │  120.5 │', '中文左对齐 + 数值右对齐';
+    is @box[4], '│ 上海 │    300 │', '数值个位对齐（300 靠右）';
+    is @box[5], '└──────┴────────┘', ':box 底框闭合';
+    ok $c.to-text(:box, :shape).contains('(2 rows × 2 cols)'), ':box 可与 :shape 组合';
+    nok $c.to-text.contains('│'), '默认 to-text 仍不带边框（gist 契约不变）';
+}
+
 {
     my $csv = Rakuish::Data::from-csv-data(
         "name,n,b,flag,when,mixed\na,1,2.5,true,2020-01-01 12:00:00,x\n"

@@ -12,6 +12,29 @@
 > 只保留 `git tag` 与 `git log`，不在此重复誊写——它们由 0.123.0 之前的
 > `docs/AUDIT-FIXES-*.md` 与 `docs/ROADMAP-2026-11-11.md` 覆盖。
 
+## 1.2.2 — 2026-12-03
+
+**表格显示换成带边框的对齐版式**：`Duckula::Frame` 以前落到 `.gist`，
+Duckula 自己的三线表按 `.chars` 数宽度，中文列在终端里整体错位；现在
+统一转成 Table 渲染，宽度按显示列数计算，数值列右对齐。
+
+### 新增
+
+- `Table.to-text(:box)`：Unicode 边框（`┌┬┐├┼┤└┴┘─│`），可与 `:index` /
+  `:dtype` / `:shape` / `:max-rows` 组合（V-385）。
+- `help unicode`：按分类列出 Ctrl-X 符号码表，支持按名字查询。
+
+### 变更
+
+- REPL 展示 `Table` 时用 `to-text(:box, :shape)`；`gist` / `Str` 仍是无边框
+  的既有版式，外部消费者不受影响。
+- `Duckula::Frame` 经 `Rakuish::Data::Duck.table-from-frame` 转 Table 后渲染，
+  最多显示前 50 行；`int` / `num` 列右对齐，CJK 宽字符按 2 列对齐。
+
+### 文档
+
+- SPEC 新增 3.102（V-385）。
+
 ## 1.2.1 — 2026-12-03
 
 **名字补全不再只在整行是一个名字时生效**：以前 `$ali<Tab>` 能补，但

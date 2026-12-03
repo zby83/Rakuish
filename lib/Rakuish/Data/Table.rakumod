@@ -413,12 +413,48 @@ method !cell($v --> Str) {
     }
 }
 
+# ── 显示宽度（V-385 / 1.2.2）────────────────────────────────────────
+# 对齐不能用 `.chars`：CJK 字符在终端里占两列，`.chars` 只数 1，
+# 整列会随中文错位（用户贴的 Duckula 输出就是这个问题）。这里按
+# East Asian Wide / Fullwidth 的码位区间算 2，组合符与零宽字符算 0。
+my constant WIDE-RANGES = (
+    0x1100 .. 0x115F, 0x2E80 .. 0x303E, 0x3041 .. 0x33FF,
+    0x3400 .. 0x4DBF, 0x4E00 .. 0x9FFF, 0xA000 .. 0xA4CF,
+    0xAC00 .. 0xD7A3, 0xF900 .. 0xFAFF, 0xFE10 .. 0xFE19,
+    0xFE30 .. 0xFE6F, 0xFF00 .. 0xFF60, 0xFFE0 .. 0xFFE6,
+    0x1F300 .. 0x1F64F, 0x1F900 .. 0x1F9FF, 0x20000 .. 0x3FFFD,
+);
+my constant ZERO-WIDTH-RANGES = (
+    0x0300 .. 0x036F, 0x200B .. 0x200F, 0xFE00 .. 0xFE0F,
+);
+
+method !char-width(Int $o --> Int) {
+    return 0 if ZERO-WIDTH-RANGES.first({ $o >= $_.min && $o <= $_.max });
+    return 2 if WIDE-RANGES.first({ $o >= $_.min && $o <= $_.max });
+    1;
+}
+
+method !disp-width(Str $s --> Int) {
+    my Int $w = 0;
+    for $s.comb -> $ch { $w += self!char-width($ch.ord) }
+    $w;
+}
+
+method !pad(Str $s, Int $w, Bool :$right = False --> Str) {
+    my Int $gap = $w - self!disp-width($s);
+    return $s if $gap <= 0;
+    $right ?? (' ' x $gap) ~ $s !! $s ~ (' ' x $gap);
+}
+
 # pandas 式可选行（评审 P1.6 / V-341）：`:index` 前置行号列、`:dtype` 追加
 # 一行 `dtypes: c1 int, c2 str`、`:shape` 追加一行 `(N rows × M cols)`。
 # 三个开关默认全关 —— 不带选项的输出形态是既有契约（`gist` / `Str` 都走
 # 这里，t/08 / t/11 / t/17 按它断言），新增能力不能改变老输出。
+#
+# V-385 / 1.2.2：宽度改按**显示列数**算（CJK 占 2），int/num 列右对齐；
+# `:box` 换成 Unicode 边框，给 REPL 的默认展示用（`gist` 仍是老版式）。
 method to-text(:$max-rows, Bool :$index = False, Bool :$dtype = False,
-               Bool :$shape = False --> Str) {
+               Bool :$shape = False, Bool :$box = False --> Str) {
     my @headers = @!columns.map(*.Str);
     return '' unless @headers.elems;
     my @shown = self!display-rows(:$max-rows).List;
@@ -429,16 +465,40 @@ method to-text(:$max-rows, Bool :$index = False, Bool :$dtype = False,
         my @cells = @headers.map({ self!cell($row{$_}) });
         $index ?? ("{$i}", |@cells) !! @cells.List;
     }).List;
+    # 数值列右对齐（数字个位对齐才看得出量级）；文本 / 时间列左对齐。
+    my @numeric = @headers.map(-> $h {
+        my Str $ty = %!types{$h} // 'any';
+        $ty eq 'int' || $ty eq 'num';
+    });
+    @numeric.unshift(True) if $index;
     my @widths = @heads.kv.map(-> $i, $h {
-        my Int $w = $h.chars;
-        for @all -> $r { $w = $r[$i].chars if $r[$i].chars > $w }
+        my Int $w = self!disp-width($h.Str);
+        for @all -> $r {
+            my Int $cw = self!disp-width($r[$i]);
+            $w = $cw if $cw > $w;
+        }
         $w;
     });
-    my Str $line = @widths.map(-> $w { '-' x $w }).join('  ');
-    my Str $head = @heads.kv.map(-> $i, $h { $h ~ (' ' x (@widths[$i] - $h.chars)) }).join('  ');
-    my @lines = $head, $line;
-    for @all -> $r {
-        @lines.push($r.kv.map(-> $i, $v { $v ~ (' ' x (@widths[$i] - $v.chars)) }).join('  '));
+    my @rows = @all.map(-> $r {
+        $r.kv.map(-> $i, $v { self!pad($v, @widths[$i], :right(@numeric[$i])) }).List;
+    });
+    my Str $head = @heads.kv.map(-> $i, $h {
+        self!pad($h.Str, @widths[$i], :right(@numeric[$i]))
+    }).join('  ');
+    my @lines;
+    if $box {
+        @lines.push(self!box-rule('┌', '┬', '┐', @widths));
+        @lines.push('│ ' ~ @heads.kv.map(-> $i, $h {
+            self!pad($h.Str, @widths[$i], :right(@numeric[$i]))
+        }).join(' │ ') ~ ' │');
+        @lines.push(self!box-rule('├', '┼', '┤', @widths));
+        for @rows -> $r { @lines.push('│ ' ~ $r.join(' │ ') ~ ' │') }
+        @lines.push(self!box-rule('└', '┴', '┘', @widths));
+    }
+    else {
+        my Str $line = @widths.map(-> $w { '-' x $w }).join('  ');
+        @lines = $head, $line;
+        for @rows -> $r { @lines.push($r.join('  ')) }
     }
     # 省略提示落在数据行之后、dtypes/shape 之前：贴在最后一行后面会被
     # 读成「shape 是被截断的」，而 shape 讲的是整表。
@@ -447,6 +507,10 @@ method to-text(:$max-rows, Bool :$index = False, Bool :$dtype = False,
     @lines.push(self!dtype-line) if $dtype;
     @lines.push(self!shape-line) if $shape;
     @lines.join("\n");
+}
+
+method !box-rule(Str $l, Str $m, Str $r, @widths --> Str) {
+    $l ~ @widths.map(-> $w { '─' x ($w + 2) }).join($m) ~ $r;
 }
 
 method !dtype-line(--> Str) {

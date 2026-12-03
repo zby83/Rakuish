@@ -3,6 +3,7 @@ use lib 't/lib';
 use Rakuish::Data::Table;
 use Rakuish::Data::Duck;
 use Rakuish::Data::Arrow;
+use Rakuish::REPL::Session;
 use Rakuish::Result;
 use Rakuish::DSL;
 use JSON::Fast;
@@ -193,5 +194,27 @@ my $both = sql({ 'x' => $left, 'y' => $right },
 is $both.rows[0]<c>, 1, 'sql(Hash, …) 多表短命令';
 my $wrong = caught { sql(42, 'select 1') };
 ok $wrong.defined, 'sql 的第一个参数类型不对时报错';
+
+# ── 15. Duckula::Frame 走 Rakuish 表格渲染（1.2.2 / V-385）──────────
+# Session 以前落到 `.gist`，输出 Duckula 自己的三线表（`---+---`、
+# `[N rows x M columns]`）。现在转成 Table，统一用边框 + CJK 宽度。
+{
+    my $dir = $*TMPDIR.add("rakuish-frame-{$*PID}");
+    $dir.mkdir unless $dir.e;
+    my $csv = $dir.add('city.csv');
+    $csv.spurt("id,city,amount\n1,北京,120.5\n2,上海,300\n");
+    LEAVE { try unlink($csv); try rmdir($dir) }
+
+    my $s = Rakuish::REPL::Session.new;
+    my $r = $s.eval-line(
+        'do { require Duckula; Duckula.WHO<Session>.new.read-csv(' ~ $csv.Str.raku ~ ') }'
+    );
+    my Str $out = $s.render($r);
+    like $out, /^ '┌'/, 'Frame 用 Rakuish 边框渲染（不再走 gist）';
+    like $out, /'│ 北京 │'/, '中文列按显示宽度对齐';
+    like $out, /'│  120.5 │'/, '数值列右对齐';
+    unlike $out, /'rows x 3 columns'/, '不再出现 Duckula 的 shape 文案';
+    like $out, /'(2 rows × 3 cols)'/, '形状行统一为 Rakuish 口径';
+}
 
 done-testing;

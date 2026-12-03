@@ -2007,8 +2007,8 @@ method render(Result $r --> Str) {
         if $v ~~ Result {
             @lines.push($v.display);
         }
-        elsif $v ~~ Rakuish::Data::Table {
-            @lines.push($v.to-text);
+        elsif $v ~~ Rakuish::Data::Table || $v.^name eq 'Duckula::Frame' {
+            @lines.push(self!render-table-value($v));
         }
         elsif $v ~~ Rakuish::Data::Stream {
             # 0.91.0：流的默认展示就是它自己的表格形态（与 Table 一致）。

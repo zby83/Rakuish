@@ -435,3 +435,29 @@ method !cmd-who(Str $raw --> Result) {
     }
     Result.new(:ok, :op<who>, :value(@names.List), :out(@lines.join("\n")));
 }
+
+# ── 表格 / Duckula Frame 的默认展示（1.2.2 / V-385）────────────────────
+# Table 走 `to-text(:box, :shape)`；Duckula::Frame 先经 Rakuish::Data::Duck
+# 转成 Table —— Frame 自己的 `.gist` 是三线表（`---+---`、
+# `[N rows x M columns]`），按 `.chars` 算宽度，中文列在终端里会错位。
+# 大结果只物化前 N 行：转换要遍历全表，不能为了显示把百万行都搬进来；
+# 整表行数仍由 shape 行报出。
+my constant FRAME-MAX-ROWS = 50;
+
+method !render-table-value($v --> Str) {
+    return $v.to-text(:box, :shape) if $v ~~ Rakuish::Data::Table;
+    my Int $total = (try { $v.shape.head.Int }) // 0;
+    my Bool $truncated = $total > FRAME-MAX-ROWS;
+    my $view = $truncated ?? $v.head(FRAME-MAX-ROWS) !! $v;
+    my $table = try {
+        require Rakuish::Data::Duck;
+        Rakuish::Data::Duck::table-from-frame($view);
+    };
+    return self!fmt($v) unless $table.defined;
+    my Str $text = $table.to-text(:box, shape => !$truncated);
+    if $truncated {
+        $text ~= "\n... 共 {$total} 行，只显示前 {FRAME-MAX-ROWS} 行"
+               ~ "\n({$total} rows × {$table.columns.elems} cols)";
+    }
+    $text;
+}

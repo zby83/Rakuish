@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.2.1）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.2.2）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -4659,6 +4659,21 @@ V-177 / V-178 一脉）。此前整份 `read()` 撞 1 MiB 上限直接报「读�
 - 行首是 Rakuish 命令（`ls pkg/al`、`rm -r`）时，不把会话名字混进参数位，
   路径 / 选项仍由 Shell 补全负责。
 - 测试：`t/89-completion-split.t` 的行中补全断言。
+
+## 3.102 表格显示：CJK 宽度、数值右对齐与边框（V-385，1.2.2）
+
+**V-385**：`Table.to-text` 的列宽按**终端显示列数**计算 —— CJK 宽字符
+（East Asian Wide / Fullwidth）算 2 列、组合符与零宽字符算 0 列，不再用
+`.chars`；`int` / `num` 列右对齐，其余列左对齐。
+
+- 新增 `:box` 选项：Unicode 边框（`┌ ┬ ┐ ├ ┼ ┤ └ ┴ ┘ ─ │`），每格左右
+  各留 1 个空格，可与 `:index` / `:dtype` / `:shape` / `:max-rows` 组合。
+- REPL 展示 `Rakuish::Data::Table` 时固定用 `to-text(:box, :shape)`；
+  `gist` / `Str` 仍走无边框的既有版式（`Result.render` 等外部消费者不变）。
+- `Duckula::Frame` 不再落到 `.gist`：经 `Rakuish::Data::Duck.table-from-frame`
+  转成 Table 后统一渲染。大结果只物化前 50 行，整表行数由 shape 行报出。
+- 测试：`t/11-data-table.t` 的 CJK / 右对齐 / 边框断言；`t/76-duck-sql.t`
+  的 Frame 渲染断言。
 
 ## 4. Sys API（V-20x）
 
