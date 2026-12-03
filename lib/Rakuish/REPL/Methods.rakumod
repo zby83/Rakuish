@@ -1,5 +1,7 @@
 unit module Rakuish::REPL::Methods;
 
+use Rakuish::REPL::Complete;      # fuzzy-words：方法名与命令 / SQL 同口径
+
 # Rakuish::REPL::Methods —— `.` 之后的方法名补全（0.107.0 / V-298）。
 #
 # 这里只有**纯函数**：从「光标前的文本」判断用户在补什么，以及从一个
@@ -81,7 +83,9 @@ our sub method-names($obj --> List) is export {
 }
 
 # 按已输入片段过滤；片段为空时原样返回（Tab 一下列出全部）。
+# 1.3.1：与命令 / SQL 同口径 —— 大小写不敏感，前缀零命中时退回子序列
+# （`$x.splt` 能补到 split），方法表很长时不必背全拼。
 our sub filter-names(List $names, Str $frag --> List) is export {
     return $names.List unless $frag.chars;
-    $names.grep({ .Str.starts-with($frag) }).List;
+    fuzzy-words($frag, $names, :limit(120)).List;
 }

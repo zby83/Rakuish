@@ -1315,8 +1315,10 @@ method !eval-raku(Str $src --> Result) {
     $!shown = $all.chars;
 
     if $ok {
-        # 新的 use 可能带来新类型；类型补全缓存整块作废（重建一次约 4ms）。
-        %!type-cache = %() if @uses.elems;
+        # 新的 use / 声明可能带来新类型或改变名字解析；类型补全缓存整块作废
+        # （重建一次约 4ms）。1.3.1：此前只在有新 use 时清 —— 先 `Foo.` 失败
+        # 会把 Any 缓存住，之后再 `class Foo {}` 仍永远补不出方法。
+        %!type-cache = %() if @uses.elems || %decl<key> || @mixed-decls.elems;
         if %decl<key> && !$is-type {
             if $slot >= 0 && $slot <= @.decls.elems {
                 @.decls.splice($slot, 0, %decl);

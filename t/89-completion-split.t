@@ -140,4 +140,27 @@ ok $s.completions('In[', 3).List.grep(* eq 'In[1]').elems == 1,
 my @blank = $s.completions('', 0).List;
 ok @blank ~~ List, '空行补全返回 List（不崩、不返回 Nil）';
 
+# ── 1.3.1：名字匹配放宽（大小写不敏感 + 子序列）──────────────────────
+# use 模块：JSN / json 都能命中 JSON::Fast
+ok $s.completions('use JSN', 7).List.grep(* eq 'use JSON::Fast').elems,
+   'use 模块名支持子序列（JSN → JSON::Fast）';
+ok $s.completions('use json', 8).List.grep(* eq 'use JSON::Fast').elems,
+   'use 模块名大小写不敏感（json → JSON::Fast）';
+
+# 变量（$alice 已在上面声明）：大小写不敏感 + 子序列
+ok $s.completions('$ALI', 4).List.grep(* eq '$alice').elems,
+   '变量名大小写不敏感（$ALI → $alice）';
+ok $s.completions('$alce', 5).List.grep(* eq '$alice').elems,
+   '变量名支持子序列（$alce → $alice）';
+
+# 动态变量：$*IN / $*OUT / $*CWD …… 此前一个都补不出来
+ok $s.completions('$*OU', 4).List.grep(* eq '$*OUT').elems,
+   '动态变量补全（$*OU → $*OUT）';
+ok $s.completions('$*', 2).List.grep(* eq '$*CWD').elems,
+   '`$*` 列出动态变量';
+
+# 裸标识符：模糊回退只作用于用户自己的名字
+ok $s.completions('alce', 4).List.grep(* eq 'alice').elems,
+   '裸标识符支持子序列（alce → alice）';
+
 done-testing;

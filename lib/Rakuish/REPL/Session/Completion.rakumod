@@ -16,9 +16,22 @@
 #   与补全管线不共用状态（名字解析只是碰巧都读 @.decls）。
 unit role Rakuish::REPL::Session::Completion;
 
-use Rakuish::REPL::Complete;      # common-prefix / in-out-completions
+use Rakuish::REPL::Complete;      # common-prefix / fuzzy-words / in-out-completions
 use Rakuish::REPL::Methods;       # method-context / method-names / filter-names
 use Rakuish::REPL::SqlComplete;   # sql-completions
+
+# 1.3.1：常用动态变量 / 环境哈希。此前 `$*` 一个候选都没有 —— 这些名字不在
+# %.state 里（不是用户 my 的），却几乎每个会话都要用。只补上面这批，
+# 不做完整 SETTING 扫描（那要枚举编译器内部，代价与噪音都不值）。
+my constant DYNAMIC-VARS =
+    <$*IN $*OUT $*ERR $*CWD $*PROGRAM $*EXECUTABLE $*KERNEL $*VM
+     $*DISTRO $*RAKU $*PID $*TZ $*HOME $*TMPDIR $*USER $*SPEC $*PERL
+     $*REPO $*COLLATION $*RAKUISH-SYS @*ARGS %*ENV>;
+
+# `&` 后面同样值得补常用内建 sub（它们不在 @.decls 里）。
+my constant CORE-SUBS =
+    <say print note put dd die exit prompt run slurp spurt open close>;
+
 method completions(Str $line, Int $pos --> List) {
     # In[n] / Out[n] 引用补全（V-285 / V-322）：两者长度不同 —— `In` 是输入
     # 历史（含失败格与会话命令），`Out` 只记成功结果，所以分开传。
@@ -118,7 +131,9 @@ method !session-name-completions(Str $line, Int $pos --> List) {
                          Text::Table Digest::SHA Math::Complex
                          NativeCall Terminal::ANSIColor>;
         push @mods, |@core-mods;
-        my @filtered = @mods.grep({ .starts-with($frag) }).unique.sort;
+        # 1.3.1：前缀零命中时退回子序列（`use JSN` → JSON::Fast），
+        # 大小写不敏感（`use json` 同样命中）。
+        my @filtered = fuzzy-words($frag, @mods.unique.List, :limit(50));
         return (@filtered.map({ "use $_" })).List if @filtered.elems;
         return ();
     }
@@ -134,7 +149,7 @@ method !session-name-completions(Str $line, Int $pos --> List) {
     # 与 Shell / 方法名 / SQL 补全的口径一致（LineEditor 替换 0..光标）。
     my @c = $prefix.comb;
     my Int $i = @c.elems;
-    $i-- while $i > 0 && @c[$i - 1] ~~ /<[A..Z a..z 0..9 _ \- ' :]>/;
+    $i-- while $i > 0 && @c[$i - 1] ~~ /<[A..Z a..z 0..9 _ \- ' : *]>/;
     my Str $tok = @c[$i ..^ @c.elems].join;
     if $i > 0 && @c[$i - 1] ~~ /<[$@%&]>/ {
         $i--;
@@ -143,68 +158,85 @@ method !session-name-completions(Str $line, Int $pos --> List) {
     my Str $head = @c[0 ..^ $i].join;
     return () unless $tok.chars;
 
-    # ── 上下文 2：sigil + 名字 → 变量 / &sub 补全 ──
-    if $tok ~~ /^ (<[$@%&]>) (<[\w\-]>*) $/ {
+    # ── 上下文 2：sigil + 名字 → 变量 / &sub / $* 动态变量补全 ──
+    if $tok ~~ /^ (<[$@%&]>) (<[\w\-*]>*) $/ {
         my Str $sigil = ~$0;
-        my Str $frag  = ~$1;
         my @out;
         # %.state 里的变量已经带 sigil
-        for %.state.keys.grep({ $_.starts-with($sigil ~ $frag) }) {
-            push @out, $_;
-        }
-        # sub 名加 & 前缀（Raku sub 可以 &name() 调用）
+        push @out, |%.state.keys.grep({ .starts-with($sigil) });
+        # 1.3.1：`$*` / `@*` / `%*` 动态变量不在 state 里，单独补
+        push @out, |DYNAMIC-VARS.grep({ .starts-with($sigil) });
+        # sub 名加 & 前缀（Raku sub 可以 &name() 调用）；内建 sub 也补上
         if $sigil eq '&' {
+            push @out, |CORE-SUBS.map({ "&$_" });
             for @.decls.grep({ ($_<key> // '') ~~ /^ sub:/ }) -> $d {
                 my Str $n = ($d<key> // '') ~~ /^ sub ':' (\w+) $/ ?? ~$0 !! next;
-                push @out, "&$n" if $n.starts-with($frag);
+                push @out, "&$n";
             }
         }
-        return @out.unique.sort.map({ $head ~ $_ }).List if @out.elems;
+        # 1.3.1：大小写不敏感；前缀零命中时退回子序列
+        my @picked = fuzzy-words($tok, @out.unique.List, :limit(50));
+        return @picked.map({ $head ~ $_ }).List if @picked.elems;
         return ();
     }
 
     # ── 上下文 3：普通标识符 → sub/class/role/grammar/constant/enum/subset + 变量名（去 sigil）──
     if $tok ~~ /^ <[A..Z a..z _]> <[\w\-]>* [ '::' <[\w\-]>* ]* $/ {
         my Str $frag = $tok;
-        my @out;
+        # 用户自己的名字（声明 / 变量 / use 过的模块）与内置名单分开收集：
+        # 前缀命中保持大小写敏感，避免 `cd` 被内置 `Cwd` 抢走 Shell 的候选。
+        my @user;
+        my @builtin;
         # 声明过的类型 / 例程 / 常量
         for @.decls -> $d {
             my Str $k = ~($d<key> // '');
             next if $k ~~ /^ use:/;
             my Str $n = $k ~~ /^ \w+ ':' (\w+) $/ ?? ~$0 !! next;
-            push @out, $n if $n.starts-with($frag);
+            push @user, $n;
         }
         # 变量名（去 sigil 后匹配，如 $alice → alice）
         for %.state.keys -> $k {
             my Str $n = $k ~~ /^ (<[$@%&]>) (\S+) $/ ?? ~$1 !! next;
-            push @out, $n if $n.starts-with($frag);
+            push @user, $n;
         }
         # 已 use 的模块名（JSON::Fast, DB::DuckDB ...）—— 支持 bare 标识符
         for @.decls -> $d {
             next unless ($d<key> // '') ~~ /^ use:/;
             my Str $src = ~($d<src> // '');
             if $src ~~ /^ use \s+ (\w+ [ '::' \w+ ]*) / {
-                push @out, ~$0 if $0.starts-with($frag);
+                push @user, ~$0;
             }
         }
         # Raku 内置模块（和 use 上下文一致的那批）
         my @core-mods = <JSON::Fast DB::DuckDB Duckula CSV::Fast HTTP::Tiny
                          Text::Table Digest::SHA Math::Complex
                          NativeCall Terminal::ANSIColor>;
-        push @out, |@core-mods.grep({ .starts-with($frag) });
+        push @builtin, |@core-mods;
         # Raku 内置例程（top 常用的几十条，不然全列出来 100+ 条噪音）
-        my @builtins = <say print note warn die exit return if elsif else
-                        for while until repeat loop given when where
-                        my our constant state has method sub
+        my @builtins = <say print note warn put dd die exit return
+                        prompt slurp spurt open close run
+                        if elsif else for while until repeat loop
+                        given when where my our constant state has method sub
                         class role grammar subset enum multi
                         use require import
                         True False Nil Any Mu Bool
                         Int Str Num Rat Complex
                         Array Hash List Seq Range Bag Set
                         IO Path Cwd Env>;
-        push @out, |@builtins.grep({ .starts-with($frag) });
-        my @uniq = @out.unique.sort;
-        return @uniq.map({ $head ~ $_ }).List if @uniq.elems;
+        push @builtin, |@builtins;
+        # 1.3.1：与 Rakuish 命令同名的内置名（`run` / `open`）交给 Shell ——
+        # 它补的是带尾随空格的命令形态（`run `），会话名这里抢先会得到不带
+        # 空格的 `run`，`ru<Tab>` 的首位就不再是命令。
+        my $cmd-set = $.shell.command-names.Set;
+        @builtin = @builtin.grep({ !$cmd-set{$_} });
+
+        my @prefix = (|@user, |@builtin).grep({ .starts-with($frag) }).unique.sort;
+        return @prefix.map({ $head ~ $_ }).List if @prefix.elems;
+
+        # 1.3.1：前缀零命中时，只在**用户自己的名字**上做大小写不敏感 /
+        # 子序列回退（`alce` → alice）。内置名单不参与，免得再撞 Shell 命令。
+        my @picked = fuzzy-words($frag, @user.unique.List, :limit(60));
+        return @picked.map({ $head ~ $_ }).List if @picked.elems;
         return ();
     }
 

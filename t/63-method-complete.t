@@ -61,6 +61,12 @@ ok @typed.grep(* eq 'hi').elems, '类型对象也能列方法';
 is filter-names(@inst, 'he').List.sort, ('hello',), 'filter-names 按前缀';
 is filter-names(@inst, '').elems, @inst.elems, '空片段原样返回';
 
+# 1.3.1：方法名匹配放宽 —— 大小写不敏感、前缀零命中时退回子序列
+ok filter-names(@inst, 'HEL').List.grep(* eq 'hello').elems,
+   'filter-names 大小写不敏感（HEL → hello）';
+ok filter-names(@inst, 'hlo').List.grep(* eq 'hello').elems,
+   'filter-names 子序列回退（hlo → hello）';
+
 # ── 3. Session：跨格 use 之后按类型补全 ───────────────────────────
 my $s = Rakuish::REPL::Session.new;
 ok $s.eval-line('use TestNS::Box').ok, 'use TestNS::Box';
@@ -97,5 +103,14 @@ is $s.completions('1.5', 3).elems, 0, '小数不当作类型补全';
 # ── 7. 原有补全不受影响 ──────────────────────────────────────────
 ok $s.completions('help ', 5).grep(* eq 'help ls ').elems, 'help 补全照旧';
 ok $s.completions('c', 1).grep(* eq 'cat ').elems, '命令名补全照旧';
+
+# ── 8. 类型补全缓存：先失败、后声明也要能补（1.3.1）───────────────
+# 曾经：`Zeta::Box.` 先解析失败会把 Any 缓存住，之后再声明 class，
+# 方法名仍然永远补不出来。
+my $s2 = Rakuish::REPL::Session.new;
+is $s2.completions('Zeta::Box.', 10).elems, 0, '类型尚不存在时零候选';
+$s2.eval-line('class Zeta::Box { method hi { 1 } }');
+ok $s2.completions('Zeta::Box.', 10).grep(* eq 'Zeta::Box.hi').elems,
+   '声明之后缓存失效，方法补得出来';
 
 done-testing;
