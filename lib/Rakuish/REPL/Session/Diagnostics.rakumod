@@ -18,6 +18,7 @@ use Rakuish::Data::Table;
 use Rakuish::Data::Pager;
 need Rakuish::Data;            # open-data / tableify：只加载不导入（同 Session）
 use Rakuish::REPL::Hints;      # hint-for / result-hint
+use Rakuish::REPL::Chrome;     # paint / %CLR / path-color（!render-path-list）
 
 # ── !explore：把上一格结果或文件放进分页器 ─────────────────────────────
 method !cmd-explore(Str $raw --> Result) {
@@ -460,4 +461,120 @@ method !render-table-value($v --> Str) {
                ~ "\n({$total} rows × {$table.columns.elems} cols)";
     }
     $text;
+}
+
+# ── 渲染：值用 .gist（自动截断）+ 输出预算 ───────────────────────
+# 1.2.3：本块从 Session 搬来（释放行数冻结余量），只经公开访问器读
+# $.sys / $.tty / $.width；`!color-on` 仍在 Session，role 方法调类私有
+# 方法是允许的（实测通过）。
+# 0.125.0 / §4.9c/d：把 .raku 全量 dump 换成 .gist（Raku 自动截断容器），
+# 再套一层预算（~4000 字符硬上限）。之前 5000 元素 Seq.raku = 28909 字符，
+# 一格把屏幕刷爆，cells 记录也存不住。
+my constant MAX-RENDER-CHARS = 4000;
+method !fmt($v --> Str) {
+    my $x = $v<>;
+    # 二进制必须单独处理：Buf 的 `.raku` 是**完整元素列表**（4000 字节 ≈ 14k
+    # 字符），一格 `slurp(:bin)` 就能把屏幕刷掉，还会被写进 cells 记录。
+    return self!render-bytes($x) if $x ~~ Blob;
+
+    # IO::Path 列表有专门的渲染（basename 或相对 cwd）。
+    return self!render-path-list($x) if $x ~~ Positional && $x.elems && $x.all ~~ IO::Path;
+
+    my Str $s;
+    if $x ~~ Junction {
+        $s = $x.raku;         # junction 没有 .gist
+    } elsif $x.WHAT.^name eq 'Type' || (!$x.defined && $x.gist.chars) {
+        # 类型对象（Int.WHAT 之类，defined=False 但 gist 有值）
+        $s = $x.gist;
+    } else {
+        # Positional/Hash/Scalar 统一 .gist — Raku 自动截断长容器
+        $s = try { $x.gist } // try { $x.Str } // '';
+    }
+
+    # 硬预算兜底
+    if $s.chars > MAX-RENDER-CHARS {
+        $s = $s.substr(0, MAX-RENDER-CHARS) ~ "\n…（截断 {$s.chars - MAX-RENDER-CHARS} 字符）";
+    }
+    return $s;
+}
+
+# 预览多少个字节。16 足够看出格式，又不至于把提示符挤走。
+my constant BUF-PREVIEW = 16;
+
+# `Buf[uint8] 4000 字节 · Arrow IPC 文件  0x<41 52 52 4F 57 31 …>`
+# 只认 magic、**不做完整解析**：渲染是每格都要走的路，必须 O(1)；
+# 真要读内容让用户 `open-data` / `decode-ipc`，那是显式动作。
+method !render-bytes(Blob $b --> Str) {
+    my Str $type = $b.WHAT.^name;
+    # `'x'.encode` 的 WHAT 是 `utf8` / `utf16` 这种裸别名，直接印出来像在报
+    # 编码名而不是容器；补成 `Buf[utf8]` 才和 `Buf[uint8]` 一个读法。
+    $type = "Buf[$type]" unless $type ~~ /^ ['Buf' | 'Blob'] /;
+    my Int $n = $b.elems;
+    return "$type 空" if $n == 0;
+    my @head = $b.list.head(BUF-PREVIEW).map(* +& 0xFF);
+    my Str $hex = @head.map({ sprintf('%02X', $_) }).join(' ');
+    my Str $more = $n > BUF-PREVIEW ?? ' …' !! '';
+    my Str $tag = '';
+    my Str $magic = (try { $b.subbuf(0, 6).decode('ascii') }) // '';
+    $tag = ' · Arrow IPC 文件（open-data 读，save-data 写）'
+        if $n >= 6 && $magic eq 'ARROW1';
+    "$type $n 字节$tag  0x<$hex$more>";
+}
+
+# `ls` / `glob` / `recent` 返回的是 List[IO::Path]，不能按默认 .raku 展示成
+# `$(IO::Path.new(...), ...)`。这里给一个 shell `ls` 风格的展示：
+#   · 只显示 basename，按名字排序；
+#   · 非 TTY / 管道下每行一个（与 ls 管道行为一致）；
+#   · TTY 下按 COLUMNS 排成多列（与 ls 默认视觉一致）。
+method !render-path-list(@paths --> Str) {
+    # 递归 ls 的条目来自不同目录时，只显示 basename 会丢上下文；
+    # 这种情况改用相对 cwd 的路径。单目录列表仍保持 shell ls 的 basename。
+    my @parents = @paths.map({ .parent.Str }).unique;
+    my Str $cwd = $.sys.cwd.Str;
+    my Bool $multi = @parents.elems > 1 || @parents.first({ $_ ne $cwd }).defined;
+
+    # 0.74.0 / ADR-0011：每个条目同时保留「纯文本」与「路径」。
+    # 列宽、列数、padding 一律按纯文本算 —— 着色只插入零宽转义，
+    # 一旦把它算进宽度，多列就会错位。
+    my @items = @paths.map(-> $p {
+        my Str $plain = $multi
+            ?? do {
+                my Str $rel = $p.relative($.sys.cwd).Str.subst(:g, '\\', '/');
+                $rel.starts-with('..') ?? $p.Str.subst(:g, '\\', '/') !! $rel;
+            }
+            !! $p.basename;
+        %( plain => $plain, path => $p );
+    }).sort({ .<plain>.lc });
+
+    return '' unless @items.elems;
+
+    my Bool $tty = $.tty;
+    my Bool $color = $tty && self!color-on;
+
+    my &shown = -> $it { paint($it<plain>, path-color($it<path>), $color) };
+
+    return @items.map(&shown).join("\n") unless $tty && @items.elems > 1;
+
+    # 0.88.0：尺寸来自入口查到的真实终端（V-227）。以前读 `%*ENV<COLUMNS>`，
+    # 而它不是终端属性：bash 只在交互 shell 里赋值、默认不导出，`resize`
+    # 之后还会变陈旧 —— 40 列终端里按 80 列排，输出直接乱序换行。
+    my Int $width = $.width > 0 ?? $.width !! 80;
+    my Int $max = @items.map({ .<plain>.chars }).max;
+    my Int $cols = (($width + 2) div ($max + 2)) max 1;
+    return @items.map(&shown).join("\n") if $cols <= 1;
+
+    my Int $rows = (@items.elems + $cols - 1) div $cols;
+    my @lines;
+    for ^$rows -> $r {
+        my @cells;
+        for ^$cols -> $c {
+            my $i = $r * $cols + $c;
+            last if $i >= @items.elems;
+            my Str $plain = @items[$i]<plain>;
+            @cells.push(shown(@items[$i]) ~ (' ' x ($max - $plain.chars)));
+        }
+        # 尾部填充是纯空格，替换不会碰到中间的转义序列。
+        @lines.push(@cells.join('  ').subst(/\s+$/, ''));
+    }
+    @lines.join("\n");
 }

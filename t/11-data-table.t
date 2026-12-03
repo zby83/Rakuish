@@ -167,6 +167,48 @@ ok $lt.get('type').List.grep(* eq 'dir').elems >= 1, 'ls-table 识别目录';
     nok $c.to-text.contains('│'), '默认 to-text 仍不带边框（gist 契约不变）';
 }
 
+# 多行单元格：按视觉行拆开，不能让 `\n` 把框撑破。
+{
+    my $m = Rakuish::Data::Table.new(
+        :columns(<a b>),
+        :rows([{ a => "x\ny", b => 1 }, { a => 'z', b => 2 }]),
+        :types({ a => 'str', b => 'int' }),
+    );
+    my @l = $m.to-text(:box).lines;
+    is @l.elems, 7, '多行单元格展开成 7 条视觉行';
+    is @l[3], '│ x │ 1 │', '多行单元格首行';
+    is @l[4], '│ y │   │', '续行只输出文本，其余列补空';
+    is @l[6], '└───┴───┘', '多行单元格不破坏底框';
+}
+
+# Emoji / 国旗 / 变体选择符：终端里占 2 列，不能按 1 列算。
+{
+    my $e = Rakuish::Data::Table.new(
+        :columns(<a b>),
+        :rows([{ a => '🚀', b => 'x' }, { a => '❤️', b => 'y' },
+               { a => '🇨🇳', b => 'z' }]),
+        :types({ a => 'str', b => 'str' }),
+    );
+    my @l = $e.to-text(:box).lines;
+    is @l[0], '┌────┬───┐', 'emoji 列宽按 2 列算';
+    is @l[3], '│ 🚀 │ x │', '单 emoji 对齐';
+    is @l[4], '│ ❤️ │ y │', 'emoji + VS16 对齐';
+    is @l[5], '│ 🇨🇳 │ z │', '国旗（区域指示符对）对齐';
+}
+
+# 可选显示策略：NULL 标记与超长单元格截断，默认行为不变。
+{
+    my $n = Rakuish::Data::Table.new(
+        :columns(<a b>),
+        :rows([{ a => Any, b => 'abcdefghij' }]),
+        :types({ a => 'str', b => 'str' }),
+    );
+    is $n.to-text(:box, :null<NULL>, :max-col-width(6)).lines[3],
+       '│ NULL │ abcde… │', ':null 标记 NULL，:max-col-width 按显示列截断';
+    is $n.to-text(:box).lines[3], '│   │ abcdefghij │',
+       '不传选项时保持旧行为（空串、不截断）';
+}
+
 {
     my $csv = Rakuish::Data::from-csv-data(
         "name,n,b,flag,when,mixed\na,1,2.5,true,2020-01-01 12:00:00,x\n"

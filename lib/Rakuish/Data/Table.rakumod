@@ -404,8 +404,8 @@ method last(Int $n = 1 --> Rakuish::Data::Table) {
     Rakuish::Data::Table.new(:columns(@!columns), :rows(@rows), :types(%!types));
 }
 
-method !cell($v --> Str) {
-    return '' unless $v.defined;
+method !cell($v, Str :$null --> Str) {
+    return ($null // '') unless $v.defined;
     given $v {
         when IO::Path { $v.Str }
         when Hash | Positional { JSON::Fast::to-json($v, :!pretty) }
@@ -422,13 +422,39 @@ my constant WIDE-RANGES = (
     0x3400 .. 0x4DBF, 0x4E00 .. 0x9FFF, 0xA000 .. 0xA4CF,
     0xAC00 .. 0xD7A3, 0xF900 .. 0xFAFF, 0xFE10 .. 0xFE19,
     0xFE30 .. 0xFE6F, 0xFF00 .. 0xFF60, 0xFFE0 .. 0xFFE6,
-    0x1F300 .. 0x1F64F, 0x1F900 .. 0x1F9FF, 0x20000 .. 0x3FFFD,
+    # Emoji_Presentation（默认按 emoji 呈现、终端里占两列）。
+    0x231A .. 0x231B, 0x23E9 .. 0x23EC, 0x23F0 .. 0x23F0,
+    0x23F3 .. 0x23F3, 0x25FD .. 0x25FE, 0x2614 .. 0x2615,
+    0x2648 .. 0x2653, 0x267F .. 0x267F, 0x2693 .. 0x2693,
+    0x26A1 .. 0x26A1, 0x26AA .. 0x26AB, 0x26BD .. 0x26BE,
+    0x26C4 .. 0x26C5, 0x26CE .. 0x26CE, 0x26D4 .. 0x26D4,
+    0x26EA .. 0x26EA, 0x26F2 .. 0x26F3, 0x26F5 .. 0x26F5,
+    0x26FA .. 0x26FA, 0x26FD .. 0x26FD, 0x2705 .. 0x2705,
+    0x270A .. 0x270B, 0x2728 .. 0x2728, 0x274C .. 0x274C,
+    0x274E .. 0x274E, 0x2753 .. 0x2755, 0x2757 .. 0x2757,
+    0x2795 .. 0x2797, 0x27B0 .. 0x27B0, 0x27BF .. 0x27BF,
+    0x2B1B .. 0x2B1C, 0x2B50 .. 0x2B50, 0x2B55 .. 0x2B55,
+    0x1F004 .. 0x1F004, 0x1F0CF .. 0x1F0CF, 0x1F18E .. 0x1F18E,
+    0x1F191 .. 0x1F19A, 0x1F200 .. 0x1F2FF, 0x1F300 .. 0x1F64F,
+    0x1F680 .. 0x1F6FF, 0x1F900 .. 0x1F9FF, 0x1FA70 .. 0x1FAFF,
+    0x20000 .. 0x3FFFD,
 );
 my constant ZERO-WIDTH-RANGES = (
-    0x0300 .. 0x036F, 0x200B .. 0x200F, 0xFE00 .. 0xFE0F,
+    0x0300 .. 0x036F, 0x200B .. 0x200F, 0x20D0 .. 0x20FF,
+    0xFE00 .. 0xFE0F, 0xFE20 .. 0xFE2F, 0x1F3FB .. 0x1F3FF,
 );
 
-method !char-width(Int $o --> Int) {
+# 入参是**字素簇**（`.comb` 的结果），不是码位：❤️ 是 U+2764+U+FE0F 两码位
+# 一字素，国旗是两码位一字素，ZWJ 家庭序列更多 —— 只看首码位会数错。
+# `.chars` 在 NFG 字符串上只数 1（❤️ / 🇨🇳 都算一个字素），所以多码位判定
+# 必须走 `.ords`（真实码位列表）；`.ord` 只给首码位。
+method !char-width(Str $g --> Int) {
+    my @cp = $g.ords.List;
+    # U+FE0F（emoji 变体选择符）让前面的基础字符按两列呈现：❤️ / 1️⃣。
+    return 2 if @cp.elems > 1 && @cp.first(0xFE0F).defined;
+    my Int $o = @cp.elems ?? @cp[0] !! 0;
+    # 一对区域指示符（🇨🇳）显示成一个两列旗子。
+    return 2 if @cp.elems > 1 && $o >= 0x1F1E6 && $o <= 0x1F1FF;
     return 0 if ZERO-WIDTH-RANGES.first({ $o >= $_.min && $o <= $_.max });
     return 2 if WIDE-RANGES.first({ $o >= $_.min && $o <= $_.max });
     1;
@@ -436,7 +462,7 @@ method !char-width(Int $o --> Int) {
 
 method !disp-width(Str $s --> Int) {
     my Int $w = 0;
-    for $s.comb -> $ch { $w += self!char-width($ch.ord) }
+    for $s.comb -> $g { $w += self!char-width($g) }
     $w;
 }
 
@@ -444,6 +470,33 @@ method !pad(Str $s, Int $w, Bool :$right = False --> Str) {
     my Int $gap = $w - self!disp-width($s);
     return $s if $gap <= 0;
     $right ?? (' ' x $gap) ~ $s !! $s ~ (' ' x $gap);
+}
+
+# 单元格里的 `\n` 必须按视觉行拆开：否则一条多行文本会把边框撑破。
+method !cell-lines(Str $s --> List) {
+    $s.split("\n", :skip-empty(False)).List;
+}
+
+method !block-width(Str $s --> Int) {
+    self!cell-lines($s).map({ self!disp-width($_) }).max // 0;
+}
+
+# `:max-col-width` 按显示列数截断，留 1 列给省略号。
+method !clip-line(Str $s, Int $max --> Str) {
+    return $s if $max <= 0 || self!disp-width($s) <= $max;
+    my Str $out = '';
+    my Int $w = 0;
+    for $s.comb -> $g {
+        my Int $gw = self!char-width($g);
+        last if $w + $gw > $max - 1;
+        $out ~= $g;
+        $w += $gw;
+    }
+    $out ~ '…';
+}
+
+method !clip-cell(Str $s, Int $max --> Str) {
+    self!cell-lines($s).map({ self!clip-line($_, $max) }).join("\n");
 }
 
 # pandas 式可选行（评审 P1.6 / V-341）：`:index` 前置行号列、`:dtype` 追加
@@ -454,7 +507,8 @@ method !pad(Str $s, Int $w, Bool :$right = False --> Str) {
 # V-385 / 1.2.2：宽度改按**显示列数**算（CJK 占 2），int/num 列右对齐；
 # `:box` 换成 Unicode 边框，给 REPL 的默认展示用（`gist` 仍是老版式）。
 method to-text(:$max-rows, Bool :$index = False, Bool :$dtype = False,
-               Bool :$shape = False, Bool :$box = False --> Str) {
+               Bool :$shape = False, Bool :$box = False,
+               Str :$null, Int :$max-col-width --> Str) {
     my @headers = @!columns.map(*.Str);
     return '' unless @headers.elems;
     my @shown = self!display-rows(:$max-rows).List;
@@ -462,9 +516,14 @@ method to-text(:$max-rows, Bool :$index = False, Bool :$dtype = False,
     # 行号是**当前表内**的 0 基序号（Table 没有 pandas 那种可命名的 index）：
     # limit/offset 之后从 0 重新数，别指望它等于原始行号。
     my @all = @shown.kv.map(-> $i, $row {
-        my @cells = @headers.map({ self!cell($row{$_}) });
+        my @cells = @headers.map({ self!cell($row{$_}, :$null) });
         $index ?? ("{$i}", |@cells) !! @cells.List;
     }).List;
+    if $max-col-width.defined && $max-col-width > 0 {
+        @all = @all.map(-> $r {
+            $r.map({ self!clip-cell($_, $max-col-width) }).List
+        }).List;
+    }
     # 数值列右对齐（数字个位对齐才看得出量级）；文本 / 时间列左对齐。
     my @numeric = @headers.map(-> $h {
         my Str $ty = %!types{$h} // 'any';
@@ -472,33 +531,29 @@ method to-text(:$max-rows, Bool :$index = False, Bool :$dtype = False,
     });
     @numeric.unshift(True) if $index;
     my @widths = @heads.kv.map(-> $i, $h {
-        my Int $w = self!disp-width($h.Str);
-        for @all -> $r {
-            my Int $cw = self!disp-width($r[$i]);
-            $w = $cw if $cw > $w;
-        }
-        $w;
+        my @texts = ($h.Str, |@all.map({ $_[$i] }));
+        @texts.map({ self!block-width($_) }).max // 1;
     });
-    my @rows = @all.map(-> $r {
-        $r.kv.map(-> $i, $v { self!pad($v, @widths[$i], :right(@numeric[$i])) }).List;
+    my @head-lines = @heads.map({ self!cell-lines($_.Str) });
+    my @row-lines = @all.map(-> $r {
+        $r.map({ self!cell-lines($_) }).List
     });
-    my Str $head = @heads.kv.map(-> $i, $h {
-        self!pad($h.Str, @widths[$i], :right(@numeric[$i]))
-    }).join('  ');
     my @lines;
     if $box {
         @lines.push(self!box-rule('┌', '┬', '┐', @widths));
-        @lines.push('│ ' ~ @heads.kv.map(-> $i, $h {
-            self!pad($h.Str, @widths[$i], :right(@numeric[$i]))
-        }).join(' │ ') ~ ' │');
+        @lines.append(self!grid-lines(@head-lines, @widths, @numeric, ' │ ', '│'));
         @lines.push(self!box-rule('├', '┼', '┤', @widths));
-        for @rows -> $r { @lines.push('│ ' ~ $r.join(' │ ') ~ ' │') }
+        for @row-lines -> @cells {
+            @lines.append(self!grid-lines(@cells, @widths, @numeric, ' │ ', '│'));
+        }
         @lines.push(self!box-rule('└', '┴', '┘', @widths));
     }
     else {
-        my Str $line = @widths.map(-> $w { '-' x $w }).join('  ');
-        @lines = $head, $line;
-        for @rows -> $r { @lines.push($r.join('  ')) }
+        @lines.append(self!grid-lines(@head-lines, @widths, @numeric, '  '));
+        @lines.push(@widths.map(-> $w { '-' x $w }).join('  '));
+        for @row-lines -> @cells {
+            @lines.append(self!grid-lines(@cells, @widths, @numeric, '  '));
+        }
     }
     # 省略提示落在数据行之后、dtypes/shape 之前：贴在最后一行后面会被
     # 读成「shape 是被截断的」，而 shape 讲的是整表。
@@ -507,6 +562,20 @@ method to-text(:$max-rows, Bool :$index = False, Bool :$dtype = False,
     @lines.push(self!dtype-line) if $dtype;
     @lines.push(self!shape-line) if $shape;
     @lines.join("\n");
+}
+
+# 一个逻辑行的多个视觉行（多行单元格）。不画行间横线，避免把一条记录切碎。
+method !grid-lines(@cells, @widths, @numeric, Str $sep, Str $edge? --> List) {
+    my Int $h = @cells.map({ .elems }).max // 1;
+    my @out;
+    for ^$h -> $ln {
+        my Str $body = @widths.kv.map(-> $i, $w {
+            my Str $v = @cells[$i][$ln] // '';
+            self!pad($v, $w, :right(@numeric[$i]));
+        }).join($sep);
+        @out.push($edge.defined ?? $edge ~ ' ' ~ $body ~ ' ' ~ $edge !! $body);
+    }
+    @out.List;
 }
 
 method !box-rule(Str $l, Str $m, Str $r, @widths --> Str) {
