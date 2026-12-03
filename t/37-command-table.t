@@ -44,6 +44,17 @@ for <hint plugin> -> $n {
        "help 的二级补全能补出 $n";
 }
 
+# 1.2.6 / V-389：`version` 内置命令 —— 以前只能从 banner / --version 查。
+ok @all.first({ $_ eq 'version' }).defined, 'version 在总名单里';
+ok @shell.first({ $_ eq 'version' }).defined, 'version 是 shell 内置';
+ok $sh.usage('version').chars > 0, 'version 有用法文本';
+ok $sh.completions('vers', 4).grep({ $_ eq 'version ' }).elems == 1,
+   'Tab 能补出 version';
+my Str $meta-v = 'META6.json'.IO.slurp.match(
+    /'"version"' \s* ':' \s* '"' (<-["]>+) '"'/)[0].Str;
+is $sh.handle('version').out, "rakuish {$meta-v}",
+   'version 输出与 META6.json 一致';
+
 # 0.112 / V-303：审计分账命令和 log 一样是会话级，必须能被发现。
 ok @all.first({ $_ eq 'audit' }).defined, 'audit 在总名单里';
 ok @shell.first({ $_ eq 'audit' }).defined.not, 'audit 不是 shell 内置（是会话命令）';

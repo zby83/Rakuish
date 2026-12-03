@@ -59,7 +59,7 @@ my constant COMMAND-GROUPS = %(
     # Shell 薄层真正分发的外部/文件命令（`given $cmd` 里必须有分支）
     shell => <
         cd pwd clear ls cat read rm mkdir cp mv stat echo head tail
-        export unset touch glob grep wc help jobs which open
+        export unset touch glob grep wc help jobs which version open
         doc pushd popd dirs bookmark
     >,
     # 会话级命令：在 Session.eval-line 的早返回分支里处理，不经过 Shell 分发
@@ -869,6 +869,7 @@ method usage(Str $cmd --> Str) {
         when 'hint' { "用法: hint [输入行]\n  查看该输入的上下文提示；不带参数查上一格\n  config set hints on|off 控制 TTY 下自动显示" }
         when 'plugin' { "用法: plugin [list|load PATH|unload NAME|info NAME]\n  加载显式本地 Raku 插件（返回 Command 对象）；需 config set plugins on\n  加载即执行本地 Raku 代码，只加载可信文件；Agent 不开放" }
         when 'which' { "用法: which 命令\n  查 Shell 内置或 PATH 上的外部命令" }
+        when 'version' { "用法: version\n  显示当前 Rakuish 版本（同 rakuish --version）" }
         when 'alias' { "用法: alias [name=command]\n  查看或设置会话别名（写入 ~/.rakuish-config.json）" }
         when 'unalias' { "用法: unalias name\n  删除别名" }
         when 'config' { "用法: config [get KEY|set KEY VALUE|unset KEY]\n  查看/修改会话配置" }
@@ -1346,6 +1347,28 @@ method !cmd-which(@args --> Result) {
             if is-executable($candidate);
     }
     self!err('which', "未找到: {$name}");
+}
+
+# 1.2.6 / V-389：`version` 命令。版本读取顺序与 CLI 的 `meta-version` 一致：
+# 仓库里的 META6.json → 已安装发行版元数据。Shell.rakumod 在
+# lib/Rakuish/REPL/ 下，比 CLI.rakumod 多一层目录，所以往上数四层。
+# 不用 `$?FILE.IO.dirname`：Windows 上它会丢掉盘符（见 CLI 里的注释）。
+method !rakuish-version(--> Str) {
+    my $meta = $?FILE.IO.parent.parent.parent.parent.add('META6.json');
+    if $meta.e {
+        my $t = try { $meta.slurp };
+        if $t.defined && $t ~~ /'"version"' \s* ':' \s* '"' (<-["]>+) '"'/ {
+            return $0.Str;
+        }
+    }
+    my $v = try { $?DISTRIBUTION.meta<version> };
+    return $v.Str if $v.defined && $v.Str.chars;
+    'unknown';
+}
+
+method !cmd-version(--> Result) {
+    my Str $v = 'rakuish ' ~ self!rakuish-version;
+    self!ok('version', $v, :out($v));
 }
 
 method !cmd-help(@args --> Result) {
@@ -1933,6 +1956,7 @@ method handle(Str $line --> Result) {
         when 'help'   { self!cmd-help(@args) }
         when 'jobs'   { self!cmd-jobs(@args) }
         when 'which'  { self!cmd-which(@args) }
+        when 'version' { self!cmd-version }
         when 'open'   { self!cmd-open(@args) }
         when 'doc'      { self!cmd-doc(@args) }
         when 'pushd'    { self!cmd-pushd(@args) }

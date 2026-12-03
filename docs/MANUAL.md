@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**1.2.5**（API v3）
+适用版本：**1.2.6**（API v3）
 
 本文是使用手册；按场景查具体写法见 [`COOKBOOK.md`](COOKBOOK.md)（每个配方都是
 「场景 → 代码 → 关键点 / 坑」），规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
@@ -810,6 +810,7 @@ prompt 与选项」。
 | `grep [-inv] [-F|-E] 模式 文件...` | 行匹配 |
 | `wc [-lwc] 文件...` | 行/词/字符数 |
 | `which 命令` | Shell 内置或 PATH 外部命令 |
+| `version` | 当前 Rakuish 版本（同 `rakuish --version`） |
 | `pushd 目录` / `popd` / `dirs` | 目录栈（`pushd` 压的是切换**前**的目录） |
 | `bookmark add NAME [DIR]` / `list` / `go NAME` / `del NAME` | 会话内目录书签，不落盘 |
 
@@ -2320,7 +2321,7 @@ query/execute/tables/schema/begin/commit/rollback/close
 
 # REPL
 _ / Out[n] / cmd / cmd-result / explore
-alias / unalias / config / hook / which / help --find
+alias / unalias / config / hook / which / version / help --find
 perf [N] / timed { ... } / bench({ ... }) / repl.perf-hist
 peach(@items, &code, :degree(4)) / recent(N, 'ext', :path('.'))
 tty-exec('raku') / ! --tty raku

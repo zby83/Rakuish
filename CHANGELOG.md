@@ -12,6 +12,18 @@
 > 只保留 `git tag` 与 `git log`，不在此重复誊写——它们由 0.123.0 之前的
 > `docs/AUDIT-FIXES-*.md` 与 `docs/ROADMAP-2026-11-11.md` 覆盖。
 
+## 1.2.6 — 2026-12-03
+
+**新增 `version` 内置命令**：以前想确认版本只能看 banner 或 `rakuish --version`，
+会话里没有入口。
+
+### 新增
+
+- `version` 命令：输出 `rakuish <版本>`，与 `rakuish --version` 同源；
+  版本读取顺序为仓库 `META6.json` → 已安装发行版元数据（V-389）。
+- 已登记进 `COMMAND-GROUPS<shell>`，`help version`、Tab 补全与 `help`
+  索引自动生效。
+
 ## 1.2.5 — 2026-12-03
 
 **REPL 表格不再撑爆终端**：magnet 链接、长 URL 这类单元格能有几百列宽，

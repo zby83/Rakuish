@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.2.5）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.2.6）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -4720,6 +4720,18 @@ V-177 / V-178 一脉）。此前整份 `read()` 撞 1 MiB 上限直接报「读�
 - 截断只影响显示：`shape` / footer 报的行列数仍是整表真实值。
 - 测试：`t/10-repl-shell.t` 的 70 列终端 / 宽度未知两条路径，
   `t/11-data-table.t` 的表头截断。
+
+## 3.106 `version` 内置命令（V-389，1.2.6）
+
+**V-389**：REPL 提供无参命令 `version`，输出 `rakuish <版本>`，与
+`rakuish --version` 同源同格式：
+
+- 版本读取顺序：源码树里的 `META6.json` → 已安装发行版元数据；
+  两者都取不到时输出 `rakuish unknown`，不猜。
+- 它只是 shell 薄层命令，不是第二套语法；登记在 `COMMAND-GROUPS<shell>`，
+  因此 `help version`、Tab 补全、`help` 索引自动同步。
+- 测试：`t/37-command-table.t` 断言名单 / 用法 / 补全，且输出与
+  `META6.json` 的 version 一致。
 
 ## 4. Sys API（V-20x）
 
