@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # tools/ci.sh —— 平台无关的最小 CI 入口（0.80.1 / 发布工程化 A 路线）
 #
-# 目标：把「99 文件 / 4740 断言 + 真终端契约全绿」从**仓库自述**变成
+# 目标：把「100 文件 / 4875 断言 + 真终端契约全绿」从**仓库自述**变成
 #       「任何人一条命令可复核」。
 #   Linux / WSL : bash tools/ci.sh   → bash tools/run-all.sh
 #   Windows     : bash tools/ci.sh   → prove6 -Ilib t
