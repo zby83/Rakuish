@@ -54,6 +54,9 @@ sub default-env(--> Hash) {
 has %.env    = default-env();
 has Int  $.max-bytes = 1024 * 1024;
 has Int  $.max-entries = 100_000;
+# root 在 TWEAK 后就固定不变；逐条 ls/stat 时每个路径都要一次 root 的
+# canonicalize，纯属重复（审查 P2）。首次用到时算一次并缓存。
+has IO::Path $!canonical-root;
 has Rakuish::Sys::FS        $.fs;
 has Rakuish::Sys::Proc      $.proc;
 # 0.96.0 / ADR-0031：TTY 后台作业表。与下面的 %.jobs（捕获式 spawn 的
@@ -152,9 +155,14 @@ method !canonical(IO::Path $p --> IO::Path) {
     $base;
 }
 
+# root 已 canonicalize 且不可变（TWEAK 里只赋值一次），缓存结果。
+method !root-canonical(--> IO::Path) {
+    $!canonical-root //= self!canonical($!root);
+}
+
 method !assert-in-root(IO::Path $p) {
     my IO::Path $real = self!canonical($p);
-    my IO::Path $root-real = self!canonical($!root);
+    my IO::Path $root-real = self!root-canonical();
     my Str $r = self!norm($root-real.Str);
     my Str $a = self!norm($real.Str);
     my Bool $win = so $*DISTRO.is-win;
@@ -174,7 +182,7 @@ method !assert-in-root(IO::Path $p) {
 # 因此逐段 readlink 校验：任何一级链接的真实目标必须在 root 内。
 method !assert-links-in-root(IO::Path $p --> Nil) {
     my Bool $win = so $*DISTRO.is-win;
-    my Str $base = self!norm(self!canonical($!root).Str);
+    my Str $base = self!norm(self!root-canonical().Str);
     my Str $root-word = self!norm($!root.Str);
     $base      = $base.lc      if $win;
     $root-word = $root-word.lc if $win;

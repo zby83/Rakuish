@@ -100,8 +100,35 @@ method read($p, Str :$enc = 'utf-8', Bool :$bin = False,
 
     my Int $start = $offset // 0;
 
+    # 有界读取：stat 之后文件仍可能增长或被替换（审查 P2）。cap > 0 时
+    # 最多读 cap+1 字节，多出的 1 字节用来确认「确实超限」；内存峰值钉在
+    # cap 附近，报错语义与上面的 stat 检查保持一致。
+    my Buf $raw;
+    if $cap > 0 {
+        my $fh = $f.open(:bin);
+        LEAVE { try $fh.close }
+        my Buf $got = Buf.new;
+        while $got.elems <= $cap {
+            my $chunk = (try { $fh.read($cap + 1 - $got.elems) }) // Buf.new;
+            last unless $chunk.elems;
+            $got ~= $chunk;
+        }
+        if $got.elems > $cap {
+            X::Rakuish::Limit.new(
+                :detail("读取超限: 文件在检查后增长（已读到 {$got.elems} > {$cap} 字节）({$f.Str})；"
+                        ~ "大文件请用 read-lines(:head/:tail) 或 head -n / tail -n，"
+                        ~ "或 stream('路径') 惰性记录流；"
+                        ~ "确实要整份读就 read(..., :max-bytes(N)) 显式抬高上限")
+            ).throw;
+        }
+        $raw = $got;
+    }
+    else {
+        $raw = $f.slurp(:bin);
+    }
+
     if $bin {
-        my $blob = $f.slurp(:bin);
+        my $blob = $raw;
         return $blob unless $offset.defined || $limit.defined;
         return Blob.new if $start >= $blob.elems;
         my Int $avail = $blob.elems - $start;
@@ -132,7 +159,7 @@ method read($p, Str :$enc = 'utf-8', Bool :$bin = False,
                 ).throw;
             }
         }
-        $text = $f.slurp(:enc($enc-use));
+        $text = $raw.decode($enc-use);
     }
     return $text unless $offset.defined || $limit.defined;
     return '' if $start >= $text.chars;
@@ -289,6 +316,8 @@ method follow($p, Int :$lines = 10, :&should-stop, :&emit --> Result) {
 
     my Int $offset = (try { $f.s } // 0).Int;
     my Buf $rest = Buf.new;
+    # 上一轮 `$rest` 里已扫描过的字节数：未完成的行不在下一轮重复扫。
+    my Int $scan = 0;
     my Bool $was-missing = False;
     my Bool $stopped = False;
 
@@ -309,12 +338,13 @@ method follow($p, Int :$lines = 10, :&should-stop, :&emit --> Result) {
         if $was-missing || $size < $offset {
             $offset = 0;
             $rest = Buf.new;
+            $scan = 0;
             $was-missing = False;
         }
         if $size > $offset {
             my $chunk;
             {
-                CATCH { default { $offset = 0; $rest = Buf.new; } }
+                CATCH { default { $offset = 0; $rest = Buf.new; $scan = 0; } }
                 my $fh = $f.open(:bin);
                 LEAVE { try $fh.close }
                 $fh.seek($offset, SeekFromBeginning);
@@ -324,8 +354,11 @@ method follow($p, Int :$lines = 10, :&should-stop, :&emit --> Result) {
                 $offset += $chunk.elems;
                 my Buf $buf = $rest ~ $chunk;
                 my Int $start = 0;
-                for $buf.list.kv -> $i, $byte {
-                    if $byte == 0x0A {
+                # 用索引遍历，避免 `.list` 把整个缓冲物化成元素列表；
+                # 从 $scan 起步，上一轮已确认没有换行的尾部不再重扫。
+                my Int $i = $scan > $buf.elems ?? 0 !! $scan;
+                while $i < $buf.elems {
+                    if $buf[$i] == 0x0A {
                         my $seg = $buf.subbuf($start, $i - $start);
                         $start = $i + 1;
                         my Str $line = (try { $seg.decode('utf-8') })
@@ -334,8 +367,10 @@ method follow($p, Int :$lines = 10, :&should-stop, :&emit --> Result) {
                         out($line ~ "\n");
                         $printed++;
                     }
+                    $i++;
                 }
                 $rest = $start > 0 ?? $buf.subbuf($start) !! $buf;
+                $scan = $buf.elems - $start;
             }
         }
         sleep 0.2;

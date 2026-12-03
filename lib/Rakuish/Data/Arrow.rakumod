@@ -511,8 +511,97 @@ our sub ipc-compressed(Buf $data --> Bool) is export {
     False;
 }
 
+# 大文件不该为「判断是否压缩」整份进内存（审查 P1）：file 格式只读
+# 尾部 Footer 与每个 Block 的消息头，流格式逐条跳读。语义与
+# ipc-compressed(Buf) 一致，成本 O(批数)，不再有 1~2 倍文件大小的峰值。
 our sub ipc-compressed-file(Str $path --> Bool) is export {
-    ipc-compressed(slurp($path, :bin));
+    my $io = $path.IO;
+    return False unless $io.e && $io.f;
+    my Int $size = $io.s;
+    return False if $size < 18;
+
+    my $fh = try { $io.open(:bin) };
+    return False without $fh;
+    LEAVE { try $fh.close }
+
+    # 用命名 sub 而不是 `-> {}`：点块里的 `return` 会返回外层 sub，
+    # 这里外层是声明了 `--> Bool` 的 ipc-compressed-file，会在 EOS 处
+    # 把 `return %()` 当成 Bool 返回而抛 X::TypeCheck::Return。
+    sub range(Int $pos, Int $len --> Buf) {
+        return Buf.new if $pos < 0 || $len <= 0 || $pos + $len > $size;
+        return Buf.new unless (try { $fh.seek($pos); True });
+        my Buf $b = (try { $fh.read($len) }) // Buf.new;
+        $b.elems == $len ?? $b !! Buf.new;
+    }
+
+    my Buf $tail = range($size - 10, 10);
+    # 同 ipc-column-kinds-file：别 decode 判 magic，流格式尾部是任意二进制。
+    my Bool $file-form = $tail.elems == 10
+        && $tail.subbuf(4, 6).list eqv (0x41, 0x52, 0x52, 0x4F, 0x57, 0x31);
+
+    # 只解析一条消息的元数据（不碰 body）；读不出来返回空 Hash。
+    sub msg-at(Int $pos --> Hash) {
+        my Buf $pre = range($pos, 8);
+        return %() if $pre.elems < 4;
+        my Int $first = Reader.new(:buf($pre), :pos(0)).u32;
+        my Int $mlen = $first;
+        my Int $mpos = $pos + 4;
+        if $first == 0xFFFF_FFFF {
+            return %() if $pre.elems < 8;
+            $mlen = Reader.new(:buf($pre), :pos(4)).u32;
+            $mpos += 4;
+        }
+        return %() if $mlen <= 0 || $mpos + $mlen > $size;
+        my Buf $meta = range($mpos, $mlen);
+        return %() unless $meta.elems == $mlen;
+        my $msg = try { root-table($meta, 0) };
+        return %() unless $msg.defined;
+        my Int $header = $msg.u8-at(1);
+        my %h = header => $header, 'next-pos' => $mpos + $mlen,
+                'body-len' => ($header ?? $msg.i64-at(3) !! 0);
+        %h<table> = $msg.table(2) if $header;
+        %h;
+    }
+
+    sub check(Bool $is-file --> Bool) {
+        if $is-file {
+            my Int $flen = Reader.new(:buf($tail), :pos(0)).u32;
+            return False if $flen <= 0 || $flen + 10 > $size;
+            my Buf $footer = range($size - 10 - $flen, $flen);
+            return False unless $footer.elems == $flen;
+            my $ft = root-table($footer, 0);
+            my (Int $blen, Int $bstart) = $ft.vec(3, 24, 8);
+            return False if $blen <= 0;
+            for ^$blen -> $i {
+                my Int $bp = $bstart + 24 * $i;
+                return False if $bp + 8 > $footer.elems;
+                my Int $boff = Reader.new(:buf($footer), :pos($bp)).i64;
+                my %m = msg-at($boff);
+                return True if (%m<header> // 0) == MSG-BATCH
+                               && %m<table>.defined && %m<table>.has(3);
+            }
+            return False;
+        }
+
+        # 流格式：首条必须是 Schema（与 ipc-format 的判定一致）。
+        my Int $pos = 0;
+        my Bool $first = True;
+        while $pos + 8 <= $size {
+            my %m = msg-at($pos);
+            return False unless %m.elems;
+            return False if $first && %m<header> != MSG-SCHEMA;
+            $first = False;
+            return True if %m<header> == MSG-BATCH
+                           && %m<table>.defined && %m<table>.has(3);
+            my Int $next = (%m<next-pos> // 0) + (%m<body-len> // 0);
+            return False if $next <= $pos;
+            $pos = $next;
+            $pos++ while $pos % 8 && $pos < $size;
+        }
+        False;
+    }
+
+    (try { check($file-form) }) // False;
 }
 
 # ── 只看 schema（0.122.0 / V-318）─────────────────────────────────────

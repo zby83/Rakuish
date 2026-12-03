@@ -66,6 +66,21 @@ our sub max-value-chars(--> Int) {
     $n;
 }
 
+# 单值上限挡不住「很多个都接近上限的变量」：每个成功格都会对全部变量
+# `.raku` + `to-json` + 落盘，几十个大值就能把每格推到上百 MB（审查 P1）。
+# 这里给**整份快照**一个总预算：超出的变量标成 invalid（恢复时跳过），
+# 单格成本因此有上界。语义同单值上限：0 = 不限制，非法值回落默认。
+our constant DEFAULT-MAX-TOTAL-CHARS = 4_000_000;
+
+our sub max-total-chars(--> Int) {
+    my Str $raw = (%*ENV<RAKUISH_SNAPSHOT_TOTAL_MAX> // '').Str.trim.lc;
+    return DEFAULT-MAX-TOTAL-CHARS unless $raw.chars;
+    return 0 if $raw (elem) <0 off none unlimited no-limit>;
+    my $n = try { $raw.Int };
+    return DEFAULT-MAX-TOTAL-CHARS unless $n.defined && $n >= 0;
+    $n;
+}
+
 # 快照格式版本：结构性变更（字段增删/语义变化）才 +1。
 our sub snapshot-version(--> Int) { 1 }
 
@@ -107,11 +122,30 @@ our sub classify($v, Int :$max = DEFAULT-MAX-VALUE-CHARS --> Hash) {
 # 捕获一份快照。`@decls` 是 Session 的纯声明缓存（key / src / name / is-type）。
 our sub capture(%state, @decls,
                 Str :$cwd = '', Str :$session = '', Str :$rakuish = '',
-                Int :$max = max-value-chars() --> Hash) {
+                Int :$max = max-value-chars(),
+                Int :$total-max = max-total-chars() --> Hash) {
     my %values;
     my @invalid;
+    my Int $used = 0;
+    my Bool $overflow = False;
     for %state.keys.sort -> $k {
-        my %c = classify(%state{$k}, :$max);
+        my %c;
+        if $overflow {
+            %c = %( kind => 'invalid', raku => '', type => '',
+                     reason => "快照总量超限（> {$total-max} 字符），本变量未保存" );
+        }
+        else {
+            %c = classify(%state{$k}, :$max);
+            if %c<kind> eq 'value' && $total-max > 0
+               && $used + %c<raku>.chars > $total-max {
+                $overflow = True;
+                %c = %( kind => 'invalid', raku => '', type => %c<type>,
+                         reason => "快照总量超限（> {$total-max} 字符），本变量未保存" );
+            }
+            elsif %c<kind> eq 'value' {
+                $used += %c<raku>.chars;
+            }
+        }
         %values{$k} = %c;
         @invalid.push($k) if %c<kind> eq 'invalid';
     }

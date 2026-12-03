@@ -47,12 +47,18 @@ submethod TWEAK() {
 
 # FNV-1a：源码与 SQL 只留稳定指纹。0.80 起这是**唯一**实现 ——
 # Agent 原来的 !sql-fingerprint 与它是一份逻辑，不再各写一遍。
-our sub fingerprint(Str $s --> Str) is export {
+# 审查 P2：暴露 Buf 版本，调用方可以一次 encode 同时拿指纹与字节数，
+# 不再为 `encode('utf-8').elems` 多遍历一遍（大单元格是热路径）。
+our sub fingerprint-buf(Blob $b --> Str) is export {
     my uint64 $h = 1469598103934665603;
-    for $s.encode('utf-8').list -> uint8 $b {
-        $h = (($h +^ $b) * 1099511628211) +& 0xFFFFFFFFFFFFFFFF;
+    for $b.list -> uint8 $x {
+        $h = (($h +^ $x) * 1099511628211) +& 0xFFFFFFFFFFFFFFFF;
     }
     $h.base(16);
+}
+
+our sub fingerprint(Str $s --> Str) is export {
+    fingerprint-buf($s.encode('utf-8'));
 }
 
 method record(%e --> Hash) {

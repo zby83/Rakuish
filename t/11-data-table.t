@@ -266,4 +266,17 @@ ok $lt.get('type').List.grep(* eq 'dir').elems >= 1, 'ls-table 识别目录';
        '不传 :tail-rows 时保持旧行为';
 }
 
+# 审查 P1：表格是不可信外部数据的显示出口，必须剥掉终端转义序列，
+# 否则 ESC / OSC 能清屏、改标题、写剪贴板、伪造提示符。
+{
+    my $evil = Rakuish::Data::Table.from-rows([
+        # \x07b 会被 Raku 当成 \x[07b]（= '{'），必须用 \x[07] 显式收尾。
+        %( name => "ok\x1B[2Jcleared", note => "a\x1B]0;pwned\x[07]b" ),
+    ]);
+    my Str $txt = $evil.to-text;
+    nok $txt.contains("\x1B"), '表格渲染结果不含 ESC';
+    ok $txt.contains('okcleared'), 'CSI 序列被剥掉、正文保留';
+    ok $txt.contains('ab'), 'OSC 序列被剥掉、正文保留';
+}
+
 done-testing;

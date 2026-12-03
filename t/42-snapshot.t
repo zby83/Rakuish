@@ -221,5 +221,25 @@ sub cleanup() { $snap.unlink if $snap.e; $snap.parent.add($snap.basename ~ '.tmp
     %*ENV<RAKUISH_SNAPSHOT> = $snap.Str;
 }
 
+# ── ⑦ 整份快照总预算（审查 P1）──────────────────────────────────
+{
+    my %got = Rakuish::Snapshot::capture(
+        # 按 key 排序遍历，'a-small' 必须先于 'z-big'：一旦超出总预算，
+        # 后续变量（按排序）才会被标失效。
+        %( 'a-small' => 'y', 'z-big' => ('x' x 100).Str ), (),
+        :total-max(50));
+    is %got<state>{'z-big'}<kind>, 'invalid', '总预算超限：大值标记 invalid';
+    like %got<state>{'z-big'}<reason>, /'快照总量超限'/, '原因写明总量超限';
+    is %got<state>{'a-small'}<kind>, 'value', '未超预算的小值照常保存';
+    is %got<state>{'a-small'}<raku>, '"y"', '小值序列化内容不变';
+
+    %*ENV<RAKUISH_SNAPSHOT_TOTAL_MAX> = '12345';
+    is Rakuish::Snapshot::max-total-chars(), 12345, '环境变量可覆盖总预算';
+    %*ENV<RAKUISH_SNAPSHOT_TOTAL_MAX> = 'unlimited';
+    is Rakuish::Snapshot::max-total-chars(), 0, 'unlimited 关闭总预算';
+    %*ENV<RAKUISH_SNAPSHOT_TOTAL_MAX> = '';
+    is Rakuish::Snapshot::max-total-chars(), 4_000_000, '默认总预算 4e6 字符';
+}
+
 cleanup();
 done-testing;

@@ -294,10 +294,13 @@ class Rakuish::Kernel is export {
         # source / script 都是「执行用户源码」，只是前者是一格、后者是整份
         # 程序；审计口径必须一致（都只留指纹与字节数，不留文本）。
         my Bool $is-code = $req.kind eq 'source' || $req.kind eq 'script';
-        my %src = $is-code && $req.payload ~~ Str
-            ?? %( 'source-hash'  => Rakuish::Audit::fingerprint($req.payload),
-                  'source-bytes' => $req.payload.encode('utf-8').elems )
-            !! %();
+        my %src;
+        if $is-code && $req.payload ~~ Str {
+            # encode 返回 utf8（Blob 子类，不是 Buf），别声明成 Buf 类型。
+            my Blob $src-bytes = $req.payload.encode('utf-8');
+            %src = %( 'source-hash'  => Rakuish::Audit::fingerprint-buf($src-bytes),
+                      'source-bytes' => $src-bytes.elems );
+        }
         # 源码**只记指纹与字节数，不记任何源码文本**（V-606）：
         # 首行也可能含凭据，不给自己留这个口子。
         my %c = $!audit.record(%(

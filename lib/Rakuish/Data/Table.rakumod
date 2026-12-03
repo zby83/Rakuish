@@ -412,10 +412,26 @@ method last(Int $n = 1 --> Rakuish::Data::Table) {
 method !cell($v, Str :$null --> Str) {
     return ($null // '') unless $v.defined;
     given $v {
-        when IO::Path { $v.Str }
-        when Hash | Positional { JSON::Fast::to-json($v, :!pretty) }
-        default { $v.Str }
+        when IO::Path { self!sanitize-display($v.Str) }
+        when Hash | Positional {
+            self!sanitize-display(JSON::Fast::to-json($v, :!pretty))
+        }
+        default { self!sanitize-display($v.Str) }
     }
+}
+
+# 表格是**外部数据**的显示出口：不可信 CSV / JSON 里的 ESC / OSC / CSI
+# 序列能清屏、改窗口标题、写剪贴板，甚至画出伪造提示符。渲染前统一剥掉
+# C0 / C1 控制符与终端转义序列。只改显示，不改 rows 里的数据本身。
+method !sanitize-display(Str $s --> Str) {
+    return $s unless $s ~~ /<[\x00..\x08\x0B\x0C\x0E..\x1F\x7F\x80..\x9F]>/;
+    my Str $x = $s;
+    # OSC（ESC ] ... BEL 或 ST），再 CSI（ESC [ 参数 终止符）。
+    $x ~~ s:g/\x1B\] [<!before \x1B\\> .]* [\x07 | \x1B\\]//;
+    $x ~~ s:g/\x1B\[ <[\x30..\x3F]>* <[\x20..\x2F]>* <[\x40..\x7E]>//;
+    # 剩下的孤立 ESC、C0（保留 \t / \n）与 C1。
+    $x ~~ s:g/<[\x00..\x08\x0B\x0C\x0E..\x1F\x7F\x80..\x9F]>//;
+    $x;
 }
 
 # ── 显示宽度（V-385 / 1.2.2）────────────────────────────────────────
@@ -453,16 +469,38 @@ my constant ZERO-WIDTH-RANGES = (
 # 一字素，国旗是两码位一字素，ZWJ 家庭序列更多 —— 只看首码位会数错。
 # `.chars` 在 NFG 字符串上只数 1（❤️ / 🇨🇳 都算一个字素），所以多码位判定
 # 必须走 `.ords`（真实码位列表）；`.ord` 只给首码位。
+# 字素宽度是纯函数，`pad` / 列宽 / 截断会反复算同一个字素（审查 P2）。
+# 缓存按字素字符串记忆，设个上限防止长时间会话里无限增长。
+my %CHAR-WIDTH;
+my constant CHAR-WIDTH-CACHE-MAX = 4096;
+
 method !char-width(Str $g --> Int) {
+    return %CHAR-WIDTH{$g} if %CHAR-WIDTH{$g}:exists;
     my @cp = $g.ords.List;
+    my Int $w;
     # U+FE0F（emoji 变体选择符）让前面的基础字符按两列呈现：❤️ / 1️⃣。
-    return 2 if @cp.elems > 1 && @cp.first(0xFE0F).defined;
-    my Int $o = @cp.elems ?? @cp[0] !! 0;
+    if @cp.elems > 1 && @cp.first(0xFE0F).defined {
+        $w = 2;
+    }
     # 一对区域指示符（🇨🇳）显示成一个两列旗子。
-    return 2 if @cp.elems > 1 && $o >= 0x1F1E6 && $o <= 0x1F1FF;
-    return 0 if ZERO-WIDTH-RANGES.first({ $o >= $_.min && $o <= $_.max });
-    return 2 if WIDE-RANGES.first({ $o >= $_.min && $o <= $_.max });
-    1;
+    elsif @cp.elems > 1 && @cp[0] >= 0x1F1E6 && @cp[0] <= 0x1F1FF {
+        $w = 2;
+    }
+    else {
+        my Int $o = @cp.elems ?? @cp[0] !! 0;
+        if ZERO-WIDTH-RANGES.first({ $o >= $_.min && $o <= $_.max }) {
+            $w = 0;
+        }
+        elsif WIDE-RANGES.first({ $o >= $_.min && $o <= $_.max }) {
+            $w = 2;
+        }
+        else {
+            $w = 1;
+        }
+    }
+    %CHAR-WIDTH = () if %CHAR-WIDTH.elems >= CHAR-WIDTH-CACHE-MAX;
+    %CHAR-WIDTH{$g} = $w;
+    $w;
 }
 
 method !disp-width(Str $s --> Int) {

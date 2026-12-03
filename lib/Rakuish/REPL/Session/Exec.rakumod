@@ -511,7 +511,7 @@ method !dispatch-bang(Str $t --> Any) {
                 # 0.162.0：重定向在引擎内完成（文件句柄本进程持有）。
                 # `2>&1` 没有落盘目标时：捕获路径把 err 拼进 out，流式路径
                 # 直接把 err 块交给 out 的同一个 sink。
-                my Str $merged = '';
+                my Str @merged-chunks;
                 my $sink-out = $fh-out.defined
                     ?? -> Str $t { try { $fh-out.print($t); $fh-out.flush } }
                     !! ($pstream ?? -> Str $t { self!emit-chunk('out', $t) } !! Any);
@@ -520,7 +520,7 @@ method !dispatch-bang(Str $t --> Any) {
                     !! ($merge-err
                             ?? ($sink-out.defined
                                     ?? $sink-out
-                                    !! -> Str $t { $merged ~= $t })
+                                    !! -> Str $t { @merged-chunks.push($t) })
                             !! ($pstream ?? -> Str $t { self!emit-chunk('err', $t) } !! Any));
                 my %sinkopts;
                 %sinkopts<on-out> = $sink-out if $sink-out.defined;
@@ -533,7 +533,7 @@ method !dispatch-bang(Str $t --> Any) {
                     $o = '' if $fh-out.defined;
                     $e = '' if $fh-err.defined;
                     if $merge-err && !$fh-out.defined && !$fh-err.defined && !$pstream {
-                        $o = $o ~ $merged;
+                        $o = $o ~ @merged-chunks.join;
                         $e = '';
                     }
                     elsif $merge-err { $e = '' }
