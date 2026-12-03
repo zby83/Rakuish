@@ -393,6 +393,75 @@ is out('echo $ev'), 'hello-var', '带 $var 的 echo 交回 Raku 变量';
     ok $full.contains('c18-0123456789'), '非 TTY 下所有列都在';
 }
 
+# ── 宽表折叠随终端宽度动态变化 ──────────────────────────────────────
+# 同一张 18 列表在不同宽度下应保留不同数量的列；复用同一个 Session 反复
+# set-size，也顺带确认宽度变化不会被缓存。列宽均匀时省略数随宽度单调减少。
+{
+    my Str $code = 'use Rakuish::Data::Table; my @c = (1..18).map({ "c{$_}" }); '
+        ~ 'my %r; for @c -> $n { %r{$n} = $n ~ "-0123456789" }; '
+        ~ 'Rakuish::Data::Table.new(:columns(@c), :rows([%r]))';
+    my $w = Rakuish::REPL::Session.new;
+    $w.set-tty(True);
+    my &omitted = -> Str $text {
+        $text ~~ /'中间省略 ' (\d+) ' 列'/ ?? $0.Int !! -1;
+    };
+    my %omit;
+    for 100, 140, 200 -> $width {
+        $w.set-size(:width($width), :height(40));
+        my Str $out = $w.render($w.eval-line($code));
+        ok $out.lines.map(*.chars).max <= $width,
+           "宽 {$width} 下不超宽（最宽 {$out.lines.map(*.chars).max}）";
+        ok $out.contains('│ ...'), "宽 {$width} 下折叠了中间列";
+        ok $out.contains('c1-0123456789'), "宽 {$width} 下首列完整";
+        ok $out.contains('c18-0123456789'), "宽 {$width} 下末列完整";
+        %omit{$width} = omitted($out);
+    }
+    ok %omit{100} > %omit{140} > %omit{200} > 0,
+       "终端越窄省略越多（100=>{%omit{100}}, 140=>{%omit{140}}, 200=>{%omit{200}}）";
+
+    # 宽到放得下整张表就不再折叠。
+    $w.set-size(:width(400), :height(40));
+    my Str $wide = $w.render($w.eval-line($code));
+    ok $wide.lines.map(*.chars).max <= 400, '400 列下不超宽';
+    ok !$wide.contains('│ ...'), '放得下时不再折叠中间列';
+    ok $wide.contains('c18-0123456789'), '放得下时末列也在';
+    nok $wide.contains('中间省略'), '放得下时没有省略提示';
+}
+
+# ── 列宽不均匀时仍保留最多列 ─────────────────────────────────────────
+# 前 5 列宽（20 列），后 5 列窄。二分必须按真实列宽决定取舍：
+# 宽 130 时保留 w1..w4 + `...` + n7..n10（共 8 列），w5 / n6 被折叠掉。
+{
+    my Str $code = 'use Rakuish::Data::Table; my @c = <w1 w2 w3 w4 w5 n6 n7 n8 n9 n10>; '
+        ~ 'my %r; for @c.kv -> $i, $n { %r{$n} = $i < 5 ?? ("x" x 20) !! "v" }; '
+        ~ 'Rakuish::Data::Table.new(:columns(@c), :rows([%r]))';
+    my $w = Rakuish::REPL::Session.new;
+    $w.set-tty(True);
+    $w.set-size(:width(130), :height(40));
+    my Str $out = $w.render($w.eval-line($code));
+    ok $out.lines.map(*.chars).max <= 130,
+       "列宽不均时也不超宽（最宽 {$out.lines.map(*.chars).max}）";
+    ok $out.contains('x' x 20), '宽列完整显示（不按均分宽度截断）';
+    ok $out.contains('n10'), '末列保留';
+    nok $out.contains('w5'), '中间宽列被折叠';
+    like $out, /'中间省略 2 列'/, '按真实列宽算出可省略 2 列';
+}
+
+# ── 没有可丢的列时退回按列截断 ───────────────────────────────────────
+# 每列本身就比终端宽（长 URL）：折叠救不了，仍按列截断且不超宽。
+{
+    my Str $code = 'use Rakuish::Data::Table; my @c = (1..10).map({ "c{$_}" }); '
+        ~ 'my %r; for @c -> $n { %r{$n} = "u" x 300 }; '
+        ~ 'Rakuish::Data::Table.new(:columns(@c), :rows([%r]))';
+    my $w = Rakuish::REPL::Session.new;
+    $w.set-tty(True);
+    $w.set-size(:width(70), :height(40));
+    my Str $out = $w.render($w.eval-line($code));
+    ok $out.lines.map(*.chars).max <= 70, '超宽单列仍不超出终端';
+    ok $out.contains('…'), '退回每列截断（含 …）';
+    nok $out.contains('│ ...'), '没有可丢的列时不折叠';
+}
+
 # ── `!` 模式的补全（0.102.0）────────────────────────────────────────
 # 以前 Shell.completions 对 `!` 开头直接 return ()，`! cat a.t<Tab>` 无反应。
 {

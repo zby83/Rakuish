@@ -472,6 +472,15 @@ method !col-cap(Int $cols --> Int) {
     (($.width - $overhead) / $cols).floor max MIN-COL-WIDTH;
 }
 
+# 折叠中间列也救不了的兜底（单列本身就比终端宽）：按列截断时必须用**真正
+# 放得下的宽度**，不能再套 MIN-COL-WIDTH —— 10 列 × 6 + 边框 49 = 109，
+# 比折叠前还宽，直接违反 V-388。最少 1（`:cap(0)` 等于不截断）。
+method !fit-cap(Int $cols --> Int) {
+    return 0 unless $cols > 0 && $.width > 0;
+    my Int $overhead = 2 + 3 * ($cols - 1) + 2 * $cols;
+    ((($.width - $overhead) / $cols).floor) max 1;
+}
+
 method !table-text($t, Int :$cap = 0 --> Str) {
     my %opts = :box, :shape;
     if $t.elems > FRAME-MAX-ROWS {
@@ -524,8 +533,8 @@ method !render-wide-table($t, Int :$total = 0, Bool :$trim = True --> Str) {
         if self!fits-width(pick($mid).to-text(:box)) { $best = $mid; $lo = $mid + 1 }
         else { $hi = $mid - 1 }
     }
-    # 单列本身就超宽（magnet 链接）时没有可丢的列，退回按列截断。
-    return self!table-text($t, :cap(self!col-cap($cols))) if $best < 1;
+    # 单列本身就超宽（magnet 链接）时折叠救不了，退回按列截断。
+    return self!table-text($t, :cap(self!fit-cap($cols))) if $best < 1;
 
     my Str $note = "… 中间省略 {$cols - $best} 列"
                  ~ "（用 select('列名', …) 或 SQL 只取需要的列）";

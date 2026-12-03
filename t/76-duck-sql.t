@@ -40,7 +40,7 @@ my Bool $have = False;
         .sql('select count(*) as c from t').defined;
 }
 if !$have {
-    skip 'Duckula / DuckDB 未安装，跳过 Table.sql 联合处理测试', 43;
+    skip 'Duckula / DuckDB 未安装，跳过 Table.sql 联合处理测试', 56;
     done-testing;
     # done-testing 只声明计划，**不停执行** —— 不 exit 就会继续跑到需要依赖的代码上。
     exit 0;
@@ -215,6 +215,53 @@ ok $wrong.defined, 'sql 的第一个参数类型不对时报错';
     like $out, /'│  120.5 │'/, '数值列右对齐';
     unlike $out, /'rows x 3 columns'/, '不再出现 Duckula 的 shape 文案';
     like $out, /'(2 rows × 3 cols)'/, '形状行统一为 Rakuish 口径';
+}
+
+# ── 16. 宽 Frame 随终端宽度折叠中间列（V-388 补充）───────────────────
+# 真实入口是 Duckula::Frame（read-csv / read-sqlite-table），不是 Table。
+# 18 列 × 100 行：宽度变化时保留列数跟着变；行数超 50 仍走头 25 + 尾 25。
+{
+    my $dir = $*TMPDIR.add("rakuish-frame-wide-{$*PID}");
+    $dir.mkdir unless $dir.e;
+    my $csv = $dir.add('wide18.csv');
+    my @c = (1..18).map({ "c{$_}" });
+    my @lines = @c.join(",");
+    @lines.push(@c.map({ $_ ~ '-0123456789' }).join(',')) for 1..100;
+    $csv.spurt(@lines.join("\n") ~ "\n");
+    LEAVE { try unlink($csv); try rmdir($dir) }
+
+    my $s = Rakuish::REPL::Session.new;
+    $s.set-tty(True);
+    $s.set-size(:width(120), :height(40));
+    my $r = $s.eval-line(
+        'do { require Duckula; Duckula.WHO<Session>.new.read-csv(' ~ $csv.Str.raku ~ ') }'
+    );
+    my Str $o120 = $s.render($r);
+    ok $o120.lines.map(*.chars).max <= 120,
+       "宽 Frame 不超宽（最宽 {$o120.lines.map(*.chars).max}）";
+    ok $o120.contains('│ ...'), 'Frame 中间列折叠为 ...';
+    ok $o120.contains('c1-0123456789'), 'Frame 首列完整';
+    ok $o120.contains('c18-0123456789'), 'Frame 末列完整';
+    like $o120, /'中间省略 12 列'/, 'Frame 提示省略列数';
+    ok $o120.contains('(100 rows × 18 cols)'), 'Frame footer 保留总行数/列数';
+    ok $o120.contains('│ …'), '超过 50 行仍用行省略（头 25 + 尾 25）';
+
+    # 同一个 Frame、同一个会话，改宽度后保留列数随之变化。
+    $s.set-size(:width(240), :height(40));
+    my Str $o240 = $s.render($r);
+    my &omit = -> Str $text {
+        $text ~~ /'中间省略 ' (\d+) ' 列'/ ?? $0.Int !! 0;
+    };
+    ok $o240.lines.map(*.chars).max <= 240, '变宽后不超宽';
+    ok omit($o240) < omit($o120),
+       "变宽后少省略几列（120=>{omit($o120)}, 240=>{omit($o240)}）";
+
+    $s.set-size(:width(360), :height(40));
+    my Str $o360 = $s.render($r);
+    ok $o360.lines.map(*.chars).max <= 360, '足够宽时不超宽';
+    nok $o360.contains('│ ...'), '足够宽时不再折叠';
+    ok $o360.contains('c18-0123456789'), '足够宽时末列完整';
+    nok $o360.contains('中间省略'), '足够宽时没有省略提示';
 }
 
 done-testing;
