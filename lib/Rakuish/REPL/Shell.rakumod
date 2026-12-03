@@ -15,6 +15,7 @@ use Rakuish::Data;
 use Rakuish::Data::Table;
 use Rakuish::REPL::Introspect;   # 对象内省（0.75.0 / ADR-0012 §3）
 use Rakuish::REPL::Highlight;    # 整文件着色（0.161.0 / ADR-0077）
+use Rakuish::REPL::UnicodeInput; # `help unicode` 直接读符号表，不另抄一份
 use JSON::Fast;               # 0.142.0：PATH 可执行表的磁盘缓存
 
 has Rakuish::Sys $.sys is required;
@@ -735,6 +736,8 @@ method !help-index(--> Str) {
     my Str $text = $shell ~ "\n\n" ~ $session ~ "\n\n" ~ $api ~ $extra ~ "\n\n"
     ~ "计时（Raku 原生，不是 magic）:\n"
     ~ q[  timed { ... } / bench({ ... }, :repeat(5)) / perf] ~ "\n\n"
+    ~ "符号输入（Ctrl-X）:\n"
+    ~ q[  按 Ctrl-X 进入，输入名字后 Enter / Tab 插入；码表见 `help unicode`。] ~ "\n\n"
     ~ "用 `help <命令>` 或 `<命令> --help` 查看具体参数。";
 
     # 命令块已经按名字折过行，但**散文行**（计时示例、结尾提示）是整句，
@@ -763,6 +766,30 @@ method !help-index(--> Str) {
         @out.push($cur) if $cur.chars;
     }
     @out.join("\n");
+}
+
+# `help unicode` —— 符号输入模式的码表与规则。
+# 表直接从 Rakuish::REPL::UnicodeInput 取，不在 help 里另抄一份，
+# 避免源码 / MANUAL / help 三处漂移（1.2.0 只把完整表写进了 MANUAL）。
+method !unicode-help(--> Str) {
+    my @names = symbol-names();
+    my Int $nw = @names.map(*.chars).max // 0;
+    # 一行一条：左列名字，右列字符。窄终端下也不会把两列挤在一起，
+    # 名字与字符的对应关系一眼可见（多组并排时宽字符会让列错位）。
+    my @rows = @names.map({
+        '  ' ~ .fmt("%-{$nw}s") ~ '  ' ~ %SYMBOLS{$_}
+    });
+    my Str $head = q:to/UNIHELP/;
+    用法: help unicode
+      Ctrl-X 符号输入模式：当前行与光标位置暂存，缓冲区换成 `\`；输入名字后
+      Enter / Tab 把字符插入原光标位置并恢复原行；Esc / Ctrl-C / 再按 Ctrl-X 取消。
+      名字精确优先，再按小写回退（Gamma → Γ，GAMMA → γ）；未知名字不报错，
+      原样插入 `\名字`；空名字等同取消；密码输入拒绝进入；模式不跨行。
+      范围：集合 / 逻辑、数学、箭头、希腊字母、Emoji；不做十六进制码位输入。
+      全部名字（左：名字，右：插入的字符）：
+    UNIHELP
+    $head ~ "\n" ~ @rows.join("\n")
+        ~ "\n\n  分组的完整表见 docs/MANUAL.md 的「Unicode 符号输入」。";
 }
 
 method usage(Str $cmd --> Str) {
@@ -899,7 +926,7 @@ method usage(Str $cmd --> Str) {
         when 'tb' { "用法: tb\n  回放上一格异常的异常族 / 消息 / backtrace（含源码行）\n  repl.bt=False 关闭记录，repl.trace=True 出错时自动打印" }
         when 'debug' { "用法: debug\n  同 tb（IPython 的 %debug 层次）：回放上一格失败位置\n  只回放不进入帧内求值 —— Raku 的 EVAL 没有可持久化的调试帧" }
         when 'backtrace' { "用法: backtrace\n  tb 的长名字；三个名字走同一个实现" }
-        when 'help' { "用法: help [命令]\n  不带参数列出全部内置命令；带命令显示该命令帮助" }
+        when 'help' { "用法: help [命令|unicode]\n  不带参数列出全部内置命令；带命令显示该命令帮助\n  help unicode 查 Ctrl-X 符号输入的模式说明与完整码表" }
         when 'doc' { "用法: doc <命令名|Raku 名字>（也可直接写 `名字?`）\n  命令名显示 usage()；Raku 名字显示类型/WHY/签名/方法（零 EVAL，看不到跨格 my/our）\n  `\$x?` 显示该变量的类型与值摘要" }
         when 'pushd' { "用法: pushd 目录\n  把当前目录压栈后切换；popd 返回" }
         when 'popd' { "用法: popd\n  弹栈顶并切回；栈空时报错" }
@@ -1339,6 +1366,9 @@ method !cmd-help(@args --> Result) {
     if @args.elems && @args[0].Str eq '--find' {
         my Str $needle = @args.skip(1).map(*.Str).join(' ');
         return self!err('help', '用法: help --find 文本') unless $needle.chars;
+        my sub help-text-of(Str $c --> Str) {
+            $c eq 'unicode' ?? self!unicode-help !! usage-of($c);
+        }
         my @hits;
         for (|COMMANDS, |@extra).unique.sort -> $c {
             my Str $u = usage-of($c);
@@ -1346,13 +1376,16 @@ method !cmd-help(@args --> Result) {
                 @hits.push($c);
             }
         }
+        @hits.push('unicode') if self!unicode-help.contains($needle);
         my Str $out = @hits.elems
-            ?? @hits.map({ "{$_}\n" ~ usage-of($_) }).join("\n\n")
+            ?? @hits.map({ "{$_}\n" ~ help-text-of($_) }).join("\n\n")
             !! "没有匹配: {$needle}";
         return self!ok('help', @hits.List, :out($out));
     }
     return self!ok('help', '', :out(self!help-index)) unless @args.elems;
     my Str $cmd = @args[0].Str;
+    return self!ok('help', $cmd, :out(self!unicode-help))
+        if $cmd eq 'unicode' || $cmd eq 'unicode-input';
     my Str $usage = usage-of($cmd);
     return self!err('help', "没有这个内置命令: {$cmd}") unless $usage.chars;
     self!ok('help', $cmd, :out($usage));
@@ -1629,7 +1662,8 @@ method completions(Str $line, Int $pos --> List) {
 
     if $cmd eq 'help' && $prefix ~~ /^ 'help' \s+ (\S*)$/ {
         my Str $frag = ~$0;
-        return COMMANDS.grep({ .starts-with($frag) })
+        my @names = (|COMMANDS, 'unicode').unique;
+        return @names.grep({ .starts-with($frag) })
             .sort.map({ $keep ~ 'help ' ~ $_ ~ ' ' }).List;
     }
 

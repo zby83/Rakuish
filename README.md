@@ -196,8 +196,9 @@ full 附回放帧，0.140）、`recall [n]`（历史放回预填缓冲、只回�
 边界见 ADR-0003 / SPEC V-154…156。
 
 TTY 下使用 `Terminal::LineEditor`：Up/Down 翻历史、Ctrl-R 循环历史检索、
-**Ctrl-X 符号输入**（输入名字后 Enter/Tab 插入 ∈ ⊆ ∪ ⇒ α 😄 等，码表与语义
-见 [docs/MANUAL.md](docs/MANUAL.md) 的「Unicode 符号输入」）、
+**Ctrl-X 符号输入**（输入名字后 Enter/Tab 插入 ∈ ⊆ ∪ ⇒ α 😄 等；REPL 里
+`help unicode` 看码表，完整说明见 [docs/MANUAL.md](docs/MANUAL.md) 的
+「Unicode 符号输入」）、
 Ctrl-A/E 行首行尾、`→`/Ctrl-F 接受灰字建议（0.100 起，历史前缀自动建议）、
 ShiftTab 列出补全候选、**Ctrl-C 中断当前输入（0.71 起不再退出会话）**、
 Ctrl-D 退出，Tab 补全命令名、路径和 `help <命令>`（0.100 起前缀零命中时
