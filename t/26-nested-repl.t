@@ -50,6 +50,20 @@ my $session = Rakuish::REPL::Session.new(:sys($sys));
     ok $r.err.contains('TTY'), '-t 的错误信息一致';
 }
 
+# 1.5.2 / V-395：`!!命令` 是 `! --tty 命令` 的简写。
+{
+    my $r = $session.eval-line("!!{$*EXECUTABLE.Str} -e 'say 1'");
+    is $r.code, 127, '!!命令 在非 TTY 下同样被拒绝';
+    is $r.op, 'tty-exec', '!!命令 的 op 是 tty-exec（与 --tty 同路）';
+    ok $r.err.contains('TTY'), '!!命令 的错误信息一致';
+}
+
+{
+    my $r = $session.eval-line('!!');
+    is $r.code, 127, '光秃秃的 !! 报「没有命令」（不再是历史展开）';
+    ok $r.err.contains('没有命令'), '错误信息是缺命令';
+}
+
 {
     my $r = $session.eval-line('! --tty');
     is $r.code, 127, '光秃秃的 ! --tty 报「没有命令」';
@@ -95,6 +109,7 @@ throws-like { $sys.tty-exec($*EXECUTABLE.Str, '-e', 'say 1',
     ok $advice.contains('--tty'), '提示同时给出 ! --tty 写法';
     is result-hint($timeout, 'sleep 100'), '', '非 ! 输入不误报交互式提示';
     ok hint-for('! --tty raku').contains('TTY'), 'hint-for 识别 --tty 元选项';
+    ok hint-for('!!raku').contains('TTY'), 'hint-for 识别 !! 简写';
     ok hint-for('! git status').contains('argv-only'), '普通 ! 的提示未改变';
 }
 

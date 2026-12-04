@@ -111,7 +111,7 @@ END { $rc.unlink if $rc.e }
     $s.eval-line('set +o histexpand');
     nok $s.histexpand, 'histexpand 关闭';
     $s.eval-line('echo hi');
-    is $s.eval-line('!!').code, 127, '关闭后 !! 不再做历史替换';
+    is $s.eval-line('!-1').code, 127, '关闭后 !-1 不再做历史替换';
 
     my $bad = $s.eval-line('set -o nonsense');
     ok !$bad.ok, '未知选项报错';

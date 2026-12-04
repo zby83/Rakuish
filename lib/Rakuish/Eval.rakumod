@@ -416,12 +416,12 @@ class Client is export {
         X::Rakuish::Eval::Dead.new(detail => '引擎未启动或已退出').throw unless $!alive;
         ++$!seq;
         %req<seq> = $!seq;
-        # 只对源码请求判 `!` 前缀；`! --tty` 走直通，信号归前台子进程，
+        # 只对源码请求判 `!` 前缀；`! --tty` / `!!` 走直通，信号归前台子进程，
         # 由 tty 帧自己置 $!tty-interactive，不在这里抢。
         # 帧字段是 `line`（eval）；`payload` 是 kernel 请求的名字，一并认。
         my Str $src = (%req<line> // %req<payload> // '').Str;
         $!ext-command = $src.trim.starts-with('!')
-                        && $src.trim !~~ /^ '!' \s* '--tty' <?wb>/;
+                        && $src.trim !~~ /^ ['!!' | '!' \s* '--tty' <?wb>]/;
         $!interrupted = False;
         # 0.135.0：上一格的错误详情绝不能粘到下一格（成功格必须看到空）。
         %!last-error-info = %{};

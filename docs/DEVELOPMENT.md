@@ -228,8 +228,8 @@ bin/rakuish → Rakuish::CLI
 `Session.eval-line` 不是「先试 Raku，失败再试 shell」，而是一个有序分派：
 
 1. **会话命令**：`plugin`、`describe`、`who/whos`、`rerun`、`recall`、`source`、`paste`、`store`、`cells`、`名字?`、`alias/config/hook/log/explore/audit/errors/hint/set/...`。命中即处理，**不占 `Out[n]`**。
-2. **历史替换**：整行 `!!`、`!n`、`!-n`、`!$`。展开后立即求值；`expanding` 标志防递归；展开后的真实命令入历史，`!!` 本身不入。
-3. **`!` 外部命令**：解析开头的元选项（`--tty/-t`、`--capture`、`--timeout-ms`、`--no-timeout`、`--`），再在**引号外顶层**切单个 `|` 成段；每段按 argv 执行。
+2. **历史替换**：整行 `!-1`、`!n`、`!-n`、`!$`。展开后立即求值；`expanding` 标志防递归；展开后的真实命令入历史，`!-1` 本身不入。
+3. **`!` 外部命令**：解析开头的元选项（`--tty/-t`、`--capture`、`--timeout-ms`、`--no-timeout`、`--`），再在**引号外顶层**切单个 `|` 成段；每段按 argv 执行。行首 `!!cmd` 是 `! --tty cmd` 的简写（1.5.2 / V-395）。
 4. **Shell 薄层**：仅当输入是**单行、无 pending**时才尝试；带 Raku 表达式、变量、复杂引号时交回 Raku。
 5. **`exit`**：映射成退出请求，不真在引擎里 `exit`（否则带不走父进程）。
 6. **续行判定**：`is-incomplete` 为真则存 `@!pending`，返回 `op<more>`。
@@ -274,11 +274,11 @@ prelude 切片是性能关键：全量重放 40 个声明约 109ms/格，切片�
 | `Out[n]` | 只有**成功**的求值/执行格 | 结果值；`_` 等价于最新一项 |
 | `In[n]` | 同上 | 产生该结果的**输入源码** |
 | history 序号 | **每一行**提交都进（含失败格、会话命令） | 原始输入 |
-| `!n` / `!!` | 读 history | 与 `history` 编号同源 |
+| `!n` / `!-1` | 读 history | 与 `history` 编号同源 |
 
 所以 `Out[3]` 是「第 3 个成功格」，不是「第 3 行」。失败格不占格号；会话命令不占格号。`@!out` / `$!index` 仍写在原来的三个执行点（Raku / `!` / Shell），不要为了「统一记账」硬挪进 `!finish`，否则编号全面漂移——要动就必须同时改 `t/07` 的契约断言。
 
-`rerun n` 走真实求值，生成新的 `Out[n]`，但 `rerun` 这一行本身不进历史（与 `!!` 一致）。`recall n` 只把历史放回预填缓冲，**不执行**。
+`rerun n` 走真实求值，生成新的 `Out[n]`，但 `rerun` 这一行本身不进历史（与 `!-1` 一致）。`recall n` 只把历史放回预填缓冲，**不执行**。
 
 ### 4.5 渲染与 `rendered` 契约
 
@@ -330,7 +330,7 @@ errors full     # 附回放帧
 | 启动文件 | 默认 `~/.rakuish/rc.raku`；`RAKUISH_RC=PATH` 改路径；`RAKUISH_NO_RC=1` 关闭 | 父进程解析路径，引擎逐格执行，**不占 `Out[n]`**；崩溃重启后重跑 |
 | 可编程 prompt | `repl.prompt = -> { "λ " }` | 每格求值一次；抛错回落默认 |
 | `errexit` | `set -e` / `set +e` | 下一个失败请求退出（Shell、`!`、Raku 都算） |
-| `histexpand` | `set -o histexpand` | 控制 `!!`/`!n` 展开 |
+| `histexpand` | `set -o histexpand` | 控制 `!-1`/`!n` 展开 |
 | `noglob` | `set -o noglob` | 关闭 Shell 薄层的 glob 展开 |
 | `noexpand` | `set -o noexpand` | 关闭 `$VAR` / `~` 展开 |
 | `xtrace` | `set -o xtrace` | 打印实际执行的 argv/源码 |
@@ -895,7 +895,7 @@ Raku 线程无法强杀，`EVAL` 也不保证线程安全；`exit`、段错误�
 | 10 | `Out[n]` 与 `history` 编号对不上 | 两套编号被混为一谈 | 成功格才占 `Out[n]`；每行都进 history |
 | 11 | 失败格把 `Out[n]` 顶掉 | 记账点写错 | 失败只进 history，不占格号 |
 | 12 | 「统一记账」后编号全面漂移 | 把 `@!out` 挪进 `!finish` | 保持三个执行点；要动先改 `t/07` 契约 |
-| 13 | `!!` 递归展开死循环 | 展开结果再次被展开 | `expanding` 标志；真实命令入历史，`!!` 不入 |
+| 13 | `!-1` 递归展开死循环 | 展开结果再次被展开 | `expanding` 标志；真实命令入历史，`!-1` 不入 |
 
 #### 输入、展示与终端
 

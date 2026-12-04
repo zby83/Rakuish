@@ -8,6 +8,7 @@
 #
 # 元选项（只认第 1 段开头的 token，作用在整条管道上）：
 #   --tty / -t        把终端借给交互式程序（ADR-0007；0.144.0 起可与管道共存）
+#   !!命令            同上（1.5.2 / V-395）：`!!vim` ≡ `! --tty vim`
 #   --capture         强制捕获（关掉流式）
 #   --pipe / -P       末段输出直写终端，不攒进 Result（透传，V-349）
 #   --pipefail        退出码取最右非零段
@@ -169,7 +170,9 @@ method !dispatch-bang(Str $t --> Any) {
     if $next ne '=' && $next ne '~' {
         my Str $next = $t.chars > 1 ?? $t.substr(1, 1) !! '';
         if $next ne '=' && $next ne '~' {
-            my Str $cmdline = $t.substr(1).trim;
+            # 1.5.2 / V-395：`!!命令` 是 `! --tty 命令` 的简写（连写或留空格都行）。
+            my Bool $bang-tty = $t.starts-with('!!');
+            my Str $cmdline = $t.substr($bang-tty ?? 2 !! 1).trim;
             if self!unclosed-quote($cmdline) {
                 return self!strict-result(
                     Result.new(:!ok, :code(127), :op<exec>,
@@ -200,7 +203,7 @@ method !dispatch-bang(Str $t --> Any) {
             # 只认首个 token；`! -- ...` 之后全部按字面 argv，不再解析元选项。
             # 0.90.0 / ADR-0024：同一层新增 `--capture` / `--timeout-ms` /
             # `--no-timeout`。它们仍属于 rakuish 的分发层，子进程只收到 argv。
-            my Bool $tty-mode = False;
+            my Bool $tty-mode = $bang-tty;
             my Bool $capture  = False;
             # 0.145.0 / V-349：P1/P2 的三个元选项，与上面几个一样只作用于整条
             # 管道（都只认第 1 段开头的 token）。

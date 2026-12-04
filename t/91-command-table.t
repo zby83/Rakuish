@@ -162,12 +162,13 @@ my $bare-unalias = $s.eval-line('unalias');
 nok ($bare-unalias.op // '') eq 'unalias', '裸写 unalias 仍落回 Raku（only-argv 口径保住了）';
 
 # 历史替换仍按「整行语法」处理，且自身不进 history
+# 1.5.2 / V-395：整行 !! 已归 TTY 直通，重跑历史用 !-1。
 my $h = Rakuish::REPL::Session.new;
 $h.eval-line('my $z = 41');
 my Int $before = $h.history.elems;
-my $bang = $h.eval-line('!!');
-ok $bang.ok, '!! 仍能重跑上一行';
-is $h.history.elems, $before + 1, '!! 自身不写进 history（只记展开后的真实命令）';
+my $bang = $h.eval-line('!-1');
+ok $bang.ok, '!-1 仍能重跑上一行';
+is $h.history.elems, $before + 1, '!-1 自身不写进 history（只记展开后的真实命令）';
 
 # rerun 仍按编号重跑（表项 whos 的固定实参不加进 history）
 my $rr = Rakuish::REPL::Session.new;

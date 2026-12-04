@@ -1650,6 +1650,14 @@ method completions(Str $line, Int $pos --> List) {
         my Str $lead = $rest ~~ /^(\s+)/ ?? ~$0 !! '';
         $bang = '!' ~ $lead;
         $rest = $rest.substr($lead.chars);
+        # 1.5.2 / V-395：`!!命令` 是 `! --tty 命令` 的简写，第二个 `!` 也归入
+        # 前缀（只认紧挨着的第一种形态，`! !cmd` 仍是程序名 `!cmd`）。
+        if !$lead.chars && $rest.starts-with('!') {
+            $rest = $rest.substr(1);
+            $lead = $rest ~~ /^(\s+)/ ?? ~$0 !! '';
+            $bang = '!!' ~ $lead;
+            $rest = $rest.substr($lead.chars);
+        }
         # 1.0.2：按 `|` / `>` / `<` 把光标前的部分切段，只补最后一段；
         # 前面各段原样保留在 $keep 里。以前这里的 `|<>` 守卫会把整行
         # 直接判空，于是 0.162 的管道 / 重定向后面按 Tab 毫无反应。

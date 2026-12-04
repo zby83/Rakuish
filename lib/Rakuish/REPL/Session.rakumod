@@ -138,7 +138,7 @@ class _RakuishIn {
 #   xtrace      → 求值前把源码打到 stderr
 #   noglob      → Shell 薄层不展开 * ?
 #   noexpand    → Shell 薄层不展开 $NAME / ~
-#   histexpand  → 是否认整行 !! / !$ / !n
+#   histexpand  → 是否认整行 !-1 / !$ / !n
 # 0.146.0 / ADR-0060：声明留在这里，由 Rakuish::REPL::Session::Config 的
 # 方法经**公开访问器**（`$.xtrace` 等）读写 —— role 读不到类声明的私有
 # 属性，但读得到公开访问器，而且 `is rw` 的写回经实测会真正落到本对象。
@@ -1705,19 +1705,17 @@ method !eval-line-body(Str $line --> Result) {
         return self!cmd-question(~$<n>);
     }
 
-    # 历史替换只认整行 !! / !$ / !n；`!cmd` 仍是外部命令。
-    # `set +o histexpand` 关闭后，`!!` 会落回外部命令（不存在 → 127），
+    # 历史替换只认整行 !-1 / !n / !$；`!cmd` 仍是外部命令，`!!cmd` 是
+    # `! --tty cmd` 的简写（1.5.2 / V-395），整行 `!!` 也归它。
+    # `set +o histexpand` 关闭后，!-1 / !$ 会落回外部命令（不存在 → 127），
     # 这是显式选项，不是静默退化。
     if !$.expanding && $!histexpand
-       && $t.trim ~~ /^ '!' ('!' | '$' | '-'? \d+) $/ {
+       && $t.trim ~~ /^ '!' ('$' | '-'? \d+) $/ {
         return Result.new(:!ok, :code(127), :op<history>,
                           :err('历史为空')) unless @!history.elems;
         my Str $spec = $t.trim;
         my Str $expanded;
-        if $spec eq '!!' {
-            $expanded = @!history[*-1];
-        }
-        elsif $spec eq '!$' {
+        if $spec eq '!$' {
             $expanded = @!history[*-1].words.tail // '';
         }
         else {
@@ -1733,8 +1731,8 @@ method !eval-line-body(Str $line --> Result) {
         $.expanding = True;
         my $r = self.eval-line($expanded);
         $.expanding = False;
-        # 内层已经把**展开后的真实命令**记进 history；`!!` 这一行本身不再记，
-        # 否则用户敲一次 `!!`，history 里会多出一条不存在的命令。
+        # 内层已经把**展开后的真实命令**记进 history；`!-1` 这一行本身不再记，
+        # 否则用户敲一次 `!-1`，history 里会多出一条不存在的命令。
         $!skip-record = True;
         return $r;
     }

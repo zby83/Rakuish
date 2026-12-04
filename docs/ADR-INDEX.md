@@ -1,10 +1,10 @@
-# ADR 决策索引（1.5.1）
+# ADR 决策索引（1.5.2）
 
 > **本文件是仓库内 79 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
 > 逐条理由看各 ADR 原文。资料库另有一篇《Rakuish 0.80.0 状态与决策索引》，
 > 它是外部分析文档，**不作为仓库真值源**。
 >
-> 更新：2026-12-04 · 版本：1.5.1 · 条目数：79
+> 更新：2026-12-04 · 版本：1.5.2 · 条目数：79
 
 ## 1. 决策总表
 
@@ -16,7 +16,7 @@
 | [0004](ADR-0004-cursor-worker.md) | 流式 Cursor 与连接级 worker 硬取消 | 0.67.0 | Accepted | `--worker` 默认关闭；超时真 kill 进程，不保证杀孙进程（V-159 / V-905） |
 | [0005](ADR-0005-data-workbench.md) | CSV 受控外部读写 + Engine 元数据 | 0.68.0 | Accepted | 与 Parquet 共用 `:allow-external`，Agent 不开放（V-152）；§4 反对持久求值器 |
 | [0006](ADR-0006-data-profile.md) | CSV 方言 / describe / 补全启发式 | 0.69.0 | 已接受 | 7 项方言白名单；不做 SQL AST 级补全 |
-| [0007](ADR-0007-tty-passthrough.md) | 交互式子进程 TTY 直通 | 0.70 / §3.5 补于 0.72.0 | 已接受 | `! --tty` 零捕获直通；`pty_exec` 是显式双开关的捕获入口，不等同实时 `tty_exec` |
+| [0007](ADR-0007-tty-passthrough.md) | 交互式子进程 TTY 直通 | 0.70 / §3.5 补于 0.72.0 / 1.5.2 简写 | 已接受 | `! --tty` 零捕获直通，`!!cmd` 是同一入口的简写（1.5.2）；`pty_exec` 是显式双开关的捕获入口，不等同实时 `tty_exec` |
 | [0008](ADR-0008-input-interrupt-sql-forms.md) | 输入中断语义与 SQL 补全形态 | 0.71 | 已接受 | Ctrl-C 中断输入而非退出 REPL；`q[...]` / `sql =>` / `:sql(` |
 | [0009](ADR-0009-tty-exec-sigint-contract.md) | `tty-exec` 期间 Ctrl-C 归属契约 | 0.72.3 / 0.72.4 订正 | 已接受 | 真 PTY 回归 + 交接期宿主 `termios` 快照恢复 |
 | [0010](ADR-0010-job-control-feasibility.md) | job control 可行性评估 | 0.73.0 | 已实施（有边界） | `posix_spawnp` + `SETPGROUP` + `tcsetpgrp` + 自建 `waitpid`；**只到前台交接**，无 `&`/`jobs`/`fg`/`bg`/Ctrl-Z |

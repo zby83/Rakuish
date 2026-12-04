@@ -44,12 +44,12 @@ TTY 后台作业 API 见 [`docs/ADR-0031-job-control-api.md`](docs/ADR-0031-job-
 > **最新复核见 [`docs/AUDIT-2026-11-18.md`](docs/AUDIT-2026-11-18.md)**（真机 + SPEC 审计，0.101.1 / 0.101.2；前次为 [`docs/AUDIT-2026-11-17.md`](docs/AUDIT-2026-11-17.md)），
 > **完整使用手册见 [`docs/MANUAL.md`](docs/MANUAL.md)**；
 > **按场景查用法见 [`docs/COOKBOOK.md`](docs/COOKBOOK.md)**（文件 / 管道 / 数据 / SQL / 脚本 / 会话 / notebook / 插件，含常见坑与速查表）；
-> **完整开发文档见 [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md)**（架构、原理、选型理由、走过的弯路与坑、逐功能实现与使用、开发/测试/发布规范，1.5.1）。
+> **完整开发文档见 [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md)**（架构、原理、选型理由、走过的弯路与坑、逐功能实现与使用、开发/测试/发布规范，1.5.2）。
 
 英文入口见 [`README.en.md`](README.en.md)（安装、快速开始、核心 API、MANUAL 英文目录）；
 逐版本的新增 / 变更 / 修复见 [`CHANGELOG.md`](CHANGELOG.md)。
 
-当前版本：**`1.5.1`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`1.5.2`**（以 `META6.json` 为准，`api = 3`）。
 本地复核：`bash tools/ci.sh`（套件 + 真终端两层，报告 `tmp/ci-report.txt`）；
 云端 CI 自动触发未启用，见 [`docs/CI.md`](docs/CI.md)。
 
@@ -123,6 +123,7 @@ notebook 里跑过的操作可用 `audit notebook` 查账本（0.112 起）。
 | `! git status` | argv 分词（空格 + 引号）后交给 `sys.exec`；`$` `*` `&&` **原样当参数**；顶层引号外的 `\|` 是管道（0.143 / V-347） |
 | `! make 2>&1 > build.log` | 顶层引号外的重定向（0.162）：`>` `>>` `<` `2>` `2>>` `2>&1`；只写末段，`2>&1` 不看书写顺序；`! --` 之后全部字面量 |
 | `! --tty more \| findstr x` | 交互式管道（0.144 / V-348）：整条交父进程执行，首段接终端 stdin，末段输出捕获进 `Out[n]`；无 TTY / 无执行器时报 127 |
+| `!! more` | `! --tty more` 的简写（1.5.2 / V-395）；`!!` 必须写在行首，整行 `!!` 不再重跑历史 |
 | `! --pipe make` | 透传管道（0.145 / V-349）：末段输出不捕获、逐块直写终端，不累积、默认不设总超时；`--pipefail` 取最右非零码，`--stdin FILE` 喂首段 |
 | `cd ..` / `ls docs` / `stat .` / `read file` | 内置命令 + **裸字面路径**改写成函数调用；`$var` / 表达式 / 引号参数仍按 Raku |
 | 其它（**含 `%` 开头**） | Raku 表达式，直接求值；失败就是失败，不回退 shell |
@@ -173,10 +174,10 @@ full 附回放帧，0.140）、`recall [n]`（历史放回预填缓冲、只回�
 **没有** auto-shell：裸打 `git status` 会得到 Raku 的「未声明例程」编译错误——
 这正是设计目标，输入落到哪一层永远明确。
 
-**嵌套 REPL / 交互式子进程（0.70）**：`! --tty raku`（或 `-t`）把当前终端
-直接交给子进程——输出实时可见、无 30s 超时、退出后回到 Rakuish；Raku 里等价写
+**嵌套 REPL / 交互式子进程（0.70）**：`! --tty raku`（或 `-t`，或简写 `!!raku`）
+把当前终端直接交给子进程——输出实时可见、无 30s 超时、退出后回到 Rakuish；Raku 里等价写
 `tty-exec('raku')`。`! -- --tty foo` 让 `--tty` 成为字面 argv。
-输出不进 `_` / `Out[n]`，非 TTY 明确拒绝。设计见 ADR-0007 / SPEC V-167。
+输出不进 `_` / `Out[n]`，非 TTY 明确拒绝。设计见 ADR-0007 / SPEC V-167、V-395。
 
 **流式输出与超时（0.90）**：交互式 REPL 里 `! make` 边跑边出（引擎发 `chunk`
 帧，父进程实时打印）；管道 / `-e` / 脚本仍「收完再显示」。长任务用
@@ -244,7 +245,8 @@ help --find 读取
 which ls
 ```
 
-`!cmd` 仍是外部命令；只有整行的 `!!` / `!$` / `!n` 才做历史替换。
+`!cmd` 仍是外部命令；只有整行的 `!-1` / `!$` / `!n` 才做历史替换
+（`!!` 自 1.5.2 起是 TTY 直通简写，不再重跑历史）。
 
 配置与别名：
 
@@ -683,6 +685,7 @@ Ctrl-C 只作用于输入阶段，不承诺中断正在求值的 cell；SQL 仍�
 
 ```text
 ! --tty raku          # TTY 直通：实时输出、无超时、退出后回到 Rakuish
+!!raku                  # 同上，简写（1.5.2 / V-395）
 tty-exec('python')      # Raku 原生入口
 ! -- --tty foo          # -- 之后是字面 argv
 ```

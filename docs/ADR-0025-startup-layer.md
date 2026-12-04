@@ -112,7 +112,7 @@ repl.prompt = -> { "{$*CWD.basename}> " }
 | 选项 | 默认 | 执行点 | 备注 |
 |---|---|---|---|
 | `errexit` | off | 失败格请求退出 | `set -e` 的正式名字 |
-| `histexpand` | on | 整行 `!!` / `!$` / `!n` | 关掉后 `!!` 落回外部命令 |
+| `histexpand` | on | 整行 `!-1` / `!$` / `!n` | 关掉后 `!-1` 落回外部命令 |
 | `noglob` | off | Shell 薄层 `* ?` 展开 | `glob` 命令显式调用不受影响 |
 | `noexpand` | off | Shell 薄层 `$NAME` / `~` | 字面 `$` 原样传给命令 |
 | `xtrace` | off | 求值前 `+ <源码>` 到 stderr | 不进 Result / Out |
@@ -142,7 +142,7 @@ repl.prompt = -> { "{$*CWD.basename}> " }
 - rc 错误带行号、后续行继续执行；
 - `set -o` 列表、开 / 关、未知选项、xtrace 真写到 stderr、
   `noglob` 让 `cat *` 从「读到文件」变成「找不到 `*`」、
-  `noexpand` 保留字面 `$HOME`、`histexpand` 关闭后 `!!` 不再替换；
+  `noexpand` 保留字面 `$HOME`、`histexpand` 关闭后 `!-1` 不再替换；
 - prompt：返回值、单行化、吞掉 `say`、异常回退；
 - 引擎：rc 经协议执行、`prompt` 命令、崩溃重启后 rc 重新执行，
   `ENG> ` 与变量都还在。

@@ -122,6 +122,12 @@ my $e4 = bang('--tty echo hi > "' ~ $dir.add('t.txt').Str ~ '"');
 is $e4.code, 127, '--tty 与重定向互斥';
 like $e4.err, /'--tty'/, '报错说明终端已交给子进程';
 
+# 1.5.2 / V-395：`!!` 是 --tty 简写（必须写在行首，不能写成 `! !!`），
+# 重定向同样互斥。
+my $e4b = $s.eval-line('!!echo hi > "' ~ $dir.add('t2.txt').Str ~ '"');
+is $e4b.code, 127, '!! 与重定向互斥';
+like $e4b.err, /'--tty'/, '!! 的报错与 --tty 一致';
+
 my $e5 = bang($raku ~ ' -e "print 1" | ' ~ $raku ~ ' -e "$*IN.slurp" < "' ~ $pin.Str ~ '"');
 is $e5.code, 127, '管道非首段写 < 是 127';
 like $e5.err, /'首段'/, '报错说明 < 只能写在首段';

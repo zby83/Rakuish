@@ -490,6 +490,14 @@ is out('echo $ev'), 'hello-var', '带 $var 的 echo 交回 Raku 变量';
     my @tty = $s.completions('! --tty ', 8);
     ok @tty.grep({ $_ eq '! --tty ' ~ $exe ~ ' ' }).elems > 0,
         '`! --tty ` 按 Tab 补外部命令而不是文件';
+    # 1.5.2 / V-395：`!!` 是 --tty 简写，补全形态与 `! ` / `! --tty ` 对齐。
+    ok $s.completions('!! ', 3).grep({ $_ eq '!! ' ~ $exe ~ ' ' }).elems > 0,
+        '`!! ` 按 Tab 补外部命令';
+    my Str $exe2 = path-executables().first({ .substr(0, 1) ~~ /<[a..zA..Z]>/ });
+    my Str $p2 = $exe2.substr(0, 1);
+    ok $s.completions('!!' ~ $p2, 2 + $p2.chars)
+        .grep({ $_ eq '!!' ~ $exe2 ~ ' ' }).elems > 0,
+        '`!!<前缀>` 的候选带 !! 前缀';
     is $s.completions('cat a.t', 7).elems > 0, True, '非 ! 模式行为不变';
 
     # 1.0.2：`!` 行的补全此前只在首段有效；管道 / 重定向后的段、引号里的

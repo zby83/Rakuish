@@ -1,6 +1,6 @@
 # Rakuish 交接文档
 
-- **版本**：`1.5.1`（API v3）
+- **版本**：`1.5.2`（API v3）
 - **日期**：2026-12-04
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → ~~ADR-0002（Agent 服务，**已撤销**）~~ → [`docs/ADR-0019-local-full-privilege-shell.md`](docs/ADR-0019-local-full-privilege-shell.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
@@ -39,8 +39,8 @@ raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # Linux / WSL 全套（首选入口）
 bash tools/ci.sh             # 平台无关 CI 入口 → tmp/ci-report.txt
 zef install . --force-install
-rakuish --version            # 1.5.1
-git tag --list 'v*'          # v0.80.0 … v0.163.0 / v1.2.9 / v1.3.0 / v1.3.1 / v1.4.0 / v1.5.0 / v1.5.1
+rakuish --version            # 1.5.2
+git tag --list 'v*'          # v0.80.0 … v0.163.0 / v1.2.9 / v1.3.0 / v1.3.1 / v1.4.0 / v1.5.0 / v1.5.1 / v1.5.2
 ```
 
 无 TTY 的构建机：`Terminal::API` 上游测试会中断 `zef install .`，按
@@ -48,14 +48,14 @@ git tag --list 'v*'          # v0.80.0 … v0.163.0 / v1.2.9 / v1.3.0 / v1.3.1 /
 
 | 项 | 当前值 |
 |---|---|
-| Windows 测试 | 101 个文件 / 5,047 条断言（t/43 在该平台 skip 12 条，t/56 / t/59 整段 skip；`prove6` 在**去掉 Git `usr/bin` 的 PATH** 上也复跑过，防夹具依赖 Git 自带 exe） |
+| Windows 测试 | 101 个文件 / 5,058 条断言（t/43 在该平台 skip 12 条，t/56 / t/59 整段 skip；`prove6` 在**去掉 Git `usr/bin` 的 PATH** 上也复跑过，防夹具依赖 Git 自带 exe） |
 | Linux 测试 | 与 Windows 同一套断言，但**断言数更少**：平台条件块（`t/02` / `t/10` / `t/43` / `t/56` / `t/59` / `t/71` …）在 Linux 上整段跳过 —— 别再写成一个相同的数字。0.142.0 修掉了 `t/10` 的两条 Linux 红（大小写不敏感断言、`! dir` 假定无 `dir.exe`），**Linux 侧待复测**确认 `not ok` = 0（本机无 Linux 发行版，见下） |
 | `META6.api` | 3 |
 | 模块 provides | 58 |
 | 入口 | `bin/rakuish`（唯一） |
 | 可选依赖 | `DB::DuckDB:ver<1.3.1+>`（依赖 `Alien::Libduckdb:ver<1.2.1+>`）、`DB::SQLite`；`Table.sql` 另需 `Duckula:ver<0.54+>`（它自己要求 `DB::DuckDB:ver<1.4.3+>`） |
 | 核心依赖 | `JSON::Fast`、`Terminal::LineEditor`、`Terminal::API`、`Arrow::IPC`（硬依赖；最低 Rakudo 2025.12） |
-| 最新 tag | `v1.5.1`（脚本与 DSL 同名声明共存：`Rakuish::DSL::Script` 门面按 `RAKUISH_DSL_SKIP` 剔除与脚本声明同名的短命令，`sub cat` 不再 Redeclaration；全套件见下。更早历史见 `CHANGELOG.md`） |
+| 最新 tag | `v1.5.2`（`!!命令` 作为 `! --tty 命令` 的简写；整行 `!!` 的历史含义让给 `!-1`，`histexpand` 只认 `!-1` / `!$` / `!n`。更早历史见 `CHANGELOG.md`） |
 | CI | `tools/ci.sh` 双平台实测；云端配方已端到端复现（`docs/CI.md` §5.1、`.github/workflows/ci.yml`），**Gitee 上仍不会自动触发** |
 
 **安装时如果 precomp 或 `rakuish.exe` 被锁**：先结束残留 `rakuish` / `rakudo`
@@ -262,7 +262,7 @@ Parser → AST → Executor → Builtin
      的设计都会重演这个错误。
 3. **记账已收口，但只到 history 这一层**（0.77.0 / V-189 / ADR-0015 §3）
    - `eval-line` 已拆成 `!eval-line-body`（执行）+ `!finish`（记账），会话级命令
-     与失败的 Raku 格都进 `history`，`!!` / `!n` 与 `history` 编号同源。
+     与失败的 Raku 格都进 `history`，`!-1` / `!n` 与 `history` 编号同源。
    - **`@!out` / `$!index` 仍留在原来的三处**（`!eval-raku` / `!` 执行 /
      Shell 薄层）：格号语义与「失败格不占 `Out[n]`」的既有契约绑在一起，
      动它会让编号全面漂移。想让「记账」也覆盖 `@!out` 时，必须同时改
@@ -395,7 +395,7 @@ Parser → AST → Executor → Builtin
   `t/34` 用户层命令（选项补全 / doc 内省 / 目录栈 / 会话日志）与 P0 订正、
   `t/35` 内核入口与策略（双路径逐字段对账 / 拒绝不推进 `Out[n]`）、
   `t/36` Windows 控制台码页（非交互不改 / 还原幂等 / 管道中文）、
-  `t/37` 命令名单一数据源与输入序/格号分离（双向一致 / `!!` 语义）、
+  `t/37` 命令名单一数据源与输入序/格号分离（双向一致 / `!-1` 语义）、
   `t/38` 展示包（格式协商 / 降级如实 / 内容与装饰分界）、
   `t/39` 流式分帧与取消（帧顺序 / 超限 / cancel 三条边界 / 传输层）、
   `t/40` 统一审计（字段白名单 / 每次操作一条 / 早返回回归 / 双前端对账 / 落盘）、

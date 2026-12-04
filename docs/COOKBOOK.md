@@ -2070,7 +2070,8 @@ recall 3           # 把第 3 条放回输入行，不执行
 **关键点**
 
 - `rerun` / `recall` 的编号与 `history` 一致；`recall` 只预填，方便改一个字。
-- 整行 `!!` / `!$` / `!n` / `!-n` 才做历史替换；`!cmd` 仍是外部命令。
+- 整行 `!-1` / `!$` / `!n` / `!-n` 才做历史替换；`!cmd` 仍是外部命令，
+  `!!cmd` 是 `! --tty cmd` 的简写（1.5.2 / V-395）。
 - 替换结果会再进历史；内部用 `expanding` 标志防递归。
 - `set +o histexpand` 可关掉历史替换。
 
@@ -2804,7 +2805,7 @@ stdout 绑到 `$*ERR` 的真句柄，仍是同一块控制台。termios 快照�
 | `which NAME` | 这个名字解析到什么 |
 | `history` / `history 20` | 输入历史 |
 | `rerun N` / `recall N` | 重跑 / 预填第 N 格 |
-| `!!` / `!$` / `!n` | 历史展开（`set +o histexpand` 可关） |
+| `!-1` / `!$` / `!n` | 历史展开（`set +o histexpand` 可关） |
 | `who` / `who -l` | 当前会话里绑定了什么 |
 | `log` / `audit` / `audit --origin` | 执行日志 / 审计 / 按来源分账 |
 | `cells --text -` | 把会话导出成脚本文本 |

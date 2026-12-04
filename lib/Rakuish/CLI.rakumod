@@ -64,7 +64,7 @@ sub arm-linger-guard(--> Nil) {
     Nil
 }
 
-my constant FALLBACK_VERSION = '1.5.1';   # 与 META6.json 同步（t/51 守护）
+my constant FALLBACK_VERSION = '1.5.2';   # 与 META6.json 同步（t/51 守护）
 
 # 0.80.0：**默认开启**的统一审计。落盘路径按
 #   RAKUISH_AUDIT 环境变量 → $*HOME/.rakuish/audit.jsonl → 纯内存（都不可用时）
@@ -153,6 +153,7 @@ sub help-text(--> Str) {
       ! cmd > f / >> f         顶层、引号外的重定向（0.162）；另有 < 2> 2>> 2>&1
       ! cmd 2> e               只有这六个；> 2> 只写末段，2>&1 不讲究顺序
       ! --tty a | b            交互式管道：父进程执行，首段接终端（0.144）
+      !!cmd                    ≡ ! --tty cmd（1.5.2；整行 !! 不再重跑历史）
       ! -- cmd > x             -- 之后全部按字面量（不重定向）
       其它全部                 Raku 表达式（%foo<a> 就是哈希访问，不是魔法命令）
       没有 %magic、没有 auto-shell、没有反引号 shellq、没有 bash 语法
@@ -163,6 +164,7 @@ sub help-text(--> Str) {
       ! --timeout-ms N cmd ... 单次超时（毫秒；0 = 不超时）
       ! --no-timeout cmd ...   同上，显式关掉默认 30s
       ! --tty cmd ...          交给真终端直通（无捕获、无超时）
+      !!cmd ...                同上，简写（1.5.2 / V-395）
       ! --tty a | b            交互式管道：首段接终端、末段输出照常捕获（0.144）
 
     REPL 对象与短命令（表达式里直接可用）
@@ -275,6 +277,7 @@ sub help-text(--> Str) {
 
     嵌套 REPL / 交互式子进程（0.70，ADR-0007）
       ! --tty raku          或 -t：把 TTY 直通给子进程，无 30s 超时
+      !!raku                同上，更短的写法（1.5.2 / V-395）
       tty-exec('raku')      Raku 原生入口（表达式里可用）
       ! -- --tty foo         -- 之后是字面 argv，不解析元选项
       输出实时可见但不进 _ / Out[n]；非 TTY 明确拒绝（管道/脚本请用 exec）

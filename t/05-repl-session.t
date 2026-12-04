@@ -114,11 +114,13 @@ like $badcmd.err, /'失败'/, 'cmd 失败有明确错误';
 my $hs = Rakuish::REPL::Session.new(
     sys => Rakuish::Sys.new(:root($side-dir), :cwd($side-dir)));
 is $hs.eval-line('3 + 4').value, 7, '历史替换前置';
-is $hs.eval-line('!!').value, 7, '!! 重跑上一条';
+is $hs.eval-line('!-1').value, 7, '!-1 重跑上一条';
 is $hs.eval-line('5 + 6').value, 11, '历史替换第二条';
 is $hs.eval-line('!1').value, 7, '!1 取第 1 条';
 is $hs.eval-line('!$').value, 4, '!$ 取上一条最后参数';
 nok $hs.eval-line('!999').ok, '越界历史项报错';
+# 1.5.2 / V-395：`!!` 让位给 TTY 直通简写，整行重跑改用 !-1。
+is $hs.eval-line('!!').code, 127, '!! 不再展开历史（归 TTY 直通）';
 
 # ── config / alias ──────────────────────────────────────────────────
 my $cfg-path = $*TMPDIR.add("rakuish-cfg-{$*PID}.json");

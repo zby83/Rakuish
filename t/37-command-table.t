@@ -149,16 +149,17 @@ $s1.eval-line('die "boom"');
 is $s1.history.List.elems, 3, '失败格也进 history';
 is $s1.index, 1, '失败格不占格号（既有契约不变）';
 
-# ── §3.3 !! 重放的是「用户敲的上一行」，不是「上一格求值」 ──────────
-# 0.77 之前：config 不进 history，于是 !! 重放了 1 + 1。
+# ── §3.3 !-1 重放的是「用户敲的上一行」，不是「上一格求值」 ──────────
+# 0.77 之前：config 不进 history，于是重放类语法重放了 1 + 1。
+# 1.5.2 / V-395：整行 !! 已是 TTY 直通简写，重跑历史改用 !-1。
 my $s2 = Rakuish::REPL::Session.new(:sys($sys));
 $s2.eval-line('40 + 2');
 $s2.eval-line('config set clock on');
-my $rep = $s2.eval-line('!!');
-ok $rep.out.contains('clock=on'), '!! 重放上一行（会话命令），不是上一格求值';
-nok $rep.out.contains('42'), '!! 没有退回更早的 40 + 2';
-is $s2.history.List.tail, 'config set clock on', '!! 记的是展开后的真实命令';
-nok $s2.history.List.grep({ $_ eq '!!' }).elems, '!! 本身不额外记一条';
+my $rep = $s2.eval-line('!-1');
+ok $rep.out.contains('clock=on'), '!-1 重放上一行（会话命令），不是上一格求值';
+nok $rep.out.contains('42'), '!-1 没有退回更早的 40 + 2';
+is $s2.history.List.tail, 'config set clock on', '!-1 记的是展开后的真实命令';
+nok $s2.history.List.grep({ $_ eq '!-1' }).elems, '!-1 本身不额外记一条';
 
 # ── §3.4 多行格记完整源码，续行中间态不记 ───────────────────────────
 my $s3 = Rakuish::REPL::Session.new(:sys($sys));

@@ -37,6 +37,14 @@ sub hint-for(Str $line, :$shell, :$registry --> Str) is export {
 
     if $t.starts-with('!') {
         my Str $next = $t.chars > 1 ?? $t.substr(1, 1) !! '';
+        if $t.starts-with('!!') {
+            # 1.5.2 / V-395：`!!命令` 是 `! --tty 命令` 的简写，与 --tty 同语义。
+            return 'TTY 直通：`!!命令` 等同 `! --tty 命令`，无超时、输出不捕获'
+                if $t.chars <= 2;
+            return '交互式管道：首段接终端 stdin，输出照常捕获（0.144）'
+                if $t.contains('|');
+            return '交互式子进程：TTY 直通、无超时、输出不捕获；退出后回到 Rakuish';
+        }
         if $t.starts-with('! --tty') || $t.starts-with('! -t ') {
             # 0.144.0 / V-348：`--tty` + 管道是父进程交互式管道，输出照常捕获。
             return '交互式管道：首段接终端 stdin，输出照常捕获（0.144）'
