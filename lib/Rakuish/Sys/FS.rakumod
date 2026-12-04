@@ -196,6 +196,40 @@ method read-lines($p, Int :$head, Int :$tail, Str :$enc = 'utf-8' --> List) {
     @lines.List;
 }
 
+# ── 流式逐行扫描（grep，1.6.2）────────────────────────────────────────
+# grep 以前走 read()：整份 slurp + 1 MiB 上限，日志一大就直接「读取超限」，
+# 可它只关心匹配行，读多少与匹配结果无关。这里用 IO::Path.lines 的惰性 Seq
+# 逐行回调，文件句柄在序列耗尽时关闭；路径 / 编码 / 解码错误与 count-text
+# 同一条路，不另开口子。行内容与 Str.lines 同口径（已去掉换行，CRLF 算一个）。
+method each-line($p, &cb, Str :$enc = 'utf-8') {
+    my IO::Path $f = self!resolve($p);
+    X::Rakuish::NotFound.new(:detail("文件不存在: {$f.Str}")).throw
+        unless $f.e || $f.l;
+    X::Rakuish::Path.new(:detail("不是普通文件: {$f.Str}")).throw
+        unless $f.f;
+
+    my Str $enc-use = normalize-enc($enc);
+    {
+        CATCH {
+            default {
+                my Str $m = .message;
+                .rethrow unless $m ~~ /:i 'malformed' | 'encoding' | 'decode' | 'utf-'
+                                     | 'unknown' | 'not.*support' /;
+                X::Rakuish::Encoding.new(
+                    :detail("无法按 {$enc} 解码 {$f.Str}（可能是二进制文件或编码不支持）：{$m}\n"
+                            ~ "  · 换编码读取：read(路径, :enc<gb18030>)（GBK/GB2312）"
+                            ~ " / :enc<utf-16> / :enc<latin-1>")
+                ).throw;
+            }
+        }
+        my Int $idx = 0;
+        for $f.lines(:enc($enc-use)) -> $line {
+            $idx++;
+            &cb($line, $idx);
+        }
+    }
+}
+
 # ── 流式计数（wc，1.0.2）────────────────────────────────────────────
 # `wc` 以前走 read()：整份 slurp + 用**文件大小**对比 max-bytes，于是
 # 超过 1 MiB 的文件直接报「读取超限」——可 wc 只是数行/词/字符，读的量

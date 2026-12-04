@@ -921,7 +921,7 @@ method usage(Str $cmd --> Str) {
               ~ '  * 不跨目录；? 单字符；**/ 任意深度；[a-z] 字符集；{a,{b,c}} 嵌套 brace' ~ "\n"
               ~ '  反斜杠转义请写 Raku glob(...)；Shell 薄层会把 \ 当转义前缀吃掉'
         }
-        when 'grep' { "用法: grep [-inv] [-F|-E] 模式 文件...\n  -i 忽略大小写\n  -n 行号\n  -v 反向匹配\n  -F 字面量，-E 正则（默认）" }
+        when 'grep' { "用法: grep [-inv] [-F|-E] 模式 文件...\n  -i 忽略大小写\n  -n 行号\n  -v 反向匹配\n  -F 字面量，-E 正则（默认）\n  按行流式扫描，大文件不受 1 MiB 读取上限" }
         when 'wc' { "用法: wc [-l] [-w] [-c] 文件...\n  -l 行数，-w 词数，-c 字符数" }
         when 'read' { "用法: read [--max-bytes=N] [--enc=编码] 文件...\n  原样读取文本文件（与 cat 同源）；N 支持 K/M/G。\n  编码默认 utf-8；GBK/GB2312 用 --enc=gbk。二进制请用 sys.read(路径, :bin)" }
         when 'write' { "用法: write(路径, 数据) [:append] [:mkdir] [:backup] [:atomic]\n  Raku 调用（不是 shell 命令，不支持 > 重定向）；写入文件，默认原子替换" }
@@ -1211,27 +1211,33 @@ method !cmd-grep(@args --> Result) {
         $ignore ?? rx:i/ <$pat> / !! rx/ <$pat> /
     });
     return self!err('grep', "无效正则: {$pat}") if !$fixed && !$rx.defined;
+    # 1.6.2：逐行流式扫描 —— 只读一遍、不 slurp 全文，**不受 read 的 1 MiB
+    # 上限**（同 head/tail/wc 的豁免）。匹配结果仍累积进 Result.out。
     my @out;
     for @files -> $file {
-        my $text = try { $!sys.read($file) };
-        return self!err('grep', $!.message) unless $text.defined;
-        for $text.Str.lines.kv -> $i, $line {
-            my Bool $hit;
-            if $fixed {
-                $hit = $ignore
-                    ?? $line.lc.contains($pat.lc)
-                    !! $line.contains($pat);
-            }
-            else {
-                $hit = so($line ~~ $rx);
-            }
-            $hit = !$hit if $invert;
-            next unless $hit;
-            my Str $row = '';
-            $row ~= "{$i + 1}:" if $line-no;
-            $row ~= "{$file}:" if @files.elems > 1;
-            @out.push($row ~ $line);
+        my Str $read-err = '';
+        {
+            CATCH { default { $read-err = .message } }
+            $!sys.each-line($file, -> $line, $i {
+                my Bool $hit;
+                if $fixed {
+                    $hit = $ignore
+                        ?? $line.lc.contains($pat.lc)
+                        !! $line.contains($pat);
+                }
+                else {
+                    $hit = so($line ~~ $rx);
+                }
+                $hit = !$hit if $invert;
+                if $hit {
+                    my Str $row = '';
+                    $row ~= "{$i}:" if $line-no;
+                    $row ~= "{$file}:" if @files.elems > 1;
+                    @out.push($row ~ $line);
+                }
+            });
         }
+        return self!err('grep', $read-err) if $read-err.chars;
     }
     self!ok('grep', @out.List, :out(@out.join("\n")));
 }

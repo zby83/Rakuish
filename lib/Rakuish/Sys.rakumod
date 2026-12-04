@@ -287,6 +287,8 @@ method read(|c)   { $!fs.read(|c) }
 method read-lines(|c) { $!fs.read-lines(|c) }
 # 1.0.2：wc 的流式计数（同样不受 max-bytes 全文上限）。
 method count-text(|c) { $!fs.count-text(|c) }
+# 1.6.2：grep 的流式逐行扫描（同上，只读一遍、不 slurp）。
+method each-line(|c) { $!fs.each-line(|c) }
 # 0.99.0：tail -f 的跟随循环（轮询 + 半行缓冲 + 截断/轮转处理）。
 # 交互层经 job-op('tail-follow') 把它放到持有真终端的父进程执行（引擎
 # 模式）；单进程模式 job-op 回落到本地（自装 SIGINT tap 当停止信号）。

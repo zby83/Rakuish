@@ -234,6 +234,14 @@ is out('grep -n three a.txt'), '3:three', 'grep -n 带行号';
 is out('grep "^one" a.txt'), 'one', 'grep 支持正则锚点';
 is out('grep -F "^one" a.txt'), '', 'grep -F 按字面匹配';
 is out('grep -i ONE a.txt'), 'one', 'grep -i 忽略大小写';
+# 1.6.2：grep 改走惰性逐行扫描，不再被 read() 的 1 MiB 整份上限挡住。
+{
+    my $gl = $base.add('grep-big.txt');
+    $gl.spurt(("skip\n" x 250_000) ~ "needle\n" ~ ("skip\n" x 250_000));  # ~2.5 MB
+    is out('grep needle grep-big.txt'), 'needle',
+        'grep 超过 1 MiB 仍能流式扫描（绕过 max-bytes）';
+    $gl.unlink;
+}
 is out('wc -l a.txt'), '3 a.txt', 'wc -l 统计行数并带文件名';
 # 1.0.2：wc 改走流式计数，不再被 read() 的 1 MiB 整份上限挡住（同 head/tail）。
 {
@@ -253,6 +261,7 @@ is out('wc -l a.txt'), '3 a.txt', 'wc -l 统计行数并带文件名';
     # Raku 里 \r\n 是单个字素：2 行 / 2 词 / 4 字符（与 Str.chars 一致）
     is out('wc -l wc-crlf.txt'), '2 wc-crlf.txt', 'CRLF 按一个换行计';
     is out('wc -c wc-crlf.txt'), '4 wc-crlf.txt', 'CRLF 按一个字素计';
+    is out('grep a wc-crlf.txt'), 'a', 'grep 流式读与 Str.lines 同口径（CRLF 不带 \r）';
 
     try {
         $wl.unlink;

@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.6.1）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.6.2）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -4781,6 +4781,20 @@ V-177 / V-178 一脉）。此前整份 `read()` 撞 1 MiB 上限直接报「读�
 - 链式 `sort-by` 仍可用，但顺序相反（稳定排序，后写的才是主键）：
   `sort-by('age').sort-by('dept')` 与 `sort-by('dept', 'age')` 等价。
 - 测试：`t/11-data-table.t` / `t/46-stream.t` 的多列升序与 reverse 断言。
+
+**V-398**（1.6.2）：`grep` 改为**惰性逐行扫描**，不再整份 `read()`。
+
+- Shell 的 `grep` 走 `Sys.each-line`（`IO::Path.lines` 的惰性 Seq + 回调），
+  只读一遍文件、逐行匹配；**不受 `read` 的 1 MiB `max-bytes` 上限**，
+  与 `head` / `tail` / `wc` 的豁免同一条口径。
+- 行内容与 `Str.lines` 同口径（已去换行；CRLF 算一个），`-n` 行号、`-v`、
+  `-F`、多文件前缀行为不变；匹配结果仍累积进 `Result.out`。
+- 路径 / 编码归一 / 解码错误包装与 `count-text` 共用一条路；出错时返回
+  与之前相同的 `grep` Result，不静默丢文件。
+- `cat` / `read` **不在此列**：它们的输出就是整份内容，且要进 `Result.out`
+  供 notebook / 历史 / 调用方消费，惰性读取省不了内存；大文件继续用
+  `--max-bytes`、`head` / `tail` 或 `stream('路径'.IO)`。
+- 测试：`t/10-repl-shell.t` 的 >1 MiB 匹配与 CRLF 断言。
 
 ## 3.106 `version` 内置命令（V-389，1.2.6）
 
