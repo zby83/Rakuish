@@ -74,7 +74,10 @@ like %r1<out>, /'v6-ok'/, 'use v6 可用（不再 Too late to switch language ve
 like %r1<out>, /'prog=prog.raku'/, '$*PROGRAM 是脚本本身';
 like %r1<out>, /'progtype=IO::Path'/, '$*PROGRAM 是 IO::Path，不是 Str';
 like %r1<out>, /'args=a,b'/, '参数原样进 @*ARGS';
-like %r1<out>, /'dsl=rakuish'/, '脚本里 DSL 短命令直接可用（pwd）';
+# 目录名不能写死 `rakuish`：zef 从 git 安装时是 `Rakuish-git-...`，
+# 断言必须对调用时传的 cwd（即 $root）取 basename。
+my Str $root-name = $root.basename;
+like %r1<out>, /"dsl=$root-name"/, '脚本里 DSL 短命令直接可用（pwd）';
 unlike %r1<out>, /'must not run'/, '=finish 之后的源码不执行';
 
 # ── 2. CLI：裸脚本（run 可省略）────────────────────────────────────
@@ -185,7 +188,7 @@ is %c<rc>, 0, '脚本声明 sub cat 时编译通过（不再 Redeclaration）';
 like %c<out>, /^ 'mine' \n/, '脚本自己的 cat 优先（不是 DSL 的文件拼接）';
 like %c<out>, /'qx'/, '脚本自己的 sql-quote 可用';
 like %c<out>, /'own-html'/, '脚本自己的 class HTML 可用';
-like %c<out>, /'rakuish'/, '其余 DSL 短命令照常可用（pwd）';
+like %c<out>, /"$root-name"/, '其余 DSL 短命令照常可用（pwd）';
 like %c<out>, /'True'/, '其余 DSL 短命令照常可用（ls）';
 
 ok Rakuish::Script::command('x.raku').grep({ $_ eq 'Rakuish::DSL::Script' }).elems == 1,

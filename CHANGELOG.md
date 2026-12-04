@@ -12,6 +12,24 @@
 > 只保留 `git tag` 与 `git log`，不在此重复誊写——它们由 0.123.0 之前的
 > `docs/AUDIT-FIXES-*.md` 与 `docs/ROADMAP-2026-11-11.md` 覆盖。
 
+## 1.5.3 — 2026-12-04
+
+从 git 安装（`zef install https://github.com/zby83/Rakuish.git`）时检出目录
+名不是 `rakuish`，`t/105` 把目录名写死导致安装测试失败。**只改测试，无代码
+与 API 变化。**
+
+### 修复
+
+- **`t/105` 不再写死目录名**：`dsl=` 断言的期望值改为仓库根的 `basename`
+  （zef 从 git 安装时是 `Rakuish-git-...`）。本地检出目录叫什么都能过。
+
+### 文档
+
+- 安装/测试提示：走 `zef install <git-url>` 前如果本机还没有本包依赖，
+  先 `zef install --force-install JSON::Fast Terminal::LineEditor Terminal::API 'Arrow::IPC:ver<0.1.0+>'`；
+  只 clone + `raku -Ilib` 做冒烟测试时依赖不会自动装，`use Rakuish::CLI`
+  会以 `Could not find Terminal::API` 失败（不是代码问题）。
+
 ## 1.5.2 — 2026-12-04
 
 `! --tty` 输入手感偏重，新增 `!!命令` 作为 `! --tty 命令` 的简写；
