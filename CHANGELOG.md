@@ -12,6 +12,39 @@
 > 只保留 `git tag` 与 `git log`，不在此重复誊写——它们由 0.123.0 之前的
 > `docs/AUDIT-FIXES-*.md` 与 `docs/ROADMAP-2026-11-11.md` 覆盖。
 
+## 1.5.1 — 2026-12-04
+
+`rakuish <脚本>` 遇到脚本自己声明 `sub cat` 这类与 DSL 同名的符号时编译失败
+（`Redeclaration of symbol '&cat'`）。现在脚本的声明优先，其余短命令照旧可用。
+**无 API 破坏性变化。**
+
+### 修复
+
+- **脚本与 DSL 同名声明共存**：脚本顶层声明 `sub cat` / `class HTML` 等与
+  DSL 导出撞名时不再 `Redeclaration`。`Rakuish::Script.dsl-skip` 静态扫出
+  **行首**声明（`sub` / `class` / `role` / `grammar` / `module` / `package`，
+  可带 `my` / `our` / `multi` / `proto` / `only` / `augment`，名字允许连字符），
+  经 `RAKUISH_DSL_SKIP` 传给子进程；新门面 `Rakuish::DSL::Script` 在 `EXPORT`
+  里剔除同名项，脚本自己的定义优先。块内缩进声明不算，与 mainline 导入不冲突。
+- **门面必须单独一层**：模块自身带 `is export` 时 Rakudo 会同时应用
+  `EXPORT::DEFAULT` 与自定义 `EXPORT`，光靠 `EXPORT` 过滤不掉（2026.11 实测）；
+  门面自身没有导出，`EXPORT` 的返回值就是全部。`EXPORT` 还必须写在
+  `unit module` **之前**，放在之后不会被 `use` 调用。
+
+### 变更
+
+- 脚本子进程的命令行由 `-M Rakuish::DSL` 改为 `-M Rakuish::DSL::Script`；
+  没有撞名时不设 `RAKUISH_DSL_SKIP`，导出面与 1.5.0 逐项一致。REPL 与手写
+  `use Rakuish::DSL` 不受影响。
+
+### 测试
+
+- `t/105-run-mode.t`：脚本声明 `sub cat` / `my sub sql-quote` / `class HTML`
+  时仍能调用 `pwd` / `ls`，且 `cat` 解析到脚本自己的定义；`dsl-skip` 的
+  行首扫描、连字符全名与 `command()` 的模块名（44 → 55 断言）。
+- `t/51` provides 增补 `Rakuish::DSL::Script`（58 个模块）。
+- `prove6 -Ilib t` 全套件 101 文件 / 5,047 条断言。
+
 ## 1.5.0 — 2026-12-04
 
 符号输入模式（`Ctrl-X`，`\名字`）接入补全：不再只能盲打名字，Tab 可前缀

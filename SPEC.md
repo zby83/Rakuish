@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.5.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.5.1）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -4754,7 +4754,7 @@ V-177 / V-178 一脉）。此前整份 `read()` 撞 1 MiB 上限直接报「读�
 - **CLI**：`rakuish run <脚本> [参数...]`，`-r` 是同义别名，裸
   `rakuish <脚本> [参数...]` 等价。`bin/rakuish` 在 `require Rakuish::CLI`
   **之前**分流，只加载 `Rakuish::Script`，不装载 Session / Kernel / 前端。
-- **执行**：`raku -I<lib> -M Rakuish::DSL <脚本> [参数...]` 独立子进程，
+- **执行**：`raku -I<lib> -M Rakuish::DSL::Script <脚本> [参数...]` 独立子进程，
   stdio 用真句柄继承并返回其退出码。`use v6`、`=finish`、`$*PROGRAM`
   （`IO::Path`）、`MAIN` 分派、`exit` / 信号全部由 Rakudo 处理。
 - **预检**：文件不存在 / 不是脚本 / 结构未闭合（`is-incomplete`）时 rc 2，
@@ -4830,6 +4830,24 @@ V-279（已按本节改写），这里记录设计与边界：
   的既有约束不变；原生 `CLIInput` 回退路径不绑定这些键。
 - 测试：`t/104-unicode-input.t` 的菜单渲染、两段式、收窄、Esc/Ctrl-X 与
   键名映射断言。
+
+## 3.111 脚本与 DSL 同名声明共存（V-394，1.5.1）
+
+**V-394**：脚本自己声明了与 DSL 导出同名的符号（`sub cat` / `class HTML` …）
+时，`rakuish <脚本>` 不再报 `Redeclaration`：
+
+- **门面模块**：脚本子进程改经 `Rakuish::DSL::Script` 导入短命令；该模块
+  自身不带 `is export`，全部导出由自定义 `EXPORT` 给出（带 `is export` 的
+  模块会同时应用 `EXPORT::DEFAULT`，过滤不掉同名符号）。
+- **静态扫描**：`Rakuish::Script.dsl-skip` 只认**行首**声明（`sub` / `class` /
+  `role` / `grammar` / `module` / `package`，可带 `my` / `our` / `multi` /
+  `proto` / `only` / `augment`），名字允许连字符；块内缩进声明不算。
+- **传递**：扫到的裸名经环境变量 `RAKUISH_DSL_SKIP`（逗号分隔）传给子进程，
+  门面在 `EXPORT` 里剔除同名项；脚本自己的定义优先，其余短命令照旧可用。
+- **不变**：没有撞名时不设该环境变量、导出面与 1.5.0 完全一致；REPL 与手写
+  `use Rakuish::DSL` 不走门面。
+- 测试：`t/105-run-mode.t` 的「脚本声明 `sub cat` 仍可用 `pwd` / `ls`」与
+  `dsl-skip` 扫描断言。
 
 ## 4. Sys API（V-20x）
 

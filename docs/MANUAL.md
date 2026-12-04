@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**1.5.0**（API v3）
+适用版本：**1.5.1**（API v3）
 
 本文是使用手册；按场景查具体写法见 [`COOKBOOK.md`](COOKBOOK.md)（每个配方都是
 「场景 → 代码 → 关键点 / 坑」），规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见

@@ -44,12 +44,12 @@ TTY 后台作业 API 见 [`docs/ADR-0031-job-control-api.md`](docs/ADR-0031-job-
 > **最新复核见 [`docs/AUDIT-2026-11-18.md`](docs/AUDIT-2026-11-18.md)**（真机 + SPEC 审计，0.101.1 / 0.101.2；前次为 [`docs/AUDIT-2026-11-17.md`](docs/AUDIT-2026-11-17.md)），
 > **完整使用手册见 [`docs/MANUAL.md`](docs/MANUAL.md)**；
 > **按场景查用法见 [`docs/COOKBOOK.md`](docs/COOKBOOK.md)**（文件 / 管道 / 数据 / SQL / 脚本 / 会话 / notebook / 插件，含常见坑与速查表）；
-> **完整开发文档见 [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md)**（架构、原理、选型理由、走过的弯路与坑、逐功能实现与使用、开发/测试/发布规范，1.5.0）。
+> **完整开发文档见 [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md)**（架构、原理、选型理由、走过的弯路与坑、逐功能实现与使用、开发/测试/发布规范，1.5.1）。
 
 英文入口见 [`README.en.md`](README.en.md)（安装、快速开始、核心 API、MANUAL 英文目录）；
 逐版本的新增 / 变更 / 修复见 [`CHANGELOG.md`](CHANGELOG.md)。
 
-当前版本：**`1.5.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`1.5.1`**（以 `META6.json` 为准，`api = 3`）。
 本地复核：`bash tools/ci.sh`（套件 + 真终端两层，报告 `tmp/ci-report.txt`）；
 云端 CI 自动触发未启用，见 [`docs/CI.md`](docs/CI.md)。
 
@@ -85,7 +85,7 @@ raku bin/rakuish foo.raku a b         # 等价简写（也预加载 DSL）
 raku bin/rakuish-notebook              # notebook 协议入口（一行一 JSON，0.109）
 ```
 
-`run` 模式把脚本交给**独立 `raku` 子进程**（`raku -I<lib> -M Rakuish::DSL`），
+`run` 模式把脚本交给**独立 `raku` 子进程**（`raku -I<lib> -M Rakuish::DSL::Script`），
 `use v6`、`=finish`、`$*PROGRAM`（`IO::Path`）、`exit` / 退出码 / 信号都由 Rakudo
 原样处理；脚本自身不再当 REPL 格求值，也不会加载会话与相交的前端模块。
 REPL 内同样有 `run <脚本>` 命令与 `run('脚本', ...)` 函数。

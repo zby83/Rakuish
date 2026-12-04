@@ -165,7 +165,7 @@ ok $front.contains('kernel.execute'), 'TTY 前端经 kernel.execute';
 ok $front.contains('make-request('), 'TTY 前端构造 Request';
 
 # ── 8. REPL / -e 共用同一构造点（否则 policy 会各写一套）───────────
-# 1.3.0：脚本模式改走独立 `raku -M Rakuish::DSL 子进程`，不再经过 kernel，
+# 1.3.0：脚本模式改走独立 `raku -M Rakuish::DSL::Script 子进程`，不再经过 kernel，
 # 所以构造点从 3 处降为 2 处（REPL 与 -e）。
 is $front.comb('make-kernel($sess').elems, 2, 'REPL 与 -e 都用 make-kernel';
 

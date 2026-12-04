@@ -158,6 +158,39 @@ ok $builtin.ok, '非脚本参数仍交给内建 run';
 ok $builtin.value ~~ Proc, '内建 run 返回 Proc';
 $builtin.value.exitcode;   # 收掉子进程，避免测试结束时残留
 
+# ── 6b. 脚本声明与 DSL 同名的符号（1.5.1 / V-394）──────────────────
+# `cat` 是 DSL 的导出（文件拼接），脚本自己写 `sub cat` 时曾报
+# `Redeclaration of symbol '&cat'`。dsl-skip 静态扫出行首声明，
+# 门面 Rakuish::DSL::Script 按 RAKUISH_DSL_SKIP 剔除同名项。
+my $clash = tmp-file('clash.raku', q:to/SRC/);
+    sub cat(*@xs) { 'mine' }
+    my sub sql-quote(Str $s) { "q$s" }
+    class HTML { method msg { 'own-html' } }
+    say cat('a', 'b');
+    say sql-quote('x');
+    say HTML.msg;
+    say pwd().IO.basename;
+    say ls('.').elems >= 0;
+    SRC
+
+my Str $skip = Rakuish::Script::dsl-skip($clash.Str);
+my @skip-names = $skip.split(',');
+ok 'cat' (elem) @skip-names, 'dsl-skip 扫到脚本的 sub cat';
+ok 'sql-quote' (elem) @skip-names, 'dsl-skip 扫到带连字符的 my sub sql-quote';
+ok 'HTML' (elem) @skip-names, 'dsl-skip 扫到 class HTML';
+nok 'sql' (elem) @skip-names, '连字符名字不会只捕到前半段（sql）';
+
+my %c = invoke($clash.Str);
+is %c<rc>, 0, '脚本声明 sub cat 时编译通过（不再 Redeclaration）';
+like %c<out>, /^ 'mine' \n/, '脚本自己的 cat 优先（不是 DSL 的文件拼接）';
+like %c<out>, /'qx'/, '脚本自己的 sql-quote 可用';
+like %c<out>, /'own-html'/, '脚本自己的 class HTML 可用';
+like %c<out>, /'rakuish'/, '其余 DSL 短命令照常可用（pwd）';
+like %c<out>, /'True'/, '其余 DSL 短命令照常可用（ls）';
+
+ok Rakuish::Script::command('x.raku').grep({ $_ eq 'Rakuish::DSL::Script' }).elems == 1,
+   'command() 经 Rakuish::DSL::Script 门面加载 DSL';
+
 # ── 7. 帮助 / 补全 / 静态守卫 ──────────────────────────────────────
 ok Rakuish::REPL::Shell.usage('run').chars > 0, 'Shell.usage 认识 run';
 ok $s.completions('ru', 2).elems > 0 && $s.completions('ru', 2)[0] eq 'run ',

@@ -64,7 +64,7 @@ sub arm-linger-guard(--> Nil) {
     Nil
 }
 
-my constant FALLBACK_VERSION = '1.5.0';   # 与 META6.json 同步（t/51 守护）
+my constant FALLBACK_VERSION = '1.5.1';   # 与 META6.json 同步（t/51 守护）
 
 # 0.80.0：**默认开启**的统一审计。落盘路径按
 #   RAKUISH_AUDIT 环境变量 → $*HOME/.rakuish/audit.jsonl → 纯内存（都不可用时）
@@ -323,7 +323,7 @@ END {
 }
 
 
-# 1.3.0：脚本统一走 Rakuish::Script（独立 `raku -M Rakuish::DSL` 子进程）。
+# 1.3.0：脚本统一走 Rakuish::Script（独立 `raku -M Rakuish::DSL::Script` 子进程）。
 # 不装载 Session / Kernel / 前端，也不把脚本当 REPL 格 EVAL。
 sub run-script(@rest --> Nil) {
     unless @rest.elems {

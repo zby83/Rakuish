@@ -6,7 +6,7 @@ unit module Rakuish::Script;
 # （语言版本切换太晚）、让 `$*PROGRAM` 变成 Str、并让 `=finish` 无法工作。
 # 这里的做法是最小的一层包装：
 #
-#     raku -I<lib> -M Rakuish::DSL <脚本> [参数...]
+#     raku -I<lib> -M Rakuish::DSL::Script <脚本> [参数...]
 #
 # 语言版本、`=finish`、MAIN 分派、exit / 信号 / 退出码全部交给 Rakudo
 # mainline —— 与 `raku 文件` 的区别只剩「预加载了 DSL」。
@@ -22,10 +22,40 @@ use Rakuish::Incomplete;
 # 本文件在 lib/Rakuish/Script.rakumod，上两级就是 lib。
 our sub lib-dir(--> Str) is export { $?FILE.IO.parent.parent.Str }
 
-# 子进程命令行。`-M` 在脚本 mainline 之前加载 DSL，脚本里可直接用
-# pwd() / read() / open-data() 等短命令。
+# 子进程命令行。`-M` 在脚本 mainline 之前加载 DSL 门面
+# （Rakuish::DSL::Script，1.5.1），脚本里可直接用 pwd() / read() /
+# open-data() 等短命令；与脚本自身声明同名的短命令会被剔除。
 our sub command(Str $file, *@args --> List) is export {
-    [$*EXECUTABLE, '-I' ~ lib-dir(), '-M', 'Rakuish::DSL', $file, |@args]
+    [$*EXECUTABLE, '-I' ~ lib-dir(), '-M', 'Rakuish::DSL::Script', $file, |@args]
+}
+
+# 1.5.1：脚本顶层声明名 —— 与 DSL 导出撞名时由 Rakuish::DSL 的 EXPORT 剔除，
+# 脚本自己的 `sub cat` 优先，其余短命令照旧。多给名字无妨：EXPORT 只剔除它
+# 真有的符号。sub / class / role / grammar / module 都算（短命令里既有 sub，
+# 也有 HTML / JSON 这类包装类型）。
+# 只认行首声明：缩进声明在块内，与 mainline 的导入不冲突。
+our sub dsl-skip(Str $file --> Str) is export {
+    my IO::Path $p = IO::Path.new($file);
+    return '' unless $p.e && $p.f;
+    my Str $src = (try { $p.slurp }) // '';
+    my %names;
+    for $src.lines -> $line {
+        next unless $line ~~ /^ \h*
+            ['my'|'our'|'multi'|'proto'|'only'|'augment']* \h*
+            ['sub'|'class'|'role'|'grammar'|'module'|'package'] \h+
+            $<name>=[\w+ ['-' \w+]*]/;
+        %names{~$<name>} = True;
+    }
+    %names.keys.sort.join(',')
+}
+
+# 子进程环境：没有撞名时不传 :env，保持默认（完全继承父进程）。
+my sub env-args(Str $file --> Hash) {
+    my Str $skip = dsl-skip($file);
+    return %() unless $skip.chars;
+    my %env = %*ENV;
+    %env<RAKUISH_DSL_SKIP> = $skip;
+    { env => %env }
 }
 
 # 执行前的静态检查（不装载 Session）。返回 (ok, 消息)。
@@ -47,7 +77,7 @@ our sub precheck(Str $file --> List) is export {
 our sub exec-inherit(Str $file, *@args, :$cwd --> Int) is export {
     my %cwd = $cwd.defined ?? (cwd => $cwd,) !! ();
     my $p = run(|command($file, |@args),
-                :in($*IN), :out($*OUT), :err($*ERR), |%cwd);
+                :in($*IN), :out($*OUT), :err($*ERR), |env-args($file), |%cwd);
     $p.exitcode;
 }
 
@@ -55,7 +85,7 @@ our sub exec-inherit(Str $file, *@args, :$cwd --> Int) is export {
 # 两个管道同时开始收，避免其中一个写满缓冲区后互相等待。
 our sub capture(Str $file, *@args, :$cwd --> Result) is export {
     my %cwd = $cwd.defined ?? (cwd => $cwd,) !! ();
-    my $p = run(|command($file, |@args), :out, :err, |%cwd);
+    my $p = run(|command($file, |@args), :out, :err, |env-args($file), |%cwd);
     my $out = start $p.out.slurp(:close);
     my $err = start $p.err.slurp(:close);
     my Str $o = (await $out) // '';
