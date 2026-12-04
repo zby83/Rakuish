@@ -481,13 +481,15 @@ method !fit-cap(Int $cols --> Int) {
     ((($.width - $overhead) / $cols).floor) max 1;
 }
 
-method !table-text($t, Int :$cap = 0 --> Str) {
+method !table-text($t, Int :$cap = 0, Int :$fit-width = 0 --> Str) {
     my %opts = :box, :shape;
     if $t.elems > FRAME-MAX-ROWS {
         %opts<max-rows>  = FRAME-HEAD-ROWS;
         %opts<tail-rows> = FRAME-TAIL-ROWS;
     }
     %opts<max-col-width> = $cap if $cap > 0;
+    # 1.2.6：按内容分配宽度，而不是每列平均分。
+    %opts<fit-width> = $fit-width if $fit-width > 0;
     $t.to-text(|%opts);
 }
 
@@ -550,7 +552,7 @@ method !render-table-value($v --> Str) {
         # 每列只剩几列宽时，截断让 ID / 姓名彼此不可分辨；改为少显示几列、
         # 每列保持完整（V-388 的「不超宽」仍然成立）。
         return self!render-wide-table($v) if $cols > 1 && $cap < MIN-READABLE-CAP;
-        return self!table-text($v, :cap($cap));
+        return self!table-text($v, :fit-width($.width));
     }
     my Int $total = (try { $v.shape.head.Int }) // 0;
     my Bool $truncated = $total > FRAME-MAX-ROWS;
@@ -565,7 +567,7 @@ method !render-table-value($v --> Str) {
         my Int $cap = self!col-cap($table.columns.elems);
         return self!render-wide-table($table)
             if $table.columns.elems > 1 && $cap < MIN-READABLE-CAP;
-        return $table.to-text(:box, :shape, :max-col-width($cap));
+        return $table.to-text(:box, :shape, :fit-width($.width));
     }
     # 1.2.4 / V-387：pandas 式「头 + … + 尾」。只显示开头看不出数据长什么
     # 样、结尾对不对；头尾各取 25 行，中间插一行省略，底部用 shape 报总数。
@@ -592,7 +594,7 @@ method !render-table-value($v --> Str) {
         my Int $cap = self!col-cap(@cols.elems);
         return self!render-wide-table($merged, :total($total), :!trim)
             if @cols.elems > 1 && $cap < MIN-READABLE-CAP;
-        return $merged.to-text(:box, :max-col-width($cap)) ~ $footer;
+        return $merged.to-text(:box, :fit-width($.width)) ~ $footer;
     }
     # Frame 若没有 tail / head，退回 1.2.3 的「只显示前 50 行」。
     my $table = try {
@@ -609,7 +611,7 @@ method !render-table-value($v --> Str) {
         return self!render-wide-table($table, :total($total))
             ~ "\n... 共 {$total} 行，只显示前 {FRAME-MAX-ROWS} 行";
     }
-    $table.to-text(:box, :max-col-width($cap)) ~ $suffix;
+    $table.to-text(:box, :fit-width($.width)) ~ $suffix;
 }
 
 # ── 渲染：值用 .gist（自动截断）+ 输出预算 ───────────────────────

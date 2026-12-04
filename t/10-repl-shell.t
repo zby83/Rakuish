@@ -344,7 +344,7 @@ is out('echo $ev'), 'hello-var', '带 $var 的 echo 交回 Raku 变量';
 
 # ── 超宽表格按终端宽度截断（1.2.5 / V-388）──────────────────────────
 # magnet 链接这类单元格能有几百列宽，一张 4 列的表就把屏幕撑爆，WSL /
-# Windows Terminal 硬折行后边框散架。TTY 下按列均分预算截断。
+# Windows Terminal 硬折行后边框散架。TTY 下按内容分配预算截断。
 {
     my Str $code = 'use Rakuish::Data::Table; Rakuish::Data::Table.new('
         ~ ':columns(<id link>), '
@@ -365,6 +365,25 @@ is out('echo $ev'), 'hello-var', '带 $var 的 echo 交回 Raku 变量';
     my Str $full = $raw.render($raw.eval-line($code));
     ok !$full.contains('…'), '宽度未知时不截断';
     ok $full.lines.map(*.chars).max > 200, '完整链接原样保留';
+}
+
+# ── 宽度按内容分配：窄列不吃宽列的份额（1.2.6）──────────────────────
+# 旧实现把可用宽度平均分给所有列：2 列表里 n 列只要 1 列，line 却只能
+# 拿一半（120 列终端下 ~55）。现在窄列按自然宽度钉住，剩余全给宽列。
+{
+    my Str $code = 'use Rakuish::Data::Table; Rakuish::Data::Table.new('
+        ~ ':columns(<line n>), :rows([{ line => "L" x 200, n => 1 }]), '
+        ~ ':types({ n => "int" }))';
+    my $w = Rakuish::REPL::Session.new;
+    $w.set-tty(True);
+    $w.set-size(:width(120), :height(30));
+    my Str $out = $w.render($w.eval-line($code));
+    ok $out.lines.map(*.chars).max <= 120,
+       "不超宽（最宽 {$out.lines.map(*.chars).max}）";
+    my Str $row = $out.lines.first({ .contains('LLL') }) // '';
+    ok $row.chars >= 100,
+       "宽列用满终端宽度（{$row.chars}/120），不是均分的 ~55";
+    ok $out.contains('…'), '超长内容仍截断';
 }
 
 # ── 宽表：中间列折叠成 `...`（V-388 补充）────────────────────────────

@@ -12,6 +12,48 @@
 > 只保留 `git tag` 与 `git log`，不在此重复誊写——它们由 0.123.0 之前的
 > `docs/AUDIT-FIXES-*.md` 与 `docs/ROADMAP-2026-11-11.md` 覆盖。
 
+## 1.6.0 — 2026-12-04
+
+会话持久化的一轮大改：快照不再执行快照文本（白名单解码）、支持用户自定义
+freeze/thaw、改按 key 增量写，并把恢复路径提速约一倍。**读旧快照兼容**
+（v1 / v2 仍可读，恢复后自动升级）；命令与既有公开 API 向后兼容，属功能版本。
+
+### 新增
+
+- **自定义 freeze / thaw**（V-218，ADR-0022 §11）：`Rakuish::Snapshot.register`
+  让资源 / 用户类实例自己说明「怎么写成数据、怎么从数据重建」。恢复发生在
+  rc 之前，拿不到 thaw 的变量先占位 `Any`，rc 跑完后 `thaw-pending` 再补一次。
+- **按 key 增量写 + 自动折叠**（V-217，ADR-0022 §10）：每格只把点名的变量
+  追加到 `session-….json.jsonl`，累计 `RAKUISH_SNAPSHOT_COMPACT_EVERY`
+  （默认 64）格后折叠回底稿；没有变化的格不写盘。
+- **数据白名单还原**（V-218 / V-219，ADR-0022 §12）：值以自描述数据保存，
+  恢复时按类型构造，**不再 `EVAL` 快照文本**；坏记录逐条失败，不影响其它变量。
+- **Duckula 持久化配方**（COOKBOOK §9.6）：`$df` 只 freeze 关系 SQL，数据留在
+  DuckDB 文件；临时表 / 临时视图的 SQL 明确拒绝，thaw 重建惰性 Frame。
+
+### 变更
+
+- **快照格式 v3**（V-220）：`data` 从 JSON 字符串改为内嵌结构 `{ "v": … }`，
+  恢复时省掉每个值的第二次 `from-json`（实测 10×5 万元素数组 restore
+  ≈0.62s → ≈0.29s）。v1 / v2 底稿仍可读，恢复成功后自动升级为 v3。
+- **旧版 `kind=value` 记录不再执行**：`.raku` 文本恢复成 `Any` 并列入失败列表。
+  这是移除 EVAL 的代价；1.5.3 及更早快照里的用户类实例不会自动回来，
+  需要跨会话就改用 freeze/thaw。
+
+### 修复
+
+- **表格宽度按内容分配**：TTY 下不再把可用宽度平均分给所有列 —— 窄列
+  （行号 / 计数）只占自然宽度，剩余全给宽列；2 列表在 120 列终端里
+  `line` 列由 ~55 字符提升到 ~110 字符。`Table.to-text` 新增可选
+  `:fit-width`，REPL 渲染改走它。
+
+### 文档
+
+- SPEC V-217 / V-218 / V-219 / V-220、ADR-0022 §10–§12、COOKBOOK §9.6、
+  MANUAL / README / HANDOFF / ADR-INDEX 同步。
+- COOKBOOK / MANUAL / SPEC / FS 报错提示里的 `stream('路径')` 订正为
+  `stream('路径'.IO)`：`Str` 入参是文本内容，读文件要传 `IO::Path`。
+
 ## 1.5.3 — 2026-12-04
 
 从 git 安装（`zef install https://github.com/zby83/Rakuish.git`）时检出目录

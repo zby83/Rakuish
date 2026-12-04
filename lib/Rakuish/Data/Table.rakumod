@@ -551,7 +551,7 @@ method !clip-cell(Str $s, Int $max --> Str) {
 # `:box` 换成 Unicode 边框，给 REPL 的默认展示用（`gist` 仍是老版式）。
 method to-text(:$max-rows, Int :$tail-rows, Bool :$index = False, Bool :$dtype = False,
                Bool :$shape = False, Bool :$box = False,
-               Str :$null, Int :$max-col-width --> Str) {
+               Str :$null, Int :$max-col-width, Int :$fit-width --> Str) {
     my @headers = @!columns.map(*.Str);
     return '' unless @headers.elems;
     # 1.2.4 / V-387：`:tail-rows` 打开 pandas 式「头 + … + 尾」。只有
@@ -590,11 +590,54 @@ method to-text(:$max-rows, Int :$tail-rows, Bool :$index = False, Bool :$dtype =
         @all = (|@all.head($head-count).List, item($ell-row),
                 |@all.skip($head-count).List).List;
     }
-    if $max-col-width.defined && $max-col-width > 0 {
+    # 1.2.6 / V-388：`:fit-width` 按各列**内容自然宽度**分配预算 —— 窄列
+    # （行号 / 计数）只占它需要的几列，剩下的全给宽列。旧的单一 cap 是
+    # 所有列平均分，2 列表里窄列白占一半，宽列只能显示一半终端宽度。
+    my @caps;
+    if $fit-width.defined && $fit-width > 0 {
+        my Int $ncols = @heads.elems;
+        my @nat = (^$ncols).map(-> $i {
+            (@heads[$i].Str, |@all.map({ $_[$i] }))
+                .map({ self!block-width($_) }).max // 1;
+        }).List;
+        my Int $overhead = $box
+            ?? 2 + 3 * ($ncols - 1) + 2 * $ncols
+            !! 2 * ($ncols - 1);
+        my Int $avail = ($fit-width - $overhead) max $ncols;
+        @caps = @nat.List;
+        if @nat.sum > $avail {
+            # 水填：窄列先按自然宽度钉住，剩余预算在宽列之间均分。
+            my Bool @fixed = False xx $ncols;
+            @fixed[0] = True if $index;      # 行号列不压缩
+            my Int $guard = 0;
+            while ++$guard <= $ncols + 2 {
+                my @flex = (^$ncols).grep({ !@fixed[$_] }).List;
+                last unless @flex.elems;
+                my Int $used = (^$ncols).grep({ @fixed[$_] })
+                                        .map({ @caps[$_] }).sum;
+                my Int $share = (($avail - $used) / @flex.elems).floor;
+                my Bool $shrunk = False;
+                for @flex -> $i {
+                    if @nat[$i] <= $share { @fixed[$i] = True; $shrunk = True }
+                }
+                unless $shrunk {
+                    for @flex -> $i { @caps[$i] = $share max 1 }
+                    last;
+                }
+            }
+        }
+        @caps = @caps.map(* max 1).List;
+    }
+    if @caps.elems || ($max-col-width.defined && $max-col-width > 0) {
         # 表头也截断：只截数据行的话，长列名照样能把表格撑出终端宽度。
-        @heads = @heads.map({ self!clip-line($_.Str, $max-col-width) }).List;
+        my Int $fallback = ($max-col-width.defined && $max-col-width > 0)
+            ?? $max-col-width !! 0;
+        my &cap-of = -> Int $i { (@caps.elems ?? @caps[$i] !! 0) || $fallback };
+        @heads = @heads.kv.map(-> $i, $h {
+            self!clip-line($h.Str, cap-of($i))
+        }).List;
         @all = @all.map(-> $r {
-            $r.map({ self!clip-cell($_, $max-col-width) }).List
+            $r.kv.map(-> $i, $c { self!clip-cell($c, cap-of($i)) }).List
         }).List;
     }
     # 数值列右对齐（数字个位对齐才看得出量级)；文本 / 时间列左对齐。
