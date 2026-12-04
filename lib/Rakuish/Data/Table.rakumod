@@ -389,12 +389,23 @@ method sql(Str $query, Str :$name = 't' --> Rakuish::Data::Table) {
     Rakuish::Data::Duck::table-sql(self, $query, :$name);
 }
 
-method sort-by(Str $col, Bool :$reverse = False --> Rakuish::Data::Table) {
+# 多列时**从左到右是主 → 次**：`sort-by('dept', 'age')` 先按 dept，再按 age。
+# 这与链式 `sort-by('age').sort-by('dept')` 的顺序相反 —— 链式依赖稳定排序，
+# 后写的才是主键；两种写法都保留，单列调用行为不变。
+method sort-by(*@cols, Bool :$reverse = False --> Rakuish::Data::Table) {
+    die "sort-by 至少需要一个列名" unless @cols;
+    my @keys = @cols.map(*.Str);
     my @rows = @!rows.sort(-> $a, $b {
-        my $av = $a{$col};
-        my $bv = $b{$col};
-        my $c = ($av.defined ?? $av !! '') cmp ($bv.defined ?? $bv !! '');
-        $reverse ?? (($bv.defined ?? $bv !! '') cmp ($av.defined ?? $av !! '')) !! $c;
+        my Order $c = Order::Same;
+        for @keys -> $col {
+            my $av = $a{$col};
+            my $bv = $b{$col};
+            $c = $reverse
+                ?? (($bv.defined ?? $bv !! '') cmp ($av.defined ?? $av !! ''))
+                !! (($av.defined ?? $av !! '') cmp ($bv.defined ?? $bv !! ''));
+            last unless $c == Order::Same;
+        }
+        $c;
     });
     Rakuish::Data::Table.new(:columns(@!columns), :rows(@rows), :types(%!types));
 }

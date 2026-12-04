@@ -75,6 +75,10 @@ my Str $raku = $*EXECUTABLE.Str;
     is Rakuish::Data::Stream.from($csv, :format<csv>).sort-by('name').lines('name').join(','),
        'x,y,z', 'sort-by 升序';
 
+    is Rakuish::Data::Stream.from("k,v\na,3\nb,1\na,1\nb,2", :format<csv>)
+        .sort-by('k', 'v').lines('v').join(','),
+       '1,3,1,2', 'sort-by 多列：从左到右主 → 次';
+
     is Rakuish::Data::Stream.from("a\na\nb").select('line').unique.count,
        2, 'unique：去重';
 

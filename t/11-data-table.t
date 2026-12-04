@@ -31,6 +31,15 @@ is $t.sort-by('size').get('name').List, ('sub', 'a.txt', 'b.txt'),
     'sort-by size';
 is $t.sort-by('size', :reverse).get('name').List, ('b.txt', 'a.txt', 'sub'),
     'sort-by reverse';
+
+my $multi = Rakuish::Data::Table.from-rows([
+    { k => 'b', v => 2 }, { k => 'a', v => 3 },
+    { k => 'a', v => 1 }, { k => 'b', v => 1 },
+]);
+is $multi.sort-by('k', 'v').get('v').List, (1, 3, 1, 2),
+    'sort-by 多列：从左到右主 → 次';
+is $multi.sort-by('k', 'v', :reverse).get('v').List, (2, 1, 3, 1),
+    'sort-by 多列 reverse';
 is $t.first(2).elems, 2, 'first';
 is $t.last(1).get('name').List, ('sub',), 'last';
 

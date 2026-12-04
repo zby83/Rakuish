@@ -355,18 +355,27 @@ method skip(Int $n --> Rakuish::Data::Stream) {
 }
 
 # 排序 / 去重 / 分组必须看完全部记录：这三处是**物化边界**，注释与手册都说清楚。
-method sort-by(Str $col, Bool :$reverse = False --> Rakuish::Data::Stream) {
+# 多列时**从左到右是主 → 次**：`sort-by('dept', 'age')` 先按 dept，再按 age。
+# 链式 `sort-by('age').sort-by('dept')` 的顺序相反（稳定排序，后写为主）。
+method sort-by(*@cols, Bool :$reverse = False --> Rakuish::Data::Stream) {
+    die "sort-by 至少需要一个列名" unless @cols;
+    my @keys = @cols.map(*.Str);
     self!derive(
         -> $s {
             my @rows = $s.List.sort(-> $a, $b {
-                my $av = $a{$col};
-                my $bv = $b{$col};
-                my $av-d = $av.defined ?? $av !! '';
-                my $bv-d = $bv.defined ?? $bv !! '';
-                $reverse ?? ($bv-d cmp $av-d) !! ($av-d cmp $bv-d);
+                my Order $c = Order::Same;
+                for @keys -> $col {
+                    my $av = $a{$col};
+                    my $bv = $b{$col};
+                    my $av-d = $av.defined ?? $av !! '';
+                    my $bv-d = $bv.defined ?? $bv !! '';
+                    $c = $reverse ?? ($bv-d cmp $av-d) !! ($av-d cmp $bv-d);
+                    last unless $c == Order::Same;
+                }
+                $c;
             });
             @rows.Seq;
-        }, "sort-by({$col}" ~ ($reverse ?? ', reverse)' !! ')'));
+        }, "sort-by(" ~ @keys.join(', ') ~ ($reverse ?? ', reverse)' !! ')'));
 }
 
 method unique(*@cols --> Rakuish::Data::Stream) {

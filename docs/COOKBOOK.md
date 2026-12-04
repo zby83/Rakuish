@@ -1175,7 +1175,8 @@ describe($t).where({ .<nullable> })
 $t.where({ .<age> >= 35 }).to-text
 $t.where({ .<dept> eq 'eng' }).select('name', 'age').to-text
 $t.sort-by('age', :reverse).to-text
-$t.sort-by('dept').sort-by('age').to-text
+$t.sort-by('dept', 'age').to-text    # 多列：左 → 右是主 → 次
+$t.sort-by('age').sort-by('dept').to-text   # 链式等价（次 → 主）
 $t.limit(10).offset(20).to-text      # 第 21–30 行
 $t.first(3).to-text                 # 前 3 行（Table）
 $t.last(3).to-text                  # 后 3 行（Table）
@@ -1188,8 +1189,10 @@ $t.each({ say .<name> })             # 逐行回调
 - `where` 的块收到一行 Hash，用 `.<列名>` 取字段。
 - `first` / `last` 返回的是 **Table**，不是单行；要取一行用
   `$t.first(1).rows[0]`。
-- `sort-by` 的开关是 `:reverse`，不是 `:desc`。
-- 多次 `sort-by` 是稳定排序，后写的优先级更低（先按 dept，再按 age）。
+- `sort-by` 的开关是 `:reverse`，不是 `:desc`；`:reverse` 对整组键生效。
+- 一次传多列时**从左到右是主 → 次**：`sort-by('dept', 'age')`。
+- 链式 `sort-by` 依赖稳定排序，顺序相反：**后写的才是主键**，
+  `sort-by('age').sort-by('dept')` 与多列写法等价。
 
 ### 6.5 聚合
 

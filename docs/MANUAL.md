@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**1.6.0**（API v3）
+适用版本：**1.6.1**（API v3）
 
 本文是使用手册；按场景查具体写法见 [`COOKBOOK.md`](COOKBOOK.md)（每个配方都是
 「场景 → 代码 → 关键点 / 坑」），规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
@@ -1583,7 +1583,7 @@ stream(cmd-result('! ...')) → 记录（n / line 两列）
 | `.select('a','b')` / `.drop('c')` | 是 | 列裁剪 |
 | `.map({...})` / `.add-column('x', {...})` | 是 | 返回非 Hash 时包成 `value` 列 |
 | `.limit(n)` / `.skip(n)` | 是 | 上游只被拉需要的行数（`t/46` 用计数器守） |
-| `.sort-by('col', :reverse)` | **否** | 排序要看完 |
+| `.sort-by('col', ...)` | **否** | 多列时从左到右主 → 次；排序要看完 |
 | `.unique` / `.count-by('col')` / `.group-by('col')` | **否** | 去重 / 分组要看完 |
 
 出口：
