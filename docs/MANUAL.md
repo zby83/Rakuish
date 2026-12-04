@@ -555,29 +555,63 @@ REPL；NativeCall 乱指针 / 深递归的段错误会带走进程；`while 1 { 
 
 | 类别 | 处理 |
 |---|---|
-| 纯值（标量 / 数组 / 哈希 / 时间 / 路径 / 枚举 / 简单对象） | 存 `.raku`，恢复时重新 `EVAL` |
+| 纯值（Bool / Int / Num / Rat / Str / DateTime / Date / IO::Path / Version / Array / List / Hash） | 存自描述数据，恢复时按白名单构造（**不 EVAL**，ADR-0022 §12） |
 | 顶层 `class` / `role` / `grammar` / `sub` / `use` | 随声明缓存一起存，恢复时先重放声明 |
-| 资源（数据库连接 / 文件句柄 / 进程 / 锁 / Channel） | **标失效**，置 `Any` |
+| 资源（数据库连接 / 文件句柄 / 进程 / 锁 / Channel） | **标失效**，置 `Any`（注册了 freeze/thaw 的类型除外，见下） |
+| 白名单外的类型（用户类实例 / `Set` / `Range` / `Pair` …） | 标失效；要跨会话请注册 freeze/thaw（见下） |
 | 闭包 / Code | 标失效 |
 | 超过单值上限的值 | 标失效，并在恢复摘要里列出名字 |
 
 - **语句格不重放**：`write` / `rm` 这类副作用不会因为恢复再执行一次。
   只重放「纯声明」，与上一节「多行输入与声明持久」是同一套边界。
 - 每格**成功**后写一次；失败格不写，免得冲掉上一份好快照。
+- **按 key 增量写**（ADR-0022 §10）：一格只把本格点名变量的新记录
+  追加到 `session-….json.jsonl`，底稿不重写；没有变量变化的格不写盘。
+  累计 `RAKUISH_SNAPSHOT_COMPACT_EVERY`（默认 64）条或优雅退出时折叠成
+  一份完整底稿（原子替换）并删掉增量日志。崩溃时最多丢失最近
+  **间接**改动（闭包里改了没点名的变量）—— 下一格点名它就会重新记录。
 - 落盘路径：`RAKUISH_SNAPSHOT` → `$*HOME/.rakuish/session-<cwd指纹>.json`。
   按 cwd 分文件，不同项目的会话互不覆盖；POSIX 上权限收紧到 `600`
   （快照里有变量的**值**，可能含凭据）。
 - `RAKUISH_NO_SNAPSHOT=1` 关闭，**同时停读停写** —— 关掉快照的会话不该去
   翻磁盘上上一轮留下的文件，那会把「关闭」变成「只关一半」。
 - `RAKUISH_SNAPSHOT_MAX=N` 设单值字符上限，默认 `1000000`；
-  `0` / `off` / `none` / `unlimited` 不限制。非法值回落到默认，不会变成
-  「关掉保护」——「写错了」不该让保护消失。
+  `RAKUISH_SNAPSHOT_TOTAL_MAX=N` 设整份快照总量上限，默认 `4000000`；
+  两者接受 `0` / `off` / `none` / `unlimited` 表示不限制。
+  `RAKUISH_SNAPSHOT_COMPACT_EVERY=N` 设增量日志折叠间隔，默认 `64`（必须为正数）。
+  非法值回落到默认，不会变成「关掉保护」——「写错了」不该让保护消失。
+- 值**不再以 `.raku` 文本保存、恢复时也不 `EVAL`**：快照文件只按白名单
+  构造值（ADR-0022 §12），写文件的人无法借快照在你进程里执行代码。
+- 旧版（v1）底稿仍能读：恢复成功后立刻升级为 v2 底稿，之后照常追加增量。
+  但旧版里的 `kind=value`（`.raku` 文本）记录**不会被执行**，对应变量
+  置 `Any` 并列入「无法恢复」。
+
+**自定义 freeze / thaw**（ADR-0022 §11）：资源类默认标失效，但你可以告诉
+快照「怎么把它的身份写成数据、怎么从数据重建」—— 对应 Storable 的
+`STORABLE_freeze` / `STORABLE_thaw`：
+
+```raku
+Rakuish::Snapshot.register('DB::SQLite',
+    freeze => -> $db { %( file => $db.filename ) },
+    thaw   => -> %d { DB::SQLite.new(filename => %d<file>) },
+);
+```
+
+- 键是 `$v.WHAT.^name` **精确匹配**；freeze 的返回值必须能 `to-json`。
+- 注册后该类型的实例存成 `frozen` 记录（JSON 数据），恢复时用 thaw 重建。
+- 注册**写在 `~/.rakuish/rc.raku` 里**（或由 `use` 的模块自己注册）。恢复发生
+  在 rc 之前，所以第一次拿不到 thaw 的变量先占位 `Any`、记入待解冻；rc 每执行
+  完一格、以及之后每个成功格收尾都会重试，注册生效后立即重建，恢复摘要随之
+  更正。若你已经给它赋了新值，pending 会让位给你的值，不会解冻覆盖。
+- freeze 抛异常或数据超出上限 → 该变量标失效（原因写进恢复摘要）。
 
 恢复不回来的东西**如实列出来**，不假装变量还在：数据库连接重建出来的是一个
-空库连接，比崩溃更难查。恢复后要重新 `open-db(...)`。
+空库连接，比崩溃更难查。恢复后要重新 `open-db(...)`，或者注册 thaw。
 
-已知边界：快照只有单值上限、**没有总量上限**；重启期间不能提交新格
-（协议串行）；恢复摘要里的数字是「声明 + 变量」，不是历史格数。
+已知边界：崩溃时增量日志与底稿之间最多差一个折叠周期；**间接改动**
+（闭包里改了本格没点名的变量）要等下一次点名该变量的格才重新记录；
+重启期间不能提交新格（协议串行）；恢复摘要里的数字是「声明 + 变量」，
+不是历史格数。
 
 ### 启动文件、prompt 与选项（0.90 / ADR-0025）
 
@@ -836,7 +870,7 @@ prompt 与选项」。
 内存；超限会明确报错并给出路。`head -n` / `tail -n` 只读 N 行，与文件总大小
 无关，**不受这个上限**——它们走流式按行读（`sys.read-lines(:head/:tail)`），
 几十 MB 的日志也能 `head -n 5` / `tail -n 20`。要按记录处理整份大文件用
-`stream('路径')`（惰性记录流）；确实要整份读就 `read(...)` 显式传 `:max-bytes(N)`，
+`stream('路径'.IO)`（惰性记录流）；确实要整份读就 `read(...)` 显式传 `:max-bytes(N)`，
 自己承担内存。
 
 **tail -f（0.99）**：`tail -f 文件`（或 `--follow` / `-5f` / `-f5`）先打末
@@ -2209,7 +2243,8 @@ Rakudo；本版不放一个永不触发的 YAML 冒充已接 CI。完整状态�
 - 引擎里的 `Sys` / `Shell` 不持终端：需要 TTY 的 `! --tty`（单命令与
   `--tty` 管道，0.144）都绕回父进程执行；分页因此不在引擎侧生效（§7）
 - 协议串行：引擎重启 / 中断期间不能提交新格
-- 快照只限单值大小（`RAKUISH_SNAPSHOT_MAX`），**没有**总量上限；
+- 快照有单值上限（`RAKUISH_SNAPSHOT_MAX`，默认 1e6 字符）与整份总量上限
+  （`RAKUISH_SNAPSHOT_TOTAL_MAX`，默认 4e6 字符），都可用 `0` / `off` 关掉；
   `RAKUISH_NO_SNAPSHOT=1` 同时停读停写
 - `!` 的流式只在**父进程 stdout 是终端**时开启；子进程 stdout 仍是管道，
   不是 TTY（要终端语义用 `--tty`）。块边界是读到的字节块，不保证整行
@@ -2307,9 +2342,10 @@ stderr 会原样转发到终端，不会吞掉。
 
 ### 崩溃后变量 / 数据库连接没了
 
-这是快照的边界，不是丢数据：连接 / 句柄 / 进程 / 锁 / 闭包 / 超大值
-**明确不恢复**，置为 `Any` 并在结果里列出名字；恢复摘要会告诉你恢复了
-多少。重新 `open-db(...)` / 重新赋值即可。若连纯值都没回来：
+这是快照的边界，不是丢数据：连接 / 句柄 / 进程 / 锁 / 闭包 / 白名单外的
+类型（用户类实例、`Set`、`Range` 等）/ 超大值**明确不恢复**，置为 `Any`
+并在结果里列出名字；恢复摘要会告诉你恢复了多少。重新 `open-db(...)` /
+重新赋值即可，或给类型注册 freeze/thaw（MANUAL §3）。若连纯值都没回来：
 
 - 检查 `RAKUISH_NO_SNAPSHOT` 是否被设过（它同时停读停写）；
 - 检查 `$*HOME/.rakuish/session-*.json` 的 `saved-at` 是不是本次会话；
@@ -2375,7 +2411,7 @@ repl.prompt = -> { ... } / repl.options
 set -o NAME / set +o NAME / set -o
 
 # 结构化管道（0.91）
-stream($text|$result|$table|$cursor, :format<lines|csv|tsv|json|jsonl|pattern>)
+stream($text|$path.IO|$result|$table|$cursor, :format<lines|csv|tsv|json|jsonl|pattern>)
 Stream: where/select/drop/map/add-column/limit/skip（惰性）
         sort-by/unique/count-by/group-by（物化）
         table/text/json/csv/lines/count/sum/mean/min/max/each

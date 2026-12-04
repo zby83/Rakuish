@@ -33,9 +33,10 @@ store -f 路径 ...       # 换一个库文件
 
 - 默认库路径 `$*HOME/.rakuish/store.json`（`RAKUISH_STORE` 覆盖）；
   **故意不按 cwd 分文件** —— 跨目录可用正是它与快照的分工差别。
-- 值是 `.raku` 表示（快照用同一套）。可序列化的判定**直接复用**
-  `Rakuish::Snapshot::classify`：闭包 / 资源（连接、句柄、进程、锁）/
-  超过单值上限（`RAKUISH_SNAPSHOT_MAX`）一律拒绝。
+- 值是 `.raku` 表示（`classify` 传 `:with-raku`；快照已改为白名单数据
+  格式，见 ADR-0022 §12，store 的信封与读回路径不变）。可序列化的判定
+  **直接复用** `Rakuish::Snapshot::classify`：闭包 / 资源（连接、句柄、
+  进程、锁）/ 超过单值上限（`RAKUISH_SNAPSHOT_MAX`）一律拒绝。
 - 信封独立于快照：`{ "store-version": 1, "saved-at": …, "vars": { … } }`，
   版本号与快照版本**故意不绑**（快照改结构不该让库文件失效）。
 - 落盘复用 `Rakuish::Snapshot::save`（先写 `.tmp` 再 rename；POSIX 收紧到 600）。

@@ -12,13 +12,16 @@ use Rakuish::Eval::Proxy;
 
 # 42-snapshot.t —— 会话快照（0.84.0 / ADR-0022）
 #
-# 这一版的主张：**声明与纯值可以跨进程边界活下来，语句不行**。
-# 断言分五组：
+# 这一版的主张：**声明与白名单纯值可以跨进程边界活下来，语句不行**。
+# 断言分组：
 #   ① classify 的可序列化边界（纯值 / 资源 / 闭包 / 超大）；
+#   ①b 单值与总量上限可配置；
 #   ② capture 的结构；
-#   ③ save / load 的容错（坏文件、版本不符）；
-#   ④ restore 的语义（声明重放、值恢复、失效列表）；
-#   ⑤ 端到端：真崩溃 → 重启 → 从快照恢复 → 副作用**不**重复。
+#   ③ save / load 的容错（坏文件、版本不符、v1 兼容）；
+#   ④ restore 的语义（声明重放、值恢复、失效列表、用户类实例不自动恢复）；
+#   ⑤ 端到端：真崩溃 → 重启 → 从快照恢复 → 副作用**不**重复；
+#   ⑥ 关闭开关；⑦ 总预算；⑧ 增量写 / 折叠；
+#   ⑨ 自定义 freeze / thaw；⑩ 白名单数据往返 / 循环引用 / 旧记录不执行。
 
 my IO::Path $dir = $*CWD.add('tmp');
 $dir.mkdir unless $dir.e;
@@ -27,15 +30,23 @@ $snap.unlink if $snap.e;
 %*ENV<RAKUISH_SNAPSHOT> = $snap.Str;
 %*ENV<RAKUISH_NO_SNAPSHOT> = '';
 
-sub cleanup() { $snap.unlink if $snap.e; $snap.parent.add($snap.basename ~ '.tmp').unlink if $snap.parent.add($snap.basename ~ '.tmp').e }
+sub cleanup() {
+    $snap.unlink if $snap.e;
+    $snap.parent.add($snap.basename ~ '.tmp').unlink
+        if $snap.parent.add($snap.basename ~ '.tmp').e;
+    # 增量日志（底稿旁边的 .jsonl）也要清
+    $snap.parent.add($snap.basename ~ '.jsonl').unlink
+        if $snap.parent.add($snap.basename ~ '.jsonl').e;
+}
 
 # ── ① classify：可序列化边界 ────────────────────────────────────
 {
-    is Rakuish::Snapshot::classify(42)<kind>, 'value', 'Int 是可序列化值';
-    is Rakuish::Snapshot::classify(42)<raku>, '42', 'Int 的 .raku';
-    is Rakuish::Snapshot::classify('a "b"')<kind>, 'value', 'Str 是可序列化值';
-    is Rakuish::Snapshot::classify([1, 2])<kind>, 'value', 'List 是可序列化值';
-    is Rakuish::Snapshot::classify(%( a => 1 ))<kind>, 'value', 'Hash 是可序列化值';
+    is Rakuish::Snapshot::classify(42)<kind>, 'data', 'Int 是可序列化值（数据形态）';
+    is Rakuish::Snapshot::decode(Rakuish::Snapshot::classify(42)<data><v>), 42,
+        'Int 编码后能还原';
+    is Rakuish::Snapshot::classify('a "b"')<kind>, 'data', 'Str 是可序列化值（数据形态）';
+    is Rakuish::Snapshot::classify([1, 2])<kind>, 'data', 'Array 是可序列化值（数据形态）';
+    is Rakuish::Snapshot::classify(%( a => 1 ))<kind>, 'data', 'Hash 是可序列化值（数据形态）';
     is Rakuish::Snapshot::classify(Nil)<kind>, 'nil', 'Nil 是 nil';
     is Rakuish::Snapshot::classify(Any)<kind>, 'nil', '未定义值是 nil';
 
@@ -76,7 +87,7 @@ sub cleanup() { $snap.unlink if $snap.e; $snap.parent.add($snap.basename ~ '.tmp
     # 不读环境（谁读环境谁就不该被单测依赖）。
     my %m = Rakuish::Snapshot::capture(
         %( '$ok' => 'x' x 5, '$big' => 'x' x 20 ), []);
-    is %m<state>{'$ok'}<kind>,  'value',   '小于上限的值仍可存';
+    is %m<state>{'$ok'}<kind>,  'data',    '小于上限的值仍可存';
     is %m<state>{'$big'}<kind>, 'invalid', '大于上限的值判失效';
     like %m<state>{'$big'}<reason>, /'10'/, '失效原因带上实际上限（不是写死的 1e6）';
     is %m<invalid>.List, ('$big',), 'invalid 只列出超限的那个';
@@ -87,7 +98,7 @@ sub cleanup() { $snap.unlink if $snap.e; $snap.parent.add($snap.basename ~ '.tmp
     %*ENV<RAKUISH_SNAPSHOT_MAX> = 'off';
     is Rakuish::Snapshot::max-value-chars(), 0, 'off = 不限制';
     my %free = Rakuish::Snapshot::capture(%( '$a' => 'x' x 5000 ), []);
-    is %free<state>{'$a'}<kind>, 'value', '不限制时长值可存';
+    is %free<state>{'$a'}<kind>, 'data', '不限制时长值可存';
 
     # 写错不能变成「关掉保护」
     %*ENV<RAKUISH_SNAPSHOT_MAX> = 'abc';
@@ -115,10 +126,11 @@ sub cleanup() { $snap.unlink if $snap.e; $snap.parent.add($snap.basename ~ '.tmp
     my @decls = ( %( key => 'sub:double', src => 'my sub double($n) { $n * 2 }',
                      name => 'double', 'is-type' => False ), );
     my %snap = Rakuish::Snapshot::capture(%state, @decls, :cwd('/tmp/x'), :session('local'));
-    is %snap{'snapshot-version'}, 1, '快照带格式版本';
+    is %snap{'snapshot-version'}, 3, '快照带格式版本（3 = data 内嵌结构）';
     is %snap<cwd>, '/tmp/x', '快照记录 cwd';
     is %snap<decls>.elems, 1, '快照记录声明';
-    is %snap<state>{'$x'}<raku>, '7', '标量存 .raku';
+    is %snap<state>{'$x'}<kind>, 'data', '标量存数据形态';
+    is Rakuish::Snapshot::decode(%snap<state>{'$x'}<data><v>), 7, '标量数据能还原';
     is %snap<state>{'$fn'}<kind>, 'invalid', '闭包在快照里标记失效';
     is %snap<invalid>.List, ('$fn',), 'invalid 列表汇总失效变量';
 }
@@ -129,7 +141,7 @@ sub cleanup() { $snap.unlink if $snap.e; $snap.parent.add($snap.basename ~ '.tmp
     ok Rakuish::Snapshot::save(%snap, $snap), 'save 成功';
     ok $snap.e, '文件存在';
     my %back = Rakuish::Snapshot::load($snap);
-    is %back<state>{'$x'}<raku>, '1', 'load 读回值';
+    is Rakuish::Snapshot::decode(%back<state>{'$x'}<data><v>), 1, 'load 读回值';
 
     # 坏文件不能挡住启动
     my $bad = $dir.add("snap-bad-{$*PID}.json");
@@ -142,6 +154,41 @@ sub cleanup() { $snap.unlink if $snap.e; $snap.parent.add($snap.basename ~ '.tmp
     $old.spurt(to-json(%( 'snapshot-version' => 99, state => %() ), :!pretty));
     is Rakuish::Snapshot::load($old).elems, 0, '版本不符返回空 Hash';
     $old.unlink;
+
+    # v1 底稿（升级前留下的文件）仍要能读：升格式不该把用户会话丢掉
+    my $v1 = $dir.add("snap-v1-{$*PID}.json");
+    $v1.spurt(to-json(%(
+        'snapshot-version' => 1,
+        state => %( '$x' => %( kind => 'value', raku => '5', type => 'Int' ) ),
+    ), :!pretty));
+    is Rakuish::Snapshot::load($v1)<state>{'$x'}<raku>, '5', 'v1 快照仍可读';
+    $v1.unlink;
+
+    # v2 底稿里 `data` 是 JSON 字符串；v3 改成内嵌结构后仍要能读回，
+    # 并在恢复成功时一次性升级成 v3（此后不再逐条 from-json）。
+    my $v2 = $dir.add("snap-v2-{$*PID}.json");
+    my $v2dl = $dir.add("snap-v2-{$*PID}.json.jsonl");
+    $v2.unlink if $v2.e;
+    $v2dl.unlink if $v2dl.e;
+    $v2.spurt(to-json(%(
+        'snapshot-version' => 2,
+        decls => (),
+        state => %(
+            '$n' => %( kind => 'data', type => 'Int', data => to-json(42, :!pretty) ),
+        ),
+    ), :!pretty));
+
+    my Str $prev-env = (%*ENV<RAKUISH_SNAPSHOT> // '').Str;
+    %*ENV<RAKUISH_SNAPSHOT> = $v2.Str;
+    my $sv = Rakuish::REPL::Session.new;
+    my %rv = $sv.restore-snapshot(Rakuish::Snapshot::load($v2));
+    is %rv<vars>, 1, 'v2 的字符串 data 仍能恢复';
+    is $sv.eval-line('$n').value, 42, 'v2 读回的值正确';
+    is from-json($v2.slurp){'snapshot-version'}, 3, '恢复 v2 后升级为 v3 底稿';
+    is from-json($v2.slurp)<state>{'$n'}<data><v>, 42, '升级后 data 变成内嵌结构';
+    %*ENV<RAKUISH_SNAPSHOT> = $prev-env;
+    $v2.unlink if $v2.e;
+    $v2dl.unlink if $v2dl.e;
 }
 
 # ── ④ restore 语义 ─────────────────────────────────────────────
@@ -159,17 +206,17 @@ sub cleanup() { $snap.unlink if $snap.e; $snap.parent.add($snap.basename ~ '.tmp
     my $b = Rakuish::REPL::Session.new;
     my %r = $b.restore-snapshot(%loaded);
     is %r<decls>, 1, '恢复了 1 条声明';
-    is %r<vars>, 2, '恢复了 2 个纯值变量（$f / $x）';
-    is %r<failed>.List.sort, ('$fn',), '闭包进 failed 列表';
+    is %r<vars>, 1, '只恢复了纯值变量 $x（用户类实例不在白名单）';
+    is %r<failed>.List.sort, ('$f', '$fn'), '用户类实例与闭包都进 failed 列表';
 
     is $b.eval-line('say $x').out.trim, '7', '标量值恢复正确';
-    is $b.eval-line('say $f.a').out.trim, '42', '用户类实例恢复正确';
-    is $b.eval-line('say $f.hi').out.trim, 'hi', '类的方法也一起恢复（声明重放）';
 
-    # 失效变量恢复成 Any，不是「保留一个旧值」
-    my $fn-line = $b.eval-line('$fn.defined');
-    ok $fn-line.ok, '$fn 这一格能求值（没有未声明错误）';
-    is $fn-line.value, False, '失效变量是未定义值';
+    # 用户类实例不再靠 EVAL `.raku` 静默重建：要跨会话请注册 freeze/thaw（组 ⑨）。
+    is $b.eval-line('$f.defined').value, False, '用户类实例占位为 Any';
+    is $b.eval-line('$fn.defined').value, False, '闭包是未定义值';
+
+    # 类声明仍被重放：用户能重新构造实例，只是旧实例本身不回来。
+    is $b.eval-line('Foo.new(a => 1).a').value, 1, '声明重放后仍可重新构造';
 }
 
 # ── ⑤ 端到端：崩溃 → 重启 → 恢复，且副作用不重复 ────────────────
@@ -197,11 +244,12 @@ sub cleanup() { $snap.unlink if $snap.e; $snap.parent.add($snap.basename ~ '.tmp
     my Str $text = $p.render($boom);
     like $text, /'已从快照恢复'/, '结果文本说明已从快照恢复';
     unlike $text, /'会话状态已丢失'/, '恢复成功时不再谎报「全部丢失」';
+    like $text, /'无法恢复'/, '如实列出无法恢复的变量';
 
     is $k.execute(Request.new(:kind<source>, :payload('say $kept'))).out.trim,
        'alive', '字符串变量跨崩溃存活';
-    is $k.execute(Request.new(:kind<source>, :payload('say $box.n'))).out.trim,
-       '9', '用户类实例跨崩溃存活';
+    is $k.execute(Request.new(:kind<source>, :payload('say $box.defined'))).out.trim,
+       'False', '用户类实例不再自动恢复（需要 freeze/thaw）';
     is $mark.slurp, 'once', '副作用没有被重放（文件仍是一份）';
 
     $c.shutdown;
@@ -230,8 +278,9 @@ sub cleanup() { $snap.unlink if $snap.e; $snap.parent.add($snap.basename ~ '.tmp
         :total-max(50));
     is %got<state>{'z-big'}<kind>, 'invalid', '总预算超限：大值标记 invalid';
     like %got<state>{'z-big'}<reason>, /'快照总量超限'/, '原因写明总量超限';
-    is %got<state>{'a-small'}<kind>, 'value', '未超预算的小值照常保存';
-    is %got<state>{'a-small'}<raku>, '"y"', '小值序列化内容不变';
+    is %got<state>{'a-small'}<kind>, 'data', '未超预算的小值照常保存';
+    is Rakuish::Snapshot::decode(%got<state>{'a-small'}<data><v>), 'y',
+        '小值序列化内容不变';
 
     %*ENV<RAKUISH_SNAPSHOT_TOTAL_MAX> = '12345';
     is Rakuish::Snapshot::max-total-chars(), 12345, '环境变量可覆盖总预算';
@@ -239,6 +288,298 @@ sub cleanup() { $snap.unlink if $snap.e; $snap.parent.add($snap.basename ~ '.tmp
     is Rakuish::Snapshot::max-total-chars(), 0, 'unlimited 关闭总预算';
     %*ENV<RAKUISH_SNAPSHOT_TOTAL_MAX> = '';
     is Rakuish::Snapshot::max-total-chars(), 4_000_000, '默认总预算 4e6 字符';
+}
+
+# ── ⑧ 增量写 / 折叠（ADR-0022 §10）────────────────────
+{
+    my $inc = $dir.add("snap-inc-{$*PID}.json");
+    my $dl  = $dir.add("snap-inc-{$*PID}.json.jsonl");
+    $inc.unlink if $inc.e;
+    $dl.unlink  if $dl.e;
+    %*ENV<RAKUISH_SNAPSHOT> = $inc.Str;
+    %*ENV<RAKUISH_SNAPSHOT_COMPACT_EVERY> = '';
+
+    # v1 → v2 升级：恢复后立刻折成 v2 底稿，否则之后追加的增量会在
+    # 下次 load 时被版本 1 的早退分支忽略。v1 的 `.raku` 值不再 EVAL，
+    # 这里用 nil 记录验证升级路径本身（旧的 value 记录见组 ⑩）。
+    {
+        my $up = $dir.add("snap-up-{$*PID}.json");
+        my $updl = $dir.add("snap-up-{$*PID}.json.jsonl");
+        $up.unlink if $up.e;
+        $updl.unlink if $updl.e;
+        $up.spurt(to-json(%(
+            'snapshot-version' => 1,
+            state => %( '$u' => %( kind => 'nil', raku => 'Any', type => 'Any' ) ),
+            decls => (),
+        ), :!pretty));
+        %*ENV<RAKUISH_SNAPSHOT> = $up.Str;
+        my $su = Rakuish::REPL::Session.new;
+        my %ru = $su.restore-snapshot(Rakuish::Snapshot::load($up));
+        is from-json($up.slurp){'snapshot-version'}, 3, '恢复 v1 后升级为 v3 底稿';
+        is %ru<vars>, 1, 'v1 的 nil 记录恢复为未定义值';
+        is $su.eval-line('$u.defined').value, False, 'v1 nil 变量仍是未定义值';
+        $up.unlink if $up.e;
+        $updl.unlink if $updl.e;
+        %*ENV<RAKUISH_SNAPSHOT> = $inc.Str;
+    }
+
+    my $s = Rakuish::REPL::Session.new;
+    $s.eval-line('my $x = 1');
+    ok $inc.e, '首格写完整底稿（此前没有底稿）';
+    nok $dl.e, '首格不产生增量日志';
+
+    $s.eval-line('my $y = 2');
+    ok $dl.e, '后续格追加增量日志';
+    nok from-json($inc.slurp)<state>{'$y'}:exists,
+        '底稿没有被每格重写（$y 只在增量里）';
+    is Rakuish::Snapshot::decode(
+        Rakuish::Snapshot::load($inc)<state>{'$y'}<data><v>), 2,
+        'load 会回放增量';
+
+    # 没有变量改动的格不写盘（`1 + 1` 不点名任何变量）
+    my Int $lines-before = $dl.slurp.lines.elems;
+    $s.eval-line('1 + 1');
+    is $dl.slurp.lines.elems, $lines-before, '没有状态变化的格不追加增量';
+
+    # 显式折叠：底稿变成完整的一份，增量日志消失
+    $s.save-snapshot(:force);
+    nok $dl.e, '折叠后增量日志被删掉';
+    is Rakuish::Snapshot::decode(
+        from-json($inc.slurp)<state>{'$y'}<data><v>), 2,
+        '折叠后的底稿包含全部变量';
+
+    # 阈值触发折叠
+    %*ENV<RAKUISH_SNAPSHOT_COMPACT_EVERY> = '2';
+    $s.eval-line('my $z = 3');
+    ok $dl.e, '未到阈值：仍有增量日志';
+    $s.eval-line('my $w = 4');
+    nok $dl.e, '达到阈值自动折叠';
+    is Rakuish::Snapshot::decode(
+        from-json($inc.slurp)<state>{'$w'}<data><v>), 4,
+        '自动折叠的底稿是最新的';
+
+    # 崩溃语义：底稿 + 增量合并后能恢复出新变量
+    $s.eval-line('my $v = 5');
+    my %merged = Rakuish::Snapshot::load($inc);
+    is Rakuish::Snapshot::decode(
+        %merged<state>{'$v'}<data><v>), 5,
+        '增量里的新变量在 load 时可见';
+
+    my $s2 = Rakuish::REPL::Session.new;
+    $s2.restore-snapshot(%merged);
+    is $s2.eval-line('say $v').out.trim, '5', '恢复后能直接使用增量里的变量';
+
+    $inc.unlink if $inc.e;
+    $dl.unlink  if $dl.e;
+    %*ENV<RAKUISH_SNAPSHOT_COMPACT_EVERY> = '';
+    %*ENV<RAKUISH_SNAPSHOT> = $snap.Str;
+}
+
+# ── ⑨ 自定义 freeze / thaw（ADR-0022 §11）──────────────────────
+{
+    class Frozen-Conn {
+        has Str $.file = '';
+        method describe { "conn:{$!file}" }
+    }
+    my &freeze = -> $c { %( file => $c.file ) };
+    my &thaw   = -> %d { Frozen-Conn.new(file => (%d<file> // '').Str) };
+
+    Rakuish::Snapshot::register('Frozen-Conn', :&freeze, :&thaw);
+    is Rakuish::Snapshot::registered().List.grep({ $_ eq 'Frozen-Conn' }).elems, 1,
+        '注册后出现在 registered 列表';
+
+    my %c = Rakuish::Snapshot::classify(Frozen-Conn.new(file => 'a.db'));
+    is %c<kind>, 'frozen', '注册类型走 freeze 分支，不再按资源/`.raku` 判';
+    is %c<type>, 'Frozen-Conn', '记录类型名（thaw 按它找）';
+    is from-json(%c<data>)<file>, 'a.db', 'frozen 数据是 JSON';
+
+    # frozen 的 JSON 字符数也要算进总预算
+    my %cap = Rakuish::Snapshot::capture(
+        %( '$db' => Frozen-Conn.new(file => 'x' x 100) ), (), :total-max(60));
+    is %cap<state>{'$db'}<kind>, 'invalid', 'frozen 数据计入快照总预算';
+
+    my %snap-frozen = %(
+        'snapshot-version' => 2,
+        decls => (),
+        state => %(
+            '$db' => %( kind => 'frozen', type => 'Frozen-Conn',
+                        data => to-json(%( file => 'a.db' )) ),
+        ),
+    );
+
+    # 恢复时 thaw 已注册（例如 `use` 的模块自己注册了）→ 立即重建
+    my $sf = Rakuish::REPL::Session.new;
+    my %rf = $sf.restore-snapshot(%snap-frozen);
+    is %rf<vars>, 1, 'frozen 变量恢复成功计数 +1';
+    is %rf<failed>.List, (), '没有失败项';
+    is $sf.eval-line('say $db.describe').out.trim, 'conn:a.db', 'thaw 重建出的对象可用';
+
+    # 恢复时还没注册（rc 里的注册晚于恢复）→ 先 pending，注册后补解冻
+    Rakuish::Snapshot::unregister('Frozen-Conn');
+    my $sp = Rakuish::REPL::Session.new;
+    my %rp = $sp.restore-snapshot(%snap-frozen);
+    is %rp<vars>, 0, '没有 thaw 时不算恢复成功';
+    is %rp<failed>.List.sort, ('$db',), '先如实记入失败列表';
+    is $sp.eval-line('$db.defined').value, False, 'pending 变量占位为 Any';
+
+    # 用户直接给 pending 变量赋了新值 → 尊重用户，不再解冻覆盖
+    my $sa = Rakuish::REPL::Session.new;
+    $sa.restore-snapshot(%snap-frozen);
+    $sa.eval-line('$db = 42');
+    Rakuish::Snapshot::register('Frozen-Conn', :&freeze, :&thaw);
+    is $sa.thaw-pending, 0, '变量已被赋值，pending 已放弃';
+    is $sa.eval-line('$db').value, 42, '用户赋的值保留';
+    Rakuish::Snapshot::unregister('Frozen-Conn');
+
+    Rakuish::Snapshot::register('Frozen-Conn', :&freeze, :&thaw);
+    is $sp.thaw-pending, 1, '注册后 thaw-pending 补解冻成功';
+    is $sp.restored()<vars>, 1, '摘要里的恢复计数随之更新';
+    is $sp.restored()<failed>.List, (), '失败列表里移除了它';
+    is $sp.eval-line('say $db.describe').out.trim, 'conn:a.db', '补解冻后的对象可用';
+
+    Rakuish::Snapshot::unregister('Frozen-Conn');
+    is Rakuish::Snapshot::registered().List.grep({ $_ eq 'Frozen-Conn' }).elems, 0,
+        'unregister 后从列表消失';
+}
+
+# ── ⑩ 数据格式：白名单往返 / 循环引用 / 旧记录不执行（ADR-0022 §12）──
+{
+    my sub rt($v) {
+        my %c = Rakuish::Snapshot::classify($v);
+        is %c<kind>, 'data', "{$v.WHAT.^name} 走数据形态";
+        Rakuish::Snapshot::decode(%c<data><v>);
+    }
+
+    isa-ok rt(42), Int, 'Int 往返仍是 Int';
+    is rt(42), 42, 'Int 值不变';
+    my $str = rt('a "b"');
+    isa-ok $str, Str, 'Str 往返仍是 Str';
+    is $str, 'a "b"', '带引号的字符串不变';
+    my $bool = rt(True);
+    isa-ok $bool, Bool, 'Bool 往返仍是 Bool';
+    ok $bool, 'Bool 值不变';
+    my $num = rt(1.5e0);
+    isa-ok $num, Num, 'Num 往返仍是 Num（不被 JSON 解析成 Rat）';
+    is $num, 1.5e0, 'Num 值不变';
+    my $rat = rt(3/4);
+    isa-ok $rat, Rat, 'Rat 往返仍是 Rat';
+    is $rat, 3/4, 'Rat 值不变';
+
+    my $dt = rt(DateTime.new('2020-01-01T12:00:00Z'));
+    isa-ok $dt, DateTime, 'DateTime 往返';
+    is $dt.Str, '2020-01-01T12:00:00Z', 'DateTime 值不变';
+    my $date = rt(Date.new('2020-01-02'));
+    isa-ok $date, Date, 'Date 往返';
+    is $date.Str, '2020-01-02', 'Date 值不变';
+    my $path = rt('a/b'.IO);
+    isa-ok $path, IO::Path, 'IO::Path 往返';
+    is $path.Str, 'a/b', 'IO::Path 值不变';
+    my $ver = rt(Version.new('1.2.3'));
+    isa-ok $ver, Version, 'Version 往返';
+    is $ver.Str, '1.2.3', 'Version 值不变';
+
+    my $arr = rt([1, 'x', [2]]);
+    isa-ok $arr, Array, 'Array 往返仍是 Array';
+    is $arr.elems, 3, 'Array 长度不变';
+    isa-ok $arr[2], Array, '嵌套 Array 仍是 Array';
+    is $arr[2][0], 2, '嵌套值不变';
+
+    my $list = rt((1, 2));
+    isa-ok $list, List, 'List 往返仍是 List（不会被当成 Array）';
+    is $list.elems, 2, 'List 长度不变';
+
+    my $hash = rt(%( a => 1, b => [2] ));
+    isa-ok $hash, Hash, 'Hash 往返仍是 Hash';
+    is $hash<a>, 1, 'Hash 标量值不变';
+    isa-ok $hash<b>, Array, 'Hash 里的 Array 仍是 Array';
+
+    # 键名撞上 `@t` 时改走对偶列表，不丢键
+    my $tag = rt(%( '@t' => 'plain', x => 1 ));
+    isa-ok $tag, Hash, '含 @t 键的 Hash 仍往返为 Hash';
+    is $tag{'@t'}, 'plain', '@t 键原样保留';
+    is $tag<x>, 1, '其它键不变';
+
+    # 嵌套未定义值
+    my $nested = rt([Any, 1]);
+    ok !$nested[0].defined, '嵌套未定义值保持未定义';
+    is $nested[1], 1, '未定义值之后的元素正常';
+
+    # 用户类实例 / 未知类型：不在白名单
+    class Not-Whitelisted { has $.x }
+    my %uw = Rakuish::Snapshot::classify(Not-Whitelisted.new(x => 1));
+    is %uw<kind>, 'invalid', '白名单外的类型判 invalid';
+    like %uw<reason>, /'白名单'/, '理由提示白名单 / freeze-thaw';
+
+    # 循环引用不能把编码器转死
+    my $cyc = [];
+    $cyc.push($cyc);
+    my %cy = Rakuish::Snapshot::classify($cyc);
+    is %cy<kind>, 'invalid', '循环引用判 invalid';
+    like %cy<reason>, /'循环引用'/, '理由说明循环引用';
+
+    # 旧版 `.raku` 记录：恢复时不执行，如实失败
+    my %legacy = %(
+        'snapshot-version' => 2,
+        decls => (),
+        state => %(
+            '$old' => %( kind => 'value', raku => '1 + 1', type => 'Int' ),
+        ),
+    );
+    my $sl = Rakuish::REPL::Session.new;
+    my %rl = $sl.restore-snapshot(%legacy);
+    is %rl<failed>.List, ('$old',), '旧版 value 记录进入失败列表';
+    is $sl.eval-line('$old.defined').value, False, '旧记录不会被 EVAL，占位为 Any';
+}
+
+# ── ⑪ Duckula 持久化配方的守卫（不依赖 Duckula）────────────────
+# COOKBOOK §9.6 的配方契约：Frame 只 freeze「关系 SQL」，不 freeze 行数据；
+# 临时表 / 临时视图的 SQL 不跨进程，必须拒绝；thaw 建出来的是惰性 Frame。
+{
+    class Lazy-Frame-Stub {
+        has Str $.relation-sql = '';
+        has $.result = Nil;
+    }
+    my &freeze = -> $f {
+        my Str $sql = $f.relation-sql;
+        die "临时对象不跨进程：{$sql}"
+            if $sql.contains('__duckula_input_') || $sql.contains('__duckula_view_');
+        %( sql => $sql );
+    };
+    my &thaw = -> %d {
+        # 只给 SQL、不传 result：恢复出来的是惰性 Frame。
+        Lazy-Frame-Stub.new(:relation-sql((%d<sql> // '').Str));
+    };
+
+    Rakuish::Snapshot::register('Lazy-Frame-Stub', :&freeze, :&thaw);
+
+    my %ok = Rakuish::Snapshot::classify(
+        Lazy-Frame-Stub.new(:relation-sql('SELECT * FROM trades')));
+    is %ok<kind>, 'frozen', '持久表的 SQL 可以 freeze';
+    is from-json(%ok<data>)<sql>, 'SELECT * FROM trades', '只存 SQL，不存行数据';
+
+    my %bad = Rakuish::Snapshot::classify(
+        Lazy-Frame-Stub.new(:relation-sql('SELECT * FROM __duckula_view_3')));
+    is %bad<kind>, 'invalid', '临时视图的 SQL 被拒绝';
+    like %bad<reason>, /'临时对象'/, '拒绝理由写明临时对象';
+
+    # 走真实恢复路径：frozen 记录 → thaw 重建 → 惰性（result 未定义）
+    my %stub-snap = %(
+        'snapshot-version' => Rakuish::Snapshot::snapshot-version(),
+        decls => (),
+        state => %(
+            '$df' => %( kind => 'frozen', type => 'Lazy-Frame-Stub',
+                        data => to-json(%( sql => 'SELECT * FROM trades' )) ),
+        ),
+    );
+    my $ss = Rakuish::REPL::Session.new;
+    my %rs = $ss.restore-snapshot(%stub-snap);
+    is %rs<vars>, 1, 'frozen 的 SQL 配方能通过恢复路径';
+    is $ss.eval-line('$df.relation-sql').value, 'SELECT * FROM trades',
+        '恢复后关系 SQL 不变';
+    is $ss.eval-line('$df.result.defined').value, False,
+        '恢复出的是惰性 Frame（没有 result）';
+
+    Rakuish::Snapshot::unregister('Lazy-Frame-Stub');
 }
 
 cleanup();

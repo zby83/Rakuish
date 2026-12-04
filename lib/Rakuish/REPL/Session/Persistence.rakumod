@@ -1,18 +1,19 @@
 # Rakuish::REPL::Session::Persistence —— 快照 + store（0.148.0 / ADR-0062 / V-352）
 #
-# 两个功能都是「跨会话保存 / 恢复」，共用同一套重放语义：先把用户声明当
-# prelude 重编译，再在同一 EVAL 里求值（Raku 的 EVAL 定义的类型不跨 EVAL
-# 存活，ADR-0022 §4 记过）。区别在触发方式：
-#   · 快照：每格成功后自动写，按 cwd 分文件，只存声明 + 纯值；
-#   · store：用户点名的显式导出，跨目录共用一份，拒绝要带理由。
+# 两个功能都是「跨会话保存 / 恢复」。区别在触发方式与值格式：
+#   · 快照：每格成功后自动写，按 cwd 分文件，只存声明 + 白名单纯值；
+#     恢复时按数据构造，不 EVAL 快照文本（ADR-0022 §12）；
+#   · store：用户点名的显式导出，跨目录共用一份，拒绝要带理由；
+#     载荷仍是 `.raku`，recall 时把声明拼成 prelude 再 EVAL。
 #
 # 状态归属（ADR-0061 §3.2 的规矩）：属性都在 Session 类上，本 role 只经
 # 公开访问器读写 —— $.snapshot-on / $.snapshot-path / $.store-path /
 # $.index / $.sys / %.state / @.decls / %.restored-info / @.restore-failed。
 #
 # EVAL 不在本文件里做：EVAL 的词法包决定用户 `my class Foo` 的命名空间，
-# 在 role 里 EVAL 会得到 `…::Persistence::Foo`，快照里 `.raku` 的前缀就
-# 剥不干净。所以恢复统一走 Session 的 !eval-in-session（ADR-0062 §3）。
+# 在 role 里 EVAL 会得到 `…::Persistence::Foo`。快照恢复已改为白名单解码；
+# 仍需 EVAL 的只剩 store 的 `.raku` 载荷，统一走 Session 的
+# !eval-in-session（ADR-0062 §3）。
 
 unit role Rakuish::REPL::Session::Persistence;
 
@@ -20,6 +21,7 @@ use Rakuish::Result;
 use Rakuish::Audit;       # 快照路径用同一个 FNV 指纹（ADR-0022）
 use Rakuish::Snapshot;    # 会话快照（ADR-0022）
 use Rakuish::Store;       # 跨会话变量库（ADR-0053）
+use JSON::Fast;           # 冻结数据（frozen 记录）用的是 JSON 文本
 
 # ── 会话快照（0.84.0 / ADR-0022）─────────────────────────────────────
 # 路径：RAKUISH_SNAPSHOT 显式指定 → $*HOME/.rakuish/session-<cwd指纹>.json
@@ -39,17 +41,66 @@ method !init-snapshot(--> Nil) {
     Nil
 }
 
-# 每格成功后调用。任何失败都吞掉：快照是**附加价值**，
+# 每格成功后调用。计数在 Session 的 `$.snapshot-delta-count` 上
+# （role 不持有类状态，ADR-0060 §3.2）。任何失败都吞掉：快照是**附加价值**，
 # 不能因为它写不出去就让求值失败。
-method save-snapshot(--> Nil) {
+#
+# 按 key 增量写（ADR-0022 §10）。一格只可能改动它点名的变量
+# （`@names`，由 !eval-raku 的别名循环收集），所以只把这几个变量的
+# 新记录追加到 `.jsonl`，底稿保持不动。没有变化就不写盘。
+# `:force` = 折叠成完整底稿（优雅退出 / 首次创建 / 达到阈值）。
+# `:decls-changed` = 本格动了声明缓存，增量记录里要带上完整声明列表。
+method save-snapshot(:@names = (), Bool :$decls-changed = False,
+                     Bool :$force = False --> Nil) {
     return unless $.snapshot-on && $.snapshot-path.chars;
-    my %snap = Rakuish::Snapshot::capture(
-        %.state, @.decls,
-        :cwd($.sys.cwd.Str),
-        :session('local'),
-        :rakuish(($?DISTRIBUTION.meta<version> // '').Str),
+    my IO::Path $path = $.snapshot-path.IO;
+
+    my Bool $base-exists = $path.e;
+    my Bool $need-full = $force || !$base-exists;
+    if !$need-full && !@names.elems && !$decls-changed {
+        return;                         # 这一格没有可持久的变化
+    }
+
+    if $need-full {
+        my %snap = Rakuish::Snapshot::capture(
+            %.state, @.decls,
+            :cwd($.sys.cwd.Str),
+            :session('local'),
+            :rakuish(($?DISTRIBUTION.meta<version> // '').Str),
+        );
+        $.snapshot-delta-count = 0;
+        try { Rakuish::Snapshot::compact(%snap, $path) };
+        return;
+    }
+
+    my %part = Rakuish::Snapshot::capture-keys(%.state, @names);
+    my %entry = (
+        'saved-at' => DateTime.now.Str,
+        state      => %part<state>,
     );
-    try { Rakuish::Snapshot::save(%snap, $.snapshot-path.IO) };
+    %entry<decls> = @.decls.map({
+        %( key     => (.<key>  // '').Str,
+           src     => (.<src>  // '').Str,
+           name    => (.<name> // '').Str,
+           'is-type' => ?(.<is-type>) )
+    }).List if $decls-changed;
+
+    my Bool $ok = False;
+    try { $ok = Rakuish::Snapshot::save-delta(%entry, $path) };
+    return unless $ok;
+
+    $.snapshot-delta-count = $.snapshot-delta-count + 1;
+    my Int $every = Rakuish::Snapshot::compact-every();
+    if $.snapshot-delta-count >= $every {
+        my %snap = Rakuish::Snapshot::capture(
+            %.state, @.decls,
+            :cwd($.sys.cwd.Str),
+            :session('local'),
+            :rakuish(($?DISTRIBUTION.meta<version> // '').Str),
+        );
+        $.snapshot-delta-count = 0;
+        try { Rakuish::Snapshot::compact(%snap, $path) };
+    }
     Nil
 }
 
@@ -79,52 +130,90 @@ method restore-snapshot(%snap --> Hash) {
 
     my Int $ok-vars = 0;
     my @failed;
-    my @pairs;          # (name, raku)
+    my @data;           # (name, 编码数据：v3 是 Hash{'v'}，v2 是 JSON 字符串)
+    my @frozen;         # (name, type, json)
+    %.pending-thaw = %{};
     for %values.kv -> $k, %c {
         given (%c<kind> // '').Str {
-            when 'value' { @pairs.push(($k, (%c<raku> // '').Str)) }
+            when 'data'  { @data.push(($k, %c<data>)) }
             when 'nil'   { %.state{$k} = Any; ++$ok-vars }
+            when 'frozen' {
+                @frozen.push(($k, (%c<type> // '').Str, (%c<data> // '').Str));
+            }
+            # 旧版（1.5.3 及更早）把值存成 `.raku` 文本，恢复时靠 EVAL。
+            # 那正是本次改掉的做法：不执行快照文本，如实记入失败列表。
+            when 'value' { %.state{$k} = Any; @failed.push($k) }
             default      { %.state{$k} = Any; @failed.push($k) }
         }
     }
 
-    if @pairs.elems {
-        my Str $pre = @srcs.join("\n");
-        # 用户在会话里定义的类由本类的 EVAL 定义，`.raku` 会写成
-        # `Rakuish::REPL::Session::Foo.new(...)`。但声明源码是 `my class Foo`
-        # —— `my` 类型不以全名注册，直接用全名构造会「找不到类型」。
-        # 所以恢复前把本类前缀剥掉，让它按短名解析（同一 EVAL 块内可见）。
-        my Str $pkg = self.WHAT.^name ~ '::';
-        my Str $body = @pairs.map({ "'{.[0]}' => { .[1].subst($pkg, '', :g) }" }).join(",\n");
-        my $bag;
-        my Str $batch-err = '';
-        {
-            CATCH { default { $batch-err = .message } }
-            $bag = self!eval-in-session("no worries; do \{ $pre \n %( $body ) }");
-        }
-        if $bag.defined && $bag ~~ Hash {
-            for $bag.kv -> $k, $v { %.state{$k} = $v; ++$ok-vars }
-        }
-        else {
-            # 批量失败（某个值依赖恢复不回来的东西）就逐个来：
-            # 能救几个是几个，救不回的进 failed 列表。
-            for @pairs -> $p {
-                my $v;
-                {
-                    CATCH { default { } }
-                    $v = self!eval-in-session("no worries; do \{ $pre \n { $p[1].subst($pkg, '', :g) } }");
-                }
-                if $v.defined || $p[1] eq 'Any' {
-                    %.state{$p[0]} = $v;
-                    ++$ok-vars;
-                }
-                else {
-                    %.state{$p[0]} = Any;
-                    @failed.push($p[0]);
-                }
+    # 数据记录：只按白名单重建（Rakuish::Snapshot::decode），不执行任何文本。
+    # 一条坏记录不影响其它变量：逐条 try，失败的进 failed（ADR-0022 §12）。
+    # v3 起 `data` 是内嵌结构 `%( 'v' => 编码结果 )`，直接解；v2 底稿里
+    # 它是 JSON 字符串，仍要先 `from-json` 一次（旧快照要能读）。
+    for @data -> $d {
+        my Str $k = $d[0];
+        my $raw = $d[1];
+        my $v;
+        my Bool $ok2 = False;
+        my Bool $v3 = False;
+        if $raw ~~ Hash { $v3 = $raw{'v'}:exists }
+        if $v3 {
+            try {
+                $v = Rakuish::Snapshot::decode($raw{'v'});
+                $ok2 = True;
             }
         }
+        elsif $raw ~~ Str && $raw.chars {
+            try {
+                $v = Rakuish::Snapshot::decode(from-json($raw));
+                $ok2 = True;
+            }
+        }
+        if $ok2 {
+            %.state{$k} = $v;
+            ++$ok-vars;
+        }
+        else {
+            %.state{$k} = Any;
+            @failed.push($k);
+        }
     }
+
+    # frozen 记录：看 thaw 注册了没有。恢复时重放的声明里若有 `use`，
+    # 模块自己的 register 会在上面那次 EVAL 里生效；rc 里的注册晚于此，
+    # 所以拿不到 thaw 的先记成 pending，等 rc 跑完再试（ADR-0022 §11）。
+    for @frozen -> $f {
+        my Str $k    = $f[0];
+        my Str $type = $f[1];
+        my Str $json = $f[2];
+        my Bool $thawed = False;
+        my $v;
+        if $json.chars && Rakuish::Snapshot::thawable($type) {
+            try {
+                $v = Rakuish::Snapshot::thaw($type, from-json($json));
+                $thawed = True;
+            }
+        }
+        if $thawed {
+            %.state{$k} = $v;
+            ++$ok-vars;
+        }
+        else {
+            # 变量先占位成 Any：后面任何一格引用它都不至于 Undeclared。
+            %.state{$k} = Any;
+            @failed.push($k);
+            %.pending-thaw{$k} = %( type => $type, data => $json );
+        }
+    }
+
+    # 旧版底稿（v1 / v2）恢复成功后立刻重写为当前版本：
+    #   · v1 没有增量日志的概念，load 对 v1 原样返回、不回放；若不升级，
+    #     之后追加的 `.jsonl` 会在下次 load 因版本早退被丢掉；
+    #   · v2 的 `data` 是 JSON 字符串，重写成 v3 的内嵌结构后，
+    #     下次恢复不必再逐条 `from-json`。
+    self.save-snapshot(:force)
+        if ((%snap{'snapshot-version'} // 0).Int < Rakuish::Snapshot::snapshot-version());
 
     $.index = 0;
     %.restored-info = %(
@@ -138,6 +227,44 @@ method restore-snapshot(%snap --> Hash) {
 }
 
 method restored(--> Hash) { %.restored-info }
+
+# 重试还没解冻的变量（ADR-0022 §11）。恢复发生在 rc 之前，而 rc 正是
+# 注册 thaw 的地方，所以第一次恢复时多半拿不到 thaw —— 这个方法是
+# 「注册之后补一次」。返回本次新救回来的个数。
+#
+# 每次调用都遍历全部 pending：数量等于「快照里 frozen 且当前无 thaw 的变量」，
+# 正常是个位数；反复失败也不会写盘，只更新摘要。
+method thaw-pending(--> Int) {
+    return 0 unless %.pending-thaw.elems;
+    my Int $n = 0;
+    my @restored;
+    for %.pending-thaw.keys.sort -> $k {
+        my %p = %.pending-thaw{$k};
+        my Str $type = (%p<type> // '').Str;
+        my Str $json = (%p<data> // '').Str;
+        next unless $type.chars && $json.chars;
+        next unless Rakuish::Snapshot::thawable($type);
+        my Bool $ok = False;
+        my $v;
+        try {
+            $v = Rakuish::Snapshot::thaw($type, from-json($json));
+            $ok = True;
+        }
+        next unless $ok;
+        %.state{$k} = $v;
+        %.pending-thaw{$k}:delete;
+        @restored.push($k);
+        ++$n;
+    }
+    if $n && %.restored-info.elems {
+        %.restored-info<vars> = (%.restored-info<vars> // 0).Int + $n;
+        my %done = @restored.map({ $_ => True });
+        my @left = (%.restored-info<failed> // []).List.grep({ !%done{$_} });
+        %.restored-info<failed> = @left.List;
+        @.restore-failed = @left.List;
+    }
+    $n;
+}
 
 # ── store：跨会话变量库（0.139.0 / V-343，评审 P2.6）────────────────────
 # IPython 的 `%store`：点名保存几个变量，换个会话 `store -r` 拿回来。
@@ -358,9 +485,17 @@ method !cmd-store(Str $raw --> Result) {
             next;
         }
         my Str $key = @cand.head;
-        my %c = Rakuish::Snapshot::classify(%.state{$key}, :max($max));
+        # store 的文件格式与读回路径仍是 `.raku`（V-343），所以显式要回
+        # 旧形态；快照的默认形态已是白名单数据（ADR-0022 §12）。
+        my %c = Rakuish::Snapshot::classify(%.state{$key}, :max($max), :with-raku);
         if (%c<kind> // '').Str eq 'invalid' {
             @err.push("{$key} 不能保存: {(%c<reason> // '不可序列化').Str}");
+            next;
+        }
+        if (%c<kind> // '').Str eq 'frozen' {
+            # store 的文件格式只有 `.raku` 一种载荷；frozen 数据没处放。
+            # 与其写一个空条目，不如让用户知道「快照会自动存它」。
+            @err.push("{$key} 是注册了 freeze/thaw 的类型，store 暂不支持（快照会保存它）");
             next;
         }
         my Str $type = (%c<type> // 'Any').Str;

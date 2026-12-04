@@ -420,10 +420,13 @@ sub serve-engine(--> Nil) is export {
                             prompt => '',
                             config => $session.config,
                             cwd => $session.sys.cwd.Str,
-                            index => $session.index );
+                            index => $session.index,
+                            |($session.restored.elems ?? %( restored => $session.restored ) !! %()) );
                 }
                 else {
                     my %h = $session.run-rc($src, :label($path));
+                    # run-rc 里会重试 pending thaw（注册 thaw 多半就写在 rc 里）。
+                    # 恢复摘要因此可能变了，随 rc 回传给父进程，重启提示才准。
                     emit %( seq => $*SEQ, event => 'rc',
                             ok => ?(%h<failed> == 0),
                             out => %h<out>, err => %h<err>,
@@ -431,7 +434,8 @@ sub serve-engine(--> Nil) is export {
                             prompt => $session.render-prompt,
                             config => $session.config,
                             cwd => $session.sys.cwd.Str,
-                            index => $session.index );
+                            index => $session.index,
+                            |($session.restored.elems ?? %( restored => $session.restored ) !! %()) );
                 }
             }
             when 'restore' {
@@ -447,6 +451,9 @@ sub serve-engine(--> Nil) is export {
                         index => $session.index, |%r );
             }
             when 'quit' {
+                # 优雅退出时把增量日志折叠进底稿：下次启动只读一份完整快照，
+                # 崩溃退出则主要靠 `.jsonl` 回放（ADR-0022 §7）。
+                $session.save-snapshot(:force);
                 last;
             }
             default {

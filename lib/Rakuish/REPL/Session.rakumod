@@ -308,9 +308,15 @@ has Int $.prelude-decls is rw = 0;
 # 快照只存**声明 + 纯值**：语句格不重放（`write` / `! rm` 幂等性不成立）。
 has Str  $.snapshot-path is rw = '';
 has Bool $.snapshot-on   is rw = True;
+# 自上次折叠以来追加了多少行增量（写盘策略的内部记账，公开只为
+# 让持久化层能经访问器读写 —— role 不碰类私有属性，ADR-0060 §3.2）。
+has Int  $.snapshot-delta-count is rw = 0;
 has Str  $.store-path is rw = '';  # 空串 = 走 Rakuish::Store::store-path
 has      %.restored-info;        # 最近一次恢复的摘要（对外方法 restored 读它）
 has      @.restore-failed;      # 恢复失败的变量名
+# 恢复了「有数据但当前还没注册 thaw」的变量（ADR-0022 §11）：等 rc / `use`
+# 把 thaw 注册进来之后由 thaw-pending 重试，成功就从失败列表里摘掉。
+has      %.pending-thaw;
 has @!pending;                  # 多行续行缓冲
 has @.out is rw;                      # 成功结果历史；Out[1] 是第一个成功格
 # 0.115.0 / V-307：格记录（cell record）。与 @.out / @!history 的区别是
@@ -1171,11 +1177,16 @@ method !eval-raku(Str $src --> Result) {
     $reach-src ~= "\n" ~ @kept-src.join("\n") if @kept-src.elems;
     my $reach = prelude-tokens($reach-src);
     my Int $alias-count = 0;
+    # ADR-0022 §10：本格**可能改动**的变量（能拿到别名的就是会被
+    # 注入到格里的），增量快照只写这几个 key。间接改动（闭包里改 @a）不在
+    # 这里 —— 见文档里写明的崩溃窗口。
+    my @touched;
     for %!state.keys.sort -> $name {
         next unless $reach{$name};
         my Str $alias = self!state-alias($name);
         next unless $alias.chars;
         @prelude.push($alias);
+        @touched.push($name);
         $alias-count++;
     }
     $!prelude-aliases = $alias-count;
@@ -1337,7 +1348,21 @@ method !eval-raku(Str $src --> Result) {
         $!index = $!index + 1 unless %decl<key>;
         # 0.84.0 / ADR-0022：成功格之后落一次快照。只在**成功**时写 ——
         # 失败格没有改变可持久状态，写了反而会把上一份好快照冲掉。
-        self.save-snapshot;
+        # 只写本格点名的变量与（若变了）声明；原子底稿由折叠负责。
+        #
+        # ADR-0022 §11：恢复时没注册 thaw 的变量先 pending。rc 不一定存在，
+        # 注册也可能来自本格 `use` 的模块，所以每格收尾再补一次；但用户
+        # 已经给它赋了新值（不再是 Any）就尊重用户、放弃解冻。
+        if %.pending-thaw.elems {
+            for %.pending-thaw.keys -> $k {
+                %.pending-thaw{$k}:delete if %.state{$k}.defined;
+            }
+            self.thaw-pending;
+        }
+        self.save-snapshot(
+            :names(@touched),
+            :decls-changed(?(@uses.elems || %decl<key> || @mixed-decls.elems)),
+        );
         # 耗时由入口 note-timing() 统一记录（覆盖 shell / ! / Raku 三类格），
         # 这里不再重复推入，否则 perf 报表会出现双倍条目。
     }
@@ -1464,6 +1489,9 @@ method run-rc(Str $src, Str :$label = 'rc' --> Hash) {
             next;
         }
         $pending = False;
+        # 恢复早于 rc，而 rc 是注册 freeze/thaw 的地方：每完成一格就补一次
+        # 解冻，让同一份 rc 里后面的行能用上刚救回来的变量（ADR-0022 §11）。
+        self.thaw-pending;
         @out.push($r.out.chomp) if $r.out.chars;
         if !$r.ok && $r.op ne 'skip' && $r.err.chars {
             $failed++;

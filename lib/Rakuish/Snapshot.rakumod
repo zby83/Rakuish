@@ -8,13 +8,17 @@ unit module Rakuish::Snapshot;
 # 「把已有的两个容器（%STATE 与 @decls）写出去」。
 #
 # 边界（ADR-0022 §2，实测得出）：
-#   · 纯值 → 存 `.raku`，恢复时 `EVAL` 回来；14/14 常见类型往返成功，
-#     含用户类实例（前提是同一次快照里带着类定义）；
+#   · 纯值（Bool / Int / Num / Rat / Str / DateTime / Date / IO::Path /
+#     Version / Array / List / Hash）→ 存**自描述的数据**（`kind=data`），
+#     恢复时按白名单构造，绝不 `EVAL` 快照文本（ADR-0022 §12）；
+#     用户类实例不在白名单里 —— 要跨会话就注册 freeze/thaw（§11）；
 #   · 资源（连接 / 句柄 / 进程 / 锁）→ **标记失效**，不存 `.raku`。
 #     它们能「恢复成功」但语义是全新的（`DB::SQLite.new(...)` 重连空库），
 #     比起崩溃，静默的错误状态更难查；
 #   · 闭包 / Code → 标记失效（`.raku` 只能给出 `<anon>` 之类，无反序列化）；
-#   · 超大值 → 标记失效（避免每格写一个几十 MB 的 JSON）。
+#   · 超大值 → 标记失效（避免每格写一个几十 MB 的 JSON）；
+#   · 注册过 freeze/thaw 的类型 → 存 freeze 产出的 JSON 数据，恢复时用
+#     thaw 重建（资源类可以借此救回，ADR-0022 §11）。
 #
 # 本模块**不碰 REPL 状态**：只吃 Hash / List，产出 Hash。副作用只有落盘。
 
@@ -81,13 +85,224 @@ our sub max-total-chars(--> Int) {
     $n;
 }
 
+# ── 用户自定义 freeze / thaw（ADR-0022 §11）──────────────────────
+#
+# 资源（连接 / 句柄）不能靠 `.raku` 重建，但**可以**由用户告诉快照
+# 「怎么把它的身份写成数据、怎么从数据重建」。这就是 Storable 的
+# `STORABLE_freeze` / `STORABLE_thaw` 的等价物：
+#
+#   Rakuish::Snapshot.register('DB::SQLite',
+#       freeze => -> $db { %( file => $db.filename ) },
+#       thaw   => -> %d { DB::SQLite.new(filename => %d<file>) },
+#   );
+#
+# 约定：freeze 的返回值必须能被 JSON 序列化（Hash / Array / 标量），
+# 因为它会原样进快照文件。注册后该类型的实例不再走 `.raku` 分支。
+our %FREEZE;
+our %THAW;
+
+our sub register(Str $type, :&freeze!, :&thaw! --> Nil) {
+    %FREEZE{$type} = &freeze;
+    %THAW{$type}   = &thaw;
+    Nil
+}
+
+our sub unregister(Str $type --> Nil) {
+    %FREEZE{$type}:delete;
+    %THAW{$type}:delete;
+    Nil
+}
+
+# 已注册 thaw 的类型名（按字典序），方便 `repl` / 文档展示。
+our sub registered(--> List) { %THAW.keys.sort.List }
+
+our sub thawable(Str $type --> Bool) { %THAW{$type}:exists }
+
+# 用注册的 thaw 重建。调用方负责先 from-json。
+our sub thaw(Str $type, $data) {
+    my &t = %THAW{$type};
+    t($data)
+}
+
 # 快照格式版本：结构性变更（字段增删/语义变化）才 +1。
-our sub snapshot-version(--> Int) { 1 }
+# 2 = 增量格式：底稿之外还有一份 `.jsonl` 增量日志（见 delta-path / save-delta）。
+# 3 = `data` 从 JSON 字符串改成**内嵌结构** `%( 'v' => 编码结果 )`：
+#     恢复时省掉每个值的第二次 `from-json`（ADR-0022 §12）。
+#     仍兼容读 v1 / v2（v2 的 `data` 是字符串，restore 时按 Str 分支解析）。
+our sub snapshot-version(--> Int) { 3 }
+
+# 增量日志多久折叠回底稿一次。数字越小文件越干净、每格写盘越频繁；
+# 0 / 非法值回落到默认（与其它上限同一条「写错不能变成关掉保护」）。
+our constant DEFAULT-COMPACT-EVERY = 64;
+
+our sub compact-every(--> Int) {
+    my Str $raw = (%*ENV<RAKUISH_SNAPSHOT_COMPACT_EVERY> // '').Str.trim;
+    return DEFAULT-COMPACT-EVERY unless $raw.chars;
+    my $n = try { $raw.Int };
+    ($n.defined && $n > 0) ?? $n !! DEFAULT-COMPACT-EVERY;
+}
+
+# 增量日志路径：`session-xxx.json` → `session-xxx.json.jsonl`。
+# 用独立文件而不是改写底稿，是为了让每格只追加一行、不重写整份 JSON。
+our sub delta-path(IO::Path $path --> IO::Path) {
+    $path.parent.add($path.basename ~ '.jsonl');
+}
+
+# ── 数据格式：白名单编码（ADR-0022 §12）─────────────────────────
+#
+# 值不再以 `.raku` 文本保存、恢复时 `EVAL` —— 那等于让快照文件拥有执行
+# 代码的能力。这里改成**自描述的数据**：只认白名单里的类型，恢复时用
+# 构造器重建，绝不求值。
+#
+# 编码规则（JSON 原生 + `@t` / `@v` 标签）：
+#   Bool / Int / Str        → JSON 原生标量
+#   Num                     → @t=Num，@v 是 `.Str`（Inf / NaN 也能过）
+#   Rat                     → @t=Rat，@v 是 "分子/分母"
+#   DateTime / Date         → @t=类型名，@v 是 ISO 文本
+#   IO::Path / Version      → @t=类型名，@v 是 `.Str`
+#   Array                   → JSON 数组（元素递归编码）
+#   List                    → @t=List，@v 是数组
+#   Hash（全 Str 键、无 @t）→ JSON 对象
+#   Hash（含 @t 键）        → @t=Hash，@v 是 [键, 值] 对偶列表
+#   未定义值                → @t=Any
+# 其它类型 / 循环引用 / 嵌套过深 → 抛异常，由 classify 标成 invalid。
+my constant MAX-DEPTH = 100;
+
+my sub encode-value($v, Int $depth, %seen) {
+    die "嵌套过深（>{MAX-DEPTH} 层）" if $depth > MAX-DEPTH;
+    return %( '@t' => 'Any' ) unless $v.defined;
+
+    # Bool 先判：它是独立类型，且 JSON 有原生布尔。
+    return $v.Bool if $v ~~ Bool;
+    return $v.Int  if $v ~~ Int;
+    if $v ~~ Num { return %( '@t' => 'Num', '@v' => $v.Str ) }
+    if $v ~~ Rat {
+        return %( '@t' => 'Rat', '@v' => "{$v.numerator}/{$v.denominator}" );
+    }
+    return $v.Str if $v ~~ Str;
+
+    if $v ~~ DateTime { return %( '@t' => 'DateTime', '@v' => $v.Str ) }
+    if $v ~~ Date     { return %( '@t' => 'Date',     '@v' => $v.Str ) }
+    if $v ~~ IO::Path { return %( '@t' => 'IO::Path', '@v' => $v.Str ) }
+    if $v ~~ Version  { return %( '@t' => 'Version',  '@v' => $v.Str ) }
+
+    my Str $type = $v.WHAT.^name;
+    my Bool $container = ($v ~~ Array) || ($v ~~ List) || ($v ~~ Hash);
+    my Str $id = $container ?? (~$v.WHICH) !! '';
+    if $container {
+        die "循环引用（{$type}）" if %seen{$id};
+        %seen{$id} = True;
+    }
+
+    my $out;
+    if $v ~~ Array {
+        $out = [ $v.map({ encode-value($_, $depth + 1, %seen) }).List ];
+    }
+    elsif $v ~~ List {
+        $out = %( '@t' => 'List',
+                  '@v' => [ $v.map({ encode-value($_, $depth + 1, %seen) }).List ] );
+    }
+    elsif $v ~~ Hash {
+        my @keys = $v.keys.map({ $_.Str });
+        if !@keys.elems || !@keys.first({ $_ eq '@t' }) {
+            my %h;
+            for $v.kv -> $k, $val {
+                %h{$k.Str} = encode-value($val, $depth + 1, %seen);
+            }
+            $out = %h;
+        }
+        else {
+            # 键里出现 `@t` 会和标签撞名，改用显式对偶列表。
+            $out = %( '@t' => 'Hash',
+                      '@v' => [ @keys.sort.map({
+                          [ $_, encode-value($v{$_}, $depth + 1, %seen) ]
+                      }).List ] );
+        }
+    }
+    else {
+        die "类型 {$type} 不在快照白名单（可用 freeze/thaw 注册）";
+    }
+    %seen{$id}:delete if $container;
+    $out;
+}
+
+# 把 encode-value 的产物还原成值。只做构造，不做求值。
+# 未知标签 / 坏数据抛异常，由调用方决定是否记入失败列表。
+our sub decode($node) {
+    if $node ~~ Hash {
+        if $node{'@t'}:exists {
+            my Str $t = ($node{'@t'} // '').Str;
+            my $v = $node{'@v'};
+            return Any      if $t eq 'Any';
+            return ($v // '0').Str.Num if $t eq 'Num';
+            if $t eq 'Rat' {
+                my ($n, $d) = ($v // '0/1').Str.split('/');
+                my Int $dn = (($d // '1').Str.Int) || 1;
+                return Rat.new((($n // '0').Str.Int), $dn);
+            }
+            return DateTime.new(($v // '').Str) if $t eq 'DateTime';
+            return Date.new(($v // '').Str)     if $t eq 'Date';
+            return ($v // '').Str.IO            if $t eq 'IO::Path';
+            return Version.new(($v // '').Str)  if $t eq 'Version';
+            return ($v // []).List.map({ decode($_) }).List if $t eq 'List';
+            if $t eq 'Hash' {
+                my %h;
+                for ($v // []).List -> $pair {
+                    my $k = decode($pair[0]);
+                    %h{$k.Str} = decode($pair[1]);
+                }
+                return %h;
+            }
+            die "快照里有未知类型标签 {$t}";
+        }
+        my %h;
+        for $node.kv -> $k, $val { %h{$k} = decode($val) }
+        return %h;
+    }
+    return $node.map({ decode($_) }).Array if $node ~~ Array;
+    $node;
+}
+
+# 估算编码结果序列化成 JSON 后的字符数（总预算用）。v3 的 `data` 已是
+# 结构而不是字符串，不能再 `.chars`；这里递归累加，避免为了计数又做一次
+# `to-json`（那正是 v3 想省掉的开销）。只是估算，不要求与实际 JSON 字节级相等。
+my sub data-chars($node --> Int) {
+    if $node ~~ Str {
+        # 引号 + 可能的转义，粗略按 +2 计。
+        return $node.chars + 2;
+    }
+    if $node ~~ Bool {
+        return $node ?? 4 !! 5;
+    }
+    if $node ~~ Numeric {
+        return $node.Str.chars;
+    }
+    return 4 unless $node.defined;      # null
+    if $node ~~ Hash {
+        my Int $n = 2;                  # { }
+        for $node.kv -> $k, $v {
+            $n += $k.Str.chars + 2 + 1 + data-chars($v) + 1;   # "key":v,
+        }
+        return $n;
+    }
+    if $node ~~ Positional {
+        my Int $n = 2;                  # [ ]
+        for $node.list -> $v { $n += data-chars($v) + 1 }
+        return $n;
+    }
+    $node.Str.chars;
+}
 
 # 判定一个值能不能进快照。
-# 返回 %( kind => 'nil' | 'value' | 'invalid', raku => Str, type => Str, reason => Str )
+# 返回 %( kind => 'nil' | 'data' | 'value' | 'frozen' | 'invalid',
+#        raku => Str, data => Str|Hash, type => Str, reason => Str )
+# `data` 的形态随 kind 不同：frozen 是 freeze 产物的 JSON 字符串；
+# data（v3 起）是 `%( 'v' => 编码结果 )` 的内嵌结构。
 # `:max` 是单值字符上限，0 = 不限制（由 capture 统一传，classify 本身不读环境）。
-our sub classify($v, Int :$max = DEFAULT-MAX-VALUE-CHARS --> Hash) {
+# `:with-raku` 保留旧的 `.raku` 文本形态（store 的载荷仍是 `.raku`），
+# 快照走默认的数据形态。
+our sub classify($v, Int :$max = DEFAULT-MAX-VALUE-CHARS,
+                 Bool :$with-raku = False --> Hash) {
     return %( kind => 'nil', raku => 'Any', type => 'Any', reason => '' )
         unless $v.defined;
 
@@ -98,25 +313,85 @@ our sub classify($v, Int :$max = DEFAULT-MAX-VALUE-CHARS --> Hash) {
         return %( kind => 'invalid', raku => '', type => $type,
                  reason => 'closure（代码对象无法反序列化）' );
     }
+    # 用户注册的 freeze 优先于资源判定：资源正是最需要它的一类
+    # （连接不能靠 `.raku` 重建，但用户知道怎么从数据重连）。ADR-0022 §11。
+    if %FREEZE{$type}:exists {
+        my %f;
+        {
+            CATCH { default {
+                %f = %( kind => 'invalid', raku => '', type => $type,
+                        reason => "freeze 失败：{.message}" );
+            } }
+            my Str $json = to-json(%FREEZE{$type}($v), :!pretty);
+            if $max > 0 && $json.chars > $max {
+                %f = %( kind => 'invalid', raku => '', type => $type,
+                        reason => "值过大（{ $json.chars } 字符 > {$max}）" );
+            }
+            else {
+                %f = %( kind => 'frozen', raku => '', type => $type,
+                        data => $json, reason => '' );
+            }
+        }
+        return %f;
+    }
     if resource-type($type) {
         return %( kind => 'invalid', raku => '', type => $type,
                  reason => 'resource（连接/句柄/进程/锁，重建出来的是新对象）' );
     }
 
-    my $repr = try { $v.raku };
-    unless $repr.defined && $repr ~~ Str {
-        return %( kind => 'invalid', raku => '', type => $type,
-                 reason => '.raku 不可用' );
+    # store 的载荷仍是 `.raku`（它的文件格式与读回路径没变）。
+    if $with-raku {
+        my $repr = try { $v.raku };
+        unless $repr.defined && $repr ~~ Str {
+            return %( kind => 'invalid', raku => '', type => $type,
+                     reason => '.raku 不可用' );
+        }
+        if opaque-repr($repr) {
+            return %( kind => 'invalid', raku => '', type => $type,
+                     reason => '`.raku` 没有可重建的表示' );
+        }
+        if $max > 0 && $repr.chars > $max {
+            return %( kind => 'invalid', raku => '', type => $type,
+                     reason => "值过大（{ $repr.chars } 字符 > {$max}）" );
+        }
+        return %( kind => 'value', raku => $repr.Str, type => $type, reason => '' );
     }
-    if opaque-repr($repr) {
-        return %( kind => 'invalid', raku => '', type => $type,
-                 reason => '`.raku` 没有可重建的表示' );
+
+    my %d;
+    {
+        CATCH { default {
+            %d = %( kind => 'invalid', raku => '', type => $type,
+                    reason => "不可还原：{.message}" );
+        } }
+        # v3：`data` 直接放编码结果，恢复时不必再 `from-json` 一次。
+        # 外面包一层 `{'v':…}` 是必须的：顶层是 Str 值时编码结果本身就是
+        # 一个裸 Str，无法和 v2 的「JSON 字符串」区分。
+        my $enc = encode-value($v, 0, %());
+        my Int $chars = data-chars($enc);
+        if $max > 0 && $chars > $max {
+            %d = %( kind => 'invalid', raku => '', type => $type,
+                    reason => "值过大（{$chars} 字符 > {$max}）" );
+        }
+        else {
+            %d = %( kind => 'data', raku => '', type => $type,
+                    data => %( 'v' => $enc ), reason => '' );
+        }
     }
-    if $max > 0 && $repr.chars > $max {
-        return %( kind => 'invalid', raku => '', type => $type,
-                 reason => "值过大（{ $repr.chars } 字符 > {$max}）" );
+    %d;
+}
+
+# 一条快照记录占用的字符数（总预算按这个算）。frozen 记的是 JSON 文本；
+# v3 的 data 是结构，v2 的 data 是字符串，两种都要能算（升级读旧底稿时）。
+my sub record-chars(%c --> Int) {
+    given (%c<kind> // '').Str {
+        when 'value'  { (%c<raku> // '').Str.chars }
+        when 'data'   {
+            my $d = %c<data>;
+            ($d ~~ Str) ?? $d.chars !! data-chars($d);
+        }
+        when 'frozen' { (%c<data> // '').Str.chars }
+        default       { 0 }
     }
-    %( kind => 'value', raku => $repr.Str, type => $type, reason => '' );
 }
 
 # 捕获一份快照。`@decls` 是 Session 的纯声明缓存（key / src / name / is-type）。
@@ -136,14 +411,14 @@ our sub capture(%state, @decls,
         }
         else {
             %c = classify(%state{$k}, :$max);
-            if %c<kind> eq 'value' && $total-max > 0
-               && $used + %c<raku>.chars > $total-max {
+            if %c<kind> (elem) <value frozen data> && $total-max > 0
+               && $used + record-chars(%c) > $total-max {
                 $overflow = True;
                 %c = %( kind => 'invalid', raku => '', type => %c<type>,
                          reason => "快照总量超限（> {$total-max} 字符），本变量未保存" );
             }
-            elsif %c<kind> eq 'value' {
-                $used += %c<raku>.chars;
+            elsif %c<kind> (elem) <value frozen data> {
+                $used += record-chars(%c);
             }
         }
         %values{$k} = %c;
@@ -164,6 +439,40 @@ our sub capture(%state, @decls,
         state   => %values,
         invalid => @invalid.List,
     );
+}
+
+# 只捕获点名的变量（增量写用）。语义与 capture 的单值 / 总预算一致：
+# 一格只可能改动它点名的变量，其余变量的旧记录留在底稿里。
+our sub capture-keys(%state, @keys,
+                     Int :$max = max-value-chars(),
+                     Int :$total-max = max-total-chars() --> Hash) {
+    my %values;
+    my @invalid;
+    my Int $used = 0;
+    my Bool $overflow = False;
+    for @keys.unique.sort -> $k {
+        next unless %state{$k}:exists;
+        my %c;
+        if $overflow {
+            %c = %( kind => 'invalid', raku => '', type => '',
+                     reason => "快照总量超限（> {$total-max} 字符），本变量未保存" );
+        }
+        else {
+            %c = classify(%state{$k}, :$max);
+            if %c<kind> (elem) <value frozen data> && $total-max > 0
+               && $used + record-chars(%c) > $total-max {
+                $overflow = True;
+                %c = %( kind => 'invalid', raku => '', type => %c<type>,
+                         reason => "快照总量超限（> {$total-max} 字符），本变量未保存" );
+            }
+            elsif %c<kind> (elem) <value frozen data> {
+                $used += record-chars(%c);
+            }
+        }
+        %values{$k} = %c;
+        @invalid.push($k) if %c<kind> eq 'invalid';
+    }
+    %( state => %values, invalid => @invalid.List );
 }
 
 # 原子落盘：先写 `.tmp` 再 rename。Windows 上 rename 覆盖已存在文件会失败，
@@ -204,14 +513,71 @@ our sub save(%snap, IO::Path $path --> Bool) {
     $moved;
 }
 
+# 增量落盘：一行一个 JSON 记录，追加到 `.jsonl`。不重写底稿，所以
+# 「每格成功都写一次快照」从「重写整份 state」降成「追加几行」。
+# 合并语义是**后写覆盖**：按时间顺序回放，最终值一定是最新一次记录。
+our sub save-delta(%entry, IO::Path $path --> Bool) {
+    my IO::Path $dp = delta-path($path);
+    my $parent = $dp.parent;
+    try { $parent.mkdir unless $parent.e };
+    my Bool $ok = True;
+    {
+        CATCH { default { $ok = False } }
+        $dp.spurt(to-json(%entry, :!pretty) ~ "\n", :append, :enc<utf-8>);
+    }
+    $ok;
+}
+
+# 折叠：把内存里的完整快照写成新底稿，再删掉增量日志。
+# 顺序必须是「先写底稿，后删日志」：中途崩了，日志还在、底稿是新的，
+# 回放旧日志只会得到同样的值（日志只向后追加，不会把新值改回旧值）。
+our sub compact(%snap, IO::Path $path --> Bool) {
+    return False unless save(%snap, $path);
+    my IO::Path $dp = delta-path($path);
+    try { $dp.unlink if $dp.e };
+    True;
+}
+
 # 读快照。任何异常都返回空 Hash —— 启动流程不该被一个坏文件挡住。
+# v1（只有底稿）原样返回；v2 / v3（含未来兼容的中间版本）回放增量日志。
 our sub load(IO::Path $path --> Hash) {
     return %() unless $path.e;
     my $text = try { $path.slurp(:enc<utf-8>) };
     return %() unless $text.defined && $text ~~ Str && $text.chars;
     my $h = try { from-json($text) };
     return %() unless $h.defined && $h ~~ Hash;
-    # 只接受本格式版本：以后改结构时旧文件直接当没有，而不是猜字段。
-    return %() unless ($h{'snapshot-version'} // 0).Int == snapshot-version();
-    $h;
+    my Int $ver = ($h{'snapshot-version'} // 0).Int;
+    return %() unless $ver == 1 || ($ver >= 2 && $ver <= snapshot-version());
+    return $h if $ver == 1;
+    replay-deltas($h.Hash, $path);
+}
+
+# 回放增量日志。坏行直接跳过：一行写坏不该让整份快照作废。
+my sub replay-deltas(%base is copy, IO::Path $path --> Hash) {
+    my IO::Path $dp = delta-path($path);
+    return %base unless $dp.e;
+    my $text = try { $dp.slurp(:enc<utf-8>) };
+    return %base unless $text.defined && $text ~~ Str && $text.chars;
+
+    %base<state> //= %{};
+    for $text.lines -> $line {
+        next unless $line.trim.chars;
+        my $e = try { from-json($line) };
+        next unless $e.defined && $e ~~ Hash;
+        if $e<state>.defined && $e<state> ~~ Hash {
+            for $e<state>.kv -> $k, %c {
+                %base<state>{$k} = %c.Hash;
+            }
+        }
+        %base<decls> = $e<decls>.List if $e<decls>:exists;
+        %base{'saved-at'} = ($e{'saved-at'} // '').Str
+            if ($e{'saved-at'} // '').Str.chars;
+    }
+    # invalid 是派生字段：以合并后的 state 为准，别让旧列表说三道四。
+    my @invalid;
+    for %base<state>.kv -> $k, %c {
+        @invalid.push($k) if (%c<kind> // '').Str eq 'invalid';
+    }
+    %base<invalid> = @invalid.sort.List;
+    %base;
 }

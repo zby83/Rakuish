@@ -700,7 +700,12 @@ class Client is export {
 
     # 启动文件：读与路径解析在父进程，执行在引擎（它才持有 %STATE / alias）。
     method run-rc(Str $path --> Hash) {
-        self.request(%( cmd => 'rc', path => $path ));
+        my %h = self.request(%( cmd => 'rc', path => $path ));
+        # rc 里注册 freeze/thaw 后，引擎会补做 pending thaw，恢复摘要随之
+        # 变化。这里接住它，Proxy 后面读 `restored` 才是最新的（ADR-0022 §11）。
+        %!restored = %h<restored>.Hash
+            if %h<restored>:exists && %h<restored> ~~ Hash && %h<restored>.elems;
+        %h;
     }
 
     method complete(Str $line, Int $pos --> List) {

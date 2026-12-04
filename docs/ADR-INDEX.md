@@ -31,7 +31,7 @@
 | [0019](ADR-0019-local-full-privilege-shell.md) | 放弃 Agent 线，做全权限本地 shell | 0.81.0 | **Accepted** | 删 Agent / Sandbox / 协议；Raku 源码直接 EVAL、`!` 直接起进程；**不设权限闸门**；审计保留 |
 | [0020](ADR-0020-policy-slim.md) | Policy 只留有执行点的字段 | 0.82.0 | **Accepted** | 7 → 3（profile / allow-source / root）；删 allow-exec / read-only / allow-ops / limits —— 无执行点的声明就是牌子 |
 | [0021](ADR-0021-eval-worker.md) | 求值引擎住子进程 | 0.83.0 | **Accepted** | 交互式 REPL 的 `EVAL` 在 `raku` 子进程里；`exit` / 段错误 / 死循环只带走引擎，父进程重启并如实告知状态丢失；`! --tty` 交回父进程 |
-| [0022](ADR-0022-session-snapshot.md) | 会话快照：声明与纯值跨崩溃存活 | 0.84.0 | **Accepted** | 每成功格写 `%!state` + `@!decls`；崩溃重启重放声明与纯值；**语句格不重放**（副作用不幂等）；资源/闭包/超大值明确标失效 |
+| [0022](ADR-0022-session-snapshot.md) | 会话快照：声明与纯值跨崩溃存活 | 0.84.0 | **Accepted** | 每成功格写 `%!state` + `@!decls`；崩溃重启重放声明与纯值（值按白名单数据重建，不 EVAL 快照文本）；**语句格不重放**（副作用不幂等）；资源/闭包/白名单外类型/超大值明确标失效 |
 | [0023](ADR-0023-interrupt.md) | 求值期间的 Ctrl-C | 0.85.0 | **Accepted** | `Eval::Client` 在等响应时接管 SIGINT、主动 kill 引擎；归因为 `op=interrupted` / `code=130`（不是「引擎崩溃」）；清掉行编辑器的 `take-interrupt` 以免吞掉下一格 |
 | [0024](ADR-0024-exec-stream.md) | `!` 的流式输出与超时选项 | 0.90.0 | **Accepted** | 终端里 `! cmd` 边跑边出（引擎发 chunk 帧、父进程打印）；`--capture` / `--timeout-ms` / `--no-timeout`；`Result.streamed` 保证不重放 |
 | [0025](ADR-0025-startup-layer.md) | 启动文件 / 可编程 prompt / `set -o` | 0.90.0 | **Accepted** | `~/.rakuish/rc.raku` 在引擎里逐格执行且不占 `Out[n]`；`repl.prompt = -> {...}` 每格求值；5 个有执行点的选项（errexit / histexpand / noglob / noexpand / xtrace） |

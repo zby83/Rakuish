@@ -88,7 +88,7 @@ method read($p, Str :$enc = 'utf-8', Bool :$bin = False,
         X::Rakuish::Limit.new(
             :detail("读取超限: {$sz} > {$cap} 字节 ({$f.Str})；"
                     ~ "大文件请用 read-lines(:head/:tail) 或 head -n / tail -n，"
-                    ~ "或 stream('路径') 惰性记录流；"
+                    ~ "或 stream('路径'.IO) 惰性记录流；"
                     ~ "确实要整份读就 read(..., :max-bytes(N)) 显式抬高上限")
         ).throw;
     }
@@ -117,7 +117,7 @@ method read($p, Str :$enc = 'utf-8', Bool :$bin = False,
             X::Rakuish::Limit.new(
                 :detail("读取超限: 文件在检查后增长（已读到 {$got.elems} > {$cap} 字节）({$f.Str})；"
                         ~ "大文件请用 read-lines(:head/:tail) 或 head -n / tail -n，"
-                        ~ "或 stream('路径') 惰性记录流；"
+                        ~ "或 stream('路径'.IO) 惰性记录流；"
                         ~ "确实要整份读就 read(..., :max-bytes(N)) 显式抬高上限")
             ).throw;
         }

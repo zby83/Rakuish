@@ -210,7 +210,7 @@ bin/rakuish → Rakuish::CLI
        → 重启 + 快照恢复；清行编辑器的 take-interrupt 标志
 ```
 
-快照**只重放声明与可序列化纯值**，语句格不重放（副作用不幂等）。资源（文件句柄、DB 连接）、闭包、超过 `RAKUISH_SNAPSHOT_MAX` 的值明确标失效（ADR-0022）。
+快照**只重放声明与可序列化纯值**（值按白名单从数据重建，不 `EVAL` 快照文本），语句格不重放（副作用不幂等）。资源（文件句柄、DB 连接）、闭包、白名单外的类型（用户类实例等）、超过 `RAKUISH_SNAPSHOT_MAX` 的值明确标失效（ADR-0022 §12）。
 
 ### 3.6 协议纪律
 
@@ -654,9 +654,10 @@ jupyter lab
 **a) 崩溃快照（自动）**
 
 - 路径：`RAKUISH_SNAPSHOT` 显式指定 → 否则 `$*HOME/.rakuish/session-<cwd指纹>.json`（按目录分开）。
-- 开关：`RAKUISH_NO_SNAPSHOT=1` 同时停读停写；单值上限 `RAKUISH_SNAPSHOT_MAX`（默认 1,000,000 字符；`0/off/none` 不限）。
-- 每成功格写：`%!state`（变量名→值）+ `@!decls`（可重放声明）。`Snapshot.classify` 把每个值分为 `nil`（无值）/`value`（可序列化）/`invalid`（资源、闭包、超限）。
-- 恢复时只重放声明与纯值；`invalid` 的项打印「已失效」清单，不假装恢复。语句格**不重放**。
+- 开关：`RAKUISH_NO_SNAPSHOT=1` 同时停读停写；单值上限 `RAKUISH_SNAPSHOT_MAX`（默认 1,000,000 字符；`0/off/none` 不限）；整份总量上限 `RAKUISH_SNAPSHOT_TOTAL_MAX`（默认 4,000,000 字符）。
+- 每成功格写：`%!state`（变量名→值）+ `@!decls`（可重放声明）。`Snapshot.classify` 把每个值分为 `nil`（无值）/`data`（白名单类型，存自描述数据）/`value`（store 用的 `.raku` 形态）/`frozen`（注册了 freeze/thaw，存 JSON 数据）/`invalid`（资源、闭包、白名单外类型、超限）。
+- 增量写（ADR-0022 §10）：底稿 + 旁边的 `.jsonl`，只追加本格点名的 key；`RAKUISH_SNAPSHOT_COMPACT_EVERY`（默认 64）条或优雅退出时折叠。
+- 恢复时只重放声明与纯值，纯值由 `Snapshot::decode` **按白名单构造，不 `EVAL` 快照文本**（ADR-0022 §12）；`invalid` 的项打印「已失效」清单，不假装恢复。`frozen` 项有 thaw 就地重建，没有就先 pending、rc 跑完补试（ADR-0022 §11）。旧版 `kind=value`（`.raku` 文本）同样不执行，置 `Any` 并列入失败。语句格**不重放**。
 - 原子写：tmp + rename；Windows 先 unlink 目标再 rename。
 
 **b) 跨会话变量库（手动）**
@@ -802,7 +803,7 @@ hook clear start
 | 删除 Agent 线 | 0.81 | 沙箱/白名单/操作协议/流取消成本高；rakupp 探针 27/42、并发 SIGSEGV | 全权限本地 shell；不设权限闸门；审计保留 | 保留 Sandbox/allowlist（无执行点，只是牌子）；常驻 daemon（没有第二客户端） |
 | Policy 7→3 | 0.82 | `allow-exec/read-only/allow-ops/limits` 没有执行点 | 只留 `profile/allow-source/root` | 保留无执行点字段 |
 | 求值引擎子进程化 | 0.83 | `exit` 带走 REPL、段错误全灭、死循环杀不掉 | `Eval::Server/Client/Proxy`，单行 JSON 串行；`! --tty` 交回父进程 | rakupp C ABI（缺 `:pty`、并发崩）；线程 worker（无 `Thread.kill`、EVAL 非线程安全） |
-| 快照不重放语句 | 0.84 | 崩溃丢状态；重放语句副作用不幂等 | 声明 + 纯值重放；资源/闭包/超大值标失效 | 全量重放；SQLite 序列化（难点不在存储） |
+| 快照不重放语句 | 0.84 | 崩溃丢状态；重放语句副作用不幂等 | 声明 + 纯值重放（白名单数据，不 EVAL）；资源/闭包/白名单外类型/超大值标失效 | 全量重放；SQLite 序列化（难点不在存储） |
 | Ctrl-C 归因 | 0.85 | 中断被误报成崩溃；行编辑器吞下一格 | 等待期接管 SIGINT、kill 引擎；`op=interrupted/code=130`；清 `take-interrupt` | 立即中断保证/部分结果；把中断当 crash |
 | `!` 流式输出 | 0.90 | 捕获模式长时间无屏显；超时杀 124；`--tty` 又不捕获 | chunk 帧 + 父进程实时打印；`--capture/--timeout-ms/--no-timeout`；`streamed` 防重放 | 默认 tty-exec（无 `Result.out`）；靠空 `out` 猜流式 |
 | 前端分页 | 0.92 | 0.89 引擎内分页写进 JSON 协议流并吞下一请求，REPL 卡死 | 引擎只回文本；父进程 `Pager` 注入读/写回调 | 引擎侧分页；`--tty` 交还（需交替读写）；全屏 pager |

@@ -1054,7 +1054,7 @@ say $n;
 文件不算特别大时，用 `stream` 更省代码：
 
 ```raku
-my $c = stream('app.log').where({ .<line>.contains('ERROR') }).count;
+my $c = stream('app.log'.IO).where({ .<line>.contains('ERROR') }).count;
 say $c;
 ```
 
@@ -1311,18 +1311,18 @@ open-data('nulls.csv', :allow-external,
 ### 6.9 Stream：逐条处理，不先建整张表
 
 ```raku
-stream('app.log')                              # 每行一条 %(n, line)
-stream('users.csv', :format<csv>)
-stream('users.tsv', :format<tsv>)
-stream('users.json', :format<json>)            # 必须是对象数组
-stream('events.jsonl', :format<jsonl>)         # 一行一个对象
-stream('access.log', :format<pattern>,
+stream('app.log'.IO)                              # 每行一条 %(n, line)
+stream('users.csv'.IO, :format<csv>)
+stream('users.tsv'.IO, :format<tsv>)
+stream('users.json'.IO, :format<json>)            # 必须是对象数组
+stream('events.jsonl'.IO, :format<jsonl>)         # 一行一个对象
+stream('access.log'.IO, :format<pattern>,
        :pattern(/^(\S+) \s+ \S+ \s+ \S+ \s+ \[([^\]]+)\] \s+ "(\w+)/),
        :names(<ip time method>))
 ```
 
 ```raku
-stream('users.csv', :format<csv>)
+stream('users.csv'.IO, :format<csv>)
     .where({ .<age>.Int >= 30 })
     .map({ %(name => .<name>, age => .<age>.Int) })
     .limit(100)
@@ -1332,7 +1332,8 @@ stream('users.csv', :format<csv>)
 
 **关键点**
 
-- 文本来源（文件 / 字符串 / `Result`）会先**整份读进内存**再解析；真正的
+- 来源 `Str` 是**文本内容**，要读文件必须传 `'app.log'.IO`（`IO::Path`）；
+  文本来源（文件 / 字符串 / `Result`）会先**整份读进内存**再解析；真正的
   逐条流式只有 Cursor / 进程通道。超大文件请用 `read-lines` 或 `Cursor`。
 - 下游阶段是惰性的：`where` / `map` / `limit` 不会提前拉完全部行。
 - Stream 是**一次性**的：`table` / `text` / `json` / `csv` / `count` 消费后
@@ -1342,7 +1343,7 @@ stream('users.csv', :format<csv>)
 ### 6.10 Stream 的常用出口
 
 ```raku
-my $s = stream('users.csv', :format<csv>);
+my $s = stream('users.csv'.IO, :format<csv>);
 
 $s.count
 $s.rows                        # 逐条 Hash 的 Seq
@@ -1364,14 +1365,14 @@ $s.sum('age'); $s.mean('age'); $s.min('age'); $s.max('age')
 ### 6.11 把流喂给外部命令
 
 ```raku
-stream('users.csv', :format<csv>)
+stream('users.csv'.IO, :format<csv>)
     .exec('grep', 'Ada', :format<csv)
     .table
     .to-text
 ```
 
 ```raku
-my $r = stream('big.csv', :format<csv>)
+my $r = stream('big.csv'.IO, :format<csv>)
     .exec('python', 'tools/clean.py', :format<csv);
 $r.out.lines.elems;
 ```
@@ -1387,15 +1388,15 @@ $r.out.lines.elems;
 ### 6.12 流的分流与拼接
 
 ```raku
-stream('input.csv', :format<csv>)
+stream('input.csv'.IO, :format<csv>)
     .tee('raw-copy.csv')
     .where({ .<ok> eq '1' })
     .csv
 ```
 
 ```raku
-my $a = stream('a.csv', :format<csv>);
-my $b = stream('b.csv', :format<csv>);
+my $a = stream('a.csv'.IO, :format<csv>);
+my $b = stream('b.csv'.IO, :format<csv>);
 
 $a.zip($b)             # 按位置配对，产生 (left, right) 记录
 $a.join($b, :on<id>)   # 流式连接，右侧必须物化
@@ -2160,13 +2161,62 @@ store -f other.json $cfg  # 换一个库文件
 
 **边界**
 
-- 只恢复纯值与顶层声明；数据库连接、文件句柄、进程、锁、闭包全部置
-  `Any`，需要重新 `open-db(...)` / 重新打开文件。
+- 只恢复纯值与顶层声明，且纯值是**按白名单从数据重建**（不 `EVAL` 快照
+  文本，ADR-0022 §12）；数据库连接、文件句柄、进程、锁、闭包、用户类实例
+  等全部置 `Any`，需要重新 `open-db(...)` / 重新打开文件（或在 rc 里注册
+  freeze/thaw，让快照按你的方式重建，见 MANUAL §3）。
 - 语句副作用**不会重放**；恢复的是值，不是「把写文件再执行一遍」。
-- 快照有单值上限（`RAKUISH_SNAPSHOT_MAX`，默认 1,000,000 字符），
-  **没有总量上限**。
+- 快照有单值上限（`RAKUISH_SNAPSHOT_MAX`，默认 1,000,000 字符）与整份
+  总量上限（`RAKUISH_SNAPSHOT_TOTAL_MAX`，默认 4,000,000 字符），`0` / `off`
+  表示不限制。
 - `RAKUISH_NO_SNAPSHOT=1` 同时停读停写；`RAKUISH_SNAPSHOT=<path>` 换位置。
 - 快照里有变量值，可能含凭据；POSIX 上权限收紧到 `600`，仍要自己注意。
+- 数据分析场景的 `Duckula::Frame` 不必整表进快照：按下面的配方只存 SQL，
+  数据留在 DuckDB 文件里。
+
+#### Duckula 的 `$df` 怎么跨崩溃活下来
+
+`$df` 是查询计划，不是数据：它的真相是一段 `relation-sql`。所以**不要**
+把 `$df` 当普通对象存 —— 让快照只记 SQL，把数据留给 DuckDB 文件：
+
+```raku
+# ~/.rakuish/rc.raku
+use Duckula;
+use Rakuish::Snapshot;
+
+# 1) 会话持有一个**落盘**的 DuckDB 句柄；它不随快照保存，启动时重建
+my $DBFILE = $*HOME.add('.rakuish/analysis.duckdb');
+my $dconn = Duckula::Session.new(:conn(DB::DuckDB.new(:path($DBFILE.Str))));
+
+# 2) 只 freeze 关系 SQL；临时表 / 临时视图只在当前连接里存在，拒绝进快照
+Rakuish::Snapshot.register('Duckula::Frame',
+    freeze => -> $f {
+        my Str $sql = $f.relation-sql;
+        die "临时对象不跨进程：{$sql}"
+            if $sql.contains('__duckula_input_') || $sql.contains('__duckula_view_');
+        %( sql => $sql );
+    },
+    thaw => -> %d {
+        # 只给 SQL、不传 :result —— 得到惰性 Frame，恢复时不把全表拉进内存
+        Duckula::Frame.new(
+            :session($dconn),
+            :relation-sql((%d<sql> // '').Str),
+        );
+    },
+);
+```
+
+**用法上有两条硬约束**
+
+- **基表必须持久**：`scan-csv` / `scan-parquet` 的 SQL 带占位参数，不是
+  自包含的，跨进程恢复不了。读进来先 `$df.to-table('trades')` 落成持久表，
+  或直接用 `read_parquet('data.parquet')` 这种自包含 SQL。
+- **`to-table` 之后用 `Frame.new` 建视图**：`Session.sql('SELECT …')` 会把
+  Result 挂到 Frame 上（立即执行）；恢复要的是惰性，配方里的 `thaw` 已经
+  这样写。
+
+恢复后 `$df` 只是一个 SQL 包装；`$df` 里的表若被删了，报错会发生在下一格
+用到它的时候，而不是恢复时 —— 这比静默给一份旧数据诚实。
 
 ### 9.7 启动文件 `rc.raku`
 

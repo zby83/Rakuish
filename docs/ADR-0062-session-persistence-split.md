@@ -15,8 +15,9 @@
 两族命令看起来是两件事，实际共用同一条管线：
 
 ```
-抓取状态（%!state + @.decls） → 分类（kind / value / nil / 其它）
-  → 存盘（.raku 文本） → 恢复时剥前缀 → EVAL prelude + 值
+抓取状态（%!state + @.decls） → 分类（kind / data / nil / value / frozen / invalid）
+  → 存盘（快照 data 数据 / store 的 .raku 文本）
+  → 恢复：快照按白名单 decode（ADR-0022 §12），store 仍剥前缀 + EVAL prelude + 值
 ```
 
 - 快照：`save-snapshot` 调 `Rakuish::Snapshot::capture(%!state, @.decls, ...)`，`restore-snapshot` 把 `%snap<decls>` 填回 `@.decls`、按 `kind` 恢复 `%!state`；
