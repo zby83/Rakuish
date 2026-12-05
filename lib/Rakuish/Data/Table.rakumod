@@ -45,7 +45,9 @@ method new(:$columns = [], :$rows = [], :$types) {
     }
     if %t.elems == 0 {
         for @cols -> $c {
-            %t{$c.Str} = self!infer-type(@r.map({ $_{$c} }).List);
+            # 传惰性 Seq 进去：!infer-type 只物化过滤后的值一次，
+            # 不再先为每列建一份完整中间 List。
+            %t{$c.Str} = self!infer-type(@r.map({ $_{$c} }));
         }
     }
     my $obj = self.bless;
@@ -53,16 +55,17 @@ method new(:$columns = [], :$rows = [], :$types) {
     $obj;
 }
 
-method !infer-type(@values --> Str) {
-    my @v = @values.grep({ .defined });
-    return 'any' unless @v.elems;
-    return 'bool'  if @v.all ~~ Bool;
-    return 'int'   if @v.all ~~ Int;
-    return 'num'   if @v.all ~~ (Int | Num | Rat);
-    return 'datetime' if @v.all ~~ (DateTime | Instant);
-    return 'list'  if @v.all ~~ Positional;
-    return 'map'   if @v.all ~~ Associative;
-    return 'str'   if @v.all ~~ Str;
+method !infer-type($values --> Str) {
+    my $v = $values.grep({ .defined }).List;
+    return 'any' unless $v.elems;
+    # 顺序是类型收窄：Bool ⊂ Int ⊂ Num，bool 必须先判，否则会被 int 抢走。
+    return 'bool'  if $v.all ~~ Bool;
+    return 'int'   if $v.all ~~ Int;
+    return 'num'   if $v.all ~~ (Int | Num | Rat);
+    return 'datetime' if $v.all ~~ (DateTime | Instant);
+    return 'list'  if $v.all ~~ Positional;
+    return 'map'   if $v.all ~~ Associative;
+    return 'str'   if $v.all ~~ Str;
     'any';
 }
 

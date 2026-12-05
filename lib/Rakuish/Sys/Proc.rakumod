@@ -44,27 +44,39 @@ method termios-restore($saved, $fd --> Bool) {
 
 # 去掉 PTY 输出里的终端控制序列；保留换行/Tab。ConPTY 会额外塞入
 # `ESC[?9001h` 这类模式序列，Agent 不应把它们当业务输出。
+# 一次扫描剥掉 CSI / OSC / 孤立控制字符。控制字符类**不含** \t(09)
+# \n(0A) \r(0D)，否则会把真正的换行吞掉；旧实现分三次扫描，语义相同。
+my constant ANSI-CONTROLS = /
+    \e\[ .*? <[A..Z a..z]>
+  | \e\] .*? \x07
+  | <[ \x00..\x08 \x0B \x0C \x0E..\x1F \x7F ]>
+/;
 sub strip-terminal-controls(Str $s --> Str) {
-    my Str $t = $s;
-    $t = $t.subst(:g, /\e\[ .*? <[A..Z a..z]>/, '');
-    $t = $t.subst(:g, /\e\] .*? \x07/, '');
-    $t = $t.subst(:g, /<[ \x00..\x08 \x0B \x0C \x0E..\x1F \x7F ]>/, '');
+    # 换行用**字面量**替换：Raku 正则按 grapheme 匹配，CRLF 是单个
+    # grapheme，`/\r\n?/` 之类会漏掉 CRLF（实测）。顺序不能换：
+    # 先 CRLF→LF，再把孤立 CR→LF，否则 `\r\n` 会被折成两个换行。
+    my Str $t = $s.subst(:g, ANSI-CONTROLS, '');
     $t = $t.subst("\r\n", "\n", :g);
     $t.subst(:g, "\r", "\n");
 }
 
-# 按 UTF-8 字节上限截断，但不切坏多字节字符（二分找最大安全前缀）。
+# 按 UTF-8 字节上限截断，但不切坏多字节字符。
+# 先编码一次到字节串，再在字节层把切点回退到字符边界 —— 旧实现二分时
+# 对每个候选前缀都重新 encode，1 MiB 输出要做 ~20 次整段编码。
 sub clip-bytes(Str $s, Int $cap, Bool $trunc is rw --> Str) {
-    return $s if $cap <= 0 || $s.encode('utf-8').elems <= $cap;
+    return $s if $cap <= 0;
+    my $buf = $s.encode('utf-8');
+    return $s if $buf.elems <= $cap;
     $trunc = True;
-    my Int $lo = 0;
-    my Int $hi = $s.chars;
-    while $lo < $hi {
-        my Int $mid = ($lo + $hi + 1) div 2;
-        if $s.substr(0, $mid).encode('utf-8').elems <= $cap { $lo = $mid }
-        else { $hi = $mid - 1 }
-    }
-    $s.substr(0, $lo)
+    my Int $cut = $cap;
+    # UTF-8 续字节形如 10xxxxxx：切点落在字符中间时退到该字符起始处。
+    $cut-- while $cut > 0 && ($buf[$cut] +& 0xC0) == 0x80;
+    my Str $cand = $buf.subbuf(0, $cut).decode('utf-8');
+    my Int $g = $cand.chars;
+    return $cand unless $g;
+    # 字节层只能保证不切坏码位；再校准到 grapheme 边界（组合符 / 旗帜 /
+    # ZWJ emoji），与旧实现按 `substr` grapheme 截断的结果保持一致。
+    ($s.substr(0, $g) eq $cand) ?? $cand !! $s.substr(0, $g - 1);
 }
 
 # ── 异步句柄 ─────────────────────────────────────────────────────────
@@ -111,6 +123,10 @@ class Handle is export {
 
         my $out-task = start {
             my Bool $emit-ok = True;
+            # 只累计新块的字节数，别每块都对整串 encode；一旦超过上限截断
+            # 一次即可，后续块只排空管道、不再攒（前 cap 字节已经定型）。
+            my Int  $bytes = 0;
+            my Bool $full  = False;
             loop {
                 my $chunk;
                 my Bool $got = so try { $chunk = $!out-ch.receive; True };
@@ -120,13 +136,17 @@ class Handle is export {
                     $emit-ok = (try { on-out($piece); True }) // False;
                 }
                 if $!max-bytes > 0 {
-                    my Str $combined = $raw-out ~ $piece;
-                    if $combined.encode('utf-8').elems > $!max-bytes {
-                        $truncated = True;
-                        $raw-out = clip-bytes($combined, $!max-bytes, $truncated);
-                    }
-                    else {
-                        $raw-out = $combined;
+                    unless $full {
+                        my Int $n = $piece.encode('utf-8').elems;
+                        if $bytes + $n > $!max-bytes {
+                            $truncated = True;
+                            $raw-out = clip-bytes($raw-out ~ $piece, $!max-bytes, $truncated);
+                            $full = True;
+                        }
+                        else {
+                            $raw-out ~= $piece;
+                            $bytes += $n;
+                        }
                     }
                 }
                 else {
@@ -136,6 +156,8 @@ class Handle is export {
         };
         my $err-task = start {
             my Bool $emit-ok = True;
+            my Int  $bytes = 0;
+            my Bool $full  = False;
             loop {
                 my $chunk;
                 my Bool $got = so try { $chunk = $!err-ch.receive; True };
@@ -145,13 +167,17 @@ class Handle is export {
                     $emit-ok = (try { on-err($piece); True }) // False;
                 }
                 if $!max-bytes > 0 {
-                    my Str $combined = $raw-err ~ $piece;
-                    if $combined.encode('utf-8').elems > $!max-bytes {
-                        $truncated = True;
-                        $raw-err = clip-bytes($combined, $!max-bytes, $truncated);
-                    }
-                    else {
-                        $raw-err = $combined;
+                    unless $full {
+                        my Int $n = $piece.encode('utf-8').elems;
+                        if $bytes + $n > $!max-bytes {
+                            $truncated = True;
+                            $raw-err = clip-bytes($raw-err ~ $piece, $!max-bytes, $truncated);
+                            $full = True;
+                        }
+                        else {
+                            $raw-err ~= $piece;
+                            $bytes += $n;
+                        }
                     }
                 }
                 else {
@@ -500,6 +526,8 @@ method spawn-pipeline(@stages,
     # 末段 stdout：边跑边交给 on-out（流式），同时按上限攒一份。
     my Str $out = '';
     my Bool $truncated = False;
+    my Int $out-bytes = 0;      # 已攒的 UTF-8 字节数（cap=0 表示不限）
+    my Bool $out-full = False;  # 已达上限，后续块只排空不再攒
     my $last = @handles[*-1];
     my $out-task = start {
         my Bool $emit-ok = True;
@@ -513,7 +541,25 @@ method spawn-pipeline(@stages,
             }
             # 0.145.0 / V-349：透传时一个字节都不攒 —— 输出已经由 on-out
             # 直写终端，再攒一份只会白吃内存、还会诱使调用方重放。
-            $out = clip-bytes($out ~ $piece, $cap, $truncated) unless $no-capture;
+            unless $no-capture {
+                if $cap > 0 {
+                    unless $out-full {
+                        my Int $n = $piece.encode('utf-8').elems;
+                        if $out-bytes + $n > $cap {
+                            $truncated = True;
+                            $out = clip-bytes($out ~ $piece, $cap, $truncated);
+                            $out-full = True;
+                        }
+                        else {
+                            $out ~= $piece;
+                            $out-bytes += $n;
+                        }
+                    }
+                }
+                else {
+                    $out ~= $piece;
+                }
+            }
         }
     };
 

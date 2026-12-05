@@ -1865,10 +1865,14 @@ method !path-candidates(Str $bang, Str $before, Str $frag,
         $rest = $rest.substr(1) if $rest.starts-with('/') || $rest.starts-with('\\');
         $scan = $rest.chars ?? $*HOME.Str ~ '/' ~ $rest !! $*HOME.Str;
     }
+    # HOME 语义特殊：`.ssh` / `.config` / `.local` 是 HOME 的正常内容，
+    # 只列非隐藏条目会让 `~/<Tab>` 在容器/CI 里经常零候选。普通目录
+    # （`ls <Tab>`）仍只在用户敲了 `.` 前缀时才列隐藏文件。
+    my Bool $in-home = $scan eq ($*HOME.defined ?? $*HOME.Str !! '');
 
     my @cand;
     my @entries = try {
-        $!sys.ls($scan, :all($base.starts-with('.')))
+        $!sys.ls($scan, :all($in-home || $base.starts-with('.')))
     } // ();
     for @entries -> $e {
         @cand.push([$e.basename, $e.d]);
