@@ -860,6 +860,7 @@ prompt 与选项」。
 | `wc [-lwc] 文件...` | 行/词/字符数 |
 | `which 命令` | Shell 内置或 PATH 外部命令 |
 | `version` | 当前 Rakuish 版本（同 `rakuish --version`） |
+| `chart [选项] 文件` | 表格 → 自包含 HTML 图表并弹浏览器（1.7.0 / V-400，见 §7） |
 | `pushd 目录` / `popd` / `dirs` | 目录栈（`pushd` 压的是切换**前**的目录） |
 | `bookmark add NAME [DIR]` / `list` / `go NAME` / `del NAME` | 会话内目录书签，不落盘 |
 
@@ -2426,6 +2427,7 @@ query/execute/tables/schema/begin/commit/rollback/close
 # REPL
 _ / Out[n] / cmd / cmd-result / explore
 alias / unalias / config / hook / which / version / help --find
+chart [--type bar|line|scatter|hist] [--x COL] [--y COL] FILE
 perf [N] / timed { ... } / bench({ ... }) / repl.perf-hist
 peach(@items, &code, :degree(4)) / recent(N, 'ext', :path('.'))
 tty-exec('raku') / ! --tty raku

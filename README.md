@@ -910,6 +910,7 @@ lib/Rakuish/
   Kernel.rakumod       前端唯一入口：Request / Policy / execute（0.76，ADR-0013）；
                        op 通道 + present/bundle（0.78）
   Display.rakumod      内容级展示包：text / markdown / html / json + 协商（0.78/0.110）
+  Chart.rakumod        自包含 SVG/HTML 图表渲染（1.7.0 / V-400）；chart 命令的渲染层
   Sys/Console.rakumod  Windows 控制台码页收口（0.76.1，ADR-0014）
   REPL/Session.rakumod REPL 会话：求值、续行、渲染、`_`/`Out`、声明持久、快照
 REPL/Session/Commands.rakumod 会话命令层（role；0.146 / ADR-0060）
@@ -936,6 +937,7 @@ t/62 … t/82           0.116 之后陆续补充（每个文件名就是它守�
                       audit 命令、source、导出、Arrow IPC（读 / 写分批 / 快路径）、
                       Windows Job Object、`MAIN` 分派、buf 渲染、Ctrl-C 子进程、
                       Table 上的 SQL、P0 回归、显示协议、`store`、`errors` + `recall`
+t/106                 chart 命令 + SVG/HTML 渲染（1.7.0 / V-400）
 tools/tty-check.py      真 TTY 交互自检（Linux/WSL；驱动 REPL + 嵌套子进程）
 tools/tty-termios-win.py Windows 控制台模式快照/恢复自查（真 ConPTY；无控制台时自动经 winpty 重启）
 tools/tty-cjk-win.py   Windows 中文输入自检（真 ConPTY：中文回显 / ls 中文目录 / say 中文，0.76.1）

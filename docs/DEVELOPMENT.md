@@ -509,6 +509,7 @@ glob '**/*.raku'
 grep -inv 'error' *.log
 wc -l *.md
 which raku
+chart --type line --x month --y amount sales.csv
 bookmark add proj ~/work
 ```
 
@@ -788,6 +789,36 @@ hook clear start
 | `bookmark` / `dirs` | `bookmark add proj ~/work` | 目录栈与书签（ADR-0012） |
 | `help` / `doc` / `hint` | `help ls`、`doc Str.uc` | `doc` 零 `EVAL` 内省；`help --find` 搜索 |
 | `clear` | 清屏 | 只清显示，不清历史/状态 |
+
+### 5.15 `chart`：表格出图（1.7.0 / V-400）
+
+Shell 薄层的 `chart` 读 `.csv` / 表格 `.json`，渲染成自包含 HTML（内联 SVG），
+再交给系统默认浏览器：
+
+```raku
+chart sales.csv
+chart --type line --x month --y amount sales.csv
+chart --type hist --y amount --bins 20 sales.csv
+chart --type scatter --x height --y weight people.csv
+```
+
+**实现**
+
+- 渲染层是纯函数：[`Rakuish::Chart`](../lib/Rakuish/Chart.rakumod) 的
+  `chart-svg` / `chart-html` / `num-of`；`bar` / `line` / `scatter` / `hist`
+  四类，自绘坐标轴、nice 刻度、HTML/XML 转义。不引入 `JavaScript::D3` /
+  `Text::Plot` / Python，离线可用、可直接单测。
+- 命令层在 `Shell::!cmd-chart`：解析 `--type/--x/--y/--title/--out/
+  --no-open/--bins/--limit`（`--k=v` 与空格两种写法），用 `open-data` 加载并
+  要求结果是 `Table`。
+- 自动列选择：先找 int/num 列；整列被一行脏数据拖成文本时，退化为第一个
+  「含数值」的列，并在输出里报告 `跳过非数值: N`。
+- 默认输出 `.rakuish-charts/chart-<时间戳>-<pid>-<token>.html`，写入走
+  `Sys.write`，受会话 cwd 的 root 沙箱约束。`--limit` 在普通 CSV/JSON 路径
+  由命令层截断；DuckDB 路径由 `open-data(:max-rows)` 下推。
+- 打开命令按平台选择 `cmd /c start` / `open` / `xdg-open`；异步 wait 清理，
+  启动失败只提示、不使命令失败。`--no-open` 供无头与测试。
+- `t/106` 覆盖渲染层结构、四种类型、默认/JSON/`--limit` 路径与错误分支。
 
 ---
 
@@ -1157,7 +1188,7 @@ Windows 上 `prove6` 建议在**去掉 Git `usr/bin` 的 PATH** 下再跑一遍�
 
 ## 9. 附录
 
-### 9.A 模块地图（`lib/Rakuish/`，47 个 provide）
+### 9.A 模块地图（`lib/Rakuish/`，60 个 provide）
 
 | 模块 | 职责 | 关键入口 |
 |---|---|---|
@@ -1192,6 +1223,7 @@ Windows 上 `prove6` 建议在**去掉 Git `usr/bin` 的 PATH** 下再跑一遍�
 | `Result` | 统一结果值 | `ok/code/out/err/value/rendered/streamed` |
 | `Result::Renderer` | text/json/markdown/html | `render-result`、`available-formats` |
 | `Display` | 内容级 MIME 展示包 | `Bundle`、`bundle-from`、`capabilities` |
+| `Chart` | 自包含 SVG/HTML 图表渲染（1.7.0） | `chart-svg`、`chart-html`、`num-of` |
 | `Audit` | 每操作一条 JSONL | `record`、`entries`、`by-origin` |
 | `Snapshot` | 快照判定/捕获/落盘 | `classify`、`capture`、`save/load` |
 | `Store` | 跨会话变量库 | `load/save`、`entry` |
@@ -1259,7 +1291,7 @@ recent(10);                 cmd('hello', @args);        help('api');
 
 `Result` 的稳定字段：`ok`、`code`、`out`、`err`、`value`、`op`、`elapsed`、`streamed`、`no-newline`、`rendered`。失败不抛；需要异常用 `cmd()`。
 
-### 9.D 测试矩阵（79 个文件）
+### 9.D 测试矩阵（102 个文件）
 
 | 文件 | 覆盖 | 备注 |
 |---|---|---|
@@ -1342,6 +1374,7 @@ recent(10);                 cmd('hello', @args);        help('api');
 | `t/81-store.t` | 跨会话变量库 | — |
 | `t/82-errors-recall.t` | 错误分级/recall | — |
 | `t/83-pipe.t` | 引擎内 `! a \| b` | 真实子进程 |
+| `t/106-chart.t` | `chart` 命令 + SVG/HTML 渲染层 | — |
 
 真实子进程/PTY 冒烟：`03/07/10/26/27/28/29/30/31/32/41/42/43/44/45/54/56/59/65/71/72/75/83`。其中 26/27/30/31/32/54/56/59 由 Python `pty.fork()` 驱动真 controlling terminal（Windows 整段 skip）。
 

@@ -1444,6 +1444,28 @@ read-ipc(read('big.arrow', :bin))          # 从 Buf 读
 - 空流无法推断 schema：要么给 `:columns`，要么先建空 Table 用 `save-data`。
 - `read-ipc-file` 是整份读入；要看几行就用 `.limit(5)`，但文件仍已被读入。
 
+### 6.15 直接出图：`chart`
+
+```raku
+chart sales.csv                                   # 柱状图，自动挑数值列
+chart --type line --x month --y amount sales.csv
+chart --type hist --y amount --bins 20 sales.csv
+chart --type scatter --x height --y weight people.csv
+chart --no-open sales.csv                         # 只生成文件，不开浏览器
+```
+
+**关键点**
+
+- 输入是 `.csv` 或数组对象的表格 `.json`；非表格 JSON 会明确报错。
+- 默认 y 取第一个数值列；整列被一行脏数据拖成文本时，退化为第一个
+  「含数值」的列，并在输出里给出 `跳过非数值: N`。
+- 默认输出会话 cwd 下 `.rakuish-charts/chart-<时间戳>-<pid>-<token>.html`，
+  写入走 `Sys.write`，仍受会话 root 沙箱约束。
+- `--limit N` 只取前 N 行（普通 CSV/JSON 在命令层截断，输出会写明）。
+- 无头 / 测试用 `--no-open`；浏览器启动失败不影响文件生成，路径照常输出。
+- 要嵌进自己的展示包时用渲染层 `chart-svg(...)` / `chart-html(...)`，
+  例如 `display(HTML.new(chart-svg(@xs, @ys)))`。
+
 ---
 
 ## 7. SQL：DuckDB 与 SQLite
@@ -2856,6 +2878,7 @@ stdout 绑到 `$*ERR` 的真句柄，仍是同一块控制台。termios 快照�
 | `help` / `help NAME` | 命令与函数帮助 |
 | `NAME?` / `doc NAME` | 快速查文档（零 EVAL，看不到跨格 `my`） |
 | `which NAME` | 这个名字解析到什么 |
+| `chart FILE` | 表格 → 自包含 HTML 图表并弹出浏览器（`--no-open` 只生成） |
 | `history` / `history 20` | 输入历史 |
 | `rerun N` / `recall N` | 重跑 / 预填第 N 格 |
 | `!-1` / `!$` / `!n` | 历史展开（`set +o histexpand` 可关） |
@@ -2934,6 +2957,7 @@ stdout 绑到 `$*ERR` 的真句柄，仍是同一块控制台。termios 快照�
 | `zip` / `append` / `interleave` / `tee` | 组合 |
 | `describe` | 列统计 |
 | `to-text` / `to-json` / `to-markdown` / `to-csv` | 导出 |
+| `chart-svg(@x, @y, :$type)` / `chart-html(...)` | 自包含 SVG / HTML 图表（`chart` 命令的渲染层） |
 
 ### 13.6 Stream
 
