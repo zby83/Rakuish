@@ -164,7 +164,14 @@ our sub describe($value, Int :$sample = 3) is export {
 # 注意：REPL 里 `chart $t` 无括号会被 Shell 当成文件名，请写 `chart($t)`。
 our sub chart($data, Str :$type = 'bar', Str :$x = '', Str :$y = '',
               Str :$title = '', Str :$out = '', Bool :$no-open = False,
-              Int :$bins = 0, Int :$limit = 0 --> Str) is export {
+              Int :$bins = 0, Int :$limit = 0, Bool :$text = False --> Str) is export {
+    # 1.9.0 / V-402：:text 直接把 ASCII 图作为字符串返回，不落盘、不开浏览器。
+    if $text {
+        my %t = Rakuish::Chart::chart-text-run($data,
+            :$type, :$x, :$y, :$title, :$limit);
+        X::Rakuish::Data.new(:detail(%t<error>)).throw unless %t<ok>;
+        return %t<text>.Str;
+    }
     my %r = Rakuish::Chart::chart-run(session(), $data,
         :$type, :$x, :$y, :$title, :$out, :open(!$no-open),
         :$bins, :$limit);

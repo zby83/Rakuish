@@ -1,6 +1,6 @@
 # Rakuish 完整开发文档
 
-- **版本**：1.8.0（API v3，协议 v2）
+- **版本**：1.9.0（API v3，协议 v2）
 - **日期**：2026-12-06
 - **对象**：接手开发者、长期维护者、想理解「为什么是现在这样」的人
 - **定位**：本文是**开发视角**的总文档。用户视角看 [`MANUAL.md`](MANUAL.md)；条款真值看 [`SPEC.md`](../SPEC.md)；决策原文看 [`ADR-INDEX.md`](ADR-INDEX.md) 与各 ADR。
@@ -10,7 +10,7 @@
 > 刚接手 → §1 → §2 → §3 → §4 → §7 → §8；
 > 想推翻某个设计 → 先读 §6 和对应的 ADR，那里记录了「为什么没选另一条路」。
 
-**本文的事实口径**：1.8.0 的仓库状态。测试 103 个 `.t`、Windows 侧 5285 条断言；模块 `provides` 60 项；ADR 80 份。数值若与代码冲突，以代码和 `SPEC.md` 为准，并请顺手修正本文。
+**本文的事实口径**：1.9.0 的仓库状态。测试 104 个 `.t`、Windows 侧 5312 条断言；模块 `provides` 60 项；ADR 80 份。数值若与代码冲突，以代码和 `SPEC.md` 为准，并请顺手修正本文。
 
 ---
 
@@ -790,7 +790,7 @@ hook clear start
 | `help` / `doc` / `hint` | `help ls`、`doc Str.uc` | `doc` 零 `EVAL` 内省；`help --find` 搜索 |
 | `clear` | 清屏 | 只清显示，不清历史/状态 |
 
-### 5.15 `chart`：表格与内存值出图（1.7.0 / V-400；1.8.0 / V-401）
+### 5.15 `chart`：表格与内存值出图（1.7.0 / V-400；1.8.0 / V-401；终端文本图 1.9.0 / V-402）
 
 Shell 薄层的 `chart` 读 `.csv` / 表格 `.json`；DSL 的 `chart($data)` 直接吃
 内存值。两者渲染都是自包含 HTML（内联 SVG），再交给系统默认浏览器：
@@ -808,14 +808,17 @@ chart({ month => [1, 2, 3], amount => [10, 20, 30] })   # 列式 Hash（等长�
 chart({ apple => 3, pear => 5 })                   # 单层 Hash：键当分类
 chart([3, 5, 4])                                   # 纯数值数组：x = 行号
 chart($t, :type<line>, :x<month>, :y<amount>, :no-open)
+
+chart --text sales.csv                       # 终端 ASCII，不落盘、不开浏览器
+chart($t, :text)                             # 同一形态，返回字符串
 ```
 
 **实现**
 
 - 渲染层是纯函数：[`Rakuish::Chart`](../lib/Rakuish/Chart.rakumod) 的
   `chart-svg` / `chart-html` / `num-of`；`bar` / `line` / `scatter` / `hist`
-  四类，自绘坐标轴、nice 刻度、HTML/XML 转义。不引入 `JavaScript::D3` /
-  `Text::Plot` / Python，离线可用、可直接单测。
+  四类，自绘坐标轴、nice 刻度、HTML/XML 转义。HTML 路径不引入
+  `JavaScript::D3` / `Text::Plot` / Python，离线可用、可直接单测。
 - 共用路径 `chart-run($sys, $data, ...)`（1.8.0）：把内存值归一化成
   `(xs, ys)`，再渲染 / 落盘 / 打开浏览器。Shell `!cmd-chart` 只保留参数解析与
   结果消息，DSL `chart($data)` 只做错误翻译，列选择与错误文案只有一份。
@@ -833,7 +836,15 @@ chart($t, :type<line>, :x<month>, :y<amount>, :no-open)
 - 打开命令按平台选择 `cmd /c start` / `open` / `xdg-open`；异步 wait 清理，
   启动失败只提示、不使命令失败。`--no-open` 供无头与测试。
 - `t/106` 覆盖 Shell 路径与渲染层结构、四种类型、默认/JSON/`--limit` 与错误
-  分支；`t/107` 覆盖五种内存值、x/y 自动推断、limit 与错误路径。
+  分支；`t/107` 覆盖五种内存值、x/y 自动推断、limit 与错误路径；`t/108`
+  覆盖终端文本图（无 `Text::Plot` 时渲染断言 skip）。
+- **终端文本图 `chart-text-run`**（1.9.0 / V-402）：复用 `chart-series` 做列选择
+  与归一化，只换渲染。Shell 解析 `--text` / `--format text|html`，DSL `chart(:text)`
+  返回 `Str`。`hist` 用 `text-histogram`（自动分箱，不接 `--bins`），其余用
+  `text-list-plot`（点图，分类 x 轴退化为行号 1..n）。
+- `Text::Plot` 是**运行期可选依赖**：`require Text::Plot` 后全限定调用不可用，
+  因此 text 分支用 `EVAL(q:to/…/, :@xvals, :@yvals, :$tt, …)` 注入变量、在内部
+  `use Text::Plot`。缺失时返回安装提示，不影响 HTML 路径与 `zef install .`。
 - REPL 里 `chart $t`（无括号）仍按 Shell 解析成文件名；文档统一写
   `chart($t)`。
 
@@ -1240,7 +1251,7 @@ Windows 上 `prove6` 建议在**去掉 Git `usr/bin` 的 PATH** 下再跑一遍�
 | `Result` | 统一结果值 | `ok/code/out/err/value/rendered/streamed` |
 | `Result::Renderer` | text/json/markdown/html | `render-result`、`available-formats` |
 | `Display` | 内容级 MIME 展示包 | `Bundle`、`bundle-from`、`capabilities` |
-| `Chart` | 自包含 SVG/HTML 图表渲染（1.7.0）；内存值路径 `chart-run`（1.8.0） | `chart-svg`、`chart-html`、`num-of`、`chart-run`、`open-chart` |
+| `Chart` | 自包含 SVG/HTML 图表渲染（1.7.0）；内存值路径 `chart-run`（1.8.0）；终端文本图 `chart-text-run`（1.9.0） | `chart-svg`、`chart-html`、`num-of`、`chart-run`、`chart-text-run`、`open-chart` |
 | `Audit` | 每操作一条 JSONL | `record`、`entries`、`by-origin` |
 | `Snapshot` | 快照判定/捕获/落盘 | `classify`、`capture`、`save/load` |
 | `Store` | 跨会话变量库 | `load/save`、`entry` |
@@ -1393,6 +1404,7 @@ recent(10);                 cmd('hello', @args);        help('api');
 | `t/83-pipe.t` | 引擎内 `! a \| b` | 真实子进程 |
 | `t/106-chart.t` | `chart` 命令 + SVG/HTML 渲染层 | — |
 | `t/107-chart-values.t` | `chart` 内存值：Table / 行数组 / 列式 Hash / 单层 Hash / 数值数组、x/y 推断、limit、错误路径 | 1.8.0 / V-401 |
+| `t/108-chart-text.t` | `chart` 终端文本图：`--text` / `--format text`、DSL `chart(:text)`、分类轴退化行号、hist、错误路径 | 1.9.0 / V-402 |
 
 真实子进程/PTY 冒烟：`03/07/10/26/27/28/29/30/31/32/41/42/43/44/45/54/56/59/65/71/72/75/83`。其中 26/27/30/31/32/54/56/59 由 Python `pty.fork()` 驱动真 controlling terminal（Windows 整段 skip）。
 

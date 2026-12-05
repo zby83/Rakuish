@@ -44,12 +44,12 @@ TTY 后台作业 API 见 [`docs/ADR-0031-job-control-api.md`](docs/ADR-0031-job-
 > **最新复核见 [`docs/AUDIT-2026-11-18.md`](docs/AUDIT-2026-11-18.md)**（真机 + SPEC 审计，0.101.1 / 0.101.2；前次为 [`docs/AUDIT-2026-11-17.md`](docs/AUDIT-2026-11-17.md)），
 > **完整使用手册见 [`docs/MANUAL.md`](docs/MANUAL.md)**；
 > **按场景查用法见 [`docs/COOKBOOK.md`](docs/COOKBOOK.md)**（文件 / 管道 / 数据 / SQL / 脚本 / 会话 / notebook / 插件，含常见坑与速查表）；
-> **完整开发文档见 [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md)**（架构、原理、选型理由、走过的弯路与坑、逐功能实现与使用、开发/测试/发布规范，1.8.0）。
+> **完整开发文档见 [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md)**（架构、原理、选型理由、走过的弯路与坑、逐功能实现与使用、开发/测试/发布规范，1.9.0）。
 
 英文入口见 [`README.en.md`](README.en.md)（安装、快速开始、核心 API、MANUAL 英文目录）；
 逐版本的新增 / 变更 / 修复见 [`CHANGELOG.md`](CHANGELOG.md)。
 
-当前版本：**`1.8.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`1.9.0`**（以 `META6.json` 为准，`api = 3`）。
 本地复核：`bash tools/ci.sh`（套件 + 真终端两层，报告 `tmp/ci-report.txt`）；
 云端 CI 自动触发未启用，见 [`docs/CI.md`](docs/CI.md)。
 
@@ -327,8 +327,17 @@ chart --type line --x month --y amount sales.csv
 chart --type hist --y amount --bins 20 sales.csv
 ```
 
-默认输出在 `.rakuish-charts/`；渲染由 `Rakuish::Chart` 完成，不依赖
-`JavaScript::D3` / `Text::Plot` / Python，离线可用。
+默认输出在 `.rakuish-charts/`；HTML 渲染由 `Rakuish::Chart` 完成，不依赖
+`JavaScript::D3` / Python，离线可用。
+
+**终端 ASCII 图（1.9.0 / V-402）**：加 `--text`（或 `--format text`）不落盘、
+不开浏览器，直接用 `Text::Plot` 在 TTY 画图；`Text::Plot` 是可选依赖，没装时
+只本条报安装提示，不影响 HTML 路径：
+
+```raku
+chart --text --y amount sales.csv
+chart --format text --type hist --y amount sales.csv
+```
 
 **内存值也能直接画（1.8.0 / V-401）**：表达式形态 `chart($data)` 与 Shell
 命令共用同一条归一化 / 渲染路径，x / y 都可省略：
@@ -344,6 +353,7 @@ chart($t, :type<line>, :x<month>, :y<amount>, :no-open)
 ```
 
 `chart $t`（无括号）在 REPL 里会被 Shell 当成文件名，内存值请写 `chart($t)`。
+`chart($t, :text)` 在终端出 ASCII 图并返回字符串（不落盘、不开浏览器）。
 
 `--help` / `--version` 是**启动参数**，要在 shell 里跟在 `rakuish` 后面；
 在提示符里敲 `--help` 会被当成 Raku 的 `--` 运算符（入口会给一句提示）。
@@ -926,7 +936,8 @@ lib/Rakuish/
                        op 通道 + present/bundle（0.78）
   Display.rakumod      内容级展示包：text / markdown / html / json + 协商（0.78/0.110）
   Chart.rakumod        自包含 SVG/HTML 图表渲染（1.7.0 / V-400；1.8.0 / V-401
-                       增加 chart-run：内存值归一化 + 落盘 + 打开浏览器）
+                       增加 chart-run：内存值归一化 + 落盘 + 打开浏览器；
+                       1.9.0 / V-402 增加 chart-text-run：TTY ASCII，Text::Plot 可选）
   Sys/Console.rakumod  Windows 控制台码页收口（0.76.1，ADR-0014）
   REPL/Session.rakumod REPL 会话：求值、续行、渲染、`_`/`Out`、声明持久、快照
 REPL/Session/Commands.rakumod 会话命令层（role；0.146 / ADR-0060）
@@ -956,6 +967,8 @@ t/62 … t/82           0.116 之后陆续补充（每个文件名就是它守�
 t/106                 chart 命令 + SVG/HTML 渲染（1.7.0 / V-400）
 t/107                 chart 内存值形态：Table / 行数组 / 列式 Hash / 单层 Hash /
                       数值数组、x/y 自动推断、limit 与错误路径（1.8.0 / V-401）
+t/108                 chart 终端文本图：--text/--format text、DSL chart(:text)、
+                      分类轴退化行号、hist、错误路径（1.9.0 / V-402）
 tools/tty-check.py      真 TTY 交互自检（Linux/WSL；驱动 REPL + 嵌套子进程）
 tools/tty-termios-win.py Windows 控制台模式快照/恢复自查（真 ConPTY；无控制台时自动经 winpty 重启）
 tools/tty-cjk-win.py   Windows 中文输入自检（真 ConPTY：中文回显 / ls 中文目录 / say 中文，0.76.1）

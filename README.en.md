@@ -96,13 +96,20 @@ interrupt is never confused with an engine crash.
 without touching `Out[n]` or `_`; `HTML` / `Markdown` / `JSON` wrappers are built in and
 any type implementing `to-mime` can render itself ([ADR-0048](docs/ADR-0048-display-protocol.md)).
 
-**Charts in the REPL (1.7.0 / V-400; in-memory values in 1.8.0 / V-401).**
+**Charts in the REPL (1.7.0 / V-400; in-memory values in 1.8.0 / V-401;
+terminal text charts in 1.9.0 / V-402).**
 `chart sales.csv` reads a `.csv` or tabular `.json`, renders a self-contained HTML
 page with inline SVG, and opens it in the default browser. Types: `bar` / `line` /
 `scatter` / `hist`; options include `--x`, `--y`, `--title`, `--out`, `--bins`,
 `--limit`, and `--no-open` for headless use. Output defaults to `.rakuish-charts/`.
-Rendering lives in `Rakuish::Chart` (`chart-svg` / `chart-html`), with no
+The HTML path lives in `Rakuish::Chart` (`chart-svg` / `chart-html`) and needs no
 `JavaScript::D3`, `Text::Plot`, or Python dependency.
+
+`chart --text` (or `--format text`) prints an ASCII chart in the terminal instead:
+nothing is written to disk and no browser is opened. It renders through the
+optional `Text::Plot` module (install with `zef install Text::Plot`); when the
+module is missing, only the text path reports an install hint. The same form is
+available in expressions as `chart($t, :text)`, which returns a `Str`.
 
 The expression form takes in-memory values and shares the same inference rules:
 `chart($t)`, `chart([{name => 'a', n => 3}])`, `chart({x => [1,2], y => [3,4]})`,
@@ -257,7 +264,8 @@ lib/Rakuish/
   Sys/Proc.rakumod          process API (exec/spawn/wait/cancel/tty-exec/pty-exec)
   Result.rakumod            Result / Stat / exception families
   Chart.rakumod             self-contained SVG/HTML chart rendering (1.7.0);
-                            chart-run for in-memory values (1.8.0)
+                            chart-run for in-memory values (1.8.0);
+                            chart-text-run for TTY ASCII charts (1.9.0)
   Data.rakumod              open/save + JSON/CSV/Parquet
   Data/Table.rakumod        Table (value methods / schema / types / rendering)
   Data/Stream.rakumod       structured pipelines
@@ -274,7 +282,7 @@ REPL/Session/Config.rakumod    config / aliases / set -o / hooks / plugins (role
   Snapshot.rakumod          session snapshots: serialisability, capture, atomic write
   Store.rakumod             cross-session variable library (0.139)
   Kernel/Notebook.rakumod   notebook protocol front end
-t/01…t/107                  one file per contract area (see README.md for the map)
+t/01…t/108                  one file per contract area (see README.md for the map)
 ```
 
 ## Tests

@@ -906,7 +906,7 @@ method usage(Str $cmd --> Str) {
         USAGE
         }
         when 'open' { "用法: open [--raw] [--external] [--limit N] 文件\n  .json → Record/Table；.csv → Table；.parquet/.pq → Table（必须 --external）；\n  .arrow/.feather/.ipc → Table（内置解析，二进制，不支持 --raw）；其它按文本\n  --limit N 只取前 N 行（大 CSV/Parquet 在 DuckDB 里就截断，物化前生效；0 = 不限）\n  CSV 方言参数只在 Raku 层：open-data(path, :allow-external, :csv-options(...))" }
-        when 'chart' { "用法: chart [--type bar|line|scatter|hist] [--x 列] [--y 列]\n            [--title 文本] [--out 路径] [--no-open] [--bins N] [--limit N] 文件\n  读 .csv/.json 表格，生成自包含 HTML 图表并用默认浏览器打开。\n  --type   bar（默认）/ line / scatter / hist（直方图，配 --bins，默认 10）\n  --x      分类 / 数值 x 列（默认取第一个非数值列；没有就用行号）\n  --y      数值列（默认取第一个 int/num 列）\n  --out    输出路径（默认 .rakuish-charts/chart-<时间>-<pid>.html）\n  --no-open 只生成文件不打开（无头 / 测试）\n  --limit  N 只取前 N 行\n  内存值请用表达式形态：chart(\$t) / chart([\{...\}]) / chart(\{x=>[..]\}) /\n  chart(\{a=>1,b=>2\}) / chart([1,2,3])；无括号的 chart \$t 会被当成文件名。" }
+        when 'chart' { "用法: chart [--type bar|line|scatter|hist] [--x 列] [--y 列]\n            [--title 文本] [--out 路径] [--no-open] [--bins N] [--limit N]\n            [--text|--format text] 文件\n  读 .csv/.json 表格，生成自包含 HTML 图表并用默认浏览器打开。\n  --type   bar（默认）/ line / scatter / hist（直方图，配 --bins，默认 10）\n  --x      分类 / 数值 x 列（默认取第一个非数值列；没有就用行号）\n  --y      数值列（默认取第一个 int/num 列）\n  --out    输出路径（默认 .rakuish-charts/chart-<时间>-<pid>.html）\n  --no-open 只生成文件不打开（无头 / 测试）\n  --text   终端 ASCII 图（Text::Plot，不落盘不开浏览器；需 zef install Text::Plot）\n  --format text|html  等价于 --text / 强制 HTML\n  --limit  N 只取前 N 行\n  内存值请用表达式形态：chart(\$t) / chart([\{...\}]) / chart(\{x=>[..]\}) /\n  chart(\{a=>1,b=>2\}) / chart([1,2,3])；无括号的 chart \$t 会被当成文件名。\n  表达式加 :text 直接在终端出图：chart(\$t, :text)" }
         when 'cat' { "用法: cat [--color|--no-color] [--max-bytes=N] [--enc=编码] 文件...\n  原样输出文件内容；Raku 系扩展名（.raku / .rakumod / .rakutest / .rakupod）在交互终端自动着色，--color 强制、--no-color 关闭。\n  N 支持 K/M/G（默认上限 1 MiB）。\n  编码默认 utf-8；GBK/GB2312 用 --enc=gbk（内部按 gb18030 解码）" }
         when 'head' { "用法: head [-n N] 文件\n  输出前 N 行（默认 10）" }
         when 'tail' { "用法: tail [-n N] [-f|--follow] 文件\n  输出后 N 行（默认 10；-n 0 只看新增）\n  -f 轮询跟随新增内容，Ctrl-C 停止；截断 / 轮转替换后从新内容继续\n  跟随的行实时显示，不重复进结果" }
@@ -1354,6 +1354,7 @@ method !cmd-chart(@args --> Result) {
     my Str $title = '';
     my Str $out   = '';
     my Bool $open = True;
+    my Bool $text = False;                   # 1.9.0：Text::Plot 终端出图
     my Int $bins  = 0;
     my Int $limit = -1;                      # -1 = 未指定
     my @paths;
@@ -1361,6 +1362,17 @@ method !cmd-chart(@args --> Result) {
     while @a.elems {
         my Str $s = @a.shift.Str;
         if $s eq '--no-open' { $open = False }
+        elsif $s eq '--text' { $text = True }
+        elsif $s eq '--format' || $s.starts-with('--format=') {
+            my Str $v = $s.starts-with('--format=') ?? $s.substr(9)
+                      !! (@a.elems ?? @a.shift.Str !! '');
+            $v = $v.lc.trim;
+            if $v eq 'text' { $text = True }
+            elsif $v eq 'html' { $text = False }
+            else {
+                return self!err('chart', "不支持的格式: {$v}（可选 text / html）");
+            }
+        }
         elsif $s eq '--type' || $s.starts-with('--type=') {
             my Str $v = $s.starts-with('--type=') ?? $s.substr(7)
                       !! (@a.elems ?? @a.shift.Str !! '');
@@ -1402,7 +1414,7 @@ method !cmd-chart(@args --> Result) {
         else { @paths.push($s) }
     }
     return self!err('chart',
-        '用法: chart [--type bar|line|scatter|hist] [--x 列] [--y 列] [--title 文本] [--out 路径] [--no-open] 文件')
+        '用法: chart [--type bar|line|scatter|hist] [--x 列] [--y 列] [--title 文本] [--out 路径] [--no-open] [--text|--format text] 文件')
         unless @paths.elems == 1;
 
     my $data;
@@ -1416,6 +1428,17 @@ method !cmd-chart(@args --> Result) {
     return self!err('chart', "打不开: {@paths[0]}") unless $data.defined;
     return self!err('chart', "chart 只支持表格数据（.csv / 表格 .json）：{@paths[0]}")
         unless $data ~~ Rakuish::Data::Table;
+
+    # 1.9.0 / V-402：终端文本图走 chart-text-run（Text::Plot），不落盘、不开浏览器。
+    if $text {
+        my %tr = chart-text-run($data, :type($type), :x($xcol), :y($ycol),
+                                :title($title), :limit($limit));
+        return self!err('chart', %tr<error>) unless %tr<ok>;
+        my Str $tmsg = %tr<text>;
+        $tmsg ~= "\n  （只取了前 {%tr<limit>} 行；全量请去掉 --limit）"
+            if %tr<limit> > 0;
+        return self!ok('chart', $tmsg, :out($tmsg));
+    }
 
     # 1.8.0 / V-401：列选择、归一化、渲染、落盘、打开浏览器统一走 chart-run，
     # 与 DSL 的 chart($t) 是同一套规则；这里只负责参数解析与结果消息。

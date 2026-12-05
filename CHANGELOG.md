@@ -12,6 +12,34 @@
 > 只保留 `git tag` 与 `git log`，不在此重复誊写——它们由 0.123.0 之前的
 > `docs/AUDIT-FIXES-*.md` 与 `docs/ROADMAP-2026-11-11.md` 覆盖。
 
+## 1.9.0 — 2026-12-06
+
+`chart` 增加终端文本图：不落盘、不开浏览器，直接在 TTY 打印 ASCII 图；
+Shell 与 DSL 共用 `chart-text-run` 的归一化路径，Text::Plot 作为可选依赖。
+
+### 新增
+
+- **`chart --text` / `chart --format text`**（V-402）：在终端直接打印 ASCII 图，
+  不开浏览器、不写文件；`--format` 支持 `text|html`（`--format=…` 亦可），
+  非法格式明确报错。
+- **DSL `chart($data, ..., :text)`**：返回 ASCII 字符串（`Str`），
+  `:type` / `:x` / `:y` / `:title` / `:limit` 与 HTML 路径一致。
+- **`Rakuish::Chart::chart-text-run`**：复用 `chart-series` 做列选择与归一化；
+  `hist` 用 `text-histogram`（自动分箱，不接 `--bins`），`bar` / `line` /
+  `scatter` 用 `text-list-plot`（点图），非数值 x 轴退化为行号 1..n。
+
+### 变更
+
+- `Text::Plot` 是运行期可选依赖，只在 text 模式通过 `EVAL` 动态加载；
+  缺失时返回 `需要 Text::Plot 模块：zef install Text::Plot`，不影响 HTML
+  路径与 `zef install .`。
+- `help chart` 补充 `--text` / `--format` 与 `chart($t, :text)` 用法。
+
+### 文档
+
+- SPEC V-402；README / README.en / MANUAL / COOKBOOK / DEVELOPMENT /
+  HANDOFF 同步；新增 `t/108-chart-text.t`。
+
 ## 1.8.0 — 2026-12-06
 
 `chart` 接受内存值：Table、行数组、列式 Hash、单层 Hash、纯数值数组都能

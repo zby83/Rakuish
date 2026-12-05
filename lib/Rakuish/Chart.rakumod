@@ -1,6 +1,6 @@
-# Rakuish::Chart —— 自包含 SVG / HTML 图表渲染（1.8.0 / V-400 + V-401）。
+# Rakuish::Chart —— 自包含 SVG / HTML 图表渲染 + 终端文本图（1.9.0 / V-400…V-402）。
 #
-# 为什么不用 JavaScript::D3 / Text::Plot / Python：
+# HTML 路径为什么不用 JavaScript::D3 / Python：
 #   · chart 命令要能在离线、无 Python、无额外依赖的机器上直接弹图；
 #   · 需要可单测（纯函数进、字符串出），不需要每次开子进程；
 #   · 前端只认浏览器，HTML + 内联 SVG 足够，还天然适应缩放。
@@ -8,6 +8,9 @@
 # 再包一层居中卡片 HTML。1.8.0 起额外提供 chart-run：把 Table / 行数组 /
 # 列式 Hash 等内存值归一化、落盘、按平台打开浏览器——Shell 命令与 DSL 的
 # `chart($t)` 共用这一条路径，列选择与错误文案不会各写一套。
+# 1.9.0 起再加 chart-text-run：同一条归一化路径，改用 Text::Plot 在终端
+# 直接出 ASCII 图（不落盘、不开浏览器）。Text::Plot 是可选依赖，只在真正
+# 调用 text 模式时通过 EVAL 加载，缺失时返回安装提示，不影响 HTML 路径。
 
 unit module Rakuish::Chart;
 
@@ -605,4 +608,72 @@ our sub chart-run($sys, $data,
       points => %series<ys>.elems, skipped => %series<skipped>,
       xcol => $xcol, ycol => $ycol, 'numeric-x' => %series<numeric-x>,
       opened => $opened, 'open-error' => $open-err, limit => $cap);
+}
+
+# ── 1.9.0 / V-402：终端文本图（Text::Plot，可选依赖）───────────────────
+# 与 chart-run 共用 chart-series 的列选择 / 归一化 / 错误文案，只是把
+# 渲染从 HTML 换成 Text::Plot 的 ASCII。不写文件、不开浏览器，直接返回
+# 字符串给 Shell / DSL 渲染。Text::Plot 缺失时会话照常工作，只本条报错。
+
+my constant TEXT-WIDTH  = 60;
+my constant TEXT-HEIGHT = 16;
+
+# 只在 text 模式真正执行时才加载 Text::Plot：用 EVAL 包一层 `use`，
+# 避免把它变成模块级硬依赖（zef 安装、HTML 路径都不该受它影响）。
+our sub chart-text-run($data,
+                       Str :$type = 'bar', Str :$x = '', Str :$y = '',
+                       Str :$title = '', Int :$limit = 0 --> Hash) is export {
+
+    my %series = chart-series($data, $type, $x, $y, $limit);
+    return %series unless %series<ok>;
+
+    my Str $xcol = %series<xcol>;
+    my Str $ycol = %series<ycol>;
+    my Str $tt = $title.chars ?? $title !! ($ycol.chars ?? $ycol !! '图表');
+    my Str $t  = $type.lc.trim;
+    my Int $ww = TEXT-WIDTH;
+    my Int $hh = TEXT-HEIGHT;
+
+    my @yvals = %series<ys>.List;
+
+    my Str $text;
+    my Str $err;
+    try {
+        if $t eq 'hist' {
+            # Text::Plot 的直方图自动分箱，不接 --bins。
+            $text = EVAL(q:to/TEXT-HIST/, :@yvals, :$tt, :$ww, :$hh);
+use Text::Plot;
+my %o = :title($tt), :width($ww), :height($hh);
+text-histogram(@yvals, |%o);
+TEXT-HIST
+        }
+        else {
+            # 分类轴在文本图里退化成行号（Text::Plot 只认数值 x）。
+            my @xvals = %series<numeric-x>
+                ?? %series<xs>.map({ num-of($_) // 0 }).List
+                !! (1 .. @yvals.elems).List;
+            $text = EVAL(q:to/TEXT-LIST/, :@xvals, :@yvals, :$tt, :$ww, :$hh, :$xcol, :$ycol);
+use Text::Plot;
+my %o = :title($tt), :width($ww), :height($hh);
+%o<xLabel> = $xcol if $xcol.chars;
+%o<yLabel> = $ycol if $ycol.chars;
+text-list-plot(@xvals, @yvals, |%o);
+TEXT-LIST
+        }
+        CATCH {
+            default {
+                my Str $m = $_.message;
+                $err = ($m.contains('Text::Plot') || $m.contains('Could not find'))
+                    ?? '需要 Text::Plot 模块：zef install Text::Plot'
+                    !! "文本图渲染失败：{$m}";
+            }
+        }
+    }
+    return %(ok => False, error => $err) if $err.defined;
+
+    my Int $cap = $limit > 0 ?? $limit !! 0;
+    %(ok => True, text => $text, type => $t,
+      points => @yvals.elems, skipped => %series<skipped>,
+      xcol => $xcol, ycol => $ycol, 'numeric-x' => %series<numeric-x>,
+      limit => $cap);
 }

@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.8.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.9.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -4845,6 +4845,25 @@ V-177 / V-178 一脉）。此前整份 `read()` 撞 1 MiB 上限直接报「读�
   `:no-open` 语义一致；默认输出仍是 `.rakuish-charts/` 下带时间戳的 HTML。
 - 注意：REPL 里 `chart $t`（无括号）仍按 Shell 解析成文件名；内存值必须写
   `chart($t)`。测试：`t/107-chart-values.t`。
+
+**V-402**（1.9.0）：`chart` 增加终端文本图模式，`Rakuish::Chart::chart-text-run` 复用同一条归一化路径。
+
+- Shell 新增 `--text` 与 `--format text|html`（`--format=…` 亦可）：
+  `--text` 等价 `--format text`；非法格式报 `不支持的格式: X（可选 text / html）`。
+  text 模式直接在终端打印 ASCII，**不落盘、不开浏览器**。
+- 表达式形态 `chart($data, ..., :text)` 返回 ASCII 字符串（`Str`），
+  不写文件；`:type` / `:x` / `:y` / `:title` / `:limit` 与 HTML 路径同义。
+- `chart-text-run($data, :$type, :$x, :$y, :$title, :$limit)` 复用
+  `chart-series` 做列选择与归一化，列选择、跳过计数、自动推断与 V-401 完全一致。
+- 渲染交给 `Text::Plot`：`hist` 用 `text-histogram`（自动分箱，**不接 `--bins`**），
+  `bar` / `line` / `scatter` 统一用 `text-list-plot`（点图）；非数值 x 轴退化
+  为行号 1..n，仍标注原 x 列名。宽度 60、高度 16。
+- `Text::Plot` 是**运行期可选依赖**：只在 text 路径通过 `EVAL` 动态 `use`
+  （`require` 后全限定调用不可用），缺失时返回
+  `需要 Text::Plot 模块：zef install Text::Plot`，不影响 HTML 路径与安装。
+- 返回值：`ok`、`error`、`text`、`type`、`points`、`skipped`、`xcol`、`ycol`、
+  `numeric-x`、`limit`；DSL 形态失败抛 `X::Rakuish::Data`，Shell 失败走错误通道。
+- 测试：`t/108-chart-text.t`（无 `Text::Plot` 时渲染断言 `skip`，其余照测）。
 
 ## 3.106 `version` 内置命令（V-389，1.2.6）
 

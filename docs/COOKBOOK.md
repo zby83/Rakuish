@@ -1452,6 +1452,8 @@ chart --type line --x month --y amount sales.csv
 chart --type hist --y amount --bins 20 sales.csv
 chart --type scatter --x height --y weight people.csv
 chart --no-open sales.csv                         # 只生成文件，不开浏览器
+chart --text sales.csv                            # 终端 ASCII 图，不落盘
+chart --format text --type hist --y amount sales.csv
 ```
 
 **关键点**
@@ -1466,6 +1468,10 @@ chart --no-open sales.csv                         # 只生成文件，不开浏�
 - 内存值用表达式形态（1.8.0 / V-401），x / y 同样可省略：
   `chart($t)` / `chart([{...}])` / `chart({x=>[..]})` / `chart({a=>1,b=>2})` /
   `chart([1,2,3])`；无括号的 `chart $t` 会被当成文件名。
+- 想在终端直接看图（不落盘、不开浏览器）用 `--text` / `--format text`
+  （1.9.0 / V-402），表达式写 `chart($t, :text)` 返回字符串。它依赖可选的
+  `Text::Plot`（缺失时提示 `zef install Text::Plot`）；非 hist 类型是点图，
+  分类 x 轴显示为行号，hist 自动分箱。
 - 要嵌进自己的展示包时用渲染层 `chart-svg(...)` / `chart-html(...)`，
   例如 `display(HTML.new(chart-svg(@xs, @ys)))`。
 
@@ -2881,8 +2887,9 @@ stdout 绑到 `$*ERR` 的真句柄，仍是同一块控制台。termios 快照�
 | `help` / `help NAME` | 命令与函数帮助 |
 | `NAME?` / `doc NAME` | 快速查文档（零 EVAL，看不到跨格 `my`） |
 | `which NAME` | 这个名字解析到什么 |
-| `chart FILE` | 表格 → 自包含 HTML 图表并弹出浏览器（`--no-open` 只生成） |
+| `chart FILE` | 表格 → 自包含 HTML 图表并弹出浏览器（`--no-open` 只生成，`--text` 终端 ASCII） |
 | `chart($t)` | 内存值（Table / 行数组 / 列式 Hash / 单层 Hash / 数值数组）→ 图表 |
+| `chart($t, :text)` | 同上，返回终端 ASCII 字符串（不落盘，需可选 `Text::Plot`） |
 | `history` / `history 20` | 输入历史 |
 | `rerun N` / `recall N` | 重跑 / 预填第 N 格 |
 | `!-1` / `!$` / `!n` | 历史展开（`set +o histexpand` 可关） |
