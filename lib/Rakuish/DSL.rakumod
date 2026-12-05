@@ -17,6 +17,7 @@ use Rakuish::Result;
 use Rakuish::Command;
 use Rakuish::REPL::Shell;      # 0.132.0：help() 与文本 help 共用命令表
 use Rakuish::Display;          # 0.124.0：display() / 包装类型（ADR-0048）
+use Rakuish::Chart;             # 1.8.0：chart() 与 Shell `chart` 共用 chart-run
 use JSON::Fast;
 need Rakuish::Data;
 need Rakuish::Data::Table;
@@ -150,6 +151,27 @@ our sub describe($value, Int :$sample = 3) is export {
     X::Rakuish::Unsupported.new(
         :detail('describe 只接受 Table 值，或已注册 Engine 的表名')
     ).throw;
+}
+
+# 1.8.0 / V-401：内存值 → 图表。与 Shell `chart 文件.csv` 共用 chart-run：
+#   chart($t)                                        Table
+#   chart([{name => 'a', n => 3}, ...])              行数组
+#   chart({ a => [1, 2], b => [3, 4] })              列式 Hash（等长）
+#   chart({ apple => 3, pear => 5 })                 单层 Hash（键当分类）
+#   chart([3, 5, 4])                                 纯数值序列（x = 行号）
+# x / y 都可省略：y 取第一个数值列（脏数据退化为含数值列），x 取第一个
+# 非数值列，否则行号；scatter 省略 x 时优先找第二个数值列。返回 HTML 路径。
+# 注意：REPL 里 `chart $t` 无括号会被 Shell 当成文件名，请写 `chart($t)`。
+our sub chart($data, Str :$type = 'bar', Str :$x = '', Str :$y = '',
+              Str :$title = '', Str :$out = '', Bool :$no-open = False,
+              Int :$bins = 0, Int :$limit = 0 --> Str) is export {
+    my %r = Rakuish::Chart::chart-run(session(), $data,
+        :$type, :$x, :$y, :$title, :$out, :open(!$no-open),
+        :$bins, :$limit);
+    X::Rakuish::Data.new(:detail(%r<error>)).throw unless %r<ok>;
+    warn "图表已生成，但浏览器启动失败：{%r<open-error>}"
+        if %r<open-error>.chars;
+    %r<path>.Str;
 }
 
 our sub open-db($path = ':memory:', Str :$engine = 'duckdb',

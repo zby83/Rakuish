@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**1.7.0**（API v3）
+适用版本：**1.8.0**（API v3）
 
 本文是使用手册；按场景查具体写法见 [`COOKBOOK.md`](COOKBOOK.md)（每个配方都是
 「场景 → 代码 → 关键点 / 坑」），规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
@@ -860,7 +860,7 @@ prompt 与选项」。
 | `wc [-lwc] 文件...` | 行/词/字符数 |
 | `which 命令` | Shell 内置或 PATH 外部命令 |
 | `version` | 当前 Rakuish 版本（同 `rakuish --version`） |
-| `chart [选项] 文件` | 表格 → 自包含 HTML 图表并弹浏览器（1.7.0 / V-400，见 §7） |
+| `chart [选项] 文件` | 表格 → 自包含 HTML 图表并弹浏览器（1.7.0 / V-400；内存值 `chart($t)` 见 1.8.0 / V-401） |
 | `pushd 目录` / `popd` / `dirs` | 目录栈（`pushd` 压的是切换**前**的目录） |
 | `bookmark add NAME [DIR]` / `list` / `go NAME` / `del NAME` | 会话内目录书签，不落盘 |
 
@@ -1536,7 +1536,7 @@ $t.column-type('size');   # int
 $t.schema.to-text;        # name/type/nullable
 ```
 
-### `chart` 命令（1.7.0 / V-400）
+### `chart` 命令（1.7.0 / V-400；内存值 1.8.0 / V-401）
 
 `chart` 把表格文件渲染成自包含 HTML（内联 SVG），并用系统默认浏览器打开。
 它属于 Shell 薄层，登记在 `COMMAND-GROUPS<shell>`，`help chart` 可查。
@@ -1572,6 +1572,39 @@ chart --no-open sales.csv                  # 只生成文件（测试 / 无头 /
   `chart-html` / `chart-svg`；不新增 `JavaScript::D3`、`Text::Plot` 或
   Python 依赖，离线环境同样可用。需要嵌入 notebook 时可直接
   `display(HTML.new(chart-svg(...)))`。
+
+#### 内存值：`chart($data)`（1.8.0 / V-401）
+
+表达式形态与 Shell 命令共用 `Rakuish::Chart::chart-run`，列选择、归一化与
+错误文案不会各写一套。`x` / `y` 都可省略：
+
+```raku
+my $t = open-data('sales.csv');
+chart($t);                                        # Table：自动选列
+chart([{name => 'a', n => 3}, {name => 'b', n => 5}]);  # 行数组
+chart({ month => [1, 2, 3], amount => [10, 20, 30] });  # 列式 Hash（等长）
+chart({ apple => 3, pear => 5 });                 # 单层 Hash：键当分类
+chart([3, 5, 4]);                                 # 数值数组：x = 行号
+chart($t, :type<line>, :x<month>, :y<amount>, :no-open);
+```
+
+| 输入 | 规则 |
+|---|---|
+| `Table` | 列 = `columns()`，行 = `rows()` |
+| 行数组 `[{...}, ...]` | 列取所有 Hash 键的并集（排序），缺键行按空值处理 |
+| 列式 Hash `{ a => [...] }` | 各列必须等长；空列报错；转成行后同 Table |
+| 单层 Hash `{ 键 => 数值 }` | 键当分类标签，值必须可转数值，否则报错并列出键 |
+| 纯数值数组 | `x` = 行号，非数值项跳过并计数；Hash / 标量混排报错 |
+
+自动推断：`y` 取第一个严格数值列，没有则取第一个「含数值」列；`x` 取第一个
+非数值列，没有就用行号；`scatter` 省略 `x` 时优先取第二个数值列。
+
+选项与 Shell 一一对应：`:$type`、`:$x`、`:$y`、`:$title`、`:$out`、
+`:no-open`、`:$bins`、`:$limit`。返回 HTML 的路径字符串；失败抛
+`X::Rakuish::Data`，浏览器启动失败只 `warn` 不影响文件。
+
+> `chart $t`（无括号）在 REPL 里会被 Shell 当成文件名；内存值请写
+> `chart($t)`。`chart` 命令只认 `$NAME` 环境变量展开，不会拿到会话变量。
 
 ### 结构化管道（0.91 / ADR-0026）
 
@@ -2428,6 +2461,7 @@ query/execute/tables/schema/begin/commit/rollback/close
 _ / Out[n] / cmd / cmd-result / explore
 alias / unalias / config / hook / which / version / help --find
 chart [--type bar|line|scatter|hist] [--x COL] [--y COL] FILE
+chart($t) / chart([{...}]) / chart({x=>[..]}) / chart({a=>1,b=>2}) / chart([1,2,3])
 perf [N] / timed { ... } / bench({ ... }) / repl.perf-hist
 peach(@items, &code, :degree(4)) / recent(N, 'ext', :path('.'))
 tty-exec('raku') / ! --tty raku

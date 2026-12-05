@@ -1,13 +1,17 @@
-# Rakuish::Chart —— 自包含 SVG / HTML 图表渲染（1.7.0 / V-400）。
+# Rakuish::Chart —— 自包含 SVG / HTML 图表渲染（1.8.0 / V-400 + V-401）。
 #
 # 为什么不用 JavaScript::D3 / Text::Plot / Python：
 #   · chart 命令要能在离线、无 Python、无额外依赖的机器上直接弹图；
 #   · 需要可单测（纯函数进、字符串出），不需要每次开子进程；
 #   · 前端只认浏览器，HTML + 内联 SVG 足够，还天然适应缩放。
 # 所以这里只做最薄的一层：把 (x, y) 或数值序列渲染成 SVG 字符串，
-# 再包一层居中卡片 HTML。不负责读写文件、不负责打开浏览器（那是 Shell 的事）。
+# 再包一层居中卡片 HTML。1.8.0 起额外提供 chart-run：把 Table / 行数组 /
+# 列式 Hash 等内存值归一化、落盘、按平台打开浏览器——Shell 命令与 DSL 的
+# `chart($t)` 共用这一条路径，列选择与错误文案不会各写一套。
 
 unit module Rakuish::Chart;
+
+use Rakuish::Data::Table;
 
 my constant C-BAR      = '#4e79a7';
 my constant C-LINE     = '#2f6f9f';
@@ -340,4 +344,265 @@ CSS
     @h.push($svg);
     @h.push('</div></body></html>');
     @h.join("\n") ~ "\n";
+}
+
+# ── 1.8.0 / V-401：内存值 → 图表 ─────────────────────────────────────
+#
+# 支持五种形态：
+#   · Rakuish::Data::Table                  列 + 行 Hash
+#   · [ {...}, {...} ]                      行数组（JSON 对象的数组）
+#   · { a => [1,2], b => [3,4] }            列式 Hash（JSON 的对象-of-数组）
+#   · { a => 1, b => 2 }                    分类 / 数值（单层 Hash）
+#   · [1, 2, 3]                             纯数值序列（x = 行号）
+#
+# 表格型数据里 x / y 都可省略：y 取第一个全数值列（退化为「含数值」列），
+# x 取第一个非数值列，否则行号；scatter 省略 x 时优先找第二个数值列。
+# 归一化失败返回 %(ok => False, error => ...)，不抛异常——Shell 要把它
+# 变成 Result，DSL 要把它变成 X::Rakuish::Data，错误出口由调用方决定。
+
+my sub series-fail(Str $msg --> Hash) { %(ok => False, error => $msg) }
+
+# 从列名 + 行 Hash 里选轴、取数。@cols 顺序稳定，用于「可用列」提示。
+my sub series-from-rows(@cols, @rows, Str $type, Str $xin, Str $yin,
+                        Int $cap --> Hash) {
+    my %kind;
+    for @cols -> Str $c {
+        my Int $seen = 0;
+        my Int $nums = 0;
+        for @rows -> %row {
+            my $v = %row{$c};
+            next unless $v.defined;
+            $seen++;
+            $nums++ if num-of($v).defined;
+        }
+        %kind{$c} = ($seen > 0 && $nums == $seen) ?? 'num'
+                  !! ($nums > 0 ?? 'hasnum' !! 'str');
+    }
+
+    my Str $y = $yin;
+    unless $y.chars {
+        my @strict = @cols.grep({ %kind{$_} eq 'num' }).List;
+        my @loose  = @cols.grep({ %kind{$_} eq 'hasnum' }).List;
+        $y = @strict.elems ?? @strict[0] !! (@loose.elems ?? @loose[0] !! '');
+        unless $y.chars {
+            return series-fail("没有数值列可画；请用 :y 指定（可用列: {@cols.join(', ')}）");
+        }
+    }
+    unless $y (elem) @cols {
+        return series-fail("未知列: {$y}（可用: {@cols.join(', ')}）");
+    }
+
+    my Str $x = $xin;
+    unless $x.chars {
+        # scatter 的两个轴都该是数值；优先找 y 之外的数值列，找不到再退回
+        # 第一个非数值列（渲染层会把分类轴当行序，不会崩）。
+        if $type eq 'scatter' {
+            my @num = @cols.grep({ $_ ne $y && (%kind{$_} eq 'num') }).List;
+            $x = @num.elems ?? @num[0] !! '';
+        }
+        unless $x.chars {
+            my @str = @cols.grep({ $_ ne $y && (%kind{$_} eq 'str') }).List;
+            $x = @str.elems ?? @str[0] !! '';
+        }
+    }
+    if $x.chars && !($x (elem) @cols) {
+        return series-fail("未知列: {$x}（可用: {@cols.join(', ')}）");
+    }
+
+    my Bool $numx = so ($x.chars && (%kind{$x} eq 'num'));
+    my @xs;
+    my @ys;
+    my Int $skipped = 0;
+    my Int $seen-rows = 0;
+    for @rows -> %row {
+        last if $cap > 0 && $seen-rows >= $cap;
+        $seen-rows++;
+        my $yn = num-of(%row{$y});
+        unless $yn.defined { $skipped++; next }
+        @ys.push($yn.Num);
+        @xs.push($x.chars ?? (%row{$x} // '').Str !! $seen-rows.Str);
+    }
+    unless @ys.elems {
+        return series-fail("列 {$y} 没有可用数值（共跳过 {$skipped} 行）");
+    }
+
+    %(ok => True, xs => @xs.List, ys => @ys.List,
+      xcol => $x, ycol => $y, 'numeric-x' => $numx, skipped => $skipped);
+}
+
+# 行数组：列取所有 Hash 键的并集（首次出现顺序），缺的键按未定义跳过。
+my sub series-from-array(@items, Str $type, Str $x, Str $y, Int $cap --> Hash) {
+    return series-fail('空数据：数组里没有任何元素') unless @items.elems;
+
+    my @hashes = @items.grep({ $_ ~~ Associative }).List;
+    if @hashes.elems == @items.elems {
+        my @cols;
+        for @hashes -> %row {
+            for %row.keys -> $k {
+                my Str $ks = $k.Str;
+                @cols.push($ks) unless $ks (elem) @cols;
+            }
+        }
+        return series-fail('行数组里没有任何列') unless @cols.elems;
+        @cols = @cols.sort.List;
+        return series-from-rows(@cols, @hashes, $type, $x, $y, $cap);
+    }
+
+    # 纯数值序列：x = 行号，y = 值；混进非数值的行跳过并计数。
+    my Bool $all-scalar = @items.grep({ $_ ~~ Associative || $_ ~~ Positional }).elems == 0;
+    unless $all-scalar {
+        return series-fail('数组元素既不是全 Hash，也不是纯标量；无法判断列');
+    }
+    my @xs;
+    my @ys;
+    my Int $skipped = 0;
+    my Int $i = 0;
+    for @items -> $v {
+        last if $cap > 0 && $i >= $cap;
+        $i++;
+        my $yn = num-of($v);
+        unless $yn.defined { $skipped++; next }
+        @ys.push($yn.Num);
+        @xs.push($i.Str);
+    }
+    unless @ys.elems {
+        return series-fail("数组里没有可用数值（共跳过 {$skipped} 个元素）");
+    }
+    %(ok => True, xs => @xs.List, ys => @ys.List,
+      xcol => 'index', ycol => 'value', 'numeric-x' => False, skipped => $skipped);
+}
+
+# Hash：列式（值是等长数组）→ 转成行；单层数值 → 键当分类标签。
+my sub series-from-hash(%h, Str $type, Str $x, Str $y, Int $cap --> Hash) {
+    return series-fail('空数据：Hash 里没有任何键') unless %h.elems;
+
+    # 统一成 Str 键（JSON::Fast 本来就是 Str；手写 { 1 => 2 } 也照样能画）。
+    my %h2;
+    for %h.kv -> $k, $v { %h2{$k.Str} = $v }
+    my @keys = %h2.keys.sort.List;
+    my Bool $columnar = @keys.grep({ !(%h2{$_} ~~ Positional) }).elems == 0;
+    if $columnar {
+        my Int $len = %h2{@keys[0]}.elems;
+        for @keys -> Str $k {
+            unless %h2{$k}.elems == $len {
+                return series-fail(
+                    "列式 Hash 的每列长度必须一致（{$k} 有 {%h2{$k}.elems} 项，应为 {$len}）");
+            }
+        }
+        return series-fail('列式 Hash 的列都是空的') if $len == 0;
+
+        my @rows;
+        for 0 ..^ $len -> $i {
+            my %row;
+            for @keys -> Str $k { %row{$k} = %h2{$k}[$i] }
+            @rows.push(%row);
+        }
+        return series-from-rows(@keys, @rows, $type, $x, $y, $cap);
+    }
+
+    # 单层 Hash：所有值都得能转数值，否则无法当成 y。
+    my @xs;
+    my @ys;
+    my Int $skipped = 0;
+    for @keys -> Str $k {
+        last if $cap > 0 && @ys.elems >= $cap;
+        my $yn = num-of(%h2{$k});
+        unless $yn.defined { $skipped++; next }
+        @ys.push($yn.Num);
+        @xs.push($k);
+    }
+    unless @ys.elems {
+        return series-fail(
+            'Hash 的值不是数值；分类画图请用行数组或列式 Hash（可用键: ' ~ @keys.join(', ') ~ '）');
+    }
+    %(ok => True, xs => @xs.List, ys => @ys.List,
+      xcol => '', ycol => 'value', 'numeric-x' => False, skipped => $skipped);
+}
+
+# 把任意受支持的内存值归一化成 xs / ys / 轴名 / 跳过数。
+my sub chart-series($data, Str $type, Str $x, Str $y, Int $limit --> Hash) {
+    my Str $t = $type.lc.trim;
+    unless $t (elem) <bar line scatter hist> {
+        return series-fail("不支持的类型: {$t}（可选 bar / line / scatter / hist）");
+    }
+    my Int $cap = $limit > 0 ?? $limit !! 0;
+
+    if $data ~~ Rakuish::Data::Table {
+        return series-fail('空表：没有列') unless $data.columns.elems;
+        return series-from-rows($data.columns.List, $data.rows.List, $t, $x, $y, $cap);
+    }
+    if $data ~~ Associative {
+        return series-from-hash($data.Hash, $t, $x, $y, $cap);
+    }
+    if $data ~~ Positional {
+        return series-from-array($data.List, $t, $x, $y, $cap);
+    }
+    series-fail('chart 只支持 Table、Hash、数组；收到的是 ' ~ $data.^name);
+}
+
+# 默认输出：会话 cwd 下的 .rakuish-charts/，文件名带时间戳 + pid + token。
+my sub chart-default-path(--> Str) {
+    my $now = DateTime.now;
+    my Str $stamp = sprintf('%04d%02d%02d-%02d%02d%02d',
+                            $now.year, $now.month, $now.day,
+                            $now.hour, $now.minute, $now.second);
+    my Str $token = (rand * 1e6).Int.base(16);
+    ".rakuish-charts/chart-{$stamp}-{$*PID}-{$token}.html";
+}
+
+# 按平台打开本地文件。成功返回 ''，失败返回错误消息；文件已经写好，
+# 所以调用方不该因为浏览器起不来而判定整条命令失败。
+our sub open-chart($sys, Str $path --> Str) is export {
+    my Str $os = $*DISTRO.name.lc;
+    my @cmd = $*DISTRO.is-win
+        ?? ('cmd', '/c', 'start', '', $path)
+        !! ($os ~~ /macos|darwin/ ?? ('open', $path) !! ('xdg-open', $path));
+    try {
+        my $h = $sys.spawn(@cmd[0], |@cmd[1 .. *]);
+        start { try $sys.wait($h) }
+        return '';
+    }
+    $!.message;
+}
+
+# 一条完整路径：归一化 → 渲染 → 落盘 →（可选）打开浏览器。
+# 返回 Hash 而不是 Result：Shell 与 DSL 对成功/失败的外层表达不同。
+our sub chart-run($sys, $data,
+                  Str :$type = 'bar', Str :$x = '', Str :$y = '',
+                  Str :$title = '', Str :$out = '', Bool :$open = True,
+                  Int :$bins = 0, Int :$limit = 0 --> Hash) is export {
+
+    my %series = chart-series($data, $type, $x, $y, $limit);
+    return %series unless %series<ok>;
+
+    my Str $xcol = %series<xcol>;
+    my Str $ycol = %series<ycol>;
+    my Str $title-use = $title.chars ?? $title !! ($ycol.chars ?? $ycol !! '图表');
+    my Str $html = chart-html(%series<xs>, %series<ys>, :$type,
+                              :title($title-use), :x-label($xcol),
+                              :y-label($ycol), :$bins,
+                              :numeric-x(%series<numeric-x>));
+
+    my Str $rel = $out.chars ?? $out !! chart-default-path();
+    my $wr;
+    my $werr;
+    try {
+        $wr = $sys.write($rel, $html, :mkdir);
+        CATCH { default { $werr = $_ } }
+    }
+    return %(ok => False, error => $werr.message) if $werr.defined;
+
+    my Str $abs = $wr.path.Str;
+    my Str $open-err = '';
+    my Bool $opened = False;
+    if $open {
+        $open-err = open-chart($sys, $abs);
+        $opened = $open-err.chars == 0;
+    }
+
+    my Int $cap = $limit > 0 ?? $limit !! 0;
+    %(ok => True, path => $abs, type => $type,
+      points => %series<ys>.elems, skipped => %series<skipped>,
+      xcol => $xcol, ycol => $ycol, 'numeric-x' => %series<numeric-x>,
+      opened => $opened, 'open-error' => $open-err, limit => $cap);
 }

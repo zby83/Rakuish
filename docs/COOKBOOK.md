@@ -1463,6 +1463,9 @@ chart --no-open sales.csv                         # 只生成文件，不开浏�
   写入走 `Sys.write`，仍受会话 root 沙箱约束。
 - `--limit N` 只取前 N 行（普通 CSV/JSON 在命令层截断，输出会写明）。
 - 无头 / 测试用 `--no-open`；浏览器启动失败不影响文件生成，路径照常输出。
+- 内存值用表达式形态（1.8.0 / V-401），x / y 同样可省略：
+  `chart($t)` / `chart([{...}])` / `chart({x=>[..]})` / `chart({a=>1,b=>2})` /
+  `chart([1,2,3])`；无括号的 `chart $t` 会被当成文件名。
 - 要嵌进自己的展示包时用渲染层 `chart-svg(...)` / `chart-html(...)`，
   例如 `display(HTML.new(chart-svg(@xs, @ys)))`。
 
@@ -2879,6 +2882,7 @@ stdout 绑到 `$*ERR` 的真句柄，仍是同一块控制台。termios 快照�
 | `NAME?` / `doc NAME` | 快速查文档（零 EVAL，看不到跨格 `my`） |
 | `which NAME` | 这个名字解析到什么 |
 | `chart FILE` | 表格 → 自包含 HTML 图表并弹出浏览器（`--no-open` 只生成） |
+| `chart($t)` | 内存值（Table / 行数组 / 列式 Hash / 单层 Hash / 数值数组）→ 图表 |
 | `history` / `history 20` | 输入历史 |
 | `rerun N` / `recall N` | 重跑 / 预填第 N 格 |
 | `!-1` / `!$` / `!n` | 历史展开（`set +o histexpand` 可关） |
@@ -2958,6 +2962,7 @@ stdout 绑到 `$*ERR` 的真句柄，仍是同一块控制台。termios 快照�
 | `describe` | 列统计 |
 | `to-text` / `to-json` / `to-markdown` / `to-csv` | 导出 |
 | `chart-svg(@x, @y, :$type)` / `chart-html(...)` | 自包含 SVG / HTML 图表（`chart` 命令的渲染层） |
+| `chart($data, ...)` | 内存值 → HTML 文件路径（Shell `chart` 与 DSL 共用 chart-run） |
 
 ### 13.6 Stream
 

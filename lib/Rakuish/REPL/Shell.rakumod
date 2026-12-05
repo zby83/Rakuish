@@ -13,7 +13,7 @@ use Rakuish::REPL::Chrome;   # 色表与 paint（0.74.0 / ADR-0011）
 use Rakuish::REPL::Complete; # 模糊回退 / 公共前缀（0.100.0 / ADR-0034 §2.5）
 use Rakuish::Data;
 use Rakuish::Data::Table;
-use Rakuish::Chart;              # 1.7.0 / V-400：自包含 SVG/HTML 图表
+use Rakuish::Chart;              # 1.7.0 / V-400：自包含 SVG/HTML；1.8.0 chart-run
 use Rakuish::REPL::Introspect;   # 对象内省（0.75.0 / ADR-0012 §3）
 use Rakuish::REPL::Highlight;    # 整文件着色（0.161.0 / ADR-0077）
 use Rakuish::REPL::UnicodeInput; # `help unicode` 直接读符号表，不另抄一份
@@ -906,7 +906,7 @@ method usage(Str $cmd --> Str) {
         USAGE
         }
         when 'open' { "用法: open [--raw] [--external] [--limit N] 文件\n  .json → Record/Table；.csv → Table；.parquet/.pq → Table（必须 --external）；\n  .arrow/.feather/.ipc → Table（内置解析，二进制，不支持 --raw）；其它按文本\n  --limit N 只取前 N 行（大 CSV/Parquet 在 DuckDB 里就截断，物化前生效；0 = 不限）\n  CSV 方言参数只在 Raku 层：open-data(path, :allow-external, :csv-options(...))" }
-        when 'chart' { "用法: chart [--type bar|line|scatter|hist] [--x 列] [--y 列]\n            [--title 文本] [--out 路径] [--no-open] [--bins N] [--limit N] 文件\n  读 .csv/.json 表格，生成自包含 HTML 图表并用默认浏览器打开。\n  --type   bar（默认）/ line / scatter / hist（直方图，配 --bins，默认 10）\n  --x      分类 / 数值 x 列（默认取第一个非数值列；没有就用行号）\n  --y      数值列（默认取第一个 int/num 列）\n  --out    输出路径（默认 .rakuish-charts/chart-<时间>-<pid>.html）\n  --no-open 只生成文件不打开（无头 / 测试）\n  --limit  N 只取前 N 行" }
+        when 'chart' { "用法: chart [--type bar|line|scatter|hist] [--x 列] [--y 列]\n            [--title 文本] [--out 路径] [--no-open] [--bins N] [--limit N] 文件\n  读 .csv/.json 表格，生成自包含 HTML 图表并用默认浏览器打开。\n  --type   bar（默认）/ line / scatter / hist（直方图，配 --bins，默认 10）\n  --x      分类 / 数值 x 列（默认取第一个非数值列；没有就用行号）\n  --y      数值列（默认取第一个 int/num 列）\n  --out    输出路径（默认 .rakuish-charts/chart-<时间>-<pid>.html）\n  --no-open 只生成文件不打开（无头 / 测试）\n  --limit  N 只取前 N 行\n  内存值请用表达式形态：chart(\$t) / chart([\{...\}]) / chart(\{x=>[..]\}) /\n  chart(\{a=>1,b=>2\}) / chart([1,2,3])；无括号的 chart \$t 会被当成文件名。" }
         when 'cat' { "用法: cat [--color|--no-color] [--max-bytes=N] [--enc=编码] 文件...\n  原样输出文件内容；Raku 系扩展名（.raku / .rakumod / .rakutest / .rakupod）在交互终端自动着色，--color 强制、--no-color 关闭。\n  N 支持 K/M/G（默认上限 1 MiB）。\n  编码默认 utf-8；GBK/GB2312 用 --enc=gbk（内部按 gb18030 解码）" }
         when 'head' { "用法: head [-n N] 文件\n  输出前 N 行（默认 10）" }
         when 'tail' { "用法: tail [-n N] [-f|--follow] 文件\n  输出后 N 行（默认 10；-n 0 只看新增）\n  -f 轮询跟随新增内容，Ctrl-C 停止；截断 / 轮转替换后从新内容继续\n  跟随的行实时显示，不重复进结果" }
@@ -1417,106 +1417,21 @@ method !cmd-chart(@args --> Result) {
     return self!err('chart', "chart 只支持表格数据（.csv / 表格 .json）：{@paths[0]}")
         unless $data ~~ Rakuish::Data::Table;
 
-    my @cols = $data.columns.List;
-    my @numeric = @cols.grep({ ($data.column-type($_) // '') (elem) <int num> }).List;
+    # 1.8.0 / V-401：列选择、归一化、渲染、落盘、打开浏览器统一走 chart-run，
+    # 与 DSL 的 chart($t) 是同一套规则；这里只负责参数解析与结果消息。
+    my %r = chart-run($!sys, $data, :type($type), :x($xcol), :y($ycol),
+                      :title($title), :out($out), :open($open),
+                      :bins($bins), :limit($limit));
+    return self!err('chart', %r<error>) unless %r<ok>;
 
-    unless $ycol.chars {
-        if @numeric.elems {
-            $ycol = @numeric[0];
-        }
-        else {
-            # 整列被一行脏数据拖成 str 时，退一步找「含数值」的列：
-            # 跳过非数值行在下面统一计数，比直接报「没有数值列」有用。
-            for @cols -> Str $c {
-                for $data.rows -> %row {
-                    if num-of(%row{$c}).defined { $ycol = $c; last }
-                }
-                last if $ycol.chars;
-            }
-        }
-        return self!err('chart', "没有数值列可画；请用 --y 指定（可用列: {@cols.join(', ')}）")
-            unless $ycol.chars;
-    }
-    return self!err('chart', "未知列: {$ycol}（可用: {@cols.join(', ')}）")
-        unless $ycol (elem) @cols;
-
-    unless $xcol.chars {
-        my @nonph = @cols.grep({ $_ ne $ycol && !(($data.column-type($_) // '') (elem) <int num>) }).List;
-        $xcol = @nonph.elems ?? @nonph[0] !! '';
-    }
-    return self!err('chart', "未知列: {$xcol}（可用: {@cols.join(', ')}）")
-        if $xcol.chars && !($xcol (elem) @cols);
-
-    my Bool $numx = $xcol.chars && (($data.column-type($xcol) // '') (elem) <int num>);
-
-    my @xs;
-    my @ys;
-    my Int $skipped = 0;
-    my Int $i = 0;
-    for $data.rows -> %row {
-        # --limit 只在 DuckDB 路径由 open-data 截断；普通 CSV / JSON 在
-        # 这里自己停，保证「只取了前 N 行」与画出来的点数一致。
-        last if $limit > 0 && $i >= $limit;
-        $i++;
-        my $yn = num-of(%row{$ycol});
-        unless $yn.defined { $skipped++; next }
-        @ys.push($yn);
-        @xs.push($xcol.chars ?? (%row{$xcol} // '').Str !! $i.Str);
-    }
-    return self!err('chart', "列 {$ycol} 没有可用数值（共跳过 {$skipped} 行）")
-        unless @ys.elems;
-
-    my Str $title-use = $title.chars ?? $title !! $ycol;
-    my Str $html = chart-html(@xs, @ys, :type($type), :title($title-use),
-                             :x-label($xcol), :y-label($ycol),
-                             :bins($bins), :numeric-x($numx));
-
-    my Str $rel;
-    if $out.chars {
-        $rel = $out;
-    }
-    else {
-        my $now = DateTime.now;
-        my Str $stamp = sprintf('%04d%02d%02d-%02d%02d%02d',
-                                $now.year, $now.month, $now.day,
-                                $now.hour, $now.minute, $now.second);
-        my Str $token = (rand * 1e6).Int.base(16);
-        $rel = ".rakuish-charts/chart-{$stamp}-{$*PID}-{$token}.html";
-    }
-
-    my $wr;
-    my $werr;
-    try {
-        $wr = $!sys.write($rel, $html, :mkdir);
-        CATCH { default { $werr = $_ } }
-    }
-    return self!err('chart', $werr.message) if $werr.defined;
-    my IO::Path $abs = $wr.path;
-
-    # 浏览器打开失败不影响命令本身：文件已经写好了，告诉用户路径即可。
-    my Bool $opened = False;
-    my $herr;
-    if $open {
-        my Str $p = $abs.Str;
-        my Str $os = $*DISTRO.name.lc;
-        my @cmd = $*DISTRO.is-win
-            ?? ('cmd', '/c', 'start', '', $p)
-            !! ($os ~~ /macos|darwin/ ?? ('open', $p) !! ('xdg-open', $p));
-        try {
-            my $h = $!sys.spawn(@cmd[0], |@cmd[1 .. *]);
-            start { try $!sys.wait($h) }
-            $opened = True;
-            CATCH { default { $herr = $_ } }
-        }
-    }
-
-    my Str $msg = "已生成图表：{$abs.Str}\n  类型: {$type} · 数据点: {@ys.elems}";
-    $msg ~= " · 跳过非数值: {$skipped}" if $skipped > 0;
-    $msg ~= "\n  已用默认浏览器打开" if $opened;
+    my Str $msg = "已生成图表：{%r<path>}\n  类型: {%r<type>} · 数据点: {%r<points>}";
+    $msg ~= " · 跳过非数值: {%r<skipped>}" if %r<skipped> > 0;
+    $msg ~= "\n  已用默认浏览器打开" if %r<opened>;
     $msg ~= "\n  （--no-open：只生成文件，未打开）" unless $open;
-    $msg ~= "\n  （只取了前 {$limit} 行；全量请去掉 --limit）" if $limit > 0;
-    $msg ~= "\n  （浏览器启动失败：{$herr.message}；请手动打开上面的路径）" if $herr.defined;
-    self!ok('chart', $abs.Str, :out($msg));
+    $msg ~= "\n  （只取了前 {%r<limit>} 行；全量请去掉 --limit）" if %r<limit> > 0;
+    $msg ~= "\n  （浏览器启动失败：{%r<open-error>}；请手动打开上面的路径）"
+        if %r<open-error>.chars;
+    self!ok('chart', %r<path>, :out($msg));
 }
 
 method !cmd-which(@args --> Result) {

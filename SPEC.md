@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.7.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.8.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -4826,6 +4826,25 @@ V-177 / V-178 一脉）。此前整份 `read()` 撞 1 MiB 上限直接报「读�
   不使命令失败，路径仍返回给用户。
 - 测试：`t/106-chart.t` 覆盖四种类型、HTML 包装、端到端生成与缺文件 /
   未知列 / 非法类型等错误路径。
+
+**V-401**（1.8.0）：`chart` 接受内存值，`Rakuish::Chart::chart-run` 统一两条入口。
+
+- 表达式形态 `chart($data, ...)` 与 Shell `chart 文件` 共用
+  `chart-run($sys, $data, :$type, :$x, :$y, :$title, :$out, :$open, :$bins,
+  :$limit)`：列选择、归一化、错误文案只有一份实现。
+- 支持五种输入：`Table`；行数组 `[{...}, ...]`（列取所有键的并集）；
+  列式 Hash `{ a => [...], b => [...] }`（各列必须等长，空列报错）；
+  单层 Hash `{ 键 => 数值 }`（键当分类标签，值须可转数值）；
+  纯数值数组（x = 行号，非数值项跳过并计数）。Hash 与标量混排的数组报错。
+- 自动推断：`y` 取第一个严格数值列，没有则取第一个含数值列；`x` 取第一个
+  非数值列，没有则用行号；`scatter` 省略 `x` 时优先取第二个数值列。
+- 返回值（Shell 与 DSL 共用）包含 `path`（绝对路径）、`type`、`points`、
+  `skipped`、`xcol`、`ycol`、`numeric-x`、`opened`、`open-error`、`limit`；
+  DSL 形态返回路径字符串，失败抛 `X::Rakuish::Data`，浏览器失败只 `warn`。
+- Shell 的 `--limit` / `--out` / `--no-open` 与 DSL 的 `:limit` / `:out` /
+  `:no-open` 语义一致；默认输出仍是 `.rakuish-charts/` 下带时间戳的 HTML。
+- 注意：REPL 里 `chart $t`（无括号）仍按 Shell 解析成文件名；内存值必须写
+  `chart($t)`。测试：`t/107-chart-values.t`。
 
 ## 3.106 `version` 内置命令（V-389，1.2.6）
 

@@ -1,7 +1,7 @@
 # Rakuish 完整开发文档
 
-- **版本**：0.145.0（API v3，协议 v2）
-- **日期**：2026-11-27
+- **版本**：1.8.0（API v3，协议 v2）
+- **日期**：2026-12-06
 - **对象**：接手开发者、长期维护者、想理解「为什么是现在这样」的人
 - **定位**：本文是**开发视角**的总文档。用户视角看 [`MANUAL.md`](MANUAL.md)；条款真值看 [`SPEC.md`](../SPEC.md)；决策原文看 [`ADR-INDEX.md`](ADR-INDEX.md) 与各 ADR。
 
@@ -10,7 +10,7 @@
 > 刚接手 → §1 → §2 → §3 → §4 → §7 → §8；
 > 想推翻某个设计 → 先读 §6 和对应的 ADR，那里记录了「为什么没选另一条路」。
 
-**本文的事实口径**：0.145.0 的仓库状态。测试 79 个 `.t`、Windows 侧 3791 条断言；模块 `provides` 47 项；ADR 59 份（0001–0059）。数值若与代码冲突，以代码和 `SPEC.md` 为准，并请顺手修正本文。
+**本文的事实口径**：1.8.0 的仓库状态。测试 103 个 `.t`、Windows 侧 5285 条断言；模块 `provides` 60 项；ADR 80 份。数值若与代码冲突，以代码和 `SPEC.md` 为准，并请顺手修正本文。
 
 ---
 
@@ -790,16 +790,24 @@ hook clear start
 | `help` / `doc` / `hint` | `help ls`、`doc Str.uc` | `doc` 零 `EVAL` 内省；`help --find` 搜索 |
 | `clear` | 清屏 | 只清显示，不清历史/状态 |
 
-### 5.15 `chart`：表格出图（1.7.0 / V-400）
+### 5.15 `chart`：表格与内存值出图（1.7.0 / V-400；1.8.0 / V-401）
 
-Shell 薄层的 `chart` 读 `.csv` / 表格 `.json`，渲染成自包含 HTML（内联 SVG），
-再交给系统默认浏览器：
+Shell 薄层的 `chart` 读 `.csv` / 表格 `.json`；DSL 的 `chart($data)` 直接吃
+内存值。两者渲染都是自包含 HTML（内联 SVG），再交给系统默认浏览器：
 
 ```raku
 chart sales.csv
 chart --type line --x month --y amount sales.csv
 chart --type hist --y amount --bins 20 sales.csv
 chart --type scatter --x height --y weight people.csv
+
+my $t = open-data('sales.csv');
+chart($t)                                          # Table，自动选列
+chart([{name => 'a', n => 3}, {name => 'b', n => 5}])   # 行数组
+chart({ month => [1, 2, 3], amount => [10, 20, 30] })   # 列式 Hash（等长）
+chart({ apple => 3, pear => 5 })                   # 单层 Hash：键当分类
+chart([3, 5, 4])                                   # 纯数值数组：x = 行号
+chart($t, :type<line>, :x<month>, :y<amount>, :no-open)
 ```
 
 **实现**
@@ -808,17 +816,26 @@ chart --type scatter --x height --y weight people.csv
   `chart-svg` / `chart-html` / `num-of`；`bar` / `line` / `scatter` / `hist`
   四类，自绘坐标轴、nice 刻度、HTML/XML 转义。不引入 `JavaScript::D3` /
   `Text::Plot` / Python，离线可用、可直接单测。
-- 命令层在 `Shell::!cmd-chart`：解析 `--type/--x/--y/--title/--out/
-  --no-open/--bins/--limit`（`--k=v` 与空格两种写法），用 `open-data` 加载并
-  要求结果是 `Table`。
-- 自动列选择：先找 int/num 列；整列被一行脏数据拖成文本时，退化为第一个
-  「含数值」的列，并在输出里报告 `跳过非数值: N`。
+- 共用路径 `chart-run($sys, $data, ...)`（1.8.0）：把内存值归一化成
+  `(xs, ys)`，再渲染 / 落盘 / 打开浏览器。Shell `!cmd-chart` 只保留参数解析与
+  结果消息，DSL `chart($data)` 只做错误翻译，列选择与错误文案只有一份。
+- 输入形态：`Table`；行数组（列取所有键并集、排序）；列式 Hash（各列等长，
+  空列报错）；单层 Hash（键当分类，值须可转数值）；纯数值数组（x = 行号，
+  非数值项跳过并计数）。Hash 与标量混排的数组报错。
+- 自动列选择：`y` 先找严格数值列，整列被一行脏数据拖成文本时退化为第一个
+  「含数值」的列，并报告 `跳过非数值: N`；`x` 取第一个非数值列，否则行号；
+  `scatter` 省略 `x` 时优先取第二个数值列。
+- 命令层解析 `--type/--x/--y/--title/--out/--no-open/--bins/--limit`
+  （`--k=v` 与空格两种写法），用 `open-data` 加载并要求结果是 `Table`。
 - 默认输出 `.rakuish-charts/chart-<时间戳>-<pid>-<token>.html`，写入走
   `Sys.write`，受会话 cwd 的 root 沙箱约束。`--limit` 在普通 CSV/JSON 路径
   由命令层截断；DuckDB 路径由 `open-data(:max-rows)` 下推。
 - 打开命令按平台选择 `cmd /c start` / `open` / `xdg-open`；异步 wait 清理，
   启动失败只提示、不使命令失败。`--no-open` 供无头与测试。
-- `t/106` 覆盖渲染层结构、四种类型、默认/JSON/`--limit` 路径与错误分支。
+- `t/106` 覆盖 Shell 路径与渲染层结构、四种类型、默认/JSON/`--limit` 与错误
+  分支；`t/107` 覆盖五种内存值、x/y 自动推断、limit 与错误路径。
+- REPL 里 `chart $t`（无括号）仍按 Shell 解析成文件名；文档统一写
+  `chart($t)`。
 
 ---
 
@@ -1223,7 +1240,7 @@ Windows 上 `prove6` 建议在**去掉 Git `usr/bin` 的 PATH** 下再跑一遍�
 | `Result` | 统一结果值 | `ok/code/out/err/value/rendered/streamed` |
 | `Result::Renderer` | text/json/markdown/html | `render-result`、`available-formats` |
 | `Display` | 内容级 MIME 展示包 | `Bundle`、`bundle-from`、`capabilities` |
-| `Chart` | 自包含 SVG/HTML 图表渲染（1.7.0） | `chart-svg`、`chart-html`、`num-of` |
+| `Chart` | 自包含 SVG/HTML 图表渲染（1.7.0）；内存值路径 `chart-run`（1.8.0） | `chart-svg`、`chart-html`、`num-of`、`chart-run`、`open-chart` |
 | `Audit` | 每操作一条 JSONL | `record`、`entries`、`by-origin` |
 | `Snapshot` | 快照判定/捕获/落盘 | `classify`、`capture`、`save/load` |
 | `Store` | 跨会话变量库 | `load/save`、`entry` |
@@ -1291,7 +1308,7 @@ recent(10);                 cmd('hello', @args);        help('api');
 
 `Result` 的稳定字段：`ok`、`code`、`out`、`err`、`value`、`op`、`elapsed`、`streamed`、`no-newline`、`rendered`。失败不抛；需要异常用 `cmd()`。
 
-### 9.D 测试矩阵（102 个文件）
+### 9.D 测试矩阵（103 个文件）
 
 | 文件 | 覆盖 | 备注 |
 |---|---|---|
@@ -1375,6 +1392,7 @@ recent(10);                 cmd('hello', @args);        help('api');
 | `t/82-errors-recall.t` | 错误分级/recall | — |
 | `t/83-pipe.t` | 引擎内 `! a \| b` | 真实子进程 |
 | `t/106-chart.t` | `chart` 命令 + SVG/HTML 渲染层 | — |
+| `t/107-chart-values.t` | `chart` 内存值：Table / 行数组 / 列式 Hash / 单层 Hash / 数值数组、x/y 推断、limit、错误路径 | 1.8.0 / V-401 |
 
 真实子进程/PTY 冒烟：`03/07/10/26/27/28/29/30/31/32/41/42/43/44/45/54/56/59/65/71/72/75/83`。其中 26/27/30/31/32/54/56/59 由 Python `pty.fork()` 驱动真 controlling terminal（Windows 整段 skip）。
 

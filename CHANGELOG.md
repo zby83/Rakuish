@@ -12,6 +12,34 @@
 > 只保留 `git tag` 与 `git log`，不在此重复誊写——它们由 0.123.0 之前的
 > `docs/AUDIT-FIXES-*.md` 与 `docs/ROADMAP-2026-11-11.md` 覆盖。
 
+## 1.8.0 — 2026-12-06
+
+`chart` 接受内存值：Table、行数组、列式 Hash、单层 Hash、纯数值数组都能
+直接出图，x / y 自动推断；Shell 命令与 DSL `chart($t)` 共用一条实现。
+
+### 新增
+
+- **`chart($data, ...)` 表达式形态**（V-401）：`use Rakuish::DSL;` 后可直接
+  `chart($t)`，也接受 `[{...}, ...]` 行数组、`{ a => [...] }` 列式 Hash
+  （等长校验）、`{ 键 => 数值 }` 单层 Hash、`[1, 2, 3]` 数值数组。
+  `:$type` / `:$x` / `:$y` / `:$title` / `:$out` / `:no-open` / `:$bins` /
+  `:$limit` 与 Shell 选项一一对应，返回 HTML 路径。
+- **`Rakuish::Chart::chart-run`**：把归一化、列推断、渲染、落盘、打开浏览器
+  收成一条共用路径；返回值带 `xcol` / `ycol` / `numeric-x` / `points` /
+  `skipped` / `opened` / `open-error` 等诊断字段。
+- 自动推断：`y` 取第一个严格数值列（没有则取含数值列），`x` 取第一个非数值列
+  （没有则行号），`scatter` 省略 `x` 时优先取第二个数值列。
+
+### 变更
+
+- Shell `chart` 的内部实现改为调用 `chart-run`，参数解析与输出消息不变；
+  `help chart` 补充内存值用法与「无括号 `chart $t` 会被当成文件名」的提醒。
+
+### 文档
+
+- SPEC V-401；README / README.en / MANUAL / COOKBOOK / DEVELOPMENT /
+  ADR-INDEX / HANDOFF 同步；新增 `t/107-chart-values.t`。
+
 ## 1.7.0 — 2026-12-06
 
 新增 `chart` 命令：在 REPL 里把 CSV / JSON 表格直接画成图表并用默认浏览器弹出。
