@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**1.6.3**（API v3）
+适用版本：**1.7.0**（API v3）
 
 本文是使用手册；按场景查具体写法见 [`COOKBOOK.md`](COOKBOOK.md)（每个配方都是
 「场景 → 代码 → 关键点 / 坑」），规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
@@ -1534,6 +1534,43 @@ $t.elems;    # 2
 $t.column-type('size');   # int
 $t.schema.to-text;        # name/type/nullable
 ```
+
+### `chart` 命令（1.7.0 / V-400）
+
+`chart` 把表格文件渲染成自包含 HTML（内联 SVG），并用系统默认浏览器打开。
+它属于 Shell 薄层，登记在 `COMMAND-GROUPS<shell>`，`help chart` 可查。
+
+```raku
+chart sales.csv
+chart --type line   --x month --y amount sales.csv
+chart --type scatter --x height --y weight people.csv
+chart --type hist   --y amount --bins 20 sales.csv
+chart --type bar --x region --y amount --title "各地区销售额" --out out/sales.html sales.csv
+chart --no-open sales.csv                  # 只生成文件（测试 / 无头 / CI）
+```
+
+| 选项 | 说明 |
+|---|---|
+| `--type` | `bar`（默认）/ `line` / `scatter` / `hist` |
+| `--x` / `--y` | 列名；省略时 `y` 取第一个 `int` / `num` 列，`x` 取第一个非数值列（没有就用行号） |
+| `--title` | 标题（默认取 `y` 列名） |
+| `--out` | 输出路径（默认 `.rakuish-charts/chart-<时间戳>-<pid>-<token>.html`） |
+| `--no-open` | 只生成文件，不拉起浏览器 |
+| `--bins` | 直方图分箱数（默认 10） |
+| `--limit` | 只读前 N 行 |
+
+规则：
+
+- 只接受 `.csv` / 表格 `.json`；非 `Table` 结果直接报错。`--limit` 在加载时
+  截断（CSV / Parquet 与 `open` 同一条路）。
+- 非数值单元格逐行跳过；成功输出里会给出数据点数、跳过数与截断提示。
+- 输出经 `Sys.write` 走会话 cwd 的 root 沙箱，默认落在 `.rakuish-charts/`
+  且自动建目录。
+- 浏览器启动失败**不会**让命令失败：文件已经写好，路径照常返回。
+- 渲染层是 [`Rakuish::Chart`](../lib/Rakuish/Chart.rakumod) 的纯函数
+  `chart-html` / `chart-svg`；不新增 `JavaScript::D3`、`Text::Plot` 或
+  Python 依赖，离线环境同样可用。需要嵌入 notebook 时可直接
+  `display(HTML.new(chart-svg(...)))`。
 
 ### 结构化管道（0.91 / ADR-0026）
 

@@ -12,6 +12,26 @@
 > 只保留 `git tag` 与 `git log`，不在此重复誊写——它们由 0.123.0 之前的
 > `docs/AUDIT-FIXES-*.md` 与 `docs/ROADMAP-2026-11-11.md` 覆盖。
 
+## 1.7.0 — 2026-12-06
+
+新增 `chart` 命令：在 REPL 里把 CSV / JSON 表格直接画成图表并用默认浏览器弹出。
+
+### 新增
+
+- **`chart` 内置命令**（V-400）：`chart [--type bar|line|scatter|hist] [--x 列]
+  [--y 列] [--title 文本] [--out 路径] [--no-open] [--bins N] [--limit N] 文件`。
+  读 `.csv` / 表格 `.json`，默认 y 取第一个数值列、x 取第一个非数值列（没有
+  就用行号），非数值单元格逐行跳过并计数；输出默认落在会话 cwd 的
+  `.rakuish-charts/`，成功后用系统默认浏览器打开。
+- **`Rakuish::Chart`**（新模块）：纯函数渲染层，`chart-svg` / `chart-html`
+  输出自包含 SVG / HTML，支持柱状、折线、散点、直方图；不新增
+  `JavaScript::D3`、`Text::Plot` 或 Python 依赖，离线与无头环境同样可用。
+  `--no-open` 供测试 / CI 只生成文件。
+
+### 文档
+
+- SPEC V-400、README / MANUAL / ADR-INDEX / HANDOFF 版本与条目数同步。
+
 ## 1.6.3 — 2026-12-06
 
 `ls` 补全在 `$HOME` 根下能列出隐藏条目；输出截断热路径不再逐块重编码。

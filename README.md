@@ -44,12 +44,12 @@ TTY 后台作业 API 见 [`docs/ADR-0031-job-control-api.md`](docs/ADR-0031-job-
 > **最新复核见 [`docs/AUDIT-2026-11-18.md`](docs/AUDIT-2026-11-18.md)**（真机 + SPEC 审计，0.101.1 / 0.101.2；前次为 [`docs/AUDIT-2026-11-17.md`](docs/AUDIT-2026-11-17.md)），
 > **完整使用手册见 [`docs/MANUAL.md`](docs/MANUAL.md)**；
 > **按场景查用法见 [`docs/COOKBOOK.md`](docs/COOKBOOK.md)**（文件 / 管道 / 数据 / SQL / 脚本 / 会话 / notebook / 插件，含常见坑与速查表）；
-> **完整开发文档见 [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md)**（架构、原理、选型理由、走过的弯路与坑、逐功能实现与使用、开发/测试/发布规范，1.6.3）。
+> **完整开发文档见 [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md)**（架构、原理、选型理由、走过的弯路与坑、逐功能实现与使用、开发/测试/发布规范，1.7.0）。
 
 英文入口见 [`README.en.md`](README.en.md)（安装、快速开始、核心 API、MANUAL 英文目录）；
 逐版本的新增 / 变更 / 修复见 [`CHANGELOG.md`](CHANGELOG.md)。
 
-当前版本：**`1.6.3`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`1.7.0`**（以 `META6.json` 为准，`api = 3`）。
 本地复核：`bash tools/ci.sh`（套件 + 真终端两层，报告 `tmp/ci-report.txt`）；
 云端 CI 自动触发未启用，见 [`docs/CI.md`](docs/CI.md)。
 
@@ -317,6 +317,18 @@ Chart.new
 
 边界见 ADR-0048：P1 是协议 + 三种包装；SVG/PNG 的专用包装、大小上限、
 `update_display_data` 在 P2/P3。
+
+**REPL 直接出图（1.7.0 / V-400）**：`chart` 读 `.csv` / 表格 `.json`，生成
+自包含 HTML 并用默认浏览器打开；`--no-open` 只生成文件：
+
+```raku
+chart sales.csv                                    # 柱状图，自动选数值列
+chart --type line --x month --y amount sales.csv
+chart --type hist --y amount --bins 20 sales.csv
+```
+
+默认输出在 `.rakuish-charts/`；渲染由 `Rakuish::Chart` 完成，不依赖
+`JavaScript::D3` / `Text::Plot` / Python，离线可用。
 
 `--help` / `--version` 是**启动参数**，要在 shell 里跟在 `rakuish` 后面；
 在提示符里敲 `--help` 会被当成 Raku 的 `--` 运算符（入口会给一句提示）。

@@ -1,6 +1,6 @@
 {
   "name": "Rakuish",
-  "version": "1.6.3",
+  "version": "1.7.0",
   "api": "3",
   "raku": ">=2025.12",
   "auth": "zef:skyter10086",
@@ -17,6 +17,7 @@
   ],
   "provides": {
     "Rakuish::Audit": "lib/Rakuish/Audit.rakumod",
+    "Rakuish::Chart": "lib/Rakuish/Chart.rakumod",
     "Rakuish::Command": "lib/Rakuish/Command.rakumod",
     "Rakuish::DSL": "lib/Rakuish/DSL.rakumod",
     "Rakuish::DSL::Script": "lib/Rakuish/DSL/Script.rakumod",

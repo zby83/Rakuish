@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.6.3）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.7.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -4806,6 +4806,26 @@ V-177 / V-178 一脉）。此前整份 `read()` 撞 1 MiB 上限直接报「读�
 - 纯展示口径变化，不改条目排序、字段与 `--json` 形状。
 - 测试：`t/92-history-persist.t` 的 HOME 补全断言（不再依赖夹具是否恰好
   生成隐藏文件）。
+
+**V-400**（1.7.0）：`chart` 内置命令——表格文件 → 自包含 HTML 图表 → 默认浏览器。
+
+- 登记在 `COMMAND-GROUPS<shell>`，与 `open` 同属日常薄层：读 `.csv` /
+  表格 `.json`，用 `Rakuish::Data::open-data` 加载，非 `Table` 直接报错。
+- 选项：`--type bar|line|scatter|hist`（默认 `bar`）、`--x 列`、`--y 列`、
+  `--title 文本`、`--out 路径`、`--no-open`、`--bins N`（hist 分箱，默认 10）、
+  `--limit N`（只取前 N 行）。恰好一个文件参数。
+- 列选择：`--y` 缺省取第一个 `int` / `num` 列；`--x` 缺省取第一个非数值列，
+  没有再退回行号。非数值单元格逐行跳过并计数，全部无效时报错。
+- 渲染由 `Rakuish::Chart` 负责：纯函数 `chart-svg` / `chart-html` 输出
+  自包含 SVG / HTML，**不引入 `JavaScript::D3`、`Text::Plot` 或 Python
+  依赖**，离线与无头环境同样可用。
+- 输出默认写 `.rakuish-charts/chart-<时间戳>-<pid>-<token>.html`（会话 cwd
+  内，经 `Sys.write` 的 root 沙箱），成功时 `out` 报告绝对路径、类型、
+  数据点数、跳过数与截断提示。
+- `--no-open` 只生成文件不拉起浏览器（测试 / CI / 无头）；浏览器启动失败
+  不使命令失败，路径仍返回给用户。
+- 测试：`t/106-chart.t` 覆盖四种类型、HTML 包装、端到端生成与缺文件 /
+  未知列 / 非法类型等错误路径。
 
 ## 3.106 `version` 内置命令（V-389，1.2.6）
 
