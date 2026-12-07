@@ -29,20 +29,28 @@ class Backend::Gnuplot does Backend {
     method priority(--> Int) { 50 }
 
     # 探测只读、不落盘；用 run 而不是 $sys.spawn，避免为一个版本号建审计任务。
-    method available(--> Bool) {
-        state Bool $probed;
-        state Bool $ok;
-        return $ok if $probed;
-        $probed = True;
-        my $p = try { run('gnuplot', '--version', :out, :err) };
-        $ok = False unless $p;
-        if $p {
+    # Windows 安装包默认不写进当前进程的 PATH（装了但没重启终端很常见），
+    # 所以除了 PATH 上的 gnuplot，再兜底找两个标准安装位置。
+    method !exe(--> Str) {
+        state Str $found;
+        return $found if $found.defined;
+        $found = '';
+        my @cand =
+            'gnuplot',
+            'C:/Program Files/gnuplot/bin/gnuplot.exe',
+            'C:/Program Files (x86)/gnuplot/bin/gnuplot.exe';
+        for @cand -> Str $c {
+            next unless $c eq 'gnuplot' || $c.IO.e;
+            my $p = try { run($c, '--version', :out, :err) };
+            next unless $p;
             try { $p.out.slurp(:close) }
             try { $p.err.slurp(:close) }
-            $ok = so $p.exitcode == 0;
+            if $p.exitcode == 0 { $found = $c; last }
         }
-        $ok;
+        $found;
     }
+
+    method available(--> Bool) { self!exe.chars > 0 }
 
     # 用 $sys.resolve 拿绝对路径，并统一成正斜杠：gnuplot 在 Windows 上对
     # 反斜杠转义很敏感（`\t` 会被当制表符）。
@@ -55,6 +63,11 @@ class Backend::Gnuplot does Backend {
     }
 
     method render(%spec, $sys, Str :$to!, Str :$out = '' --> Hash) {
+        my Str $exe = self!exe;
+        return %(ok => False, backend => 'gnuplot',
+                 error => '需要 gnuplot：winget install gnuplot（或把 gnuplot.exe 加入 PATH）')
+            unless $exe.chars;
+
         my Str $type = (%spec<type> // 'bar').lc;
         my Bool $dumb = $to eq 'dumb';
         my Str $mime = $to eq 'png' ?? 'image/png'
@@ -147,7 +160,7 @@ class Backend::Gnuplot does Backend {
         my $res;
         my $serr;
         try {
-            my $h = $sys.spawn('gnuplot', $wr-g.path.Str);
+            my $h = $sys.spawn($exe, $wr-g.path.Str);
             $res = $sys.wait($h);
             CATCH { default { $serr = $_ } }
         }
@@ -171,7 +184,7 @@ class Backend::Gnuplot does Backend {
             if $dumb;
 
         %(ok => True,
-          path => $out,
+          path => $sys.resolve($out).Str,
           format => $mime,
           backend => 'gnuplot',
           points => @ys.elems);

@@ -159,7 +159,7 @@ class Backend::Py does Backend {
                      backend => 'py');
         }
 
-        %(ok => True, path => $out,
+        %(ok => True, path => $target,
           format => ($to eq 'svg' ?? 'image/svg+xml' !! 'image/png'),
           backend => 'py', points => @ys.elems);
     }

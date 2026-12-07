@@ -12,6 +12,19 @@
 > 只保留 `git tag` 与 `git log`，不在此重复誊写——它们由 0.123.0 之前的
 > `docs/AUDIT-FIXES-*.md` 与 `docs/ROADMAP-2026-11-11.md` 覆盖。
 
+## 1.10.1 — 2026-12-07
+
+修复 Windows 上 gnuplot 已安装、但当前终端 / 进程的 `PATH` 还没刷新时，
+`chart` 误报「gnuplot 不可用」的问题。
+
+### 修复
+
+- `Chart::Gnuplot` 的探测除 `PATH` 外，兜底检查标准安装位置
+  `C:\Program Files\gnuplot\bin\gnuplot.exe` 与
+  `C:\Program Files (x86)\gnuplot\bin\gnuplot.exe`；渲染时用探测到的
+  可执行文件启动，不再依赖调用进程的 `PATH`。
+- gnuplot / py 返回的 `path` 统一为绝对路径，与 native 一致。
+
 ## 1.10.0 — 2026-12-07
 
 `chart` 新增后端选路层：native / gnuplot / matplotlib 三个后端按能力与可用性

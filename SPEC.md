@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.10.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.10.1）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -4876,8 +4876,9 @@ V-177 / V-178 一脉）。此前整份 `read()` 撞 1 MiB 上限直接报「读�
 - `:$to`：`auto | html | svg | png | dumb | text/term`。`auto` 默认 `html`；
   `text/term` 短路到 `chart-text-run`（V-402）。
 - 能力矩阵：native `bar|line|scatter|hist → html|svg`（priority 100，零依赖，
-  永远可用）；gnuplot `… → dumb|svg|png`（50，探测 `gnuplot --version`）；
-  py `… → png|svg`（40，探测 `python3 -c 'import matplotlib'`）。gnuplot /
+  永远可用）；gnuplot `… → dumb|svg|png`（50，探测 `gnuplot --version`；
+  Windows 额外兜底标准安装路径）；py `… → png|svg`（40，探测
+  `python3 -c 'import matplotlib'`）。gnuplot /
   py **不写进** `META6.json` 的 `depends`，缺失时 `available=False`。
 - 选路：`auto` 先按 `(type,to)` 能力位过滤，再过滤 `available`，按 priority
   降序、同分按名字取第一个；显式 `--backend X` 要求已注册、支持该 type→to、
