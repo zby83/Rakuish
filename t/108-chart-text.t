@@ -11,10 +11,23 @@ my $has-tp = False;
 try { require Text::Plot; $has-tp = True; CATCH { default { } } }
 note "Text::Plot available: $has-tp";
 
+# 缺 Text::Plot 时 chart-text-run 仍返回 type/points 等元数据，但 ok=False；
+# 这里按环境分别断言，避免「没装可选依赖」被误判成功能坏了。
+sub check-run(%r, Str $label) {
+    if $has-tp {
+        ok %r<ok>, "{$label}：ok";
+    }
+    else {
+        nok %r<ok>, "{$label}：缺 Text::Plot 时明确失败";
+        ok (%r<error> // '').contains('Text::Plot'),
+            "{$label}：提示安装 Text::Plot";
+    }
+}
+
 # ── §1 纯数值数组：x 退化为行号，默认 bar 走点图 ─────────────────────
 {
     my %r = chart-text-run([10, 20, 30, 40]);
-    ok %r<ok>, '数值数组：ok';
+    check-run(%r, '数值数组');
     is %r<points>, 4, '数值数组：4 个点';
     is %r<numeric-x>, False, '纯数值数组没有数值 x 列';
     is %r<type>, 'bar', '默认类型 bar';
@@ -30,7 +43,7 @@ note "Text::Plot available: $has-tp";
 # ── §2 hist：Text::Plot 自动分箱 ──────────────────────────────────────
 {
     my %r = chart-text-run([1, 1, 2, 3, 3, 3, 4], :type<hist>);
-    ok %r<ok>, 'hist：ok';
+    check-run(%r, 'hist');
     is %r<type>, 'hist', 'hist：类型回显';
     is %r<points>, 7, 'hist：7 个数据点';
     if $has-tp {
@@ -45,7 +58,7 @@ note "Text::Plot available: $has-tp";
 {
     my $d = [{x => 1, y => 2}, {x => 2, y => 5}, {x => 3, y => 9}];
     my %r = chart-text-run($d, :type<line>, :x<x>, :y<y>);
-    ok %r<ok>, '行数组：ok';
+    check-run(%r, '行数组');
     is %r<xcol>, 'x', '行数组：x 列回显';
     is %r<ycol>, 'y', '行数组：y 列回显';
     is %r<numeric-x>, True, '行数组：数值 x';
@@ -56,7 +69,7 @@ note "Text::Plot available: $has-tp";
 {
     my $d = [{name => 'a', v => 1}, {name => 'b', v => 2}];
     my %r = chart-text-run($d, :x<name>, :y<v>);
-    ok %r<ok>, '分类 x：ok';
+    check-run(%r, '分类 x');
     is %r<numeric-x>, False, '分类 x：非数值轴';
     is %r<xcol>, 'name', '分类 x：列名回显';
 }
@@ -67,7 +80,7 @@ note "Text::Plot available: $has-tp";
         {name => 'a', n => 1}, {name => 'b', n => 2}, {name => 'c', n => 3},
     ]);
     my %r = chart-text-run($t, :x<name>, :y<n>, :limit(2));
-    ok %r<ok>, 'Table：ok';
+    check-run(%r, 'Table');
     is %r<points>, 2, 'Table：limit 截到 2 行';
     is %r<limit>, 2, 'Table：limit 回显';
 }

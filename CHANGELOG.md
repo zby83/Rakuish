@@ -12,6 +12,19 @@
 > 只保留 `git tag` 与 `git log`，不在此重复誊写——它们由 0.123.0 之前的
 > `docs/AUDIT-FIXES-*.md` 与 `docs/ROADMAP-2026-11-11.md` 覆盖。
 
+## 1.10.2 — 2026-12-07
+
+修复未安装可选依赖 `Text::Plot` 时终端文本图路径的返回值不一致，
+导致 `t/108` 在 Linux 上整段失败（Windows 装了 Text::Plot 所以未暴露）。
+
+### 修复
+
+- `chart-text-run` 在缺少 `Text::Plot` 时返回 `ok=False` + 安装提示的同时，
+  仍返回 `type` / `points` / `skipped` / `xcol` / `ycol` / `numeric-x` /
+  `limit` 等元数据，便于调用方与测试区分「依赖缺失」和「归一化失败」。
+- `t/108-chart-text.t` 按环境分支：有 Text::Plot 断言成功，没有则断言
+  `ok=False` 且错误含安装提示，元数据断言照跑。
+
 ## 1.10.1 — 2026-12-07
 
 修复 Windows 上 gnuplot 已安装、但当前终端 / 进程的 `PATH` 还没刷新时，

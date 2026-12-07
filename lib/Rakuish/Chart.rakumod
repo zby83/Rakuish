@@ -794,11 +794,15 @@ TEXT-LIST
             }
         }
     }
-    return %(ok => False, error => $err) if $err.defined;
-
+    # 元数据在成功 / 失败两条路都返回：缺 Text::Plot 时调用方仍能拿到
+    # type / points / 列名，便于「只跳过渲染、不丢 plumbing」的测试与诊断。
     my Int $cap = $limit > 0 ?? $limit !! 0;
-    %(ok => True, text => $text, type => $t,
-      points => @yvals.elems, skipped => %series<skipped>,
-      xcol => $xcol, ycol => $ycol, 'numeric-x' => %series<numeric-x>,
-      limit => $cap);
+    my %meta =
+        type => $t, points => @yvals.elems, skipped => %series<skipped>,
+        xcol => $xcol, ycol => $ycol, 'numeric-x' => %series<numeric-x>,
+        limit => $cap;
+
+    return %(ok => False, error => $err, |%meta) if $err.defined;
+
+    %(ok => True, text => $text, |%meta);
 }

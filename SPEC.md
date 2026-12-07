@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.10.1）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.10.2）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -4859,8 +4859,11 @@ V-177 / V-178 一脉）。此前整份 `read()` 撞 1 MiB 上限直接报「读�
   `bar` / `line` / `scatter` 统一用 `text-list-plot`（点图）；非数值 x 轴退化
   为行号 1..n，仍标注原 x 列名。宽度 60、高度 16。
 - `Text::Plot` 是**运行期可选依赖**：只在 text 路径通过 `EVAL` 动态 `use`
-  （`require` 后全限定调用不可用），缺失时返回
+  （`require` 后全限定调用不可用），缺失时返回 `ok=False` 与
   `需要 Text::Plot 模块：zef install Text::Plot`，不影响 HTML 路径与安装。
+  1.10.2 起，缺失时 **`type` / `points` / `skipped` / `xcol` / `ycol` /
+  `numeric-x` / `limit` 等元数据照常返回**，调用方与测试可区分「依赖缺失」
+  和「归一化失败」。
 - 返回值：`ok`、`error`、`text`、`type`、`points`、`skipped`、`xcol`、`ycol`、
   `numeric-x`、`limit`；DSL 形态失败抛 `X::Rakuish::Data`，Shell 失败走错误通道。
 - 测试：`t/108-chart-text.t`（无 `Text::Plot` 时渲染断言 `skip`，其余照测）。
