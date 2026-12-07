@@ -44,12 +44,12 @@ TTY 后台作业 API 见 [`docs/ADR-0031-job-control-api.md`](docs/ADR-0031-job-
 > **最新复核见 [`docs/AUDIT-2026-11-18.md`](docs/AUDIT-2026-11-18.md)**（真机 + SPEC 审计，0.101.1 / 0.101.2；前次为 [`docs/AUDIT-2026-11-17.md`](docs/AUDIT-2026-11-17.md)），
 > **完整使用手册见 [`docs/MANUAL.md`](docs/MANUAL.md)**；
 > **按场景查用法见 [`docs/COOKBOOK.md`](docs/COOKBOOK.md)**（文件 / 管道 / 数据 / SQL / 脚本 / 会话 / notebook / 插件，含常见坑与速查表）；
-> **完整开发文档见 [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md)**（架构、原理、选型理由、走过的弯路与坑、逐功能实现与使用、开发/测试/发布规范，1.9.0）。
+> **完整开发文档见 [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md)**（架构、原理、选型理由、走过的弯路与坑、逐功能实现与使用、开发/测试/发布规范，1.10.0）。
 
 英文入口见 [`README.en.md`](README.en.md)（安装、快速开始、核心 API、MANUAL 英文目录）；
 逐版本的新增 / 变更 / 修复见 [`CHANGELOG.md`](CHANGELOG.md)。
 
-当前版本：**`1.9.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`1.10.0`**（以 `META6.json` 为准，`api = 3`）。
 本地复核：`bash tools/ci.sh`（套件 + 真终端两层，报告 `tmp/ci-report.txt`）；
 云端 CI 自动触发未启用，见 [`docs/CI.md`](docs/CI.md)。
 
@@ -337,6 +337,18 @@ chart --type hist --y amount --bins 20 sales.csv
 ```raku
 chart --text --y amount sales.csv
 chart --format text --type hist --y amount sales.csv
+```
+
+**外部后端（1.10.0 / V-403）**：`--to` 选输出形态，`--backend` 显式选后端；
+默认 `auto` 走零依赖的 native（html / svg），png / dumb 需要系统装 gnuplot 或
+matplotlib。依赖缺失、或显式指定的后端不支持该格式时**直接报错**，不会静默
+降级成 html：
+
+```raku
+chart sales.csv --to svg                  # native 出独立 SVG
+chart sales.csv --to png --backend py     # matplotlib（可选依赖）
+chart sales.csv --to dumb                 # gnuplot 终端图（可选依赖）
+backend-summary()                         # REPL 内查看后端与能力位
 ```
 
 **内存值也能直接画（1.8.0 / V-401）**：表达式形态 `chart($data)` 与 Shell

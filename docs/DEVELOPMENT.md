@@ -1,6 +1,6 @@
 # Rakuish 完整开发文档
 
-- **版本**：1.9.0（API v3，协议 v2）
+- **版本**：1.10.0（API v3，协议 v2）
 - **日期**：2026-12-06
 - **对象**：接手开发者、长期维护者、想理解「为什么是现在这样」的人
 - **定位**：本文是**开发视角**的总文档。用户视角看 [`MANUAL.md`](MANUAL.md)；条款真值看 [`SPEC.md`](../SPEC.md)；决策原文看 [`ADR-INDEX.md`](ADR-INDEX.md) 与各 ADR。
@@ -10,7 +10,7 @@
 > 刚接手 → §1 → §2 → §3 → §4 → §7 → §8；
 > 想推翻某个设计 → 先读 §6 和对应的 ADR，那里记录了「为什么没选另一条路」。
 
-**本文的事实口径**：1.9.0 的仓库状态。测试 104 个 `.t`、Windows 侧 5312 条断言；模块 `provides` 60 项；ADR 80 份。数值若与代码冲突，以代码和 `SPEC.md` 为准，并请顺手修正本文。
+**本文的事实口径**：1.10.0 的仓库状态。测试 105 个 `.t`、Windows 侧 5350 条断言；模块 `provides` 63 项；ADR 80 份。数值若与代码冲突，以代码和 `SPEC.md` 为准，并请顺手修正本文。
 
 ---
 
@@ -811,6 +811,11 @@ chart($t, :type<line>, :x<month>, :y<amount>, :no-open)
 
 chart --text sales.csv                       # 终端 ASCII，不落盘、不开浏览器
 chart($t, :text)                             # 同一形态，返回字符串
+
+chart --to svg sales.csv                     # native 出独立 SVG
+chart --to png --backend py sales.csv        # matplotlib（可选依赖）
+chart --to dumb sales.csv                    # gnuplot 终端图（可选依赖）
+backend-summary()                            # REPL：后端名 + 能力位 + 可用性
 ```
 
 **实现**
@@ -837,7 +842,8 @@ chart($t, :text)                             # 同一形态，返回字符串
   启动失败只提示、不使命令失败。`--no-open` 供无头与测试。
 - `t/106` 覆盖 Shell 路径与渲染层结构、四种类型、默认/JSON/`--limit` 与错误
   分支；`t/107` 覆盖五种内存值、x/y 自动推断、limit 与错误路径；`t/108`
-  覆盖终端文本图（无 `Text::Plot` 时渲染断言 skip）。
+  覆盖终端文本图（无 `Text::Plot` 时渲染断言 skip）；`t/109` 覆盖后端
+  注册表、auto 选路、显式不可用失败、svg 落盘与默认 html 回归。
 - **终端文本图 `chart-text-run`**（1.9.0 / V-402）：复用 `chart-series` 做列选择
   与归一化，只换渲染。Shell 解析 `--text` / `--format text|html`，DSL `chart(:text)`
   返回 `Str`。`hist` 用 `text-histogram`（自动分箱，不接 `--bins`），其余用
@@ -845,6 +851,21 @@ chart($t, :text)                             # 同一形态，返回字符串
 - `Text::Plot` 是**运行期可选依赖**：`require Text::Plot` 后全限定调用不可用，
   因此 text 分支用 `EVAL(q:to/…/, :@xvals, :@yvals, :$tt, …)` 注入变量、在内部
   `use Text::Plot`。缺失时返回安装提示，不影响 HTML 路径与 `zef install .`。
+- **后端选路 `Chart::Backend`**（1.10.0 / V-403）：`role Backend` 约定
+  `name / capabilities / priority / available / render / supports`；注册表在
+  进程内，`Backend::Native` 由 `Chart.rakumod` 注册，`Chart::Gnuplot` /
+  `Chart::Py` 在各自模块末尾自注册。`pick-backend` 先按 `(type,to)` 能力位
+  过滤，再过滤 `available`，按 priority 降序取第一个；显式 `--backend` 时
+  未注册 / 不支持 / 不可用都 `fail`，错误带可用后端清单。**不静默降级**。
+- gnuplot / matplotlib 均为运行期探测（`gnuplot --version` /
+  `python3 -c 'import matplotlib'`），**不写进 `META6.json` 的 `depends`**；
+  缺依赖时 `available=False`，auto 自动跳过。gnuplot / py 的启动都走
+  `$sys.spawn` + `$sys.wait`，数据与脚本先落到输出目录（dumb 落临时目录），
+  命令行不塞 `-e`；Python 规格走独立 JSON 文件，不拼代码字符串。
+- `dumb` 是终端文本：`render` 把 gnuplot stdout 作为 `text` 返回，Chart
+  `chart-run` 不落盘、不打开浏览器；Shell 直接打印，DSL 返回文本。
+- 扩展名统一由 `ext-of(mime)` 决定；旧调用不传 `--to` / `--backend` 仍是
+  html + native，返回 Hash 只在尾部追加 `format` / `backend`。
 - REPL 里 `chart $t`（无括号）仍按 Shell 解析成文件名；文档统一写
   `chart($t)`。
 
@@ -1216,7 +1237,7 @@ Windows 上 `prove6` 建议在**去掉 Git `usr/bin` 的 PATH** 下再跑一遍�
 
 ## 9. 附录
 
-### 9.A 模块地图（`lib/Rakuish/`，60 个 provide）
+### 9.A 模块地图（`lib/Rakuish/`，63 个 provide）
 
 | 模块 | 职责 | 关键入口 |
 |---|---|---|
@@ -1251,7 +1272,7 @@ Windows 上 `prove6` 建议在**去掉 Git `usr/bin` 的 PATH** 下再跑一遍�
 | `Result` | 统一结果值 | `ok/code/out/err/value/rendered/streamed` |
 | `Result::Renderer` | text/json/markdown/html | `render-result`、`available-formats` |
 | `Display` | 内容级 MIME 展示包 | `Bundle`、`bundle-from`、`capabilities` |
-| `Chart` | 自包含 SVG/HTML 图表渲染（1.7.0）；内存值路径 `chart-run`（1.8.0）；终端文本图 `chart-text-run`（1.9.0） | `chart-svg`、`chart-html`、`num-of`、`chart-run`、`chart-text-run`、`open-chart` |
+| `Chart` | 自包含 SVG/HTML 图表渲染（1.7.0）；内存值路径 `chart-run`（1.8.0）；终端文本图 `chart-text-run`（1.9.0）；后端选路 `Chart::Backend` / `Gnuplot` / `Py`（1.10.0） | `chart-svg`、`chart-html`、`num-of`、`chart-run`、`chart-text-run`、`open-chart`、`backend-summary` |
 | `Audit` | 每操作一条 JSONL | `record`、`entries`、`by-origin` |
 | `Snapshot` | 快照判定/捕获/落盘 | `classify`、`capture`、`save/load` |
 | `Store` | 跨会话变量库 | `load/save`、`entry` |
@@ -1405,6 +1426,7 @@ recent(10);                 cmd('hello', @args);        help('api');
 | `t/106-chart.t` | `chart` 命令 + SVG/HTML 渲染层 | — |
 | `t/107-chart-values.t` | `chart` 内存值：Table / 行数组 / 列式 Hash / 单层 Hash / 数值数组、x/y 推断、limit、错误路径 | 1.8.0 / V-401 |
 | `t/108-chart-text.t` | `chart` 终端文本图：`--text` / `--format text`、DSL `chart(:text)`、分类轴退化行号、hist、错误路径 | 1.9.0 / V-402 |
+| `t/109-chart-backend.t` | `chart` 后端选路：注册表、auto 选路、显式不可用 / 不支持失败、svg 落盘、默认 html 回归、dumb 两态 | 1.10.0 / V-403 |
 
 真实子进程/PTY 冒烟：`03/07/10/26/27/28/29/30/31/32/41/42/43/44/45/54/56/59/65/71/72/75/83`。其中 26/27/30/31/32/54/56/59 由 Python `pty.fork()` 驱动真 controlling terminal（Windows 整段 skip）。
 

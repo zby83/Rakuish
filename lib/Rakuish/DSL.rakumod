@@ -164,7 +164,8 @@ our sub describe($value, Int :$sample = 3) is export {
 # 注意：REPL 里 `chart $t` 无括号会被 Shell 当成文件名，请写 `chart($t)`。
 our sub chart($data, Str :$type = 'bar', Str :$x = '', Str :$y = '',
               Str :$title = '', Str :$out = '', Bool :$no-open = False,
-              Int :$bins = 0, Int :$limit = 0, Bool :$text = False --> Str) is export {
+              Int :$bins = 0, Int :$limit = 0, Bool :$text = False,
+              Str :$to = 'auto', Str :$backend = 'auto' --> Str) is export {
     # 1.9.0 / V-402：:text 直接把 ASCII 图作为字符串返回，不落盘、不开浏览器。
     if $text {
         my %t = Rakuish::Chart::chart-text-run($data,
@@ -172,12 +173,14 @@ our sub chart($data, Str :$type = 'bar', Str :$x = '', Str :$y = '',
         X::Rakuish::Data.new(:detail(%t<error>)).throw unless %t<ok>;
         return %t<text>.Str;
     }
+    # 1.10.0 / V-403：:to / :backend 直接透传；文本后端返回图本身。
     my %r = Rakuish::Chart::chart-run(session(), $data,
         :$type, :$x, :$y, :$title, :$out, :open(!$no-open),
-        :$bins, :$limit);
+        :$bins, :$limit, :$to, :$backend);
     X::Rakuish::Data.new(:detail(%r<error>)).throw unless %r<ok>;
     warn "图表已生成，但浏览器启动失败：{%r<open-error>}"
         if %r<open-error>.chars;
+    return %r<text>.Str if (%r<text> // '').chars;
     %r<path>.Str;
 }
 

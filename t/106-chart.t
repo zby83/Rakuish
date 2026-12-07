@@ -93,6 +93,19 @@ ok $rlim.ok, '--limit 生成成功';
 is $base.add('lim.html').slurp.comb('<rect x=').elems, 2, '--limit 2 只画 2 个点';
 like $rlim.out, /'只取了前 2 行'/, '--limit 输出截断提示';
 
+# ── §2.5 1.10.0 / V-403：后端选路（CLI）─────────────────────────────
+my $rsvg = $s.eval-line('chart --to svg --no-open --out cli.svg sales.csv');
+ok $rsvg.ok, '--to svg 生成成功';
+ok $base.add('cli.svg').slurp.starts-with('<svg'), '--to svg 落盘为 SVG';
+like $rsvg.out, /'后端: native'/, '成功信息带后端';
+
+my $rdef = $s.eval-line('chart --no-open --out def.html sales.csv');
+ok $rdef.out.contains('格式: text/html · 后端: native'), '默认仍是 html + native';
+
+my $rbad = $s.eval-line('chart --to png --backend gnuplot --no-open --out cli-png.png sales.csv');
+ok !$rbad.ok || $rbad.out.contains('后端: gnuplot'), '显式 gnuplot 不静默降级';
+nok $base.add('cli-png.png').e, '失败时不产出文件冒充 png' unless $rbad.ok;
+
 # ── §3 错误路径 ─────────────────────────────────────────────────────
 
 my $r1 = $s.eval-line('chart --no-open nope.csv');

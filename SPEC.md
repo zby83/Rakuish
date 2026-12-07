@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.9.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.10.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -4864,6 +4864,32 @@ V-177 / V-178 一脉）。此前整份 `read()` 撞 1 MiB 上限直接报「读�
 - 返回值：`ok`、`error`、`text`、`type`、`points`、`skipped`、`xcol`、`ycol`、
   `numeric-x`、`limit`；DSL 形态失败抛 `X::Rakuish::Data`，Shell 失败走错误通道。
 - 测试：`t/108-chart-text.t`（无 `Text::Plot` 时渲染断言 `skip`，其余照测）。
+
+**V-403**（1.10.0）：`chart` 后端选路层（native / gnuplot / py），可选依赖、不静默降级。
+
+- 新增 `Rakuish::Chart::Backend`（role `Backend` + 进程内注册表 + `pick-backend`
+  + `ext-of`）、`Chart::Gnuplot`、`Chart::Py`；`Chart.rakumod` 顶部 `need`
+  Backend 并 `use` 两个实现，Native 由 Chart 自己注册。
+- 外部 API 只追加：`chart-run(..., :$to='auto', :$backend='auto')`、DSL
+  `chart(..., :$to, :$backend)`；Shell 新增 `--to`（`--format` 别名）与
+  `--backend`。旧参数名与旧返回字段全部保留，只在尾部追加 `format`、`backend`。
+- `:$to`：`auto | html | svg | png | dumb | text/term`。`auto` 默认 `html`；
+  `text/term` 短路到 `chart-text-run`（V-402）。
+- 能力矩阵：native `bar|line|scatter|hist → html|svg`（priority 100，零依赖，
+  永远可用）；gnuplot `… → dumb|svg|png`（50，探测 `gnuplot --version`）；
+  py `… → png|svg`（40，探测 `python3 -c 'import matplotlib'`）。gnuplot /
+  py **不写进** `META6.json` 的 `depends`，缺失时 `available=False`。
+- 选路：`auto` 先按 `(type,to)` 能力位过滤，再过滤 `available`，按 priority
+  降序、同分按名字取第一个；显式 `--backend X` 要求已注册、支持该 type→to、
+  且可用，否则 `fail`，错误里带可用后端与安装提示。**绝不静默降级**：显式
+  gnuplot + png 不可用时不会改出 html 冒充成功。
+- `dumb` 是终端文本：gnuplot 把数据/脚本写到临时目录后运行，stdout 作为
+  `text` 返回，不落盘、不打开浏览器；Shell 直接打印，DSL 返回文本。
+- 落盘统一经 `Sys.write`，扩展名由 `ext-of(mime)` 决定；显式 `--out` 时尊重
+  用户路径。gnuplot / py 的启动都经 `Sys.spawn` + `Sys.wait`，命令行不塞
+  `-e` 长串；Python 规格走独立 JSON 文件。
+- 测试：`t/109-chart-backend.t`（注册表、auto 选路、未知 / 不支持 / 不可用
+  失败、svg 端到端、默认 html 回归、text 短路、dumb 有 / 无 gnuplot 两态）。
 
 ## 3.106 `version` 内置命令（V-389，1.2.6）
 

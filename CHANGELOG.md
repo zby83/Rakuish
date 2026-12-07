@@ -12,6 +12,31 @@
 > 只保留 `git tag` 与 `git log`，不在此重复誊写——它们由 0.123.0 之前的
 > `docs/AUDIT-FIXES-*.md` 与 `docs/ROADMAP-2026-11-11.md` 覆盖。
 
+## 1.10.0 — 2026-12-07
+
+`chart` 新增后端选路层：native / gnuplot / matplotlib 三个后端按能力与可用性
+自动选择，可出 html / svg / png / dumb，全部为可选依赖，缺依赖时明确报错而
+不静默降级。
+
+### 新增
+
+- **后端选路（V-403）**：`chart --to html|svg|png|dumb`、
+  `--backend auto|native|gnuplot|py`；DSL `chart(..., :to<...>, :backend<...>)`。
+- 新模块 `Rakuish::Chart::Backend`（role + 注册表 + `pick-backend` + `ext-of`）、
+  `Chart::Gnuplot`（png / svg / dumb）、`Chart::Py`（matplotlib，png / svg）。
+- `backend-summary()` 可查当前后端与能力位；gnuplot / matplotlib 均为运行期探测，
+  不写进 `META6.json` 的 `depends`。
+
+### 兼容
+
+- 旧命令与旧返回字段不变：不传 `--to` / `--backend` 仍是 html + native，
+  默认文件名、`--text` 终端图行为逐字保留；返回 Hash 只在尾部追加
+  `format` / `backend`。
+
+### 文档
+
+- SPEC V-403、MANUAL / README 的 `chart` 用法、`help chart` 同步。
+
 ## 1.9.0 — 2026-12-06
 
 `chart` 增加终端文本图：不落盘、不开浏览器，直接在 TTY 打印 ASCII 图；

@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**1.9.0**（API v3）
+适用版本：**1.10.0**（API v3）
 
 本文是使用手册；按场景查具体写法见 [`COOKBOOK.md`](COOKBOOK.md)（每个配方都是
 「场景 → 代码 → 关键点 / 坑」），规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
@@ -860,7 +860,7 @@ prompt 与选项」。
 | `wc [-lwc] 文件...` | 行/词/字符数 |
 | `which 命令` | Shell 内置或 PATH 外部命令 |
 | `version` | 当前 Rakuish 版本（同 `rakuish --version`） |
-| `chart [选项] 文件` | 表格 → 自包含 HTML 图表并弹浏览器，或 `--text` 直接在终端出 ASCII 图（1.7.0 / V-400；内存值 `chart($t)` 1.8.0 / V-401；文本图 1.9.0 / V-402） |
+| `chart [选项] 文件` | 表格 → 自包含 HTML 图表并弹浏览器，或 `--text` 直接在终端出 ASCII 图（1.7.0 / V-400；内存值 `chart($t)` 1.8.0 / V-401；文本图 1.9.0 / V-402；后端选路 1.10.0 / V-403） |
 | `pushd 目录` / `popd` / `dirs` | 目录栈（`pushd` 压的是切换**前**的目录） |
 | `bookmark add NAME [DIR]` / `list` / `go NAME` / `del NAME` | 会话内目录书签，不落盘 |
 
@@ -1536,7 +1536,7 @@ $t.column-type('size');   # int
 $t.schema.to-text;        # name/type/nullable
 ```
 
-### `chart` 命令（1.7.0 / V-400；内存值 1.8.0 / V-401；终端文本图 1.9.0 / V-402）
+### `chart` 命令（1.7.0 / V-400；内存值 1.8.0 / V-401；终端文本图 1.9.0 / V-402；后端选路 1.10.0 / V-403）
 
 `chart` 把表格文件渲染成自包含 HTML（内联 SVG），并用系统默认浏览器打开。
 它属于 Shell 薄层，登记在 `COMMAND-GROUPS<shell>`，`help chart` 可查。
@@ -1550,6 +1550,9 @@ chart --type bar --x region --y amount --title "各地区销售额" --out out/sa
 chart --no-open sales.csv                  # 只生成文件（测试 / 无头 / CI）
 chart --text sales.csv                     # 终端 ASCII 图，不落盘、不开浏览器
 chart --format text --type hist --y amount sales.csv
+chart --to svg sales.csv                   # 独立 SVG（native，零依赖）
+chart --to png --backend py sales.csv      # matplotlib（可选依赖）
+chart --to dumb sales.csv                  # gnuplot 终端图（可选依赖）
 ```
 
 | 选项 | 说明 |
@@ -1562,7 +1565,8 @@ chart --format text --type hist --y amount sales.csv
 | `--bins` | 直方图分箱数（默认 10；text 模式的 hist 由 Text::Plot 自动分箱，不接此选项） |
 | `--limit` | 只读前 N 行 |
 | `--text` | 等价 `--format text`：在终端打印 ASCII 图，不落盘、不开浏览器 |
-| `--format` | `text` / `html`（默认 `html`）；也可写 `--format=text` |
+| `--format` / `--to` | `text` / `html`（默认）/ `svg` / `png` / `dumb`；`--format` 是 `--to` 的别名 |
+| `--backend` | `auto`（默认）/ `native` / `gnuplot` / `py`；显式不可用或格式不支持时直接报错 |
 
 规则：
 
@@ -1577,6 +1581,11 @@ chart --format text --type hist --y amount sales.csv
   `Text::Plot` 或 Python 依赖，离线环境同样可用。需要嵌入 notebook 时可直接
   `display(HTML.new(chart-svg(...)))`。只有 `--text` 才按需加载 `Text::Plot`
   （可选依赖，缺失时报 `zef install Text::Plot`）。
+- 后端选路（1.10.0 / V-403）：`native` 支持 html / svg；`gnuplot` 支持
+  png / svg / dumb；`py`（matplotlib）支持 png / svg。gnuplot 与 matplotlib
+  都是**运行期探测**，不写进 `META6.json` 的 `depends`；显式 `--backend`
+  不可用或格式不支持时直接报错，**绝不静默换后端**。`dumb` 直接打印终端图，
+  不落盘、不开浏览器。
 
 #### 内存值：`chart($data)`（1.8.0 / V-401）
 

@@ -14,6 +14,17 @@
 
 unit module Rakuish::Chart;
 
+# 1.10.0 / V-403：后端选路层。
+#   · Backend 只放角色 + 注册表 + 选路，不 use 任何实现；
+#   · 两个实现模块末尾各自 register-backend，这里 use 一下就完成注册；
+#   · 都是**可选依赖**：gnuplot 靠探测可执行文件、py 靠探测 matplotlib，
+#     没装时后端 available=False，auto 选路自然跳过，native 永远在。
+# 用 need 而不是 use：本模块要自己再导出 backend-summary，不能和导入的
+# 同名符号冲突；其余符号一律全限定。
+need Rakuish::Chart::Backend;
+use Rakuish::Chart::Gnuplot;
+use Rakuish::Chart::Py;
+
 use Rakuish::Data::Table;
 
 my constant C-BAR      = '#4e79a7';
@@ -544,13 +555,15 @@ my sub chart-series($data, Str $type, Str $x, Str $y, Int $limit --> Hash) {
 }
 
 # 默认输出：会话 cwd 下的 .rakuish-charts/，文件名带时间戳 + pid + token。
-my sub chart-default-path(--> Str) {
+# 1.10.0 / V-403：多了 $ext —— 后端输出可能是 png/svg，默认名不能再写死 .html。
+my sub chart-default-path(Str :$ext = 'html' --> Str) {
     my $now = DateTime.now;
     my Str $stamp = sprintf('%04d%02d%02d-%02d%02d%02d',
                             $now.year, $now.month, $now.day,
                             $now.hour, $now.minute, $now.second);
     my Str $token = (rand * 1e6).Int.base(16);
-    ".rakuish-charts/chart-{$stamp}-{$*PID}-{$token}.html";
+    my Str $clean = $ext.chars ?? $ext.lc !! 'html';
+    ".rakuish-charts/chart-{$stamp}-{$*PID}-{$token}.{$clean}";
 }
 
 # 按平台打开本地文件。成功返回 ''，失败返回错误消息；文件已经写好，
@@ -568,12 +581,80 @@ our sub open-chart($sys, Str $path --> Str) is export {
     $!.message;
 }
 
-# 一条完整路径：归一化 → 渲染 → 落盘 →（可选）打开浏览器。
+# ── 1.10.0 / V-403：native 后端 —— 就是 1.9.0 那套手写 SVG/HTML ─────────
+# 包成后端只是为了对齐契约，行为与旧路径逐字一致：零依赖、永远是默认。
+# 它是唯一不需要探测的后端，所以 priority 给到最高，auto 时自然兜底。
+class Backend::Native does Rakuish::Chart::Backend::Backend {
+    method name(--> Str) { 'native' }
+
+    method capabilities(--> Hash) {
+        %( type => set(<bar line scatter hist>),
+           to   => set(<html svg>) );
+    }
+
+    method priority(--> Int) { 100 }
+
+    method render(%spec, $sys, Str :$to!, Str :$out = '' --> Hash) {
+        my Str $body = $to eq 'svg'
+            ?? chart-svg(%spec<xs>, %spec<ys>,
+                         :type(%spec<type>),
+                         :title(%spec<title> // ''),
+                         :x-label(%spec<x-label> // ''),
+                         :y-label(%spec<y-label> // ''),
+                         :width((%spec<width>  // 900).Int),
+                         :height((%spec<height> // 520).Int),
+                         :bins((%spec<bins> // 0).Int),
+                         :numeric-x(so %spec<numeric-x>))
+            !! chart-html(%spec<xs>, %spec<ys>,
+                          :type(%spec<type>),
+                          :title(%spec<title> // ''),
+                          :x-label(%spec<x-label> // ''),
+                          :y-label(%spec<y-label> // ''),
+                          :width((%spec<width>  // 900).Int),
+                          :height((%spec<height> // 520).Int),
+                          :bins((%spec<bins> // 0).Int),
+                          :numeric-x(so %spec<numeric-x>));
+
+        my $wr;
+        my $werr;
+        try {
+            $wr = $sys.write($out, $body, :mkdir);
+            CATCH { default { $werr = $_ } }
+        }
+        return %(ok => False, error => $werr.message, backend => 'native')
+            if $werr.defined;
+
+        %(ok => True, path => $wr.path.Str,
+          format => ($to eq 'svg' ?? 'image/svg+xml' !! 'text/html'),
+          backend => 'native', points => (%spec<ys> // ()).elems);
+    }
+}
+
+Rakuish::Chart::Backend::register-backend(Backend::Native.new);
+
+# Chart 是门面：把最常用的后端清单再导出一次，`use Rakuish::Chart` 就能查。
+our sub backend-summary(--> Str) is export {
+    Rakuish::Chart::Backend::backend-summary();
+}
+
+# 一条完整路径：归一化 → 选后端 → 渲染 → 落盘 →（可选）打开浏览器。
 # 返回 Hash 而不是 Result：Shell 与 DSL 对成功/失败的外层表达不同。
+#
+# 1.10.0 / V-403 起多了两个入参，老调用方不传就等价于旧行为：
+#   :$to      auto | html | svg | png | dumb | term(=text)
+#   :$backend auto | native | gnuplot | py
+# 纪律：显式指定后端但不可用/不支持 → 直接报错，**不静默降级**。
 our sub chart-run($sys, $data,
                   Str :$type = 'bar', Str :$x = '', Str :$y = '',
                   Str :$title = '', Str :$out = '', Bool :$open = True,
-                  Int :$bins = 0, Int :$limit = 0 --> Hash) is export {
+                  Int :$bins = 0, Int :$limit = 0,
+                  Str :$to = 'auto', Str :$backend = 'auto' --> Hash) is export {
+
+    # 文本图先短路：1.9.0 的 --text 就是文本图，不落盘、不开浏览器。
+    my Str $want-to = $to.lc.trim;
+    if $want-to eq 'term' || $want-to eq 'text' {
+        return chart-text-run($data, :$type, :$x, :$y, :$title, :$limit);
+    }
 
     my %series = chart-series($data, $type, $x, $y, $limit);
     return %series unless %series<ok>;
@@ -581,33 +662,77 @@ our sub chart-run($sys, $data,
     my Str $xcol = %series<xcol>;
     my Str $ycol = %series<ycol>;
     my Str $title-use = $title.chars ?? $title !! ($ycol.chars ?? $ycol !! '图表');
-    my Str $html = chart-html(%series<xs>, %series<ys>, :$type,
-                              :title($title-use), :x-label($xcol),
-                              :y-label($ycol), :$bins,
-                              :numeric-x(%series<numeric-x>));
 
-    my Str $rel = $out.chars ?? $out !! chart-default-path();
-    my $wr;
-    my $werr;
+    my Str $fmt = ($want-to eq 'auto' || $want-to eq '') ?? 'html' !! $want-to;
+
+    my %spec =
+        type      => $type.lc.trim,
+        xs        => %series<xs>.List,
+        ys        => %series<ys>.List,
+        title     => $title-use,
+        'x-label' => $xcol,
+        'y-label' => $ycol,
+        xcol      => $xcol,
+        ycol      => $ycol,
+        bins      => $bins,
+        'numeric-x' => %series<numeric-x>,
+        width     => 900,
+        height    => 520;
+
+    my $bk;
+    my $berr;
     try {
-        $wr = $sys.write($rel, $html, :mkdir);
-        CATCH { default { $werr = $_ } }
+        $bk = Rakuish::Chart::Backend::pick-backend(%spec, :to($fmt), :want($backend));
+        CATCH { default { $berr = $_ } }
     }
-    return %(ok => False, error => $werr.message) if $werr.defined;
+    return %(ok => False, error => $berr.message) if $berr.defined;
 
-    my Str $abs = $wr.path.Str;
+    my Str $mime = $fmt eq 'png'  ?? 'image/png'
+                 !! $fmt eq 'svg'  ?? 'image/svg+xml'
+                 !! $fmt eq 'dumb' ?? 'text/plain'
+                 !! 'text/html';
+    my Str $rel = $out.chars ?? $out
+        !! chart-default-path(ext => Rakuish::Chart::Backend::ext-of($mime));
+
+    my %R;
+    my $rerr;
+    try {
+        %R = $bk.render(%spec, $sys, :to($fmt), :out($rel));
+        CATCH { default { $rerr = $_ } }
+    }
+    return %(ok => False, error => $rerr.message,
+             backend => $bk.name) if $rerr.defined;
+    return %R unless %R<ok>;
+
+    my Int $cap = $limit > 0 ?? $limit !! 0;
+
+    # 终端文本后端（gnuplot dumb）：不落盘，把文本原样交回调用方。
+    if (%R<text> // '').chars {
+        return %(ok => True, text => %R<text>.Str, type => $type,
+                 path => '', opened => False, 'open-error' => '',
+                 points => %R<points> // %series<ys>.elems,
+                 skipped => %series<skipped>,
+                 xcol => $xcol, ycol => $ycol,
+                 'numeric-x' => %series<numeric-x>, limit => $cap,
+                 format => %R<format> // $mime,
+                 backend => %R<backend> // $bk.name);
+    }
+
+    my Str $abs = %R<path>.Str;
     my Str $open-err = '';
     my Bool $opened = False;
-    if $open {
+    # dumb 是终端文本，别拿浏览器去开它。
+    if $open && $fmt ne 'dumb' {
         $open-err = open-chart($sys, $abs);
         $opened = $open-err.chars == 0;
     }
 
-    my Int $cap = $limit > 0 ?? $limit !! 0;
+    # 旧字段一个不动，只在尾部追加 format / backend，保持向下兼容。
     %(ok => True, path => $abs, type => $type,
-      points => %series<ys>.elems, skipped => %series<skipped>,
+      points => %R<points> // %series<ys>.elems, skipped => %series<skipped>,
       xcol => $xcol, ycol => $ycol, 'numeric-x' => %series<numeric-x>,
-      opened => $opened, 'open-error' => $open-err, limit => $cap);
+      opened => $opened, 'open-error' => $open-err, limit => $cap,
+      format => %R<format> // $mime, backend => %R<backend> // $bk.name);
 }
 
 # ── 1.9.0 / V-402：终端文本图（Text::Plot，可选依赖）───────────────────
