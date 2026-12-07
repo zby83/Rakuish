@@ -64,7 +64,7 @@ sub arm-linger-guard(--> Nil) {
     Nil
 }
 
-my constant FALLBACK_VERSION = '1.11.0';   # 与 META6.json 同步（t/51 守护）
+my constant FALLBACK_VERSION = '1.12.0';   # 与 META6.json 同步（t/51 守护）
 
 # 0.80.0：**默认开启**的统一审计。落盘路径按
 #   RAKUISH_AUDIT 环境变量 → $*HOME/.rakuish/audit.jsonl → 纯内存（都不可用时）
@@ -192,6 +192,10 @@ sub help-text(--> Str) {
       快照默认 $*HOME/.rakuish/session-<cwd指纹>.json
       RAKUISH_SNAPSHOT=PATH 改路径 · RAKUISH_NO_SNAPSHOT=1 关闭（同时停读停写）
       RAKUISH_SNAPSHOT_MAX=N 单值上限字符数（默认 1000000；0/off/none=不限制）
+      RAKUISH_SNAPSHOT_MAX_VARS=N 变量条数上限（默认 2000；超限拒绝新增并提示）
+      RAKUISH_NO_SNAPSHOT_PRUNE=1 只关启动时的历史快照清理（快照读写照常）
+      `snapshot` 命令只读查看底稿 / 增量 / 待折叠状态
+      RAKUISH_CELL_OUT_MAX=N 单格输出捕获上限字符数（默认 4000000；0/off/none=不限制）
 
     启动文件与选项（0.90）
       $*HOME/.rakuish/rc.raku  引擎启动后逐格执行（变量 / use / alias / set 都能写）

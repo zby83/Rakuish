@@ -582,5 +582,240 @@ sub cleanup() {
     Rakuish::Snapshot::unregister('Lazy-Frame-Stub');
 }
 
+# ── ⑫ T2：替换底稿的原子性（Windows rename 覆盖）─────────────────
+# 旧实现在 Windows 上「先删旧、再 rename」，两步之间崩溃 = 两份都没有。
+# 现在要么 MoveFileExW 原子替换，要么轮转成 .bak，读侧回退 .bak。
+{
+    my IO::Path $t2    = $dir.add("snap-t2-{$*PID}.json");
+    my IO::Path $t2tmp = $dir.add($t2.basename ~ '.tmp');
+    my IO::Path $t2bak = $dir.add($t2.basename ~ '.bak');
+    for $t2, $t2tmp, $t2bak -> $f { $f.unlink if $f.e }
+
+    # 目标已存在时再 save：旧实现在这里失败
+    my %s1 = Rakuish::Snapshot::capture(%( '$x' => 1 ), (), :cwd('/tmp'));
+    ok Rakuish::Snapshot::save(%s1, $t2), 'T2 首次 save 成功';
+    my %s2 = Rakuish::Snapshot::capture(%( '$x' => 2 ), (), :cwd('/tmp'));
+    ok Rakuish::Snapshot::save(%s2, $t2), 'T2 目标已存在时 save 仍成功（原子替换）';
+    is Rakuish::Snapshot::decode(
+        Rakuish::Snapshot::load($t2)<state>{'$x'}<data><v>), 2, 'T2 覆盖后读到新值';
+    nok $t2tmp.e, 'T2 成功后不残留 .tmp';
+    nok $t2bak.e, 'T2 成功后不残留 .bak';
+
+    # .tmp 残留（上一轮崩溃）后再 save：照样成功并清理
+    $t2tmp.spurt('{"half":');
+    my %s3 = Rakuish::Snapshot::capture(%( '$x' => 3 ), (), :cwd('/tmp'));
+    ok Rakuish::Snapshot::save(%s3, $t2), 'T2 .tmp 残留时 save 成功';
+    nok $t2tmp.e, 'T2 残留 .tmp 已清理';
+    is Rakuish::Snapshot::decode(
+        Rakuish::Snapshot::load($t2)<state>{'$x'}<data><v>), 3, 'T2 读回最新值';
+    $t2.unlink if $t2.e;
+
+    # .bak 回退：模拟轮转窗口内崩溃（底稿被挪走、新文件还没就位）
+    my IO::Path $t2b    = $dir.add("snap-t2bak-{$*PID}.json");
+    my IO::Path $t2bbak = $dir.add($t2b.basename ~ '.bak');
+    $t2b.unlink if $t2b.e; $t2bbak.unlink if $t2bbak.e;
+    my %s4 = Rakuish::Snapshot::capture(%( '$x' => 4 ), (), :cwd('/tmp'));
+    ok Rakuish::Snapshot::save(%s4, $t2b), 'T2 .bak 回退夹具写出底稿';
+    $t2b.rename($t2bbak);
+    ok !$t2b.e && $t2bbak.e, 'T2 模拟：只剩 .bak';
+    is Rakuish::Snapshot::decode(
+        Rakuish::Snapshot::load($t2b)<state>{'$x'}<data><v>), 4, 'T2 底稿缺失时从 .bak 读到值';
+    $t2b.unlink if $t2b.e; $t2bbak.unlink if $t2bbak.e;
+
+    # Windows 条件块：只读目标。断言「要么替换、要么保留旧稿并仍可解析」，绝不写坏。
+    if $*DISTRO.is-win {
+        my IO::Path $ro = $dir.add("snap-t2ro-{$*PID}.json");
+        $ro.unlink if $ro.e;
+        my %ro1 = Rakuish::Snapshot::capture(%( '$x' => 'old' ), (), :cwd('/tmp'));
+        ok Rakuish::Snapshot::save(%ro1, $ro), 'T2 只读夹具先写出底稿';
+        $ro.chmod(0o444);
+        my %ro2 = Rakuish::Snapshot::capture(%( '$x' => 'new' ), (), :cwd('/tmp'));
+        Rakuish::Snapshot::save(%ro2, $ro);
+        my %back = Rakuish::Snapshot::load($ro);
+        ok %back.elems > 0, 'T2 只读目标：底稿仍可解析（替换或保留旧稿）';
+        is %back{'snapshot-version'}, 3, 'T2 只读目标：快照版本不退化';
+        $ro.chmod(0o666);
+        $ro.unlink if $ro.e;
+    }
+}
+
+# ── ⑬ T1：快照目录清理 ─────────────────────────────────────────
+# 三条同时生效（年龄 / 每 cwd 保留 N / 总量），硬跳过优先。
+{
+    my IO::Path $pdir = $dir.add("prune-{$*PID}");
+    $pdir.mkdir unless $pdir.e;
+    for $pdir.dir -> $f { $f.unlink if $f.f }
+
+    my %snap-v = Rakuish::Snapshot::capture(%( '$keep' => 7 ), (), :cwd('/tmp'));
+    my sub put-snap(Str $name) {
+        Rakuish::Snapshot::save(%snap-v, $pdir.add($name));
+        $pdir.add($name);
+    }
+    my $aaa = put-snap('session-aaa.json');
+    my $bbb = put-snap('session-bbb.json');
+    my $ccc = put-snap('session-ccc.json');       # 当前会话
+    my $ddd = put-snap('session-ddd.json');       # 带增量
+    my $eee = put-snap('session-eee.json');       # 带增量
+    $pdir.add('session-ddd.json.jsonl').spurt('{"state":{}}' ~ "\n");
+    $pdir.add('session-eee.json.jsonl').spurt('{"state":{}}' ~ "\n");
+    my $store = $pdir.add('store.json');
+    $store.spurt('x' x 200);
+
+    # 年龄宽松：一份都不删。也覆盖「平台 mtime 不可信」的守卫 ——
+    # 实测 Rakudo 2026.11 / Windows 的 modified 返回 1969，若无守卫会清空目录。
+    my %r0 = Rakuish::Snapshot::prune-snapshots($pdir, :max-age-days(365));
+    is %r0<removed>, 0, 'T1 max-age 宽松 / mtime 不可信时不误删';
+    ok $aaa.e, 'T1 aaa 还在';
+
+    # 总量收紧到 1 字节：只删「可删」的 aaa / bbb。
+    # 当前会话路径、带增量的底稿、非 session-*.json 必须硬跳过。
+    my %r1 = Rakuish::Snapshot::prune-snapshots(
+        $pdir, :keep-path($ccc.Str), :keep-per-cwd(0),
+        :max-age-days(365), :max-total-bytes(1));
+    is %r1<removed>, 2, 'T1 只删 aaa / bbb 两份';
+    ok %r1{'bytes-freed'} > 0, 'T1 记录释放的字节数';
+    nok $aaa.e, 'T1 aaa 已删';
+    nok $bbb.e, 'T1 bbb 已删';
+    ok $ccc.e, 'T1 当前会话底稿保留';
+    ok $ddd.e, 'T1 带增量的底稿保留（1/2）';
+    ok $eee.e, 'T1 带增量的底稿保留（2/2）';
+    ok $pdir.add('session-ddd.json.jsonl').e, 'T1 增量文件保留';
+    ok $store.e, 'T1 store.json 不碰';
+    is Rakuish::Snapshot::decode(
+        Rakuish::Snapshot::load($ccc)<state>{'$keep'}<data><v>), 7,
+        'T1 清理后保留项仍可 load';
+
+    # 开关只关清理，不影响快照读写
+    my %r3 = do {
+        my %*ENV = %*ENV.Hash;
+        %*ENV<RAKUISH_NO_SNAPSHOT_PRUNE> = '1';
+        Rakuish::Snapshot::prune-snapshots($pdir,
+            :keep-per-cwd(0), :max-age-days(365), :max-total-bytes(1));
+    };
+    is %r3<removed>, 0, 'T1 RAKUISH_NO_SNAPSHOT_PRUNE=1 时不删';
+    ok $ccc.e, 'T1 开关生效后文件仍在';
+
+    for $pdir.dir -> $f { $f.unlink if $f.f }
+    try { $pdir.rmdir }
+}
+
+# ── ⑭ T4：`snapshot` 只读命令 ──────────────────────────────────
+# 必须能回答「启动后变量为什么少了」：开没开、底稿在哪、增量几行好坏、
+# 待折叠计数多少。硬约束：不折叠、不写盘、不改 delta-count；坏行宽容。
+{
+    my IO::Path $t4   = $dir.add("snap-t4-{$*PID}.json");
+    my IO::Path $t4dl = $dir.add($t4.basename ~ '.jsonl');
+    $t4.unlink if $t4.e; $t4dl.unlink if $t4dl.e;
+    my %*ENV = %*ENV.Hash;
+    my Str $prev = (%*ENV<RAKUISH_SNAPSHOT> // '').Str;
+    %*ENV<RAKUISH_SNAPSHOT> = $t4.Str;
+    %*ENV<RAKUISH_NO_SNAPSHOT> = '';
+
+    my $sv = Rakuish::REPL::Session.new;
+    my $r0 = $sv.eval-line('snapshot');
+    is $r0.op, 'snapshot', 'T4 op=snapshot';
+    like $r0.out, /'on=true'/, 'T4 显示 on=true';
+    like $r0.out, /'增量: 无'/, 'T4 无增量时明确说明';
+
+    # 第一格建底稿，第二格写一行增量
+    $sv.eval-line('my $a = 1');
+    $sv.eval-line('my $b = 2');
+    ok $t4dl.e, 'T4 夹具产生了增量文件';
+    $t4dl.spurt('{not json' ~ "\n", :append);
+
+    my Str $base-before  = $t4.slurp;
+    my Num $mtime-before = $t4.modified.Num;
+    my Int $cnt-before   = $sv.snapshot-delta-count;
+    my $r1 = $sv.eval-line('snapshot');
+    like $r1.out, /'1 行有效'/, 'T4 有效行计数正确';
+    like $r1.out, /'1 行坏'/, 'T4 坏行计数正确（不抛错）';
+    is $t4.slurp, $base-before, 'T4 命令不写底稿';
+    is $t4.modified.Num, $mtime-before, 'T4 命令不改底稿 mtime';
+    is $sv.snapshot-delta-count, $cnt-before, 'T4 命令不改 delta-count';
+
+    # on=false 也要能跑，否则「快照为什么没生效」还是查不出来
+    %*ENV<RAKUISH_NO_SNAPSHOT> = '1';
+    my $sv-off = Rakuish::REPL::Session.new;
+    my $r2 = $sv-off.eval-line('snapshot');
+    like $r2.out, /'on=false'/, 'T4 关闭时显示 on=false';
+    ok $r2.out.contains($t4.basename), 'T4 关闭时仍打印路径';
+
+    %*ENV<RAKUISH_NO_SNAPSHOT> = '';
+    %*ENV<RAKUISH_SNAPSHOT> = $prev;
+    $t4.unlink if $t4.e; $t4dl.unlink if $t4dl.e;
+}
+
+# ── ⑮ T3：变量条数上限 + 超限可见 ───────────────────────────────
+{
+    is Rakuish::Snapshot::max-vars(), Rakuish::Snapshot::DEFAULT-MAX-VARS,
+        'T3 未设置时用默认条数上限';
+
+    my %cap = Rakuish::Snapshot::capture(
+        %( '$a' => 1, '$b' => 2, '$c' => 3 ), (), :max-vars(2));
+    is %cap<state>{'$c'}<kind>, 'invalid', 'T3 超出条数上限的变量判失效';
+    like %cap<state>{'$c'}<reason>, /'条数'/, 'T3 理由说明条数上限';
+    is %cap<invalid>.List, ('$c',), 'T3 invalid 只列被拒的变量';
+    my @sk = Rakuish::Snapshot::limit-skipped(%cap);
+    is @sk.elems, 1, 'T3 limit-skipped 取到回执';
+    is @sk[0]<name>, '$c', 'T3 回执带变量名';
+
+    # 会话侧：每格一次、同变量同会话只提示一次
+    my IO::Path $t3   = $dir.add("snap-t3-{$*PID}.json");
+    my IO::Path $t3dl = $dir.add($t3.basename ~ '.jsonl');
+    $t3.unlink if $t3.e; $t3dl.unlink if $t3dl.e;
+    my %*ENV = %*ENV.Hash;
+    my Str $prev = (%*ENV<RAKUISH_SNAPSHOT> // '').Str;
+    %*ENV<RAKUISH_SNAPSHOT> = $t3.Str;
+    %*ENV<RAKUISH_NO_SNAPSHOT> = '';
+    %*ENV<RAKUISH_SNAPSHOT_MAX_VARS> = '1';
+
+    my $sv = Rakuish::REPL::Session.new;
+    my $c1 = $sv.eval-line('my $a = 1');
+    unlike $c1.out, /'! 快照'/, 'T3 未超限时无提示';
+    my $c2 = $sv.eval-line('my $b = 2');
+    like $c2.out, /'! 快照'/, 'T3 超限时格结果带提示';
+    like $c2.out, /'$b'/, 'T3 提示点名被跳过的变量';
+    my $c3 = $sv.eval-line('my $b = 3');
+    unlike $c3.out, /'! 快照'/, 'T3 同一变量第二次不再提示（不刷屏）';
+
+    %*ENV<RAKUISH_NO_SNAPSHOT> = '';
+    %*ENV<RAKUISH_SNAPSHOT> = $prev;
+    $t3.unlink if $t3.e; $t3dl.unlink if $t3dl.e;
+}
+
+# ── ⑯ T5：单格输出上限与截断可见 ────────────────────────────────
+{
+    my %*ENV = %*ENV.Hash;
+    %*ENV<RAKUISH_NO_SNAPSHOT> = '1';      # 本组只测捕获，不落盘
+    %*ENV<RAKUISH_CELL_OUT_MAX> = '100';
+    is Rakuish::REPL::Output::cell-out-max(), 100, 'T5 上限可配置';
+    my $sv = Rakuish::REPL::Session.new;
+
+    # 恰好等于上限：不截断、无尾注
+    my $e1 = $sv.eval-line('print "x" x 100');
+    is $e1.out.chars, 100, 'T5 恰好等于上限不截断';
+    unlike $e1.out, /'输出已截断'/, 'T5 恰好等于上限无尾注';
+
+    # 上限 + 1：截断并加尾注
+    my $e2 = $sv.eval-line('print "x" x 101');
+    like $e2.out, /'输出已截断'/, 'T5 超 1 字符即截断';
+    ok $e2.out.chars > 100, 'T5 截断后保留上限内容 + 尾注';
+    like $e2.out, /'原 101 字符'/, 'T5 尾注写明原始大小';
+
+    # 10 倍上限：尾注仍只出现一次
+    my $e3 = $sv.eval-line('print "x" x 1000');
+    like $e3.out, /'原 1000 字符'/, 'T5 10 倍上限时原始大小正确';
+    is $e3.out.comb('输出已截断').elems, 1, 'T5 尾注只出现一次';
+
+    # Result.value 不被截断（V-311：Out[n] 存的是值，不是打印文本）
+    my $e4 = $sv.eval-line('(print "x" x 1000); "y" x 50');
+    is $e4.value, 'y' x 50, 'T5 Result.value 不截断';
+    like $e4.out, /'输出已截断'/, 'T5 同格的 out 仍被截断';
+
+    # @.out / Out[n] 条数语义不变
+    is $sv.eval-line('Out[4]').value, 'y' x 50, 'T5 Out[n] 仍按成功格记录值';
+    ok $sv.eval-line('Out.elems').value >= 5, 'T5 @.out 条数语义不变';
+}
+
 cleanup();
 done-testing;

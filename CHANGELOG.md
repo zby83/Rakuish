@@ -12,6 +12,40 @@
 > 只保留 `git tag` 与 `git log`，不在此重复誊写——它们由 0.123.0 之前的
 > `docs/AUDIT-FIXES-*.md` 与 `docs/ROADMAP-2026-11-11.md` 覆盖。
 
+## 1.12.0 — 2026-12-07
+
+会话快照的落盘生命周期收尾：原子替换、启动清理、规模告警、增量可观测、
+单格输出上限。存储介质不变（仍是纯 Raku 的 JSON 底稿 + JSONL 增量）。
+
+### 新增
+
+- `snapshot` 会话命令（只读）：显示底稿路径 / 版本 / saved-at、增量有效行与
+  坏行数、待折叠计数、变量可恢复数；`on=false` 时也打印路径。不折叠、不写盘。
+- 启动时清理历史快照（`lib/Rakuish/Snapshot.rakumod` 的 `prune-snapshots`）：
+  按 cwd 保留最近 32 份、mtime 超 90 天、目录总量 64MB；跳过带 `.jsonl` 的
+  底稿、当前会话路径、`RAKUISH_SNAPSHOT` 显式路径与非 `session-*.json` 文件。
+  `RAKUISH_NO_SNAPSHOT_PRUNE=1` 关闭；失败只提示一次，不影响求值。
+- `RAKUISH_SNAPSHOT_MAX_VARS=N`：变量条数上限（默认 2000）；超限不再新增，
+  被跳过的变量每格提示一次（同名同会话只提示一次）。
+- `RAKUISH_CELL_OUT_MAX=N`：单格输出捕获上限（默认 4000000 字符）；超限截断
+  并附尾注（原大小 / 上限 / 建议 `> 文件` 重定向），`Result.value` 不受影响。
+
+### 修复
+
+- Windows 保存底稿改用 `MoveFileExW(..., MOVEFILE_REPLACE_EXISTING |
+  MOVEFILE_WRITE_THROUGH)`；rename 失败时退化为 `.bak` 三层轮转，读侧可回退。
+  消除「先删旧底稿再 rename」之间的崩溃空窗（POSIX 行为不变）。
+
+### 文档
+
+- SPEC §3.14 补 V-217（原子替换 / 启动清理 / `snapshot` 只读命令）、
+  V-218（条数上限与「超限必须可见」）、新增 V-220a（单格输出捕获上限）。
+- CLI help 登记三个新环境变量与 `snapshot` 命令。
+
+### 测试
+
+- `t/42-snapshot.t` 新增 T2 / T1 / T4 / T3 / T5 五组断言（226 条）。
+
 ## 1.11.0 — 2026-12-07
 
 `chart` 的终端图后端补齐为三个可选项：纯 Raku 的 `terminal`、`gnuplot`、

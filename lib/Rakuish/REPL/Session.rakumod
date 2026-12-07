@@ -61,17 +61,8 @@ use Rakuish::Audit;               # 0.84：快照路径用同一个 FNV 指纹
 use Rakuish::Script;              # 1.3.0：run 命令（独立 raku 子进程 + DSL）
 use Rakuish::Snapshot;            # 0.84：会话快照（ADR-0022）
 use Rakuish::Store;               # 0.139：跨会话变量库（ADR-0053）
+use Rakuish::REPL::Output; # 1.12.0：单格输出捕获上限（T5）
 use JSON::Fast;
-
-my class CapturingOut {
-    has @.buf is rw;
-    method print(*@a) { @!buf.push(@a.map(*.Str).join); True }
-    method say(*@a)   { @!buf.push(@a.map(*.Str).join ~ "\n"); True }
-    method put(*@a)   { @!buf.push(@a.map(*.Str).join("\n") ~ "\n"); True }
-    method flush()    { Nil }
-    method nl-out()   { "\n" }
-    method text()     { @!buf.join }
-}
 
 has Rakuish::Sys $.sys;
 has CommandRegistry $.commands;
@@ -311,6 +302,8 @@ has Bool $.snapshot-on   is rw = True;
 # 自上次折叠以来追加了多少行增量（写盘策略的内部记账，公开只为
 # 让持久化层能经访问器读写 —— role 不碰类私有属性，ADR-0060 §3.2）。
 has Int  $.snapshot-delta-count is rw = 0;
+# T3：同一会话里，同一个变量「未持久化」只提示一次，避免每格刷屏。
+has      %.snapshot-warned;
 has Str  $.store-path is rw = '';  # 空串 = 走 Rakuish::Store::store-path
 has      %.restored-info;        # 最近一次恢复的摘要（对外方法 restored 读它）
 has      @.restore-failed;      # 恢复失败的变量名
@@ -1060,6 +1053,22 @@ method !remember(Result $r --> Nil) {
     Nil
 }
 
+# T3：把「未持久化」回执折成一行 note，同一变量名只提示一次。
+# 只处理体积 / 深度 / 条数 / 总量四类原因（closure / resource 属类型边界，
+# V-218 已写明，逐格提示只会刷屏）。
+method !snapshot-skip-note(@skips --> Str) {
+    my @new;
+    for @skips -> %s {
+        my Str $k = (%s<name> // '').Str;
+        next unless $k.chars;
+        next if %.snapshot-warned{$k};
+        %.snapshot-warned{$k} = True;
+        @new.push("{$k} {(%s<reason> // '').Str}");
+    }
+    return '' unless @new.elems;
+    '! 快照：' ~ @new.elems ~ " 个变量未持久化（{@new.join('；')}）";
+}
+
 method !eval-raku(Str $src --> Result) {
     my %scanned = self!scan-cell($src);
     my @new-names = %scanned<names>.List;
@@ -1241,7 +1250,7 @@ method !eval-raku(Str $src --> Result) {
     }.trim;
     my Int $pre-extra = $stdin-pre.chars ?? $stdin-pre.lines.elems !! 0;
 
-    my $cap  = CapturingOut.new;
+    my $cap  = CapturingOut.new(:max(cell-out-max()));
     my $t0   = now;
     my $value;
     my Str $err = '';
@@ -1323,6 +1332,12 @@ method !eval-raku(Str $src --> Result) {
     }
 
     my Str $all = $cap.text;
+    # T5：截断只作用于 Result.out（打印文本），不动 Result.value / Out[n] 的值。
+    # 尾注指向既有重定向能力（ADR-0078），避免用户以为「截断 = 拿不到全量」。
+    if $cap.max > 0 && $cap.dropped > 0 {
+        $all ~= "\n… 输出已截断（原 {fmt-chars($cap.total)}，上限 {fmt-chars($cap.max)}；"
+              ~ "完整内容请用 `> 文件` 重定向）";
+    }
     $!shown = $all.chars;
 
     if $ok {
@@ -1359,10 +1374,18 @@ method !eval-raku(Str $src --> Result) {
             }
             self.thaw-pending;
         }
-        self.save-snapshot(
+        my @snapshot-skips = self.save-snapshot(
             :names(@touched),
             :decls-changed(?(@uses.elems || %decl<key> || @mixed-decls.elems)),
         );
+        if @snapshot-skips.elems {
+            my Str $skip-note = self!snapshot-skip-note(@snapshot-skips);
+            if $skip-note.chars {
+                $all ~= ($all.chars && !$all.ends-with("\n") ?? "\n" !! '')
+                      ~ $skip-note ~ "\n";
+                $!shown = $all.chars;
+            }
+        }
         # 耗时由入口 note-timing() 统一记录（覆盖 shell / ! / Raku 三类格），
         # 这里不再重复推入，否则 perf 报表会出现双倍条目。
     }
@@ -1626,6 +1649,7 @@ my constant SESSION-COMMANDS = (
     %( name => 'run',      mode => 'argv',      arg => 'raw',   m => 'cmd-run' ),
     %( name => 'paste',    mode => 'argv',      arg => 'trim',  m => 'cmd-paste' ),
     %( name => 'store',    mode => 'argv',      arg => 'trim',  m => 'cmd-store' ),
+    %( name => 'snapshot', mode => 'exact',     arg => 'none',  m => 'cmd-snapshot' ),
     %( name => 'cells',    mode => 'argv',      arg => 'raw',   m => 'cmd-cells' ),
     %( name => 'alias',    mode => 'argv',      arg => 'raw',   m => 'cmd-alias' ),
     %( name => 'unalias',  mode => 'only-argv', arg => 'raw',   m => 'cmd-unalias' ),

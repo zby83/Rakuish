@@ -29,15 +29,25 @@ use JSON::Fast;           # 冻结数据（frozen 记录）用的是 JSON 文本
 method !init-snapshot(--> Nil) {
     $.snapshot-on = !(%*ENV<RAKUISH_NO_SNAPSHOT> // '').Str.chars;
     my Str $p = (%*ENV<RAKUISH_SNAPSHOT> // '').Str;
+    my IO::Path $dir;
     unless $p.chars {
         my $home = try { $*HOME };
         if $home.defined {
             my $d = $home.add('.rakuish');
             my Str $key = Rakuish::Audit::fingerprint($.sys.cwd.Str).substr(0, 12);
             $p = $d.add("session-{$key}.json").Str;
+            $dir = $d;
         }
     }
     $.snapshot-path = $p;
+    # T1：只在默认目录、且用户没关清理时跑一次。显式 RAKUISH_SNAPSHOT 不参与
+    # （那是用户点名的文件 / 目录，不归清理管）。失败只提示一次，绝不影响求值。
+    if $dir.defined && !(%*ENV<RAKUISH_NO_SNAPSHOT_PRUNE> // '').Str.chars {
+        my %pr;
+        try { %pr = Rakuish::Snapshot::prune-snapshots($dir, :keep-path($p)) };
+        note "! 快照清理：{%pr<errors>} 个文件无法删除（不影响求值）"
+            if (%pr<errors> // 0) > 0;
+    }
     Nil
 }
 
@@ -51,14 +61,14 @@ method !init-snapshot(--> Nil) {
 # `:force` = 折叠成完整底稿（优雅退出 / 首次创建 / 达到阈值）。
 # `:decls-changed` = 本格动了声明缓存，增量记录里要带上完整声明列表。
 method save-snapshot(:@names = (), Bool :$decls-changed = False,
-                     Bool :$force = False --> Nil) {
-    return unless $.snapshot-on && $.snapshot-path.chars;
+                     Bool :$force = False --> List) {
+    return ().List unless $.snapshot-on && $.snapshot-path.chars;
     my IO::Path $path = $.snapshot-path.IO;
 
     my Bool $base-exists = $path.e;
     my Bool $need-full = $force || !$base-exists;
     if !$need-full && !@names.elems && !$decls-changed {
-        return;                         # 这一格没有可持久的变化
+        return ().List;                 # 这一格没有可持久的变化
     }
 
     if $need-full {
@@ -70,10 +80,11 @@ method save-snapshot(:@names = (), Bool :$decls-changed = False,
         );
         $.snapshot-delta-count = 0;
         try { Rakuish::Snapshot::compact(%snap, $path) };
-        return;
+        return Rakuish::Snapshot::limit-skipped(%snap);
     }
 
     my %part = Rakuish::Snapshot::capture-keys(%.state, @names);
+    my @skips = Rakuish::Snapshot::limit-skipped(%part);
     my %entry = (
         'saved-at' => DateTime.now.Str,
         state      => %part<state>,
@@ -87,7 +98,7 @@ method save-snapshot(:@names = (), Bool :$decls-changed = False,
 
     my Bool $ok = False;
     try { $ok = Rakuish::Snapshot::save-delta(%entry, $path) };
-    return unless $ok;
+    return ().List unless $ok;
 
     $.snapshot-delta-count = $.snapshot-delta-count + 1;
     my Int $every = Rakuish::Snapshot::compact-every();
@@ -100,8 +111,88 @@ method save-snapshot(:@names = (), Bool :$decls-changed = False,
         );
         $.snapshot-delta-count = 0;
         try { Rakuish::Snapshot::compact(%snap, $path) };
+        @skips = Rakuish::Snapshot::limit-skipped(%snap);
     }
-    Nil
+    @skips.List;
+}
+
+# T4：只读的 `snapshot` 会话命令。回答「启动后变量为什么少了一半」：
+# 快照开没开、底稿在哪、有没有未折叠增量、增量坏了几行、待折叠计数多少。
+# 硬约束：不折叠、不写盘、不改 $.snapshot-delta-count；坏行必须宽容跳过。
+method !cmd-snapshot(--> Result) {
+    my @lines;
+    my Str $path = $.snapshot-path;
+    @lines.push("快照: on={$.snapshot-on ?? 'true' !! 'false'}");
+    unless $path.chars {
+        @lines.push('  路径: （未设置：纯内存会话）');
+        return Result.new(:ok, :op<snapshot>, :out(@lines.join("\n")));
+    }
+    @lines.push("  路径: {$path}");
+
+    my IO::Path $p = $path.IO;
+    my IO::Path $bak = $p.parent.add($p.basename ~ '.bak');
+    my Str $base = '缺失';
+    my IO::Path $read = $p;
+    $read = $bak if !$p.e && $bak.e;
+    if $read.e {
+        my $text = try { $read.slurp(:enc<utf-8>) };
+        if $text.defined && $text ~~ Str && $text.chars {
+            my $h = try { from-json($text) };
+            if $h.defined && $h ~~ Hash {
+                my %s = $h.Hash;
+                my Int $nv = (%s<state> // %{}).elems;
+                my Str $ver = (%s{'snapshot-version'} // '?').Str;
+                my Str $at = (%s{'saved-at'} // '').Str;
+                $base = "v{$ver} / {$at} / {$nv} 变量";
+            }
+            else {
+                $base = '无法解析（坏 JSON）';
+            }
+        }
+    }
+    # 只读统计：文件可能在 .e 与 .s 之间被别的进程删掉，失败一律按 0 计。
+    my sub safe-size(IO::Path $f --> Int) {
+        return 0 unless $f.e;
+        my $s = try { $f.s };
+        return 0 unless $s.defined;      # .defined 同时把 Failure 标记为已处理
+        $s.Int
+    }
+
+    my Str $src = ($read.e && $read ne $p) ?? '（底稿缺失，回退 .bak）' !! '';
+    @lines.push("  底稿: {$base}（{safe-size($read)} 字节）{$src}");
+
+    my IO::Path $dp = Rakuish::Snapshot::delta-path($p);
+    if $dp.e {
+        my Int $good = 0;
+        my Int $bad = 0;
+        my $text = try { $dp.slurp(:enc<utf-8>) };
+        if $text.defined && $text ~~ Str {
+            for $text.lines -> $line {
+                next unless $line.trim.chars;
+                my $e = try { from-json($line) };
+                ($e.defined && $e ~~ Hash) ?? ++$good !! ++$bad;
+            }
+        }
+        @lines.push("  增量: {$good} 行有效 / {$bad} 行坏（{safe-size($dp)} 字节）");
+    }
+    else {
+        @lines.push('  增量: 无（全部已折叠）');
+    }
+
+    my Int $every = Rakuish::Snapshot::compact-every();
+    @lines.push("  待折叠: {$.snapshot-delta-count} / {$every}");
+
+    if $.snapshot-on && $read.e {
+        my %loaded = Rakuish::Snapshot::load($p);
+        my %st = (%loaded<state> // %{}).Hash;
+        my Int $invalid = 0;
+        for %st.values -> %c {
+            ++$invalid if (%c<kind> // '').Str eq 'invalid';
+        }
+        my Int $n = %st.elems;
+        @lines.push("  变量: {$n} 个（其中 {$n - $invalid} 可恢复 / {$invalid} 失效）");
+    }
+    Result.new(:ok, :op<snapshot>, :out(@lines.join("\n")));
 }
 
 # 从快照恢复。只做两件事：把声明填回缓存、把纯值灌回 %.state。
