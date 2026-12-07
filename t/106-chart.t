@@ -106,6 +106,25 @@ my $rbad = $s.eval-line('chart --to png --backend gnuplot --no-open --out cli-pn
 ok !$rbad.ok || $rbad.out.contains('后端: gnuplot'), '显式 gnuplot 不静默降级';
 nok $base.add('cli-png.png').e, '失败时不产出文件冒充 png' unless $rbad.ok;
 
+# 1.11.0 / V-404：terminal / plotext 两个 dumb 后端，缺依赖时按契约报错。
+my $r-nope = $s.eval-line('chart --backend nope --no-open sales.csv');
+nok $r-nope.ok, '未知后端名被拒绝';
+like $r-nope.err, /'不支持的后端'/, '未知后端错误文案可读';
+
+my $has-tp = try { require Text::Plot; True } // False;
+my $r-term = $s.eval-line('chart --to dumb --backend terminal --no-open sales.csv');
+if $has-tp {
+    ok $r-term.ok, '--backend terminal 生成成功';
+    like $r-term.out, /'后端: terminal'/, 'terminal 成功信息带后端名';
+}
+else {
+    nok $r-term.ok, '缺 Text::Plot 时 terminal 明确失败';
+    like $r-term.err, /'Text::Plot'/, 'terminal 失败提示装 Text::Plot';
+}
+
+my $r-plx = $s.eval-line('chart --to dumb --backend plotext --no-open sales.csv');
+ok $r-plx.ok || $r-plx.err.contains('plotext'), 'plotext 可用则成功，否则提示缺 plotext';
+
 # ── §3 错误路径 ─────────────────────────────────────────────────────
 
 my $r1 = $s.eval-line('chart --no-open nope.csv');

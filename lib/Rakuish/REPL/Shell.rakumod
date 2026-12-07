@@ -906,7 +906,7 @@ method usage(Str $cmd --> Str) {
         USAGE
         }
         when 'open' { "用法: open [--raw] [--external] [--limit N] 文件\n  .json → Record/Table；.csv → Table；.parquet/.pq → Table（必须 --external）；\n  .arrow/.feather/.ipc → Table（内置解析，二进制，不支持 --raw）；其它按文本\n  --limit N 只取前 N 行（大 CSV/Parquet 在 DuckDB 里就截断，物化前生效；0 = 不限）\n  CSV 方言参数只在 Raku 层：open-data(path, :allow-external, :csv-options(...))" }
-        when 'chart' { "用法: chart [--type bar|line|scatter|hist] [--x 列] [--y 列]\n            [--title 文本] [--out 路径] [--no-open] [--bins N] [--limit N]\n            [--text|--format text|--to html|svg|png|dumb] [--backend auto|native|gnuplot|py] 文件\n  读 .csv/.json 表格，选后端渲染并用默认浏览器打开（dumb 直接在终端看）。\n  --type   bar（默认）/ line / scatter / hist（直方图，配 --bins，默认 10）\n  --x      分类 / 数值 x 列（默认取第一个非数值列；没有就用行号）\n  --y      数值列（默认取第一个 int/num 列）\n  --out    输出路径（默认 .rakuish-charts/chart-<时间>-<pid>.<按格式定>）\n  --no-open 只生成文件不打开（无头 / 测试）\n  --text   终端 ASCII 图（Text::Plot，不落盘不开浏览器；需 zef install Text::Plot）\n  --format / --to  输出形态：text（= --text）/ html（默认，native）/ svg / png / dumb\n  --backend  选渲染后端：auto（默认，按能力+优先级）/ native（内置手写 SVG，零依赖）\n             / gnuplot（需装 gnuplot，支持 png/svg/dumb）/ py（需 matplotlib，支持 png/svg）\n             显式指定的后端不可用或不支持该格式时直接报错，不会静默换后端。\n  --limit  N 只取前 N 行\n  内存值请用表达式形态：chart(\$t) / chart([\{...\}]) / chart(\{x=>[..]\}) /\n  chart(\{a=>1,b=>2\}) / chart([1,2,3])；无括号的 chart \$t 会被当成文件名。\n  表达式加 :text 直接在终端出图：chart(\$t, :text)；出 png：chart(\$t, :to<png>)" }
+        when 'chart' { "用法: chart [--type bar|line|scatter|hist] [--x 列] [--y 列]\n            [--title 文本] [--out 路径] [--no-open] [--bins N] [--limit N]\n            [--text|--format text|--to html|svg|png|dumb] [--backend auto|native|gnuplot|py|terminal|plotext] 文件\n  读 .csv/.json 表格，选后端渲染并用默认浏览器打开（dumb 直接在终端看）。\n  --type   bar（默认）/ line / scatter / hist（直方图，配 --bins，默认 10）\n  --x      分类 / 数值 x 列（默认取第一个非数值列；没有就用行号）\n  --y      数值列（默认取第一个 int/num 列）\n  --out    输出路径（默认 .rakuish-charts/chart-<时间>-<pid>.<按格式定>）\n  --no-open 只生成文件不打开（无头 / 测试）\n  --text   终端 ASCII 图（Text::Plot，不落盘不开浏览器；需 zef install Text::Plot）\n  --format / --to  输出形态：text（= --text）/ html（默认，native）/ svg / png / dumb\n  --backend  选渲染后端：auto（默认，按能力+优先级）/ native（内置手写 SVG，零依赖）\n             / gnuplot（需装 gnuplot，支持 png/svg/dumb）/ py（需 matplotlib，支持 png/svg）\n             / terminal（纯 Raku 终端图，需 Text::Plot，支持 dumb）\n             / plotext（需 python+plotext，支持 dumb）\n             显式指定的后端不可用或不支持该格式时直接报错，不会静默换后端。\n  --limit  N 只取前 N 行\n  内存值请用表达式形态：chart(\$t) / chart([\{...\}]) / chart(\{x=>[..]\}) /\n  chart(\{a=>1,b=>2\}) / chart([1,2,3])；无括号的 chart \$t 会被当成文件名。\n  表达式加 :text 直接在终端出图：chart(\$t, :text)；出 png：chart(\$t, :to<png>)" }
         when 'cat' { "用法: cat [--color|--no-color] [--max-bytes=N] [--enc=编码] 文件...\n  原样输出文件内容；Raku 系扩展名（.raku / .rakumod / .rakutest / .rakupod）在交互终端自动着色，--color 强制、--no-color 关闭。\n  N 支持 K/M/G（默认上限 1 MiB）。\n  编码默认 utf-8；GBK/GB2312 用 --enc=gbk（内部按 gb18030 解码）" }
         when 'head' { "用法: head [-n N] 文件\n  输出前 N 行（默认 10）" }
         when 'tail' { "用法: tail [-n N] [-f|--follow] 文件\n  输出后 N 行（默认 10；-n 0 只看新增）\n  -f 轮询跟随新增内容，Ctrl-C 停止；截断 / 轮转替换后从新内容继续\n  跟随的行实时显示，不重复进结果" }
@@ -1383,9 +1383,9 @@ method !cmd-chart(@args --> Result) {
             my Str $v = $s.starts-with('--backend=') ?? $s.substr(10)
                       !! (@a.elems ?? @a.shift.Str !! '');
             $v = $v.lc.trim;
-            unless $v (elem) <auto native gnuplot py> {
+            unless $v (elem) <auto native gnuplot py terminal plotext> {
                 return self!err('chart',
-                    "不支持的后端: {$v}（可选 auto / native / gnuplot / py）");
+                    "不支持的后端: {$v}（可选 auto / native / gnuplot / py / terminal / plotext）");
             }
             $backend = $v;
         }
@@ -1430,7 +1430,7 @@ method !cmd-chart(@args --> Result) {
         else { @paths.push($s) }
     }
     return self!err('chart',
-        '用法: chart [--type bar|line|scatter|hist] [--x 列] [--y 列] [--title 文本] [--out 路径] [--no-open] [--to html|svg|png|dumb|text] [--backend auto|native|gnuplot|py] 文件')
+        '用法: chart [--type bar|line|scatter|hist] [--x 列] [--y 列] [--title 文本] [--out 路径] [--no-open] [--to html|svg|png|dumb|text] [--backend auto|native|gnuplot|py|terminal|plotext] 文件')
         unless @paths.elems == 1;
 
     my $data;
@@ -1469,6 +1469,8 @@ method !cmd-chart(@args --> Result) {
         my Str $tmsg = %r<text>.Str;
         $tmsg ~= "\n  （只取了前 {%r<limit>} 行；全量请去掉 --limit）"
             if %r<limit> > 0;
+        # 1.11.0 / V-404：dumb 可能来自 terminal / gnuplot / plotext，标出实际后端。
+        $tmsg ~= "\n  （后端: {%r<backend>}）" if (%r<backend> // '').chars;
         return self!ok('chart', $tmsg, :out($tmsg));
     }
 

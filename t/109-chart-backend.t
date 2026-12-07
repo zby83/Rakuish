@@ -3,10 +3,11 @@ use Rakuish::Sys;
 use Rakuish::Chart;
 use Rakuish::Chart::Backend;
 
-# t/109 —— 1.10.0 / V-403：图表后端选路层。
-# 只断言「选路契约」，不要求 gnuplot / matplotlib 真装：
+# t/109 —— 1.10.0 / V-403 + 1.11.0 / V-404：图表后端选路层。
+# 只断言「选路契约」，不要求 gnuplot / matplotlib / plotext / Text::Plot 真装：
 #   · native 永远在，html / svg 一定选得出来；
 #   · 显式指定不存在 / 不可用的后端要**报错**，不许静默回退；
+#   · dumb 的 auto 顺序是 terminal > gnuplot > plotext，实测命中谁就断言谁；
 #   · chart-run 新增 format / backend 字段，旧字段一个不少。
 
 my $base = $*TMPDIR.IO.add("rakuish-chart-be-{$*PID}");
@@ -24,6 +25,8 @@ my $sys = Rakuish::Sys.new(:root($base), :cwd($base));
 # ── §1 注册表 ────────────────────────────────────────────────────────
 my @names = backend-names.List;
 ok @names.first('native').defined, 'native 后端已注册';
+ok @names.first('terminal').defined, 'terminal（纯 Raku）后端已注册';
+ok @names.first('plotext').defined, 'plotext 后端已注册';
 
 my Str $sum = backend-summary();
 ok $sum.contains('native'), 'backend-summary 列出 native';
@@ -49,7 +52,14 @@ throws-like { pick-backend(%spec, :to<html>, :want<nope>) },
 throws-like { pick-backend(%spec, :to<dumb>, :want<native>) },
             Exception, 'native 不支持 dumb，显式指定要失败而不是换后端';
 
-my $gp = backend-of('gnuplot');
+throws-like { pick-backend(%spec, :to<svg>, :want<terminal>) },
+            Exception, 'terminal 只做 dumb，显式要 svg 失败';
+throws-like { pick-backend(%spec, :to<html>, :want<plotext>) },
+            Exception, 'plotext 只做 dumb，显式要 html 失败';
+
+my $gp   = backend-of('gnuplot');
+my $term = backend-of('terminal');
+my $plx  = backend-of('plotext');
 if $gp.defined && !$gp.available {
     throws-like { pick-backend(%spec, :to<png>, :want<gnuplot>) },
                 Exception, 'gnuplot 不可用时报错（不静默回退）';
@@ -88,17 +98,51 @@ my %r3 = chart-run($sys, %(a => 1, b => 2), :to<text>);
 ok %r3<ok> || %r3<error>.chars > 0, 'text 路由有明确结果（缺 Text::Plot 时给错误）';
 nok (%r3<path> // '').chars, 'text 模式不产出文件路径';
 
-# ── §7 dumb：有 gnuplot 出文本，没有就明确失败（不降级成 html）──────
+# ── §7 dumb auto：按优先级挑一个可用后端，谁都不在就明确失败 ─────────
+my Str $want = $term.available ?? 'terminal'
+             !! ($gp.defined && $gp.available) ?? 'gnuplot'
+             !! $plx.available ?? 'plotext'
+             !! '';
 my %d = chart-run($sys, %(a => 1, b => 2), :to<dumb>, :open(False));
-if $gp.defined && $gp.available {
-    ok %d<ok>, 'gnuplot 可用时 dumb 成功';
+if $want.chars {
+    ok %d<ok>, "dumb 由 {$want} 渲染成功";
+    is %d<backend>, $want, "dumb auto 命中 {$want}";
     ok (%d<text> // '').chars > 0, 'dumb 返回终端文本';
     nok (%d<path> // '').chars, 'dumb 不落盘';
     is %d<format>, 'text/plain', 'dumb 格式为 text/plain';
 }
 else {
-    nok %d<ok>, '没有 gnuplot 时 dumb 明确失败';
+    nok %d<ok>, '没有任何 dumb 后端时明确失败';
     ok %d<error>.chars > 0, 'dumb 失败带错误信息';
+}
+
+# ── §8 terminal 显式后端：可用就真渲染，不可用就按契约报错 ───────────
+if $term.available {
+    my %t = chart-run($sys, %(a => 1, b => 3), :to<dumb>, :backend<terminal>, :open(False));
+    ok %t<ok>, 'terminal 后端渲染成功';
+    is %t<backend>, 'terminal', 'terminal 返回自己的名字';
+    is %t<format>, 'text/plain', 'terminal 输出 text/plain';
+    ok (%t<text> // '').chars > 0, 'terminal 有文本';
+    nok (%t<path> // '').chars, 'terminal 不落盘';
+}
+else {
+    throws-like { pick-backend(%spec, :to<dumb>, :want<terminal>) },
+                Exception, 'terminal 不可用时显式指定报错';
+    skip 'Text::Plot 未安装', 4;
+}
+
+# ── §9 plotext 显式后端：同上 ────────────────────────────────────────
+if $plx.available {
+    my %p = chart-run($sys, %(a => 1, b => 3), :to<dumb>, :backend<plotext>, :open(False));
+    ok %p<ok>, 'plotext 后端渲染成功';
+    is %p<backend>, 'plotext', 'plotext 返回自己的名字';
+    ok (%p<text> // '').chars > 0, 'plotext 有文本';
+    nok (%p<path> // '').chars, 'plotext 不落盘';
+}
+else {
+    throws-like { pick-backend(%spec, :to<dumb>, :want<plotext>) },
+                Exception, 'plotext 不可用时显式指定报错';
+    skip 'python/plotext 未安装', 3;
 }
 
 done-testing;

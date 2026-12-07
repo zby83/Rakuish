@@ -1,6 +1,6 @@
 # Rakuish 交接文档
 
-- **版本**：`1.10.2`（API v3）
+- **版本**：`1.11.0`（API v3）
 - **日期**：2026-12-07
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → ~~ADR-0002（Agent 服务，**已撤销**）~~ → [`docs/ADR-0019-local-full-privilege-shell.md`](docs/ADR-0019-local-full-privilege-shell.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
@@ -39,8 +39,8 @@ raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # Linux / WSL 全套（首选入口）
 bash tools/ci.sh             # 平台无关 CI 入口 → tmp/ci-report.txt
 zef install . --force-install
-rakuish --version            # 1.10.2
-git tag --list 'v*'          # v0.80.0 … v0.163.0 / v1.3.0 / v1.3.1 / v1.4.0 / v1.5.0 / v1.5.1 / v1.5.2 / v1.5.3 / v1.6.0 / v1.6.1 / v1.6.2 / v1.6.3 / v1.7.0 / v1.8.0 / v1.9.0 / v1.10.0 / v1.10.1 / v1.10.2
+rakuish --version            # 1.11.0
+git tag --list 'v*'          # v0.80.0 … v0.163.0 / v1.3.0 / v1.3.1 / v1.4.0 / v1.5.0 / v1.5.1 / v1.5.2 / v1.5.3 / v1.6.0 / v1.6.1 / v1.6.2 / v1.6.3 / v1.7.0 / v1.8.0 / v1.9.0 / v1.10.0 / v1.10.1 / v1.10.2 / v1.11.0
 ```
 
 无 TTY 的构建机：`Terminal::API` 上游测试会中断 `zef install .`，按
@@ -55,7 +55,7 @@ git tag --list 'v*'          # v0.80.0 … v0.163.0 / v1.3.0 / v1.3.1 / v1.4.0 /
 | 入口 | `bin/rakuish`（唯一） |
 | 可选依赖 | `DB::DuckDB:ver<1.3.1+>`（依赖 `Alien::Libduckdb:ver<1.2.1+>`）、`DB::SQLite`；`Table.sql` 另需 `Duckula:ver<0.54+>`（它自己要求 `DB::DuckDB:ver<1.4.3+>`） |
 | 核心依赖 | `JSON::Fast`、`Terminal::LineEditor`、`Terminal::API`、`Arrow::IPC`（硬依赖；最低 Rakudo 2025.12） |
-| 最新 tag | `v1.10.2`（修复未安装 Text::Plot 时 `chart-text-run` 只回 `ok/error`、t/108 在 Linux 无 Text::Plot 环境整段失败：错误路径现在也带 type/points 等元数据；`v1.10.1` 为 Windows gnuplot PATH 兜底；`v1.10.0` 为 `chart` 后端选路层 V-403：native / gnuplot / matplotlib，`--to html|svg|png|dumb`、`--backend auto|native|gnuplot|py`；gnuplot / py 为运行期探测的可选依赖，显式不可用直接报错、不静默降级。1.9.0 为终端文本图，1.8.0 为内存值，1.7.0 为 chart 命令 + 自包含 SVG/HTML，更早历史见 `CHANGELOG.md`） |
+| 最新 tag | `v1.11.0`（`chart` 后端补齐 V-404：新增纯 Raku `terminal`（Text::Plot，priority 80）与 Python `plotext`（45），dumb 的 auto 顺序为 terminal > gnuplot > plotext，`--backend` 白名单同步；两者都是运行期探测的可选依赖，显式不可用直接报错、不静默降级。`v1.10.2` 修复未安装 Text::Plot 时 `chart-text-run` 只回 `ok/error`；`v1.10.1` 为 Windows gnuplot PATH 兜底；`v1.10.0` 为 `chart` 后端选路层 V-403：native / gnuplot / matplotlib，`--to html|svg|png|dumb`、`--backend auto|native|gnuplot|py`。1.9.0 为终端文本图，1.8.0 为内存值，1.7.0 为 chart 命令 + 自包含 SVG/HTML，更早历史见 `CHANGELOG.md`） |
 | CI | `tools/ci.sh` 双平台实测；云端配方已端到端复现（`docs/CI.md` §5.1、`.github/workflows/ci.yml`），**Gitee 上仍不会自动触发** |
 
 **安装时如果 precomp 或 `rakuish.exe` 被锁**：先结束残留 `rakuish` / `rakudo`

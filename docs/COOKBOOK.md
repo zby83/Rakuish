@@ -1474,8 +1474,8 @@ chart --format text --type hist --y amount sales.csv
   分类 x 轴显示为行号，hist 自动分箱。
 - 需要 png / 独立 svg / 终端文本图可换后端（1.10.0 / V-403）：
   `chart --to svg`、`chart --to png --backend py`、`chart --to dumb`，
-  也可 `--backend auto|native|gnuplot|py`。gnuplot / matplotlib 是可选依赖，
-  缺失或后端不支持时直接报错，不会静默降级成 html。
+  也可 `--backend auto|native|gnuplot|py|terminal|plotext`。gnuplot / matplotlib /
+  Text::Plot / plotext 是可选依赖，缺失或后端不支持时直接报错，不会静默降级成 html。
 - 要嵌进自己的展示包时用渲染层 `chart-svg(...)` / `chart-html(...)`，
   例如 `display(HTML.new(chart-svg(@xs, @ys)))`。
 

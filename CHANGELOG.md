@@ -12,6 +12,33 @@
 > 只保留 `git tag` 与 `git log`，不在此重复誊写——它们由 0.123.0 之前的
 > `docs/AUDIT-FIXES-*.md` 与 `docs/ROADMAP-2026-11-11.md` 覆盖。
 
+## 1.11.0 — 2026-12-07
+
+`chart` 的终端图后端补齐为三个可选项：纯 Raku 的 `terminal`、`gnuplot`、
+Python 的 `plotext`，并统一纳入后端选路。
+
+### 新增
+
+- `Rakuish::Chart::Terminal`（priority 80）：纯 Raku，`Text::Plot` 渲染，
+  `bar|line|scatter|hist → dumb`；`dumb` 的 auto 首选。
+- `Rakuish::Chart::Plotext`（priority 45）：Python + plotext 子进程，
+  规格走独立 JSON、输出剥 ANSI；`gnuplot` 之后、`matplotlib` 之前。
+- Shell `chart --backend` 接受 `terminal` / `plotext`；dumb 成功时标注实际后端。
+
+### 变更
+
+- `dumb` 由统一选路决定后端，auto 顺序为 `terminal > gnuplot > plotext`；
+  显式后端不可用 / 格式不支持仍直接报错，不静默降级。
+- `Text::Plot` / `plotext` 为运行期可选依赖，不写入 `depends`。
+
+### 文档
+
+- SPEC 新增 V-404；README / MANUAL / DEVELOPMENT / COOKBOOK / HANDOFF 同步。
+
+### 测试
+
+- `t/109` 新增 terminal / plotext 注册与渲染断言；`t/106` 覆盖 CLI 新后端。
+
 ## 1.10.2 — 2026-12-07
 
 修复未安装可选依赖 `Text::Plot` 时终端文本图路径的返回值不一致，

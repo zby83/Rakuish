@@ -1,6 +1,6 @@
 # Rakuish 完整开发文档
 
-- **版本**：1.10.2（API v3，协议 v2）
+- **版本**：1.11.0（API v3，协议 v2）
 - **日期**：2026-12-06
 - **对象**：接手开发者、长期维护者、想理解「为什么是现在这样」的人
 - **定位**：本文是**开发视角**的总文档。用户视角看 [`MANUAL.md`](MANUAL.md)；条款真值看 [`SPEC.md`](../SPEC.md)；决策原文看 [`ADR-INDEX.md`](ADR-INDEX.md) 与各 ADR。
@@ -10,7 +10,7 @@
 > 刚接手 → §1 → §2 → §3 → §4 → §7 → §8；
 > 想推翻某个设计 → 先读 §6 和对应的 ADR，那里记录了「为什么没选另一条路」。
 
-**本文的事实口径**：1.10.2 的仓库状态。测试 105 个 `.t`、Windows 侧 5351 条断言；模块 `provides` 63 项；ADR 80 份。数值若与代码冲突，以代码和 `SPEC.md` 为准，并请顺手修正本文。
+**本文的事实口径**：1.11.0 的仓库状态。测试 105 个 `.t`、Windows 侧 5372 条断言；模块 `provides` 65 项；ADR 80 份。数值若与代码冲突，以代码和 `SPEC.md` 为准，并请顺手修正本文。
 
 ---
 
@@ -814,7 +814,8 @@ chart($t, :text)                             # 同一形态，返回字符串
 
 chart --to svg sales.csv                     # native 出独立 SVG
 chart --to png --backend py sales.csv        # matplotlib（可选依赖）
-chart --to dumb sales.csv                    # gnuplot 终端图（可选依赖）
+chart --to dumb sales.csv                    # terminal / gnuplot / plotext（可选依赖）
+chart --to dumb --backend plotext sales.csv  # Python plotext（可选依赖）
 backend-summary()                            # REPL：后端名 + 能力位 + 可用性
 ```
 
@@ -843,7 +844,8 @@ backend-summary()                            # REPL：后端名 + 能力位 + �
 - `t/106` 覆盖 Shell 路径与渲染层结构、四种类型、默认/JSON/`--limit` 与错误
   分支；`t/107` 覆盖五种内存值、x/y 自动推断、limit 与错误路径；`t/108`
   覆盖终端文本图（无 `Text::Plot` 时渲染断言 skip）；`t/109` 覆盖后端
-  注册表、auto 选路、显式不可用失败、svg 落盘与默认 html 回归。
+  注册表、auto 选路、显式不可用失败、svg 落盘与默认 html 回归，以及
+  `terminal` / `plotext` 的注册与显式渲染。
 - **终端文本图 `chart-text-run`**（1.9.0 / V-402）：复用 `chart-series` 做列选择
   与归一化，只换渲染。Shell 解析 `--text` / `--format text|html`，DSL `chart(:text)`
   返回 `Str`。`hist` 用 `text-histogram`（自动分箱，不接 `--bins`），其余用
@@ -864,6 +866,12 @@ backend-summary()                            # REPL：后端名 + 能力位 + �
   命令行不塞 `-e`；Python 规格走独立 JSON 文件，不拼代码字符串。
 - `dumb` 是终端文本：`render` 把 gnuplot stdout 作为 `text` 返回，Chart
   `chart-run` 不落盘、不打开浏览器；Shell 直接打印，DSL 返回文本。
+- **终端后端**（1.11.0 / V-404）：`Chart::Terminal`（priority 80）是纯 Raku
+  `Text::Plot` 渲染器，`available` 用 `require Text::Plot` 探测；`Chart::Plotext`
+  （45）起独立 `python` 子进程，规格与驱动脚本分别落 `.spec.json` /
+  `.plotext.py`，stdout 剥 ANSI 后作为 `text`。plotext 6.x 的 `plt.figure`
+  是模块级实例，驱动不能写成 `plt.figure()`。`dumb` 的 auto 顺序是
+  `terminal > gnuplot > plotext`；两者都不写进 `META6.json` 的 `depends`。
 - 扩展名统一由 `ext-of(mime)` 决定；旧调用不传 `--to` / `--backend` 仍是
   html + native，返回 Hash 只在尾部追加 `format` / `backend`。
 - REPL 里 `chart $t`（无括号）仍按 Shell 解析成文件名；文档统一写

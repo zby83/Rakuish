@@ -1,4 +1,4 @@
-# Rakuish::Chart —— 自包含 SVG / HTML 图表渲染 + 终端文本图（1.9.0 / V-400…V-402）。
+# Rakuish::Chart —— 自包含 SVG / HTML 图表渲染 + 终端文本图（1.11.0 / V-400…V-404）。
 #
 # HTML 路径为什么不用 JavaScript::D3 / Python：
 #   · chart 命令要能在离线、无 Python、无额外依赖的机器上直接弹图；
@@ -16,14 +16,18 @@ unit module Rakuish::Chart;
 
 # 1.10.0 / V-403：后端选路层。
 #   · Backend 只放角色 + 注册表 + 选路，不 use 任何实现；
-#   · 两个实现模块末尾各自 register-backend，这里 use 一下就完成注册；
-#   · 都是**可选依赖**：gnuplot 靠探测可执行文件、py 靠探测 matplotlib，
+#   · 各实现模块末尾各自 register-backend，这里 use 一下就完成注册；
+#   · 都是**可选依赖**：gnuplot 探测可执行文件、py 探测 matplotlib、
+#     terminal 探测 Text::Plot、plotext 探测 python+plotext；
 #     没装时后端 available=False，auto 选路自然跳过，native 永远在。
 # 用 need 而不是 use：本模块要自己再导出 backend-summary，不能和导入的
 # 同名符号冲突；其余符号一律全限定。
 need Rakuish::Chart::Backend;
 use Rakuish::Chart::Gnuplot;
 use Rakuish::Chart::Py;
+# 1.11.0 / V-404：dumb 格式的两个补充后端（纯 Raku / plotext）。
+use Rakuish::Chart::Terminal;
+use Rakuish::Chart::Plotext;
 
 use Rakuish::Data::Table;
 

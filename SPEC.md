@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.10.2）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.11.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -4894,6 +4894,28 @@ V-177 / V-178 一脉）。此前整份 `read()` 撞 1 MiB 上限直接报「读�
   `-e` 长串；Python 规格走独立 JSON 文件。
 - 测试：`t/109-chart-backend.t`（注册表、auto 选路、未知 / 不支持 / 不可用
   失败、svg 端到端、默认 html 回归、text 短路、dumb 有 / 无 gnuplot 两态）。
+
+**V-404**（1.11.0）：`chart` 后端再补 `terminal`（纯 Raku，Text::Plot）与 `plotext`（Python），`dumb` 走统一选路。
+
+- 新增 `Rakuish::Chart::Terminal`：`bar|line|scatter|hist → dumb`，priority 80；
+  渲染仍是 `Text::Plot`（`hist` 用 `text-histogram`，其余 `text-list-plot`），
+  通过 `EVAL` 注入词法变量后在内部 `use Text::Plot`。`available` 用
+  `require Text::Plot` 探测；缺失时 auto 跳过、显式指定报错。
+- 新增 `Rakuish::Chart::Plotext`：`… → dumb`，priority 45；走独立
+  `python` 子进程，规格写独立 JSON 文件、驱动脚本写独立 `.py` 文件，
+  输出取 stdout 并剥离 ANSI，保证 dumb 是稳定纯文本。探测
+  `python3|python|py -c 'import plotext'`。plotext 6.x 的 `plt.figure`
+  是模块级实例（不能加括号调用），驱动用 `clear / plot_size / theme /
+  title / label(axis=…)` + `bar|hist|signal` + `draw / build`。
+- 优先级：native 100、terminal 80、gnuplot 50、plotext 45、py 40。
+  `dumb` 的 auto 顺序因此是 `terminal > gnuplot > plotext`。
+- Shell `--backend` 白名单扩为 `auto|native|gnuplot|py|terminal|plotext`；
+  dumb 成功输出末尾标注实际后端。其余选路与失败语义沿用 V-403：
+  未知 / 不支持 / 不可用一律 `fail`，**不静默降级**。
+- `Text::Plot` 与 `plotext` 都是运行期可选依赖，**不写进** `META6.json`
+  的 `depends`；`provides` 增至 65 项。
+- 测试：`t/109` §1 注册、§3 显式失败、§7 dumb auto、§8 terminal、§9 plotext；
+  `t/106` 覆盖 CLI 的 `--backend nope|terminal|plotext`。
 
 ## 3.106 `version` 内置命令（V-389，1.2.6）
 
