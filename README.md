@@ -49,7 +49,7 @@ TTY 后台作业 API 见 [`docs/ADR-0031-job-control-api.md`](docs/ADR-0031-job-
 英文入口见 [`README.en.md`](README.en.md)（安装、快速开始、核心 API、MANUAL 英文目录）；
 逐版本的新增 / 变更 / 修复见 [`CHANGELOG.md`](CHANGELOG.md)。
 
-当前版本：**`1.12.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`1.13.0`**（以 `META6.json` 为准，`api = 3`）。
 本地复核：`bash tools/ci.sh`（套件 + 真终端两层，报告 `tmp/ci-report.txt`）；
 云端 CI 自动触发未启用，见 [`docs/CI.md`](docs/CI.md)。
 
@@ -339,16 +339,16 @@ chart --text --y amount sales.csv
 chart --format text --type hist --y amount sales.csv
 ```
 
-**外部后端（1.10.0 / V-403，1.11.0 / V-404）**：`--to` 选输出形态，`--backend`
+**外部后端（1.10.0 / V-403，1.11.0 / V-404，1.13.0 / V-405）**：`--to` 选输出形态，`--backend`
 显式选后端；默认 `auto` 走零依赖的 native（html / svg），png 需要系统装 gnuplot
-或 matplotlib；dumb 按 `terminal`（纯 Raku）→ `gnuplot` → `plotext`（Python）
-的顺序挑可用后端。依赖缺失、或显式指定的后端不支持该格式时**直接报错**，
-不会静默降级成 html：
+或 matplotlib；dumb 按 `quickcharts`（bar / hist 真柱状图）→ `terminal`（纯 Raku）
+→ `gnuplot` → `plotext`（Python）的顺序挑可用后端。依赖缺失、或显式指定的后端
+不支持该格式时**直接报错**，不会静默降级成 html：
 
 ```raku
 chart sales.csv --to svg                     # native 出独立 SVG
 chart sales.csv --to png --backend py        # matplotlib（可选依赖）
-chart sales.csv --to dumb                    # terminal / gnuplot / plotext（可选依赖）
+chart sales.csv --to dumb                    # quickcharts / terminal / gnuplot / plotext（可选依赖）
 chart sales.csv --to dumb --backend plotext  # Python plotext
 backend-summary()                            # REPL 内查看后端与能力位
 ```

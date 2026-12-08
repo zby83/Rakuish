@@ -3,7 +3,7 @@ use Rakuish::Sys;
 use Rakuish::Chart;
 use Rakuish::Chart::Backend;
 
-# t/109 —— 1.10.0 / V-403 + 1.11.0 / V-404：图表后端选路层。
+# t/109 —— 1.10.0 / V-403 + 1.11.0 / V-404 + 1.13.0 / V-405：图表后端选路层。
 # 只断言「选路契约」，不要求 gnuplot / matplotlib / plotext / Text::Plot 真装：
 #   · native 永远在，html / svg 一定选得出来；
 #   · 显式指定不存在 / 不可用的后端要**报错**，不许静默回退；
@@ -27,6 +27,7 @@ my @names = backend-names.List;
 ok @names.first('native').defined, 'native 后端已注册';
 ok @names.first('terminal').defined, 'terminal（纯 Raku）后端已注册';
 ok @names.first('plotext').defined, 'plotext 后端已注册';
+ok @names.first('quickcharts').defined, 'quickcharts（Terminal::QuickCharts）后端已注册';
 
 my Str $sum = backend-summary();
 ok $sum.contains('native'), 'backend-summary 列出 native';
@@ -56,6 +57,8 @@ throws-like { pick-backend(%spec, :to<svg>, :want<terminal>) },
             Exception, 'terminal 只做 dumb，显式要 svg 失败';
 throws-like { pick-backend(%spec, :to<html>, :want<plotext>) },
             Exception, 'plotext 只做 dumb，显式要 html 失败';
+throws-like { pick-backend(%spec, :to<svg>, :want<quickcharts>) },
+            Exception, 'quickcharts 只做 dumb，显式要 svg 失败';
 
 my $gp   = backend-of('gnuplot');
 my $term = backend-of('terminal');
@@ -99,7 +102,9 @@ ok %r3<ok> || %r3<error>.chars > 0, 'text 路由有明确结果（缺 Text::Plot
 nok (%r3<path> // '').chars, 'text 模式不产出文件路径';
 
 # ── §7 dumb auto：按优先级挑一个可用后端，谁都不在就明确失败 ─────────
-my Str $want = $term.available ?? 'terminal'
+my $qc = backend-of('quickcharts');
+my Str $want = ($qc.defined && $qc.available) ?? 'quickcharts'
+             !! $term.available ?? 'terminal'
              !! ($gp.defined && $gp.available) ?? 'gnuplot'
              !! $plx.available ?? 'plotext'
              !! '';
@@ -143,6 +148,20 @@ else {
     throws-like { pick-backend(%spec, :to<dumb>, :want<plotext>) },
                 Exception, 'plotext 不可用时显式指定报错';
     skip 'python/plotext 未安装', 3;
+}
+
+# ── §10 quickcharts 显式后端：可用就真渲染，不可用就按契约报错 ───────
+if $qc.defined && $qc.available {
+    my %q = chart-run($sys, %(a => 1, b => 3), :to<dumb>, :backend<quickcharts>, :open(False));
+    ok %q<ok>, 'quickcharts 后端渲染成功';
+    is %q<backend>, 'quickcharts', 'quickcharts 返回自己的名字';
+    like (%q<text> // ''), /'█'/, 'quickcharts 输出柱块';
+    nok (%q<path> // '').chars, 'quickcharts 不落盘';
+}
+else {
+    throws-like { pick-backend(%spec, :to<dumb>, :want<quickcharts>) },
+                Exception, 'quickcharts 不可用时显式指定报错';
+    skip 'Terminal::QuickCharts 未安装', 4;
 }
 
 done-testing;

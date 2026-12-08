@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.12.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.13.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -4955,6 +4955,28 @@ V-177 / V-178 一脉）。此前整份 `read()` 撞 1 MiB 上限直接报「读�
   的 `depends`；`provides` 增至 65 项。
 - 测试：`t/109` §1 注册、§3 显式失败、§7 dumb auto、§8 terminal、§9 plotext；
   `t/106` 覆盖 CLI 的 `--backend nope|terminal|plotext`。
+
+**V-405**（1.13.0）：终端文本图的 `bar` / `hist` 优先用 `Terminal::QuickCharts` 出真柱状图，`line` / `scatter` 仍由 `Text::Plot` 负责。
+
+- 新增 `Rakuish::Chart::QuickCharts`：`bar|hist → dumb`，priority 85
+  （高于 terminal 的 80）。`bar` 一格一根横向柱，分类 x 直接作为行标签；
+  `hist` 先分箱再画计数柱。`line|scatter` 不在能力位内——QuickCharts 只有
+  `hbar` / `smoke` / `area`，没有折线与散点。
+- 渲染调 `Terminal::QuickCharts::hbar-chart`，`style` 显式给
+  `max-width` / `max-height` / `bar-spacing => 0`：前者避免默认值去探测
+  `tput`（Windows 无 `tput` 会喷噪声），后者让 1D 数据一值一行。
+  输出逐行剥 ANSI、左侧对齐标签，保证 dumb 是稳定纯文本。
+- 全零 / 全同值数据把 `max` 抬到 `min + 1`，避免 `hbar-chart` 的类型约束失败；
+  `hist` 全同值只出一箱（零宽区间）。
+- `Terminal::QuickCharts` 是**运行期可选依赖**，不写进 `META6.json` 的
+  `depends`；`available` 用 `require` 探测并缓存。缺失时 auto 跳过、
+  显式 `--backend quickcharts` 按 V-403 直接报错。
+- `chart-text-run`（V-402）在 `bar|hist` 时先试 quickcharts，失败再回落
+  Text::Plot；返回元数据新增 `renderer`（`quickcharts` / `text-plot`）。
+- Shell `--backend` 白名单扩为 `auto|native|gnuplot|py|terminal|plotext|quickcharts`。
+  `provides` 增至 67 项。
+- 测试：`t/108` 按 quickcharts / text-plot / 都缺三态断言 `renderer` 与柱块；
+  `t/109` §1 注册、§3 能力失败、§7 dumb auto 优先 quickcharts、§10 显式后端。
 
 ## 3.106 `version` 内置命令（V-389，1.2.6）
 

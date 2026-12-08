@@ -1356,7 +1356,7 @@ method !cmd-chart(@args --> Result) {
     my Bool $open = True;
     my Bool $text = False;                   # 1.9.0：Text::Plot 终端出图
     my Str $to    = '';                      # 1.10.0：html|svg|png|dumb|text
-    my Str $backend = 'auto';                # 1.10.0：auto|native|gnuplot|py
+    my Str $backend = 'auto';                # 1.13.0：auto|native|gnuplot|py|terminal|plotext|quickcharts
     my Int $bins  = 0;
     my Int $limit = -1;                      # -1 = 未指定
     my @paths;
@@ -1383,9 +1383,9 @@ method !cmd-chart(@args --> Result) {
             my Str $v = $s.starts-with('--backend=') ?? $s.substr(10)
                       !! (@a.elems ?? @a.shift.Str !! '');
             $v = $v.lc.trim;
-            unless $v (elem) <auto native gnuplot py terminal plotext> {
+            unless $v (elem) <auto native gnuplot py terminal plotext quickcharts> {
                 return self!err('chart',
-                    "不支持的后端: {$v}（可选 auto / native / gnuplot / py / terminal / plotext）");
+                    "不支持的后端: {$v}（可选 auto / native / gnuplot / py / terminal / plotext / quickcharts）");
             }
             $backend = $v;
         }
@@ -1430,7 +1430,7 @@ method !cmd-chart(@args --> Result) {
         else { @paths.push($s) }
     }
     return self!err('chart',
-        '用法: chart [--type bar|line|scatter|hist] [--x 列] [--y 列] [--title 文本] [--out 路径] [--no-open] [--to html|svg|png|dumb|text] [--backend auto|native|gnuplot|py|terminal|plotext] 文件')
+        '用法: chart [--type bar|line|scatter|hist] [--x 列] [--y 列] [--title 文本] [--out 路径] [--no-open] [--to html|svg|png|dumb|text] [--backend auto|native|gnuplot|py|terminal|plotext|quickcharts] 文件')
         unless @paths.elems == 1;
 
     my $data;
@@ -1469,7 +1469,7 @@ method !cmd-chart(@args --> Result) {
         my Str $tmsg = %r<text>.Str;
         $tmsg ~= "\n  （只取了前 {%r<limit>} 行；全量请去掉 --limit）"
             if %r<limit> > 0;
-        # 1.11.0 / V-404：dumb 可能来自 terminal / gnuplot / plotext，标出实际后端。
+        # 1.13.0 / V-405：dumb 可能来自 terminal / gnuplot / plotext / quickcharts，标出实际后端。
         $tmsg ~= "\n  （后端: {%r<backend>}）" if (%r<backend> // '').chars;
         return self!ok('chart', $tmsg, :out($tmsg));
     }

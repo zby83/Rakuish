@@ -12,6 +12,35 @@
 > 只保留 `git tag` 与 `git log`，不在此重复誊写——它们由 0.123.0 之前的
 > `docs/AUDIT-FIXES-*.md` 与 `docs/ROADMAP-2026-11-11.md` 覆盖。
 
+## 1.13.0 — 2026-12-08
+
+终端的 `bar` / `hist` 改用 `Terminal::QuickCharts` 画真横向柱状图，
+`line` / `scatter` 继续由 `Text::Plot` 负责。
+
+### 新增
+
+- `Rakuish::Chart::QuickCharts`（priority 85）：`bar|hist → dumb`，
+  `hbar-chart` 出真柱状图；`hist` 先分箱再画计数柱，分类 x 作为行标签。
+  输出剥 ANSI、对齐标签，dumb 仍是稳定纯文本。
+- `chart-text-run` 的 `bar|hist` 优先走 quickcharts，失败回落 Text::Plot；
+  返回元数据新增 `renderer`。
+- Shell `chart --backend` 接受 `quickcharts`。
+
+### 变更
+
+- `dumb` 的 auto 顺序变为 `quickcharts > terminal > gnuplot > plotext`。
+- `Terminal::QuickCharts` 为运行期可选依赖，不写入 `depends`；
+  显式指定而不可用时仍按 V-403 报错，不静默降级。
+
+### 文档
+
+- SPEC 新增 V-405；README / MANUAL / DEVELOPMENT / HANDOFF 版本与后端清单同步。
+
+### 测试
+
+- `t/108` 按 quickcharts / text-plot / 都缺失三态断言；`t/109` 补注册、
+  能力失败、dumb auto 与显式 quickcharts 端到端断言。
+
 ## 1.12.0 — 2026-12-07
 
 会话快照的落盘生命周期收尾：原子替换、启动清理、规模告警、增量可观测、

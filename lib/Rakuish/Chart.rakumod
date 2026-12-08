@@ -1,4 +1,4 @@
-# Rakuish::Chart —— 自包含 SVG / HTML 图表渲染 + 终端文本图（1.11.0 / V-400…V-404）。
+# Rakuish::Chart —— 自包含 SVG / HTML 图表渲染 + 终端文本图（1.13.0 / V-400…V-405）。
 #
 # HTML 路径为什么不用 JavaScript::D3 / Python：
 #   · chart 命令要能在离线、无 Python、无额外依赖的机器上直接弹图；
@@ -28,6 +28,7 @@ use Rakuish::Chart::Py;
 # 1.11.0 / V-404：dumb 格式的两个补充后端（纯 Raku / plotext）。
 use Rakuish::Chart::Terminal;
 use Rakuish::Chart::Plotext;
+use Rakuish::Chart::QuickCharts;   # 1.13.0：bar / hist 的终端柱状图（V-405）
 
 use Rakuish::Data::Table;
 
@@ -767,34 +768,52 @@ our sub chart-text-run($data,
 
     my Str $text;
     my Str $err;
-    try {
-        if $t eq 'hist' {
-            # Text::Plot 的直方图自动分箱，不接 --bins。
-            $text = EVAL(q:to/TEXT-HIST/, :@yvals, :$tt, :$ww, :$hh);
+    my Str $renderer = '';
+
+    # 1.13.0 / V-405：bar / hist 优先用 Terminal::QuickCharts 画真柱状图
+    # （bar 一格一根、hist 先分箱再画计数）。没装或渲染失败时退回 Text::Plot；
+    # 显式 --backend 仍走 Backend 那条路，不受这里影响。
+    if ($t eq 'bar' || $t eq 'hist')
+        && Rakuish::Chart::QuickCharts::quickcharts-available() {
+        try {
+            $text = Rakuish::Chart::QuickCharts::quickcharts-text(@yvals,
+                :labels(%series<xs>.List), :type($t), :title($tt), :width($ww));
+            $renderer = 'quickcharts';
+            CATCH { default { $text = ''; $renderer = '' } }
+        }
+    }
+
+    unless $renderer.chars {
+        try {
+            if $t eq 'hist' {
+                # Text::Plot 的直方图自动分箱，不接 --bins。
+                $text = EVAL(q:to/TEXT-HIST/, :@yvals, :$tt, :$ww, :$hh);
 use Text::Plot;
 my %o = :title($tt), :width($ww), :height($hh);
 text-histogram(@yvals, |%o);
 TEXT-HIST
-        }
-        else {
-            # 分类轴在文本图里退化成行号（Text::Plot 只认数值 x）。
-            my @xvals = %series<numeric-x>
-                ?? %series<xs>.map({ num-of($_) // 0 }).List
-                !! (1 .. @yvals.elems).List;
-            $text = EVAL(q:to/TEXT-LIST/, :@xvals, :@yvals, :$tt, :$ww, :$hh, :$xcol, :$ycol);
+            }
+            else {
+                # 分类轴在文本图里退化成行号（Text::Plot 只认数值 x）。
+                my @xvals = %series<numeric-x>
+                    ?? %series<xs>.map({ num-of($_) // 0 }).List
+                    !! (1 .. @yvals.elems).List;
+                $text = EVAL(q:to/TEXT-LIST/, :@xvals, :@yvals, :$tt, :$ww, :$hh, :$xcol, :$ycol);
 use Text::Plot;
 my %o = :title($tt), :width($ww), :height($hh);
 %o<xLabel> = $xcol if $xcol.chars;
 %o<yLabel> = $ycol if $ycol.chars;
 text-list-plot(@xvals, @yvals, |%o);
 TEXT-LIST
-        }
-        CATCH {
-            default {
-                my Str $m = $_.message;
-                $err = ($m.contains('Text::Plot') || $m.contains('Could not find'))
-                    ?? '需要 Text::Plot 模块：zef install Text::Plot'
-                    !! "文本图渲染失败：{$m}";
+            }
+            $renderer = 'text-plot';
+            CATCH {
+                default {
+                    my Str $m = $_.message;
+                    $err = ($m.contains('Text::Plot') || $m.contains('Could not find'))
+                        ?? '需要 Text::Plot 模块：zef install Text::Plot'
+                        !! "文本图渲染失败：{$m}";
+                }
             }
         }
     }
@@ -804,7 +823,7 @@ TEXT-LIST
     my %meta =
         type => $t, points => @yvals.elems, skipped => %series<skipped>,
         xcol => $xcol, ycol => $ycol, 'numeric-x' => %series<numeric-x>,
-        limit => $cap;
+        limit => $cap, renderer => $renderer;
 
     return %(ok => False, error => $err, |%meta) if $err.defined;
 

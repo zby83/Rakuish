@@ -125,6 +125,18 @@ else {
 my $r-plx = $s.eval-line('chart --to dumb --backend plotext --no-open sales.csv');
 ok $r-plx.ok || $r-plx.err.contains('plotext'), 'plotext 可用则成功，否则提示缺 plotext';
 
+# 1.13.0 / V-405：quickcharts 只做 bar / hist 的 dumb。
+my $has-qc = try { require Terminal::QuickCharts; True } // False;
+my $r-qc = $s.eval-line('chart --to dumb --backend quickcharts --no-open sales.csv');
+if $has-qc {
+    ok $r-qc.ok, '--backend quickcharts 生成成功';
+    like $r-qc.out, /'后端: quickcharts'/, 'quickcharts 成功信息带后端名';
+}
+else {
+    nok $r-qc.ok, '缺 Terminal::QuickCharts 时 quickcharts 明确失败';
+    like $r-qc.err, /'quickcharts'/, 'quickcharts 失败信息点名后端';
+}
+
 # ── §3 错误路径 ─────────────────────────────────────────────────────
 
 my $r1 = $s.eval-line('chart --no-open nope.csv');

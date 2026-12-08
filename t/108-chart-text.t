@@ -4,12 +4,17 @@ use Rakuish::Chart;
 use Rakuish::Data::Table;
 use Rakuish::DSL;
 
-# t/108 —— 1.9.0 / V-402：chart 的终端文本图（Text::Plot，可选依赖）。
-# Text::Plot 不是硬依赖：没装的机器上只跳过渲染断言，plumbing 与错误路径照测。
+# t/108 —— 1.9.0 / V-402 + 1.13.0 / V-405：chart 的终端文本图。
+# bar / hist 优先走 Terminal::QuickCharts（真柱状图）；line / scatter 仍用
+# Text::Plot。两者都是可选依赖：没装时只跳过渲染断言，plumbing 照测。
 
 my $has-tp = False;
 try { require Text::Plot; $has-tp = True; CATCH { default { } } }
 note "Text::Plot available: $has-tp";
+
+my $has-qc = False;
+try { require Terminal::QuickCharts; $has-qc = True; CATCH { default { } } }
+note "Terminal::QuickCharts available: $has-qc";
 
 # 缺 Text::Plot 时 chart-text-run 仍返回 type/points 等元数据，但 ok=False；
 # 这里按环境分别断言，避免「没装可选依赖」被误判成功能坏了。
@@ -24,33 +29,46 @@ sub check-run(%r, Str $label) {
     }
 }
 
-# ── §1 纯数值数组：x 退化为行号，默认 bar 走点图 ─────────────────────
+# ── §1 纯数值数组：x 退化为行号，默认 bar 走柱状图 ───────────────────
 {
     my %r = chart-text-run([10, 20, 30, 40]);
-    check-run(%r, '数值数组');
     is %r<points>, 4, '数值数组：4 个点';
     is %r<numeric-x>, False, '纯数值数组没有数值 x 列';
     is %r<type>, 'bar', '默认类型 bar';
-    if $has-tp {
-        ok %r<text>.chars > 0, '文本非空';
+    if $has-qc {
+        ok %r<ok>, '数值数组：ok（QuickCharts）';
+        is %r<renderer>, 'quickcharts', '数值数组：走 QuickCharts 柱状图';
+        like %r<text>, /'█'/, '文本里有柱块';
+    }
+    elsif $has-tp {
+        ok %r<ok>, '数值数组：ok（Text::Plot 回落）';
+        is %r<renderer>, 'text-plot', '数值数组：回落 Text::Plot';
         like %r<text>, /\*/, '文本里有绘图点';
     }
     else {
-        skip 'Text::Plot 未安装', 2;
+        nok %r<ok>, '数值数组：两个文本后端都缺时明确失败';
+        skip 'Terminal::QuickCharts / Text::Plot 都未安装', 2;
     }
 }
 
-# ── §2 hist：Text::Plot 自动分箱 ──────────────────────────────────────
+# ── §2 hist：分箱后画计数柱 ──────────────────────────────────────────
 {
     my %r = chart-text-run([1, 1, 2, 3, 3, 3, 4], :type<hist>);
-    check-run(%r, 'hist');
     is %r<type>, 'hist', 'hist：类型回显';
     is %r<points>, 7, 'hist：7 个数据点';
-    if $has-tp {
+    if $has-qc {
+        ok %r<ok>, 'hist：ok（QuickCharts）';
+        is %r<renderer>, 'quickcharts', 'hist：走 QuickCharts';
+        like %r<text>, /'█'/, 'hist：有计数柱';
+    }
+    elsif $has-tp {
+        ok %r<ok>, 'hist：ok（Text::Plot 回落）';
+        is %r<renderer>, 'text-plot', 'hist：回落 Text::Plot';
         like %r<text>, /\*/, 'hist：有柱子';
     }
     else {
-        skip 'Text::Plot 未安装', 1;
+        nok %r<ok>, 'hist：两个文本后端都缺时明确失败';
+        skip 'Terminal::QuickCharts / Text::Plot 都未安装', 2;
     }
 }
 
@@ -69,7 +87,12 @@ sub check-run(%r, Str $label) {
 {
     my $d = [{name => 'a', v => 1}, {name => 'b', v => 2}];
     my %r = chart-text-run($d, :x<name>, :y<v>);
-    check-run(%r, '分类 x');
+    if $has-qc || $has-tp {
+        ok %r<ok>, '分类 x：ok';
+    }
+    else {
+        nok %r<ok>, '分类 x：两个文本后端都缺时明确失败';
+    }
     is %r<numeric-x>, False, '分类 x：非数值轴';
     is %r<xcol>, 'name', '分类 x：列名回显';
 }
@@ -80,7 +103,12 @@ sub check-run(%r, Str $label) {
         {name => 'a', n => 1}, {name => 'b', n => 2}, {name => 'c', n => 3},
     ]);
     my %r = chart-text-run($t, :x<name>, :y<n>, :limit(2));
-    check-run(%r, 'Table');
+    if $has-qc || $has-tp {
+        ok %r<ok>, 'Table：ok';
+    }
+    else {
+        nok %r<ok>, 'Table：两个文本后端都缺时明确失败';
+    }
     is %r<points>, 2, 'Table：limit 截到 2 行';
     is %r<limit>, 2, 'Table：limit 回显';
 }
@@ -97,13 +125,18 @@ sub check-run(%r, Str $label) {
 
 # ── §7 DSL：chart($data, :text) 返回 ASCII 字符串 ────────────────────
 {
-    if $has-tp {
+    if $has-qc {
+        my $out = chart([1, 2, 3], :text);
+        ok $out ~~ Str, 'DSL：返回 Str';
+        like $out, /'█'/, 'DSL：文本里有柱块';
+    }
+    elsif $has-tp {
         my $out = chart([1, 2, 3], :text);
         ok $out ~~ Str, 'DSL：返回 Str';
         like $out, /\*/, 'DSL：文本里有绘图点';
     }
     else {
-        skip 'Text::Plot 未安装', 2;
+        skip 'Terminal::QuickCharts / Text::Plot 都未安装', 2;
     }
 
     dies-ok { chart([1, 2], :text, :type<pie>) }, 'DSL：非法类型抛错';

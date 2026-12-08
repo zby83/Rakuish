@@ -1,6 +1,6 @@
 {
   "name": "Rakuish",
-  "version": "1.12.0",
+  "version": "1.13.0",
   "api": "3",
   "raku": ">=2025.12",
   "auth": "zef:skyter10086",
@@ -23,6 +23,7 @@
     "Rakuish::Chart::Py": "lib/Rakuish/Chart/Py.rakumod",
     "Rakuish::Chart::Terminal": "lib/Rakuish/Chart/Terminal.rakumod",
     "Rakuish::Chart::Plotext": "lib/Rakuish/Chart/Plotext.rakumod",
+    "Rakuish::Chart::QuickCharts": "lib/Rakuish/Chart/QuickCharts.rakumod",
     "Rakuish::Command": "lib/Rakuish/Command.rakumod",
     "Rakuish::DSL": "lib/Rakuish/DSL.rakumod",
     "Rakuish::DSL::Script": "lib/Rakuish/DSL/Script.rakumod",
