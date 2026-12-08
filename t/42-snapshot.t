@@ -661,8 +661,8 @@ sub cleanup() {
     my $store = $pdir.add('store.json');
     $store.spurt('x' x 200);
 
-    # 年龄宽松：一份都不删。也覆盖「平台 mtime 不可信」的守卫 ——
-    # 实测 Rakudo 2026.11 / Windows 的 modified 返回 1969，若无守卫会清空目录。
+    # 年龄宽松：一份都不删。也覆盖「平台 mtime 仍不可信」的守卫 ——
+    # 1.13.3 起 Windows 的 1969 假值已由 nqp::stat 兜底，但守卫继续保留。
     my %r0 = Rakuish::Snapshot::prune-snapshots($pdir, :max-age-days(365));
     is %r0<removed>, 0, 'T1 max-age 宽松 / mtime 不可信时不误删';
     ok $aaa.e, 'T1 aaa 还在';

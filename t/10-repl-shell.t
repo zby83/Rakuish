@@ -46,6 +46,12 @@ like out('ls -a'), /'.hidden'/, 'ls -a 列出隐藏项';
 ok out('ls -F').contains('sub/'), 'ls -F 给目录加 /';
 like out('ls -l'), /'a.txt'/, 'ls -l 显示长格式';
 like out('ls -alh'), /'2.0K'/, 'ls -alh 支持人类可读大小';
+# 1.13.3：Windows 上 IO::Path.modified 返回 1969 假值，stat / 表格 / 排序
+# 曾全部拿不到时间；mtime-instant 用 nqp::stat 兜底后必须是真实年份。
+my $mt = $sys.stat('a.txt').modified;
+ok $mt.defined, 'stat 拿得到 modified';
+ok $mt.defined && $mt.DateTime.year >= 2024, 'stat.modified 是真实时间（非 1969 假值）';
+like out('ls -l'), /\d ** 4 '-' \d ** 2 '-' \d ** 2/, 'ls -l 显示修改日期';
 ok out('ls -d sub').contains('sub'), 'ls -d 只列目录本身';
 like out('ls *.md'), /'b.md'/, 'ls 展开 glob';
 like out('ls **/*.txt'), /'c.txt'/, 'ls 支持 globstar **/';

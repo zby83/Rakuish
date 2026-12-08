@@ -12,6 +12,23 @@
 > 只保留 `git tag` 与 `git log`，不在此重复誊写——它们由 0.123.0 之前的
 > `docs/AUDIT-FIXES-*.md` 与 `docs/ROADMAP-2026-11-11.md` 覆盖。
 
+## 1.13.3 — 2026-12-08
+
+Windows 修改时间修复。
+
+### 修复
+
+- Rakudo 2026.11 / Windows 上 `IO::Path.modified` 对存在的文件也返回
+  -0.27 这类 1969 年的伪 Instant，导致 `ls -l` 日期列、`ls-table` 的
+  `modified` 列、`ls -t` 排序、`stat` 的 `modified` 字段与 `recent` 的
+  时间过滤全部失效。新增 `Rakuish::Sys::FS::mtime-instant`：`.modified`
+  合理时直接用，否则退回 `nqp::stat(STAT_MODIFYTIME)`（同一路径实测得到
+  正确秒数）；两者都拿不到才保持未定义。快照裁剪同样改用该函数。
+
+### 测试
+
+- `t/10` 断言 `stat.modified` 是真实年份、`ls -l` 显示修改日期。
+
 ## 1.13.2 — 2026-12-08
 
 补全与路径显示的缺陷修复。

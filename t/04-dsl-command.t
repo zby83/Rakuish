@@ -139,8 +139,8 @@ is peach(1..6, { $_ * 2 }).List, (2, 4, 6, 8, 10, 12), 'peach 并行 map 保序'
 is peach(1..3, { $_ + 1 }, :degree(2)).List, (2, 3, 4), 'peach :degree';
 
 # ── recent：用户自己写的「常用命令」示范 ────────────────────────────
-# Linux 上做真时间过滤，Windows 上 modified 不可靠时如实降级为全量；
-# 两种情况下刚创建的文件都应命中（不编造 1970 假时间）。
+# 真时间过滤；若平台 mtime 不可靠则如实降级为全量（1.13.3 起 Windows
+# 已由 nqp::stat 兜底，正常走真过滤）。两种情况下刚创建的文件都应命中。
 write('c.md', 'md');
 is recent(7, 'txt').elems, 2, 'recent 按扩展名过滤';
 is recent(7, 'md').elems, 1, 'recent md';

@@ -8,6 +8,7 @@ unit class Rakuish::Sys::FS;
 #   · 读 / 写 / 列目录 / stat 抛异常；rm / cp / mv / mkdir 返回 Result；
 #   · 不接受任何 shell 字符串，不解析 flag，不 spawn 进程。
 
+use nqp;
 use Rakuish::Result;
 use Rakuish::Data::Table;
 
@@ -623,6 +624,23 @@ method ls-table($p = '.', Bool :$all = False, Bool :$recursive = False,
     Rakuish::Data::Table.from-rows(@rows, :columns<name type size modified path>);
 }
 
+# ── mtime 兜底 ────────────────────────────────────────────────────────
+# Rakudo 2026.11 / Windows 上 `IO::Path.modified` 对存在的文件也会返回
+# -0.27 这类伪 Instant（1969 年），而底层 stat 的 MTIME 秒数是对的
+# （1796700740 → 2026-12-08）。`.modified` 可信时直接用；明显不合理时
+# 退回 `nqp::stat`；两边都拿不到才返回未定义的 Instant（Result 里约定
+# 「取不到就保持未定义，绝不编 1970 假值」）。
+# 1980-01-01：Windows / FAT 不支持更早的 mtime，更早只可能是 stat 绑定错误。
+my constant MTIME-FLOOR = 315532800;
+
+sub mtime-instant(IO::Path:D $p --> Instant) is export {
+    my $m = try { $p.modified };
+    return $m if $m.defined && $m >= Instant.from-posix(MTIME-FLOOR);
+    my $raw = try { nqp::stat($p.absolute, nqp::const::STAT_MODIFYTIME) };
+    return Instant unless $raw.defined && $raw >= MTIME-FLOOR;
+    Instant.from-posix($raw);
+}
+
 method stat($p --> Stat) {
     my IO::Path $f = self!resolve($p);
     X::Rakuish::NotFound.new(:detail("路径不存在: {$f.Str}")).throw
@@ -637,7 +655,7 @@ method stat($p --> Stat) {
         writable   => so(try { $f.w }),
         executable => exec-p($f),
         mode       => ((try { $f.mode.Int } // 0)),
-        modified   => (try { $f.modified } // Instant),
+        modified   => mtime-instant($f),
     )
 }
 

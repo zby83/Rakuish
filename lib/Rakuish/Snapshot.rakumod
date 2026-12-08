@@ -24,6 +24,7 @@ unit module Rakuish::Snapshot;
 
 use JSON::Fast;
 use NativeCall;      # T2：Windows 原子替换（MoveFileExW），非 Windows 分支永不调用
+use Rakuish::Sys::FS;   # mtime-instant：Windows 上 .modified 的伪 Instant 兜底
 
 # 资源类类型名的前缀。用类型名而不是 `~~ 类型` 逐个列举，是因为
 # 可选依赖（DB::SQLite / DuckDB）在没装时不能出现在 `~~` 里，
@@ -734,10 +735,11 @@ our sub prune-snapshots(IO::Path $dir,
             my Bool $readable = False;
             try { my $fh = $f.open(:r); $fh.close; $readable = True }
             next unless $readable;
-            my Num $mt = (try { $f.modified.Num }) // 0e0;
-            # 不合理的 mtime 视为「未知」：实测 Rakudo 2026.11 / Windows 上
-            # `modified` 会返回 1969 的假值。未知只能不参与年龄淘汰 ——
-            # 否则「now - mt」恒为巨大值，一次启动就会把目录清空。
+            my Num $mt = (try { mtime-instant($f).Num }) // 0e0;
+            # 不合理的 mtime 仍视为「未知」：mtime-instant 已用 nqp::stat 兜底
+            # Windows 的 1969 假值，但别的平台/文件系统仍可能拿不到时间。
+            # 未知只能不参与年龄淘汰 —— 否则「now - mt」恒为巨大值，
+            # 一次启动就会把目录清空。
             my Bool $mt-ok = $mt > 1_000_000_000 && $mt < $now + 86400;
             $mt = 0e0 unless $mt-ok;
             my $sz = try { $f.s };
