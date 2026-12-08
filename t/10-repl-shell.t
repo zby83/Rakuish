@@ -521,6 +521,13 @@ is out('echo $ev'), 'hello-var', '带 $var 的 echo 交回 Raku 变量';
     # 1.5.2 / V-395：`!!` 是 --tty 简写，补全形态与 `! ` / `! --tty ` 对齐。
     ok $s.completions('!! ', 3).grep({ $_ eq '!! ' ~ $exe ~ ' ' }).elems > 0,
         '`!! ` 按 Tab 补外部命令';
+    # 1.13.2：`-t` / `--tty` 后面紧跟的那词才是程序名；再往后的参数位要补
+    # 当前目录文件（以前整行都按程序名补，`! -t python a.t<Tab>` 零文件候选）。
+    for ('! -t raku a.t', '! --tty raku a.t') -> $line {
+        my Str $head = $line.substr(0, $line.chars - 3);
+        ok $s.completions($line, $line.chars).grep({ $_ eq $head ~ 'a.txt' }).elems > 0,
+            "`$head` 参数位补当前目录文件";
+    }
     my Str $exe2 = path-executables().first({ .substr(0, 1) ~~ /<[a..zA..Z]>/ });
     my Str $p2 = $exe2.substr(0, 1);
     ok $s.completions('!!' ~ $p2, 2 + $p2.chars)

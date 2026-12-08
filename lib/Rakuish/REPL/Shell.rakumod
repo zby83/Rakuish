@@ -1910,7 +1910,12 @@ method completions(Str $line, Int $pos --> List) {
     # 不是文件路径；带 / 或 \ 时才当作路径片段交给下面的路径补全。
     # 0.161.4：`$frag` 为空时也要补 —— `! --tty <Tab>` 的下一词是程序名，
     # 以前 `$frag.chars` 的门槛把它挡掉，落到下面的路径补全，列出一堆文件。
-    if $bang.chars && !$close.chars && ($cmd eq '--tty' || $cmd eq '-t')
+    # 1.13.2：只有紧跟在 `-t` / `--tty` 后的那一词是程序名。再往后的词是
+    # 子进程的参数，必须按路径补全 —— 以前 `! -t python t/1<Tab>` 也去补
+    # PATH 里的程序名，当前目录的文件一个都不出。
+    my Bool $meta-word = $cmd eq '--tty' || $cmd eq '-t';
+    my Int $seen = $before.trim.chars ?? $before.trim.split(/\s+/).elems !! 0;
+    if $bang.chars && !$close.chars && $meta-word && $seen <= 1
        && !$frag.contains('/') && !$frag.contains('\\')
        && !$frag.starts-with('-') {
         return fuzzy-words($frag, path-executables())
