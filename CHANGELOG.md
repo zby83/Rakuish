@@ -12,6 +12,39 @@
 > 只保留 `git tag` 与 `git log`，不在此重复誊写——它们由 0.123.0 之前的
 > `docs/AUDIT-FIXES-*.md` 与 `docs/ROADMAP-2026-11-11.md` 覆盖。
 
+## 1.18.0 — 2026-12-09
+
+`debug` 的分屏界面（Anolis TUI）：左侧源码、右侧断点 / 调用栈 / 变量、底部
+程序输出与 `(dbg)` 输入行。只换渲染，不改调试语义；Anolis 仍是可选运行时依赖，
+缺失 / 非控制台 / 终端过小时自动降级 Plain。
+（V-409 / [ADR-0083](docs/ADR-0083-anolis-tui.md) / 设计稿
+[`docs/DESIGN-DEBUGGER.md`](docs/DESIGN-DEBUGGER.md) M4）
+
+### 新增
+
+- `Rakuish::Debug::Frontend::Tui`：以 Anolis 1.1.0 的 `Screen` / `Cell` 字符网格
+  为模型，布局与 ANSI 绘制自绘；宽字符按两格计算，当前行 `>` 标记并反显。
+- `Debug::Session` 的 `render-stop` 视图模型增加 `script` / `breakpoints` /
+  `frames` / `locals` / `locals-loaded`；Plain 忽略这些键，`locals` 只在用户按
+  `l` 之后生成，不额外发协议请求。
+
+### 变更
+
+- `debug <脚本>` 在 Anolis 可用、真终端且终端不小于 60×14 时自动进分屏；
+  否则选 `Frontend::Plain` 并提示 `zef install Anolis`（或终端太小）。
+- 首次绘制进 alt-screen、隐藏光标；`q` / EOF / 异常退出都在 `LEAVE` 里恢复。
+- `Session/Debug` 80 → 94 行；`META6.json` provides 77 → 78；无新增硬依赖。
+
+### 文档
+
+- 新增 [`docs/ADR-0083-anolis-tui.md`](docs/ADR-0083-anolis-tui.md)；
+  ADR-0081 状态改为「已实施（Plain + Anolis TUI）」；ADR-INDEX 83 条。
+- SPEC 新增 §3.116 / V-409，§3.91 记录 Tui 不是 Session role、行数边界不变。
+- MANUAL 增加「分屏调试界面」小节；README / HANDOFF 版本与模块数同步。
+- `t/112-debugger.t` 新增场景 4：用 `screen-text` 断言 Tui 的头部、源码、
+  当前行、断点 / 栈 / 变量、输出、提示与 `(dbg)`；缺 Anolis 时 skip。
+- 全套件 109 个文件 / 5,643 条断言，Windows 全绿。
+
 ## 1.17.0 — 2026-12-09
 
 grammar / regex 调试：`gprof` / `gdebug` / `rxdebug` 三个顶层命令，全部跑在

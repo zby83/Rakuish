@@ -2,12 +2,13 @@
 
 - **日期**：2026-12-09
 - **对象**：`main` @ 1.16.0
-- **状态**：已实施（Plain 前端；Anolis TUI 留后续）
+- **状态**：已实施（Plain + Anolis TUI，见 [ADR-0083](ADR-0083-anolis-tui.md)）
 - **输入**：为 Rakuish 增加过程内单步调试；硬约束是「不碰主进程、不碰执行引擎」
 - **完整设计**：[`DESIGN-DEBUGGER.md`](DESIGN-DEBUGGER.md)（协议抓包、状态机、命令面、风险登记）
 - **相关**：[ADR-0021](ADR-0021-engine-process.md)（引擎进程隔离）、
   [ADR-0061](ADR-0061-diagnostics-role.md)（诊断 / 渲染层）、
-  [ADR-0067](ADR-0067-command-table.md)（会话命令表）
+  [ADR-0067](ADR-0067-session-command-table.md)（会话命令表）、
+  [ADR-0083](ADR-0083-anolis-tui.md)（Anolis 分屏 TUI）
 - **影响条款**：V-407
 
 ## 1. 问题
@@ -71,7 +72,8 @@ Rakuish::REPL::Session::Debug   !cmd-debug：判环境、构造、收尾
 - 不在调试帧里执行任意 Raku 表达式。
 - 不改 `source` 语义（它仍是会话内逐行执行）。
 - 不把调试事件塞进 `Eval` 的请求 / 响应通道。
-- 1.16.0 只交付 Plain 前端；Anolis 分屏 TUI 留后续，缺失时本就不影响正确性。
+- 1.16.0 只交付 Plain 前端；Anolis 分屏 TUI 由 1.18.0 / ADR-0083 补齐，
+  缺失时仍自动降级 Plain，不影响正确性。
 - regex / grammar 调试**另案**（子进程 + `Grammar::Debugger`），不复用本内核。
 
 ## 6. 验证

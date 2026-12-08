@@ -46,6 +46,7 @@ method run(--> Hash) {
         line    => 0,
         thread  => $!thread,
         message => '程序已挂起，等待命令。',
+        |self!view-extra,
     ));
 
     while !$!done {
@@ -152,6 +153,7 @@ method !on-stopped($ev --> Nil) {
         thread  => $!thread,
         bp-id   => $bp-num,
         source  => self!source-window($!file, $!line, $!context),
+        |self!view-extra,
     ));
     Nil;
 }
@@ -170,6 +172,8 @@ method !on-exception($ev --> Nil) {
         line      => $!line,
         thread    => $!thread,
         exception => ($ev<message> // '').Str,
+        source    => self!source-window($!file, $!line, $!context),
+        |self!view-extra,
     ));
     self!note('程序因未处理异常停下。可用 bt / locals 查看，q 结束。');
     Nil;
@@ -370,6 +374,7 @@ method !do-list(Str $rest --> Nil) {
         line   => $!line,
         thread => $!thread,
         source => self!source-window($!file, $!line, $n),
+        |self!view-extra,
     ));
     Nil;
 }
@@ -390,6 +395,45 @@ method !do-threads(--> Nil) {
     }
     self!note(@lines.join("\n"));
     Nil;
+}
+
+# ── 视图模型（Tui 用；Plain 忽略） ───────────────────────────────────
+
+method !view-extra(--> Hash) {
+    %(
+        script          => $!script,
+        breakpoints     => self!bp-view,
+        frames          => self!frame-view,
+        locals          => $!lex-loaded ?? self!local-view !! (),
+        'locals-loaded' => $!lex-loaded,
+    );
+}
+
+method !bp-view(--> List) {
+    my @out;
+    for @!breakpoints.kv -> $i, %b {
+        @out.push(($i + 1) ~ '. ' ~ %b<file> ~ ':' ~ %b<line>);
+    }
+    @out;
+}
+
+method !frame-view(--> List) {
+    my @out;
+    for @!frames.kv -> $i, %f {
+        my Str $name = (%f<name> // '<anon>').Str;
+        my Str $file = (%f<file> // '').Str;
+        my Int $line = (%f<line> // 0).Int;
+        @out.push("#{$i} {$name} {$file}:{$line}".trim);
+    }
+    @out;
+}
+
+method !local-view(--> List) {
+    my @out;
+    for %!lex.keys.sort -> $k {
+        @out.push(self!describe-lex(%!lex{$k}, $k.Str));
+    }
+    @out;
 }
 
 method !source-window(Str $file, Int $line, Int $ctx --> List) {

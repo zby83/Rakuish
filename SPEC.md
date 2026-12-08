@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.17.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.18.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -4290,7 +4290,7 @@ provides 不变（55），ADR 计数 69 → 70。
 | `Session/Completion.rakumod` | 263 | 5 | 0.151.0（V-355） |
 | `Session/Cells.rakumod` | 182 | 4 | 0.149.0（V-353） |
 | `Session/Commands.rakumod` | 49 | 1 | 0.146.0（V-350） |
-| `Session/Debug.rakumod` | 80 | 1 | 1.16.0（V-407，非拆分） |
+| `Session/Debug.rakumod` | 94 | 1 | 1.16.0（V-407，非拆分） |
 | `Session/GrammarDebug.rakumod` | 230 | 6 | 1.17.0（V-408，非拆分） |
 
 累计 4,304 → 2,425（−44%），2,259 行在八个 role 里。**本版起停止继续拆分。**
@@ -4306,6 +4306,12 @@ provides 不变（55），ADR 计数 69 → 70。
 > 同样**不是** Session 拆分（Session 只多了 `use` / `does` 与命令表三行，2,598 → 2,603）；
 > grammar / regex 调试全部跑在独立子进程，不复用单步调试内核。
 > 按 §3.91.2 第 ② 条走了 ADR-0082 + §3.115 + `t/113` 守卫。
+>
+> **1.18.0（V-409 / ADR-0083）**：`debug` 增加 Anolis 分屏前端
+> `Rakuish::Debug::Frontend::Tui`。它**不是** Session role，也不改 Session 拆分
+> 边界 —— REPL 的 `Session.rakumod` 保持 2,603 行；`Session/Debug.rakumod`
+> 从 80 行增到 94 行（前端选择与降级说明），`Debug::Session` 增加视图模型
+> 生成。Anolis 仍是可选运行时依赖，缺失 / 非控制台 / 终端过小时降级 Plain。
 
 ### 3.91.2 再拆的四条判据（同时满足才动）
 
@@ -4356,6 +4362,9 @@ provides 不变（55），ADR 计数 69 → 70。
 - 1.17.0 的第十个 role `GrammarDebug`：230 行 / 6 个方法（3 个命令 + 3 个辅助），
   自带 `use`、零会话私有状态读取、有专属测试 `t/113`；grammar / regex 调试全在
   独立子进程，不复用单步调试内核，同样不改变 Session 的搬移边界。
+- 1.18.0 的 Tui 是**前端**而非 role：`Frontend::Tui` 实现既有的
+  `Debug::Frontend`，`Session/Debug.rakumod` 只负责「可用就 Tui、否则 Plain」；
+  `t/95` 的 role 数、does 列表与 Session 行数上界都不受影响。
 
 ### 3.91.6 本版不做
 
@@ -5228,6 +5237,28 @@ V-279（已按本节改写），这里记录设计与边界：
 - 测试：`t/113-grammar-debug.t`（离线覆盖命令表派发、用法、参数校验、脚本不存在与
   引擎模式拒绝）；live 冒烟由 `RAKUISH_GRAMMAR_LIVE=1` 门控，缺对应
   `Grammar::*` 模块时逐项 skip。
+
+## 3.116 debug 的分屏 TUI（V-409，1.18.0 / ADR-0083）
+
+**V-409**：`debug` 在条件满足时用 Anolis 画分屏界面，**只换渲染、不改调试语义**：
+
+- **同一前端契约**：`Rakuish::Debug::Frontend::Tui` 实现与 `Frontend::Plain` 相同的
+  role（`read-command` / `render-stop` / `render-output` / `note`）；`Debug::Session`
+  的状态机、断点表与命令解释不因前端改变。Plain 永远是参考实现与降级路径。
+- **布局**：头部一行（`debug · file:line · 线程 N · 命中原因`），左栏源码
+  （当前行以 `>` 标记并反显），右栏断点 / 调用栈 / 变量，底部程序输出、状态提示
+  与 `(dbg)` 输入行；宽字符按两格计算，分隔用 `─` / `│`。
+- **视图模型**：`render-stop` 的 `%view` 在原有字段外提供
+  `script` / `breakpoints` / `frames` / `locals` / `locals-loaded`。Plain 忽略这些键；
+  `locals` 只在用户按 `l`、词法已加载之后生成，**不额外发协议请求**。
+- **Anolis 可选**：不进 `META6.json` 的 `depends`，只在探测时 `require`。缺失、
+  非控制台或终端小于 60×14 时自动降级 `Frontend::Plain`，并提示
+  `zef install Anolis`（或终端太小）；降级不影响任何调试命令。
+- **输入**：仍是一行一条命令，复用注入的 `read-line`；不接管按键、不引入第二个
+  事件源。首次绘制进 alt-screen 并隐藏光标，`teardown`（含异常路径）恢复。
+- **边界**：不改协议、不碰主进程与 `Eval::Server`、不写 `Out[n]` / history / cell；
+  不以 ANSI 快照做回归，测试断言 `screen-text` 的纯文本网格。
+- 测试：`t/112-debugger.t` 场景 4（缺 Anolis 时 skip）；场景 1–3 仍驱动 Plain。
 
 ## 4. Sys API（V-20x）
 

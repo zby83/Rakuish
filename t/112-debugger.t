@@ -5,6 +5,7 @@ use lib 'lib';
 use Rakuish::REPL::Session;
 use Rakuish::Debug::Session;
 use Rakuish::Debug::Frontend::Plain;
+use Rakuish::Debug::Frontend::Tui;
 use Rakuish::Debug::Protocol;
 
 # 1.16.0 / ADR-0081：单步调试（`debug <脚本>`）的离线测试。
@@ -135,7 +136,58 @@ class FakeProto {
     like ($in-engine.err // ''), /'终端'/, '拒绝文案说明没有可交互终端';
 }
 
-# ── 场景 4：live 冒烟（默认跳过）──────────────────────────────────────
+# ── 场景 4：Tui 视图模型（Anolis 可选）────────────────────────────────
+{
+    my $has = (try { require Anolis; True }) // False;
+    if !$has {
+        skip 'Anolis 未安装', 13;
+    }
+    else {
+        my $sink = Sink.new;
+        my @cmds = ('l');
+        my Int $i = 0;
+        my &reader = -> { $i < @cmds.elems ?? @cmds[$i++] !! Nil };
+        my $tui = Rakuish::Debug::Frontend::Tui.new(
+            :reader(&reader), :out($sink), :rows(16), :cols(80), :paint(False));
+
+        ok $tui.available, 'Tui 探测到 Anolis';
+        ok $tui.usable, '注入尺寸后 Tui 可用';
+
+        $tui.render-stop(%(
+            reason => 'breakpoint', file => 'x.raku', line => 3, thread => 1,
+            bp-id => 1, script => 'x.raku',
+            source => (
+                %(:n(1), :text('my $x = 1;'), :current(False)),
+                %(:n(2), :text('say $x;'), :current(False)),
+                %(:n(3), :text('done;'), :current(True)),
+            ),
+            breakpoints    => ('1. x.raku:3',),
+            frames         => ('#0 main x.raku:3',),
+            locals         => ('$x = 1'),
+            'locals-loaded' => True,
+        ));
+
+        my Str $text = $tui.screen-text;
+        like $text, /'x.raku:3'/, 'Tui 头部显示当前位置';
+        like $text, /'my $x = 1;'/, 'Tui 左栏渲染源码';
+        like $text, / '>' \s+ '3' \s+ 'done;' /, 'Tui 标记当前行';
+        like $text, /'断点'/, 'Tui 右栏有断点区';
+        like $text, /'1. x.raku:3'/, 'Tui 渲染断点列表';
+        like $text, /'调用栈'/, 'Tui 右栏有调用栈区';
+        like $text, /'变量'/, 'Tui 右栏有变量区';
+        like $text, /'(dbg) ' /, 'Tui 底部有命令提示符';
+
+        $tui.render-output("hello\n");
+        like $tui.screen-text, /'hello'/, 'Tui 底部显示程序输出';
+
+        $tui.note('提示文字');
+        like $tui.screen-text, /'提示文字'/, 'Tui 显示状态提示';
+
+        is $tui.read-command, 'l', 'Tui read-command 走注入 reader';
+    }
+}
+
+# ── 场景 5：live 冒烟（默认跳过）──────────────────────────────────────
 {
     my Bool $live = (%*ENV<RAKUISH_DEBUG_LIVE> // '') eq '1';
     if !$live {

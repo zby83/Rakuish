@@ -2,7 +2,7 @@
 #
 # 只做三件事：
 #   · 判环境（引擎 / notebook 模式没有可交互终端，拒绝）；
-#   · 解析脚本路径，组装 Protocol + Plain 前端，跑 Debug::Session；
+#   · 解析脚本路径，组装 Protocol + 前端（Tui / Plain），跑 Debug::Session；
 #   · 收尾（Kill debuggee、不占 Out[n] / history / cell）。
 #
 # 边界：本 role 不碰求值路径（!eval-line / !eval-raku / Eval::Server）。
@@ -17,6 +17,7 @@ use Rakuish::Result;
 use Rakuish::Debug::Protocol;
 use Rakuish::Debug::Session;
 use Rakuish::Debug::Frontend::Plain;
+use Rakuish::Debug::Frontend::Tui;
 
 method !cmd-debug(Str $raw --> Result) {
     my @argv = self!split-argv($raw.trim).map(*.Str).List;
@@ -48,14 +49,27 @@ method !cmd-debug(Str $raw --> Result) {
         :script($abs), :args(@argv.skip(1).List), :cwd($cwd));
 
     my $out = $*OUT;
-    $proto.on-output = -> Str $chunk { $out.print($chunk); $out.flush };
 
     my $rl = $.read-line;
     my &reader = $rl.defined ?? (-> { $rl() }) !! (-> { $*IN.get });
-    my $front = Rakuish::Debug::Frontend::Plain.new(
-        :reader(&reader), :out($out));
+
+    # 前端选择：Anolis + 真终端 + 尺寸够 → 分屏；否则 Plain（并说明原因）。
+    my $front;
+    my Str $fallback = '';
+    my $tui = Rakuish::Debug::Frontend::Tui.new(:reader(&reader), :out($out));
+    if $tui.usable {
+        $front = $tui;
+    }
+    else {
+        $front = Rakuish::Debug::Frontend::Plain.new(:reader(&reader), :out($out));
+        $fallback = $tui.fallback-note;
+    }
+    $front.note($fallback) if $fallback.chars;
+
+    $proto.on-output = -> Str $chunk { $front.render-output($chunk) };
 
     LEAVE {
+        try { $front.teardown if $front.can('teardown') };
         try { $proto.stop };
         self!mark-recorded;   # debug 不占 Out[n] / history / cell
     }
