@@ -9,6 +9,7 @@ use JSON::Fast;
 use Rakuish::Sys;
 use Rakuish::Result;
 use Rakuish::Data::Table;
+use Rakuish::Data::Net;               # 1.15.0：http(s) URL 输入源
 need Rakuish::Data::Engine::DuckDB;   # 只加载适配器；DB::DuckDB 仍由 TWEAK 运行时 require
 
 # ── Parquet 支撑（0.64）─────────────────────────────────────────────
@@ -394,10 +395,30 @@ sub fast-arrow-ok(@kinds --> Bool) {
     True;
 }
 
-our sub open-data(Rakuish::Sys $sys, Str $path, Bool :$raw = False,
+our sub open-data(Rakuish::Sys $sys, Str $path is copy, Bool :$raw = False,
                   Bool :$allow-external = False,
+                  Bool :$allow-network = False,
+                  Int :$max-bytes,
+                  Int :$timeout-ms,
+                  :%headers = {},
+                  Str :$net-tmp,
                   Int :$max-rows,
                   :%csv-options = {}) is export {
+    # 1.15.0：URL 与本地路径同级。先下载到 sys.root 下的临时文件，再走后面
+    # 完全相同的分流（CSV / JSON / Arrow / Parquet / raw），退出时删临时文件。
+    # 临时文件名保留原扩展名，所以 $ext 判断不受影响。
+    my Str $fetched = '';
+    if Rakuish::Data::Net::url-like($path) {
+        $fetched = Rakuish::Data::Net::fetch($sys, $path,
+            :$allow-network, :$max-bytes, :$timeout-ms, :%headers,
+            :tmp-dir($net-tmp));
+        $path = $fetched;
+    }
+    LEAVE {
+        if $fetched.chars {
+            try { $sys.rm($fetched) }
+        }
+    }
     my Str $ext = $path.IO.extension.lc;
     # 0.69 方言选项只在「.csv + 显式授权」时有意义；其余组合明确拒绝，
     # 不静默忽略（否则拼错开关会以为生效了）。
@@ -497,7 +518,8 @@ our sub open-data(Rakuish::Sys $sys, Str $path, Bool :$raw = False,
         return table-from-arrow-hash(Arrow::IPC::decode-ipc($abs));
     }
 
-    my Str $text = $sys.read($path);
+    my Str $text = $sys.read($path,
+        |($max-bytes.defined ?? %(:max-bytes($max-bytes)) !! %()));
     return $text if $raw;
     return $text unless $ext.chars;
     given $ext {

@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**1.14.1**（API v3）
+适用版本：**1.15.0**（API v3）
 
 本文是使用手册；按场景查具体写法见 [`COOKBOOK.md`](COOKBOOK.md)（每个配方都是
 「场景 → 代码 → 关键点 / 坑」），规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
@@ -1820,8 +1820,37 @@ REPL：
 ```text
 open data.json
 open --raw README.md
+open --net https://example.com/sales.csv   # 下载后按扩展名解析
 ls --json .
 ```
+
+### 网络输入（1.15.0 / V-406）
+
+`http(s)://` 可以当数据源：`open-data` / `stream` 自动识别，`open` 要显式
+`--net`。默认全拒，必须同时满足两道闸：
+
+1. 逐次开关：API 传 `:allow-network`，Shell 用 `--net`；
+2. 配置文件（`~/.rakuish-config.json` 或 `RAKUISH_CONFIG`）的 `net` 段：
+
+```json
+{
+  "net": {
+    "hosts": ["example.com", "*.cdn.example.com"],
+    "schemes": ["https"],
+    "allow-private": false,
+    "max-bytes": 67108864,
+    "timeout-ms": 30000,
+    "redirects": 3,
+    "tmp-dir": ".rakuish-tmp"
+  }
+}
+```
+
+`hosts` 为空 = 全拒；`allow-private` 默认 false，只拦字面私有 / 回环 IP 与
+`localhost` 等内部主机名（DNS rebinding 是已知限制）。下载落到
+`sys.root/.rakuish-tmp/`，交给现有 CSV / JSON / Arrow / Parquet 加载器，
+读完即删。超限抛 `X::Rakuish::Limit`，其它网络失败抛 `X::Rakuish::Net`
+（`kind` 见 SPEC V-406）。`HTTP::Tiny` 是运行时可选依赖。
 
 ### explore
 
@@ -2205,7 +2234,7 @@ $r.to-json;
 配置文件默认 `~/.rakuish-config.json`，`RAKUISH_CONFIG` 可覆盖。
 `config` 是扁平 KV 存取，**不是**「配置即特性」：只有入口真正读取的键才生效
 （`color` / `clock` / `timing` / `git` / `prompt-style` / `banner` / `hints` /
-`plugins` / `edit-mode` / `vi-start`），其它键只是存下来，不会凭空产生行为。
+`plugins` / `edit-mode` / `vi-start` / `net`），其它键只是存下来，不会凭空产生行为。
 0.75.0 订正：旧版文档用 `theme` 做示例，该键全库无人读取，已换成 `color`。
 
 ```text

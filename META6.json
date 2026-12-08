@@ -1,6 +1,6 @@
 {
   "name": "Rakuish",
-  "version": "1.14.1",
+  "version": "1.15.0",
   "api": "3",
   "raku": ">=2025.12",
   "auth": "zef:skyter10086",
@@ -38,6 +38,7 @@
     "Rakuish::Data::CsvOptions": "lib/Rakuish/Data/CsvOptions.rakumod",
     "Rakuish::Data::Cursor": "lib/Rakuish/Data/Cursor.rakumod",
     "Rakuish::Data::Duck": "lib/Rakuish/Data/Duck.rakumod",
+    "Rakuish::Data::Net": "lib/Rakuish/Data/Net.rakumod",
     "Rakuish::Data::Engine": "lib/Rakuish/Data/Engine.rakumod",
     "Rakuish::Data::Engine::DuckDB": "lib/Rakuish/Data/Engine/DuckDB.rakumod",
     "Rakuish::Data::Engine::SQLite": "lib/Rakuish/Data/Engine/SQLite.rakumod",

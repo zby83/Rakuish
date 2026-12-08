@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.14.1）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.15.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -5129,6 +5129,34 @@ V-279（已按本节改写），这里记录设计与边界：
   同文案；`!!` 之后仍按程序名 / 路径 / 选项补全。
 - 测试：`t/26`（非 TTY 拒绝、`op=tty-exec`）、`t/103`（与重定向互斥）、
   `t/10`（`!!` 补全）、`t/05`（`!-1` 重跑、`!!` 不再展开历史）。
+
+## 3.113 网络输入源（V-406，1.15.0）
+
+**V-406**：`http(s)://` 可作为数据输入源，交给 `open-data` / `stream` / `open`：
+
+- **识别**：`Rakuish::Data::Net::url-like` 只看 `http(s)://` 前缀（大小写不敏感）；
+  `open-data` / `stream` 收到 URL 自动走网络分支；`open` 必须显式 `--net`
+  （URL 不带 `--net`、`--net` 配本地路径都报错）。
+- **双闸**：逐次 `:allow-network` + 配置 `~/.rakuish-config.json`
+  （`RAKUISH_CONFIG` 优先）的 `net` 段。`net.hosts` 为空 = 全拒；非空按
+  精确 host 或 `*.example.com` 后缀匹配。`net.schemes` 默认仅 `https`；
+  `net.allow-private` 默认 false，只拦**字面**私有 / 回环 IP 与
+  `localhost` / `*.local` / `*.internal` 等内部主机名；Rakudo 无 DNS 解析
+  API，DNS rebinding 属已知限制，不假装已拦。
+- **限额**：`net.max-bytes`（64 MiB）、`net.timeout-ms`（30000）、
+  `net.redirects`（3）；逐次 `:max-bytes` / `:timeout-ms` 可覆盖。超限抛
+  `X::Rakuish::Limit`；每跳重定向都重新校验 scheme / host / 私有地址。
+- **复用加载器**：下载到 `sys.root/.rakuish-tmp/`（可被 `net.tmp-dir` 覆盖）
+  的临时文件，保留 URL 路径的扩展名，按扩展名复用 CSV / JSON / Arrow /
+  Parquet 加载器；读完即删（成功与失败都删），不落用户目录。
+- **异常**：新增 `X::Rakuish::Net`，`kind` 为 `io` / `tls` / `status` /
+  `timeout` / `denied` / `unsupported`；未开网仍抛 `X::Rakuish::Unsupported`。
+  `HTTP::Tiny` 是运行时可选依赖（缺失报 `kind<unsupported>` 并提示
+  `zef install HTTP::Tiny`；HTTPS 还需 `IO::Socket::SSL`）。
+- **打码**：URL 查询串里 `token|key|sig|secret|password|access_token|api_key`
+  的值（大小写不敏感）在异常消息与审计 `detail` 中替换为 `***`。
+- 测试：`t/111-net-input.t`（本地 HTTP 服务覆盖读入、失败、超时、超限、
+  白名单、私有地址、重定向、临时文件清理与打码）。
 
 ## 4. Sys API（V-20x）
 

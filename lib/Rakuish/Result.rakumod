@@ -57,6 +57,13 @@ class X::Rakuish::Data is X::Rakuish::V3 is export { }
 # 版本不符、帧缺字段、未知帧类型都走它 —— 以前这些情况会被 `// 默认值`
 # 吞掉，前端看到空字符串而不是报错（静默坏掉）。
 class X::Rakuish::Protocol is X::Rakuish::V3 is export { }
+# 1.15.0：网络输入源（docs/DESIGN-NETWORK-INPUT.md）。`kind` 是机器可读的
+# 失败阶段：io / tls / status / timeout / denied / unsupported。
+# 超限仍走 X::Rakuish::Limit，未开启仍走 X::Rakuish::Unsupported。
+class X::Rakuish::Net is X::Rakuish::V3 is export {
+    has Str $.kind = 'io';
+    has Str $.url;
+}
 
 # ── 文件元数据 ────────────────────────────────────────────────────────
 class Stat is export {

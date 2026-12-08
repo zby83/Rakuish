@@ -96,7 +96,7 @@ my constant OPTIONS = %(
     'grep'  => [< -i -n -v -F -E >],
     'wc'    => [< -l -w -c >],
     'pwd'   => [< -L -P >],
-    'open'  => [< --raw --external --limit >],
+    'open'  => [< --raw --external --net --limit >],
     'chart' => [< --type --x --y --title --out --no-open --bins --limit >],
 );
 
@@ -902,7 +902,7 @@ method usage(Str $cmd --> Str) {
           --json        输出结构化 JSON（name/type/size/modified/path）
         USAGE
         }
-        when 'open' { "用法: open [--raw] [--external] [--limit N] 文件\n  .json → Record/Table；.csv → Table；.parquet/.pq → Table（必须 --external）；\n  .arrow/.feather/.ipc → Table（内置解析，二进制，不支持 --raw）；其它按文本\n  --limit N 只取前 N 行（大 CSV/Parquet 在 DuckDB 里就截断，物化前生效；0 = 不限）\n  CSV 方言参数只在 Raku 层：open-data(path, :allow-external, :csv-options(...))" }
+        when 'open' { "用法: open [--raw] [--external] [--net] [--limit N] 文件|URL\n  .json → Record/Table；.csv → Table；.parquet/.pq → Table（必须 --external）；\n  .arrow/.feather/.ipc → Table（内置解析，二进制，不支持 --raw）；其它按文本\n  --net URL 输入（http/https）：需在 ~/.rakuish-config.json 的 net.hosts 声明主机；\n        默认只允许 https，下载到 root/.rakuish-tmp 后按扩展名解析，读完即删\n  --limit N 只取前 N 行（大 CSV/Parquet 在 DuckDB 里就截断，物化前生效；0 = 不限）\n  CSV 方言参数只在 Raku 层：open-data(path, :allow-external, :csv-options(...))" }
         when 'chart' { "用法: chart [--type bar|line|scatter|hist] [--x 列] [--y 列]\n            [--title 文本] [--out 路径] [--no-open] [--bins N] [--limit N]\n            [--text|--format text|--to html|svg|png|dumb] [--backend auto|native|gnuplot|py|terminal|plotext] 文件\n  读 .csv/.json 表格，选后端渲染并用默认浏览器打开（dumb 直接在终端看）。\n  --type   bar（默认）/ line / scatter / hist（直方图，配 --bins，默认 10）\n  --x      分类 / 数值 x 列（默认取第一个非数值列；没有就用行号）\n  --y      数值列（默认取第一个 int/num 列）\n  --out    输出路径（默认 .rakuish-charts/chart-<时间>-<pid>.<按格式定>）\n  --no-open 只生成文件不打开（无头 / 测试）\n  --text   终端 ASCII 图（Text::Plot，不落盘不开浏览器；需 zef install Text::Plot）\n  --format / --to  输出形态：text（= --text）/ html（默认，native）/ svg / png / dumb\n  --backend  选渲染后端：auto（默认，按能力+优先级）/ native（内置手写 SVG，零依赖）\n             / gnuplot（需装 gnuplot，支持 png/svg/dumb）/ py（需 matplotlib，支持 png/svg）\n             / terminal（纯 Raku 终端图，需 Text::Plot，支持 dumb）\n             / plotext（需 python+plotext，支持 dumb）\n             显式指定的后端不可用或不支持该格式时直接报错，不会静默换后端。\n  --limit  N 只取前 N 行\n  内存值请用表达式形态：chart(\$t) / chart([\{...\}]) / chart(\{x=>[..]\}) /\n  chart(\{a=>1,b=>2\}) / chart([1,2,3])；无括号的 chart \$t 会被当成文件名。\n  表达式加 :text 直接在终端出图：chart(\$t, :text)；出 png：chart(\$t, :to<png>)" }
         when 'cat' { "用法: cat [--color|--no-color] [--max-bytes=N] [--enc=编码] 文件...\n  原样输出文件内容；Raku 系扩展名（.raku / .rakumod / .rakutest / .rakupod）在交互终端自动着色，--color 强制、--no-color 关闭。\n  N 支持 K/M/G（默认上限 1 MiB）。\n  编码默认 utf-8；GBK/GB2312 用 --enc=gbk（内部按 gb18030 解码）" }
         when 'head' { "用法: head [-n N] 文件\n  输出前 N 行（默认 10）" }
@@ -929,7 +929,7 @@ method usage(Str $cmd --> Str) {
         when 'exec' { "用法: exec 程序 [参数...]\n  argv-only，不经过 shell；返回 Result" }
         when 'env' { "用法: env\n  显示会话环境变量（KEY=VALUE）" }
         when 'ls-table' { "用法: ls-table [路径]\n  返回 Rakuish::Data::Table（name/type/size/modified/path）" }
-        when 'open-data' { "用法: open-data 文件 [--raw] [:allow-external] [:csv-options]\n  .parquet/.pq 需 :allow-external；.arrow/.feather/.ipc 走内置解析（无需开关）；\n  .csv + :allow-external 可传 delimiter/quote/escape/header/skip/all-varchar/nullstr" }
+        when 'open-data' { "用法: open-data 文件|URL [--raw] [:allow-external] [:allow-network] [:csv-options]\n  .parquet/.pq 需 :allow-external；.arrow/.feather/.ipc 走内置解析（无需开关）；\n  .csv + :allow-external 可传 delimiter/quote/escape/header/skip/all-varchar/nullstr；\n  http(s) URL 需 :allow-network，且主机在 ~/.rakuish-config.json 的 net.hosts 白名单" }
         when 'save-data' { "用法: save-data 文件 值 [:allow-external] [:csv-options] [:batch-size=N]\n  按扩展名写 JSON/CSV/Parquet/Arrow（.arrow/.feather/.ipc）；\n  Arrow 可用 :batch-size=N 分多个 RecordBatch 写；\n  写出方言仅支持 delimiter/quote/escape/header/nullstr" }
         when 'stream' { "用法: stream 值 [:format<lines|csv|tsv|json|jsonl|pattern>] [:pattern(正则)] [:names(...)]\n  结构化管道的入口：文本 / Result / Table / Cursor → 惰性记录流\n  阶段：.where .select .sort-by .unique .count-by .group-by .limit .skip .add-column .drop .map\n  两条流：.zip(另一条) .join(另一条, :on<列>, :how<inner|left|right|outer>)\n  收拢：.interleave(另一条, :shortest) .append(另一条)（每行原样、不改列名）\n  出口：.table .text .json .csv .lines .count .sum .exec（边算边写 stdin） .tee(路径)" }
         when 'timed' { q[用法: timed { ... } [:repeat(N)]] ~ "\n  计时一次（或 N 次）并返回 Result（value / elapsed / op）" }
@@ -1285,6 +1285,7 @@ method !cmd-wc(@args --> Result) {
 method !cmd-open(@args --> Result) {
     my Bool $raw = False;
     my Bool $external = False;
+    my Bool $net = False;                    # 1.15.0：URL 输入源
     my Int $limit = -1;                      # -1 = 未指定
     my @paths;
     my @a = @args.List;
@@ -1293,6 +1294,7 @@ method !cmd-open(@args --> Result) {
         my Str $s = $arg.Str;
         if $s eq '--raw' { $raw = True }
         elsif $s eq '--external' { $external = True }
+        elsif $s eq '--net' { $net = True }
         elsif $s eq '--limit' || $s.starts-with('--limit=') {
             # 0.134.0 / AUDIT-FS-LIMITS D5：大 CSV/Parquet 的限流入口。
             my Str $val = $s.starts-with('--limit=')
@@ -1312,8 +1314,15 @@ method !cmd-open(@args --> Result) {
         }
         else { @paths.push($s) }
     }
-    return self!err('open', '用法: open [--raw] [--external] [--limit N] 文件')
+    return self!err('open', '用法: open [--raw] [--external] [--net] [--limit N] 文件|URL')
         unless @paths.elems == 1;
+    # 1.15.0：URL 是数据输入源，但必须显式 --net（与 net.hosts 白名单构成双闸）。
+    # 报错里的 URL 也走 token 打码：错误文本会进审计 detail。
+    my Bool $is-url = so @paths[0] ~~ /:i ^ 'http' 's'? '://' /;
+    return self!err('open', "URL 输入需要 --net: {Rakuish::Data::Net::mask-url(@paths[0])}")
+        if $is-url && !$net;
+    return self!err('open', "--net 只用于 http(s):// 输入: {Rakuish::Data::Net::mask-url(@paths[0])}")
+        if $net && !$is-url;
     # 0.157.0 / V-365：这里**不能**写 `my $data = try { ... }` 然后 `$data.defined`。
     # 在 Rakudo v2026.11 上，try 块抛异常时赋出来的是 **VMNull**（不是 Nil），
     # 而 VMNull 连 `.defined` / 布尔上下文都会炸 —— 于是"缺 Arrow::IPC / DuckDB 时
@@ -1324,6 +1333,7 @@ method !cmd-open(@args --> Result) {
     try {
         $data = Rakuish::Data::open-data($!sys, @paths[0], :$raw,
                                          :allow-external($external),
+                                         :allow-network($net),
                                          |(%(:max-rows($limit)) if $limit > 0));
         CATCH { default { $err = $_ } }
     }

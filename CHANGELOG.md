@@ -12,6 +12,44 @@
 > 只保留 `git tag` 与 `git log`，不在此重复誊写——它们由 0.123.0 之前的
 > `docs/AUDIT-FIXES-*.md` 与 `docs/ROADMAP-2026-11-11.md` 覆盖。
 
+## 1.15.0 — 2026-12-08
+
+网络输入源：`http(s)://` 可以当作数据输入交给 `open-data` / `stream` / `open`。
+
+### 新增
+
+- `Rakuish::Data::Net`：受控下载 `fetch`，以及 `url-like` / `mask-url`。
+  `open-data($sys, 'https://…/x.csv')` 自动下载、按扩展名复用现有
+  CSV / JSON / Arrow / Parquet 加载器，读完即删临时文件；`stream(url)`
+  同样可用。DSL `open-data` 透传 `:allow-network` / `:max-bytes` /
+  `:timeout-ms` / `:headers` / `:net-tmp`。
+- Shell：`open --net <url>`（可与 `--raw` 组合）。URL 不带 `--net`、或
+  `--net` 给了本地路径，都直接报错。
+- 配置 `~/.rakuish-config.json`（或 `RAKUISH_CONFIG`）的 `net` 段：
+  `hosts` 白名单（空 = 全拒，支持 `*.example.com`）、`schemes`（默认仅
+  `https`）、`allow-private`（默认 false）、`redirects`（3）、`max-bytes`
+  （64 MiB）、`timeout-ms`（30000）、`proxy`、`tmp-dir`。
+- 异常 `X::Rakuish::Net`：`kind` 为 `io` / `tls` / `status` / `timeout` /
+  `denied` / `unsupported`。超限仍抛 `X::Rakuish::Limit`，未开网仍抛
+  `X::Rakuish::Unsupported`。
+- URL 报错与审计 detail 走 `mask-url`：`token|key|sig|secret|password|
+  access_token|api_key` 的值打码为 `***`（参数名保留）。
+
+### 边界
+
+- 只拦字面私有 / 回环 IP 与内部主机名；Rakudo 没有 DNS 解析 API，域名
+  指向内网 IP（DNS rebinding）拦不住，需要更严时用白名单代理兜底。
+- 只按 URL 扩展名选加载器，不做 Content-Type 嗅探；本版不做 `:save-to`。
+- `HTTP::Tiny` 是运行时可选依赖（缺失报 `kind<unsupported>`，提示
+  `zef install HTTP::Tiny`；HTTPS 还需 `IO::Socket::SSL`）。
+
+### 测试
+
+- 新增 `t/111-net-input.t`（34 条）：本地 `IO::Socket::INET` HTTP 服务，
+  覆盖 CSV / JSON / 404 / 302 / 重定向环 / 超时 / 超限 / 回环默认拒绝 /
+  host 白名单 / schemes 默认 https / 临时文件清理 / token 打码。
+- 全套件 `prove6 -Ilib t`：107 个文件 / 5,537 条断言 / PASS（Windows）。
+
 ## 1.14.1 — 2026-12-08
 
 Stream 链式阶段丢列元数据的修复。

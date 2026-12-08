@@ -20,6 +20,7 @@ use Rakuish::Display;          # 0.124.0：display() / 包装类型（ADR-0048�
 use Rakuish::Chart;             # 1.8.0：chart() 与 Shell `chart` 共用 chart-run
 use JSON::Fast;
 need Rakuish::Data;
+need Rakuish::Data::Net;
 need Rakuish::Data::Table;
 need Rakuish::Data::Stream;
 need Rakuish::Data::Engine::DuckDB;
@@ -88,9 +89,16 @@ our sub echo(*@args) is export { @args.join(' ') }
 
 our sub open-data($path, Bool :$raw = False,
                   Bool :$allow-external = False,
+                  Bool :$allow-network = False,
+                  Int :$max-bytes,
+                  Int :$timeout-ms,
+                  :%headers = {},
+                  Str :$net-tmp,
                   :%csv-options = {}) is export {
     Rakuish::Data::open-data(session(), $path.Str, :$raw,
-                             :$allow-external, :%csv-options);
+                             :$allow-external, :$allow-network,
+                             :$max-bytes, :$timeout-ms, :%headers,
+                             :$net-tmp, :%csv-options);
 }
 
 # 0.91.0 / ADR-0026：结构化管道的入口。传入什么就按什么取记录：
@@ -100,7 +108,20 @@ our sub open-data($path, Bool :$raw = False,
 # 其余的格式选项只对文本有意义；对值传了就是调用方写错了，直接忽略会掩盖 bug，
 # 所以这里只在文本分支接受它们。
 our sub stream($x, Str :$format = '', Regex :$pattern, :@names,
+               Bool :$allow-network = False,
+               Int :$max-bytes,
+               Int :$timeout-ms,
+               :%headers = {},
                :%csv-options = {} --> Rakuish::Data::Stream) is export {
+    # 1.15.0：http(s) URL 先下载到 root 下的临时文件。Stream.from(IO::Path)
+    # 是即时 slurp，所以这里 LEAVE 删除临时文件不影响已读入内存的记录。
+    if $x ~~ Str && Rakuish::Data::Net::url-like($x) {
+        my Str $tmp = Rakuish::Data::Net::fetch(session(), $x,
+            :$allow-network, :$max-bytes, :$timeout-ms, :%headers);
+        LEAVE { try { session().rm($tmp) } }
+        return Rakuish::Data::Stream.from($tmp.IO, :$format, :$pattern,
+                                          :@names, :%csv-options);
+    }
     if $x ~~ Str | IO::Path {
         return Rakuish::Data::Stream.from($x, :$format, :$pattern,
                                           :@names, :%csv-options);
