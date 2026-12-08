@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**1.13.6**（API v3）
+适用版本：**1.14.0**（API v3）
 
 本文是使用手册；按场景查具体写法见 [`COOKBOOK.md`](COOKBOOK.md)（每个配方都是
 「场景 → 代码 → 关键点 / 坑」），规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
@@ -1569,6 +1569,10 @@ chart --to dumb --backend plotext sales.csv  # Python plotext（可选依赖）
 | `--format` / `--to` | `text` / `html`（默认）/ `svg` / `png` / `dumb`；`--format` 是 `--to` 的别名 |
 | `--backend` | `auto`（默认）/ `native` / `gnuplot` / `py` / `terminal` / `plotext` / `quickcharts`；显式不可用或格式不支持时直接报错 |
 
+**1.14.0**：`chart` / `chart-run` / `chart-text-run` 也接受 `Duckula::Frame`。
+x / y 按 dtype 选，只把需要的列和 `LIMIT` 下推给 DuckDB（显式 `:limit` 优先，
+否则默认上限 50,000 行）；没有数值 dtype 时取前 5,000 行按值探测。
+
 规则：
 
 - 只接受 `.csv` / 表格 `.json`；非 `Table` 结果直接报错。`--limit` 在加载时
@@ -1668,6 +1672,7 @@ stream('region,amount' ~ "\n" ~ 'east,10' ~ "\n" ~ 'west,20', :format<csv>)
 | `Str` / `IO::Path` | 按 `:format<lines\|csv\|tsv\|json\|jsonl\|pattern>` 解析；默认 `lines` |
 | `Result`（`!` 的产物） | 按行；**失败的 Result 直接抛**，不会被当成空数据 |
 | `Table` / `Cursor` | 逐行；Cursor 是真惰性，但只能读一次 |
+| `Duckula::Frame` | 按 `LIMIT/OFFSET` 分批查询（默认 10,000 行 / 批），内存只与单批相关 |
 | `List` / `Hash` | 直接展开 |
 
 ```text
@@ -2055,6 +2060,8 @@ describe                                  # 会话命令：无参数摘要上一
 - 表名只允许字母 / 数字 / 下划线且不以数字开头（防注入）；未注册 Engine 时
   表名形态明确报错并提示 `open-db(...)`。
 - 不承诺大表 `count(distinct ...)` 的性能，可用既有查询超时限制。
+- **1.14.0**：也接受 `Duckula::Frame`，计数 / 去重直接用 SQL 聚合
+  （`frame-describe`），输出仍是同一组列；不要求先 `table-from-frame`。
 
 
 ### SQL 上下文补全（0.68 / 0.71）
@@ -2526,7 +2533,7 @@ repl.prompt = -> { ... } / repl.options
 set -o NAME / set +o NAME / set -o
 
 # 结构化管道（0.91）
-stream($text|$path.IO|$result|$table|$cursor, :format<lines|csv|tsv|json|jsonl|pattern>)
+stream($text|$path.IO|$result|$table|$cursor|$frame, :format<lines|csv|tsv|json|jsonl|pattern>)
 Stream: where/select/drop/map/add-column/limit/skip（惰性）
         sort-by/unique/count-by/group-by（物化）
         table/text/json/csv/lines/count/sum/mean/min/max/each

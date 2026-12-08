@@ -358,7 +358,13 @@ our sub py-exec(Str $code --> Result) is export { py-worker().exec($code) }
 
 #| 表格直传：`py-put-table('df', $t)` 之后 Python 侧就有 `df`（pandas DataFrame）。
 #| 行数 ≥ `PY-ARROW-ROWS` 时自动改走 Arrow（两侧都有 pyarrow 的话）。
-our sub py-put-table(Str $name, $table, Bool :$arrow? --> Result) is export {
+our sub py-put-table(Str $name, $table is copy, Bool :$arrow? --> Result) is export {
+    # 1.14.0：Duckula::Frame 是一等输入。要序列化给 Python，这里全量兜底
+    # （Arrow 直传留待后续；先把「能传」打通）。
+    if $table.defined && $table.WHAT.^name eq 'Duckula::Frame' {
+        require Rakuish::Data::Duck;
+        $table = Rakuish::Data::Duck::table-from-frame($table);
+    }
     my Bool $use = $arrow.defined ?? $arrow !! False;
     if !$arrow.defined && $table.rows.elems >= PY-ARROW-ROWS {
         $use = py-worker().arrow-available;

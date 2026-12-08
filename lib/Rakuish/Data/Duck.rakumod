@@ -393,6 +393,94 @@ my sub table-to-ddl(Rakuish::Data::Table $t, Str $view, :%sample --> List) {
     ($ddl, @rows);
 }
 
+# ── Duckula::Frame 一等输入（1.14.0）────────────────────────────────
+# 消费端（chart / describe / stream / Display / save-data / py-put-table）接受
+# Duckula::Frame：**能下推就下推** —— 只取需要的列、limit/offset、聚合都交给
+# DuckDB 执行，不把整表搬回 Raku；拿不下（逐行谓词 / join / 嵌套值）时再由
+# 调用方 table-from-frame 全量兜底。
+#
+# Frame 是 Duckula 的类，而 Duckula 是可选依赖：这里只按 WHAT 名字判断，
+# 不引入编译期类型依赖，也不 require（调用 frame-head 时 Frame 已经在手，
+# 说明 Duckula 一定已加载）。
+our sub frame-value($x --> Bool) is export {
+    $x.defined && $x.WHAT.^name eq 'Duckula::Frame';
+}
+
+# 列 => Table 类型口径（int/num/str/bool/datetime/list/map）。
+our sub frame-kinds($df --> Hash) is export {
+    my %kinds;
+    for $df.names.List -> $n {
+        %kinds{$n.Str} = duck-type(($df.dtypes{$n} // '').Str);
+    }
+    %kinds;
+}
+
+# 下推取行：只 select 需要的列，可加 limit / offset。
+#   frame-head($df, :limit(5000), :cols<k n>) → Table
+# :limit <= 0 表示不限；:offset > 0 时补一个最大 limit（DuckDB 的 OFFSET
+# 不能单独出现）。:cols 收单个值或列表（`:cols<a>` 在 Raku 里是 Str）。
+our sub frame-head($df, Int :$limit = 0, Int :$offset = 0,
+                   :$cols --> Rakuish::Data::Table) is export {
+    my @given = $cols.defined
+        ?? ($cols ~~ Positional ?? $cols.List !! ($cols.Str,))
+        !! ();
+    my @names = @given.elems
+        ?? @given.map(*.Str).List
+        !! $df.names.List.map(*.Str).List;
+    my Str $sel = @names.elems
+        ?? @names.map({ quote-ident($_) }).join(', ')
+        !! '*';
+    my Str $sql = 'select ' ~ $sel ~ ' from self';
+    if $offset > 0 {
+        my Int $lim = $limit > 0 ?? $limit !! 9_223_372_036_854_775_807;
+        $sql ~= ' limit ' ~ $lim ~ ' offset ' ~ $offset;
+    }
+    elsif $limit > 0 {
+        $sql ~= ' limit ' ~ $limit;
+    }
+    table-from-frame($df.sql($sql));
+}
+
+# SQL 聚合版 describe：与 Table.describe 输出同一组列
+# （name/type/nullable/non_null/distinct/total/sample），但计数与去重都在
+# DuckDB 里做 —— 300k 行不必逐值搬回 Raku。sample 取前 N 个去重值。
+# 嵌套列（list/map）先 cast 成 varchar 再 distinct / 取样，避免类型比较。
+our sub frame-describe($df, Int :$sample = 3 --> Rakuish::Data::Table) is export {
+    my Int $n = ($sample max 0) min 20;
+    my %kinds = frame-kinds($df);
+    my @names = $df.names.List.map(*.Str).List;
+    my @rows;
+    for @names -> Str $name {
+        my Str $q = quote-ident($name);
+        my Str $v = 'cast(' ~ $q ~ ' as varchar)';
+        my $agg = $df.sql('select count(*) as total, count(' ~ $q ~ ') as non_null, '
+                          ~ 'count(distinct ' ~ $v ~ ') as n_distinct from self');
+        my $arow = table-from-frame($agg).rows.List.head // {};
+        my Int $total    = ($arow<total>      // 0).Int;
+        my Int $non-null = ($arow<non_null>   // 0).Int;
+        my Int $distinct = ($arow<n_distinct> // 0).Int;
+        my Str $sample-str = '';
+        if $n > 0 && $distinct > 0 {
+            my $sm = $df.sql('select distinct ' ~ $v ~ ' as v from self where '
+                             ~ $q ~ ' is not null limit ' ~ $n);
+            my @vals = table-from-frame($sm).rows.List
+                .map({ $_<v> }).grep(*.defined).map(*.Str).List;
+            $sample-str = @vals.join(' | ');
+        }
+        @rows.push({
+            name     => $name,
+            type     => (%kinds{$name} // 'any'),
+            nullable => $non-null < $total,
+            non_null => $non-null,
+            distinct => $distinct,
+            total    => $total,
+            sample   => $sample-str,
+        });
+    }
+    Rakuish::Data::Table.from-rows(@rows,
+        :columns<name type nullable non_null distinct total sample>);
+}
+
 # ── 主入口：多张表一起跑一段 SQL ────────────────────────────────────
 # %tables 是 名字 => Table；SQL 里就当它们是这个会话里的普通表，可以 join。
 #   query({ a => $t1, b => $t2 }, 'select ... from a join b using (k)')

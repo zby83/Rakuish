@@ -97,6 +97,35 @@ multi method from(Positional $list --> Rakuish::Data::Stream) {
              :rows-known(@rows.elems), :hash-rows);
 }
 
+# 1.14.0：Duckula::Frame 是惰性来源 —— 按 limit/offset 分批下推，每批
+# 在 DuckDB 里取好再物化成行 Hash。不整表搬回 Raku，内存只与单批大小相关。
+# 列元数据来自 Frame.names；Frame 可重复查询，所以 :repeatable 保持 True。
+method from-frame($frame, Int :$batch = 10_000 --> Rakuish::Data::Stream) {
+    require Rakuish::Data::Duck;
+    my Int $n = $batch max 1;
+    my @names = $frame.names.List.map(*.Str).List;
+    self.new(
+        :make(-> {
+            gather {
+                my Int $off = 0;
+                loop {
+                    my $t = Rakuish::Data::Duck::frame-head(
+                        $frame, :limit($n), :offset($off));
+                    my @rows = $t.rows.List;
+                    last unless @rows.elems;
+                    for @rows -> %r { take %r }
+                    last if @rows.elems < $n;
+                    $off += $n;
+                }
+            }
+        }),
+        :source("frame({@names.join(',')})"),
+        :repeatable,
+        :columns(@names),
+        :hash-rows,
+    );
+}
+
 multi method from(IO::Path $p, Str :$format = 'lines',
                   Regex :$pattern, :@names, :%csv-options
                   --> Rakuish::Data::Stream) {

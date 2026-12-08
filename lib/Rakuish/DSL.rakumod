@@ -105,6 +105,10 @@ our sub stream($x, Str :$format = '', Regex :$pattern, :@names,
         return Rakuish::Data::Stream.from($x, :$format, :$pattern,
                                           :@names, :%csv-options);
     }
+    # 1.14.0：Duckula::Frame 按 limit/offset 分批下推，不整表物化。
+    require Rakuish::Data::Duck;
+    return Rakuish::Data::Stream.from-frame($x)
+        if Rakuish::Data::Duck::frame-value($x);
     Rakuish::Data::Stream.from($x);
 }
 our sub save-data($path, $value, Bool :$pretty = True,
@@ -140,6 +144,10 @@ our sub sql($source, Str $query, Str :$name = 't') is export {
 # 表名形态明确报错，不静默返回空表。
 our sub describe($value, Int :$sample = 3) is export {
     return $value.describe(:$sample) if $value ~~ Rakuish::Data::Table;
+    # 1.14.0：Duckula::Frame 走 SQL 聚合，不为大表逐值搬回 Raku。
+    require Rakuish::Data::Duck;
+    return Rakuish::Data::Duck::frame-describe($value, :$sample)
+        if Rakuish::Data::Duck::frame-value($value);
     if $value ~~ Str {
         my $sess = try { $*RAKUISH-SESSION };
         my $engine = $sess.defined ?? (try { $sess.engine }) !! Nil;
@@ -149,7 +157,7 @@ our sub describe($value, Int :$sample = 3) is export {
         return $engine.describe($value.Str, :$sample);
     }
     X::Rakuish::Unsupported.new(
-        :detail('describe 只接受 Table 值，或已注册 Engine 的表名')
+        :detail('describe 只接受 Table / Duckula Frame 值，或已注册 Engine 的表名')
     ).throw;
 }
 

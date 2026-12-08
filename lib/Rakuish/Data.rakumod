@@ -507,11 +507,29 @@ our sub open-data(Rakuish::Sys $sys, Str $path, Bool :$raw = False,
     }
 }
 
-our sub save-data(Rakuish::Sys $sys, Str $path, $value,
+# 1.14.0：统一的「消费值 → Table」入口。
+#   · Table 原样返回；
+#   · Duckula::Frame 全量物化（写盘 / 序列化给 Python 这类场景拿不下下推）；
+#   · 其余按行构造（与历史上 `Table.from-rows($value)` 一致）。
+# Frame 只按 WHAT 名字判断，Duckula 仍是可选依赖，未装时这段不会触发。
+our sub to-table($x --> Rakuish::Data::Table) is export {
+    return $x if $x ~~ Rakuish::Data::Table;
+    if $x.defined && $x.WHAT.^name eq 'Duckula::Frame' {
+        require Rakuish::Data::Duck;
+        return Rakuish::Data::Duck::table-from-frame($x);
+    }
+    Rakuish::Data::Table.from-rows($x);
+}
+
+our sub save-data(Rakuish::Sys $sys, Str $path, $value is copy,
                   Bool :$pretty = True,
                   Bool :$allow-external = False,
                   Int :$batch-size,
                   :%csv-options = {}) is export {
+    # 1.14.0：Duckula::Frame 是一等输入。写盘需要具体值，先全量物化成 Table，
+    # 后面 parquet / arrow / json / csv 各分支就都只有一条路。
+    $value = to-table($value)
+        if $value.defined && $value.WHAT.^name eq 'Duckula::Frame';
     my Str $ext = $path.IO.extension.lc;
     X::Rakuish::Unsupported.new(
         :detail('CSV 方言选项只在 .csv 且显式 :allow-external 时可用')

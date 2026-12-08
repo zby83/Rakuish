@@ -31,6 +31,7 @@ use Rakuish::Chart::Plotext;
 use Rakuish::Chart::QuickCharts;   # 1.13.0：bar / hist 的终端柱状图（V-405）
 
 use Rakuish::Data::Table;
+need Rakuish::Data::Duck;   # 1.14.0：Frame 下推助手（纯 Raku，不引入 Duckula 编译依赖）
 
 my constant C-BAR      = '#4e79a7';
 my constant C-LINE     = '#2f6f9f';
@@ -538,6 +539,57 @@ my sub series-from-hash(%h, Str $type, Str $x, Str $y, Int $cap --> Hash) {
       xcol => '', ycol => 'value', 'numeric-x' => False, skipped => $skipped);
 }
 
+# 1.14.0：Duckula::Frame 的下推路径。只取 x / y 需要的两列 + LIMIT，
+# 数值探测仍在 Raku 侧做（DuckDB 的 VARCHAR 里也可能有数字，不能只看 dtype）。
+# 没有严格数值列时退回前 5,000 行按值探测，规则与 Table 完全一致。
+my constant FRAME-SERIES-CAP = 50_000;
+
+my sub kind-numeric(Str $k --> Bool) { $k eq 'int' || $k eq 'num' }
+
+my sub series-from-frame($df, Str $type, Str $xin, Str $yin, Int $cap --> Hash) {
+    my %kinds = Rakuish::Data::Duck::frame-kinds($df);
+    my @cols = $df.names.List.map(*.Str).List;
+    return series-fail('空表：没有列') unless @cols.elems;
+
+    my Int $limit = $cap > 0 ?? $cap !! FRAME-SERIES-CAP;
+
+    if $yin.chars && !($yin (elem) @cols) {
+        return series-fail("未知列: {$yin}（可用: {@cols.join(', ')}）");
+    }
+    if $xin.chars && !($xin (elem) @cols) {
+        return series-fail("未知列: {$xin}（可用: {@cols.join(', ')}）");
+    }
+
+    my @strict = @cols.grep({ kind-numeric(%kinds{$_} // 'str') }).List;
+
+    # 没有严格数值列可下推：取前 5,000 行，交给与 Table 完全相同的探测逻辑。
+    if !$yin.chars && !@strict.elems {
+        my Int $probe = $cap > 0 ?? $cap !! 5_000;
+        my $slice = Rakuish::Data::Duck::frame-head($df, :limit($probe));
+        return series-from-rows($slice.columns.List, $slice.rows.List,
+                                $type, $xin, $yin, 0);
+    }
+
+    my Str $y = $yin.chars ?? $yin !! @strict[0];
+
+    my Str $x = $xin;
+    if !$x.chars {
+        my @cand;
+        if $type eq 'scatter' {
+            @cand = @cols.grep({ $_ ne $y && kind-numeric(%kinds{$_} // 'str') }).List;
+        }
+        unless @cand.elems {
+            @cand = @cols.grep({ $_ ne $y && !kind-numeric(%kinds{$_} // 'str') }).List;
+        }
+        $x = @cand.elems ?? @cand[0] !! '';
+    }
+
+    my @sel = $y;
+    @sel.push($x) if $x.chars && $x ne $y;
+    my $t = Rakuish::Data::Duck::frame-head($df, :limit($limit), :cols(@sel));
+    series-from-rows($t.columns.List, $t.rows.List, $type, $x, $y, 0);
+}
+
 # 把任意受支持的内存值归一化成 xs / ys / 轴名 / 跳过数。
 my sub chart-series($data, Str $type, Str $x, Str $y, Int $limit --> Hash) {
     my Str $t = $type.lc.trim;
@@ -546,6 +598,9 @@ my sub chart-series($data, Str $type, Str $x, Str $y, Int $limit --> Hash) {
     }
     my Int $cap = $limit > 0 ?? $limit !! 0;
 
+    if Rakuish::Data::Duck::frame-value($data) {
+        return series-from-frame($data, $t, $x, $y, $cap);
+    }
     if $data ~~ Rakuish::Data::Table {
         return series-fail('空表：没有列') unless $data.columns.elems;
         return series-from-rows($data.columns.List, $data.rows.List, $t, $x, $y, $cap);
@@ -556,7 +611,7 @@ my sub chart-series($data, Str $type, Str $x, Str $y, Int $limit --> Hash) {
     if $data ~~ Positional {
         return series-from-array($data.List, $t, $x, $y, $cap);
     }
-    series-fail('chart 只支持 Table、Hash、数组；收到的是 ' ~ $data.^name);
+    series-fail('chart 只支持 Table、Duckula Frame、Hash、数组；收到的是 ' ~ $data.^name);
 }
 
 # 默认输出：会话 cwd 下的 .rakuish-charts/，文件名带时间戳 + pid + token。

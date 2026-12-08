@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.13.6）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.14.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -4073,7 +4073,7 @@ DataFrame。`where` / `select` / `join` / `sort-by` / `limit` / `offset` /
 | 显示 / 导出（CSV / Arrow / Markdown） | Rakuish | `Table.render` / `Display` |
 | 类型系统（`types`、CSV 推断） | Rakuish | `lib/Rakuish/Data/Table.rakumod` |
 | SQL 类型 ↔ Rakuish 类型 | 过渡期两份 | `duck-type`（Rakuish）vs `dtype-from-sql`（Duckula） |
-| `Frame` 的生命周期 | Duckula | 只在 `table-from-frame` 内部出现，绝不出现在返回值 |
+| `Frame` 的生命周期 | Duckula | 只作为**输入**出现（1.14.0 起的消费端一等输入）；Rakuish 绝不返回 `Frame` |
 
 **冻结清单**：`Table` 不再新增 `group-by` / `having` / `window` / `pivot` /
 `rolling`。新增这些名字的需求一律回答「用 `.sql`」。
@@ -4118,8 +4118,9 @@ hint 时 `message` 与 0.154.1 逐字相同** —— 日志、单行状态栏、
 | `Table.describe`（也 `describe($t)`） | `name type nullable non_null distinct total sample` |
 | Duckula `Frame.describe`（SQL `SUMMARIZE`） | `column_name column_type min max approx_unique avg std q25 q50 q75 count null_percentage` |
 
-它们是**两种对象的同名方法**。Rakuish 从不把 `Frame` 交给用户（`table-from-frame`
-是唯一出口，返回 `Table`），所以用户在 Rakuish 里只会看到第一种。
+它们是**两种对象的同名方法**。Rakuish 从不把 `Frame` 作为**返回值**（`table-from-frame`
+是唯一物化出口，返回 `Table`）；1.14.0 起 `Frame` 是消费端的**一等输入**，
+`describe($frame)` 也返回第一种 schema（内部 `frame-describe`，用 SQL 聚合算同一组列）。
 
 `Table.describe` **不改名**（ADR-0069 §3.4 记录了这条建议的自我推翻）：它是跨层
 契约 —— `DSL.describe`（`lib/Rakuish/DSL.rakumod:140`）、`Engine` 角色的
@@ -4170,7 +4171,8 @@ our constant ENGINE-DB-VERSION   = v1.3.1;    # Engine 直连路径的地板
   列式 Table；合并 = Duckula 变必选）。
 - 统一 `join` 默认值（`Table` 是 `left`、SQL 是 `inner`）：改默认会静默改变既有
   脚本结果，保留差异并在使用时显式传 `:how`。
-- 把 `Frame` 交给用户（会把 Duckula 类型漏进 `store` / `snapshot` / `cells`）。
+- 把 `Frame` 作为**返回值**（会把 Duckula 类型漏进 `store` / `snapshot` / `cells`）。
+  作为**输入**接受 `Frame` 不在冻结之列（见 §3.89.9）。
 
 ### 3.89.8 上游回音（0.155.2）
 
@@ -4187,6 +4189,24 @@ ADR-0069 给 Duckula 的五件契约在上游 v0.54.0 全部回应（Duckula 侧
 
 三处不一致按 ADR 保持各自默认：`join` 默认值（`Table` 是 `left`、SQL 是 `inner`）、
 `describe` 的两套 schema、两个 DuckDB 适配层。
+
+### 3.89.9 `Frame` 是一等消费输入（1.14.0）
+
+`Table` 仍是 eager 值类型；惰性没有塞进 `Table`。`Duckula::Frame` 不要求用户先转成
+`Table` 才能用 —— 消费端直接接受，**能下推就下推**，拿不下再 `table-from-frame`
+全量兜底：
+
+| 入口 | 下推 | 兜底 |
+|---|---|---|
+| `chart` / `chart-run` / `chart-text-run` | 按 dtype 选 x / y，只 `SELECT` 需要的列 + `LIMIT`（显式 `:limit` 优先，默认上限 50,000 行） | 没有严格数值列时取前 5,000 行按值探测 |
+| `describe($frame)` | SQL 聚合（`count(*)` / `count(col)` / `count(distinct cast(col as varchar))`）+ 前 N 个去重值 | — |
+| `stream($frame)` | `LIMIT/OFFSET` 分批（默认 10,000 行 / 批） | — |
+| `Display` | 前 `:max-rows` 行（默认 200） | 到达上限标 `truncated` |
+| `save-data` / `py-put-table` | —（写盘 / 序列化给 Python 拿不下下推） | 全量 `table-from-frame` |
+| `to-table($x)` | — | `Table` 原样 / `Frame` 物化 / 其余按行构造 |
+
+`Frame` 只作为**输入**；Rakuish 仍不返回 `Frame`。识别用 `frame-value`（按 WHAT
+名字判断，不引入编译期 Duckula 依赖），Duckula 仍是可选依赖。
 
 ## 3.90 混合格声明 / 字符串路径 / 可调用显示（V-364，0.156.0 / ADR-0070）
 

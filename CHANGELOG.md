@@ -12,6 +12,44 @@
 > 只保留 `git tag` 与 `git log`，不在此重复誊写——它们由 0.123.0 之前的
 > `docs/AUDIT-FIXES-*.md` 与 `docs/ROADMAP-2026-11-11.md` 覆盖。
 
+## 1.14.0 — 2026-12-08
+
+Duckula `Frame` 成为 Rakuish 消费端的一等输入：能 SQL 下推就下推，拿不下再全量兜底。
+
+### 新增
+
+- `Rakuish::Data.to-table($x)`：统一的「消费值 → Table」入口。`Table` 原样
+  返回，`Duckula::Frame` 经 `table-from-frame` 全量物化，其余按行构造。
+- `chart` / `chart-run` / `chart-text-run` 接受 `Duckula::Frame`：按 dtype
+  选 x / y，只 `SELECT` 需要的列并下推 `LIMIT`（显式 `:limit` 优先，否则
+  安全上限 50,000 行）；没有严格数值列时退回前 5,000 行按值探测，规则与
+  `Table` 完全一致。
+- `describe($frame)` 走 SQL 聚合（`count(*)` / `count(col)` /
+  `count(distinct cast(col as varchar))` + 前 N 个去重值），输出与
+  `Table.describe` 相同的 `name type nullable non_null distinct total sample`，
+  不再把大表逐值搬回 Raku。
+- `stream($frame)` / `Stream.from-frame($frame, :batch(10_000))`：按
+  `LIMIT/OFFSET` 分批查询，内存只与单批大小相关。
+- `Display` 的 notebook MIME 档（text / markdown / html / json）接受
+  `Frame`：只取前 `:max-rows` 行（默认 200），`meta<frame>` 标记来源，
+  到达上限标 `truncated`。
+- `save-data($path, $frame)` 与 `py-put-table($name, $frame)` 先全量
+  `table-from-frame` 再走原路径（写盘 / 传 Python 拿不下下推）。
+
+### 变更
+
+- `Table` 仍是 eager 值类型；惰性没有塞进 `Table`。`Frame` 只作为**输入**
+  出现，Rakuish 不把 `Frame` 作为返回值。
+- `chart` 的类型错误文案补上 `Duckula Frame`；`describe` 的类型错误文案
+  补上 `Frame`。
+
+### 测试
+
+- 新增 `t/110-frame-interop.t`：Duck 助手（识别 / dtype / limit+offset /
+  聚合 describe）、chart 下推与 VARCHAR 兜底、DSL describe / stream、
+  `to-table` / `save-data`、Display MIME、`py-put-table`（Python 缺失跳过）。
+- 全套件 `prove6 -Ilib t`：106 个文件 / 5,497 条断言 / PASS（Windows）。
+
 ## 1.13.6 — 2026-12-08
 
 SQL 桥热路径去冗余 + DuckDB 首用预热。

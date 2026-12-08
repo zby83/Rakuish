@@ -295,6 +295,26 @@ our sub bundle-from(Result $r, Int :$max-rows = 200, :%seed --> Bundle) is expor
     # 一套排版，不因为「管道」多出第二种表格。
     $v = $v.table if $v ~~ Rakuish::Data::Stream;
 
+    # ③-0 1.14.0：Duckula::Frame 一等展示输入 —— 只取前 N 行（SQL LIMIT），
+    # 再完全复用 Table 的三种格式，不为 Frame 写第二套排版。行数就是取到的
+    # 那一批（不额外 count(*)）；到达上限即标 truncated（与惰性容器同一约定）。
+    if $v.defined && $v.WHAT.^name eq 'Duckula::Frame' {
+        require Rakuish::Data::Duck;
+        my Int $cap = $max-rows > 0 ?? $max-rows !! 200;
+        my $t = Rakuish::Data::Duck::frame-head($v, :limit($cap));
+        my Int $rows = $t.elems;
+        my %m = %meta, kind => 'table', :$rows,
+                columns => $t.columns.List, frame => True;
+        %m<truncated> = True if $rows >= $cap;
+        return Bundle.new(
+            :text($t.to-text(:$max-rows)),
+            :markdown($t.to-markdown(:$max-rows)),
+            :html($t.to-html(:$max-rows)),
+            :json($t.rows.Array),
+            :meta(%m),
+        );
+    }
+
     # ── 0.125.0 / §4.9c：Seq / Range / Iter 容器先限元素数再分发 ──
     # `ls('t').head(3)` 返回 Seq，之前掉不进 Positional 分支直接兜底。
     # 现在显式识别惰性容器，先取 up-to-N 个元素再做类型分派。
