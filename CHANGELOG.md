@@ -12,6 +12,41 @@
 > 只保留 `git tag` 与 `git log`，不在此重复誊写——它们由 0.123.0 之前的
 > `docs/AUDIT-FIXES-*.md` 与 `docs/ROADMAP-2026-11-11.md` 覆盖。
 
+## 1.16.0 — 2026-12-09
+
+单步调试模式：`debug <脚本>` 把脚本交给 MoarVM 调试服务器，在**独立进程**
+里断点 / 单步执行；主进程与 `Rakuish::Eval::Server` 一行不改，调试期间引擎
+只是空闲。（V-407 / [ADR-0081](docs/ADR-0081-debugger.md) / 设计稿
+[`docs/DESIGN-DEBUGGER.md`](docs/DESIGN-DEBUGGER.md)）
+
+### 新增
+
+- `debug <脚本> [参数…]`：启动 `raku --debug-port --debug-suspend`，进入
+  阻塞式调试会话。命令面：`s/n/f/c`（单步进入 / 跳过 / 返回 / 继续）、
+  `b/d/bl`（断点）、`p/l`（当前帧词法变量）、`bt`（调用栈）、`ls`（源码窗口）、
+  `threads`、`h/q`。空行重复上一条命令，EOF 等价 `q`。
+- 新增 5 个模块：`Rakuish::Debug::Protocol`（协议客户端）、
+  `Rakuish::Debug::Session`（编排 / 状态机 / 断点表）、
+  `Rakuish::Debug::Frontend`（前端 role）、`Rakuish::Debug::Frontend::Plain`
+  （stdin/stdout 参考实现）、`Rakuish::REPL::Session::Debug`（`!cmd-debug`）。
+- 协议层复用可选运行时依赖 `MoarVM::Remote`（`require` 加载，**不进**
+  `depends`）：缺失时 `debug` 报「不可用」并提示 `zef install MoarVM::Remote`，
+  不影响其它命令。
+
+### 变更
+
+- `debug` 从 `tb` 的别名升格为独立命令；`tb` 只保留 `backtrace` 一个别名。
+  **`debug` 裸用仍等价 `tb`**（回放上一格失败），只是提示要单步调试请给脚本路径。
+- 调试会话不占 `Out[n]` / history（`!mark-recorded` 回滚记账）；引擎 / notebook
+  模式（`input-handler` 已注入）直接拒绝启动。
+
+### 文档
+
+- 新增 [`docs/ADR-0081-debugger.md`](docs/ADR-0081-debugger.md) 与设计稿
+  [`docs/DESIGN-DEBUGGER.md`](docs/DESIGN-DEBUGGER.md)。
+- `t/112-debugger.t` 覆盖命令面与错误文案；live 冒烟由 `RAKUISH_DEBUG_LIVE=1`
+  门控、缺 `MoarVM::Remote` 时 skip。
+
 ## 1.15.0 — 2026-12-08
 
 网络输入源：`http(s)://` 可以当作数据输入交给 `open-data` / `stream` / `open`。

@@ -7,6 +7,7 @@ use Rakuish::REPL::Session::Replay;      # 0.150.0：recall / source / paste（A
 use Rakuish::Py;                          # 0.160.0：`py` 命令 / Python 常驻 worker（ADR-0073 / ADR-0075）
 use Rakuish::REPL::Session::Completion;  # 0.151.0：补全层（ADR-0065 / V-355）
 use Rakuish::REPL::Session::Exec;        # 0.152.0：`!` 命令行分发（ADR-0066 / V-356）
+use Rakuish::REPL::Session::Debug;       # 1.16.0：`debug <脚本>` 单步调试（ADR-0081）
 
 unit class Rakuish::REPL::Session does Rakuish::REPL::Session::Commands
                                   does Rakuish::REPL::Session::Config
@@ -15,7 +16,8 @@ unit class Rakuish::REPL::Session does Rakuish::REPL::Session::Commands
                                   does Rakuish::REPL::Session::Cells
                                   does Rakuish::REPL::Session::Replay
                                   does Rakuish::REPL::Session::Completion
-                                  does Rakuish::REPL::Session::Exec;
+                                  does Rakuish::REPL::Session::Exec
+                                  does Rakuish::REPL::Session::Debug;
 
 # Rakuish::REPL::Session —— API v3 的会话与求值器（ADR-0001 §2.3 / 设计 §5）。
 #
@@ -1620,7 +1622,7 @@ method !finish(Str $line, Result $r --> Nil) {
 #   mode   'exact'     只认整行就是 name（history / whos / tb 及别名）；
 #          'argv'      认 name 本身，也认 name 后跟空白再跟参数；
 #          'only-argv' 只认 name 后跟参数（裸写名字保持老行为：落回 Raku / Shell）。
-#   alias  额外的精确别名（目前只有 tb 的 debug / backtrace）。
+#   alias  额外的精确别名（目前只有 tb 的 backtrace）。
 #   arg    交给处理方法的实参：
 #            'raw'   整行（trim-leading 之后，保留行尾空白）
 #            'trim'  去掉首尾空白（errors / recall / paste / store 的历史口径）
@@ -1633,7 +1635,8 @@ my constant SESSION-COMMANDS = (
     %( name => 'history',  mode => 'exact',     arg => 'none',  m => 'cmd-history' ),
     %( name => 'perf',     mode => 'argv',      arg => 'raw',   m => 'cmd-perf' ),
     %( name => 'tb',       mode => 'exact',     arg => 'raw',   m => 'cmd-tb',
-       alias => <debug backtrace> ),
+       alias => <backtrace> ),
+    %( name => 'debug',    mode => 'argv',      arg => 'raw',   m => 'cmd-debug' ),
     %( name => 'errors',   mode => 'argv',      arg => 'trim',  m => 'cmd-errors' ),
     %( name => 'log',      mode => 'argv',      arg => 'raw',   m => 'cmd-log' ),
     %( name => 'audit',    mode => 'argv',      arg => 'raw',   m => 'cmd-audit' ),

@@ -947,8 +947,8 @@ method usage(Str $cmd --> Str) {
         when 'describe' { "用法: describe [表名]\n  返回结构化 Table（name/type/nullable/non_null/distinct/total/sample）\n  无参数摘要上一格 Table；有参数需先 open-db(...)" }
         when 'perf' { "用法: perf [N]\n  显示最近 N 格耗时（默认 10，上限 200）与平均/最慢；耗时由 prompt 同源数据记录" }
         when 'tb' { "用法: tb\n  回放上一格异常的异常族 / 消息 / backtrace（含源码行）\n  repl.bt=False 关闭记录，repl.trace=True 出错时自动打印" }
-        when 'debug' { "用法: debug\n  同 tb（IPython 的 %debug 层次）：回放上一格失败位置\n  只回放不进入帧内求值 —— Raku 的 EVAL 没有可持久化的调试帧" }
-        when 'backtrace' { "用法: backtrace\n  tb 的长名字；三个名字走同一个实现" }
+        when 'debug' { "用法: debug [脚本 [参数…]]\n  不带参数：同 tb，回放上一格失败位置（IPython 的 %debug 层次）\n  带脚本： 启动单步调试器（rakuish debug app.raku），在调试会话里用\n           b/s/n/f/c/p/l/bt 等命令；详见 docs/DESIGN-DEBUGGER.md" }
+        when 'backtrace' { "用法: backtrace\n  tb 的长名字；两个名字走同一个实现" }
         when 'help' { "用法: help [命令|unicode [名字]]\n  不带参数列出全部内置命令；带命令显示该命令帮助\n  help unicode 按分类列出 Ctrl-X 符号码表；help unicode <名字> 查单个符号" }
         when 'doc' { "用法: doc <命令名|Raku 名字>（也可直接写 `名字?`）\n  命令名显示 usage()；Raku 名字显示类型/WHY/签名/方法（零 EVAL，看不到跨格 my/our）\n  `\$x?` 显示该变量的类型与值摘要" }
         when 'pushd' { "用法: pushd 目录\n  把当前目录压栈后切换；popd 返回" }

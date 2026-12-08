@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.15.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.16.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -4290,8 +4290,15 @@ provides 不变（55），ADR 计数 69 → 70。
 | `Session/Completion.rakumod` | 263 | 5 | 0.151.0（V-355） |
 | `Session/Cells.rakumod` | 182 | 4 | 0.149.0（V-353） |
 | `Session/Commands.rakumod` | 49 | 1 | 0.146.0（V-350） |
+| `Session/Debug.rakumod` | 80 | 1 | 1.16.0（V-407，非拆分） |
 
 累计 4,304 → 2,425（−44%），2,259 行在八个 role 里。**本版起停止继续拆分。**
+
+> **1.16.0（V-407 / ADR-0081）**：新增第九个 role `Session/Debug.rakumod`（1 个方法），
+> 作为 `debug` 命令的入口。它**不是** Session 拆分 —— Session 一行没搬走（2,425 → 2,598，
+> 增量是 `use` / `does` 与命令表一行），而且调试会话跑在独立 debuggee 进程里。
+> 它按 §3.91.2 第 ② 条的流程走了 ADR-0081 + §3.114 + `t/95` 守卫；
+> 冻结对求值核心与渲染段的约束不变。
 
 ### 3.91.2 再拆的四条判据（同时满足才动）
 
@@ -4332,11 +4339,13 @@ provides 不变（55），ADR 计数 69 → 70。
 
 ### 3.91.5 结构不变量
 
-- `t/95-split-freeze.t` 55 条：八个 role 文件就是这八个（名字与顺序）、Session 的 `does` 列表长度、
-  求值核心五个方法留在 Session 且不在任何 role、`render` 同理、role 不读会话私有状态
-  （排除注释与 `$!.message`；`Commands` 的三个自有属性例外）、role 自带 `use`、
-  规模上下界（2,200 < 行数 < 2,500）、ADR-0071 与本章节存在。
+- `t/95-split-freeze.t`（结构守卫）：九个 role 文件就是这九个（名字与顺序，`Debug` 由
+  ADR-0081 引入）、Session 的 `does` 列表长度、求值核心五个方法留在 Session 且不在任何 role、
+  `render` 同理、role 不读会话私有状态（排除注释与 `$!.message`；`Commands` 的三个自有属性例外）、
+  role 自带 `use`、规模上下界（2,200 < 行数 < 2,600）、ADR-0071 与本章节存在。
 - 既有 `t/84`–`t/94` 的守卫全部保留：新增 role 文件会让 `t/95` 与 ADR 计数同时红。
+- 1.16.0 的第九个 role 与既有三条判据的关系：`Debug` 走的是命令入口（单方法）、
+  自带 `use`、零会话私有状态读取、有专属测试 `t/112`，且不改变 Session 的搬移边界。
 
 ### 3.91.6 本版不做
 
@@ -5157,6 +5166,31 @@ V-279（已按本节改写），这里记录设计与边界：
   的值（大小写不敏感）在异常消息与审计 `detail` 中替换为 `***`。
 - 测试：`t/111-net-input.t`（本地 HTTP 服务覆盖读入、失败、超时、超限、
   白名单、私有地址、重定向、临时文件清理与打码）。
+
+## 3.114 单步调试模式（V-407，1.16.0 / ADR-0081）
+
+**V-407**：`debug <脚本> [参数…]` 进入过程内单步调试，主进程与
+`Rakuish::Eval::Server` 不参与：
+
+- **独立 debuggee**：启动 `raku --debug-port=<port> --debug-suspend <脚本>`，
+  在独立进程里执行；调试期间引擎只是空闲，不向它发任何请求。
+- **裸用兼容**：`debug` 不带参数仍等价 `tb`（回放上一格失败）；`tb` 只保留
+  `backtrace` 一个别名。
+- **命令面**：`s/n/f/c`、`b/d/bl`、`p/l`、`bt`、`ls`、`threads`、`h/q`；
+  空行重复上一条，EOF 等价 `q`。用 `Rakuish::Debug::Session` 状态机解释，
+  **不进** `SESSION-COMMANDS`。
+- **协议**：只连 `::1`（Windows 实测只绑定 IPv6 回环）；复用可选运行时依赖
+  `MoarVM::Remote`（`require` 加载，不进 `depends`），协议层只做带超时的
+  同步封装、事件归一化与错误翻译；每个请求独立超时，失败路径一律杀 debuggee。
+- **能力边界**：`p` 只按名字读词法变量，**不求值表达式**；原生 int/num/str
+  直接显示值，对象只显示类型 / 句柄（必要时 decontainerize）。`p $x + 1`
+  明确报「只支持变量名」。
+- **不注入会话状态**：debuggee 只看到脚本、`@*ARGS` 与 cwd；会话变量 /
+  `use` / 闭包不序列化过去。
+- **记账与隔离**：调试全程视为一条命令，结束回滚记账，不占 `Out[n]` /
+  history；引擎 / notebook 模式（`input-handler` 已注入）直接拒绝。
+- 测试：`t/112-debugger.t`（假协议离线覆盖命令面与错误文案）；live 冒烟由
+  `RAKUISH_DEBUG_LIVE=1` 门控，缺 `MoarVM::Remote` 时 skip。
 
 ## 4. Sys API（V-20x）
 

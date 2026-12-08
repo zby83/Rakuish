@@ -95,15 +95,20 @@ Replay 273 / Persistence 417 / Diagnostics 437。
 - role 自带 `use`（ADR-0063：Session 的 `use` 不泄漏进 role 编译单元）；
 - 规模上下界（同时防"命令表偷偷长回 if 链"和"空壳化"）。
 
-`t/95-split-freeze.t` 在此基础上加一条：**八个 role 文件就是这八个**，
+`t/95-split-freeze.t` 在此基础上加一条：**role 文件就是这几个**，
 新增 role 文件必须同时改 SPEC §3.91 与本文，否则测试红。
+
+1.16.0（ADR-0081）的 `Session/Debug.rakumod` 是这条规则的第一次援引：
+它不是 Session 拆分（Session 一行没搬走），而是 `debug` 命令的入口；
+ADR-0081 + SPEC §3.114 + `t/112` 同时落地，`t/95` 的名单随之扩到九个。
 
 ## 8. 不变量
 
 1. `Session.rakumod` 是唯一的状态所有者；role 只通过公开面或窄入口读写状态。
 2. 求值核心（`!eval-raku` / `!pure-decl` / `!scan-cell` / `!error-loc` / `!eval-line-body`）
    与渲染段留在 Session。
-3. 新增 role 文件需要一条 ADR + SPEC 章节 + 一条结构守卫，三者同时落地。
+3. 新增 role 文件需要一条 ADR + SPEC 章节 + 一条结构守卫，三者同时落地
+   （先例：ADR-0081 的 `Session/Debug.rakumod`，非拆分型入口角色）。
 4. 搬迁类改动必须是 byte-identical，行为变更另开版本。
 5. 接缝类回归（访问器同名、可调用属性、role 依赖、测试环境）出现一次，
    就把判据补进 `docs/DEVELOPMENT.md`，不只修当下的 bug。

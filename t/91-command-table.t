@@ -15,7 +15,7 @@ use Rakuish::REPL::Session;
 
 my IO::Path $root = 'lib/Rakuish/REPL'.IO;
 my IO::Path $sess = $root.add('Session.rakumod');
-my @role-names = <Commands Config Diagnostics Persistence Cells Replay Completion Exec>;
+my @role-names = <Commands Config Diagnostics Persistence Cells Replay Completion Exec Debug>;
 my @role-files = @role-names.map({ $root.add("Session/{$_}.rakumod") });
 
 my Str $sess-text = $sess.slurp.subst("\x[FEFF]", '');
@@ -46,10 +46,10 @@ my Str @modes   = @chunks.map({ field($_, 'mode') });
 my Str @args    = @chunks.map({ field($_, 'arg') });
 my Str @methods = @chunks.map({ field($_, 'm') });
 
-is @chunks.elems, 25, '命令表有 25 项（1.12.0 加了 snapshot）';
+is @chunks.elems, 26, '命令表有 26 项（1.16.0 加了 debug）';
 is @names.unique.elems, @names.elems, '命令表里没有重名（重名会让后一项永远不可达）';
 
-my Str @want = <history perf tb errors log audit hint plugin describe who whos rerun
+my Str @want = <history perf tb debug errors log audit hint plugin describe who whos rerun
                 recall source run paste store snapshot cells alias unalias config hook explore py>;
 is @names.join(' '), @want.join(' '), '表项的名字与顺序与旧 if 链完全一致（行为不变的前提）';
 
@@ -69,7 +69,7 @@ for @methods.kv -> $i, $m {
 # ── 3. 别名与固定实参这两处特例没被表压平 ───────────────────────────
 my Str $tb-chunk  = @chunks[@names.first('tb', :k)];
 my Str $whos-chunk = @chunks[@names.first('whos', :k)];
-like $tb-chunk, /'alias' \s* '=>' \s* '<debug backtrace>'/, 'tb 保留 debug / backtrace 两个精确别名';
+like $tb-chunk, /'alias' \s* '=>' \s* '<backtrace>'/, 'tb 只保留 backtrace 一个精确别名（debug 已升格为独立命令）';
 like $whos-chunk, /'const' \s* '=>' \s* \x27 'who -l' \x27/, 'whos 保留「就是 who -l」的固定实参';
 
 # ── 4. 分流器在，且只有一个 ─────────────────────────────────────────

@@ -6,8 +6,11 @@ use Rakuish::REPL::Session;
 #
 # 这里守的不是「文件越小越好」，而是三条会**悄悄退化**的东西：
 #   ① 求值核心与渲染段回到（或被搬出）Session —— 它们没有边界；
-#   ② 出现第九个 role 文件而没人更新 SPEC / ADR —— 冻结决定被绕过；
+#   ② 出现新的 role 文件而没人更新 SPEC / ADR —— 冻结决定被绕过；
 #   ③ role 里又开始读私有状态 —— 接缝重新变成隐式契约。
+#
+# 1.16.0（V-407 / ADR-0081）：第九个 role `Debug` 是调试子系统的命令入口，
+# 不是 Session 拆分（Session 一行没搬走）。它按上面第 ② 条走了 ADR + SPEC 流程。
 #
 # 测不了的部分（方法之间怎么调、搬完是否 byte-identical）属于审阅范围，
 # 0.156.0 起由 ADR-0071 §3 的四条判据把关，不是测试能自动判的。
@@ -31,15 +34,15 @@ my Int $sess-lines = $sess-text.lines.elems;
 cmp-ok $sess-lines, '<', 2_600, "Session 行数 {$sess-lines} 在冻结线以内（< 2,600）";
 cmp-ok $sess-lines, '>', 2_200, "Session 行数 {$sess-lines} 没有空壳化（> 2,200）";
 
-# ── 八个 role，不多不少 ───────────────────────────────────────────
+# ── 九个 role，不多不少 ───────────────────────────────────────────
 my @role-files = $role-dir.dir.grep({ .extension eq 'rakumod' }).sort(*.basename);
-is @role-files.elems, 8, 'Session/ 下正好 8 个 role 文件（第九个要先改 SPEC §3.91 与 ADR-0071）';
+is @role-files.elems, 9, 'Session/ 下正好 9 个 role 文件（第十个要先改 SPEC §3.91 与 ADR-0071）';
 
 my @expected = <
-    Cells Commands Completion Config Diagnostics Exec Persistence Replay
+    Cells Commands Completion Config Debug Diagnostics Exec Persistence Replay
 >;
 is-deeply @role-files.map(*.basename).List, @expected.map({ "{$_}.rakumod" }).List,
-    '八个 role 文件就是这八个（名字与顺序）';
+    '九个 role 文件就是这九个（名字与顺序）';
 
 my @role-texts;
 for @role-files -> $f {
@@ -48,12 +51,12 @@ for @role-files -> $f {
     ok $text.contains("unit role Rakuish::REPL::Session::{$f.basename.subst('.rakumod')};"),
         "{$f.basename} 声明为 role";
 }
-ok @role-texts.elems == 8, '八个 role 都可读';
+ok @role-texts.elems == 9, '九个 role 都可读';
 
 # ── Session 的 does 列表 ──────────────────────────────────────────
 my Str $does-block = $sess-text.lines.grep({ .contains('does Rakuish::REPL::Session::') }).join("\n");
-is $does-block.match(:g, /'does Rakuish::REPL::Session::' (\w+)/).elems, 8,
-    'Session 组合了 8 个 role（does 列表长度）';
+is $does-block.match(:g, /'does Rakuish::REPL::Session::' (\w+)/).elems, 9,
+    'Session 组合了 9 个 role（does 列表长度）';
 for @expected -> $r {
     ok $does-block.contains("does Rakuish::REPL::Session::{$r}"), "Session does {$r}";
 }
