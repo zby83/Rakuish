@@ -39,6 +39,7 @@ sub check-run(%r, Str $label) {
         ok %r<ok>, '数值数组：ok（QuickCharts）';
         is %r<renderer>, 'quickcharts', '数值数组：走 QuickCharts 柱状图';
         like %r<text>, /'█'/, '文本里有柱块';
+        like %r<text>, /'40' $/, '柱右侧带数值';
     }
     elsif $has-tp {
         ok %r<ok>, '数值数组：ok（Text::Plot 回落）';

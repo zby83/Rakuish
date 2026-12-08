@@ -107,7 +107,12 @@ our sub quickcharts-text(@ys, :@labels = (), Str :$type = 'bar',
     my Int $labw = @labs.elems
         ?? @labs.map({ fit-label($_).chars }).max
         !! 0;
-    my Int $barw = $width - ($labw > 0 ?? $labw + 1 !! 0);
+    # 每根柱右侧附数值（hist 为计数），单独留一列右对齐。
+    my @valstr = @bars.map({ fmt-num($_) }).List;
+    my Int $valw = @valstr.elems ?? @valstr.map(*.chars).max !! 0;
+    my Int $barw = $width
+        - ($labw > 0 ?? $labw + 1 !! 0)
+        - ($valw > 0 ?? $valw + 1 !! 0);
     $barw = 10 if $barw < 10;
 
     my $minv = min(0e0, @bars.min.Numeric);
@@ -129,7 +134,9 @@ QUICKCHARTS
     @out.push($title) if $title.chars;
     for @rows.kv -> $i, $row {
         my Str $lab = $i < @labs.elems ?? fit-label(@labs[$i]) !! '';
-        my Str $line = strip-ansi($row);
+        my Str $bar = strip-ansi($row).fmt("%-{$barw}s");
+        my Str $val = $i < @valstr.elems ?? @valstr[$i] !! '';
+        my Str $line = $bar ~ ' ' ~ $val.fmt("%{$valw}s");
         @out.push($labw > 0 ?? $lab.fmt("%-{$labw}s") ~ ' ' ~ $line !! $line);
     }
 

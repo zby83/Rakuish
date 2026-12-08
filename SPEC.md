@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.13.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.13.1）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -4965,7 +4965,8 @@ V-177 / V-178 一脉）。此前整份 `read()` 撞 1 MiB 上限直接报「读�
 - 渲染调 `Terminal::QuickCharts::hbar-chart`，`style` 显式给
   `max-width` / `max-height` / `bar-spacing => 0`：前者避免默认值去探测
   `tput`（Windows 无 `tput` 会喷噪声），后者让 1D 数据一值一行。
-  输出逐行剥 ANSI、左侧对齐标签，保证 dumb 是稳定纯文本。
+  输出逐行剥 ANSI、左侧对齐标签，每根柱右侧附数值（`hist` 为计数），
+  保证 dumb 是稳定纯文本。
 - 全零 / 全同值数据把 `max` 抬到 `min + 1`，避免 `hbar-chart` 的类型约束失败；
   `hist` 全同值只出一箱（零宽区间）。
 - `Terminal::QuickCharts` 是**运行期可选依赖**，不写进 `META6.json` 的
