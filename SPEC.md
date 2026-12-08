@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.16.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.17.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -4291,6 +4291,7 @@ provides 不变（55），ADR 计数 69 → 70。
 | `Session/Cells.rakumod` | 182 | 4 | 0.149.0（V-353） |
 | `Session/Commands.rakumod` | 49 | 1 | 0.146.0（V-350） |
 | `Session/Debug.rakumod` | 80 | 1 | 1.16.0（V-407，非拆分） |
+| `Session/GrammarDebug.rakumod` | 230 | 6 | 1.17.0（V-408，非拆分） |
 
 累计 4,304 → 2,425（−44%），2,259 行在八个 role 里。**本版起停止继续拆分。**
 
@@ -4299,6 +4300,12 @@ provides 不变（55），ADR 计数 69 → 70。
 > 增量是 `use` / `does` 与命令表一行），而且调试会话跑在独立 debuggee 进程里。
 > 它按 §3.91.2 第 ② 条的流程走了 ADR-0081 + §3.114 + `t/95` 守卫；
 > 冻结对求值核心与渲染段的约束不变。
+>
+> **1.17.0（V-408 / ADR-0082）**：新增第十个 role `Session/GrammarDebug.rakumod`
+> （230 行 / 6 个方法），作为 `gprof` / `gdebug` / `rxdebug` 三个命令的入口。
+> 同样**不是** Session 拆分（Session 只多了 `use` / `does` 与命令表三行，2,598 → 2,603）；
+> grammar / regex 调试全部跑在独立子进程，不复用单步调试内核。
+> 按 §3.91.2 第 ② 条走了 ADR-0082 + §3.115 + `t/113` 守卫。
 
 ### 3.91.2 再拆的四条判据（同时满足才动）
 
@@ -4339,13 +4346,16 @@ provides 不变（55），ADR 计数 69 → 70。
 
 ### 3.91.5 结构不变量
 
-- `t/95-split-freeze.t`（结构守卫）：九个 role 文件就是这九个（名字与顺序，`Debug` 由
-  ADR-0081 引入）、Session 的 `does` 列表长度、求值核心五个方法留在 Session 且不在任何 role、
+- `t/95-split-freeze.t`（结构守卫）：十个 role 文件就是这十个（名字与顺序，`Debug` 由
+  ADR-0081、`GrammarDebug` 由 ADR-0082 引入）、Session 的 `does` 列表长度、求值核心五个方法留在 Session 且不在任何 role、
   `render` 同理、role 不读会话私有状态（排除注释与 `$!.message`；`Commands` 的三个自有属性例外）、
-  role 自带 `use`、规模上下界（2,200 < 行数 < 2,600）、ADR-0071 与本章节存在。
+  role 自带 `use`、规模上下界（2,200 < 行数 < 2,650）、ADR-0071 与本章节存在。
 - 既有 `t/84`–`t/94` 的守卫全部保留：新增 role 文件会让 `t/95` 与 ADR 计数同时红。
 - 1.16.0 的第九个 role 与既有三条判据的关系：`Debug` 走的是命令入口（单方法）、
   自带 `use`、零会话私有状态读取、有专属测试 `t/112`，且不改变 Session 的搬移边界。
+- 1.17.0 的第十个 role `GrammarDebug`：230 行 / 6 个方法（3 个命令 + 3 个辅助），
+  自带 `use`、零会话私有状态读取、有专属测试 `t/113`；grammar / regex 调试全在
+  独立子进程，不复用单步调试内核，同样不改变 Session 的搬移边界。
 
 ### 3.91.6 本版不做
 
@@ -5191,6 +5201,33 @@ V-279（已按本节改写），这里记录设计与边界：
   history；引擎 / notebook 模式（`input-handler` 已注入）直接拒绝。
 - 测试：`t/112-debugger.t`（假协议离线覆盖命令面与错误文案）；live 冒烟由
   `RAKUISH_DEBUG_LIVE=1` 门控，缺 `MoarVM::Remote` 时 skip。
+
+## 3.115 grammar / regex 调试（V-408，1.17.0 / ADR-0082）
+
+**V-408**：三个顶层命令（`gprof` / `gdebug` / `rxdebug`），全部跑在**独立子进程**里，
+不复用 §3.114 的单步调试内核：
+
+- **`gprof <脚本> [参数…]`**：以 `-M Grammar::Profiler::Simple` 跑脚本，再由
+  `-M Rakuish::Debug::Grammar::ProfilerReport` 在其 `END` 里按 grammar / rule
+  打印 calls、累计耗时与占比。嵌套规则的累计值会重复计算，报告头已注明。
+- **`gdebug <脚本> [参数…]`**：以 `-M Grammar::Debugger` 跑脚本；父进程逐行转发
+  stdin（回车单步、`q` 退出），EOF 等价 `q`，子进程退出后回到会话。
+- **`rxdebug <正则> <文本>`**：在 `$*TMPDIR` 生成临时脚本（`use Grammar::Tracer`、
+  `token TOP { <pattern> }`、整段 `parse`），跑完打印 `MATCH: …` / `NO MATCH`；
+  临时文件在 `LEAVE` 里删除。
+- **模块探测**：父进程用 `$*REPO.resolve` 零副作用地判断模块是否存在；缺失时报
+  「先安装」并给 `zef install <模块>`，不加载 `Grammar::Profiler::Simple`
+  的 `EXPORTHOW` 污染 REPL 进程。
+- **cwd 传递**：Rakudo 2026.11 / Windows 实测 `Proc::Async` 的 `:cwd` 与 `:env`
+  都被忽略。改为临时注入 `%*ENV<RAKUISH_DEBUG_CWD>`（spawn 后立即删除），由
+  `-M Rakuish::Debug::Grammar::Chdir` 在脚本**主流程**（不是 `BEGIN`——预编译后
+  不重放）里 `chdir`。
+- **输出与记账**：子进程的 stdout / stderr 是纯文本，逐块直写当前 `$*OUT`
+  （不进 `Out[n]`、不经 Display）；整条命令在 `LEAVE` 里 `!mark-recorded`，
+  不占 history / cell。引擎 / notebook 模式（`input-handler` 已注入）直接拒绝。
+- 测试：`t/113-grammar-debug.t`（离线覆盖命令表派发、用法、参数校验、脚本不存在与
+  引擎模式拒绝）；live 冒烟由 `RAKUISH_GRAMMAR_LIVE=1` 门控，缺对应
+  `Grammar::*` 模块时逐项 skip。
 
 ## 4. Sys API（V-20x）
 

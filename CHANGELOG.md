@@ -12,6 +12,45 @@
 > 只保留 `git tag` 与 `git log`，不在此重复誊写——它们由 0.123.0 之前的
 > `docs/AUDIT-FIXES-*.md` 与 `docs/ROADMAP-2026-11-11.md` 覆盖。
 
+## 1.17.0 — 2026-12-09
+
+grammar / regex 调试：`gprof` / `gdebug` / `rxdebug` 三个顶层命令，全部跑在
+**独立子进程**里，不复用单步调试内核，主进程与执行引擎一行不改。
+（V-408 / [ADR-0082](docs/ADR-0082-grammar-debug.md) / 设计稿
+[`docs/DESIGN-DEBUGGER.md`](docs/DESIGN-DEBUGGER.md) §11）
+
+### 新增
+
+- `gprof <脚本> [参数…]`：以 `Grammar::Profiler::Simple` 跑脚本，结束时由
+  `Rakuish::Debug::Grammar::ProfilerReport` 按 grammar / rule 打印 calls、
+  累计耗时与占比（嵌套规则会重复计算，报告头已注明）。
+- `gdebug <脚本> [参数…]`：用 `Grammar::Debugger` 逐规则单步；父进程只把
+  stdin 逐行转发给子进程，回车单步，`q` / `quit` / EOF 退出。
+- `rxdebug <正则> <文本>`：生成临时脚本，用 `Grammar::Tracer` 看匹配轨迹，
+  整段匹配后输出 `MATCH: …` / `NO MATCH`，临时文件用完即删。
+- 新增 4 个模块：`Rakuish::Debug::Grammar::Runner`（子进程执行器）、
+  `Rakuish::Debug::Grammar::ProfilerReport`（规则耗时报告）、
+  `Rakuish::Debug::Grammar::Chdir`（mainline 切目录）、
+  `Rakuish::REPL::Session::GrammarDebug`（三个 `!cmd-*`）。
+
+### 变更
+
+- 命令表 26 → 29 项；新增第十个 Session role `GrammarDebug`（ADR-0082）。
+- 父进程用 `$*REPO.resolve` 零副作用探测 `Grammar::*`，不加载其
+  `EXPORTHOW`；缺失时只禁用对应命令并提示 `zef install`。
+- cwd 跟随会话 `cd`：绕过 Rakudo 2026.11 上 `Proc::Async` 忽略 `:cwd` / `:env`
+  的问题，改用环境变量 + 预载模块在脚本 mainline 里 `chdir`。
+- 三个命令都不占 `Out[n]` / history / cell；引擎 / notebook 模式直接拒绝。
+
+### 文档
+
+- 新增 [`docs/ADR-0082-grammar-debug.md`](docs/ADR-0082-grammar-debug.md)；
+  SPEC §3.91（第十个 role、行数上界 2,650）与新增 §3.115。
+- `t/113-grammar-debug.t` 覆盖命令面、用法、参数校验与引擎模式拒绝；
+  live 冒烟由 `RAKUISH_GRAMMAR_LIVE=1` 门控、缺模块时逐项 skip。
+- `t/90` / `t/91` / `t/95` 的 Session 行数上界同步抬到 2,650（Session 2,598 → 2,603）。
+- 全套件 109 个文件 / 5,629 条断言，Windows 全绿。
+
 ## 1.16.0 — 2026-12-09
 
 单步调试模式：`debug <脚本>` 把脚本交给 MoarVM 调试服务器，在**独立进程**

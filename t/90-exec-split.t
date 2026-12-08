@@ -68,10 +68,11 @@ ok $exec-text.contains('Nil'), '未命中的分支明确返回 Nil，不吞掉 R
 
 # ── 规模上下限：拆分后不该再长回去，也不能被截断 ─────────────────────
 my Int $sess-lines = $sess-text.lines.elems;
-# 上界随 `py` 命令抬过一次（0.160.0：+95 行，ADR-0075 §6）。这条断言的本意是
-# 「`!` 分发别长回来」，不是「Session 永远不许长」——所以随新增的命令面同步抬。
-cmp-ok $sess-lines, '<', 2600,
-       "Session 行数 {$sess-lines} 低于 2,600（不再把 `!` 分发长回来）";
+# 上界随命令面抬过两次（0.160.0 `py` +95 行，ADR-0075 §6；1.17.0 命令表三行
+# + role 接线）。这条断言的本意是「`!` 分发别长回来」，不是「Session 永远不许长」
+# —— 所以随新增的命令面同步抬。
+cmp-ok $sess-lines, '<', 2650,
+       "Session 行数 {$sess-lines} 低于 2,650（不再把 `!` 分发长回来）";
 cmp-ok $sess-lines, '>', 2200,
        "Session 行数 {$sess-lines} 仍大于 2,200（防空跑：文件没被截断）";
 

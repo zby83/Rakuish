@@ -1,10 +1,10 @@
-# ADR 决策索引（1.16.0）
+# ADR 决策索引（1.17.0）
 
-> **本文件是仓库内 81 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
+> **本文件是仓库内 82 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
 > 逐条理由看各 ADR 原文。资料库另有一篇《Rakuish 0.80.0 状态与决策索引》，
 > 它是外部分析文档，**不作为仓库真值源**。
 >
-> 更新：2026-12-09 · 版本：1.16.0 · 条目数：81
+> 更新：2026-12-09 · 版本：1.17.0 · 条目数：82
 
 ## 1. 决策总表
 
@@ -93,6 +93,7 @@
 | [0079](ADR-0079-unicode-input-mode.md) | Ctrl-X 符号输入模式（集合/逻辑、数学/箭头/希腊、Emoji） | 1.2.0 | 已实施 | 独立输入模式而非「`\名字` + Tab」或空格展开：Ctrl-X 把当前行暂存、缓冲区换成 `\`，输入名字后 Enter/Tab 插入字符并恢复原行与原光标；Esc / Ctrl-C / 再按 Ctrl-X 取消，未知名字退回字面量 `\名字`，掩码输入拒绝进入。实现用 `decode-keyname` 改写键名（Enter/Tab 是 special action，`do-edit` 拦不到）+ `do-edit` 拦截返回提示与重画；方向键/历史键在模式内返回 `ignore` 吞掉，避免 `replace-input-field` 销毁模式字段；恢复光标必须在 `buffer.replace` 前保存 pos。符号表独立成 `Rakuish::REPL::UnicodeInput`（128 条），精确匹配优先、小写回退。回退到原生 `CLIInput` 时按 `^can` 跳过绑定。条款 V-383，回归 t/104 43 条 + t/05 / t/34 计数同步。 |
 | [0080](ADR-0080-no-external-kv-store.md) | 不引入 LMDB / FastMmap / CDB 作缓存或存储后端 | 1.6.2 | Accepted | 会话热状态用内存 Hash、跨崩溃用 JSON 快照、分析走 DuckDB；LMDB 是 KV 不是列式引擎，「列清单 / 模式匹配 / 统计」本来归 DuckDB/Duckula。触发条件（>100 MB 多进程共享 KV、MVCC+范围扫描且不适合 SQL、基准证明瓶颈）出现前不引入原生依赖；届时 LMDB 也只能做可选独立包。不改行为。 |
 | [0081](ADR-0081-debugger.md) | 单步调试模式（`debug <脚本>`） | 1.16.0 | 已实施（Plain） | 单步交给独立 debuggee：`raku --debug-port --debug-suspend <脚本>`，主进程与 `Eval::Server` 不改、调试期间引擎空闲。协议层复用可选运行时依赖 `MoarVM::Remote`（不进 depends），只做「带超时的同步封装 + 事件归一化 + 错误翻译」；只连 `::1`；每个请求带超时并在失败路径杀 debuggee；`p` 只读词法变量、不求值表达式；不注入会话状态。`debug` 裸用仍等价 `tb`，`tb` 去掉 `debug` 别名。新增 5 个模块，Anolis TUI 留后续，regex/grammar 调试另案。 |
+| [0082](ADR-0082-grammar-debug.md) | grammar / regex 调试（`gprof` / `gdebug` / `rxdebug`） | 1.17.0 | 已实施 | 三个顶层命令全部跑独立子进程，不复用 ADR-0081 的单步内核：`gprof` 用 `Grammar::Profiler::Simple` + 报告模块在 `END` 打规则耗时表，`gdebug` 用 `Grammar::Debugger` 且父进程只逐行转发 stdin（`q` / EOF 退出），`rxdebug` 生成临时脚本用 `Grammar::Tracer` 整段匹配。父进程用 `$*REPO.resolve` 零副作用探测模块、不加载 `EXPORTHOW`；Rakudo 2026.11 的 `Proc::Async` 忽略 `:cwd`，故用环境变量 + `Chdir` 在 mainline 切目录。`LEAVE` 里 `!mark-recorded`，引擎 / notebook 拒绝。可选依赖不进 depends。守卫 `t/113`，命令表 26 → 29，新增第十个 role `GrammarDebug`。 |
 ## 2. 决策演变链
 
 | 阶段 | 输入 | 决策 | 结果 |

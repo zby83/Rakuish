@@ -67,6 +67,7 @@ my constant COMMAND-GROUPS = %(
     session => <
         history set alias unalias config hook explore perf hint plugin log audit describe
         who whos rerun source run cells paste store tb debug backtrace errors recall
+        gprof gdebug rxdebug
     >,
     # 只有 Raku 侧 API、没有同名文本命令的名字；列进 help 供发现
     # 0.97.3：补登记后来新增、此前只在 DSL 里导出导致 help 查不到 / Tab 补不出
@@ -949,6 +950,9 @@ method usage(Str $cmd --> Str) {
         when 'tb' { "用法: tb\n  回放上一格异常的异常族 / 消息 / backtrace（含源码行）\n  repl.bt=False 关闭记录，repl.trace=True 出错时自动打印" }
         when 'debug' { "用法: debug [脚本 [参数…]]\n  不带参数：同 tb，回放上一格失败位置（IPython 的 %debug 层次）\n  带脚本： 启动单步调试器（rakuish debug app.raku），在调试会话里用\n           b/s/n/f/c/p/l/bt 等命令；详见 docs/DESIGN-DEBUGGER.md" }
         when 'backtrace' { "用法: backtrace\n  tb 的长名字；两个名字走同一个实现" }
+        when 'gprof' { "用法: gprof <脚本> [参数…]\n  独立子进程里用 Grammar::Profiler::Simple 跑脚本，结束后按耗时降序列出\n  每条 grammar 规则的 calls、累计耗时与占比（需 zef install Grammar::Profiler::Simple）" }
+        when 'gdebug' { "用法: gdebug <脚本> [参数…]\n  独立子进程里用 Grammar::Debugger 交互调试 grammar 规则（回车单步，q 退出）\n  需 zef install Grammar::Debugger" }
+        when 'rxdebug' { "用法: rxdebug <正则> <文本>\n  用 Grammar::Tracer 打印单条正则的匹配过程，最后给出 MATCH / NO MATCH\n  整段匹配（等价于 ^...\$）；需 zef install Grammar::Tracer" }
         when 'help' { "用法: help [命令|unicode [名字]]\n  不带参数列出全部内置命令；带命令显示该命令帮助\n  help unicode 按分类列出 Ctrl-X 符号码表；help unicode <名字> 查单个符号" }
         when 'doc' { "用法: doc <命令名|Raku 名字>（也可直接写 `名字?`）\n  命令名显示 usage()；Raku 名字显示类型/WHY/签名/方法（零 EVAL，看不到跨格 my/our）\n  `\$x?` 显示该变量的类型与值摘要" }
         when 'pushd' { "用法: pushd 目录\n  把当前目录压栈后切换；popd 返回" }

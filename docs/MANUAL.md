@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**1.16.0**（API v3）
+适用版本：**1.17.0**（API v3）
 
 本文是使用手册；按场景查具体写法见 [`COOKBOOK.md`](COOKBOOK.md)（每个配方都是
 「场景 → 代码 → 关键点 / 坑」），规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
@@ -1131,6 +1131,30 @@ h / q                     # 帮助 / 退出
   `debug <脚本>` 报不可用，不影响其它命令。
 - 调试期间视为一条命令，结束不占 `Out[n]` / history；引擎 / notebook 模式
   没有可交互终端，直接拒绝。裸写 `debug` 仍等价 `tb`。
+
+### grammar / regex 调试：`gprof` / `gdebug` / `rxdebug`（1.17.0 / ADR-0082）
+
+单步调试看的是**普通代码**的执行；要看 regex / grammar 的匹配轨迹与规则开销，
+用这三个命令。它们都在**独立子进程**里跑，不进主 REPL、也不复用单步调试内核：
+
+```
+gprof app.raku            # 跑脚本，结束时按 grammar / rule 打印 calls + 累计耗时 + 占比
+gdebug app.raku           # 用 Grammar::Debugger 逐规则单步（回车单步，q 退出）
+rxdebug '\d+' 'a1b2'      # 用 Grammar::Tracer 看一条正则的匹配轨迹，最后给 MATCH / NO MATCH
+```
+
+- `gprof` 同时预载 `Grammar::Profiler::Simple` 与报告模块；记的是**累计耗时**，
+  嵌套规则的耗时会被重复计入，看相对占比而不是绝对和。
+- `gdebug` 里父进程只把你的输入行转发给子进程：回车单步，`q` / `quit` 或
+  Ctrl-D 结束；子进程退出后自动回到会话。
+- `rxdebug` 把正则包成 `token TOP { <你的正则> }` 做整段匹配，临时脚本放
+  `$*TMPDIR`，跑完即删。它匹配的是整段文本，不是搜索子串。
+- 子进程的 cwd 跟随会话 `cd`；脚本仍只看到 `@*ARGS` 与会话 cwd，看不到会话变量。
+- 需要可选依赖：`gprof` → `Grammar::Profiler::Simple`，`gdebug` →
+  `Grammar::Debugger`，`rxdebug` → `Grammar::Tracer`（如 `zef install Grammar::Tracer`）。
+  缺哪个只影响那一个命令，并会提示安装。
+- 与 `debug` 一样，命令结束不占 `Out[n]` / history；引擎 / notebook 模式
+  没有可交互终端，直接拒绝。
 
 ### 把历史放回输入行：`recall`（0.140 / V-344）
 

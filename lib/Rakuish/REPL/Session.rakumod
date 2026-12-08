@@ -8,6 +8,7 @@ use Rakuish::Py;                          # 0.160.0：`py` 命令 / Python 常�
 use Rakuish::REPL::Session::Completion;  # 0.151.0：补全层（ADR-0065 / V-355）
 use Rakuish::REPL::Session::Exec;        # 0.152.0：`!` 命令行分发（ADR-0066 / V-356）
 use Rakuish::REPL::Session::Debug;       # 1.16.0：`debug <脚本>` 单步调试（ADR-0081）
+use Rakuish::REPL::Session::GrammarDebug; # 1.17.0：gprof / gdebug / rxdebug（ADR-0082）
 
 unit class Rakuish::REPL::Session does Rakuish::REPL::Session::Commands
                                   does Rakuish::REPL::Session::Config
@@ -17,7 +18,8 @@ unit class Rakuish::REPL::Session does Rakuish::REPL::Session::Commands
                                   does Rakuish::REPL::Session::Replay
                                   does Rakuish::REPL::Session::Completion
                                   does Rakuish::REPL::Session::Exec
-                                  does Rakuish::REPL::Session::Debug;
+                                  does Rakuish::REPL::Session::Debug
+                                  does Rakuish::REPL::Session::GrammarDebug;
 
 # Rakuish::REPL::Session —— API v3 的会话与求值器（ADR-0001 §2.3 / 设计 §5）。
 #
@@ -1637,6 +1639,9 @@ my constant SESSION-COMMANDS = (
     %( name => 'tb',       mode => 'exact',     arg => 'raw',   m => 'cmd-tb',
        alias => <backtrace> ),
     %( name => 'debug',    mode => 'argv',      arg => 'raw',   m => 'cmd-debug' ),
+    %( name => 'gprof',    mode => 'argv',      arg => 'raw',   m => 'cmd-gprof' ),
+    %( name => 'gdebug',   mode => 'argv',      arg => 'raw',   m => 'cmd-gdebug' ),
+    %( name => 'rxdebug',  mode => 'argv',      arg => 'raw',   m => 'cmd-rxdebug' ),
     %( name => 'errors',   mode => 'argv',      arg => 'trim',  m => 'cmd-errors' ),
     %( name => 'log',      mode => 'argv',      arg => 'raw',   m => 'cmd-log' ),
     %( name => 'audit',    mode => 'argv',      arg => 'raw',   m => 'cmd-audit' ),

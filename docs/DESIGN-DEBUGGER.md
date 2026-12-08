@@ -428,7 +428,7 @@ grammar 调试是「哪条规则吃了哪些字符、为什么失败、哪里慢
 
 - `Grammar::Debugger:ver<1.0.3>`：交互式 trace；
 - `Grammar::Profiler::Simple:ver<0.05>`：匹配耗时统计；
-- `Grammar::Tracer` **未安装**，需要时显式 `zef install`。
+- `Grammar::Tracer` 需要时显式 `zef install`（本机已装；1.17.0 起 `rxdebug` 用它）。
 
 拟议命令（Phase 2 设计另行细化）：
 
@@ -444,6 +444,22 @@ grammar 调试是「哪条规则吃了哪些字符、为什么失败、哪里慢
   当前会话，避免污染用户已经 `use` 的 grammar。
 - 报告进调试器的输出通道，不占主会话 `Out[n]`。
 - 缺失模块时按 `X::Rakuish::Debug kind=unsupported` 报安装命令。
+
+**落地（1.17.0 / V-408 / [ADR-0082](ADR-0082-grammar-debug.md)）**：
+
+- 三个命令全部实现，统一由 `Rakuish::Debug::Grammar::Runner` 起子进程；
+  父进程用 `$*REPO.resolve` 零副作用探测模块，拒绝加载会改写 `EXPORTHOW`
+  的 `Grammar::Profiler::Simple`。
+- `gprof` 同时 `-M Grammar::Profiler::Simple` 与
+  `-M Rakuish::Debug::Grammar::ProfilerReport`（只给后者时 `get-timing()` 为空）。
+- `gdebug` 的父进程只逐行转发 stdin（回车单步，`q` / EOF 退出），不解析
+  `Grammar::Debugger` 的输出。
+- `rxdebug` 在 `$*TMPDIR` 生成临时脚本（`token TOP { <pattern> }`），
+  `LEAVE` 里删除；整段匹配后给 `MATCH` / `NO MATCH`。
+- Rakudo 2026.11 / Windows 的 `Proc::Async` 忽略 `:cwd` / `:env`，cwd 改由
+  `RAKUISH_DEBUG_CWD` + `-M Rakuish::Debug::Grammar::Chdir` 在脚本 mainline 切。
+- 本机 `Grammar::Tracer` 已安装（live 冒烟实测通过）；三份模块都是可选运行时
+  依赖，不进 `depends`。
 
 ---
 
