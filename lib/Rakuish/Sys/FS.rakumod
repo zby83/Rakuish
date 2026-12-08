@@ -616,8 +616,8 @@ method ls-table($p = '.', Bool :$all = False, Bool :$recursive = False,
             type     => $type,
             size     => ($st.defined ?? $st.size !! 0),
             modified => $modified,
-            # 显示层统一用 '/'：cwd 本身已是 'C:/...'，而 .dir 子项在 Windows
-            # 上会拼成 'cwd\child'，不归一会得到半 / 半 \ 的混合路径。
+            # 显示层统一用 '/'：Windows 上 IO::Path.Str 是 'cwd\child'，
+            # 不归一会和仓库里其它 'C:/...' 风格路径混在一起。
             path     => $e.Str.subst(:g, '\\', '/'),
         });
     }

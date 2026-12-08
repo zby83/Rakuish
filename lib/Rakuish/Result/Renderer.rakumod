@@ -101,7 +101,7 @@ sub text-value($v, Int $indent = 0 --> Str) {
 
     given $v {
         when Str | Int | Num | Bool { return $v.Str }
-        when IO::Path              { return $v.Str }
+        when IO::Path              { return norm-path($v.Str) }
         when Blob                  { return $v.list.join(' ') }
         when Pair                  { return $v.key.Str ~ ': ' ~ text-value($v.value, $indent + 2) }
         when Rakuish::Data::Table  { return $v.to-text }

@@ -1876,7 +1876,7 @@ method !render-stat(Stat $s --> Str) {
         paint($name, %CLR<dim>, $c) ~ ': ' ~ $value.Str
     }
     my @lines;
-    @lines.push(k('path', $s.path));
+    @lines.push(k('path', $s.path.Str.subst(:g, '\\', '/')));
     @lines.push(k('type', $s.type));
     @lines.push(k('size', $s.size.Str));
     @lines.push(k('mode', '0' ~ $s.mode.fmt('%o'))) if $s.mode > 0;
@@ -1892,8 +1892,9 @@ method !render-stat(Stat $s --> Str) {
 
 method !render-write(WriteResult $w --> Str) {
     my Bool $c = self!color-on;
-    my Str $text = paint('wrote', %CLR<green>, $c) ~ " {$w.bytes} bytes to {$w.path}";
-    $text ~= ' (backup: ' ~ $w.backup ~ ')' if $w.backup.chars;
+    my Str $text = paint('wrote', %CLR<green>, $c)
+        ~ " {$w.bytes} bytes to {$w.path.subst(:g, '\\', '/')}";
+    $text ~= ' (backup: ' ~ $w.backup.subst(:g, '\\', '/') ~ ')' if $w.backup.chars;
     $text ~= ' ' ~ paint('[non-atomic]', %CLR<yellow>, $c) unless $w.atomic;
     $text;
 }
@@ -2041,8 +2042,9 @@ method render(Result $r --> Str) {
             @lines.push(self!render-write($v));
         }
         elsif $v ~~ IO::Path {
-            # cd / pwd 等单路径结果
-            @lines.push($v.Str);
+            # cd / ls().pick 等单路径结果；显示层统一 '/'（cwd 是 'C:/...'，
+            # 而 .dir 子项在 Windows 上会拼成 'cwd\child'，不归一会半 / 半 \）。
+            @lines.push($v.Str.subst(:g, '\\', '/'));
         }
         elsif $v ~~ Rakuish::Display::Shown {
             # 0.124.0 / ADR-0048：display() 的哨兵。内容已在调用时写进 out，

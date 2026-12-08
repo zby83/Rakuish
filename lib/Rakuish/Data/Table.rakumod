@@ -426,7 +426,8 @@ method last(Int $n = 1 --> Rakuish::Data::Table) {
 method !cell($v, Str :$null --> Str) {
     return ($null // '') unless $v.defined;
     given $v {
-        when IO::Path { self!sanitize-display($v.Str) }
+        # 显示层统一 '/'：Windows 上 .dir 子项会拼成 'C:/cwd\child'。
+        when IO::Path { self!sanitize-display($v.Str.subst(:g, '\\', '/')) }
         when Hash | Positional {
             self!sanitize-display(JSON::Fast::to-json($v, :!pretty))
         }

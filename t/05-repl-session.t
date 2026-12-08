@@ -311,7 +311,8 @@ nok $ls-text.contains('IO::Path'), '不显示 IO::Path 的 raku 结构';
 nok $ls-text.contains($*CWD.Str), '不显示绝对路径前缀';
 
 my $one-path = Result.new(:ok, :op<eval>, :value($*CWD));
-is $s6.render($one-path), $*CWD.Str, '单个 IO::Path 直接显示路径';
+is $s6.render($one-path), $*CWD.Str.subst(:g, '\\', '/'),
+    '单个 IO::Path 直接显示路径（显示层统一 / 分隔）';
 
 # ── 长会话：前奏按需裁剪（0.131.0 / §4.9l）──────────────────────────
 # 评审实测：40 个 sub 后每格 ~109 ms（干净会话 ~5 ms）—— 每格把所有声明和

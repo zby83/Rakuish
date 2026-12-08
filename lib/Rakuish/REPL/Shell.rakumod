@@ -218,7 +218,7 @@ method !ok(Str $op, $value, Str :$out = '', Bool :$no-newline = False --> Result
 
 method !stat-text(Rakuish::Result::Stat $st --> Str) {
     my @lines;
-    @lines.push("path: {self!native-path($st.path.Str)}");
+    @lines.push("path: {$st.path.Str.subst(:g, '\\', '/')}");
     @lines.push("type: {$st.type}");
     @lines.push("size: {$st.size}");
     @lines.push("mode: 0{$st.mode.fmt('%o')}") if $st.mode > 0;
@@ -677,10 +677,6 @@ method !cmd-bookmark(@args --> Result) {
     }
 }
 
-method !native-path(Str $p --> Str) {
-    $*DISTRO.is-win ?? $p.subst(:g, '/', '\\') !! $p;
-}
-
 # 0.77.0：索引由 COMMAND-GROUPS 生成，不再手写名单 —— 手写名单正是
 # `hint` / `plugin` 被漏掉的地方（它们有 usage，却不在任何一张表里）。
 # 命令名清单的对外视图（0.77.0 / ADR-0015 §2）。
@@ -970,7 +966,7 @@ method !cmd-pwd(@args --> Result) {
         return self!err('pwd', "不支持的 pwd 选项: {$a.Str}")
             unless $a.Str eq '-L' || $a.Str eq '-P';
     }
-    my Str $p = self!native-path($!sys.cwd.Str);
+    my Str $p = $!sys.cwd.Str.subst(:g, '\\', '/');
     self!ok('pwd', $p, :out($p));
 }
 
