@@ -284,6 +284,28 @@ sub serve-engine(--> Nil) is export {
         %( restored => %restored ),
     );
 
+    # 1.13.6：Duckula / libduckdb 的首次装载约 0.7 s（Windows 上 DLL 首次
+    # 加载 + 杀软扫描可到十几秒）。不无条件预热 —— 那会让不用 SQL 的会话
+    # 也背一份常驻内存。改为「某格刚产出一张 Table」时预热：用户的下一格
+    # 大概率就是 SQL，而此刻结果帧已发出，用户正在看输出。
+    #
+    # **必须在本线程做**：`require` 会和主线程 EVAL 抢编译锁，放进后台线程
+    # 会直接让引擎崩掉（实测 `Cannot find method 'protect' on NQPMu`）。
+    # 失败静默（Duckula 是可选依赖）；`RAKUISH_NO_DUCK_PREWARM=1` 可关闭。
+    my Bool $duck-prewarmed = False;
+    my sub prewarm-duck() {
+        return if $duck-prewarmed;
+        $duck-prewarmed = True;
+        return if (%*ENV<RAKUISH_NO_DUCK_PREWARM> // '').chars;
+        try {
+            require Duckula;
+            my $cls = Duckula.WHO<Session>;
+            my $duck = $cls.new;
+            LEAVE { try { $duck.close } }
+            $duck.sql('select 1');
+        }
+    }
+
     loop {
         my %msg = read-msg();
         last unless %msg.elems;          # EOF：父进程退出
@@ -351,6 +373,10 @@ sub serve-engine(--> Nil) is export {
                 emit result-frame($session, $r, $line, $text, $dt,
                                   :@displays,
                                   :with-display(?(%msg<display> // False)));
+                # 刚产出一张表：下一格大概率是 SQL，趁用户看结果的空档
+                # 把 Duckula / libduckdb 的冷启动付掉（结果帧已发出，
+                # 不会算进这一格的耗时）。
+                prewarm-duck() if $r.value ~~ Rakuish::Data::Table;
             }
             when 'complete' {
                 my Str $line = (%msg<line> // '').Str;

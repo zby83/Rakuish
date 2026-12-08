@@ -12,6 +12,29 @@
 > 只保留 `git tag` 与 `git log`，不在此重复誊写——它们由 0.123.0 之前的
 > `docs/AUDIT-FIXES-*.md` 与 `docs/ROADMAP-2026-11-11.md` 覆盖。
 
+## 1.13.6 — 2026-12-08
+
+SQL 桥热路径去冗余 + DuckDB 首用预热。
+
+### 变更
+
+- 引擎在某格产出 `Table` 之后，趁用户看结果的空档同步预热
+  Duckula / libduckdb（冷 `require` 约 0.35 s，Windows 上 DLL 首次加载
+  与杀软扫描会放大到数秒）。预热在结果帧**发出之后**执行，不计入该格
+  耗时；没有产出表、或整场不用 SQL 的会话不会因此多付常驻内存。
+  `require` 必须在引擎主线程做（后台线程会与主线程 EVAL 抢编译锁，
+  实测直接让引擎崩掉）；失败静默（Duckula 是可选依赖）。
+  `RAKUISH_NO_DUCK_PREWARM=1` 可关闭。
+- `Rakuish::Data::Duck::query` 对每张表只扫一遍取「每列首个非空值」：
+  以前 `duck-ready` 与 `table-to-ddl` 各扫一遍。
+- `table-sql` 不再自己校验表名，由 `query` 统一做（以前两处各查一次）。
+  非法表名照旧报错，并且不再被包成「SQL 执行失败」。
+- 删掉 `query` 里未使用的 `$fast-ok`。
+
+### 文档
+
+- `rakuish --help` 的环境变量表登记 `RAKUISH_NO_DUCK_PREWARM`。
+
 ## 1.13.5 — 2026-12-08
 
 路径显示全项目收口（补 1.13.4 未覆盖的位置）。

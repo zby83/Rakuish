@@ -247,10 +247,12 @@ my sub first-per-column(@cols, @rows --> Hash) {
 # 不再静默拼成 ".Str"（那是 `age\t30\nname\tann` 这种垃圾）。要过 SQL 的
 # 嵌套列，这里显式转成 JSON 文本，类型记 str —— 可读、可 like、可再 to-json
 # 解回来，且不假装 DuckDB 能直接取结构体字段。
-our sub duck-ready(Rakuish::Data::Table $t --> Rakuish::Data::Table) is export {
+# `:%sample` 允许调用方把「每列首个非空值」传进来，省掉重复扫描
+# （1.13.6：query 里 duck-ready 与 table-to-ddl 以前各扫一遍）。
+our sub duck-ready(Rakuish::Data::Table $t, :%sample --> Rakuish::Data::Table) is export {
     my @cols = $t.columns.map(*.Str);
     my %nested;
-    my %sample = first-per-column(@cols, $t.rows);
+    my %probe = %sample.elems ?? %sample !! first-per-column(@cols, $t.rows);
     for @cols -> $c {
         my Str $kind = ($t.types{$c} // 'str').Str;
         if $kind eq 'list' | 'map' {
@@ -258,7 +260,7 @@ our sub duck-ready(Rakuish::Data::Table $t --> Rakuish::Data::Table) is export {
             next;
         }
         # 类型标错但值是嵌套结构时的兜底：按值判断，别让写侧炸在用户看不懂的地方。
-        my $probe = %sample{$c};
+        my $probe = %probe{$c};
         %nested{$c} = True
             if $probe.defined && $probe ~~ Positional | Associative;
     }
@@ -336,7 +338,7 @@ my sub converter-for(Str $kind --> Callable) {
 #     O(列数 × 行数)，实测吃掉 2.5 s）；
 #   · 值本身已经是声明类型时（绝大多数）整表走直通分支，用 hash 切片一次取齐；
 #   · 只有确实需要转换的列才逐值调转换器。
-my sub table-to-ddl(Rakuish::Data::Table $t, Str $view --> List) {
+my sub table-to-ddl(Rakuish::Data::Table $t, Str $view, :%sample --> List) {
     my Str @cols = $t.columns.map(*.Str);
     my @decls;
     for @cols -> $c {
@@ -345,7 +347,7 @@ my sub table-to-ddl(Rakuish::Data::Table $t, Str $view --> List) {
         @decls.push(quote-ident($c) ~ ' ' ~ DUCK-DDL-TYPE{$kind});
     }
 
-    my %sample = first-per-column(@cols, $t.rows);
+    my %probe = %sample.elems ?? %sample !! first-per-column(@cols, $t.rows);
 
     my @kind = @cols.map(-> $c {
         my Str $k = ($t.types{$c} // 'str').Str;
@@ -355,13 +357,13 @@ my sub table-to-ddl(Rakuish::Data::Table $t, Str $view --> List) {
     my @conv;
     for @cols.kv -> $i, $c {
         my Str $kind = @kind[$i];
-        my $sample = %sample{$c};
+        my $first = %probe{$c};
         my Bool $native = do {
-            if $kind eq 'int'          { $sample ~~ Int }
-            elsif $kind eq 'num'       { $sample ~~ Numeric }
-            elsif $kind eq 'bool'      { $sample ~~ Bool }
-            elsif $kind eq 'datetime'  { $sample ~~ DateTime }
-            else                       { $sample ~~ Str }
+            if $kind eq 'int'          { $first ~~ Int }
+            elsif $kind eq 'num'       { $first ~~ Numeric }
+            elsif $kind eq 'bool'      { $first ~~ Bool }
+            elsif $kind eq 'datetime'  { $first ~~ DateTime }
+            else                       { $first ~~ Str }
         };
         $all-native = False unless $native;
         @conv.push($native ?? Callable !! converter-for($kind));
@@ -407,6 +409,10 @@ our sub query(%tables, Str $query --> Rakuish::Data::Table) is export {
     X::Rakuish::Data.new(:detail('至少要有一张表')).throw unless %tables.elems;
     X::Rakuish::Data.new(:detail('SQL 不能为空')).throw unless $query.trim.chars;
 
+    # 表名校验放在 CATCH 外面：名字不合法是调用错误，不该被包成
+    # 「SQL 执行失败」。1.13.6 起 table-sql 不再自己查一遍。
+    my %views = %tables.keys.sort.map(-> $n { $n.Str => check-name($n.Str) }).Hash;
+
     # 0.134.0 / AUDIT 路线 B：**不再写临时 Arrow 文件**。
     # 老路径（Table → 自研 Arrow 写临时文件 → read-arrow 建视图）每一张表都要
     # 一次 O(行数) 全量序列化：5 万行实测 4,784 ms，而 SQL 执行本身只要 4–5 ms
@@ -428,12 +434,15 @@ our sub query(%tables, Str $query --> Rakuish::Data::Table) is export {
         CATCH { default { $err = .message } }
         $sess = $sess-class.new;
         # 先把每张表建起来：DDL + 逐行 Appender。表名与列名都过标识符转义。
-        my Bool $fast-ok = True;
         my %ddl-rows;
-        for %tables.keys.sort -> $name {
-            my Str $view = check-name($name.Str);
-            my $t-ready = duck-ready(%tables{$name});
-            %ddl-rows{$view} = table-to-ddl($t-ready, $view);
+        for %views.kv -> $name, $view {
+            # 每列的首个非空值只取一次：duck-ready 拿它判断嵌套，
+            # table-to-ddl 拿它决定用不用转换器 —— 以前这两处各扫一遍。
+            my $src = %tables{$name};
+            my @cols = $src.columns.map(*.Str);
+            my %sample = first-per-column(@cols, $src.rows);
+            my $t-ready = duck-ready($src, :%sample);
+            %ddl-rows{$view} = table-to-ddl($t-ready, $view, :%sample);
         }
         for %ddl-rows.keys.sort -> $view {
             my ($ddl, $rows) = @(%ddl-rows{$view});
@@ -463,5 +472,6 @@ our sub query(%tables, Str $query --> Rakuish::Data::Table) is export {
 # 单表糖：`$t.sql('select ... from t')`。
 our sub table-sql(Rakuish::Data::Table $t, Str $query,
                   Str :$name = 't' --> Rakuish::Data::Table) is export {
-    query({ check-name($name) => $t }, $query);
+    # 名字由 query 统一校验（以前这里和 query 各查一遍）。
+    query({ $name => $t }, $query);
 }
