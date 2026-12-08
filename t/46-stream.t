@@ -69,6 +69,22 @@ my Str $raku = $*EXECUTABLE.Str;
         .where({ .<size>.Int > 10 }).count, 2, 'where：按数值过滤';
 
     is Rakuish::Data::Stream.from($csv, :format<csv>)
+        .where({ .<size>.Int > 10 }).columns.List, <name size>,
+       'where：链上保留列元数据（1.14.1 回归）';
+
+    is Rakuish::Data::Stream.from($csv, :format<csv>)
+        .sort-by('size').limit(2).columns.List, <name size>,
+       'sort-by + limit：链上保留列元数据（1.14.1 回归）';
+
+    is Rakuish::Data::Stream.from($csv, :format<csv>)
+        .where({ .<size>.Int > 10 }).add-column('half', { .<size>.Int / 2 }).columns.List,
+       <name size half>, 'add-column：在继承列后追加';
+
+    is Rakuish::Data::Stream.from($csv, :format<csv>)
+        .map({ %( v => 1 ) }).columns.List, (),
+       'map：显式清空列元数据，不继承上游';
+
+    is Rakuish::Data::Stream.from($csv, :format<csv>)
         .sort-by('size', :reverse).select('name').lines.join(','),
        'y,z,x', 'sort-by reverse + select + lines';
 

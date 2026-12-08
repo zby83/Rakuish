@@ -110,6 +110,8 @@ is $dsl-desc.elems, 3, 'DSL describe(Frame) 走 SQL 聚合';
 
 my $st = stream($df);
 is $st.table.elems, 6, 'DSL stream(Frame) 收集 6 行';
+is stream($df).where({ .<n> > 3 }).select(<n v>).columns.List, ('n', 'v'),
+   'stream(Frame) 链式 where/select 后列元数据保留（1.14.1 回归）';
 
 my $batched = Rakuish::Data::Stream.from-frame($df, :batch(2));
 is $batched.count, 6, 'Stream.from-frame 分批后 count 正确';

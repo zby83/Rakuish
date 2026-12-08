@@ -12,6 +12,28 @@
 > 只保留 `git tag` 与 `git log`，不在此重复誊写——它们由 0.123.0 之前的
 > `docs/AUDIT-FIXES-*.md` 与 `docs/ROADMAP-2026-11-11.md` 覆盖。
 
+## 1.14.1 — 2026-12-08
+
+Stream 链式阶段丢列元数据的修复。
+
+### 修复
+
+- `where` / `sort-by` / `limit` / `skip` / `unique` 等阶段之后 `.columns`
+  变为空列表，导致 `.text` / `.csv` 的表头顺序随进程变化（Raku Hash
+  迭代顺序不稳定），`.drop` 也拿不到列清单。根因在
+  `Rakuish::Data::Stream::!derive`：用 `@columns.defined` 判断调用方是否
+  显式传了列，而空具名 slurpy 的 `.defined` 恒为 True，继承分支永远不
+  触发。改为 `:$columns` 标量参数——未传（未定义）继承上游列，显式传
+  空列表（`map`）仍表示清空列。该缺陷与 Frame 无关，Table 来源的流
+  同样受影响。
+
+### 测试
+
+- `t/46-stream.t` 增加 where / sort-by+limit / add-column / map 的列元数据
+  断言；`t/110-frame-interop.t` 增加 Frame → stream → where/select 的回归
+  断言。
+- 全套件 `prove6 -Ilib t`：106 个文件 / 5,502 条断言 / PASS（Windows）。
+
 ## 1.14.0 — 2026-12-08
 
 Duckula `Frame` 成为 Rakuish 消费端的一等输入：能 SQL 下推就下推，拿不下再全量兜底。

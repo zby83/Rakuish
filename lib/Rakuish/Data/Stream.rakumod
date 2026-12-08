@@ -245,10 +245,13 @@ method !parse-text(Str $text, Str $fmt, $pattern, @names, %csv-options --> Hash)
 
 # ── 惰性阶段 ─────────────────────────────────────────────────────────
 
-method !derive(&f, Str $label, :@columns, Int :$rows-known = -1,
+method !derive(&f, Str $label, :$columns, Int :$rows-known = -1,
                Bool :$hash-rows --> Rakuish::Data::Stream) {
     my Str $src = $!source.chars ?? "{$!source} → {$label}" !! $label;
-    my @cols = @columns.defined ?? @columns.List !! @!columns.List;
+    # $columns 未传（未定义）才继承上游列；显式传空列表（map）表示清空列。
+    my @cols = $columns.defined
+        ?? ($columns ~~ Positional ?? $columns.List !! ($columns.Str,))
+        !! @!columns.List;
     my Bool $hr = $hash-rows.defined ?? $hash-rows !! $!hash-rows;
     Rakuish::Data::Stream.new(
         :make(-> { f(self!seq) }),
