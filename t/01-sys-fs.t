@@ -74,6 +74,10 @@ my $w4 = $sys.write('a.txt', 'third', :backup);
 ok $base.add('a.txt.bak').e, 'write :backup 生成备份文件';
 is $base.add('a.txt.bak').slurp, 'second!?', '备份内容是覆盖前的值';
 is $sys.read('a.txt'), 'third', '备份不干扰新内容';
+is $w4.to-hash<path>, $w4.path.Str.subst(:g, '\\', '/'),
+    'WriteResult.to-hash path 统一用 / 分隔';
+is $w4.to-hash<backup>, $base.add('a.txt.bak').Str.subst(:g, '\\', '/'),
+    'WriteResult.to-hash backup 统一用 / 分隔';
 
 my $tiny = Rakuish::Sys::FS.new(:max-bytes(4));
 throws-like { $tiny.write($base.add('a.txt'), 'x', :backup) },
@@ -113,7 +117,8 @@ is $st.type, 'file', 'stat.type = file';
 is $st.size, 'third'.encode.elems, 'stat.size 正确';
 nok $st.is-symlink, 'stat.is-symlink 对普通文件为 False';
 isa-ok $st.mode, Int, 'stat.mode 是 Int（Windows 可为 0）';
-is $st.to-hash<path>, $st.path.Str, 'Stat.to-hash 含 path';
+is $st.to-hash<path>, $st.path.Str.subst(:g, '\\', '/'),
+    'Stat.to-hash 含 path（统一用 / 分隔）';
 is $sys.stat('sub').type, 'dir', 'stat.type = dir';
 
 # stat.executable（0.101.3）：Windows 上 IO::Path.x 对存在的文件也会抛

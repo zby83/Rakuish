@@ -27,7 +27,7 @@ method !cmd-explore(Str $raw --> Result) {
     if $arg.chars {
         my $path = try { $.sys.resolve($arg) };
         return Result.new(:!ok, :code(1), :op<explore>,
-                          :err("路径不存在: {$arg}")) unless $path.defined;
+                          :err("路径不存在: {$arg.subst(:g, '\\', '/')}")) unless $path.defined;
         my $loaded = try {
             $path.d
                 ?? $.sys.ls-table($arg)
@@ -141,8 +141,9 @@ method collect-traceback(--> List) {
         $shown++;
         my Str $sub  = (try { $f.subname } // '').Str;
         my Int $line = (try { $f.line } // 0).Int;
-        my Str $loc = $file.chars
-            ?? ($line > 0 ?? "{$file}:{$line}" !! $file)
+        my Str $shown-file = $file.subst(:g, '\\', '/');
+        my Str $loc = $shown-file.chars
+            ?? ($line > 0 ?? "{$shown-file}:{$line}" !! $shown-file)
             !! ($line > 0 ?? "行 {$line}" !! '?');
         @lines.push($sub.chars ?? "  at {$sub} ({$loc})" !! "  at {$loc}");
         my Str $src = self!source-line($file, $line, %src-cache);

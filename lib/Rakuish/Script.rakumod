@@ -63,10 +63,11 @@ my sub env-args(Str $file --> Hash) {
 #   · 未闭合结构 → 拒绝静默不执行（与 REPL 的续行判据同一个 is-incomplete）
 our sub precheck(Str $file --> List) is export {
     my IO::Path $p = IO::Path.new($file);
-    return (False, "找不到脚本 {$file}") unless $p.e;
-    return (False, "不是脚本文件: {$file}") unless $p.f;
+    my Str $shown = $p.Str.subst(:g, '\\', '/');
+    return (False, "找不到脚本 {$shown}") unless $p.e;
+    return (False, "不是脚本文件: {$shown}") unless $p.f;
     my Str $src = (try { $p.slurp }) // '';
-    return (False, "脚本 {$file} 存在未闭合结构，拒绝静默不执行")
+    return (False, "脚本 {$shown} 存在未闭合结构，拒绝静默不执行")
         if is-incomplete($src);
     (True, '')
 }

@@ -14,6 +14,10 @@ use Rakuish::Sys::JobTable;
 use Rakuish::Result;
 use Rakuish::Data::Table;
 
+# 面向用户的路径文本统一用 '/'（Windows 的 IO::Path.Str 是反斜杠）。
+# 只用于报错与展示，不改变 resolve / 磁盘访问用的真实路径。
+my sub dp($p --> Str) { $p.Str.subst(:g, '\\', '/') }
+
 # 0.129.1：Windows 的环境变量名**大小写不敏感**（注册表里是 `Path`，cmd 里敲
 # `PATH` 照样能用），但 Rakudo 的 `%*ENV` 是普通 Hash：`%*ENV<PATH>` 在本机
 # 返回 Nil（同一台机器上 `PATHEXT` 又是大写）。后果很隐蔽——`which cmd` 找不到、
@@ -138,7 +142,7 @@ method !canonical(IO::Path $p --> IO::Path) {
         last if $parent.Str eq $cur.Str;
         @tail.unshift($cur.basename);
         $cur = $parent;
-        X::Rakuish::Bound.new(:detail("路径层级过深: {$p.Str}")).throw
+        X::Rakuish::Bound.new(:detail("路径层级过深: {dp($p)}")).throw
             if ++$guard > 256;
     }
 
@@ -146,7 +150,7 @@ method !canonical(IO::Path $p --> IO::Path) {
     if $cur.l || $cur.e {
         my $resolved = try { $cur.resolve };
         X::Rakuish::Bound.new(
-            :detail("无法解析符号链接/路径: {$cur.Str}")
+            :detail("无法解析符号链接/路径: {dp($cur)}")
         ).throw unless $resolved ~~ IO::Path;
         $base = $resolved;
     }
@@ -172,7 +176,7 @@ method !assert-in-root(IO::Path $p) {
     my Str $base = ($r.ends-with('/') && $r.chars > 1) ?? $r.chop !! $r;
     my Str $prefix = $base eq '/' ?? '/' !! $base ~ '/';
     X::Rakuish::Bound.new(
-        :detail("路径越出 root: {$p.Str} (root={$!root.Str})")).throw
+        :detail("路径越出 root: {dp($p)} (root={dp($!root)})")).throw
         unless $a eq $base || $a.starts-with($prefix);
 }
 
@@ -199,7 +203,7 @@ method !assert-links-in-root(IO::Path $p --> Nil) {
         $cur-word = $cur-word.chop if $cur-word.ends-with('/') && $cur-word.chars > 1;
         last if $cur-word eq $root-word;   # root 自身允许是链接
         @chain.unshift($cur);
-        X::Rakuish::Bound.new(:detail("路径层级过深: {$p.Str}")).throw
+        X::Rakuish::Bound.new(:detail("路径层级过深: {dp($p)}")).throw
             if ++$guard > 256;
         my $parent = $cur.parent;
         last if $parent.Str eq $cur.Str;
@@ -210,7 +214,7 @@ method !assert-links-in-root(IO::Path $p --> Nil) {
         next unless $seg.l;
         my $target = try { $seg.readlink };
         X::Rakuish::Bound.new(
-            :detail("无法解析符号链接: {$seg.Str}")
+            :detail("无法解析符号链接: {dp($seg)}")
         ).throw unless $target ~~ IO::Path;
         my IO::Path $real = $target.is-absolute
             ?? $target
@@ -218,7 +222,7 @@ method !assert-links-in-root(IO::Path $p --> Nil) {
         my Str $t = self!norm(self!canonical($real).Str);
         $t = $t.lc if $*DISTRO.is-win;
         X::Rakuish::Bound.new(
-            :detail("符号链接指向 root 外: {$seg.Str} -> {$real.Str}")
+            :detail("符号链接指向 root 外: {dp($seg)} -> {dp($real)}")
         ).throw unless $t eq $base || $t.starts-with($prefix);
     }
     Nil
@@ -244,7 +248,7 @@ method resolve($p --> IO::Path) {
 # ── 会话状态 ──────────────────────────────────────────────────────────
 method cd($p --> IO::Path) {
     my IO::Path $d = self.resolve($p);
-    X::Rakuish::NotFound.new(:detail("目录不存在: {$d.Str}")).throw unless $d.d;
+    X::Rakuish::NotFound.new(:detail("目录不存在: {dp($d)}")).throw unless $d.d;
     $!cwd = $d;                 # 只改会话值，不 chdir
     $d
 }
@@ -465,7 +469,7 @@ method job(Int $id) {
 # 会话 root 本身不允许被删除（文件系统根由 FS 侧再挡一道）
 method rm($p, *%opts --> Result) {
     my IO::Path $d = self.resolve($p);
-    X::Rakuish::Bound.new(:detail("拒绝删除会话 root: {$d.Str}")).throw
+    X::Rakuish::Bound.new(:detail("拒绝删除会话 root: {dp($d)}")).throw
         if self!norm($d.Str) eq self!norm($!root.Str);
     $!fs.rm($p, |%opts)
 }

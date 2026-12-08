@@ -2315,11 +2315,11 @@ method !cmd-py(Str $raw --> Result) {
 
     if !py-available() {
         return Result.new(:!ok, :code(1), :op<py>,
-            :err("py: 找不到 Python 3（试过 {py-exe()}；用 RAKUISH_PY 指定解释器）"));
+            :err("py: 找不到 Python 3（试过 {py-exe().subst(:g, '\\', '/')}；用 RAKUISH_PY 指定解释器）"));
     }
     if !worker-script-found() {
         return Result.new(:!ok, :code(1), :op<py>,
-            :err("py: 找不到 worker 脚本 {worker-script()}（源码树里应是 resources/tools/py/rakuish_py_worker.py；也可用 RAKUISH_PY_WORKER 指定）"));
+            :err("py: 找不到 worker 脚本 {worker-script().subst(:g, '\\', '/')}（源码树里应是 resources/tools/py/rakuish_py_worker.py；也可用 RAKUISH_PY_WORKER 指定）"));
     }
 
     # --close：幂等，不算错误

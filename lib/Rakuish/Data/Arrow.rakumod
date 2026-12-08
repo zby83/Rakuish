@@ -789,8 +789,9 @@ sub decode-batch(Buf $data, %msg, @fields --> List) {
 
 our sub read-ipc-file(Str $path --> Rakuish::Data::Table) is export {
     my $io = $path.IO;
-    arrow-fail("文件不存在：{$path}") unless $io.e;
-    arrow-fail("不是普通文件：{$path}") unless $io.f;
+    my Str $shown = $path.subst(:g, '\\', '/');
+    arrow-fail("文件不存在：{$shown}") unless $io.e;
+    arrow-fail("不是普通文件：{$shown}") unless $io.f;
     read-ipc($io.slurp(:bin));
 }
 

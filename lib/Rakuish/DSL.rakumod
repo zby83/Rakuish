@@ -258,7 +258,7 @@ our sub cmd(Str $line) is export {
 
 # ── 会话状态 ─────────────────────────────────────────────────────────
 our sub cd(|c)          is export { session().cd(|c) }
-our sub pwd(--> Str)    is export { session().cwd.Str }
+our sub pwd(--> Str)    is export { session().cwd.Str.subst(:g, '\\', '/') }
 our sub cwd(--> IO::Path) is export { session().cwd }
 our sub resolve(|c)     is export { session().resolve(|c) }
 our sub env(--> Hash)   is export { session().env }

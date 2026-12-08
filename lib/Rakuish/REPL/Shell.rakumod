@@ -624,8 +624,8 @@ method !cmd-popd(@args --> Result) {
 
 method !cmd-dirs(@args --> Result) {
     return self!err('dirs', '用法: dirs') if @args.elems;
-    my @lines = @!dir-stack.kv.map(-> $i, $path { "$i: {$path.Str}" });
-    @lines.push(@!dir-stack.elems ~ ': ' ~ $!sys.cwd.Str ~ '  (当前)');
+    my @lines = @!dir-stack.kv.map(-> $i, $path { "$i: {$path.Str.subst(:g, '\\', '/')}" });
+    @lines.push(@!dir-stack.elems ~ ': ' ~ $!sys.cwd.Str.subst(:g, '\\', '/') ~ '  (当前)');
     self!ok('dirs', @lines.List, :out(@lines.join("\n")));
 }
 
@@ -643,12 +643,12 @@ method !cmd-bookmark(@args --> Result) {
             my Str $dir = @args.elems == 3
                 ?? self!expand-home(@args[2].Str) !! $!sys.cwd.Str;
             %!bookmarks{$name} = $dir;
-            return self!ok('bookmark', $dir, :out("书签 $name → $dir"));
+            return self!ok('bookmark', $dir, :out("书签 $name → {$dir.subst(:g, '\\', '/')}"));
         }
         when 'list' {
             return self!err('bookmark', $help) if @args.elems > 1;
             my @lines = %!bookmarks.keys.sort.map({
-                $_ ~ ' → ' ~ %!bookmarks{$_}.Str
+                $_ ~ ' → ' ~ %!bookmarks{$_}.Str.subst(:g, '\\', '/')
             });
             return self!ok('bookmark', @lines.List,
                            :out(@lines.elems ?? @lines.join("\n") !! '（没有书签）'));
@@ -661,7 +661,7 @@ method !cmd-bookmark(@args --> Result) {
             my Str $dir = %!bookmarks{$name}.Str;
             my $r = self!change-dir($dir, 'bookmark');
             return $r unless $r.ok;
-            return self!ok('bookmark', $!sys.cwd, :out("→ $dir"));
+            return self!ok('bookmark', $!sys.cwd, :out("→ {$dir.subst(:g, '\\', '/')}"));
         }
         when 'del' {
             return self!err('bookmark', $help) unless @args.elems == 2;
@@ -1501,7 +1501,8 @@ method !cmd-which(@args --> Result) {
         # 见 docs/RESEARCH 的外部评测 §4.1）。is-executable 在 Windows 走
         # 扩展名白名单、POSIX 走 x 位，两平台都安全。
         next unless $candidate.f;
-        return self!ok('which', $candidate.Str, :out($candidate.Str))
+        return self!ok('which', $candidate.Str.subst(:g, '\\', '/'),
+                       :out($candidate.Str.subst(:g, '\\', '/')))
             if is-executable($candidate);
     }
     self!err('which', "未找到: {$name}");

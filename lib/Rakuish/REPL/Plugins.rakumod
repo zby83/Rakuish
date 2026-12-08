@@ -69,17 +69,17 @@ class PluginManager is export {
 
         my $resolved = try { $sys.resolve($path) };
         return Result.new(:!ok, :code(403), :op<plugin>,
-            :err("插件路径越界: $path")) unless $resolved.defined;
+            :err("插件路径越界: {$path.subst(:g, '\\', '/')}")) unless $resolved.defined;
         my Str $ext = $resolved.extension.lc;
         return Result.new(:!ok, :code(2), :op<plugin>,
             :err('插件必须是 .rakumod / .raku 文件'))
             unless $ext eq 'rakumod' || $ext eq 'raku';
         return Result.new(:!ok, :code(2), :op<plugin>,
-            :err("插件文件不存在: $path")) unless $resolved.e;
+            :err("插件文件不存在: {$path.subst(:g, '\\', '/')}")) unless $resolved.e;
 
         my Str $src = try { $sys.read($path) };
         return Result.new(:!ok, :code(2), :op<plugin>,
-            :err("读取插件失败: $path")) unless $src.defined;
+            :err("读取插件失败: {$path.subst(:g, '\\', '/')}")) unless $src.defined;
 
         my $sink = Sink.new;
         my Str $err = '';
@@ -111,7 +111,7 @@ class PluginManager is export {
 
         for @cmds -> $c { $reg.register($c) }
         %!loaded{$name} = {
-            path => $resolved.Str,
+            path => $resolved.Str.subst(:g, '\\', '/'),
             commands => @cmds.map(*.name).List,
             at => DateTime.now.Str,
         };

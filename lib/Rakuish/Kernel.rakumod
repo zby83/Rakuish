@@ -72,8 +72,8 @@ class Policy is export {
         if $inner.root.defined {
             if $root.defined && !within($inner.root, $root) {
                 X::Rakuish::Kernel::Denied.new(
-                    detail => "请求策略的 root（{$inner.root.Str}）不在内核 root"
-                            ~ "（{$root.Str}）之内，拒绝执行").throw;
+                    detail => "请求策略的 root（{$inner.root.Str.subst(:g, '\\', '/')}）不在内核 root"
+                            ~ "（{$root.Str.subst(:g, '\\', '/')}）之内，拒绝执行").throw;
             }
             $root = $inner.root;   # 更窄（或内核本来不限制）
         }

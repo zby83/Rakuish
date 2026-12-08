@@ -100,7 +100,7 @@ multi method from(Positional $list --> Rakuish::Data::Stream) {
 multi method from(IO::Path $p, Str :$format = 'lines',
                   Regex :$pattern, :@names, :%csv-options
                   --> Rakuish::Data::Stream) {
-    X::Rakuish::NotFound.new(:detail("文件不存在: {$p.Str}")).throw
+    X::Rakuish::NotFound.new(:detail("文件不存在: {$p.Str.subst(:g, '\\', '/')}")).throw
         unless $p.e;
     self.from($p.slurp(:enc('utf-8')), :$format, :$pattern, :@names,
               :%csv-options, :source("{$p.basename}"));

@@ -184,7 +184,7 @@ class Backend::Gnuplot does Backend {
             if $dumb;
 
         %(ok => True,
-          path => $sys.resolve($out).Str,
+          path => $sys.resolve($out).Str.subst(:g, '\\', '/'),
           format => $mime,
           backend => 'gnuplot',
           points => @ys.elems);

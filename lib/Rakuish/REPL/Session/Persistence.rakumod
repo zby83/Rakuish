@@ -127,7 +127,7 @@ method !cmd-snapshot(--> Result) {
         @lines.push('  路径: （未设置：纯内存会话）');
         return Result.new(:ok, :op<snapshot>, :out(@lines.join("\n")));
     }
-    @lines.push("  路径: {$path}");
+    @lines.push("  路径: {$path.subst(:g, '\\', '/')}");
 
     my IO::Path $p = $path.IO;
     my IO::Path $bak = $p.parent.add($p.basename ~ '.bak');

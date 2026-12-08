@@ -201,7 +201,7 @@ class Worker is export {    has Proc $.proc is rw;
     }
 
     method !run(Str $code, Str $mode --> Result) {
-        return Result.new(:!ok, :op<py>, :code(127), :err("找不到 Python 解释器（{$!exe}）")) unless self!ensure();
+        return Result.new(:!ok, :op<py>, :code(127), :err("找不到 Python 解释器（{$!exe.subst(:g, '\\', '/')}）")) unless self!ensure();
         my %resp = self!exchange(to-json(%(:$code, :$mode), :!pretty));
         my Bool $ok = (%resp<ok> // False) ?? True !! False;
         # 0.163.0：`print(...)` 的输出被 worker 捞进 stdout 字段，随 Result.out
@@ -227,7 +227,7 @@ class Worker is export {    has Proc $.proc is rw;
     #| 由调用方解释 —— 这三条专线的成功载荷形状各不相同，硬塞进 Result.value
     #| 只会让调用方再拆一层。
     method !op(%req --> Hash) {
-        return %(ok => False, err => "找不到 Python 解释器（{$!exe}）") unless self!ensure();
+        return %(ok => False, err => "找不到 Python 解释器（{$!exe.subst(:g, '\\', '/')}）") unless self!ensure();
         self!exchange(to-json(%req.Hash, :!pretty));
     }
 

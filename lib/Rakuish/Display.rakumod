@@ -31,6 +31,14 @@ my constant FORMATS = < text markdown html json >;
 # 转义只有 Table 那一份实现（csv-cell 同一个模式：纯函数，可在类型对象上调用）。
 my sub esc($v --> Str) { Rakuish::Data::Table.html-escape($v) }
 
+# 面向用户的路径文本统一用 '/'（Windows 的 IO::Path.Str 是反斜杠）。
+# 只对 IO::Path 值归一，普通字符串里的 '\' 原样保留。
+my sub dval($v --> Str) {
+    return '' unless $v.defined;
+    my Str $s = $v.Str;
+    $v ~~ IO::Path ?? $s.subst(:g, '\\', '/') !! $s;
+}
+
 # 纯文本块：保留换行与空白，前端不必再判断「这段该不该 pre」。
 my sub pre-block(Str $text, Str :$class = '' --> Str) {
     my Str $cls = $class.chars ?? ' class="' ~ $class ~ '"' !! '';
@@ -340,7 +348,7 @@ our sub bundle-from(Result $r, Int :$max-rows = 200, :%seed --> Bundle) is expor
 
     # ⑤ 路径列表：与 ls 的观感一致（一行一个），markdown 给成列表。
     if $v ~~ Positional && $v.elems && $v.all ~~ IO::Path {
-        my @names = $v.map({ $_.Str }).List;
+        my @names = $v.map({ $_.Str.subst(:g, '\\', '/') }).List;
         return Bundle.new(
             :text(@names.join("\n")),
             :markdown(@names.map({ "- $_" }).join("\n")),
@@ -367,14 +375,14 @@ our sub bundle-from(Result $r, Int :$max-rows = 200, :%seed --> Bundle) is expor
     # ⑦ 单个记录：text 用 k=v（shell env 的习惯），markdown 用两列表格。
     if $v ~~ Hash {
         my @keys = $v.keys.sort({ .Str });
-        my Str $text = @keys.map({ "{$_.Str}={$v{$_}}" }).join("\n");
+        my Str $text = @keys.map({ "{$_.Str}={dval($v{$_})}" }).join("\n");
         my Str $md = "| key | value |\n| --- | --- |\n"
-                   ~ @keys.map({ "| {$_.Str} | {$v{$_}} |" }).join("\n");
+                   ~ @keys.map({ "| {$_.Str} | {dval($v{$_})} |" }).join("\n");
         # 单条记录：转成两列的表再走 Table 的 HTML，别在这里手拼第三遍。
         my $rt = Rakuish::Data::Table.new(
             :columns<key value>,
             :rows(@keys.map({ %(key => $_.Str,
-                               value => $v{$_}.defined ?? $v{$_}.Str !! '') })));
+                               value => dval($v{$_})) })));
         return Bundle.new(
             :text($text), :markdown($md),
             :html($rt.to-html),
@@ -416,7 +424,7 @@ our sub bundle-from(Result $r, Int :$max-rows = 200, :%seed --> Bundle) is expor
     }
 
     if $v.defined {
-        my $txt = $v.Str;
+        my $txt = dval($v);
         $txt = $txt ~ $elapsed-line if $elapsed-line.chars;
         $txt = budgeted-text($txt);
         return Bundle.new(

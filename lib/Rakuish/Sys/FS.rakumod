@@ -75,9 +75,9 @@ method !random-token(--> Str) {
 method read($p, Str :$enc = 'utf-8', Bool :$bin = False,
             Int :$max-bytes, Int :$offset, Int :$limit) {
     my IO::Path $f = self!resolve($p);
-    X::Rakuish::NotFound.new(:detail("文件不存在: {$f.Str}")).throw
+    X::Rakuish::NotFound.new(:detail("文件不存在: {dp($f)}")).throw
         unless $f.e || $f.l;
-    X::Rakuish::Path.new(:detail("不是普通文件: {$f.Str}")).throw
+    X::Rakuish::Path.new(:detail("不是普通文件: {dp($f)}")).throw
         unless $f.f;
 
     my Int $cap = $max-bytes // $!max-bytes;
@@ -87,7 +87,7 @@ method read($p, Str :$enc = 'utf-8', Bool :$bin = False,
         # 大文件整份 slurp 会吃爆内存，所以上限保留；但告诉用户三条可读的路：
         # 按行流式读 / 只看首尾 / 显式抬高上限（自己承担内存）。
         X::Rakuish::Limit.new(
-            :detail("读取超限: {$sz} > {$cap} 字节 ({$f.Str})；"
+            :detail("读取超限: {$sz} > {$cap} 字节 ({dp($f)})；"
                     ~ "大文件请用 read-lines(:head/:tail) 或 head -n / tail -n，"
                     ~ "或 stream('路径'.IO) 惰性记录流；"
                     ~ "确实要整份读就 read(..., :max-bytes(N)) 显式抬高上限")
@@ -116,7 +116,7 @@ method read($p, Str :$enc = 'utf-8', Bool :$bin = False,
         }
         if $got.elems > $cap {
             X::Rakuish::Limit.new(
-                :detail("读取超限: 文件在检查后增长（已读到 {$got.elems} > {$cap} 字节）({$f.Str})；"
+                :detail("读取超限: 文件在检查后增长（已读到 {$got.elems} > {$cap} 字节）({dp($f)})；"
                         ~ "大文件请用 read-lines(:head/:tail) 或 head -n / tail -n，"
                         ~ "或 stream('路径'.IO) 惰性记录流；"
                         ~ "确实要整份读就 read(..., :max-bytes(N)) 显式抬高上限")
@@ -151,7 +151,7 @@ method read($p, Str :$enc = 'utf-8', Bool :$bin = False,
                 .rethrow unless $m ~~ /:i 'malformed' | 'encoding' | 'decode' | 'utf-'
                                      | 'unknown' | 'not.*support' /;
                 X::Rakuish::Encoding.new(
-                    :detail("无法按 {$enc} 解码 {$f.Str}（可能是二进制文件或编码不支持）：{$m}\n"
+                    :detail("无法按 {$enc} 解码 {dp($f)}（可能是二进制文件或编码不支持）：{$m}\n"
                             ~ "  · 读原始字节：read(路径, :bin)\n"
                             ~ "  · 换编码读取：read(路径, :enc<gb18030>)（GBK/GB2312）"
                             ~ " / :enc<utf-16> / :enc<latin-1>\n"
@@ -179,9 +179,9 @@ method read($p, Str :$enc = 'utf-8', Bool :$bin = False,
 # 与 read() 完全同一条路，不另开口子。
 method read-lines($p, Int :$head, Int :$tail, Str :$enc = 'utf-8' --> List) {
     my IO::Path $f = self!resolve($p);
-    X::Rakuish::NotFound.new(:detail("文件不存在: {$f.Str}")).throw
+    X::Rakuish::NotFound.new(:detail("文件不存在: {dp($f)}")).throw
         unless $f.e || $f.l;
-    X::Rakuish::Path.new(:detail("不是普通文件: {$f.Str}")).throw
+    X::Rakuish::Path.new(:detail("不是普通文件: {dp($f)}")).throw
         unless $f.f;
     X::Rakuish::Path.new(:detail('head / tail 必须给正的 n')).throw
         unless ($head.defined || $tail.defined) && ($head // $tail) > 0;
@@ -204,9 +204,9 @@ method read-lines($p, Int :$head, Int :$tail, Str :$enc = 'utf-8' --> List) {
 # 同一条路，不另开口子。行内容与 Str.lines 同口径（已去掉换行，CRLF 算一个）。
 method each-line($p, &cb, Str :$enc = 'utf-8') {
     my IO::Path $f = self!resolve($p);
-    X::Rakuish::NotFound.new(:detail("文件不存在: {$f.Str}")).throw
+    X::Rakuish::NotFound.new(:detail("文件不存在: {dp($f)}")).throw
         unless $f.e || $f.l;
-    X::Rakuish::Path.new(:detail("不是普通文件: {$f.Str}")).throw
+    X::Rakuish::Path.new(:detail("不是普通文件: {dp($f)}")).throw
         unless $f.f;
 
     my Str $enc-use = normalize-enc($enc);
@@ -217,7 +217,7 @@ method each-line($p, &cb, Str :$enc = 'utf-8') {
                 .rethrow unless $m ~~ /:i 'malformed' | 'encoding' | 'decode' | 'utf-'
                                      | 'unknown' | 'not.*support' /;
                 X::Rakuish::Encoding.new(
-                    :detail("无法按 {$enc} 解码 {$f.Str}（可能是二进制文件或编码不支持）：{$m}\n"
+                    :detail("无法按 {$enc} 解码 {dp($f)}（可能是二进制文件或编码不支持）：{$m}\n"
                             ~ "  · 换编码读取：read(路径, :enc<gb18030>)（GBK/GB2312）"
                             ~ " / :enc<utf-16> / :enc<latin-1>")
                 ).throw;
@@ -249,9 +249,9 @@ my constant NL-BREAK = / \r\n | <[\n\r\f]> | \x[2028] | \x[2029] | \x[85] /;
 
 method count-text($p, Str :$enc = 'utf-8' --> Hash) {
     my IO::Path $f = self!resolve($p);
-    X::Rakuish::NotFound.new(:detail("文件不存在: {$f.Str}")).throw
+    X::Rakuish::NotFound.new(:detail("文件不存在: {dp($f)}")).throw
         unless $f.e || $f.l;
-    X::Rakuish::Path.new(:detail("不是普通文件: {$f.Str}")).throw
+    X::Rakuish::Path.new(:detail("不是普通文件: {dp($f)}")).throw
         unless $f.f;
 
     my Str $enc-use = normalize-enc($enc);
@@ -269,7 +269,7 @@ method count-text($p, Str :$enc = 'utf-8' --> Hash) {
                 .rethrow unless $m ~~ /:i 'malformed' | 'encoding' | 'decode' | 'utf-'
                                      | 'unknown' | 'not.*support' /;
                 X::Rakuish::Encoding.new(
-                    :detail("无法按 {$enc} 解码 {$f.Str}（可能是二进制文件或编码不支持）：{$m}\n"
+                    :detail("无法按 {$enc} 解码 {dp($f)}（可能是二进制文件或编码不支持）：{$m}\n"
                             ~ "  · 换编码读取：read(路径, :enc<gb18030>)（GBK/GB2312）"
                             ~ " / :enc<utf-16> / :enc<latin-1>")
                 ).throw;
@@ -331,9 +331,9 @@ method count-text($p, Str :$enc = 'utf-8' --> Hash) {
 # （128+SIGINT，用户意图不是故障，同 Proxy 中断口径）；value=%(lines, stopped)。
 method follow($p, Int :$lines = 10, :&should-stop, :&emit --> Result) {
     my IO::Path $f = self!resolve($p);
-    X::Rakuish::NotFound.new(:detail("文件不存在: {$f.Str}")).throw
+    X::Rakuish::NotFound.new(:detail("文件不存在: {dp($f)}")).throw
         unless $f.e || $f.l;
-    X::Rakuish::Path.new(:detail("不是普通文件: {$f.Str}")).throw
+    X::Rakuish::Path.new(:detail("不是普通文件: {dp($f)}")).throw
         unless $f.f;
     X::Rakuish::Path.new(:detail('follow 的行数不能为负')).throw if $lines < 0;
 
@@ -434,13 +434,13 @@ method write($p, $data, Bool :$append = False, Bool :$atomic = True,
     # 整个 Sys（`Rakuish::Sys.new(:max-bytes(...))`），代价与意图不成比例。
     my Int $cap = $max-bytes // $!max-bytes;
     X::Rakuish::Limit.new(
-        :detail("写入超限: {$n} > {$cap} 字节 ({$f.Str})；"
+        :detail("写入超限: {$n} > {$cap} 字节 ({dp($f)})；"
                 ~ "可传 :max-bytes(N) 单次抬高，或 Rakuish::Sys.new(:max-bytes(N))")
     ).throw
         if $cap > 0 && $n > $cap;
 
     self!ensure-parent($f.parent) if $mkdir;
-    X::Rakuish::NotFound.new(:detail("父目录不存在: {$f.parent.Str}（需要 :mkdir）")).throw
+    X::Rakuish::NotFound.new(:detail("父目录不存在: {dp($f.parent)}（需要 :mkdir）")).throw
         unless $f.parent.d;
 
     # 追加是流式的，与「整体替换」的原子写语义互斥
@@ -461,12 +461,12 @@ method write($p, $data, Bool :$append = False, Bool :$atomic = True,
         # 调用的 `$cap`，于是 `write(..., :backup, :max-bytes(64M))` 仍会被
         # 1 MiB 的默认值卡住 —— 参数看起来生效了，其实没生效。
         X::Rakuish::Limit.new(
-            :detail("备份超限: {$old-size} > {$cap} 字节 ({$f.Str})；"
+            :detail("备份超限: {$old-size} > {$cap} 字节 ({dp($f)})；"
                 ~ "可传 :max-bytes(N) 单次抬高，或 Rakuish::Sys.new(:max-bytes(N))")
         ).throw if $cap > 0 && $old-size > $cap;
         my IO::Path $bak = IO::Path.new($f.Str ~ '.bak');
         X::Rakuish::Unsupported.new(
-            :detail("拒绝覆盖符号链接备份: {$bak.Str}")
+            :detail("拒绝覆盖符号链接备份: {dp($bak)}")
         ).throw if $bak.l;
         $bak.spurt($f.slurp(:bin), :bin);
         $backup-path = $bak.Str;
@@ -493,7 +493,7 @@ method write($p, $data, Bool :$append = False, Bool :$atomic = True,
             my IO::Path $old = IO::Path.new($old-name);
             my Bool $moved = so try { $f.rename($old); True };
             X::Rakuish::Path.new(
-                :detail("无法替换目标文件（准备备份失败）: {$f.Str}")
+                :detail("无法替换目标文件（准备备份失败）: {dp($f)}")
             ).throw unless $moved;
 
             my Bool $replaced = so try { $tmp.rename($f); True };
@@ -501,7 +501,7 @@ method write($p, $data, Bool :$append = False, Bool :$atomic = True,
                 my Bool $restored = so try { $old.rename($f); True };
                 X::Rakuish::Path.new(
                     :detail("替换目标文件失败，且回滚" ~
-                            ($restored ?? '成功' !! '失败') ~ ": {$f.Str}")
+                            ($restored ?? '成功' !! '失败') ~ ": {dp($f)}")
                 ).throw;
             }
             try $old.unlink;
@@ -529,10 +529,10 @@ method append($p, $data, Bool :$mkdir = False, Str :$enc = 'utf-8',
 method with-lock($p, &block, Bool :$shared = False,
                  Bool :$non-blocking = False) {
     my IO::Path $f = self!resolve($p);
-    X::Rakuish::Path.new(:detail("路径不能为空: {$f.Str}")).throw
+    X::Rakuish::Path.new(:detail("路径不能为空: {dp($f)}")).throw
         unless $f.Str.chars;
     my IO::Path $lock = IO::Path.new($f.Str ~ '.lock');
-    X::Rakuish::Path.new(:detail("锁文件是符号链接，拒绝: {$lock.Str}")).throw
+    X::Rakuish::Path.new(:detail("锁文件是符号链接，拒绝: {dp($lock)}")).throw
         if $lock.l;
 
     my $fh = try { $lock.open(:rw) };
@@ -541,7 +541,7 @@ method with-lock($p, &block, Bool :$shared = False,
         try { $lock.spurt('', :bin) };
         $fh = try { $lock.open(:rw) };
     }
-    X::Rakuish::Path.new(:detail("无法打开锁文件: {$lock.Str}")).throw
+    X::Rakuish::Path.new(:detail("无法打开锁文件: {dp($lock)}")).throw
         unless $fh.defined;
     LEAVE { try $fh.close }   # 关句柄即解锁；&block 抛异常也照常释放
 
@@ -552,7 +552,7 @@ method with-lock($p, &block, Bool :$shared = False,
     unless $got {
         my Str $msg = $!.defined ?? $!.message !! '未知原因';
         X::Rakuish::LockConflict.new(
-            :detail("无法获取{$shared ?? '共享' !! '独占'}锁: {$lock.Str}（{$msg}）；"
+            :detail("无法获取{$shared ?? '共享' !! '独占'}锁: {dp($lock)}（{$msg}）；"
                     ~ "另一个进程正持有它，稍后重试或去掉 :non-blocking 等待")
         ).throw;
     }
@@ -564,7 +564,7 @@ method with-lock($p, &block, Bool :$shared = False,
 method ls($p = '.', Bool :$all = False, Bool :$recursive = False,
           Int :$max-depth, Bool :$follow-symlinks = False --> List) {
     my IO::Path $d = self!resolve($p);
-    X::Rakuish::NotFound.new(:detail("路径不存在: {$d.Str}")).throw
+    X::Rakuish::NotFound.new(:detail("路径不存在: {dp($d)}")).throw
         unless $d.e || $d.l;
     # shell `ls file` 会打印文件本身；这里保持同样习惯。
     return ($d,) unless $d.d;
@@ -584,7 +584,7 @@ method !walk(IO::Path $d, Int $depth, $limit, $counter,
         next if !$all && $child.basename.starts-with('.');
         $counter[0]++;
         X::Rakuish::Limit.new(
-            :detail("目录条目超限: {$counter[0]} > {$max-entries} ({$d.Str})")
+            :detail("目录条目超限: {$counter[0]} > {$max-entries} ({dp($d)})")
         ).throw if $max-entries > 0 && $counter[0] > $max-entries;
         @out.push($child);
         if $depth < $limit && $child.d && (!$child.l || $follow-symlinks) {
@@ -633,6 +633,10 @@ method ls-table($p = '.', Bool :$all = False, Bool :$recursive = False,
 # 1980-01-01：Windows / FAT 不支持更早的 mtime，更早只可能是 stat 绑定错误。
 my constant MTIME-FLOOR = 315532800;
 
+# 面向用户的路径文本统一用 '/'（Windows 的 IO::Path.Str 是反斜杠）。
+# 只用于报错与展示，不改变磁盘访问用的真实路径。
+my sub dp($p --> Str) { $p.Str.subst(:g, '\\', '/') }
+
 sub mtime-instant(IO::Path:D $p --> Instant) is export {
     my $m = try { $p.modified };
     return $m if $m.defined && $m >= Instant.from-posix(MTIME-FLOOR);
@@ -643,7 +647,7 @@ sub mtime-instant(IO::Path:D $p --> Instant) is export {
 
 method stat($p --> Stat) {
     my IO::Path $f = self!resolve($p);
-    X::Rakuish::NotFound.new(:detail("路径不存在: {$f.Str}")).throw
+    X::Rakuish::NotFound.new(:detail("路径不存在: {dp($f)}")).throw
         unless $f.e || $f.l;
     Stat.new(
         path       => $f,
@@ -665,12 +669,12 @@ method stat($p --> Stat) {
 method rm($p, Bool :$recursive = False, Bool :$force = False,
           Bool :$dry-run = False --> Result) {
     my IO::Path $f = self!resolve($p);
-    X::Rakuish::Bound.new(:detail("拒绝删除文件系统根: {$f.Str}")).throw
+    X::Rakuish::Bound.new(:detail("拒绝删除文件系统根: {dp($f)}")).throw
         if $f.parent.Str eq $f.Str;
 
     unless $f.e || $f.l {
         return Result.new(:ok, :op<rm>, :out('no-op: 不存在')) if $force;
-        X::Rakuish::NotFound.new(:detail("不存在: {$f.Str}")).throw;
+        X::Rakuish::NotFound.new(:detail("不存在: {dp($f)}")).throw;
     }
 
     my @plan = self!rm-plan($f, [0], :$recursive,
@@ -688,10 +692,10 @@ method rm($p, Bool :$recursive = False, Bool :$force = False,
             $e[0] eq 'dir' ?? $target.rmdir !! $target.unlink;
             True
         };
-        @errs.push("{$e[0]}: {$target.Str}") unless $done;
+        @errs.push("{$e[0]}: {dp($target)}") unless $done;
     }
     my Bool $gone = !($f.e || $f.l);
-    @errs.push("目标仍存在: {$f.Str}") unless $gone;
+    @errs.push("目标仍存在: {dp($f)}") unless $gone;
 
     my Bool $ok = !@errs.elems;
     Result.new(:ok($ok), :code($ok ?? 0 !! 1), :op<rm>,
@@ -704,13 +708,13 @@ method !rm-plan(IO::Path $f, $counter, Bool :$recursive,
     my @out;
     $counter[0]++;
     X::Rakuish::Limit.new(
-        :detail("删除条目超限: {$counter[0]} > {$max-entries} ({$f.Str})")
+        :detail("删除条目超限: {$counter[0]} > {$max-entries} ({dp($f)})")
     ).throw if $max-entries > 0 && $counter[0] > $max-entries;
     if $f.l {
         @out.push(['link', $f]);                    # 关键：只看链接本身
     }
     elsif $f.d {
-        X::Rakuish::Path.new(:detail("目录需要 :recursive: {$f.Str}")).throw
+        X::Rakuish::Path.new(:detail("目录需要 :recursive: {dp($f)}")).throw
             unless $recursive;
         for (try { $f.dir } // ()) -> $c {
             @out.append(self!rm-plan($c, $counter, :recursive,
@@ -731,10 +735,10 @@ method cp($from, $to, Bool :$recursive = False,
     my IO::Path $a = self!resolve($from);
     my IO::Path $b = self!resolve($to);
     my Int $cap = $max-bytes // $!max-bytes;
-    X::Rakuish::NotFound.new(:detail("源不存在: {$a.Str}")).throw unless $a.e || $a.l;
-    X::Rakuish::Exists.new(:detail("目标已存在: {$b.Str}（需要 :overwrite）")).throw
+    X::Rakuish::NotFound.new(:detail("源不存在: {dp($a)}")).throw unless $a.e || $a.l;
+    X::Rakuish::Exists.new(:detail("目标已存在: {dp($b)}（需要 :overwrite）")).throw
         if $b.e && !$overwrite;
-    X::Rakuish::Unsupported.new(:detail("Phase 1 不复制符号链接: {$a.Str}")).throw
+    X::Rakuish::Unsupported.new(:detail("Phase 1 不复制符号链接: {dp($a)}")).throw
         if $a.l;
     if $recursive && $a.d {
         # 0.134.0 / AUDIT-FS-LIMITS S8：`!count-entries` 以前不吃上限，
@@ -742,7 +746,7 @@ method cp($from, $to, Bool :$recursive = False,
         # 现在边数边判，超 `max-entries` 立即抛（与 `!walk` 同口径）。
         my Int $entries = self!count-entries($a, $!max-entries);
         X::Rakuish::Limit.new(
-            :detail("复制条目超限: 已数到 {$entries} > {$!max-entries} ({$a.Str})；"
+            :detail("复制条目超限: 已数到 {$entries} > {$!max-entries} ({dp($a)})；"
                 ~ "大目录请分子目录复制，或 Rakuish::Sys.new(:max-entries(N))")
         ).throw if $!max-entries > 0 && $entries > $!max-entries;
     }
@@ -757,7 +761,7 @@ method !count-entries(IO::Path $dir, Int $cap = 0 --> Int) {
         $n++;
         # 早停：数到上限外一个就够判「超了」，不必把整棵树走完。
         X::Rakuish::Limit.new(
-            :detail("复制条目超限: 已数到 {$n} > {$cap} ({$dir.Str})；"
+            :detail("复制条目超限: 已数到 {$n} > {$cap} ({dp($dir)})；"
                 ~ "大目录请分子目录复制，或 Rakuish::Sys.new(:max-entries(N))")
         ).throw if $cap > 0 && $n > $cap;
         $n += self!count-entries($c, $cap) if $c.d && !$c.l;
@@ -767,10 +771,10 @@ method !count-entries(IO::Path $dir, Int $cap = 0 --> Int) {
 
 method !copy-one(IO::Path $a, IO::Path $b, Bool :$recursive, Int :$cap --> Int) {
     X::Rakuish::Unsupported.new(
-        :detail("不复制符号链接（避免跟随到 root 外）: {$a.Str}")
+        :detail("不复制符号链接（避免跟随到 root 外）: {dp($a)}")
     ).throw if $a.l;
     if $a.d {
-        X::Rakuish::Path.new(:detail("目录需要 :recursive: {$a.Str}")).throw
+        X::Rakuish::Path.new(:detail("目录需要 :recursive: {dp($a)}")).throw
             unless $recursive;
         $b.mkdir unless $b.d;
         my Int $n = 0;
@@ -782,7 +786,7 @@ method !copy-one(IO::Path $a, IO::Path $b, Bool :$recursive, Int :$cap --> Int) 
     else {
         my Int $sz = (try { $a.s } // 0);
         X::Rakuish::Limit.new(:detail(
-            "复制超限: {$sz} > {$cap} 字节 ({$a.Str})；"
+            "复制超限: {$sz} > {$cap} 字节 ({dp($a)})；"
                 ~ "可传 :max-bytes(N) 单次抬高，或 Rakuish::Sys.new(:max-bytes(N))"))
             .throw if $cap > 0 && $sz > $cap;
         $b.spurt($a.slurp(:bin), :bin);
@@ -793,18 +797,18 @@ method !copy-one(IO::Path $a, IO::Path $b, Bool :$recursive, Int :$cap --> Int) 
 method mv($from, $to, Bool :$overwrite = False --> Result) {
     my IO::Path $a = self!resolve($from);
     my IO::Path $b = self!resolve($to);
-    X::Rakuish::NotFound.new(:detail("源不存在: {$a.Str}")).throw unless $a.e || $a.l;
+    X::Rakuish::NotFound.new(:detail("源不存在: {dp($a)}")).throw unless $a.e || $a.l;
     my IO::Path $old;
     my Bool $had-old = False;
     if $b.e {
-        X::Rakuish::Exists.new(:detail("目标已存在: {$b.Str}（需要 :overwrite）")).throw
+        X::Rakuish::Exists.new(:detail("目标已存在: {dp($b)}（需要 :overwrite）")).throw
             unless $overwrite;
-        X::Rakuish::Unsupported.new(:detail("Phase 1 不支持覆盖目录: {$b.Str}")).throw
+        X::Rakuish::Unsupported.new(:detail("Phase 1 不支持覆盖目录: {dp($b)}")).throw
             if $b.d;
         # 先备份目标；rename 失败时能恢复，不能先 unlink 丢数据。
         my Str $old-name = $b.Str ~ ".rakuish-v3-mv-" ~ self!random-token ~ ".tmp";
         $old = IO::Path.new($old-name);
-        X::Rakuish::Path.new(:detail("无法备份目标: {$b.Str}")).throw
+        X::Rakuish::Path.new(:detail("无法备份目标: {dp($b)}")).throw
             unless so try { $b.rename($old); True };
         $had-old = True;
     }

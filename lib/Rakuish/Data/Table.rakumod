@@ -793,6 +793,8 @@ method to-html(:$max-rows --> Str) {
 # 在类型对象上调用，不需要 Stream 先造一个 Table。
 method csv-cell($v --> Str) {
     my Str $s = $v.defined ?? $v.Str !! '';
+    # 显示/导出统一 '/'：Windows 上 IO::Path.Str 是反斜杠。
+    $s = $s.subst(:g, '\\', '/') if $v ~~ IO::Path;
     my Bool $need-quote = $s.contains(',') || $s.contains('"')
         || $s.contains("\n") || $s.contains("\r");
     $need-quote ?? '"' ~ $s.subst('"', '""', :g) ~ '"' !! $s;

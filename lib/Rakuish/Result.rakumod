@@ -79,7 +79,7 @@ class Stat is export {
     }
 
     method to-hash(--> Hash) {
-        my %h = path       => $!path.Str,
+        my %h = path       => $!path.Str.subst(:g, '\\', '/'),
                 size       => $!size,
                 type       => self.type,
                 is-file    => $!is-file,
@@ -102,8 +102,9 @@ class WriteResult is export {
     has Str  $.backup = '';
 
     method to-hash(--> Hash) {
-        my %h = path => $!path.Str, bytes => $!bytes, atomic => $!atomic;
-        %h<backup> = $!backup if $!backup.chars;
+        my %h = path => $!path.Str.subst(:g, '\\', '/'),
+                 bytes => $!bytes, atomic => $!atomic;
+        %h<backup> = $!backup.subst(:g, '\\', '/') if $!backup.chars;
         %h
     }
 }

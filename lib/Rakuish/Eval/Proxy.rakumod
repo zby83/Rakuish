@@ -195,7 +195,7 @@ method !revive($ex, Bool :$interrupted = False --> Result) {
             $text ~= "  · **会话状态已丢失**：跨格变量 / Out[n] / 打开的数据引擎连接\n";
         }
         if $rc-exists {
-            $text ~= "  · 已重新执行启动文件：{$!rc-path}\n";
+            $text ~= "  · 已重新执行启动文件：{$!rc-path.subst(:g, '\\', '/')}\n";
             $text ~= "  · 启动文件有错误：\n{$rc-err}\n" if $rc-err.chars;
         }
         $text ~= "  · 输入历史与配置仍在（它们在父进程侧）";

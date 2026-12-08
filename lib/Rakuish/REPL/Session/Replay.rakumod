@@ -115,9 +115,9 @@ method !cmd-source(Str $raw --> Result) {
     return Result.new(:!ok, :code(127), :op<source>,
                       :err("source: {$perr}")) if $perr.chars;
     return Result.new(:!ok, :code(127), :op<source>,
-                      :err("source: 找不到文件 {$path.Str}")) unless $path.e;
+                      :err("source: 找不到文件 {$path.Str.subst(:g, '\\', '/')}")) unless $path.e;
     return Result.new(:!ok, :code(126), :op<source>,
-                      :err("source: 不是普通文件 {$path.Str}")) unless $path.f;
+                      :err("source: 不是普通文件 {$path.Str.subst(:g, '\\', '/')}")) unless $path.f;
 
     my Str $src = '';
     my Str $rerr = '';

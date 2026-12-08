@@ -629,7 +629,7 @@ class Backend::Native does Rakuish::Chart::Backend::Backend {
         return %(ok => False, error => $werr.message, backend => 'native')
             if $werr.defined;
 
-        %(ok => True, path => $wr.path.Str,
+        %(ok => True, path => $wr.path.Str.subst(:g, '\\', '/'),
           format => ($to eq 'svg' ?? 'image/svg+xml' !! 'text/html'),
           backend => 'native', points => (%spec<ys> // ()).elems);
     }
@@ -733,7 +733,7 @@ our sub chart-run($sys, $data,
     }
 
     # 旧字段一个不动，只在尾部追加 format / backend，保持向下兼容。
-    %(ok => True, path => $abs, type => $type,
+    %(ok => True, path => $abs.subst(:g, '\\', '/'), type => $type,
       points => %R<points> // %series<ys>.elems, skipped => %series<skipped>,
       xcol => $xcol, ycol => $ycol, 'numeric-x' => %series<numeric-x>,
       opened => $opened, 'open-error' => $open-err, limit => $cap,

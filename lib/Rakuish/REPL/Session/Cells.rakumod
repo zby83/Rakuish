@@ -97,8 +97,9 @@ method !cmd-cells(Str $raw --> Result) {
                       :err("cells: 写入失败（{$werr}）")) if $werr.chars;
 
     Result.new(:ok, :op<cells>,
-        :out("已导出 {@cells.elems} 格（{$fmt}）→ {$target.Str}"),
-        :value(%( cells => @cells.elems, format => $fmt, path => $target.Str )));
+        :out("已导出 {@cells.elems} 格（{$fmt}）→ {$target.Str.subst(:g, '\\', '/')}"),
+        :value(%( cells => @cells.elems, format => $fmt,
+                 path => $target.Str.subst(:g, '\\', '/') )));
 }
 
 # 不带参数时的列表：编号 / 状态 / 耗时 / 输入（多行只留首行）。
@@ -175,7 +176,7 @@ method !render-cells-json(@cells --> Str) {
         format         => 'rakuish-cells',
         'format-version' => 1,
         'exported-at'  => DateTime.now.Str,
-        cwd            => $.sys.cwd.Str,
+        cwd            => $.sys.cwd.Str.subst(:g, '\\', '/'),
         count          => @rows.elems,
         cells          => @rows,
     ), :pretty);

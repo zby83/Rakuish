@@ -406,7 +406,7 @@ sub serve-engine(--> Nil) is export {
                     $err = '没有指定 rc 路径';
                 }
                 elsif !$path.IO.e {
-                    $err = "启动文件不存在: {$path}";
+                    $err = "启动文件不存在: {$path.subst(:g, '\\', '/')}";
                 }
                 else {
                     {
@@ -424,7 +424,7 @@ sub serve-engine(--> Nil) is export {
                             |($session.restored.elems ?? %( restored => $session.restored ) !! %()) );
                 }
                 else {
-                    my %h = $session.run-rc($src, :label($path));
+                    my %h = $session.run-rc($src, :label($path.subst(:g, '\\', '/')));
                     # run-rc 里会重试 pending thaw（注册 thaw 多半就写在 rc 里）。
                     # 恢复摘要因此可能变了，随 rc 回传给父进程，重启提示才准。
                     emit %( seq => $*SEQ, event => 'rc',

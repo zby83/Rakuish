@@ -254,7 +254,7 @@ method !dispatch-bang(Str $t --> Any) {
                     unless $path.e && $path.f {
                         return self!strict-result(Result.new(
                             :!ok, :code(127), :op<exec>,
-                            :err('! --stdin 的文件不存在: ' ~ $path.Str)));
+                            :err('! --stdin 的文件不存在: ' ~ $path.Str.subst(:g, '\\', '/'))));
                     }
                     $stdin-file = $path.Str;
                     next;
@@ -341,7 +341,7 @@ method !dispatch-bang(Str $t --> Any) {
                     }
                     unless $path.e && $path.f {
                         return self!strict-result(Result.new(:!ok, :code(127), :op<exec>,
-                            :err('! < 的文件不存在: ' ~ $path.Str)));
+                            :err('! < 的文件不存在: ' ~ $path.Str.subst(:g, '\\', '/'))));
                     }
                     $stdin-file = $path.Str;
                 }
@@ -367,12 +367,12 @@ method !dispatch-bang(Str $t --> Any) {
                                  ~ ($perr.chars ?? $perr !! $spec<path>.Str));
                 }
                 unless (try { $path.parent.e }) // False {
-                    return (Nil, "{$label}: 目录不存在: {$path.parent.Str}");
+                    return (Nil, "{$label}: 目录不存在: {$path.parent.Str.subst(:g, '\\', '/')}");
                 }
                 my $fh = $spec<append>
                     ?? (try { open $path, :a })
                     !! (try { open $path, :w });
-                return (Nil, "{$label}: 无法写入 {$path.Str}") unless $fh.defined;
+                return (Nil, "{$label}: 无法写入 {$path.Str.subst(:g, '\\', '/')}") unless $fh.defined;
                 ($fh, '');
             };
             if $out-spec.elems {
