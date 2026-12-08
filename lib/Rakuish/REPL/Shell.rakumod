@@ -311,7 +311,7 @@ method !ls-tree(@paths, Bool :$all, Bool :$classify, Bool :$long,
     my sub walk(IO::Path $d) {
         my @entries = try { $!sys.ls($d, :$all, :!recursive) } // ();
         @all.append(@entries) unless &emit.defined;
-        my Str $label = $d.relative($!sys.cwd).Str;
+        my Str $label = $d.relative($!sys.cwd).Str.subst(:g, '\\', '/');
         $label = '.' unless $label.chars;
         block("{$label}:");
         my Str $body = self!ls-text(@entries, :$classify, :$long,
@@ -431,7 +431,8 @@ method !cmd-ls(@args --> Result) {
             @rows.push({
                 name => $e.basename, type => $type,
                 size => ($st.defined ?? $st.size !! 0),
-                modified => $modified, path => $e.Str,
+                modified => $modified,
+                path => $e.Str.subst(:g, '\\', '/'),
             });
         }
         my $table = Rakuish::Data::Table.from-rows(@rows);

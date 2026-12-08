@@ -615,7 +615,9 @@ method ls-table($p = '.', Bool :$all = False, Bool :$recursive = False,
             type     => $type,
             size     => ($st.defined ?? $st.size !! 0),
             modified => $modified,
-            path     => $e.Str,
+            # 显示层统一用 '/'：cwd 本身已是 'C:/...'，而 .dir 子项在 Windows
+            # 上会拼成 'cwd\child'，不归一会得到半 / 半 \ 的混合路径。
+            path     => $e.Str.subst(:g, '\\', '/'),
         });
     }
     Rakuish::Data::Table.from-rows(@rows, :columns<name type size modified path>);

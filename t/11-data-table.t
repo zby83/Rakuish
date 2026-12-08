@@ -111,6 +111,7 @@ isa-ok $lt, Rakuish::Data::Table, 'ls-table 返回 Table';
 ok $lt.columns.List.elems >= 4, 'ls-table 有结构化列';
 ok $lt.get('name').List.grep(* eq 'f.txt').elems == 1, 'ls-table 递归含文件';
 ok $lt.get('type').List.grep(* eq 'dir').elems >= 1, 'ls-table 识别目录';
+ok $lt.get('path').List.none.contains('\\'), 'ls-table path 统一用 / 分隔';
 
 # ── 契约收口：三个属性只读（0.134.0）────────────────────────────────
 # 以前 `@.columns` / `@.rows` / `%.types` 都是 `is rw`：任何代码都能改其中
