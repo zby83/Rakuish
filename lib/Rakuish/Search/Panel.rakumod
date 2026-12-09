@@ -8,7 +8,7 @@
 # 数字 = 打开第 N 条，q / :q = 退出。列表本身由 Rakuish::Search 提供。
 unit class Rakuish::Search::Panel;
 
-use Rakuish::Sys::Term;   # term-size / stdout-is-console
+use Rakuish::Sys::Term;   # term-size（窗口尺寸默认值）
 
 my constant MIN-COLS = 40;
 my constant MIN-ROWS = 8;
@@ -74,18 +74,30 @@ method usable(--> Bool) {
     $!rows >= MIN-ROWS && $!cols >= MIN-COLS;
 }
 
+# 输出统一走这里：可以是一个 IO 句柄（进程内终端），也可以是闭包
+# （引擎模式下由调用方转成 chunk 帧写给持有终端的父进程）。
+method !write(Str $text --> Nil) {
+    return unless $!out.defined;
+    if $!out ~~ Callable {
+        try { $!out($text) };
+    }
+    else {
+        $!out.print($text);
+        $!out.flush;
+    }
+    Nil;
+}
+
 method start(--> Nil) {
-    return unless $!paint && $!out.defined && stdout-is-console;
-    $!out.print("\e[?1049h\e[2J\e[H\e[?25l");
-    $!out.flush;
+    return unless $!paint && $!out.defined;
+    self!write("\e[?1049h\e[2J\e[H\e[?25l");
     $!started = True;
     Nil;
 }
 
 method teardown(--> Nil) {
     return unless $!started;
-    $!out.print("\e[0m\e[?25h\e[?1049l");
-    $!out.flush;
+    self!write("\e[0m\e[?25h\e[?1049l");
     $!started = False;
     Nil;
 }
@@ -133,8 +145,7 @@ method render(--> Str) {
             $buf ~= ($y ?? "\r\n" !! '') ~ $l ~ "\e[K";
         }
         $buf ~= "\e[J";
-        $!out.print($buf);
-        $!out.flush;
+        self!write($buf);
     }
     @lines.join("\n");
 }

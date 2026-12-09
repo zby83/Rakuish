@@ -36,7 +36,10 @@ method !cmd-rak(Str $raw --> Result) {
     my $root = try { $.sys.cwd } // $*CWD;
     my Str $engine = detect-engine();
 
-    my Bool $interactive = $.tty && $.live-out;
+    # 引擎子进程里 stdout 是协议管道（live-out 恒 False），但父进程持有真终端：
+    # tty 已由父进程同步，输出走 chunk 帧、输入走 input-handler，小窗照样可用。
+    my Bool $live = $.live-out || $.stream-out || $.chunk-handler.defined;
+    my Bool $interactive = $.tty && $live;
 
     unless $interactive {
         unless $needle.chars {
@@ -55,20 +58,39 @@ method !cmd-rak(Str $raw --> Result) {
     my @rows = $needle.chars ?? search($root, $needle, :$mode, :$engine) !! ();
 
     my $rl = $.read-line;
-    my &reader = $rl.defined ?? (-> { $rl() }) !! (-> { $*IN.get });
+    my &reader;
+    if $rl.defined {
+        &reader = -> { $rl() };
+    }
+    elsif $.input-handler.defined {
+        # 引擎模式：父进程持有终端，经 input_request 向用户要一行。
+        my &in-h = $.input-handler;
+        &reader = -> { in-h('(rak) ') // '' };
+    }
+    else {
+        &reader = -> { $*IN.get };
+    }
+
+    # 输出：引擎里 chunk-handler 已注入（父进程实时写终端），进程内直接写句柄。
+    my $panel-out = $.chunk-handler.defined
+        ?? -> Str $text { self!emit-chunk('stdout', $text) }
+        !! $*OUT;
 
     my $panel = Rakuish::Search::Panel.new(
         :reader(&reader),
-        :out($*OUT),
+        :out($panel-out),
+        :paint($live),
+        :rows($.height),
+        :cols($.width),
         :query($query),
         :$mode,
         :$engine,
         :root-label(~$root),
         :results(@rows),
     );
-    $panel.notice('使用内置引擎（文件名模糊 + 文本匹配）；要外部 rak 见 RAKUISH_RAK_ENGINE')
+    $panel.notice = '使用内置引擎（文件名模糊 + 文本匹配）；要外部 rak 见 RAKUISH_RAK_ENGINE'
         if $engine eq 'builtin';
-    $panel.notice("终端太小（至少 40×8），改用普通输出；直接输入查询回车，q 退出")
+    $panel.notice = "终端太小（至少 40×8），改用普通输出；直接输入查询回车，q 退出"
         unless $panel.usable;
 
     my Str $picked = '';

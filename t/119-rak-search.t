@@ -109,6 +109,14 @@ try { chmod 0o755, $fakerak };
     ok @fallback.elems > 0, '外部 rak 不可用时回落内置层';
 }
 
+# 1.23.3：外部进程起不来 / 被信号杀掉时，任何异常都不能穿进引擎
+# （1.23.2 实测 Proc::Async 的 X::Proc::Async::Failed 会让引擎退出）。
+{
+    temp %*ENV<RAKUISH_RAK_BIN> = $base.add('docs').Str;   # 存在，但是目录
+    my @fallback = search($base, 'needle', :engine<rak>);
+    ok @fallback.elems > 0, '外部 rak 启动失败时回落内置层且不抛异常';
+}
+
 # ── 5. 小窗（离屏渲染）───────────────────────────────────────────
 my @rows;
 @rows.push: %(path => 'docs/guide.md', line => 2, text => 'Needle one');
@@ -129,6 +137,23 @@ nok $tiny.usable, '过小的窗口不可用（调用方退回普通输出）';
 
 my $reader-panel = Rakuish::Search::Panel.new(:paint(False), :reader(-> { 'q' }));
 is $reader-panel.read-line, 'q', 'read-line 走注入的读行器';
+
+# 可调用输出：引擎模式把画面转成 chunk 帧交给父进程，不再要求进程 stdout 是终端。
+{
+    my @painted;
+    my $p = Rakuish::Search::Panel.new(
+        :paint(True), :rows(14), :cols(70),
+        :out(-> Str $text { @painted.push($text) }),
+        :query('needle'), :results(@rows), :engine('builtin'),
+    );
+    $p.start;
+    $p.render;
+    $p.teardown;
+    my Str $paint = @painted.join;
+    ok $paint.contains("\e[?1049h"), '可调用输出：进入备用屏';
+    ok $paint.contains('(rak) needle'), '可调用输出：渲染出画面';
+    ok $paint.contains("\e[?1049l"), '可调用输出：退出并恢复屏幕';
+}
 
 # ── 6. Session 命令路径（非交互）─────────────────────────────────
 {
@@ -164,6 +189,27 @@ is $reader-panel.read-line, 'q', 'read-line 走注入的读行器';
     is $empty.code, 2, '空查询（非交互）返回 code 2';
     nok $empty.ok, '空查询不算成功';
     like $empty.err, /'用法'/, '空查询给出用法';
+}
+
+# ── 6b. 引擎模式（tty + chunk + input-handler）同样能进小窗 ──────
+{
+    my $here = $*CWD;
+    chdir $base;
+    LEAVE { chdir $here }
+
+    temp %*ENV<RAKUISH_FEATURES> = '+rak';
+    my $s = Rakuish::REPL::Session.new;
+    $s.set-tty(True);
+    $s.set-size(:width(70), :height(14));
+    my @chunks;
+    $s.chunk-handler = -> Str $ch, Str $text { @chunks.push($text) };
+    my Int $prompted = 0;
+    $s.input-handler = -> Str $p = '' { $prompted++; 'q' };
+    my $r = $s.eval-line('rak');
+    ok $r.ok, '引擎模式空查询进小窗而不是报用法';
+    is $r.op // '', 'rak', '引擎模式 op 为 rak';
+    ok @chunks.join.contains("\e[?1049h"), '画面经 chunk 帧送到父进程';
+    is $prompted, 1, '输入经 input-handler 向用户要一行';
 }
 
 # ── 7. 功能门：未启用时被拦截 ────────────────────────────────────

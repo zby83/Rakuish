@@ -12,6 +12,33 @@
 > 只保留 `git tag` 与 `git log`，不在此重复誊写——它们由 0.123.0 之前的
 > `docs/AUDIT-FIXES-*.md` 与 `docs/ROADMAP-2026-11-11.md` 覆盖。
 
+## 1.23.3 — 2026-12-09
+
+`rak` 的小窗在真实 REPL 里终于能打开了。此前它只判断 `tty && live-out`，
+而交互式 REPL 的求值始终跑在引擎子进程里、stdout 是协议管道，`live-out`
+恒为 False —— 于是 `rak` 永远走非交互分支，空查询直接报「用法」`code=2`。
+
+### 修复
+
+- 交互判定改为 `tty && (live-out || stream-out || chunk-handler.defined)`：
+  引擎模式下同样进小窗。
+- 小窗输出改为可调用 sink：引擎里经 `chunk-handler` 把整屏写成 chunk 帧，
+  由持有终端的父进程实时绘制；进程内则直接写 `$*OUT`。是否绘制备用屏
+  由调用方用 `:paint` 决定（引擎模式为真）。
+- 小窗输入在引擎模式下来自 `input-handler`：每行经 `input_request` 向用户
+  要一行（提示 `(rak) `），EOF 返回空行、再提示一次，`q` / `:q` 正常退出。
+- 修掉 `$panel.notice('...')` 把属性当方法调用的错误；该路径此前因
+  小窗不可达从未触发。
+- 外部 `rak` 以信号退出时（`X::Proc::Async::Failed`）不再把整个引擎带走：
+  `external-find` 只等 stdout/stderr 关闭，不 `await` 进程的 start Promise，
+  任何失败都当作「外部层没结果」并回落内置。
+
+### 测试
+
+- `t/119` 53 → 61 条：可调用输出（进入备用屏 / 渲染 / 退出）3 条，
+  引擎模式（空查询进小窗、op 为 `rak`、画面经 chunk 帧送达、输入经
+  `input-handler`）4 条，外部引擎启动失败时回落内置且不抛异常 1 条。
+
 ## 1.23.2 — 2026-12-09
 
 `rak` 的外部引擎回到自动采用，但加上超时与输出上限：既能用上外部工具的

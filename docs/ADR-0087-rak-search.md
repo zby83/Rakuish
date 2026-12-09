@@ -67,11 +67,13 @@ Raku 没有公开的 `Regex.new`（`Cannot make a Regex object using .new`），
 
 ## 5. 验证
 
-- `t/119-rak-search.t`（53 条）：`fuzzy-score` 命中 / 排序、`walk-files` 跳过
+- `t/119-rak-search.t`（61 条）：`fuzzy-score` 命中 / 排序、`walk-files` 跳过
   `.git` 与 `node_modules`、二进制嗅探、`find-text` 行号 / 大小写 / 正则 / limit、
   `find-files`、引擎探测三选一 / PATH 上的 `rak` 自动采用 / 强制 builtin 与
-  rak / 外部不可用时回落内置、Panel 离屏渲染与 `read-line`、Session 非交互
-  `rak` 的 op / 输出 / `f:` / `r:` 前缀 / 空查询 `code=2`、功能关闭时被拦截。
+  rak / 外部不可用时回落内置、Panel 离屏渲染与 `read-line`、可调用输出
+  （备用屏进出）、Session 非交互 `rak` 的 op / 输出 / `f:` / `r:` 前缀 /
+  空查询 `code=2`、引擎模式空查询进小窗（chunk 帧 + `input-handler`）、
+  功能关闭时被拦截。
 - `t/91` 命令表项数 32 → 33；`t/95` role 数 10 → 11、顺序加 `Search`；
   `t/37` / `t/51`（provides 89）/ `t/52` / `t/84` / `t/90` / `t/118` 回归不变。
 
@@ -104,5 +106,34 @@ Raku 没有公开的 `Regex.new`（`Cannot make a Regex object using .new`），
   可指定可执行文件路径（自定义安装 / 测试）；
 - 搜索范围仍是当前工作目录，在 `~` 下搜大目录应先 `cd` 到项目里。
 
-守卫 `t/119` 53 条：增加「PATH 上的 rak 自动采用」「强制 builtin / rak」
+守卫 `t/119` 60 条：增加「PATH 上的 rak 自动采用」「强制 builtin / rak」
 「外部不可用时回落内置」。
+
+## 8. 补记（1.23.3）：小窗在引擎子进程里真正可用
+
+1.22.0 的小窗判定是 `tty && live-out`。交互式 REPL 的求值始终跑在
+`Rakuish::Eval::Server` 子进程里，而引擎的 stdout 是协议管道，
+`Session` 的 `live-out` 恒为 False（只有进程内的 `stdout-is-console()`
+才为真）—— 于是 `rak` 在真实 REPL 永远走非交互分支，空查询直接返回
+`code=2`「用法」，小窗根本进不去。该缺陷在 1.22.0 / 1.23.x 的测试里被
+掩盖了：`t/119` 用的是注入的 `read-line` 与进程内 `$*OUT`，没有模拟
+「父进程持有终端、引擎 stdout 是管道」这一事实形状。
+
+1.23.3 把界面接回引擎已有的两条回传通道：
+
+- **输出**：`Session` 里输出改走可调用 sink。引擎模式下每个刷新把整屏
+  写成 `chunk` 事件（`chunk-handler`），由父进程 `Eval.rakumod` 写
+  `$*OUT`；进程内仍直接写句柄。`Panel` 不再自己判断
+  `stdout-is-console`，改由调用方传 `:paint($live)`。
+- **输入**：引擎模式下没有 `read-line`，改用注入的 `input-handler`，
+  每行经 `input_request` 让父进程向用户要一行（提示 `(rak) `）；EOF
+  返回空串，重画后再提示一次，不会死循环。`q` / `:q` 正常退出。
+- **交互判定**：`tty && (live-out || stream-out || chunk-handler.defined)`。
+  `tty` / 尺寸仍由父进程同步，因此备用屏大小与进程内一致。
+- 顺带修掉 `$panel.notice('...')`：`notice` 是属性，调用式写法会抛
+  「Too many positionals」，该路径此前因小窗不可达从未走到。
+
+守卫 `t/119` 53 → 61 条：可调用输出（备用屏进出 / 渲染）3 条，
+引擎模式（空查询进小窗、op 为 `rak`、画面经 chunk 帧送达、输入经
+`input-handler`）4 条，外部引擎启动失败时回落内置且不抛异常 1 条。
+SPEC §3.119 同步。

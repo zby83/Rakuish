@@ -49,7 +49,7 @@ TTY 后台作业 API 见 [`docs/ADR-0031-job-control-api.md`](docs/ADR-0031-job-
 英文入口见 [`README.en.md`](README.en.md)（安装、快速开始、核心 API、MANUAL 英文目录）；
 逐版本的新增 / 变更 / 修复见 [`CHANGELOG.md`](CHANGELOG.md)。
 
-当前版本：**`1.23.2`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`1.23.3`**（以 `META6.json` 为准，`api = 3`）。
 本地复核：`bash tools/ci.sh`（套件 + 真终端两层，报告 `tmp/ci-report.txt`）；
 云端 CI 自动触发未启用，见 [`docs/CI.md`](docs/CI.md)。
 
@@ -211,8 +211,9 @@ full 附回放帧，0.140）、`recall [n]`（历史放回预填缓冲、只回�
 「未启用」，不会把命令当 Raku 代码求值。边界见 ADR-0086 / SPEC V-411。
 
 **`rak` 搜索（1.22）**：`rak 关键词` 找文本、`rak -f 名字` 按文件名模糊匹配，
-`f:` / `r:` 前缀分别指定文件名与正则；真终端里进备用屏小窗，边输边筛，
-数字键打开第 N 条、`q` 退出，非终端则逐行输出 `path:line:text`。引擎按可用性
+`f:` / `r:` 前缀分别指定文件名与正则；真终端里进备用屏小窗（引擎子进程的
+REPL 同样可用），边输边筛，数字键打开第 N 条、`q` 退出，非终端则逐行输出
+`path:line:text`。引擎按可用性
 回落：`App::Rak` 模块 → PATH 上的 `rak` 可执行文件 → 内置 glob + 文本 / 模糊。
 外部层性能最好，但有超时（默认 8 秒，`RAKUISH_RAK_TIMEOUT` 可调）与 8 MiB
 输出上限，超时 / 启动失败 / 空结果自动回落内置，不会卡死；`RAKUISH_RAK_ENGINE`

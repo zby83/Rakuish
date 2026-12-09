@@ -244,14 +244,25 @@ our sub external-find(IO::Path $root, Str $query,
 
     my $run = try { $proc.start };
     return ().List unless $run.defined;
-    await Promise.anyof($run, Promise.in(env-int('RAKUISH_RAK_TIMEOUT', RAK-TIMEOUT)));
 
-    my Bool $finished = $run.status ~~ Kept;
+    # 外部 `rak` 可能是别的工具，也可能被信号杀掉（SIGHUP 等）。这时
+    # Proc::Async 的 start Promise 会以 X::Proc::Async::Failed 破碎，
+    # 而 1.23.2 实测该异常会绕过 try 把整个引擎进程带走（Linux，signal 1）。
+    # 所以这里**不 await $run** —— 只等 stdout/stderr 关闭（$pump），
+    # 拿不到结果就当外部层为空，由 search() 回落内置。
+    my Bool $finished = False;
+    try {
+        await Promise.anyof($pump, Promise.in(env-int('RAKUISH_RAK_TIMEOUT', RAK-TIMEOUT)));
+        $finished = $pump.status ~~ Kept;
+    }
     unless $finished {
         try $proc.kill;
-        try await $run;
+        try await Promise.anyof($pump, Promise.in(2));
     }
-    try await $pump;
+
+    # 任何漏网的异常都只代表「外部层没结果」，绝不能穿进引擎。
+    CATCH { default { return ().List } }
+
     return ().List unless $finished;
 
     my Str $out = $buf.decode('utf-8');
