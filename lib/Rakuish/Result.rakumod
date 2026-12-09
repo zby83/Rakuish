@@ -64,6 +64,11 @@ class X::Rakuish::Net is X::Rakuish::V3 is export {
     has Str $.kind = 'io';
     has Str $.url;
 }
+# 1.19.0：本地优先同步层（docs/DESIGN-SYNC.md）。`kind` 是机器可读的失败
+# 阶段：store / clock / journal / seq / schema。
+class X::Rakuish::Sync is X::Rakuish::V3 is export {
+    has Str $.kind = 'sync';
+}
 
 # ── 文件元数据 ────────────────────────────────────────────────────────
 class Stat is export {

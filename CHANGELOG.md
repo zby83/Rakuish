@@ -12,6 +12,45 @@
 > 只保留 `git tag` 与 `git log`，不在此重复誊写——它们由 0.123.0 之前的
 > `docs/AUDIT-FIXES-*.md` 与 `docs/ROADMAP-2026-11-11.md` 覆盖。
 
+## 1.19.0 — 2026-12-09
+
+本地优先同步层（里程碑 1）：**各设备本地 SQLite 是唯一权威**，HLC + 字段级 /
+删除 LWW 自动收敛；中继只做哑 append，不引入租约与中央串行。
+（V-410 / [ADR-0084](docs/ADR-0084-local-first-sync.md) / 设计稿
+[`docs/DESIGN-SYNC.md`](docs/DESIGN-SYNC.md) §13）
+
+### 新增
+
+- `Rakuish::Sync::Clock`：18 字符定宽 HLC（13 位 Unix 毫秒 + 5 位同毫秒计数），
+  字符串字典序即时间全序；提供生成、编码、比较与观察远端 HLC。
+- `Rakuish::Sync::Store`：SQLite 连接、WAL、事务、`seq`、UUIDv7 与同步辅助表；
+  `last-hlc` 同时看本地 oplog 与合并寄存器，重启后生成的 HLC 仍然最大。
+  `DB::SQLite` 是运行时可选依赖，缺失时抛 `X::Rakuish::Unsupported`。
+- `Rakuish::Sync::Journal`：字段级 oplog（before / after）；业务写与日志同事务提交，
+  删除只写墓碑；`seq` 单行分配，同一 origin 内连续无空洞。
+- `Rakuish::Sync::Merge`：`_field_hlc` / `_row_del` / `_applied` 三张寄存器表 +
+  字段级与删除 LWW + `_deleted` 物化。比较规则
+  `hlc > reg.hlc OR (hlc = reg.hlc AND origin > reg.origin)` 在生成端与 apply 端
+  逐字一致；晚于墓碑的字段编辑使行复活；apply 幂等且与到达顺序无关，
+  `snapshot-hash` 用于收敛断言。
+- `X::Rakuish::Sync`：`kind` 区分 `clock` / `store` / `journal` / `merge`。
+- `t/114-sync-store.t`（81 条）与 `t/115-sync-merge.t`（32 条）；缺 `DB::SQLite`
+  时整组 skip。
+
+### 变更
+
+- `META6.json` provides 78 → 82（四个 Sync 模块）。
+- 同步不接进 Session：求值核心、渲染段与 role 数都不变。
+
+### 文档
+
+- 新增 [`docs/ADR-0084-local-first-sync.md`](docs/ADR-0084-local-first-sync.md)；
+  ADR-INDEX 84 条，README 同步。
+- `docs/DESIGN-SYNC.md` §13 标注为里程碑 1 已实施（`Relay` 与压缩待做）。
+- SPEC 新增 §3.117 / V-410，§3.91 记录同步模块不动 Session 拆分边界。
+- HANDOFF / README / MANUAL 版本、模块数与测试计数同步。
+- 全套件 111 个文件 / 5,756 条断言（Windows）。
+
 ## 1.18.0 — 2026-12-09
 
 `debug` 的分屏界面（Anolis TUI）：左侧源码、右侧断点 / 调用栈 / 变量、底部
