@@ -13,7 +13,7 @@ use Rakuish::Search::Panel;
 
 my constant USAGE =
     '用法: rak [--files|-f] [--text|-t] [查询]' ~
-    '  ·  f:xxx 文件名模糊 · r:xxx 正则 · 空查询进小窗后输入';
+    '  ·  f:xxx 文件名模糊 · t:xxx 文本 · r:xxx 正则 · 空查询进小窗后输入';
 
 method !cmd-rak(Str $raw --> Result) {
     my @argv = self!split-argv($raw.trim).map(*.Str).List;
@@ -127,10 +127,14 @@ method !cmd-rak(Str $raw --> Result) {
     return Result.new(:ok, :op<rak>, :out($picked), :value(@rows.elems));
 }
 
-# 查询前缀：`f:xxx` 文件名模糊，`r:xxx` 正则（转成 /xxx/ 交给文本搜索）。
+# 查询前缀：`f:xxx` 文件名模糊，`t:xxx` 文本，`r:xxx` 正则（转成 /xxx/ 交给文本搜索）。
 method !rak-normalize(Str $q is copy, Str $mode is rw --> Str) {
     if $q.starts-with('f:') {
         $mode = 'files';
+        $q = $q.substr(2).trim;
+    }
+    elsif $q.starts-with('t:') {
+        $mode = 'text';
         $q = $q.substr(2).trim;
     }
     elsif $q.starts-with('r:') {

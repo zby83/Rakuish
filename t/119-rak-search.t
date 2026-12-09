@@ -185,6 +185,9 @@ is $reader-panel.read-line, 'q', 'read-line 走注入的读行器';
     my $rx = $s.eval-line('rak r:needle.one');
     is $rx.value, 1, 'r: 前缀等价于正则文本搜索';
 
+    my $tprefix = $s.eval-line('rak t:needle');
+    is $tprefix.value, 2, 't: 前缀等价于文本搜索';
+
     my $empty = $s.eval-line('rak');
     is $empty.code, 2, '空查询（非交互）返回 code 2';
     nok $empty.ok, '空查询不算成功';
