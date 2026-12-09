@@ -53,6 +53,17 @@ nok @walked.first({ .relative($base).Str.contains('.git') }).defined,
 ok is-binary($base.add('blob.bin')), '二进制嗅探（NUL 字节）';
 nok is-binary($base.add('docs/guide.md')), '文本文件不是二进制';
 
+# 1.24.2：`path:line` 定位片段（snippet 是 cat/read 与小窗选择的共同出口）
+{
+    my $f = $base.add('docs/guide.md');
+    is snippet($f, 2, :context(0)), "     2\tNeedle one", 'snippet 只取指定行并带行号';
+    is snippet($f, 2, 3, :context(0)), "     2\tNeedle one\n     3\tbeta needle two",
+        'snippet 支持起-止区间';
+    like snippet($f, 1, :context(0)), /^ '     1' \t 'alpha' $/, 'snippet 从 1 起';
+    like snippet($f, 2), /'     1' \t 'alpha'/, '默认带前后各 5 行上下文';
+    is snippet($f, 99, :context(0)), '', '超出文件末尾返回空串（不报错）';
+}
+
 # ── 2. 查询语法：消歧 f: / fr: / e: / 组合 ───────────────────────
 {
     my %s = parse-args(<t:TODO>);

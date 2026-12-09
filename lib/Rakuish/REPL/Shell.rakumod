@@ -17,6 +17,7 @@ use Rakuish::Chart;              # 1.7.0 / V-400：自包含 SVG/HTML；1.8.0 ch
 use Rakuish::REPL::Introspect;   # 对象内省（0.75.0 / ADR-0012 §3）
 use Rakuish::REPL::Highlight;    # 整文件着色（0.161.0 / ADR-0077）
 use Rakuish::REPL::UnicodeInput; # `help unicode` 直接读符号表，不另抄一份
+use Rakuish::Search;         # 1.24.2：`文件:行号` 定位片段（snippet）
 use JSON::Fast;               # 0.142.0：PATH 可执行表的磁盘缓存
 
 has Rakuish::Sys $.sys is required;
@@ -507,6 +508,20 @@ my sub parse-size(Str $s --> Int) {
     ($cap, $enc, |@rest.List);
 }
 
+# 1.24.2 / ADR-0089：`文件:行号` / `文件:起-止` 定位。
+# Windows 盘符自带冒号，所以**从右侧**解析；只有左侧能解析成真实的普通文件
+# 时才按定位处理，否则整体仍当路径（保持原来的报错）。
+method !split-loc(Str $arg --> List) {
+    return () unless $arg ~~ /^ (.*) ':' (\d+) [ '-' (\d+) ]? $/;
+    my Str $left = ~$0;
+    return () unless $left.chars;
+    my $p = try { $!sys.resolve($left) };
+    return () unless $p.defined && $p.f;
+    my Int $from = $1.Int;
+    my Int $to   = $2.defined ?? $2.Int !! $from;
+    ($p, $from, $to);
+}
+
 method !cmd-cat(@args --> Result) {
     # 0.161.0 / ADR-0077：--color 强制、--no-color 关闭；默认只在交互终端
     # 且会话开着颜色时，对 Raku 系扩展名着色（管道 / 重定向里绝不掺 ANSI）。
@@ -526,6 +541,15 @@ method !cmd-cat(@args --> Result) {
     my Bool $paint = $want-color || (! $no-color && $.color && $.tty);
     my Str $text = '';
     for self!expand-globs(@files) -> $p {
+        my @loc = self!split-loc($p.Str);
+        if @loc.elems {
+            my $snip = try { snippet(@loc[0], @loc[1], @loc[2], :enc($enc // 'utf-8')) };
+            unless $snip.defined {
+                return self!err('cat', $!.message);
+            }
+            $text ~= $snip ~ "\n";
+            next;
+        }
         my $v = $cap.defined
             ?? (try { $!sys.read($p, :max-bytes($cap), :enc($enc // 'utf-8')) })
             !! (try { $!sys.read($p, :enc($enc // 'utf-8')) });
@@ -556,6 +580,15 @@ method !cmd-read(@args --> Result) {
         if $cap.defined && $cap <= 0;
     my Str $text = '';
     for self!expand-globs(@files) -> $p {
+        my @loc = self!split-loc($p.Str);
+        if @loc.elems {
+            my $snip = try { snippet(@loc[0], @loc[1], @loc[2], :enc($enc // 'utf-8')) };
+            unless $snip.defined {
+                return self!err('read', $!.message);
+            }
+            $text ~= $snip ~ "\n";
+            next;
+        }
         my $v = $cap.defined
             ?? (try { $!sys.read($p, :max-bytes($cap), :enc($enc // 'utf-8')) })
             !! (try { $!sys.read($p, :enc($enc // 'utf-8')) });
@@ -913,7 +946,7 @@ method usage(Str $cmd --> Str) {
         }
         when 'open' { "用法: open [--raw] [--external] [--net] [--limit N] 文件|URL\n  .json → Record/Table；.csv → Table；.parquet/.pq → Table（必须 --external）；\n  .arrow/.feather/.ipc → Table（内置解析，二进制，不支持 --raw）；其它按文本\n  --net URL 输入（http/https）：需在 ~/.rakuish-config.json 的 net.hosts 声明主机；\n        默认只允许 https，下载到 root/.rakuish-tmp 后按扩展名解析，读完即删\n  --limit N 只取前 N 行（大 CSV/Parquet 在 DuckDB 里就截断，物化前生效；0 = 不限）\n  CSV 方言参数只在 Raku 层：open-data(path, :allow-external, :csv-options(...))" }
         when 'chart' { "用法: chart [--type bar|line|scatter|hist] [--x 列] [--y 列]\n            [--title 文本] [--out 路径] [--no-open] [--bins N] [--limit N]\n            [--text|--format text|--to html|svg|png|dumb] [--backend auto|native|gnuplot|py|terminal|plotext] 文件\n  读 .csv/.json 表格，选后端渲染并用默认浏览器打开（dumb 直接在终端看）。\n  --type   bar（默认）/ line / scatter / hist（直方图，配 --bins，默认 10）\n  --x      分类 / 数值 x 列（默认取第一个非数值列；没有就用行号）\n  --y      数值列（默认取第一个 int/num 列）\n  --out    输出路径（默认 .rakuish-charts/chart-<时间>-<pid>.<按格式定>）\n  --no-open 只生成文件不打开（无头 / 测试）\n  --text   终端 ASCII 图（Text::Plot，不落盘不开浏览器；需 zef install Text::Plot）\n  --format / --to  输出形态：text（= --text）/ html（默认，native）/ svg / png / dumb\n  --backend  选渲染后端：auto（默认，按能力+优先级）/ native（内置手写 SVG，零依赖）\n             / gnuplot（需装 gnuplot，支持 png/svg/dumb）/ py（需 matplotlib，支持 png/svg）\n             / terminal（纯 Raku 终端图，需 Text::Plot，支持 dumb）\n             / plotext（需 python+plotext，支持 dumb）\n             显式指定的后端不可用或不支持该格式时直接报错，不会静默换后端。\n  --limit  N 只取前 N 行\n  内存值请用表达式形态：chart(\$t) / chart([\{...\}]) / chart(\{x=>[..]\}) /\n  chart(\{a=>1,b=>2\}) / chart([1,2,3])；无括号的 chart \$t 会被当成文件名。\n  表达式加 :text 直接在终端出图：chart(\$t, :text)；出 png：chart(\$t, :to<png>)" }
-        when 'cat' { "用法: cat [--color|--no-color] [--max-bytes=N] [--enc=编码] 文件...\n  原样输出文件内容；Raku 系扩展名（.raku / .rakumod / .rakutest / .rakupod）在交互终端自动着色，--color 强制、--no-color 关闭。\n  N 支持 K/M/G（默认上限 1 MiB）。\n  编码默认 utf-8；GBK/GB2312 用 --enc=gbk（内部按 gb18030 解码）" }
+        when 'cat' { "用法: cat [--color|--no-color] [--max-bytes=N] [--enc=编码] 文件...\n  原样输出文件内容；Raku 系扩展名（.raku / .rakumod / .rakutest / .rakupod）在交互终端自动着色，--color 强制、--no-color 关闭。\n  文件:行号 / 文件:起-止 显示该行前后各 5 行（带行号，适合 seek 的 path:line）。\n  N 支持 K/M/G（默认上限 1 MiB）。\n  编码默认 utf-8；GBK/GB2312 用 --enc=gbk（内部按 gb18030 解码）" }
         when 'head' { "用法: head [-n N] 文件\n  输出前 N 行（默认 10）" }
         when 'tail' { "用法: tail [-n N] [-f|--follow] 文件\n  输出后 N 行（默认 10；-n 0 只看新增）\n  -f 轮询跟随新增内容，Ctrl-C 停止；截断 / 轮转替换后从新内容继续\n  跟随的行实时显示，不重复进结果" }
         when 'echo' { "用法: echo [-n] 文字...\n  输出参数，空格分隔；参数中的 \$NAME 按会话 env 展开" }
@@ -932,7 +965,7 @@ method usage(Str $cmd --> Str) {
         }
         when 'grep' { "用法: grep [-inv] [-F|-E] 模式 文件...\n  -i 忽略大小写\n  -n 行号\n  -v 反向匹配\n  -F 字面量，-E 正则（默认）\n  按行流式扫描，大文件不受 1 MiB 读取上限" }
         when 'wc' { "用法: wc [-l] [-w] [-c] 文件...\n  -l 行数，-w 词数，-c 字符数" }
-        when 'read' { "用法: read [--max-bytes=N] [--enc=编码] 文件...\n  原样读取文本文件（与 cat 同源）；N 支持 K/M/G。\n  编码默认 utf-8；GBK/GB2312 用 --enc=gbk。二进制请用 sys.read(路径, :bin)" }
+        when 'read' { "用法: read [--max-bytes=N] [--enc=编码] 文件...\n  原样读取文本文件（与 cat 同源）；N 支持 K/M/G。\n  文件:行号 / 文件:起-止 显示该行前后各 5 行（带行号，适合 seek 的 path:line）。\n  编码默认 utf-8；GBK/GB2312 用 --enc=gbk。二进制请用 sys.read(路径, :bin)" }
         when 'write' { "用法: write(路径, 数据) [:append] [:mkdir] [:backup] [:atomic]\n  Raku 调用（不是 shell 命令，不支持 > 重定向）；写入文件，默认原子替换" }
         when 'append' { "用法: append(路径, 数据)\n  Raku 调用；追加写入，不宣称原子" }
         when 'exec' { "用法: exec 程序 [参数...]\n  argv-only，不经过 shell；返回 Result" }

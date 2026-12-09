@@ -112,8 +112,18 @@ method !cmd-seek(Str $raw --> Result) {
             my Int $i = $line.Int - 1;
             last unless 0 <= $i < @rows.elems;
             my %r = @rows[$i];
-            $picked = (%r<line> // 0).Int > 0
-                ?? "{%r<path>}:{%r<line>}" !! (%r<path> // '').Str;
+            my Str $path = (%r<path> // '').Str;
+            my Int $ln   = (%r<line> // 0).Int;
+            # 1.24.2：选中内容匹配直接给出该行片段（±5 行、带行号），
+            # 不再是只回显 `path:line` 让用户自己再敲一遍 cat。
+            if $ln > 0 && $path.chars {
+                my $file = try { $.sys.resolve($path) } // $path.IO;
+                my Str $snip = (try { snippet($file, $ln) }) // '';
+                $picked = $snip.chars ?? "{$path}:{$ln}\n{$snip}" !! "{$path}:{$ln}";
+            }
+            else {
+                $picked = $path;
+            }
             last;
         }
         next unless $line.chars;

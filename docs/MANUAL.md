@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**1.24.1**（API v3）
+适用版本：**1.24.2**（API v3）
 
 本文是使用手册；按场景查具体写法见 [`COOKBOOK.md`](COOKBOOK.md)（每个配方都是
 「场景 → 代码 → 关键点 / 坑」），规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
@@ -846,8 +846,8 @@ prompt 与选项」。
 | `pwd [-L|-P]` | 当前会话目录 |
 | `cd [dir|-]` | 切换会话 cwd；不 `chdir` 进程 |
 | `ls [-a -A -l -h -F -p -R -t -S -r -d -1 --json] [paths]` | 目录列表；`-l` 长格式，`--json` 返回 `Table` |
-| `cat [--max-bytes=N] [--enc=编码] 文件...` | 原样输出；`--enc=gbk` 读 GBK/GB2312 |
-| `read [--max-bytes=N] [--enc=编码] 文件...` | 与 `cat` 同源；二进制用 `sys.read(..., :bin)` |
+| `cat [--max-bytes=N] [--enc=编码] 文件...` | 原样输出；`--enc=gbk` 读 GBK/GB2312；`文件:行号` / `文件:起-止` 显示该行前后片段 |
+| `read [--max-bytes=N] [--enc=编码] 文件...` | 与 `cat` 同源；`文件:行号` 同样定位片段；二进制用 `sys.read(..., :bin)` |
 | `head [-n N]` / `tail [-n N] [-f\|--follow]` | 前/后 N 行（0.97 流式读，大文件也能用）；`tail -f` 轮询跟随新增（0.99） |
 | `mkdir [-p]` | 建目录 |
 | `touch` | 建空文件 |

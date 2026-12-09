@@ -159,6 +159,12 @@ nok out('ls --help').contains('IO::Path'), '帮助不显示对象结构';
 # ── cat / head / tail / echo ─────────────────────────────────────────
 is out('cat a.txt'), "one\ntwo\nthree", 'cat 原样输出（显示层去掉末尾换行）';
 is out('read ADR-0001.md'), 'adr text', 'read 按 shell 路径读取（带连字符）';
+# 1.24.2：`文件:行号` 直接定位行片段，seek 输出的 path:line 可以原样喂回来。
+like out('cat a.txt:2'), /'     2' \t 'two'/, 'cat 文件:行号 输出该行片段（带行号）';
+like out('read a.txt:2'), /'     1' \t 'one'/, 'read 定位时带前文';
+like out('read a.txt:2'), /'     3' \t 'three'/, 'read 定位时带后文';
+like out('read a.txt:1-2'), /'     2' \t 'two'/, 'read 支持 起-止 行区间';
+like out('cat no.txt:2'), /'文件不存在'/, '不存在的文件仍按普通路径报错';
 is out('head -n 2 a.txt'), "one\ntwo", 'head -n 输出前两行';
 is out('tail -n 1 a.txt'), 'three', 'tail -n 输出最后一行';
 

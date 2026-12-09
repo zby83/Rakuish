@@ -900,11 +900,29 @@ multi sub search(IO::Path $root, %spec, Str :$engine = '' --> List) is export {
     find-files($root, %s);
 }
 
-# 兼容旧调用（1.22–1.23 的 `rak` API）。
-multi sub search(IO::Path $root, Str $query, Str :$mode = 'text',
-                     Str :$engine = 'builtin', Int :$limit = DEFAULT-LIMIT --> List) {
-    my %spec = $mode eq 'files'
-        ?? %(fuzzy => $query, limit => $limit, engine => $engine)
-        !! %(text => $query, limit => $limit, engine => $engine);
-    search($root, %spec);
+# 1.24.2：`path:line` 定位片段。`from` / `to` 行号从 1 起；默认上下各 5 行。
+# 直接按行号惰性读，不受 `read()` 的 1 MiB 上限影响（定位大文件里的某一行
+# 不应该先整份读进来）。输出带行号，便于和 `seek` 的 `path:line` 对齐。
+our sub snippet(IO::Path $file, Int $from, Int $to = 0, Int :$context = 5,
+                Str :$enc = 'utf-8' --> Str) is export {
+    my Int $a = $from < 1 ?? 1 !! $from;
+    my Int $b = $to  < 1 ?? $a !! $to;
+    my Int $lo = max(1, min($a, $b) - $context);
+    my Int $hi = max($a, $b) + $context;
+
+    my Str $e = $enc.lc.trim;
+    $e = 'gb18030'
+        if $e eq 'gbk' | 'gbk-18030' | 'cp936' | 'windows-936' | 'ms936';
+    $e = 'utf-8' unless $e.chars;
+
+    my @out;
+    my Int $i = 0;
+    for $file.lines(:enc($e)) -> Str $l {
+        $i++;
+        last if $i > $hi;
+        @out.push("{$i.fmt('%6d')}\t{$l}") if $i >= $lo;
+    }
+    @out.join("\n");
 }
+
+

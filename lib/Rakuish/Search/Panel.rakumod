@@ -141,7 +141,7 @@ method !compose(--> List) {
     @lines.push: ' ' ~ '─' x ($C - 2);
     @lines.push: ' ' ~ clip-width(
         $!notice.chars ?? $!notice
-            !! 't:内容 · f:文件名 · e:扩展名 · p:路径 · 数字=打开 · q 退出', $C - 2);
+            !! 't:内容 · f:文件名 · e:扩展名 · p:路径 · 数字=定位 · q 退出', $C - 2);
     @lines.push: '(seek) ' ~ $!query;
     @lines;
 }
