@@ -316,25 +316,29 @@ is $reader-panel.read-line, 'q', 'read-line 走注入的读行器';
     my $text = $s.eval-line('seek t:needle');
     ok $text.ok, 'seek t:needle 成功';
     is $text.op // '', 'seek', 'op 为 seek';
-    is $text.value, 2, '命中两处';
+    is $text.value.elems, 2, '命中两处（value 是行记录）';
     like $text.out, /'docs/guide.md:2'/, '非交互输出 path:line:text';
+    # 1.24.3：value 是结构化行记录，`_` 因此能直接喂 stream。
+    my $piped = $s.eval-line('stream(_).count');
+    ok $piped.ok, 'seek 之后 stream(_) 可求值';
+    is $piped.value, 2, 'stream(_) 拿到同一批 2 行';
 
     my $combo = $s.eval-line('seek e:md t:needle');
-    is $combo.value, 2, '扩展名 + 内容组合只命中 guide.md 的两行';
+    is $combo.value.elems, 2, '扩展名 + 内容组合只命中 guide.md 的两行';
     like $combo.out, /'docs/guide.md:2'/, '组合过滤输出正确';
 
     my $by-files = $s.eval-line('seek f:guide');
-    ok $by-files.value >= 1, 'f: 走文件名过滤';
+    ok $by-files.value.elems >= 1, 'f: 走文件名过滤';
     like $by-files.out, /'docs/guide.md'/, '文件名过滤输出文件路径';
 
     my $glob = $s.eval-line('seek g:**/*.md');
-    ok $glob.value >= 1, 'g: 路径 glob 过滤';
+    ok $glob.value.elems >= 1, 'g: 路径 glob 过滤';
 
     my $rx = $s.eval-line('seek tr:needle.one');
-    is $rx.value, 1, 'tr: 正则内容搜索';
+    is $rx.value.elems, 1, 'tr: 正则内容搜索';
 
     my $limit = $s.eval-line('seek -l 1 t:needle');
-    is $limit.value, 1, '-l 限制条数';
+    is $limit.value.elems, 1, '-l 限制条数';
 
     my $bad = $s.eval-line('seek --bogus');
     is $bad.code, 2, '未知选项返回 code 2';

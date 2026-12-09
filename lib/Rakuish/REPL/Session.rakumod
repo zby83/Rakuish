@@ -1775,7 +1775,12 @@ method !eval-line-body(Str $line --> Result) {
 
     # 会话命令：名字 → 方法是数据，分流只有 !dispatch-command 一处（ADR-0067）。
     my $cmd = self!dispatch-command($t);
-    return $cmd if $cmd.defined;
+    if $cmd.defined {
+        # 1.24.3：seek 的 value 是结构化行记录，记进 Out 才能让下一格的
+        # `_` / Out[n] 直接喂 `stream(_)`；其它会话命令保持原样。
+        self!remember($cmd) if $cmd.ok && $cmd.op eq 'seek';
+        return $cmd;
+    }
 
     # 0.108.0 / V-299：`名字?` = doc（IPython 的 `x?`）。Raku 没有后缀 `?`
     # 运算符，所以「整行只有 名字?」今天本来就是语法错误 —— 接过来不抢语义。

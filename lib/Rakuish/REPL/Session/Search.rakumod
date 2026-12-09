@@ -52,7 +52,9 @@ method !cmd-seek(Str $raw --> Result) {
                 ?? "{%r<path>}:{%r<line>}:{%r<text>}"
                 !! (%r<path> // '').Str
         }).join("\n");
-        return Result.new(:ok, :op<seek>, :out($out), :value(@rows.elems));
+        # 1.24.3：value 给行记录（List of Hash），展示仍走 out 的
+        # path:line:text。这样 `_` / Out[n] 可直接喂 `stream(_)`。
+        return Result.new(:ok, :op<seek>, :out($out), :value(@rows));
     }
 
     my %cur = %spec;
@@ -144,5 +146,6 @@ method !cmd-seek(Str $raw --> Result) {
         @rows = search($root, %cur);
     }
 
-    return Result.new(:ok, :op<seek>, :out($picked), :value(@rows.elems));
+    # 1.24.3：小窗选中与否都返回整组行记录；`out` 才是选中项的展示文本。
+    return Result.new(:ok, :op<seek>, :out($picked), :value(@rows));
 }

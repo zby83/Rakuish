@@ -12,6 +12,23 @@
 > 只保留 `git tag` 与 `git log`，不在此重复誊写——它们由 0.123.0 之前的
 > `docs/AUDIT-FIXES-*.md` 与 `docs/ROADMAP-2026-11-11.md` 覆盖。
 
+## 1.24.3 — 2026-12-09
+
+### 变更
+
+- `seek` 的 `Result.value` 从「命中条数」改为**命中行记录**（`path` / `line` /
+  `text`），并让会话命令的 `seek` 结果进入 `Out` 栈。于是非交互模式下可以先
+
+  ```raku
+  seek t:needle
+  stream(_).sort-by('path').table
+  ```
+
+  直接做结构化筛选与输出；`out` 仍是原来的 `path:line:text`，展示不变。
+  需要条数时用 `.value.elems`。
+
+- SPEC：V-416。
+
 ## 1.24.2 — 2026-12-09
 
 ### 新增

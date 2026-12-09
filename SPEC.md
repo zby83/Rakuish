@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.24.2）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.24.3）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -5455,8 +5455,10 @@ V-279（已按本节改写），这里记录设计与边界：
   文件 / 目录，`-a` 关闭后者；二进制文件跳过。
 - **交互**：真终端进备用屏小窗（边输边筛、数字定位、`q` 退出）；非终端输出
   `path:line:text`（文件搜索只出路径）；选中内容结果直接显示该行片段（V-415）。
+- **结果**：`Result.value` 是命中行的记录列表（`path` / `line` / `text`），
+  可直接接 `stream(_)` 做筛选与输出（V-416）；`out` 仍是给人看的文本。
 - **功能门**：`seek` 功能包默认开启（无必装依赖）；关闭时 `code=2` / `op=feature`。
-- 测试：`t/119-rak-search.t`（139 条）。
+- 测试：`t/119-rak-search.t`（141 条）。
 
 ## 3.122 `path:line` 定位片段（V-415，1.24.2，ADR-0089）
 
@@ -5468,6 +5470,21 @@ V-279（已按本节改写），这里记录设计与边界：
 
 - 公开函数：`snippet(IO::Path $file, Int $from, Int $to = 0, Int :$context = 5, Str :$enc = 'utf-8')`。
 - 测试：`t/10-repl-shell.t`、`t/119-rak-search.t`。
+
+## 3.123 `seek` 结果可接 `stream`（V-416，1.24.3，ADR-0089）
+
+**V-416**：`seek` 已经是 `Result`；本版把它的 `value` 从「条数」改为命中行记录
+（`List of Hash`），并让会话命令的 `seek` 结果进入 `Out` 栈。于是：
+
+```raku
+seek t:needle
+stream(_).where({ .<line> > 1 }).sort-by('path').table
+```
+
+`stream` 直接拿到 `path / line / text` 列，不需要再解析 `out` 文本。`out` 保持
+原样（`path:line:text` 或小窗选中片段），不影响现有展示。
+
+- 测试：`t/119-rak-search.t`。
 
 ## 4. Sys API（V-20x）
 
