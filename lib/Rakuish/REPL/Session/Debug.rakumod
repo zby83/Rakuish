@@ -1,7 +1,8 @@
 # Rakuish::REPL::Session::Debug —— `debug` 命令入口（1.16.0 / ADR-0081）
 #
 # 只做三件事：
-#   · 判环境（引擎 / notebook 模式没有可交互终端，拒绝）；
+#   · 判环境：引擎子进程里 stdout 是协议管道、stdin 是 input_request，但父进程
+#     持有真终端，所以输出走 chunk 帧、输入走 input-handler（1.23.5 起可用）；
 #   · 解析脚本路径，组装 Protocol + 前端（Tui / Plain），跑 Debug::Session；
 #   · 收尾（Kill debuggee、不占 Out[n] / history / cell）。
 #
@@ -12,6 +13,25 @@
 # 变化 —— `debug` 从 `tb` 的别名升格为独立命令，但单独使用输出不变。
 
 unit role Rakuish::REPL::Session::Debug;
+
+# 引擎模式的输出适配：Plain 只会 print / say / flush，这里攒成一个 chunk
+# 交给父进程（父进程再写自己的 $*OUT），避免污染引擎的协议管道。
+sub engine-out(&sink) {
+    my Str $buf = '';
+    my class Engine-sink {
+        method print(*@x --> Nil) { $buf ~= @x.map(*.Str).join; Nil }
+        method say(*@x --> Nil)   { $buf ~= @x.map(*.Str).join ~ "\n"; Nil }
+
+        method flush(--> Nil) {
+            return unless $buf.chars;
+            my Str $text = $buf;
+            $buf = '';
+            &sink($text);
+            Nil
+        }
+    }
+    Engine-sink.new;
+}
 
 use Rakuish::Result;
 use Rakuish::Debug::Protocol;
@@ -28,12 +48,9 @@ method !cmd-debug(Str $raw --> Result) {
         return self!cmd-tb('debug');
     }
 
-    # 引擎子进程 / notebook 的 stdin 是协议流，不是终端。
-    if self.input-handler.defined {
-        return Result.new(:!ok, :code(1), :op<debug>,
-            :err("debug 不能在引擎 / notebook 模式里启动：那里没有可交互的终端。\n"
-               ~ "  请退出该模式，在普通会话窗口里运行。"));
-    }
+    # 引擎子进程里 stdout 是协议管道，直接 print 会污染协议；改走 chunk 帧，
+    # 由持有真终端的父进程打印。输入同理，交给 input-handler。
+    my Bool $via-engine = $.chunk-handler.defined;
 
     my Str $script = @argv[0];
     my $path = try { $.sys.resolve($script) };
@@ -48,10 +65,19 @@ method !cmd-debug(Str $raw --> Result) {
     my $proto = Rakuish::Debug::Protocol.new(
         :script($abs), :args(@argv.skip(1).List), :cwd($cwd));
 
-    my $out = $*OUT;
+    my $out = $via-engine
+        ?? engine-out(-> Str $text { self!emit-chunk('stdout', $text) })
+        !! $*OUT;
 
+    # 提示符由 input-handler 的调用方（父进程）打印，Plain 不再自己打一遍。
     my $rl = $.read-line;
-    my &reader = $rl.defined ?? (-> { $rl() }) !! (-> { $*IN.get });
+    my &reader;
+    if $via-engine && $.input-handler.defined {
+        my &in-h = $.input-handler;
+        &reader = -> { in-h('(dbg) ') // '' };
+    }
+    elsif $rl.defined { &reader = -> { $rl() }; }
+    else { &reader = -> { $*IN.get }; }
 
     # 前端选择：Anolis + 真终端 + 尺寸够 → 分屏；否则 Plain（并说明原因）。
     my $front;
@@ -61,7 +87,8 @@ method !cmd-debug(Str $raw --> Result) {
         $front = $tui;
     }
     else {
-        $front = Rakuish::Debug::Frontend::Plain.new(:reader(&reader), :out($out));
+        $front = Rakuish::Debug::Frontend::Plain.new(
+            :reader(&reader), :out($out), :echo-prompt(!$via-engine));
         $fallback = $tui.fallback-note;
     }
     $front.note($fallback) if $fallback.chars;

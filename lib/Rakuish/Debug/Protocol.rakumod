@@ -221,9 +221,11 @@ method next-event(Real :$seconds = 30 --> Hash) {
 
 method !load-remote(--> Bool) {
     return True if $!remote-class.defined;
-    my $ok = try { require MoarVM::Remote; True };
-    return False unless $ok;
-    $!remote-class = ::('MoarVM::Remote');
+    # `require` 只做词法加载，符号未必进当前包的 stash；直接用返回值取包，
+    # 不要再 `::('MoarVM::Remote')`（在 role/包内会抛 No such symbol）。
+    my $mod = try require MoarVM::Remote;
+    return False unless $mod.defined;
+    $!remote-class = $mod;
     True;
 }
 
@@ -254,7 +256,10 @@ method !spawn(--> Nil) {
         my Int $code = .status == Kept ?? .result.Int !! -1;
         self!on-exit($code);
     });
-    $!pid = $!proc.pid;
+    # `Proc::Async.pid` 在新版 Rakudo 里返回 Promise（进程起来后才兑现），
+    # 旧版直接返回 Int；两种都兼容。
+    my $pid = $!proc.pid;
+    $!pid = $pid ~~ Promise ?? ((try await $pid) // 0) !! $pid.Int;
     Nil;
 }
 

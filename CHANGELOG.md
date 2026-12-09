@@ -12,6 +12,29 @@
 > 只保留 `git tag` 与 `git log`，不在此重复誊写——它们由 0.123.0 之前的
 > `docs/AUDIT-FIXES-*.md` 与 `docs/ROADMAP-2026-11-11.md` 覆盖。
 
+## 1.23.5 — 2026-12-09
+
+`debug <脚本>` 在交互式 REPL 里不再被拒绝。交互式 REPL 的求值在引擎子进程，
+它的 stdout 是协议管道、stdin 是 `input_request`，所以 1.16.0 起这里一律报
+「debug 不能在引擎 / notebook 模式里启动：那里没有可交互的终端」—— 用户
+在普通终端窗口里也会看到这句，命令实际上没有可用入口。
+
+### 修复
+
+- 引擎模式改走父进程通道：输出经 `chunk-handler` 发回、输入经
+  `input-handler` 索取，Plain 前端不再要求进程 stdout 是终端；分屏 TUI
+  在引擎里照旧自动降级为 Plain。
+- `Debug::Protocol` 的 `Proc::Async.pid` 兼容 Promise 形态（新版 Rakudo
+  返回 Promise，旧代码按 Int 赋值会直接抛类型错误）。
+- `Debug::Protocol` 用 `require` 的返回值取 `MoarVM::Remote` 包，不再
+  `::('MoarVM::Remote')`（在包内会抛 `No such symbol`，把「未安装依赖」
+  的提示吞掉）。
+- ADR-0081 §4 的「直接拒绝」改为「引擎模式同样可用」。
+
+### 测试
+
+- `t/112` 场景 3 改为断言引擎模式走到脚本解析、不再出现终端拒绝文案。
+
 ## 1.23.4 — 2026-12-09
 
 `rak` 补上 `t:xxx` 文本前缀，与既有的 `f:xxx`（文件名模糊）/ `r:xxx`（正则）

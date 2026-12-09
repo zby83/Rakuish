@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.23.4）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.23.5）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -5240,9 +5240,11 @@ V-279（已按本节改写），这里记录设计与边界：
 - **不注入会话状态**：debuggee 只看到脚本、`@*ARGS` 与 cwd；会话变量 /
   `use` / 闭包不序列化过去。
 - **记账与隔离**：调试全程视为一条命令，结束回滚记账，不占 `Out[n]` /
-  history；引擎 / notebook 模式（`input-handler` 已注入）直接拒绝。
-- 测试：`t/112-debugger.t`（假协议离线覆盖命令面与错误文案）；live 冒烟由
-  `RAKUISH_DEBUG_LIVE=1` 门控，缺 `MoarVM::Remote` 时 skip。
+  history；引擎子进程里（`chunk-handler` 已注入）输出走 chunk 帧、输入走
+  `input-handler`（1.23.5 起），不再拒绝。
+- 测试：`t/112-debugger.t`（假协议离线覆盖命令面与错误文案；引擎模式只验
+  证不再报终端错误）；live 冒烟由 `RAKUISH_DEBUG_LIVE=1` 门控，缺
+  `MoarVM::Remote` 时 skip。
 
 ## 3.115 grammar / regex 调试（V-408，1.17.0 / ADR-0082）
 

@@ -31,7 +31,9 @@ post-mortem。它进不了已经结束的那次求值，因为背后是逐格 `E
 3. 命令面（独立于 `SESSION-COMMANDS`，由 `Rakuish::Debug::Session` 解释）：
    `s/n/f/c`、`b/d/bl`、`p/l`、`bt`、`ls`、`threads`、`h/q`。
 4. 调试会话**阻塞**主输入循环（与 `paste` 一致），不引入第二套事件源；
-   引擎 / notebook 模式（`input-handler` 已注入）直接拒绝。
+   引擎子进程里的 REPL 同样可用（1.23.5）：输出走 `chunk-handler`、输入走
+   `input-handler`，由持有真终端的父进程代打代读，plain 前端不再要求
+   进程 stdout 是终端。
 5. 退出调试后回到普通会话，**不占 `Out[n]` / history**（用
    `!mark-recorded` 回滚记账）。
 

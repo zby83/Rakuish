@@ -129,11 +129,15 @@ class FakeProto {
     is $missing.op // '', 'debug', '失败仍标记 op=debug';
     like ($missing.err // ''), /'脚本不存在'/, '错误文案指出脚本不存在';
 
+    # 1.23.5：引擎模式不再拒绝（输出走 chunk 帧、输入走 input-handler）。
+    # 这里用不存在的脚本，让它在脚本解析阶段停下，不真的起 debuggee。
     my $guarded = Rakuish::REPL::Session.new;
+    $guarded.chunk-handler = -> Str $ch, Str $text { };
     $guarded.input-handler = -> $msg { '' };
-    my $in-engine = $guarded.eval-line('debug anything.raku');
-    nok $in-engine.ok, '引擎 / notebook 模式拒绝启动调试';
-    like ($in-engine.err // ''), /'终端'/, '拒绝文案说明没有可交互终端';
+    my $in-engine = $guarded.eval-line('debug no-such-file-xyz.raku');
+    nok $in-engine.ok, '引擎模式不存在的脚本仍返回失败';
+    like ($in-engine.err // ''), /'脚本不存在'/, '引擎模式走到脚本解析，而不是终端拒绝';
+    nok ($in-engine.err // '').contains('终端'), '不再出现「没有可交互终端」';
 }
 
 # ── 场景 4：Tui 视图模型（Anolis 可选）────────────────────────────────
