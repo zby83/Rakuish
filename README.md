@@ -21,7 +21,7 @@ Raku 源码直接求值，`!` 直接起进程——同一用户能做的事，Ra
 > CSV 方言 / describe / 补全增强见 [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md)，
 > 交互式子进程 TTY 直通见 [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)，
 > 输入中断与 SQL 补全形态见 [`docs/ADR-0008-input-interrupt-sql-forms.md`](docs/ADR-0008-input-interrupt-sql-forms.md)，
-> 86 份 ADR 的决策索引见 [`docs/ADR-INDEX.md`](docs/ADR-INDEX.md)，
+> 87 份 ADR 的决策索引见 [`docs/ADR-INDEX.md`](docs/ADR-INDEX.md)，
 全权限 shell 后的策略收敛见 [`docs/ADR-0020-policy-slim.md`](docs/ADR-0020-policy-slim.md)，
 求值引擎子进程见 [`docs/ADR-0021-eval-worker.md`](docs/ADR-0021-eval-worker.md)，
 会话快照见 [`docs/ADR-0022-session-snapshot.md`](docs/ADR-0022-session-snapshot.md)，
@@ -49,7 +49,7 @@ TTY 后台作业 API 见 [`docs/ADR-0031-job-control-api.md`](docs/ADR-0031-job-
 英文入口见 [`README.en.md`](README.en.md)（安装、快速开始、核心 API、MANUAL 英文目录）；
 逐版本的新增 / 变更 / 修复见 [`CHANGELOG.md`](CHANGELOG.md)。
 
-当前版本：**`1.21.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`1.22.0`**（以 `META6.json` 为准，`api = 3`）。
 本地复核：`bash tools/ci.sh`（套件 + 真终端两层，报告 `tmp/ci-report.txt`）；
 云端 CI 自动触发未启用，见 [`docs/CI.md`](docs/CI.md)。
 
@@ -209,6 +209,14 @@ full 附回放帧，0.140）、`recall [n]`（历史放回预填缓冲、只回�
 `RAKUISH_FEATURES=sync,-chart` 或启动参数 `--enable=sync,rak` /
 `--disable=chart`，`rakuish --features` 只打印状态。关闭的功能会明确提示
 「未启用」，不会把命令当 Raku 代码求值。边界见 ADR-0086 / SPEC V-411。
+
+**`rak` 搜索（1.22）**：`rak 关键词` 找文本、`rak -f 名字` 按文件名模糊匹配，
+`f:` / `r:` 前缀分别指定文件名与正则；真终端里进备用屏小窗，边输边筛，
+数字键打开第 N 条、`q` 退出，非终端则逐行输出 `path:line:text`。引擎三层兜底：
+装了 `App::Rak` 用模块、PATH 上有 `rak` 用可执行文件，否则用内置 glob + 文本 /
+模糊匹配（跳过 `.git`、`node_modules`、二进制，默认上限 20,000 文件 / 200 条）。
+功能包 `rak` 默认关闭，`enable rak` 或 `--enable=rak` 打开。边界见 ADR-0087 /
+SPEC V-412。
 
 TTY 下使用 `Terminal::LineEditor`：Up/Down 翻历史、Ctrl-R 循环历史检索、
 **Ctrl-X 符号输入**（输入名字后 Enter 插入 ∈ ⊆ ∪ ⇒ α 😄 等；Tab 两段式

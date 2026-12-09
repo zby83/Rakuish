@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.21.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.22.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -4292,6 +4292,7 @@ provides 不变（55），ADR 计数 69 → 70。
 | `Session/Commands.rakumod` | 49 | 1 | 0.146.0（V-350） |
 | `Session/Debug.rakumod` | 94 | 1 | 1.16.0（V-407，非拆分） |
 | `Session/GrammarDebug.rakumod` | 230 | 6 | 1.17.0（V-408，非拆分） |
+| `Session/Search.rakumod` | 119 | 2 | 1.22.0（V-412，非拆分） |
 
 累计 4,304 → 2,425（−44%），2,259 行在八个 role 里。**本版起停止继续拆分。**
 
@@ -4322,6 +4323,12 @@ provides 不变（55），ADR 计数 69 → 70。
 > `Rakuish::Sync::Relay` / `Relay::Server` 与快照压缩 `Rakuish::Sync::Snapshot`。
 > 中继只按 origin 追加不可变 oplog 段，不存业务状态；压缩先传快照再截断旧段，
 > 新设备走「快照 + 增量」。同样不接进 Session、不改求值核心。
+>
+> **1.22.0（V-412 / ADR-0087）**：新增第十一个 role `Session/Search.rakumod`
+> （119 行 / 2 个方法），作为 `rak` 命令的入口。同类**不是** Session 拆分：
+> Session 只多了 `use` / `does` 与命令表一行；搜索实现落在 `Rakuish::Search`
+> 与 `Rakuish::Search::Panel` 两个独立模块，走功能包 `rak` 的门（默认关）。
+> 按 §3.91.2 第 ② 条走了 ADR-0087 + §3.119 + `t/119` 守卫。
 
 ### 3.91.2 再拆的四条判据（同时满足才动）
 
@@ -4362,8 +4369,8 @@ provides 不变（55），ADR 计数 69 → 70。
 
 ### 3.91.5 结构不变量
 
-- `t/95-split-freeze.t`（结构守卫）：十个 role 文件就是这十个（名字与顺序，`Debug` 由
-  ADR-0081、`GrammarDebug` 由 ADR-0082 引入）、Session 的 `does` 列表长度、求值核心五个方法留在 Session 且不在任何 role、
+- `t/95-split-freeze.t`（结构守卫）：十一个 role 文件就是这十一个（名字与顺序，`Debug` 由
+  ADR-0081、`GrammarDebug` 由 ADR-0082、`Search` 由 ADR-0087 引入）、Session 的 `does` 列表长度、求值核心五个方法留在 Session 且不在任何 role、
   `render` 同理、role 不读会话私有状态（排除注释与 `$!.message`；`Commands` 的三个自有属性例外）、
   role 自带 `use`、规模上下界（2,200 < 行数 < 2,650）、ADR-0071 与本章节存在。
 - 既有 `t/84`–`t/94` 的守卫全部保留：新增 role 文件会让 `t/95` 与 ADR 计数同时红。
@@ -4375,6 +4382,10 @@ provides 不变（55），ADR 计数 69 → 70。
 - 1.18.0 的 Tui 是**前端**而非 role：`Frontend::Tui` 实现既有的
   `Debug::Frontend`，`Session/Debug.rakumod` 只负责「可用就 Tui、否则 Plain」；
   `t/95` 的 role 数、does 列表与 Session 行数上界都不受影响。
+- 1.22.0 的第十一个 role `Search`：119 行 / 2 个方法（`!cmd-rak` 与查询前缀解析），
+  自带 `use`、零会话私有状态读取、有专属测试 `t/119`；搜索与小窗在
+  `Rakuish::Search` / `Rakuish::Search::Panel`，role 只做命令入口，同样不改变
+  Session 的搬移边界。
 
 ### 3.91.6 本版不做
 
@@ -5328,6 +5339,28 @@ V-279（已按本节改写），这里记录设计与边界：
 - **本地插件不并入**：`config set plugins on` 的既有语义保持不变，
   插件仍由 `PluginManager` 管理。
 - 测试：`t/118-features.t`（43 条）。
+
+## 3.119 `rak` 搜索（V-412，1.22.0，ADR-0087）
+
+**V-412**：`rak` 以「三层引擎 + 备用屏小窗」提供模糊查找与文本搜索，
+作为功能包 `rak` 默认关闭，`enable rak` / `--enable=rak` 打开。
+
+- **三层兜底**（`Rakuish::Search`）：`App::Rak` 模块（探测 `WHO<&rak-search>` /
+  `WHO<&search>`）→ PATH 上的 `rak` 可执行文件（按 `path:line:text` 解析）→
+  内置 glob + 文本匹配 / 文件名模糊。外部层返回空时回落内置，内置永远可用；
+  模块只在首次探测时 `require`，`t/52` 的裸加载约束不变。
+- **内置层**：`fuzzy-score` 子序列匹配（连续 +3、词首 +2、路径长度衰减）；
+  `find-text` 大小写不敏感子串，`/.../` 或 `r:xxx` 走动态正则（`:s` 让空格
+  按 `\s+` 解释）；`find-files` 按分数降序。遍历跳过
+  `.git` / `.hg` / `.svn` / `node_modules` 等目录与符号链接目录，嗅探 NUL
+  跳过二进制；默认上限 20,000 文件 / 1 MiB / 200 条结果。相对路径统一用 `/`。
+- **界面**（`Rakuish::Search::Panel`）：真终端 + `live-out` 时进备用屏
+  （`\e[?1049h`）逐行重画；标题 / 结果 / 提示 / `(rak)` 提示符，按**显示宽度**
+  （CJK 占 2 列）截断。行式输入：空行重画、数字打开第 N 条、`q` / `:q` 退出、
+  其余作为新查询。非终端或窗口小于 40×8 时退化为普通输出（`path:line:text`）。
+- **命令**：`rak [--files|-f] [--text|-t] [查询]`，`f:` 前缀 = 文件名模糊，
+  `r:` 前缀 = 正则文本搜索；空查询（非交互）返回 `code=2` 与用法。
+- 测试：`t/119-rak-search.t`（48 条）。
 
 ## 4. Sys API（V-20x）
 

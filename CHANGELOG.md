@@ -12,6 +12,42 @@
 > 只保留 `git tag` 与 `git log`，不在此重复誊写——它们由 0.123.0 之前的
 > `docs/AUDIT-FIXES-*.md` 与 `docs/ROADMAP-2026-11-11.md` 覆盖。
 
+## 1.22.0 — 2026-12-09
+
+`rak` 搜索：模糊查找与文本搜索，三层引擎兜底，真终端里进备用屏小窗。
+（V-412 / [ADR-0087](docs/ADR-0087-rak-search.md)）
+
+### 新增
+
+- `Rakuish::Search`：`fuzzy-score` / `walk-files` / `is-binary` / `find-text` /
+  `find-files` / `detect-engine` / `search`。三层引擎：`App::Rak` 模块 →
+  PATH 上的 `rak` → 内置 glob + 文本 / 模糊；外部层空结果回落内置。
+  遍历跳过 VCS / `node_modules` / 虚拟环境与符号链接目录，嗅探 NUL 跳过二进制；
+  默认上限 20,000 文件 / 1 MiB / 200 条；相对路径统一 `/`。
+- `Rakuish::Search::Panel`：备用屏 + 行式输入的搜索小窗。标题 / 结果 / 提示 /
+  `(rak)` 提示符，按 CJK 显示宽度截断；空行重画、数字打开第 N 条、`q` / `:q` 退出；
+  小于 40×8 或非终端时由调用方退化为普通输出。
+- REPL 命令 `rak [--files|-f] [--text|-t] [查询]`：`f:` 前缀文件名模糊，
+  `r:` 前缀正则文本搜索；空查询（非交互）返回 `code=2` 与用法。
+- 第十一个 role `Rakuish::REPL::Session::Search`，只做参数 / 前缀解析与
+  是否进小窗的判断。
+
+### 变更
+
+- `META6.json` provides 86 → 89（`Rakuish::Search` / `Rakuish::Search::Panel` /
+  `Rakuish::REPL::Session::Search`）。
+- 命令表 32 → 33（`rak` 在 `py` 之后，`feature => 'rak'`）；默认关闭，
+  `enable rak` / `--enable=rak` 打开。
+- 动态正则只转义 `/`，并用 `rx:i:s/ … /`（空格按 `\s+`），避免反斜杠被改写、
+  避免 Rakudo 的编译期告警。
+
+### 测试
+
+- `t/119-rak-search.t`（48 条）：内置层每个函数、引擎探测、Panel 离屏渲染与
+  `read-line`、Session 非交互 `rak` 与 `f:` / `r:` / 空查询、功能关闭时被拦截。
+- `t/91` 命令表 33 项；`t/95` 十一个 role；`t/51` provides 89；`t/37` / `t/52` /
+  `t/84` / `t/90` / `t/118` 回归通过。
+
 ## 1.21.0 — 2026-12-09
 
 功能层从「固定在命令表里」变成**可插拔的功能包**：注册表是纯数据，启动只加载

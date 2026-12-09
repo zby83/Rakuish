@@ -49,12 +49,14 @@ my constant FEATURES = %(
         since    => '1.21.0',
     ),
     'rak' => %(
-        summary  => 'App::Rak 模糊查找与文本搜索分屏',
+        summary  => '模糊查找与文本搜索小窗（App::Rak 可选）',
         commands => ('rak',),
         module   => '',
-        deps     => ('App::Rak',),
+        # 三层兜底：App::Rak 只是最优先的引擎，没装就用 PATH 上的 rak，
+        # 再没有就用内置 glob + 文本 / 模糊。因此这里不声明必装依赖。
+        deps     => (),
         default  => False,
-        since    => '1.21.0',
+        since    => '1.22.0',
     ),
 );
 
