@@ -43,6 +43,7 @@ has Int  $.pid  is rw;
 has Int  $.main-thread is rw;
 
 has $!remote-class;
+has Bool $!remote-loaded = False;
 has $!remote;
 has $!proc;
 has $!proc-promise;
@@ -220,12 +221,17 @@ method next-event(Real :$seconds = 30 --> Hash) {
 # ── 内部：加载 / 端口 / 进程 ─────────────────────────────────────────
 
 method !load-remote(--> Bool) {
-    return True if $!remote-class.defined;
+    return True if $!remote-loaded;
     # `require` 只做词法加载，符号未必进当前包的 stash；直接用返回值取包，
     # 不要再 `::('MoarVM::Remote')`（在 role/包内会抛 No such symbol）。
+    #
+    # 注意：`require` 返回的是**类型对象**（MoarVM::Remote），类型对象的
+    # `.defined` 是 False，所以不能用它判断模块是否装上 —— 1.24.0 之前
+    # 这里就是 `.defined`，导致模块明明装了仍然报「需要 MoarVM::Remote」。
     my $mod = try require MoarVM::Remote;
-    return False unless $mod.defined;
+    return False if $mod === Nil;
     $!remote-class = $mod;
+    $!remote-loaded = True;
     True;
 }
 

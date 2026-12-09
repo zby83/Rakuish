@@ -12,6 +12,17 @@
 > 只保留 `git tag` 与 `git log`，不在此重复誊写——它们由 0.123.0 之前的
 > `docs/AUDIT-FIXES-*.md` 与 `docs/ROADMAP-2026-11-11.md` 覆盖。
 
+## 1.24.1 — 2026-12-09
+
+### 修复
+
+- `debug <脚本>` 在已经安装 `MoarVM::Remote` 的机器上仍然报「内置调试器需要
+  MoarVM::Remote」：`require MoarVM::Remote` 返回的是**类型对象**，类型对象的
+  `.defined` 是 `False`，旧判断因此永远失败。改为用 `=== Nil` 判断加载失败，
+  并单独记录「已加载」状态（README / 手册里的安装步骤本来是对的，不需要重装）。
+- 验证：`RAKUISH_DEBUG_LIVE=1 raku -Ilib t/112-debugger.t` 的 live 冒烟通过，
+  `Protocol` 能启动 debuggee、取得端口 / pid，脚本输出完整。
+
 ## 1.24.0 — 2026-12-09
 
 `rak` 搜索更名为 `seek`，查询从「单串 + 前缀」升级为**过滤器组合**，内置引擎
