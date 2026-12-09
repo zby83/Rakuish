@@ -1,9 +1,12 @@
 # Rakuish::Search —— `rak` 的搜索后端（1.22.0 / ADR-0087 / V-412）。
 #
-# 三个层次，按可用性从外到内退回：
-#   1. `App::Rak` 模块：若它导出 `&rak-search` / `&search`，直接调用；
-#   2. PATH 上的 `rak` 可执行文件：跑一次、按行收结果；
-#   3. 内置：glob 遍历 + 文本匹配 / 文件名模糊匹配。
+# 三个层次：
+#   1. `App::Rak` 模块：若它导出 `&rak-search` / `&search`，直接调用（自动探测）；
+#   2. PATH 上的 `rak` 可执行文件：**只在 RAKUISH_RAK_ENGINE=rak 时使用**；
+#   3. 内置：glob 遍历 + 文本匹配 / 文件名模糊（永远可用，默认层）。
+#
+# PATH 上的同名 `rak` 不自动采用：叫 `rak` 的工具很多，协议与遍历规则各不相同，
+# 盲目执行既可能慢（没有文件数上限）也可能卡住。要外部层就显式指定。
 #
 # 本模块**不** `use` 任何可选依赖：`require App::Rak` 发生在首次探测时，
 # 因此 `t/52` 的裸加载约束照旧。内置层只做两件可预期的事：
@@ -152,24 +155,13 @@ our sub detect-engine(--> Str) is export {
 
     return $engine-cache if $engine-cache.defined;
 
+    # 只自动信任 App::Rak 模块。PATH 上叫 `rak` 的可执行文件不自动采用：
+    # 同名工具很多，协议与遍历规则不可预期（1.23.1 起改为显式 opt-in）。
     my $mod = try { require App::Rak };
     if $mod.defined {
         my $who := $mod.WHO;
         $engine-cache = 'App::Rak'
             if ($who<&rak-search>:exists) || ($who<&search>:exists);
-    }
-
-    unless $engine-cache.defined {
-        my Str $sep  = $*DISTRO.is-win ?? ';' !! ':';
-        my Str $name = $*DISTRO.is-win ?? 'rak.exe' !! 'rak';
-        for (%*ENV<PATH> // '').split($sep) -> $d {
-            next unless $d.Str.chars;
-            my $p = IO::Path.new($d.Str).add($name);
-            if (try { $p.e && $p.x }) {
-                $engine-cache = 'rak';
-                last;
-            }
-        }
     }
 
     $engine-cache //= 'builtin';

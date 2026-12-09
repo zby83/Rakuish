@@ -49,7 +49,7 @@ TTY 后台作业 API 见 [`docs/ADR-0031-job-control-api.md`](docs/ADR-0031-job-
 英文入口见 [`README.en.md`](README.en.md)（安装、快速开始、核心 API、MANUAL 英文目录）；
 逐版本的新增 / 变更 / 修复见 [`CHANGELOG.md`](CHANGELOG.md)。
 
-当前版本：**`1.23.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`1.23.1`**（以 `META6.json` 为准，`api = 3`）。
 本地复核：`bash tools/ci.sh`（套件 + 真终端两层，报告 `tmp/ci-report.txt`）；
 云端 CI 自动触发未启用，见 [`docs/CI.md`](docs/CI.md)。
 
@@ -212,9 +212,12 @@ full 附回放帧，0.140）、`recall [n]`（历史放回预填缓冲、只回�
 
 **`rak` 搜索（1.22）**：`rak 关键词` 找文本、`rak -f 名字` 按文件名模糊匹配，
 `f:` / `r:` 前缀分别指定文件名与正则；真终端里进备用屏小窗，边输边筛，
-数字键打开第 N 条、`q` 退出，非终端则逐行输出 `path:line:text`。引擎三层兜底：
-装了 `App::Rak` 用模块、PATH 上有 `rak` 用可执行文件，否则用内置 glob + 文本 /
-模糊匹配（跳过 `.git`、`node_modules`、二进制，默认上限 20,000 文件 / 200 条）。
+数字键打开第 N 条、`q` 退出，非终端则逐行输出 `path:line:text`。引擎默认内置
+glob + 文本 / 模糊匹配（跳过 `.git`、`node_modules`、二进制，上限 20,000 文件 /
+200 条）；装了 `App::Rak` 模块会自动使用。PATH 上的同名 `rak` 可执行文件**不自动**
+采用——叫 `rak` 的工具很多，遍历规则和上限不可预期——要它就设
+`RAKUISH_RAK_ENGINE=rak`（也可用 `builtin` / `App::Rak` 强制）。搜索范围是当前目录，
+在 `~` 下搜会扫整个主目录，建议先 `cd` 到项目里。
 功能包 `rak` 默认关闭，`enable rak` 或 `--enable=rak` 打开。边界见 ADR-0087 /
 SPEC V-412。
 

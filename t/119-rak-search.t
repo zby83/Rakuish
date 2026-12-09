@@ -79,6 +79,25 @@ is find-files($base, 'zzzzz').elems, 0, '无匹配时为空';
 ok detect-engine() (elem) <App::Rak rak builtin>, '引擎探测结果落在三选一';
 is detect-engine(), 'builtin', 'RAKUISH_RAK_ENGINE 可强制内置层';
 
+# 1.23.1 起 PATH 上的同名 `rak` 不再自动采用：只自动探测 App::Rak 模块，
+# 外部可执行文件要 RAKUISH_RAK_ENGINE=rak 显式指定。
+my $fakebin = $base.add('fakebin');
+$fakebin.mkdir unless $fakebin.d;
+my $fakerak = $fakebin.add($*DISTRO.is-win ?? 'rak.exe' !! 'rak');
+$fakerak.spurt("#!/bin/sh\nexit 1\n");
+try { chmod 0o755, $fakerak };
+
+{
+    my Str $sep = $*DISTRO.is-win ?? ';' !! ':';
+    temp %*ENV<PATH> = $fakebin.Str ~ $sep ~ (%*ENV<PATH> // '');
+    temp %*ENV<RAKUISH_RAK_ENGINE> = '';
+    isnt detect-engine(), 'rak', 'PATH 上的同名 rak 不自动采用';
+}
+{
+    temp %*ENV<RAKUISH_RAK_ENGINE> = 'rak';
+    is detect-engine(), 'rak', '显式指定后才用外部可执行文件';
+}
+
 # ── 5. 小窗（离屏渲染）───────────────────────────────────────────
 my @rows;
 @rows.push: %(path => 'docs/guide.md', line => 2, text => 'Needle one');

@@ -12,6 +12,26 @@
 > 只保留 `git tag` 与 `git log`，不在此重复誊写——它们由 0.123.0 之前的
 > `docs/AUDIT-FIXES-*.md` 与 `docs/ROADMAP-2026-11-11.md` 覆盖。
 
+## 1.23.1 — 2026-12-09
+
+`rak` 不再自动采用 PATH 上的同名 `rak` 可执行文件。叫 `rak` 的工具很多，
+遍历规则与文件数上限不可预期；在 `~` 目录下执行会扫整个主目录，表现为
+命令无响应、界面不动，只能 Ctrl-C。
+（V-412 补记 / [ADR-0087](docs/ADR-0087-rak-search.md)）
+
+### 修复
+
+- `Rakuish::Search.detect-engine`：自动探测只认 `App::Rak` 模块；PATH 上的
+  `rak` 必须显式 `RAKUISH_RAK_ENGINE=rak` 才使用，默认走内置层（20,000 文件 /
+  1 MiB / 200 条上限，跳过 VCS / `node_modules` / 二进制）。
+- `t/119` 固定内置层，并断言「PATH 上的同名 rak 不自动采用」「显式指定才使用」；
+  49 → 51 条。
+
+### 文档
+
+- README / SPEC §3.119 / HANDOFF / ADR-0087 补记说明引擎选择规则，并提示
+  搜索范围是当前目录，在 `~` 下应先 `cd` 到项目。
+
 ## 1.23.0 — 2026-12-09
 
 `sync` 同步控制面：把 1.19 / 1.20 的同步层接进 REPL，提供 status / init /
