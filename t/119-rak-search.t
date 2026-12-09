@@ -9,12 +9,12 @@ use Rakuish::REPL::Session;
 
 # 1.22.0 / ADR-0087 / V-412：`rak` 的搜索后端与小窗。
 #
-# 三层引擎（App::Rak 模块 → PATH 上的 rak → 内置）里，本机只保证内置层可用；
-# 因此这里把内置层的每个函数都单独测一遍，再用 Session 走一次完整命令路径。
-# 外部引擎只断言「探测结果落在三选一里」，不假设装了 App::Rak。
+# 三层引擎（App::Rak 模块 → PATH 上的 rak（超时兜底）→ 内置）里，本机只保证
+# 内置层可用；因此这里把内置层的每个函数都单独测一遍，再用 Session 走一次完整
+# 命令路径。外部引擎只断言探测规则与失败回落，不假设装了 App::Rak。
 #
-# 外部引擎的大小写与跳过规则与本项目内置层不同（机器上若装了 `rak`，
-# 命中行和 node_modules 都会变），所以命令路径固定用内置层。
+# 外部引擎的遍历规则与内置层不同（机器上若装了 `rak`，命中行和 node_modules
+# 都会变），所以命令路径固定用内置层。
 %*ENV<RAKUISH_RAK_ENGINE> = 'builtin';
 
 my $base = $*TMPDIR.IO.add("rakuish-rak-{$*PID}");
@@ -91,11 +91,22 @@ try { chmod 0o755, $fakerak };
     my Str $sep = $*DISTRO.is-win ?? ';' !! ':';
     temp %*ENV<PATH> = $fakebin.Str ~ $sep ~ (%*ENV<PATH> // '');
     temp %*ENV<RAKUISH_RAK_ENGINE> = '';
-    isnt detect-engine(), 'rak', 'PATH 上的同名 rak 不自动采用';
+    is detect-engine(), 'rak', 'PATH 上的 rak 自动采用（运行有超时兜底）';
+}
+{
+    temp %*ENV<RAKUISH_RAK_ENGINE> = 'builtin';
+    is detect-engine(), 'builtin', 'RAKUISH_RAK_ENGINE=builtin 可强制内置层';
 }
 {
     temp %*ENV<RAKUISH_RAK_ENGINE> = 'rak';
-    is detect-engine(), 'rak', '显式指定后才用外部可执行文件';
+    is detect-engine(), 'rak', 'RAKUISH_RAK_ENGINE=rak 可强制外部层';
+}
+
+# 外部可执行文件启动失败时返回空，`search` 应回落内置层。
+{
+    temp %*ENV<RAKUISH_RAK_BIN> = $base.add('no-such-rak').Str;
+    my @fallback = search($base, 'needle', :engine<rak>);
+    ok @fallback.elems > 0, '外部 rak 不可用时回落内置层';
 }
 
 # ── 5. 小窗（离屏渲染）───────────────────────────────────────────

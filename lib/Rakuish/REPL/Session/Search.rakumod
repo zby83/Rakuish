@@ -3,8 +3,8 @@
 # 与 Debug 同一个姿势：有真终端时进备用屏小窗，逐行输入过滤；不是终端时
 # 退化成普通输出（`path:line:text` 每行一条），可以直接喂管道 / 测试。
 #
-# 搜索本身在 Rakuish::Search：App::Rak 模块 → PATH 上的 rak → 内置
-# glob + 文本匹配。功能包 `rak` 默认关闭，由 !dispatch-command 统一拦截。
+# 搜索本身在 Rakuish::Search：App::Rak 模块 → PATH 上的 rak（超时兜底）→
+# 内置 glob + 文本匹配。功能包 `rak` 默认关闭，由 !dispatch-command 统一拦截。
 unit role Rakuish::REPL::Session::Search;
 
 use Rakuish::Result;
@@ -66,7 +66,7 @@ method !cmd-rak(Str $raw --> Result) {
         :root-label(~$root),
         :results(@rows),
     );
-    $panel.notice('未安装 App::Rak，使用内置引擎（文件名模糊 + 文本匹配）')
+    $panel.notice('使用内置引擎（文件名模糊 + 文本匹配）；要外部 rak 见 RAKUISH_RAK_ENGINE')
         if $engine eq 'builtin';
     $panel.notice("终端太小（至少 40×8），改用普通输出；直接输入查询回车，q 退出")
         unless $panel.usable;

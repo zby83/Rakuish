@@ -12,6 +12,27 @@
 > 只保留 `git tag` 与 `git log`，不在此重复誊写——它们由 0.123.0 之前的
 > `docs/AUDIT-FIXES-*.md` 与 `docs/ROADMAP-2026-11-11.md` 覆盖。
 
+## 1.23.2 — 2026-12-09
+
+`rak` 的外部引擎回到自动采用，但加上超时与输出上限：既能用上外部工具的
+性能，又不会在同名工具的无限遍历里看起来卡死。
+
+### 变更
+
+- `Rakuish::Search::detect-engine` 顺序恢复为 `App::Rak` 模块 → PATH 上的
+  `rak` → 内置；`RAKUISH_RAK_ENGINE=builtin|rak|App::Rak` 仍可强制，
+  新增 `RAKUISH_RAK_BIN` 指定可执行文件路径。
+- `external-find` 改用 `Proc::Async`：默认 8 秒超时（`RAKUISH_RAK_TIMEOUT`
+  可调），超时即 kill 并回落内置；最多捕获 8 MiB 输出；启动失败 / 空结果
+  同样回落。
+- Windows 上探测可执行文件不再调用 `.x`（`%PATHEXT%` 缺失时该断言会抛错），
+  改为「存在即候选」。
+
+### 测试
+
+- `t/119` 51 → 53 条：「PATH 上的 rak 自动采用」「强制 builtin / rak」
+  「外部不可用时回落内置」。
+
 ## 1.23.1 — 2026-12-09
 
 `rak` 不再自动采用 PATH 上的同名 `rak` 可执行文件。叫 `rak` 的工具很多，

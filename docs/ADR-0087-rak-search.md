@@ -27,7 +27,7 @@ Rakuish 里找东西一直是外部命令的事：`!grep` / `!rg` / `!find`。�
 1. **三层引擎**（`Rakuish::Search::search`）：
    - `App::Rak` 模块：探测 `WHO<&rak-search>` / `WHO<&search>`，直接调用（自动）；
    - PATH 上的 `rak` 可执行文件：跑一次，按 `path:line:text` 解析
-     （**1.23.1 起只在该层被显式指定时使用**，见 §7）；
+     （自动采用；有超时与输出上限，见 §7）；
    - 内置：glob 遍历 + 文本匹配 / 文件名模糊（默认层）。
    外部层返回空结果时回落内置；内置永远可用，因此 `rak` 在裸环境里也能工作。
    模块只在首次探测时 `require`，`Rakuish::Search` 自身不 `use` 可选依赖
@@ -67,10 +67,10 @@ Raku 没有公开的 `Regex.new`（`Cannot make a Regex object using .new`），
 
 ## 5. 验证
 
-- `t/119-rak-search.t`（51 条）：`fuzzy-score` 命中 / 排序、`walk-files` 跳过
+- `t/119-rak-search.t`（53 条）：`fuzzy-score` 命中 / 排序、`walk-files` 跳过
   `.git` 与 `node_modules`、二进制嗅探、`find-text` 行号 / 大小写 / 正则 / limit、
-  `find-files`、引擎探测三选一 / PATH 同名 `rak` 不自动采用 / 显式指定才使用、
-  Panel 离屏渲染与 `read-line`、Session 非交互
+  `find-files`、引擎探测三选一 / PATH 上的 `rak` 自动采用 / 强制 builtin 与
+  rak / 外部不可用时回落内置、Panel 离屏渲染与 `read-line`、Session 非交互
   `rak` 的 op / 输出 / `f:` / `r:` 前缀 / 空查询 `code=2`、功能关闭时被拦截。
 - `t/91` 命令表项数 32 → 33；`t/95` role 数 10 → 11、顺序加 `Search`；
   `t/37` / `t/51`（provides 89）/ `t/52` / `t/84` / `t/90` / `t/118` 回归不变。
@@ -84,17 +84,25 @@ Raku 没有公开的 `Regex.new`（`Cannot make a Regex object using .new`），
 - 小窗是行式输入，没有按键级过滤与实时高亮；需要那种体验时装 `App::Rak`
   走模块层，界面仍是这一套。
 
-## 7. 补记（1.23.1）：PATH 上的 `rak` 改为显式 opt-in
+## 7. 补记（1.23.1 / 1.23.2）：外部层从「显式」回到「自动 + 护栏」
 
-1.22.0 按「PATH 上存在名为 `rak` 的可执行文件」自动采用外部层。实际使用中
-这在开发机上命中了同名的另一款工具：它没有文件数上限，在 `~`（Windows 用户
-目录）下递归扫描 `AppData` 等大树，`rak TVB` 长时间无输出，只能 Ctrl-C。
-名字相同不代表协议一致，也不代表遍历边界可控。
+1.22.0 按「PATH 上存在名为 `rak` 的可执行文件」自动采用外部层，且是同步
+`run` + `slurp`。实际使用中这在开发机上命中了同名的另一款工具：它没有文件数
+上限，在 `~`（Windows 用户目录）下递归扫描 `AppData` 等大树，`rak TVB` 长时间
+无输出，只能 Ctrl-C。名字相同不代表协议一致，也不代表遍历边界可控。
 
-因此 1.23.1 起：
+1.23.1 曾改为「PATH 上的 `rak` 只在显式指定时使用」，代价是丢掉了外部层的
+性能——内置层是纯 Raku 文件 IO，大目录下明显更慢。
 
-- 自动探测只认 `App::Rak` 模块；
-- PATH 上的 `rak` 仅在 `RAKUISH_RAK_ENGINE=rak` 时使用，`builtin` /
-  `App::Rak` 也可强制；
-- 其余情况一律走内置层，保留 20,000 文件 / 1 MiB / 200 条上限；
+1.23.2 折中：外部层恢复自动采用，但有两个硬护栏：
+
+- `Proc::Async` + 超时（默认 8 秒，`RAKUISH_RAK_TIMEOUT` 可调），超时即
+  `kill` 并回落内置；输出最多捕获 8 MiB，之后继续排空但不再累积；
+- 启动失败 / 非零且空输出同样回落内置，永远保留 20,000 文件 / 1 MiB / 200 条
+  的内置上限；
+- `RAKUISH_RAK_ENGINE=builtin|rak|App::Rak` 可强制任意层，`RAKUISH_RAK_BIN`
+  可指定可执行文件路径（自定义安装 / 测试）；
 - 搜索范围仍是当前工作目录，在 `~` 下搜大目录应先 `cd` 到项目里。
+
+守卫 `t/119` 53 条：增加「PATH 上的 rak 自动采用」「强制 builtin / rak」
+「外部不可用时回落内置」。

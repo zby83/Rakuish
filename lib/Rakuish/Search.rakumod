@@ -1,12 +1,15 @@
 # Rakuish::Search —— `rak` 的搜索后端（1.22.0 / ADR-0087 / V-412）。
 #
-# 三个层次：
+# 三个层次，按可用性从外到内退回：
 #   1. `App::Rak` 模块：若它导出 `&rak-search` / `&search`，直接调用（自动探测）；
-#   2. PATH 上的 `rak` 可执行文件：**只在 RAKUISH_RAK_ENGINE=rak 时使用**；
-#   3. 内置：glob 遍历 + 文本匹配 / 文件名模糊（永远可用，默认层）。
+#   2. PATH 上的 `rak` 可执行文件：自动使用，但**带超时与输出上限**；
+#   3. 内置：glob 遍历 + 文本匹配 / 文件名模糊（永远可用，兜底层）。
 #
-# PATH 上的同名 `rak` 不自动采用：叫 `rak` 的工具很多，协议与遍历规则各不相同，
-# 盲目执行既可能慢（没有文件数上限）也可能卡住。要外部层就显式指定。
+# 外部层是性能首选（遍历与匹配交给外部工具），但同名工具遍历规则不可控：
+# 在 `~` 这类大目录下可能长时间无输出，所以用 Proc::Async 加超时
+# （默认 8 秒，`RAKUISH_RAK_TIMEOUT` 可调），超时 / 启动失败 / 空输出都回落内置。
+# `RAKUISH_RAK_ENGINE=builtin|rak|App::Rak` 可强制任意一层。`RAKUISH_RAK_BIN`
+# 可指定外部可执行文件路径（测试与自定义安装用）。
 #
 # 本模块**不** `use` 任何可选依赖：`require App::Rak` 发生在首次探测时，
 # 因此 `t/52` 的裸加载约束照旧。内置层只做两件可预期的事：
@@ -21,6 +24,8 @@ our constant DEFAULT-LIMIT     is export = 200;
 my constant SKIP-DIRS    = < .git .hg .svn .bzr node_modules .rakuish .venv __pycache__ .idea .vscode >;
 my constant BINARY-SNIFF = 512;
 my constant TEXT-CLIP    = 160;
+my constant RAK-TIMEOUT  = 8;
+my constant RAK-MAX-BUF  = 8_388_608;
 
 my $engine-cache;
 
@@ -149,14 +154,35 @@ our sub find-files(IO::Path $root, Str $query,
 }
 
 # ── 外部引擎 ─────────────────────────────────────────────────────────
+sub env-int(Str $name, Int $default --> Int) {
+    my Str $v = (%*ENV{$name} // '').Str.trim;
+    $v ~~ /^ \d+ $/ ?? $v.Int !! $default;
+}
+
+# PATH 上的 `rak`（或 RAKUISH_RAK_BIN 指定的路径）；找不到返回 Nil。
+our sub rak-executable() is export {
+    my Str $bin = (%*ENV<RAKUISH_RAK_BIN> // '').Str.trim;
+    return IO::Path.new($bin) if $bin.chars;
+
+    my Str $sep  = $*DISTRO.is-win ?? ';' !! ':';
+    my Str $name = $*DISTRO.is-win ?? 'rak.exe' !! 'rak';
+    for (%*ENV<PATH> // '').split($sep) -> $d {
+        next unless $d.Str.chars;
+        my $p = IO::Path.new($d.Str).add($name);
+        # Windows 没有执行位，且 `.x` 在 %PATHEXT% 缺失时会抛错，只看存在性。
+        return $p if (try { $p.e && ($*DISTRO.is-win || $p.x) });
+    }
+    Nil;
+}
+
 our sub detect-engine(--> Str) is export {
     my Str $forced = (%*ENV<RAKUISH_RAK_ENGINE> // '').Str.trim;
     return $forced if $forced (elem) <builtin rak App::Rak>;
 
     return $engine-cache if $engine-cache.defined;
 
-    # 只自动信任 App::Rak 模块。PATH 上叫 `rak` 的可执行文件不自动采用：
-    # 同名工具很多，协议与遍历规则不可预期（1.23.1 起改为显式 opt-in）。
+    # 模块层最可控，优先；PATH 上的 `rak` 也自动采用（性能优先），
+    # 但 external-find 有超时与输出上限，绝不会无限等待。
     my $mod = try { require App::Rak };
     if $mod.defined {
         my $who := $mod.WHO;
@@ -164,6 +190,7 @@ our sub detect-engine(--> Str) is export {
             if ($who<&rak-search>:exists) || ($who<&search>:exists);
     }
 
+    $engine-cache //= 'rak' if rak-executable().defined;
     $engine-cache //= 'builtin';
     $engine-cache;
 }
@@ -198,11 +225,36 @@ our sub module-find(IO::Path $root, Str $query, Str $mode,
 
 our sub external-find(IO::Path $root, Str $query,
                       Int :$limit = DEFAULT-LIMIT --> List) is export {
-    my $p = try { run 'rak', $query, :out, :err, :cwd($root) };
-    return ().List unless $p.defined;
-    my Str $out = try { $p.out.slurp(:close) } // '';
-    try { $p.err.slurp(:close) };
+    my $bin = rak-executable();
+    return ().List unless $bin.defined && $bin.e;
 
+    my $proc = try { Proc::Async.new(~$bin, $query, :cwd($root)) };
+    return ().List unless $proc.defined;
+
+    my $buf = Buf.new;
+    my $pump = start {
+        react {
+            whenever $proc.stdout(:bin) -> $chunk {
+                $buf.append($chunk)
+                    if $buf.elems + $chunk.elems <= RAK-MAX-BUF;
+            }
+            whenever $proc.stderr(:bin) -> $chunk { }
+        }
+    };
+
+    my $run = try { $proc.start };
+    return ().List unless $run.defined;
+    await Promise.anyof($run, Promise.in(env-int('RAKUISH_RAK_TIMEOUT', RAK-TIMEOUT)));
+
+    my Bool $finished = $run.status ~~ Kept;
+    unless $finished {
+        try $proc.kill;
+        try await $run;
+    }
+    try await $pump;
+    return ().List unless $finished;
+
+    my Str $out = $buf.decode('utf-8');
     my @out;
     for $out.lines -> $ln {
         last if @out.elems >= $limit;
