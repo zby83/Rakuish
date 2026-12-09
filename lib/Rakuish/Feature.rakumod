@@ -48,15 +48,14 @@ my constant FEATURES = %(
         default  => False,
         since    => '1.21.0',
     ),
-    'rak' => %(
-        summary  => '模糊查找与文本搜索小窗（App::Rak 可选）',
-        commands => ('rak',),
+    'seek' => %(
+        summary  => '精确搜索：内容 / 文件名 / 扩展名 / 路径（rg 可选加速）',
+        commands => ('seek',),
         module   => '',
-        # 三层兜底：App::Rak 只是最优先的引擎，没装就用 PATH 上的 rak，
-        # 再没有就用内置 glob + 文本 / 模糊。因此这里不声明必装依赖。
+        # 没有任何必装依赖：内置引擎始终可用，PATH 上有 ripgrep 时自动加速。
         deps     => (),
-        default  => False,
-        since    => '1.22.0',
+        default  => True,
+        since    => '1.24.0',
     ),
 );
 

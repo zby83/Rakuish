@@ -9,7 +9,7 @@ use Rakuish::REPL::Session::Completion;  # 0.151.0：补全层（ADR-0065 / V-35
 use Rakuish::REPL::Session::Exec;        # 0.152.0：`!` 命令行分发（ADR-0066 / V-356）
 use Rakuish::REPL::Session::Debug;       # 1.16.0：`debug <脚本>` 单步调试（ADR-0081）
 use Rakuish::REPL::Session::GrammarDebug; # 1.17.0：gprof / gdebug / rxdebug（ADR-0082）
-use Rakuish::REPL::Session::Search;      # 1.22.0：rak 模糊查找 / 文本搜索（ADR-0087）
+use Rakuish::REPL::Session::Search;      # 1.24.0：seek 精确搜索（ADR-0089）
 use Rakuish::REPL::Session::Sync;        # 1.23.0：sync 同步控制面（ADR-0088）
 
 unit class Rakuish::REPL::Session does Rakuish::REPL::Session::Commands
@@ -1676,7 +1676,7 @@ my constant SESSION-COMMANDS = (
     %( name => 'hook',     mode => 'argv',      arg => 'raw',   m => 'cmd-hook' ),
     %( name => 'explore',  mode => 'argv',      arg => 'raw',   m => 'cmd-explore' ),
     %( name => 'py',       mode => 'argv',      arg => 'trim',  m => 'cmd-py' ),
-    %( name => 'rak',      mode => 'argv',      arg => 'raw',   m => 'cmd-rak', feature => 'rak' ),
+    %( name => 'seek',     mode => 'argv',      arg => 'raw',   m => 'cmd-seek', feature => 'seek' ),
     %( name => 'sync',     mode => 'argv',      arg => 'raw',   m => 'cmd-sync', feature => 'sync' ),
 );
 

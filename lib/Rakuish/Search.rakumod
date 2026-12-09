@@ -1,20 +1,15 @@
-# Rakuish::Search —— `rak` 的搜索后端（1.22.0 / ADR-0087 / V-412）。
+# Rakuish::Search —— `seek` 的搜索后端（1.24.0 / ADR-0089）。
 #
-# 三个层次，按可用性从外到内退回：
-#   1. `App::Rak` 模块：若它导出 `&rak-search` / `&search`，直接调用（自动探测）；
-#   2. PATH 上的 `rak` 可执行文件：自动使用，但**带超时与输出上限**；
-#   3. 内置：glob 遍历 + 文本匹配 / 文件名模糊（永远可用，兜底层）。
+# 设计要点：
+#   · 查询是**过滤器组合**，不是一个模糊的模式字符串：
+#       内容（字面 / 正则） + 文件名（字面 / glob / 正则） + 扩展名 + 路径 / glob；
+#   · 有内容模式时返回 `path:line:text`，只有文件名 / 路径 / 扩展名时返回文件列表；
+#   · 内容搜索优先用 ripgrep（若 PATH 上有 `rg`），参数由本模块显式拼出并解析
+#     `--vimgrep` 输出；rg 缺失、超时或失败时自动回落内置引擎；
+#   · 内置引擎按文件一次读入、一次扫描，不再逐行 `lc`；二进制 / 超大文件 / 忽略目录
+#     的规则与旧版一致，但去掉了目录排序与重复打开。
 #
-# 外部层是性能首选（遍历与匹配交给外部工具），但同名工具遍历规则不可控：
-# 在 `~` 这类大目录下可能长时间无输出，所以用 Proc::Async 加超时
-# （默认 8 秒，`RAKUISH_RAK_TIMEOUT` 可调），超时 / 启动失败 / 空输出都回落内置。
-# `RAKUISH_RAK_ENGINE=builtin|rak|App::Rak` 可强制任意一层。`RAKUISH_RAK_BIN`
-# 可指定外部可执行文件路径（测试与自定义安装用）。
-#
-# 本模块**不** `use` 任何可选依赖：`require App::Rak` 发生在首次探测时，
-# 因此 `t/52` 的裸加载约束照旧。内置层只做两件可预期的事：
-#   · 文本：大小写不敏感的子串（`r:xxx` / `/xxx/` 走正则）；
-#   · 文件名：子序列模糊匹配（连续与词首加分，短路径优先）。
+# 本模块不 `use` 任何可选依赖，`t/52` 的裸加载约束照旧；`rg` 只是一次 PATH 查找。
 unit module Rakuish::Search;
 
 our constant DEFAULT-MAX-FILES is export = 20_000;
@@ -24,14 +19,280 @@ our constant DEFAULT-LIMIT     is export = 200;
 my constant SKIP-DIRS    = < .git .hg .svn .bzr node_modules .rakuish .venv __pycache__ .idea .vscode >;
 my constant BINARY-SNIFF = 512;
 my constant TEXT-CLIP    = 160;
-my constant RAK-TIMEOUT  = 8;
-my constant RAK-MAX-BUF  = 8_388_608;
-
-my $engine-cache;
+my constant SEEK-TIMEOUT = 8;
+my constant RG-MAX-BUF   = 8_388_608;
+my constant GLOB-ESC     = '\\';
+my constant META-CHARS   = set('\\', '.', '^', '$', '*', '+', '?', '{', '}', '[', ']', '(', ')', '|', '/', '-');
 
 our sub skipped-dir(Str $name --> Bool) is export {
     SKIP-DIRS.first({ $_ eq $name }).defined;
 }
+
+# ── 查询模型 ─────────────────────────────────────────────────────────
+
+our sub default-spec(--> Hash) is export {
+    %(
+        text          => '',
+        'text-regex'  => False,
+        name          => '',
+        'name-regex'  => False,
+        path          => '',
+        'path-regex'  => False,
+        glob          => '',
+        exts          => (),
+        fuzzy         => '',
+        'ignore-case' => True,
+        word          => False,
+        hidden        => False,
+        limit         => DEFAULT-LIMIT,
+        'max-files'   => DEFAULT-MAX-FILES,
+        'max-bytes'   => DEFAULT-MAX-BYTES,
+        engine        => 'auto',
+    );
+}
+
+our sub normalize-spec(%spec --> Hash) is export {
+    my %s = default-spec();
+    for %spec.kv -> $k, $v {
+        next unless %s{$k}:exists;
+        %s{$k} = $v;
+    }
+
+    for <text name path glob fuzzy> -> $k {
+        %s{$k} = (%s{$k} // '').Str;
+    }
+    my Str $text = %s<text>;
+    if !%s<text-regex> && $text.chars > 2 && $text.starts-with('/') && $text.ends-with('/') {
+        %s<text> = $text.substr(1, $text.chars - 2);
+        %s<text-regex> = True;
+    }
+
+    %s<exts> = @(%s<exts> // ())
+        .map({ .Str.trim.subst(/^ '.'/, '').lc })
+        .grep(*.chars)
+        .unique
+        .List;
+    %s<limit>     = (%s<limit>     // DEFAULT-LIMIT).Int max 1;
+    %s<max-files> = (%s<max-files> // DEFAULT-MAX-FILES).Int max 1;
+    %s<max-bytes> = (%s<max-bytes> // DEFAULT-MAX-BYTES).Int max 1;
+    %s<ignore-case> = %s<ignore-case> ?? True !! False;
+    %s<word>        = %s<word>        ?? True !! False;
+    %s<hidden>      = %s<hidden>      ?? True !! False;
+    %s<engine>      = (%s<engine> // 'auto').Str.trim;
+    %s<engine>      = 'auto' unless %s<engine> (elem) < auto rg builtin >;
+    %s;
+}
+
+our sub mode-of(%spec --> Str) is export {
+    my %s = normalize-spec(%spec);
+    return 'fuzzy' if %s<fuzzy>.chars;
+    return 'text'  if %s<text>.chars;
+    return 'name'  if %s<name>.chars;
+    return 'path'  if %s<path>.chars;
+    return 'glob'  if %s<glob>.chars;
+    return 'ext'   if @(%s<exts>).elems;
+    'files';
+}
+
+our sub has-query(%spec --> Bool) is export {
+    my %s = normalize-spec(%spec);
+    so %s<text>.chars || %s<name>.chars || %s<path>.chars ||
+       %s<glob>.chars || %s<fuzzy>.chars || @(%s<exts>).elems;
+}
+
+# 解析 shell 分词后的 argv。返回 Hash；出错时带 `error`，`--help` 时带 `help`。
+our sub parse-args(*@args --> Hash) is export {
+    my %s = default-spec();
+    my Str $regex-mode = '';
+    my @bare;
+    my @a = @args.map(*.Str).List;
+    my Int $i = 0;
+
+    while $i < @a.elems {
+        my Str $tok = @a[$i];
+        my Str $val = '';
+        my Bool $eq = False;
+        if $tok.starts-with('--') && $tok.contains('=') {
+            my Int $at = $tok.index('=');
+            $val = $tok.substr($at + 1);
+            $tok = $tok.substr(0, $at);
+            $eq = True;
+        }
+
+        if $tok eq '-h' || $tok eq '--help' {
+            %s<help> = True;
+            $i++;
+        }
+        elsif $tok eq '-i' || $tok eq '--ignore-case' {
+            %s<ignore-case> = True;
+            $i++;
+        }
+        elsif $tok eq '-s' || $tok eq '--case-sensitive' {
+            %s<ignore-case> = False;
+            $i++;
+        }
+        elsif $tok eq '-w' || $tok eq '--word' {
+            %s<word> = True;
+            $i++;
+        }
+        elsif $tok eq '-a' || $tok eq '--hidden' {
+            %s<hidden> = True;
+            $i++;
+        }
+        elsif $tok eq '-r' || $tok eq '--regex' {
+            $regex-mode = 'r';
+            $i++;
+        }
+        elsif $tok eq '-F' || $tok eq '--literal' {
+            $regex-mode = 'F';
+            $i++;
+        }
+        elsif $tok eq '-l' || $tok eq '--limit' || $tok eq '--max-files' || $tok eq '--max-bytes' {
+            my Str $v = '';
+            if $eq {
+                $v = $val;
+                $i++;
+            }
+            elsif $i + 1 < @a.elems {
+                $v = @a[$i + 1];
+                $i += 2;
+            }
+            else {
+                %s<error> = "选项 {$tok} 缺少数值";
+                $i++;
+            }
+            if $v.chars && !%s<error> {
+                if $v !~~ /^ \d+ $/ || $v.Int < 1 {
+                    %s<error> = "{$tok} 需要正整数，收到 {$v}";
+                }
+                else {
+                    given $tok {
+                        when '-l' | '--limit' { %s<limit> = $v.Int }
+                        when '--max-files'    { %s<max-files> = $v.Int }
+                        when '--max-bytes'    { %s<max-bytes> = $v.Int }
+                    }
+                }
+            }
+        }
+        elsif $tok eq '--engine' {
+            my Str $v = '';
+            if $eq {
+                $v = $val;
+                $i++;
+            }
+            elsif $i + 1 < @a.elems {
+                $v = @a[$i + 1];
+                $i += 2;
+            }
+            else {
+                %s<error> = '选项 --engine 缺少值（auto / rg / builtin）';
+                $i++;
+            }
+            if $v.chars && !%s<error> {
+                if $v (elem) < auto rg builtin > {
+                    %s<engine> = $v;
+                }
+                else {
+                    %s<error> = "--engine 只接受 auto / rg / builtin，收到 {$v}";
+                }
+            }
+        }
+        elsif $tok eq '-t' || $tok eq '--text' || $tok eq '-f' || $tok eq '--file' ||
+              $tok eq '-e' || $tok eq '--ext'  || $tok eq '-g' || $tok eq '--glob' ||
+              $tok eq '-p' || $tok eq '--path' || $tok eq '-z' || $tok eq '--fuzzy' {
+            my Str $v = '';
+            if $eq {
+                $v = $val;
+                $i++;
+            }
+            elsif $i + 1 < @a.elems {
+                $v = @a[$i + 1];
+                $i += 2;
+            }
+            else {
+                %s<error> = "选项 {$tok} 缺少参数";
+                $i++;
+            }
+            if $v.chars && !%s<error> {
+                given $tok {
+                    when '-t' | '--text'  { %s<text> = $v; %s<text-regex> = $regex-mode eq 'r' }
+                    when '-f' | '--file'  { %s<name> = $v; %s<name-regex> = $regex-mode eq 'r' }
+                    when '-e' | '--ext'   { %s<exts> = split-exts($v) }
+                    when '-g' | '--glob'  { %s<glob> = $v }
+                    when '-p' | '--path'  { %s<path> = $v; %s<path-regex> = $regex-mode eq 'r' }
+                    when '-z' | '--fuzzy' { %s<fuzzy> = $v }
+                }
+            }
+        }
+        elsif $tok.starts-with('-') {
+            %s<error> = "未知选项 {$tok}（seek --help 看用法）";
+            $i++;
+        }
+        elsif apply-prefix(%s, $tok) {
+            $i++;
+        }
+        else {
+            @bare.push($tok);
+            $i++;
+        }
+    }
+
+    if @bare.elems && !%s<error> {
+        my Str $q = @bare.join(' ').trim;
+        if $q.chars {
+            if %s<text>.chars {
+                %s<text> ~= ' ' ~ $q;
+            }
+            else {
+                %s<text> = $q;
+                %s<text-regex> = $regex-mode eq 'r';
+            }
+        }
+    }
+    %s;
+}
+
+sub split-exts(Str $v --> List) {
+    $v.split(/<[\s,]>+/).map({ .trim.subst(/^ '.'/, '').lc }).grep(*.chars).unique.List;
+}
+
+sub apply-prefix(%s, Str $tok --> Bool) {
+    return False unless $tok ~~ /^ (tr|fr|pr|t|f|e|g|p|r|z) ':' (.*) $/;
+    my Str $k = ~$0;
+    my Str $v = ~$1;
+    given $k {
+        when 't'  { %s<text> = $v; %s<text-regex> = False }
+        when 'tr' { %s<text> = $v; %s<text-regex> = True }
+        when 'r'  { %s<text> = $v; %s<text-regex> = True }
+        when 'f'  { %s<name> = $v; %s<name-regex> = False }
+        when 'fr' { %s<name> = $v; %s<name-regex> = True }
+        when 'e'  { %s<exts> = split-exts($v) }
+        when 'g'  { %s<glob> = $v }
+        when 'p'  { %s<path> = $v; %s<path-regex> = False }
+        when 'pr' { %s<path> = $v; %s<path-regex> = True }
+        when 'z'  { %s<fuzzy> = $v }
+    }
+    True;
+}
+
+# 校验正则字段；返回空串表示通过。
+our sub spec-error(%spec --> Str) is export {
+    my %s = normalize-spec(%spec);
+    return "选项错误：{%s<error>}" if %s<error>;
+    if %s<fuzzy>.chars && %s<text>.chars {
+        return 'z: 是路径模糊列表，不能和内容搜索同时使用';
+    }
+    for <text name path> -> $k {
+        my Str $v = %s{$k};
+        next unless $v.chars;
+        next unless %s{$k ~ '-regex'};
+        my $rx = compile-regex($v, :ignore-case(%s<ignore-case>));
+        return "正则无效：{$v}" unless $rx.defined;
+    }
+    '';
+}
+
+# ── 基础工具 ─────────────────────────────────────────────────────────
 
 # 子序列匹配：needle 的字符按顺序出现在 hay 里即命中。
 # 返回 0 表示不命中；命中时分数越大越靠前（连续 +3、词首 +2、基础 +1，
@@ -56,18 +317,40 @@ our sub fuzzy-score(Str $needle is copy, Str $hay is copy --> Real) is export {
     $score - $h.chars / 1000;
 }
 
-# 遍历：深度优先、目录名排序，跳过 SKIP-DIRS 与符号链接目录。
-# 只返回常规文件；数量到上限即停（不保证全序，调用方需要时自行排序）。
-our sub walk-files(IO::Path $root, Int :$max = DEFAULT-MAX-FILES --> List) is export {
+our sub clip(Str $s, Int :$width = TEXT-CLIP --> Str) is export {
+    my Str $t = $s.subst(/^\s+/, '').subst(/\s+$/, '');
+    $t.chars > $width ?? $t.substr(0, $width - 3) ~ '...' !! $t;
+}
+
+# 动态正则：Raku 没有公开的 Regex.new，只能把源码交给 EVAL 编译一次。
+# 只转义 `/`（它会提前结束定界符）；反斜杠是用户正则的一部分，必须原样保留。
+# 加 `:s`（sigspace）：否则 Raku 默认忽略正则里的空白，`t:foo bar` 会变成
+# 匹配 "foobar"，同时还刷一条编译警告。
+# 默认忽略大小写；`-s` 时传 False。
+our sub compile-regex(Str $src, Bool :$ignore-case = True --> Any) is export {
+    my Str $q = $src.subst('/', { '\\/' }, :g);
+    my Str $flag = $ignore-case ?? ':i:s' !! ':s';
+    try { quietly { EVAL "rx{$flag}/ {$q} /" } };
+}
+
+sub regex-escape(Str $s --> Str) {
+    $s.comb.map({ META-CHARS{$_} ?? '\\' ~ $_ !! $_ }).join;
+}
+
+# 遍历：深度优先、跳过 SKIP-DIRS 与符号链接目录；默认不遍历隐藏项。
+# 数量到上限即停（不保证全序，调用方需要时自行排序）。
+our sub walk-files(IO::Path $root, Int :$max = DEFAULT-MAX-FILES, Bool :$hidden = False --> List) is export {
     my @out;
     my @stack = ($root,);
     while @stack.elems && @out.elems < $max {
         my $dir = @stack.pop;
-        my @kids = try { $dir.dir.sort({ .basename }) } // ();
+        my @kids = try { $dir.dir } // ();
         for @kids -> $p {
+            my Str $base = $p.basename.Str;
+            next if !$hidden && $base.starts-with('.');
             if $p.d {
                 next if $p.l;
-                next if skipped-dir($p.basename.Str);
+                next if skipped-dir($base);
                 @stack.push($p);
             }
             elsif $p.f {
@@ -88,210 +371,540 @@ our sub is-binary(IO::Path $p --> Bool) is export {
     $buf.list.first({ $_ == 0 }).defined;
 }
 
-# 单行展示文本：压平首尾空白，过长截断。
-our sub clip(Str $s, Int :$width = TEXT-CLIP --> Str) is export {
-    my Str $t = $s.subst(/^\s+/, '').subst(/\s+$/, '');
-    $t.chars > $width ?? $t.substr(0, $width - 3) ~ '...' !! $t;
+# ── 路径 / glob 匹配 ─────────────────────────────────────────────────
+
+sub glob-class-match(Str $ch, Str $inside --> Bool) {
+    my Bool $neg = $inside.starts-with('!') || $inside.starts-with('^');
+    my Str $body = ($neg ?? $inside.substr(1) !! $inside);
+    my Bool $hit = False;
+    my @c = $body.comb;
+    my Int $n = @c.elems;
+    my Int $i = 0;
+    while $i < $n {
+        my Bool $esc = @c[$i] eq GLOB-ESC;
+        my Str $lo = $esc ?? ($i + 1 < $n ?? @c[$i + 1] !! '') !! @c[$i];
+        my Int $step = $esc ?? 2 !! 1;
+        if $lo eq '' { $i += $step; next }
+        my Int $dash = $i + $step;
+        if $dash + 1 < $n && @c[$dash] eq '-' {
+            my Int $k = $dash + 1;
+            my Bool $hi-esc = @c[$k] eq GLOB-ESC;
+            my Str $hi = $hi-esc ?? ($k + 1 < $n ?? @c[$k + 1] !! '') !! @c[$k];
+            $hit = True if $hi.chars && $ch.ord >= $lo.ord && $ch.ord <= $hi.ord;
+            $i = $k + ($hi-esc ?? 2 !! 1);
+        }
+        else {
+            $hit = True if $ch eq $lo;
+            $i += $step;
+        }
+    }
+    $neg ?? !$hit !! $hit;
 }
 
-# 动态正则：Raku 没有公开的 Regex.new，只能把源码交给 EVAL 编译一次。
-# 只转义 `/`（它会提前结束定界符）；反斜杠是用户正则的一部分，必须原样保留。
-# 用 `:s`（sigspace）：搜索里的空格按「一个或多个空白」解释，既符合直觉，
-# 也避免 Rakudo 对「模式里出现空格」打编译期告警。
-our sub compile-regex(Str $src --> Any) is export {
-    my Str $q = $src.subst('/', { '\\/' }, :g);
-    try { quietly { EVAL "rx:i:s/ {$q} /" } };
+sub glob-match-core(Str $s, Str $pat --> Bool) {
+    if $pat eq '**' { return True }
+    if $pat.starts-with('**/') {
+        my Str $rest = $pat.substr(3);
+        return True if glob-match-core($s, $rest);
+        my Int $at = -1;
+        loop {
+            my $slash = $s.index('/', $at + 1);
+            last unless $slash.defined;
+            $at = $slash;
+            return True if glob-match-core($s.substr($at + 1), $rest);
+        }
+        return False;
+    }
+    if $pat.contains('/**/') {
+        my Int $at = $pat.index('/**/');
+        my Str $left = $pat.substr(0, $at);
+        my Str $right = $pat.substr($at + 4);
+        return False unless $s.starts-with($left ~ '/');
+        return glob-match-core($s.substr($left.chars + 1), '**/' ~ $right);
+    }
+    if $pat.ends-with('/**') {
+        my Str $left = $pat.substr(0, $pat.chars - 3);
+        return $s.starts-with($left ~ '/');
+    }
+
+    my @s = $s.comb;
+    my @p = $pat.comb;
+    my Int $i = 0;
+    my Int $j = 0;
+    my Int $star = -1;
+    my Int $mark = 0;
+
+    while $i < @s.elems {
+        if $j < @p.elems && @p[$j] eq GLOB-ESC {
+            return False if $j + 1 >= @p.elems || @s[$i] ne @p[$j + 1];
+            $i++; $j += 2;
+        }
+        elsif $j < @p.elems && @p[$j] eq '?' {
+            return False if @s[$i] eq '/';
+            $i++; $j++;
+        }
+        elsif $j < @p.elems && @p[$j] eq '[' {
+            my Int $end = $j + 1;
+            while $end < @p.elems && @p[$end] ne ']' {
+                $end += (@p[$end] eq GLOB-ESC ?? 2 !! 1);
+            }
+            return False if $end >= @p.elems;
+            return False if @s[$i] eq '/';
+            my Str $inside = @p[($j + 1) ..^ $end].join('');
+            return False unless glob-class-match(@s[$i], $inside);
+            $i++; $j = $end + 1;
+        }
+        elsif $j < @p.elems && @p[$j] eq @s[$i] {
+            $i++; $j++;
+        }
+        elsif $j < @p.elems && @p[$j] eq '*' {
+            $star = $j;
+            $mark = $i;
+            $j++;
+        }
+        elsif $star >= 0 {
+            return False if $mark >= @s.elems || @s[$mark] eq '/';
+            $mark++;
+            $i = $mark;
+            $j = $star + 1;
+        }
+        else {
+            return False;
+        }
+    }
+    $j++ while $j < @p.elems && @p[$j] eq '*';
+    $j == @p.elems;
 }
 
-# 文本搜索：逐文件逐行；命中行带上行号与截断后的原文。
-our sub find-text(IO::Path $root, Str $query,
-                  Int :$limit = DEFAULT-LIMIT,
-                  Int :$max-files = DEFAULT-MAX-FILES,
-                  Int :$max-bytes = DEFAULT-MAX-BYTES --> List) is export {
-    my Str $q = $query.trim;
-    return ().List unless $q.chars;
-    my Bool $regex = $q.chars > 2 && $q.starts-with('/') && $q.ends-with('/');
-    my Str $src = $regex ?? $q.substr(1, $q.chars - 2) !! $q;
-    return ().List unless $src.chars;
-    my $rx = $regex ?? compile-regex($src) !! Any;
-    return ().List if $regex && !$rx.defined;
-    my Str $low = $src.lc;
+sub expand-braces(Str $pat --> List) {
+    my @c = $pat.comb;
+    my Int $n = @c.elems;
+    my Int $open = -1;
+    my Int $i = 0;
+    while $i < $n {
+        if @c[$i] eq GLOB-ESC { $i += 2; next }
+        if @c[$i] eq '{' { $open = $i; last }
+        $i++;
+    }
+    return ($pat,) if $open < 0;
+
+    my Int $depth = 1;
+    my Int $j = $open + 1;
+    my Int $start = $j;
+    my @alts;
+    while $j < $n {
+        if @c[$j] eq GLOB-ESC { $j += 2; next }
+        if @c[$j] eq '{' { $depth++ }
+        elsif @c[$j] eq '}' {
+            $depth--;
+            last if $depth == 0;
+        }
+        elsif @c[$j] eq ',' && $depth == 1 {
+            @alts.push(@c[$start ..^ $j].join(''));
+            $start = $j + 1;
+        }
+        $j++;
+    }
+    return ($pat,) if $depth != 0;
+
+    @alts.push(@c[$start ..^ $j].join(''));
+    my Str $pre  = @c[0 ..^ $open].join('');
+    my Str $post = @c[$j + 1 ..^ $n].join('');
+    my @out;
+    for @alts -> $alt {
+        @out.append(expand-braces($pre ~ $alt ~ $post));
+    }
+    @out.unique.List;
+}
+
+our sub glob-match(Str $s is copy, Str $pat is copy, Bool :$ignore-case = True --> Bool) is export {
+    $s = $s.subst('\\', '/', :g);
+    $pat = $pat.subst('\\', '/', :g);
+    if $ignore-case {
+        $s = $s.lc;
+        $pat = $pat.lc;
+    }
+    so expand-braces($pat).first({ glob-match-core($s, $_) });
+}
+
+# ── 内置引擎 ─────────────────────────────────────────────────────────
+
+sub rel-path(IO::Path $p, IO::Path $root --> Str) {
+    $p.relative($root).Str.subst('\\', '/', :g);
+}
+
+sub name-has-glob(Str $pat --> Bool) {
+    so $pat.contains(any('*', '?', '[', ']', '{', '}'));
+}
+
+sub ext-match(Str $base, Str $ext --> Bool) {
+    $base.IO.extension.Str.lc eq $ext;
+}
+
+# 文件过滤：扩展名（OR）、文件名、完整路径、路径 glob。
+sub file-match(IO::Path $p, IO::Path $root, %s, $rx-name, $rx-path --> Bool) {
+    my Str $rel  = rel-path($p, $root);
+    my Str $base = $p.basename.Str;
+
+    my @exts = @(%s<exts>);
+    if @exts.elems && !@exts.first({ ext-match($base, $_) }) {
+        return False;
+    }
+
+    if %s<name>.chars {
+        my Str $n = %s<name>;
+        if %s<name-regex> {
+            return False unless $rx-name.defined && ($base ~~ $rx-name);
+        }
+        elsif name-has-glob($n) {
+            return False unless glob-match($base, $n, :ignore-case(%s<ignore-case>));
+        }
+        else {
+            return False unless %s<ignore-case> ?? $base.lc.contains($n.lc) !! $base.contains($n);
+        }
+    }
+
+    if %s<glob>.chars {
+        my Str $g = %s<glob>;
+        my Str $target = $g.contains('/') ?? $rel !! $base;
+        return False unless glob-match($target, $g, :ignore-case(%s<ignore-case>));
+    }
+
+    if %s<path>.chars {
+        my Str $v = %s<path>;
+        if %s<path-regex> {
+            return False unless $rx-path.defined && ($rel ~~ $rx-path);
+        }
+        else {
+            return False unless %s<ignore-case> ?? $rel.lc.contains($v.lc) !! $rel.contains($v);
+        }
+    }
+    True;
+}
+
+# 返回命中区间列表；`word` 只保留两侧都不是词字符的命中。
+sub content-hits(Str $text, %s, $rx --> List) {
+    my @hits;
+    my Bool $regex = %s<text-regex>;
+    my Str $needle = %s<text>;
+    my Bool $word = %s<word>;
+
+    if !$regex && !%s<ignore-case> {
+        my Int $pos = 0;
+        loop {
+            my $at = $text.index($needle, $pos);
+            last unless $at.defined;
+            my Int $from = $at;
+            my Int $to = $at + $needle.chars;
+            @hits.push(%(:$from, :$to)) if !$word || word-ok($text, $from, $to);
+            $pos = $to > $from ?? $to !! $from + 1;
+            last if $pos > $text.chars;
+        }
+        return @hits;
+    }
+
+    return @hits unless $rx.defined;
+    # `:pos` 在 Raku 里是**锚定**在该位置，不是从该位置继续搜索；
+    # 找全部命中用 `:g`（单次扫描），再按需按词边界过滤。
+    my @ms = $text.match($rx, :g);
+    for @ms -> $m {
+        my Int $from = $m.from;
+        my Int $to   = $m.to;
+        @hits.push(%(:$from, :$to)) if !$word || word-ok($text, $from, $to);
+    }
+    @hits;
+}
+
+sub word-ok(Str $text, Int $from, Int $to --> Bool) {
+    return False if $from > 0 && $text.substr($from - 1, 1) ~~ /\w/;
+    return False if $to < $text.chars && $text.substr($to, 1) ~~ /\w/;
+    True;
+}
+
+sub line-of(@starts, Int $at --> Int) {
+    my Int $lo = 0;
+    my Int $hi = @starts.elems - 1;
+    while $lo < $hi {
+        my Int $mid = ($lo + $hi + 1) div 2;
+        if @starts[$mid] <= $at { $lo = $mid } else { $hi = $mid - 1 }
+    }
+    $lo + 1;
+}
+
+sub line-text(Str $text, @starts, Int $line --> Str) {
+    my Int $idx = $line - 1;
+    return '' if $idx < 0 || $idx >= @starts.elems;
+    my Int $ls = @starts[$idx];
+    my Int $le = $idx + 1 < @starts.elems ?? @starts[$idx + 1] - 1 !! $text.chars;
+    my Str $out = $le > $ls ?? $text.substr($ls, $le - $ls) !! '';
+    $out.subst(/\r$/, '');
+}
+
+sub read-text(IO::Path $p, Int $max-bytes --> Hash) {
+    my $h = try { $p.open(:bin) };
+    return %() unless $h.defined;
+    my $buf = try { $h.read($max-bytes + 1) };
+    try { $h.close };
+    return %() unless $buf.defined;
+    return %() unless $buf.elems;
+    return %() if $buf.elems > $max-bytes;
+    my $head = $buf.head(BINARY-SNIFF);
+    return %() if $head.list.first({ $_ == 0 }).defined;
+    my Str $text = try { $buf.decode('utf-8') } // '';
+    return %() unless $text.chars;
+    %(text => $text);
+}
+
+multi sub find-text(IO::Path $root, %spec --> List) is export {
+    my %s = normalize-spec(%spec);
+    return ().List unless %s<text>.chars;
+
+    my $rx = do {
+        if %s<text-regex> {
+            compile-regex(%s<text>, :ignore-case(%s<ignore-case>));
+        }
+        elsif %s<ignore-case> {
+            compile-regex(regex-escape(%s<text>), :ignore-case(True));
+        }
+        else {
+            Any;
+        }
+    };
+    return ().List if (%s<text-regex> || %s<ignore-case>) && !$rx.defined;
+
+    my $rx-name = %s<name-regex> && %s<name>.chars
+        ?? compile-regex(%s<name>, :ignore-case(%s<ignore-case>)) !! Any;
+    my $rx-path = %s<path-regex> && %s<path>.chars
+        ?? compile-regex(%s<path>, :ignore-case(%s<ignore-case>)) !! Any;
+    return ().List if %s<name-regex> && %s<name>.chars && !$rx-name.defined;
+    return ().List if %s<path-regex> && %s<path>.chars && !$rx-path.defined;
 
     my @rows;
-    for walk-files($root, :max($max-files)) -> $p {
-        last if @rows.elems >= $limit;
-        my Int $size = try { $p.s } // 0;
-        next if $size == 0 || $size > $max-bytes;
-        next if is-binary($p);
-        my Str $text = try { $p.slurp } // '';
-        next unless $text.chars;
-        my Str $rel = $p.relative($root).Str.subst('\\', '/', :g);
-        for $text.lines.kv -> $i, $ln {
-            my Bool $hit = $regex ?? ($ln ~~ $rx).Bool !! $ln.lc.contains($low);
-            next unless $hit;
-            @rows.push: %(path => $rel, line => $i + 1, text => clip($ln));
-            last if @rows.elems >= $limit;
+    for walk-files($root, :max(%s<max-files>), :hidden(%s<hidden>)) -> $p {
+        last if @rows.elems >= %s<limit>;
+        next unless file-match($p, $root, %s, $rx-name, $rx-path);
+        my %read = read-text($p, %s<max-bytes>);
+        next unless %read<text>:exists;
+        my Str $text = %read<text>;
+        my @starts = (0, |$text.indices("\n").map(* + 1));
+        my %seen;
+        my Str $rel = rel-path($p, $root);
+        for content-hits($text, %s, $rx) -> %hit {
+            my Int $line = line-of(@starts, %hit<from>).Int;
+            next if %seen{$line}++;
+            @rows.push: %(
+                path => $rel,
+                line => $line,
+                text => clip(line-text($text, @starts, $line)),
+            );
+            last if @rows.elems >= %s<limit>;
         }
     }
     @rows.List;
 }
 
-# 文件名模糊搜索：按分数降序，路径短的优先。
-our sub find-files(IO::Path $root, Str $query,
-                   Int :$limit = DEFAULT-LIMIT,
-                   Int :$max-files = DEFAULT-MAX-FILES --> List) is export {
-    my Str $q = $query.trim;
-    return ().List unless $q.chars;
-    my @scored;
-    for walk-files($root, :max($max-files)) -> $p {
-        my Str $rel = $p.relative($root).Str.subst('\\', '/', :g);
-        my Real $s = fuzzy-score($q, $rel);
-        next unless $s > 0;
-        @scored.push: %(path => $rel, line => 0, text => '', score => $s);
+multi sub find-text(IO::Path $root, Str $query,
+                        Int :$limit = DEFAULT-LIMIT,
+                        Int :$max-files = DEFAULT-MAX-FILES,
+                        Int :$max-bytes = DEFAULT-MAX-BYTES --> List) is export {
+    find-text($root, %(
+        text => $query,
+        limit => $limit,
+        'max-files' => $max-files,
+        'max-bytes' => $max-bytes,
+    ));
+}
+
+multi sub find-files(IO::Path $root, %spec --> List) is export {
+    my %s = normalize-spec(%spec);
+    return ().List unless has-query(%s) && !%s<text>.chars;
+
+    my $rx-name = %s<name-regex> && %s<name>.chars
+        ?? compile-regex(%s<name>, :ignore-case(%s<ignore-case>)) !! Any;
+    my $rx-path = %s<path-regex> && %s<path>.chars
+        ?? compile-regex(%s<path>, :ignore-case(%s<ignore-case>)) !! Any;
+    return ().List if %s<name-regex> && %s<name>.chars && !$rx-name.defined;
+    return ().List if %s<path-regex> && %s<path>.chars && !$rx-path.defined;
+
+    my Bool $fuzzy = %s<fuzzy>.chars > 0;
+    my @out;
+    for walk-files($root, :max(%s<max-files>), :hidden(%s<hidden>)) -> $p {
+        next unless file-match($p, $root, %s, $rx-name, $rx-path);
+        my Str $rel = rel-path($p, $root);
+        my Real $score = 1;
+        if $fuzzy {
+            $score = fuzzy-score(%s<fuzzy>, $rel);
+            next unless $score > 0;
+        }
+        @out.push: %(path => $rel, line => 0, text => '', score => $score);
     }
-    @scored.sort({ -.<score> }).head($limit)
-        .map({ %(path => .<path>, line => 0, text => '') }).List;
+
+    my @sorted = $fuzzy
+        ?? @out.sort({ -.<score> })
+        !! @out.sort({ .<path> });
+    @sorted.head(%s<limit>).map({ %(path => .<path>, line => 0, text => '') }).List;
 }
 
-# ── 外部引擎 ─────────────────────────────────────────────────────────
-sub env-int(Str $name, Int $default --> Int) {
-    my Str $v = (%*ENV{$name} // '').Str.trim;
-    $v ~~ /^ \d+ $/ ?? $v.Int !! $default;
+multi sub find-files(IO::Path $root, Str $query,
+                         Int :$limit = DEFAULT-LIMIT,
+                         Int :$max-files = DEFAULT-MAX-FILES --> List) is export {
+    find-files($root, %(fuzzy => $query, limit => $limit, 'max-files' => $max-files));
 }
 
-# PATH 上的 `rak`（或 RAKUISH_RAK_BIN 指定的路径）；找不到返回 Nil。
-our sub rak-executable() is export {
-    my Str $bin = (%*ENV<RAKUISH_RAK_BIN> // '').Str.trim;
-    return IO::Path.new($bin) if $bin.chars;
+# ── ripgrep 引擎 ─────────────────────────────────────────────────────
+
+our sub rg-executable() is export {
+    my Str $bin = (%*ENV<RAKUISH_SEEK_RG> // '').Str.trim;
+    if $bin.chars {
+        my $p = IO::Path.new($bin);
+        return $p if (try { $p.e && ($*DISTRO.is-win || $p.x) });
+        return Nil;
+    }
 
     my Str $sep  = $*DISTRO.is-win ?? ';' !! ':';
-    my Str $name = $*DISTRO.is-win ?? 'rak.exe' !! 'rak';
+    my Str $name = $*DISTRO.is-win ?? 'rg.exe' !! 'rg';
     for (%*ENV<PATH> // '').split($sep) -> $d {
         next unless $d.Str.chars;
         my $p = IO::Path.new($d.Str).add($name);
-        # Windows 没有执行位，且 `.x` 在 %PATHEXT% 缺失时会抛错，只看存在性。
         return $p if (try { $p.e && ($*DISTRO.is-win || $p.x) });
     }
     Nil;
 }
 
 our sub detect-engine(--> Str) is export {
-    my Str $forced = (%*ENV<RAKUISH_RAK_ENGINE> // '').Str.trim;
-    return $forced if $forced (elem) <builtin rak App::Rak>;
-
-    return $engine-cache if $engine-cache.defined;
-
-    # 模块层最可控，优先；PATH 上的 `rak` 也自动采用（性能优先），
-    # 但 external-find 有超时与输出上限，绝不会无限等待。
-    my $mod = try { require App::Rak };
-    if $mod.defined {
-        my $who := $mod.WHO;
-        $engine-cache = 'App::Rak'
-            if ($who<&rak-search>:exists) || ($who<&search>:exists);
-    }
-
-    $engine-cache //= 'rak' if rak-executable().defined;
-    $engine-cache //= 'builtin';
-    $engine-cache;
+    my Str $forced = (%*ENV<RAKUISH_SEEK_ENGINE> // '').Str.trim;
+    return 'builtin' if $forced eq 'builtin';
+    rg-executable().defined ?? 'rg' !! 'builtin';
 }
 
-our sub module-find(IO::Path $root, Str $query, Str $mode,
-                    Int :$limit = DEFAULT-LIMIT --> List) is export {
-    my $mod = try { require App::Rak };
-    return ().List unless $mod.defined;
-    my $who := $mod.WHO;
-    my $fn = $who<&rak-search> // $who<&search>;
-    return ().List unless $fn.defined && $fn ~~ Callable;
-
-    my $got = try { $fn($query, :root($root), :$mode, :$limit) };
-    return ().List unless $got.defined;
-
-    my @out;
-    for $got.list -> $r {
-        last if @out.elems >= $limit;
-        if $r ~~ Hash {
-            @out.push: %(
-                path => ($r<path> // '').Str,
-                line => ($r<line> // 0).Int,
-                text => clip(($r<text> // '').Str),
-            );
-        }
-        elsif $r ~~ Str {
-            @out.push: %(path => $r, line => 0, text => '');
-        }
+# 供测试断言：把 spec 翻译成 rg 参数（不启动进程）。
+our sub rg-args(%spec --> List) is export {
+    my %s = normalize-spec(%spec);
+    my @a = (
+        '--vimgrep', '--no-heading', '--color', 'never',
+        '--max-filesize', %s<max-bytes>.Str, '--no-messages',
+    );
+    @a.push(%s<ignore-case> ?? '-i' !! '-s');
+    @a.push('--glob-case-insensitive') if %s<ignore-case>;
+    @a.push('-w') if %s<word>;
+    @a.push('--hidden') if %s<hidden>;
+    @a.push('-F') unless %s<text-regex>;
+    @a.push('-e', %s<text>);
+    for @(%s<exts>) -> $e {
+        @a.push('--glob', '*.' ~ $e);
     }
-    @out.List;
+    if %s<name>.chars && !%s<name-regex> {
+        my Str $n = %s<name>;
+        @a.push('--glob', name-has-glob($n) ?? $n !! '*' ~ $n ~ '*');
+    }
+    @a.push('--glob', %s<glob>) if %s<glob>.chars;
+    @a.push('--', '.');
+    @a.List;
 }
 
-our sub external-find(IO::Path $root, Str $query,
-                      Int :$limit = DEFAULT-LIMIT --> List) is export {
-    my $bin = rak-executable();
-    return ().List unless $bin.defined && $bin.e;
+sub rg-row-allowed(Str $path, %s, $rx-name, $rx-path --> Bool) {
+    my Str $base = $path.IO.basename.Str;
+    if %s<name>.chars && %s<name-regex> {
+        return False unless $rx-name.defined && ($base ~~ $rx-name);
+    }
+    if %s<path>.chars {
+        if %s<path-regex> {
+            return False unless $rx-path.defined && ($path ~~ $rx-path);
+        }
+        else {
+            return False unless %s<ignore-case> ?? $path.lc.contains(%s<path>.lc) !! $path.contains(%s<path>);
+        }
+    }
+    True;
+}
 
-    my $proc = try { Proc::Async.new(~$bin, $query, :cwd($root)) };
-    return ().List unless $proc.defined;
+sub rg-find(IO::Path $root, %spec --> Any) {
+    my %s = normalize-spec(%spec);
+    my $bin = rg-executable();
+    return Any unless $bin.defined;
 
-    my $buf = Buf.new;
+    my $proc = try { Proc::Async.new(~$bin, |rg-args(%s), :cwd($root)) };
+    return Any unless $proc.defined;
+
+    my Buf $buf = Buf.new;
+    my Bool $full = False;
     my $pump = start {
         react {
             whenever $proc.stdout(:bin) -> $chunk {
-                $buf.append($chunk)
-                    if $buf.elems + $chunk.elems <= RAK-MAX-BUF;
+                if !$full && $buf.elems + $chunk.elems <= RG-MAX-BUF {
+                    $buf.append($chunk);
+                }
+                else {
+                    $full = True;
+                    try { $proc.kill };
+                }
             }
             whenever $proc.stderr(:bin) -> $chunk { }
         }
     };
 
     my $run = try { $proc.start };
-    return ().List unless $run.defined;
+    return Any unless $run.defined;
 
-    # 外部 `rak` 可能是别的工具，也可能被信号杀掉（SIGHUP 等）。这时
-    # Proc::Async 的 start Promise 会以 X::Proc::Async::Failed 破碎，
-    # 而 1.23.2 实测该异常会绕过 try 把整个引擎进程带走（Linux，signal 1）。
-    # 所以这里**不 await $run** —— 只等 stdout/stderr 关闭（$pump），
-    # 拿不到结果就当外部层为空，由 search() 回落内置。
     my Bool $finished = False;
     try {
-        await Promise.anyof($pump, Promise.in(env-int('RAKUISH_RAK_TIMEOUT', RAK-TIMEOUT)));
+        await Promise.anyof($pump, Promise.in(SEEK-TIMEOUT));
         $finished = $pump.status ~~ Kept;
     }
     unless $finished {
-        try $proc.kill;
-        try await Promise.anyof($pump, Promise.in(2));
+        try { $proc.kill };
+        try { await Promise.anyof($pump, Promise.in(2)) };
+        return Any;
     }
 
-    # 任何漏网的异常都只代表「外部层没结果」，绝不能穿进引擎。
-    CATCH { default { return ().List } }
+    my $done = $run.then({ .status == Kept ?? .result.Int !! 2 });
+    try { await Promise.anyof($done, Promise.in(1)) };
+    my Int $code = $done.status ~~ Kept ?? $done.result.Int !! 2;
+    return Any if $code > 1;
 
-    return ().List unless $finished;
+    my Str $out = try { $buf.decode('utf-8') } // '';
+    my $rx-name = %s<name-regex> && %s<name>.chars
+        ?? compile-regex(%s<name>, :ignore-case(%s<ignore-case>)) !! Any;
+    my $rx-path = %s<path-regex> && %s<path>.chars
+        ?? compile-regex(%s<path>, :ignore-case(%s<ignore-case>)) !! Any;
 
-    my Str $out = $buf.decode('utf-8');
-    my @out;
+    my @rows;
     for $out.lines -> $ln {
-        last if @out.elems >= $limit;
-        next unless $ln.trim.chars;
-        if $ln ~~ /^ (.*?) ':' (\d+) ':' (.*) $/ {
-            @out.push: %(path => ~$0, line => +$1, text => clip(~$2));
-        }
-        else {
-            @out.push: %(path => $ln.trim, line => 0, text => '');
-        }
+        last if @rows.elems >= %s<limit>;
+        next unless $ln ~~ /^ (.*?) ':' (\d+) ':' (\d+) ':' (.*) $/;
+        my Str $path = ~$0;
+        $path = $path.subst(/^ '.' <[\\\/]>/, '').subst('\\', '/', :g);
+        next unless rg-row-allowed($path, %s, $rx-name, $rx-path);
+        @rows.push: %(path => $path, line => +$1, text => clip(~$3));
     }
-    @out.List;
+    @rows.List;
 }
 
-# 统一入口：外部引擎优先，失败或空结果时退回内置（内置永远可用）。
-our sub search(IO::Path $root, Str $query, Str :$mode = 'text',
-               Str :$engine = 'builtin', Int :$limit = DEFAULT-LIMIT --> List) is export {
-    my Str $q = $query.trim;
-    return ().List unless $q.chars;
+# ── 统一入口 ─────────────────────────────────────────────────────────
 
-    if $engine ne 'builtin' {
-        my @ext = $engine eq 'App::Rak'
-            ?? module-find($root, $q, $mode, :$limit)
-            !! external-find($root, $q, :$limit);
-        return @ext if @ext.elems;
+multi sub search(IO::Path $root, %spec, Str :$engine = '' --> List) is export {
+    my %s = normalize-spec(%spec);
+    %s<engine> = $engine if $engine.chars;
+    return ().List unless has-query(%s);
+
+    if %s<text>.chars {
+        my Str $use = %s<engine> eq 'auto'
+            ?? detect-engine()
+            !! %s<engine>;
+        if $use eq 'rg' {
+            my $rows = rg-find($root, %s);
+            return $rows.List if $rows.defined;
+        }
+        return find-text($root, %s);
     }
+    find-files($root, %s);
+}
 
-    $mode eq 'files' ?? find-files($root, $q, :$limit) !! find-text($root, $q, :$limit);
+# 兼容旧调用（1.22–1.23 的 `rak` API）。
+multi sub search(IO::Path $root, Str $query, Str :$mode = 'text',
+                     Str :$engine = 'builtin', Int :$limit = DEFAULT-LIMIT --> List) {
+    my %spec = $mode eq 'files'
+        ?? %(fuzzy => $query, limit => $limit, engine => $engine)
+        !! %(text => $query, limit => $limit, engine => $engine);
+    search($root, %spec);
 }

@@ -16,7 +16,7 @@ LEAVE {
 }
 
 # ── §1 注册表与默认值 ────────────────────────────────────────────────
-is feature-names().join(','), 'chart,debug-tui,grammar-debug,rak,sync',
+is feature-names().join(','), 'chart,debug-tui,grammar-debug,seek,sync',
    '功能包名单稳定';
 
 my %def = feature-defaults();
@@ -24,10 +24,10 @@ ok %def<chart>,          'chart 默认开';
 ok %def<debug-tui>,      'debug-tui 默认开';
 ok %def<grammar-debug>,  'grammar-debug 默认开';
 nok %def<sync>,          'sync 默认关';
-nok %def<rak>,           'rak 默认关';
+ok %def<seek>,          'seek 默认开（无必装依赖）';
 
 is feature-spec('sync')<deps>.List.join(','), 'DB::SQLite', 'sync 声明可选依赖';
-is feature-spec('rak')<commands>.List.join(','), 'rak', 'rak 声明命令';
+is feature-spec('seek')<commands>.List.join(','), 'seek', 'seek 声明命令';
 is feature-spec('nope').elems, 0, '未知功能返回空 spec';
 
 # ── §2 解析优先级：默认 < 配置 < 环境变量 ────────────────────────────
@@ -43,11 +43,11 @@ ok resolve-features(%(features => %(sync => False)), env => '+sync')<sync>,
    '环境变量 + 可打开配置关闭的功能';
 
 # ── §3 命令行 flag 解析 ──────────────────────────────────────────────
-my %f = feature-flag-argv(('--enable=sync,rak', '--disable=chart', '-e', '1 + 1'));
+my %f = feature-flag-argv(('--enable=sync,seek', '--disable=chart', '-e', '1 + 1'));
 is %f<rest>.join(' '), '-e 1 + 1', '功能选项之后的首参原样保留';
-is %f<enable>.join(','), 'sync,rak', '--enable 收到多个名字';
+is %f<enable>.join(','), 'sync,seek', '--enable 收到多个名字';
 is %f<disable>.join(','), 'chart', '--disable 收到名字';
-is flag-env-tokens(%f), 'sync,rak,-chart', 'flag 折成环境变量 token';
+is flag-env-tokens(%f), 'sync,seek,-chart', 'flag 折成环境变量 token';
 
 my %show = feature-flag-argv(['--features']);
 ok %show<show>, '--features 置 show';

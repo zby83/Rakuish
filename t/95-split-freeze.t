@@ -12,7 +12,7 @@ use Rakuish::REPL::Session;
 # 1.16.0（V-407 / ADR-0081）：第九个 role `Debug` 是调试子系统的命令入口，
 # 不是 Session 拆分（Session 一行没搬走）。它按上面第 ② 条走了 ADR + SPEC 流程。
 # 1.17.0（ADR-0082）：第十个 role `GrammarDebug` 同理，grammar/regex 调试命令。
-# 1.22.0（ADR-0087）：第十一个 role `Search` 同理，`rak` 搜索子系统的命令入口。
+# 1.22.0（ADR-0087）：第十一个 role `Search` 同理，`seek` 搜索子系统的命令入口。
 # 1.23.0（ADR-0088）：第十二个 role `Sync` 同理，`sync` 同步控制面。
 #
 # 测不了的部分（方法之间怎么调、搬完是否 byte-identical）属于审阅范围，

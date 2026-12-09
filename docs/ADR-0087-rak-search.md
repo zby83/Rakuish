@@ -2,7 +2,9 @@
 
 - **日期**：2026-12-09
 - **对象**：`main` @ 1.22.0
-- **状态**：已实施（`Rakuish::Search` / `Rakuish::Search::Panel` / `rak`）
+- **状态**：**已被 [ADR-0089](ADR-0089-seek-search.md) 取代**（1.24.0 起命令改名 `seek`、
+  查询改为过滤器组合、内置引擎重写并支持 rg 自动加速）。本文保留作历史记录。
+  原文状态：已实施（`Rakuish::Search` / `Rakuish::Search::Panel` / `rak`）
 - **相关**：[ADR-0086](ADR-0086-pluggable-features.md)（功能包 `rak` 默认关）、
   [ADR-0081](ADR-0081-debug-command.md)（`debug` 命令入口的 role 形态）、
   [ADR-0083](ADR-0083-debug-tui.md)（同一个调试分屏的交互姿势）、

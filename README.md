@@ -21,7 +21,7 @@ Raku 源码直接求值，`!` 直接起进程——同一用户能做的事，Ra
 > CSV 方言 / describe / 补全增强见 [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md)，
 > 交互式子进程 TTY 直通见 [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)，
 > 输入中断与 SQL 补全形态见 [`docs/ADR-0008-input-interrupt-sql-forms.md`](docs/ADR-0008-input-interrupt-sql-forms.md)，
-> 88 份 ADR 的决策索引见 [`docs/ADR-INDEX.md`](docs/ADR-INDEX.md)，
+> 89 份 ADR 的决策索引见 [`docs/ADR-INDEX.md`](docs/ADR-INDEX.md)，
 全权限 shell 后的策略收敛见 [`docs/ADR-0020-policy-slim.md`](docs/ADR-0020-policy-slim.md)，
 求值引擎子进程见 [`docs/ADR-0021-eval-worker.md`](docs/ADR-0021-eval-worker.md)，
 会话快照见 [`docs/ADR-0022-session-snapshot.md`](docs/ADR-0022-session-snapshot.md)，
@@ -49,7 +49,7 @@ TTY 后台作业 API 见 [`docs/ADR-0031-job-control-api.md`](docs/ADR-0031-job-
 英文入口见 [`README.en.md`](README.en.md)（安装、快速开始、核心 API、MANUAL 英文目录）；
 逐版本的新增 / 变更 / 修复见 [`CHANGELOG.md`](CHANGELOG.md)。
 
-当前版本：**`1.23.5`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`1.24.0`**（以 `META6.json` 为准，`api = 3`）。
 本地复核：`bash tools/ci.sh`（套件 + 真终端两层，报告 `tmp/ci-report.txt`）；
 云端 CI 自动触发未启用，见 [`docs/CI.md`](docs/CI.md)。
 
@@ -206,22 +206,22 @@ full 附回放帧，0.140）、`recall [n]`（历史放回预填缓冲、只回�
 **可插拔功能（1.21）**：chart / debug TUI / grammar 调试 / sync / App::Rak
 等功能按包开关，启动只加载核心。`features` 看状态，`enable NAME` / `disable NAME`
 即时切换并写回 `~/.rakuish-config.json`；也可用环境变量
-`RAKUISH_FEATURES=sync,-chart` 或启动参数 `--enable=sync,rak` /
+`RAKUISH_FEATURES=sync,-chart` 或启动参数 `--enable=sync,seek` /
 `--disable=chart`，`rakuish --features` 只打印状态。关闭的功能会明确提示
 「未启用」，不会把命令当 Raku 代码求值。边界见 ADR-0086 / SPEC V-411。
 
-**`rak` 搜索（1.22）**：`rak 关键词` 找文本、`rak -f 名字` 按文件名模糊匹配，
-`f:` / `r:` 前缀分别指定文件名与正则；真终端里进备用屏小窗（引擎子进程的
-REPL 同样可用），边输边筛，数字键打开第 N 条、`q` 退出，非终端则逐行输出
-`path:line:text`。引擎按可用性
-回落：`App::Rak` 模块 → PATH 上的 `rak` 可执行文件 → 内置 glob + 文本 / 模糊。
-外部层性能最好，但有超时（默认 8 秒，`RAKUISH_RAK_TIMEOUT` 可调）与 8 MiB
-输出上限，超时 / 启动失败 / 空结果自动回落内置，不会卡死；`RAKUISH_RAK_ENGINE`
-可强制 `builtin` / `rak` / `App::Rak`，`RAKUISH_RAK_BIN` 可指定可执行文件路径。
-内置层跳过 `.git`、`node_modules`、二进制，上限 20,000 文件 / 200 条。
-搜索范围是当前目录，在 `~` 下会扫整个主目录，建议先 `cd` 到项目里。
-功能包 `rak` 默认关闭，`enable rak` 或 `--enable=rak` 打开。边界见 ADR-0087 /
-SPEC V-412。
+**`seek` 精确搜索（1.24）**：查询是**过滤器组合**（AND，扩展名列表内 OR）——
+`t:文本` 找内容（字面、默认忽略大小写）、`tr:正则` 找正则、`f:名称` 按
+basename（含 `* ? [ ]` 时按 glob）、`fr:正则`、`e:raku,rakumod` 按扩展名、
+`p:子串` / `pr:正则` / `g:glob` 按路径、`z:子序列` 模糊路径；裸词按内容字面量，
+`/…/` 按内容正则。选项 `-t/-f/-e/-g/-p/-z`、`-r/--regex`、`-F/--literal`、
+`-i`（默认）/`-s`、`-w`、`-a`、`-l/--limit`、`--max-files`、`--max-bytes`、
+`--engine auto|rg|builtin`。真终端里进备用屏小窗，边输边筛，数字键打开第 N 条、
+`q` 退出；非终端逐行输出 `path:line:text`。内置引擎一次读入整文件、整段扫描，
+PATH 上有 `rg` 时自动加速（8 秒超时 / 8 MiB 上限，失败静默回落内置），
+`RAKUISH_SEEK_RG` 可指定 rg 路径。内置层跳过 `.git`、`node_modules`、二进制，
+上限 20,000 文件 / 1 MiB / 200 条。功能包 `seek` 默认开启。边界见 ADR-0089 /
+SPEC V-414。
 
 **`sync` 同步控制面（1.23）**：`sync status` 看设备名、本地 seq、待推送数与
 各 peer 游标；`sync init NAME` 绑定设备并记住库 / 中继地址；`sync push` 把

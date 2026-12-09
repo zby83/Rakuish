@@ -1,10 +1,12 @@
-# Rakuish 侧 `rak` 命令（1.22.0 / ADR-0087 / V-412）。
+# Rakuish 侧 `seek` 命令（1.24.0 / ADR-0089）。
 #
 # 与 Debug 同一个姿势：有真终端时进备用屏小窗，逐行输入过滤；不是终端时
 # 退化成普通输出（`path:line:text` 每行一条），可以直接喂管道 / 测试。
 #
-# 搜索本身在 Rakuish::Search：App::Rak 模块 → PATH 上的 rak（超时兜底）→
-# 内置 glob + 文本匹配。功能包 `rak` 默认关闭，由 !dispatch-command 统一拦截。
+# 查询是**过滤器组合**（见 Rakuish::Search::parse-args）：
+#   t:文本 / tr:正则（内容）、f:名称 / fr:正则、e:扩展名、
+#   p:路径 / pr:正则 / g:glob、z:模糊；多个过滤器按 AND 组合。
+# 功能包 `seek` 默认开启（无必装依赖）；有 `rg` 时内容搜索自动加速。
 unit role Rakuish::REPL::Session::Search;
 
 use Rakuish::Result;
@@ -12,29 +14,27 @@ use Rakuish::Search;
 use Rakuish::Search::Panel;
 
 my constant USAGE =
-    '用法: rak [--files|-f] [--text|-t] [查询]' ~
-    '  ·  f:xxx 文件名模糊 · t:xxx 文本 · r:xxx 正则 · 空查询进小窗后输入';
+    '用法: seek [过滤器…] [选项]' ~
+    '  过滤器: t:文本 tr:正则 · f:名称 fr:正则 · e:raku,rakumod · ' ~
+    'p:路径 pr:正则 g:glob z:模糊' ~
+    '  选项: -t/-f/-e/-g/-p/-z 取下一参数 · -r 正则 · -F 字面 · ' ~
+    '-s 区分大小写（默认忽略） · -w 整词 · -a 含隐藏 · -l N 条数 · ' ~
+    '--engine auto|rg|builtin · 空查询进小窗';
 
-method !cmd-rak(Str $raw --> Result) {
+method !cmd-seek(Str $raw --> Result) {
     my @argv = self!split-argv($raw.trim).map(*.Str).List;
-    @argv.shift if @argv.elems && @argv[0] eq 'rak';
+    @argv.shift if @argv.elems && @argv[0] eq 'seek';
 
-    my Str $mode = 'text';
-    my @words;
-    for @argv -> $a {
-        if $a eq '--files' || $a eq '-f' { $mode = 'files' }
-        elsif $a eq '--text' || $a eq '-t' { $mode = 'text' }
-        elsif $a eq '--help' || $a eq '-h' {
-            return Result.new(:ok, :op<rak>, :out(USAGE));
-        }
-        else { @words.push($a) }
+    my %spec = parse-args(@argv);
+    if %spec<help> {
+        return Result.new(:ok, :op<seek>, :out(USAGE));
+    }
+    my Str $err = spec-error(%spec);
+    if $err.chars {
+        return Result.new(:!ok, :code(2), :op<seek>, :err("{$err}\n{USAGE}"));
     }
 
-    my Str $query = @words.join(' ').trim;
-    my Str $needle = self!rak-normalize($query, $mode);
-
     my $root = try { $.sys.cwd } // $*CWD;
-    my Str $engine = detect-engine();
 
     # 引擎子进程里 stdout 是协议管道（live-out 恒 False），但父进程持有真终端：
     # tty 已由父进程同步，输出走 chunk 帧、输入走 input-handler，小窗照样可用。
@@ -42,20 +42,21 @@ method !cmd-rak(Str $raw --> Result) {
     my Bool $interactive = $.tty && $live;
 
     unless $interactive {
-        unless $needle.chars {
-            return Result.new(:!ok, :code(2), :op<rak>, :err(USAGE));
+        unless has-query(%spec) {
+            return Result.new(:!ok, :code(2), :op<seek>, :err(USAGE));
         }
-        my @rows = search($root, $needle, :$mode, :$engine);
+        my @rows = search($root, %spec);
         self!mark-recorded;
         my Str $out = @rows.map(-> %r {
             (%r<line> // 0).Int > 0
                 ?? "{%r<path>}:{%r<line>}:{%r<text>}"
                 !! (%r<path> // '').Str
         }).join("\n");
-        return Result.new(:ok, :op<rak>, :out($out), :value(@rows.elems));
+        return Result.new(:ok, :op<seek>, :out($out), :value(@rows.elems));
     }
 
-    my @rows = $needle.chars ?? search($root, $needle, :$mode, :$engine) !! ();
+    my %cur = %spec;
+    my @rows = has-query(%cur) ?? search($root, %cur) !! ();
 
     my $rl = $.read-line;
     my &reader;
@@ -65,7 +66,7 @@ method !cmd-rak(Str $raw --> Result) {
     elsif $.input-handler.defined {
         # 引擎模式：父进程持有终端，经 input_request 向用户要一行。
         my &in-h = $.input-handler;
-        &reader = -> { in-h('(rak) ') // '' };
+        &reader = -> { in-h('(seek) ') // '' };
     }
     else {
         &reader = -> { $*IN.get };
@@ -76,21 +77,22 @@ method !cmd-rak(Str $raw --> Result) {
         ?? -> Str $text { self!emit-chunk('stdout', $text) }
         !! $*OUT;
 
+    my Str $engine = detect-engine();
     my $panel = Rakuish::Search::Panel.new(
         :reader(&reader),
         :out($panel-out),
         :paint($live),
         :rows($.height),
         :cols($.width),
-        :query($query),
-        :$mode,
+        :query($raw.trim),
+        :mode(mode-of(%cur)),
         :$engine,
         :root-label(~$root),
         :results(@rows),
     );
-    $panel.notice = '使用内置引擎（文件名模糊 + 文本匹配）；要外部 rak 见 RAKUISH_RAK_ENGINE'
+    $panel.notice = '引擎 builtin（未找到 rg；设 RAKUISH_SEEK_ENGINE=rg 或装 ripgrep 可加速）'
         if $engine eq 'builtin';
-    $panel.notice = "终端太小（至少 40×8），改用普通输出；直接输入查询回车，q 退出"
+    $panel.notice = '终端太小（至少 40×8），改用普通输出；直接输入查询回车，q 退出'
         unless $panel.usable;
 
     my Str $picked = '';
@@ -102,6 +104,7 @@ method !cmd-rak(Str $raw --> Result) {
     $panel.start;
     loop {
         $panel.results = @rows;
+        $panel.mode = mode-of(%cur);
         $panel.render;
         my Str $line = $panel.read-line.trim;
         last if $line eq 'q' || $line eq ':q';
@@ -114,32 +117,22 @@ method !cmd-rak(Str $raw --> Result) {
             last;
         }
         next unless $line.chars;
-        my Str $m = $mode;
-        my Str $s = self!rak-normalize($line, $m);
-        next unless $s.chars;
-        $mode  = $m;
-        $query = $line;
-        $panel.query = $query;
-        $panel.mode  = $mode;
-        @rows = search($root, $s, :mode($mode), :$engine);
+
+        my %next = parse-args(self!split-argv($line).map(*.Str).List);
+        if %next<help> {
+            $panel.notice = '过滤器: t:文本 tr:正则 · f:名称 fr:正则 · e:扩展名 · p:路径 pr:正则 g:glob z:模糊';
+            next;
+        }
+        my Str $bad = spec-error(%next);
+        if $bad.chars {
+            $panel.notice = $bad;
+            next;
+        }
+
+        %cur = %next;
+        $panel.query = $line;
+        @rows = search($root, %cur);
     }
 
-    return Result.new(:ok, :op<rak>, :out($picked), :value(@rows.elems));
-}
-
-# 查询前缀：`f:xxx` 文件名模糊，`t:xxx` 文本，`r:xxx` 正则（转成 /xxx/ 交给文本搜索）。
-method !rak-normalize(Str $q is copy, Str $mode is rw --> Str) {
-    if $q.starts-with('f:') {
-        $mode = 'files';
-        $q = $q.substr(2).trim;
-    }
-    elsif $q.starts-with('t:') {
-        $mode = 'text';
-        $q = $q.substr(2).trim;
-    }
-    elsif $q.starts-with('r:') {
-        $mode = 'text';
-        $q = '/' ~ $q.substr(2) ~ '/';
-    }
-    $q;
+    return Result.new(:ok, :op<seek>, :out($picked), :value(@rows.elems));
 }

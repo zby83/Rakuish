@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.23.5）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.24.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -4292,10 +4292,10 @@ provides 不变（55），ADR 计数 69 → 70。
 | `Session/Commands.rakumod` | 49 | 1 | 0.146.0（V-350） |
 | `Session/Debug.rakumod` | 94 | 1 | 1.16.0（V-407，非拆分） |
 | `Session/GrammarDebug.rakumod` | 230 | 6 | 1.17.0（V-408，非拆分） |
-| `Session/Search.rakumod` | 119 | 2 | 1.22.0（V-412，非拆分） |
+| `Session/Search.rakumod` | 138 | 1 | 1.24.0（V-414，非拆分） |
 | `Session/Sync.rakumod` | 292 | 11 | 1.23.0（V-413，非拆分） |
 
-十二个 role 合计 2,994 行，Session 2,623 行。**本版起停止继续拆分。**
+十二个 role 合计 3,013 行，Session 2,623 行。**本版起停止继续拆分。**
 
 > **1.16.0（V-407 / ADR-0081）**：新增第九个 role `Session/Debug.rakumod`（1 个方法），
 > 作为 `debug` 命令的入口。它**不是** Session 拆分 —— Session 一行没搬走（2,425 → 2,598，
@@ -4330,6 +4330,7 @@ provides 不变（55），ADR 计数 69 → 70。
 > Session 只多了 `use` / `does` 与命令表一行；搜索实现落在 `Rakuish::Search`
 > 与 `Rakuish::Search::Panel` 两个独立模块，走功能包 `rak` 的门（默认关）。
 > 按 §3.91.2 第 ② 条走了 ADR-0087 + §3.119 + `t/119` 守卫。
+> **1.24.0 起该 role 随命令改名 `seek`、查询改为过滤器组合，见下方 V-414。**
 >
 > **1.23.0（V-413 / ADR-0088）**：新增第十二个 role `Session/Sync.rakumod`
 > （292 行 / 11 个方法），作为 `sync` 命令的控制面入口：解析子命令与选项、
@@ -4337,6 +4338,11 @@ provides 不变（55），ADR 计数 69 → 70。
 > `Relay` 完成 push / pull / snapshot / compact。它**不**改求值核心与渲染段，
 > 同步算法仍在 `Rakuish::Sync::*` 模块里；走功能包 `sync` 的门（默认关）。
 > 按 §3.91.2 第 ② 条走了 ADR-0088 + §3.120 + `t/120` 守卫。
+>
+> **1.24.0（V-414 / ADR-0089）**：`Session/Search.rakumod` 随命令改名 `seek`
+> 重写（138 行 / 1 个方法），查询从「单串 + 前缀」升级为过滤器组合；内置引擎
+> 重写为一次读入 + 整段扫描，PATH 上有 `rg` 时自动加速。role 数量不变，
+> 搜索实现仍在 `Rakuish::Search` / `Rakuish::Search::Panel`。
 
 ### 3.91.2 再拆的四条判据（同时满足才动）
 
@@ -5338,7 +5344,7 @@ V-279（已按本节改写），这里记录设计与边界：
   `commands` / `module` / `deps` / `default` / `since` / `summary`，加载注册表
   本身不碰任何可选依赖（`t/52` 的裸加载约束照旧）。
 - **默认策略**：增强类默认开（`chart` / `debug-tui` / `grammar-debug`），
-  重功能默认关（`sync` / `rak`）。
+  重功能默认关（`sync`）；`seek` 自 1.24.0 起默认开（见 V-414）。
 - **三入口合并到同一份状态**：内置 default < `~/.rakuish-config.json` 的
   `features` 段 < 环境变量 `RAKUISH_FEATURES`（`+name` 开、`-name` 关，
   逗号 / 空白 / 分号分隔）。`rakuish --enable=a,b` / `--disable=c` 折叠成该
@@ -5355,6 +5361,9 @@ V-279（已按本节改写），这里记录设计与边界：
 - 测试：`t/118-features.t`（43 条）。
 
 ## 3.119 `rak` 搜索（V-412，1.22.0，ADR-0087）
+
+> **1.24.0 起被 §3.121 / V-414 取代**：命令改名 `seek`，查询改为过滤器组合，
+> 内置引擎重写并支持 rg 自动加速。以下内容仅作历史条款保留。
 
 **V-412**：`rak` 以「三层引擎 + 备用屏小窗」提供模糊查找与文本搜索，
 作为功能包 `rak` 默认关闭，`enable rak` / `--enable=rak` 打开。
@@ -5417,6 +5426,37 @@ V-279（已按本节改写），这里记录设计与边界：
 - **功能门**：`sync` 功能包默认关闭（依赖 `DB::SQLite`），三入口
   （配置 `features` / `enable` / 启动 `--enable=`）与其他功能包一致。
 - 测试：`t/120-sync-command.t`（34 条；缺 `DB::SQLite` 时端到端整组 skip）。
+
+## 3.121 `seek` 精确搜索（V-414，1.24.0，ADR-0089）
+
+**V-414**：`seek` 取代 ADR-0087 的 `rak`（与 `App::Rak` 的可执行文件撞名）。
+查询是**过滤器组合**，过滤器之间 AND，扩展名列表内部 OR：
+
+- **内容**：`t:文本`（字面、默认忽略大小写）、`tr:正则`、兼容 `r:正则`；
+  裸词按内容字面量，`/…/` 按内容正则。
+- **文件名**：`f:名称`（basename 字面；含 `* ? [ ]` 时按 glob）、`fr:正则`。
+- **扩展名**：`e:raku,rakumod`（列表 OR，大小写不敏感，可带点也可不带）。
+- **路径**：`p:子串`、`pr:正则`、`g:glob`（`**` 跨目录）、`z:模糊子序列`。
+- **前缀消歧**：`t:` / `tr:`、`f:` / `fr:`、`p:` / `pr:` 先长后短匹配，避免
+  `tr:` 被 `t:` 吃掉。
+- **选项**：`-t/-f/-e/-g/-p/-z` 取下一参数；`-r/--regex`、`-F/--literal`、
+  `-i`（默认）/`-s`、`-w`、`-a`、`-l/--limit N`（默认 200）、`--max-files N`
+  （默认 20000）、`--max-bytes N`（默认 1 MiB）、`--engine auto|rg|builtin`、`-h`；
+  支持 `--opt=value`。
+- **内置引擎**：`open(:bin)` 一次读入，同一 `Buf` 做二进制嗅探与文本解码；
+  内容匹配在整段文本上 `.match($rx, :g)` 一次完成，行号按换行回算；
+  忽略大小写用 `rx:i:s`（`:s` 保留空格语义）。不得用 `:pos` 推进匹配
+  （Raku 的 `:pos` 是锚定，不是续扫）。
+- **rg 加速**：`--engine auto` 在 PATH 有 `rg` 时使用 `--vimgrep`，按查询翻译
+  `-i/-s`、`-w`、`-F`、`-e`、`--glob`；8 秒超时 / 8 MiB 输出上限，失败或超时
+  静默回落内置。`RAKUISH_SEEK_ENGINE` 可强制引擎，`RAKUISH_SEEK_RG` 指定路径
+  （不存在则视为不可用）。
+- **遍历**：跳过 `SKIP-DIRS`（含 `.git`、`node_modules`）与以 `.` 开头的
+  文件 / 目录，`-a` 关闭后者；二进制文件跳过。
+- **交互**：真终端进备用屏小窗（边输边筛、数字打开、`q` 退出）；非终端输出
+  `path:line:text`（文件搜索只出路径）。
+- **功能门**：`seek` 功能包默认开启（无必装依赖）；关闭时 `code=2` / `op=feature`。
+- 测试：`t/119-rak-search.t`（134 条）。
 
 ## 4. Sys API（V-20x）
 

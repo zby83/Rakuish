@@ -1,6 +1,6 @@
 # Rakuish 交接文档
 
-- **版本**：`1.23.5`（API v3）
+- **版本**：`1.24.0`（API v3）
 - **日期**：2026-12-09
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → ~~ADR-0002（Agent 服务，**已撤销**）~~ → [`docs/ADR-0019-local-full-privilege-shell.md`](docs/ADR-0019-local-full-privilege-shell.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
@@ -39,8 +39,8 @@ raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # Linux / WSL 全套（首选入口）
 bash tools/ci.sh             # 平台无关 CI 入口 → tmp/ci-report.txt
 zef install . --force-install
-rakuish --version            # 1.23.5
-git tag --list 'v*'          # v0.80.0 … v0.163.0 / v1.3.0 / … / v1.22.0 / v1.23.0 / v1.23.1 / v1.23.2 / v1.23.3 / v1.23.4 / v1.23.5
+rakuish --version            # 1.24.0
+git tag --list 'v*'          # v0.80.0 … v0.163.0 / v1.3.0 / … / v1.22.0 / v1.23.0 / v1.23.1 / v1.23.2 / v1.23.3 / v1.23.4 / v1.23.5 / v1.24.0
 ```
 
 无 TTY 的构建机：`Terminal::API` 上游测试会中断 `zef install .`，按
@@ -105,7 +105,7 @@ lib/Rakuish/
    Sync::Clock / Store / Journal / Merge   本地优先同步（1.19.0，ADR-0084）
    Sync::Relay / Relay::Server / Snapshot  中继与快照压缩（1.20.0，ADR-0085）
    Feature               可插拔功能层：注册表 + 三入口 + 懒加载（1.21.0，ADR-0086）
-   Search / Search::Panel  `rak` 三层引擎与备用屏小窗（1.22.0，ADR-0087）
+   Search / Search::Panel  `seek` 精确搜索：过滤器组合 + rg 加速（1.24.0，ADR-0089）
    REPL::Session/Sync    `sync` 控制面命令（1.23.0，ADR-0088）
   REPL::Chrome          banner/prompt/颜色/耗时格式（纯展示，0.62）
   REPL::Session         会话、扫描器、渲染、配置、_ / Out

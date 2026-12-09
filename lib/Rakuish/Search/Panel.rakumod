@@ -1,10 +1,10 @@
-# Rakuish::Search::Panel —— `rak` 的备用屏小窗（1.22.0 / ADR-0087 / V-412）。
+# Rakuish::Search::Panel —— `seek` 的备用屏小窗（1.24.0 / ADR-0089）。
 #
 # 与 Debug TUI 同一个交互姿势：进入备用屏、画一窗结果、在底部读一行命令、
-# 退出时还原屏幕。区别是**不依赖 Anolis** —— rak 的界面只需要「标题 + 列表 +
+# 退出时还原屏幕。区别是**不依赖 Anolis** —— seek 的界面只需要「标题 + 列表 +
 # 提示行 + 提示符」，用普通 ANSI 逐行重画即可，因此默认就能用。
 #
-# 输入是行式的（与 Rakuish 的行编辑器一致）：每行一条命令，空行 = 重画，
+# 输入是行式的（与 Rakuish 的行编辑器一致）：每行一条查询，空行 = 重画，
 # 数字 = 打开第 N 条，q / :q = 退出。列表本身由 Rakuish::Search 提供。
 unit class Rakuish::Search::Panel;
 
@@ -54,7 +54,7 @@ has Int $.cols = 0;
 has Bool $.paint = True;
 
 has Str $.query is rw = '';
-has Str $.mode is rw = 'text';     # text | files
+has Str $.mode is rw = 'text';     # text | name | ext | path | glob | fuzzy | files
 has Str $.engine is rw = 'builtin';
 has Str $.root-label is rw = '';
 has Str $.notice is rw = '';
@@ -110,15 +110,25 @@ method !row-text(%r, Int $n, Int $width --> Str) {
     clip-width($row, $width);
 }
 
+my constant MODE-LABEL = %(
+    text  => '内容',
+    name  => '文件名',
+    ext   => '扩展名',
+    path  => '路径',
+    glob  => '路径 glob',
+    fuzzy => '模糊路径',
+    files => '文件',
+);
+
 method !compose(--> List) {
     my Int $C = $!cols max MIN-COLS;
     my Int $R = $!rows max MIN-ROWS;
-    my Str $mode = $!mode eq 'files' ?? '文件名模糊' !! '文本搜索';
+    my Str $mode = MODE-LABEL{$!mode} // '搜索';
     my Int $n = @!results.elems;
 
     my @lines;
     @lines.push: ' ' ~ clip-width(
-        "rak · {$mode} · {$n} 匹配 · 引擎 {$!engine}" ~
+        "seek · {$mode} · {$n} 匹配 · 引擎 {$!engine}" ~
         ($!root-label.chars ?? " · {$!root-label}" !! ''), $C - 1);
     @lines.push: ' ' ~ '─' x ($C - 2);
 
@@ -131,8 +141,8 @@ method !compose(--> List) {
     @lines.push: ' ' ~ '─' x ($C - 2);
     @lines.push: ' ' ~ clip-width(
         $!notice.chars ?? $!notice
-            !! '输入=过滤 · f:xxx 文件名 · r:xxx 正则 · 数字=打开 · q 退出', $C - 2);
-    @lines.push: '(rak) ' ~ $!query;
+            !! 't:内容 · f:文件名 · e:扩展名 · p:路径 · 数字=打开 · q 退出', $C - 2);
+    @lines.push: '(seek) ' ~ $!query;
     @lines;
 }
 

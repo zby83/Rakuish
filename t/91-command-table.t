@@ -51,7 +51,7 @@ is @names.unique.elems, @names.elems, '命令表里没有重名（重名会让�
 
 my Str @want = <history perf tb debug gprof gdebug rxdebug errors log audit hint plugin describe who whos rerun
                 recall source run paste store snapshot cells alias unalias config features enable disable
-                hook explore py rak sync>;
+                hook explore py seek sync>;
 is @names.join(' '), @want.join(' '), '表项的名字与顺序与旧 if 链完全一致（行为不变的前提）';
 
 for @chunks.kv -> $i, $c {
@@ -97,9 +97,9 @@ ok $sess-lines > 2200, "Session 行数 {$sess-lines} 仍大于 2,200（防空跑
 ok $sess-lines < 2650, "Session 行数 {$sess-lines} 低于 2,650（没有又长回去）";
 
 # ── 7. 逐条走一遍：表项确实能通到各自的处理方法 ────────────────────
-# rak 默认关闭；这里用环境变量打开（t/118 另有专门的关闭拦截断言），
+# seek 默认开启；这里显式打开 seek 与 sync（t/118 另有专门的关闭拦截断言），
 # 保证下面每条表项都走真实实现而不是功能门。
-temp %*ENV<RAKUISH_FEATURES> = '+rak,+sync';
+temp %*ENV<RAKUISH_FEATURES> = '+seek,+sync';
 my $s = Rakuish::REPL::Session.new;
 
 my %fresh = (
@@ -136,7 +136,7 @@ my %fresh = (
     hook     => 'hook',
     explore  => 'explore /definitely/no/such/path',
     py       => 'py --help',
-    rak      => 'rak zzz-no-such-token-zzz',
+    seek     => 'seek zzz-no-such-token-zzz',
     sync     => 'sync --help',
 );
 
@@ -151,7 +151,7 @@ my %op-for = (
     hook => 'hook', explore => 'explore',
     # py 只在有 Python 3 的机器上才有 op；没有时它的 op 仍是 py（用法 / 报错也是 Result）
     py => 'py',
-    rak => 'rak',
+    seek => 'seek',
     sync => 'sync',
 );
 

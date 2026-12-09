@@ -7,17 +7,14 @@ use Rakuish::Search;
 use Rakuish::Search::Panel;
 use Rakuish::REPL::Session;
 
-# 1.22.0 / ADR-0087 / V-412：`rak` 的搜索后端与小窗。
+# 1.24.0 / ADR-0089：`seek` 的搜索后端、查询语法与小窗。
 #
-# 三层引擎（App::Rak 模块 → PATH 上的 rak（超时兜底）→ 内置）里，本机只保证
-# 内置层可用；因此这里把内置层的每个函数都单独测一遍，再用 Session 走一次完整
-# 命令路径。外部引擎只断言探测规则与失败回落，不假设装了 App::Rak。
-#
-# 外部引擎的遍历规则与内置层不同（机器上若装了 `rak`，命中行和 node_modules
-# 都会变），所以命令路径固定用内置层。
-%*ENV<RAKUISH_RAK_ENGINE> = 'builtin';
+# 查询是**过滤器组合**（内容 / 文件名 / 扩展名 / 路径），本机只保证内置引擎
+# 可用；rg 只在 PATH 上存在时才自动采用，因此这里断言参数翻译与回落，而不是
+# 假设装了 ripgrep。命令路径固定用内置层，避免 CI 机器差异。
+%*ENV<RAKUISH_SEEK_ENGINE> = 'builtin';
 
-my $base = $*TMPDIR.IO.add("rakuish-rak-{$*PID}");
+my $base = $*TMPDIR.IO.add("rakuish-seek-{$*PID}");
 $base.mkdir unless $base.d;
 $base.add('lib').mkdir       unless $base.add('lib').d;
 $base.add('docs').mkdir      unless $base.add('docs').d;
@@ -27,6 +24,7 @@ $base.add('node_modules').mkdir unless $base.add('node_modules').d;
 $base.add('lib/Feature.rakumod').spurt("unit module Feature;\n# feature pack table\n");
 $base.add('lib/Other.rakumod').spurt("unit module Other;\n");
 $base.add('docs/guide.md').spurt("alpha\nNeedle one\nbeta needle two\n");
+$base.add('.hidden.md').spurt("needle in hidden\n");
 $base.add('.git/config').spurt("needle in git\n");
 $base.add('node_modules/dep.js').spurt("needle in deps\n");
 $base.add('blob.bin').spurt("needle\0needle");
@@ -35,7 +33,7 @@ END {
     try { $base.dir>>.unlink; $base.rmdir };
 }
 
-# ── 1. 内置层的纯函数 ─────────────────────────────────────────────
+# ── 1. 基础纯函数 ─────────────────────────────────────────────────
 ok fuzzy-score('ftr', 'lib/Rakuish/Feature.rakumod') > 0, '子序列模糊匹配命中';
 is fuzzy-score('zzz', 'Feature.rakumod'), 0, '字符不全时分数为 0';
 ok fuzzy-score('feat', 'lib/Feature.rakumod') > fuzzy-score('feat', 'docs/a/b/c/Feature-x.rakumod'),
@@ -55,82 +53,217 @@ nok @walked.first({ .relative($base).Str.contains('.git') }).defined,
 ok is-binary($base.add('blob.bin')), '二进制嗅探（NUL 字节）';
 nok is-binary($base.add('docs/guide.md')), '文本文件不是二进制';
 
-# ── 2. 文本搜索 ───────────────────────────────────────────────────
-my @hits = find-text($base, 'needle');
-is @hits.elems, 2, '文本搜索命中两行（跳过 .git / node_modules / 二进制）';
-is @hits[0]<line>, 2, '命中行号是 1 起的真实行号';
-like @hits[0]<text>, /'Needle one'/, '大小写不敏感';
-
-my @rx = find-text($base, '/needle\s+two/');
-is @rx.elems, 1, '正则查询命中一行';
-is @rx[0]<line>, 3, '正则查询的行号正确';
-
-is find-text($base, 'needle', :limit(1)).elems, 1, 'limit 生效';
-is find-text($base, '').elems, 0, '空查询不返回结果';
-is find-text($base, '/unclosed').elems, 0, '/ 未闭合按字面量处理（找不到）';
-
-# ── 3. 文件名模糊 ─────────────────────────────────────────────────
-my @files = find-files($base, 'featr');
-ok @files.elems >= 1, '文件名模糊命中';
-like @files[0]<path>, /'Feature'/, '最相关的是 Feature.rakumod';
-is find-files($base, 'zzzzz').elems, 0, '无匹配时为空';
-
-# ── 4. 引擎探测 ───────────────────────────────────────────────────
-ok detect-engine() (elem) <App::Rak rak builtin>, '引擎探测结果落在三选一';
-is detect-engine(), 'builtin', 'RAKUISH_RAK_ENGINE 可强制内置层';
-
-# 1.23.1 起 PATH 上的同名 `rak` 不再自动采用：只自动探测 App::Rak 模块，
-# 外部可执行文件要 RAKUISH_RAK_ENGINE=rak 显式指定。
-my $fakebin = $base.add('fakebin');
-$fakebin.mkdir unless $fakebin.d;
-my $fakerak = $fakebin.add($*DISTRO.is-win ?? 'rak.exe' !! 'rak');
-$fakerak.spurt("#!/bin/sh\nexit 1\n");
-try { chmod 0o755, $fakerak };
-
+# ── 2. 查询语法：消歧 f: / fr: / e: / 组合 ───────────────────────
 {
-    my Str $sep = $*DISTRO.is-win ?? ';' !! ':';
-    temp %*ENV<PATH> = $fakebin.Str ~ $sep ~ (%*ENV<PATH> // '');
-    temp %*ENV<RAKUISH_RAK_ENGINE> = '';
-    is detect-engine(), 'rak', 'PATH 上的 rak 自动采用（运行有超时兜底）';
-}
-{
-    temp %*ENV<RAKUISH_RAK_ENGINE> = 'builtin';
-    is detect-engine(), 'builtin', 'RAKUISH_RAK_ENGINE=builtin 可强制内置层';
-}
-{
-    temp %*ENV<RAKUISH_RAK_ENGINE> = 'rak';
-    is detect-engine(), 'rak', 'RAKUISH_RAK_ENGINE=rak 可强制外部层';
-}
+    my %s = parse-args(<t:TODO>);
+    is %s<text>, 'TODO', 't: 是内容字面量';
+    nok %s<text-regex>, 't: 不启用正则';
 
-# 外部可执行文件启动失败时返回空，`search` 应回落内置层。
-{
-    temp %*ENV<RAKUISH_RAK_BIN> = $base.add('no-such-rak').Str;
-    my @fallback = search($base, 'needle', :engine<rak>);
-    ok @fallback.elems > 0, '外部 rak 不可用时回落内置层';
-}
+    my %tr = parse-args(<tr:needle.one>);
+    is %tr<text>, 'needle.one', 'tr: 是内容正则';
+    ok %tr<text-regex>, 'tr: 启用正则';
 
-# 1.23.3：外部进程起不来 / 被信号杀掉时，任何异常都不能穿进引擎
-# （1.23.2 实测 Proc::Async 的 X::Proc::Async::Failed 会让引擎退出）。
-{
-    temp %*ENV<RAKUISH_RAK_BIN> = $base.add('docs').Str;   # 存在，但是目录
-    my @fallback = search($base, 'needle', :engine<rak>);
-    ok @fallback.elems > 0, '外部 rak 启动失败时回落内置层且不抛异常';
+    my %f = parse-args(<f:guide>);
+    is %f<name>, 'guide', 'f: 是文件名（basename）字面量';
+    nok %f<name-regex>, 'f: 不启用正则';
+
+    my %fr = parse-args(<fr:^guide>);
+    is %fr<name>, '^guide', 'fr: 是文件名正则';
+    ok %fr<name-regex>, 'fr: 启用正则';
+
+    my %e = parse-args(<e:raku,rakumod>);
+    is-deeply %e<exts>.List, <raku rakumod>, 'e: 是扩展名列表（OR）';
+
+    my %p = parse-args(<p:docs>);
+    is %p<path>, 'docs', 'p: 是路径子串';
+    ok %fr<name-regex> && !%p<path-regex>, 'p: 与 fr: 的正则开关互不影响';
+
+    my %pr = parse-args(<pr:'^docs/'>);
+    ok %pr<path-regex>, 'pr: 是路径正则';
+
+    my %g = parse-args(<g:**/*.md>);
+    is %g<glob>, '**/*.md', 'g: 是路径 glob';
+
+    my %z = parse-args(<z:featr>);
+    is %z<fuzzy>, 'featr', 'z: 是模糊路径';
+
+    my %mix = parse-args(<e:md t:needle f:guide>);
+    is %mix<text>, 'needle', '组合：内容';
+    is %mix<name>, 'guide', '组合：文件名';
+    is-deeply %mix<exts>.List, ('md',), '组合：扩展名';
+
+    my %slashed = normalize-spec(%(text => '/needle\s+two/'));
+    ok %slashed<text-regex>, '/…/ 自动转为正则';
+    is %slashed<text>, 'needle\s+two', '/…/ 去掉定界符';
+
+    is mode-of(%(text => 'x')), 'text', 'mode-of 内容';
+    is mode-of(%(name => 'x')), 'name', 'mode-of 文件名';
+    is mode-of(%(exts => <md>)), 'ext', 'mode-of 扩展名';
+    is mode-of(%(path => 'x')), 'path', 'mode-of 路径';
+    is mode-of(%(glob => '*.md')), 'glob', 'mode-of glob';
+    is mode-of(%(fuzzy => 'x')), 'fuzzy', 'mode-of 模糊';
+    is mode-of(%()), 'files', 'mode-of 空过滤器';
+    ok has-query(%(exts => <md>)), '只有扩展名也算查询';
+    nok has-query(%()), '空查询不算查询';
 }
 
-# ── 5. 小窗（离屏渲染）───────────────────────────────────────────
+# 选项与错误
+{
+    my %opt = parse-args(<--limit=5 -s -w -a t:needle>);
+    is %opt<limit>, 5, '--limit=N 生效';
+    nok %opt<ignore-case>, '-s 区分大小写';
+    ok %opt<word>, '-w 整词';
+    ok %opt<hidden>, '-a 含隐藏';
+
+    my %dash = parse-args(<-l 3 -t needle>);
+    is %dash<limit>, 3, '-l 取下一个参数';
+    is %dash<text>, 'needle', '-t 取下一个参数';
+
+    my %bare = parse-args(<needle two>);
+    is %bare<text>, 'needle two', '裸词拼成内容查询（空格保留）';
+
+    my %rmode = parse-args(<-r>);
+    ok %rmode<engine> eq 'auto', '-r 不影响引擎';
+
+    my %bad-opt = parse-args(<--bogus>);
+    ok %bad-opt<error>.defined, '未知选项报错';
+
+    my %bad-num = parse-args(<-l 0>);
+    like %bad-num<error>, /'正整数'/, '-l 0 报错';
+
+    my %bad-rx = parse-args(<tr:[>);
+    ok spec-error(%bad-rx).chars > 0, '坏正则被 spec-error 拦下';
+
+    my %conflict = parse-args(<z:featr t:needle>);
+    like spec-error(%conflict), /'不能和内容搜索同时使用'/, 'z: 不能与内容搜索组合';
+}
+
+# ── 3. 内容搜索（内置）────────────────────────────────────────────
+{
+    my @hits = find-text($base, %(text => 'needle'));
+    is @hits.elems, 2, '内容搜索命中两行（跳过 .git / node_modules / 隐藏 / 二进制）';
+    is @hits[0]<line>, 2, '命中行号是 1 起的真实行号';
+    like @hits[0]<text>, /'Needle one'/, '大小写不敏感';
+
+    my @rx = find-text($base, %(text => 'needle\s+two', text-regex => True));
+    is @rx.elems, 1, '正则内容命中一行';
+    is @rx[0]<line>, 3, '正则内容行号正确';
+
+    my @cs = find-text($base, %(text => 'needle', ignore-case => False));
+    is @cs.elems, 1, '区分大小写时只命中 beta needle two';
+
+    my @word = find-text($base, %(text => 'need', word => True));
+    is @word.elems, 0, '-w 整词：need 不命中 needle';
+
+    my @md = find-text($base, %(text => 'needle', exts => <md>));
+    is @md.elems, 2, 'e:md 只搜 markdown（guide.md 两行）';
+    is @md.map(*.<path>).unique.elems, 1, '扩展名过滤后只剩 guide.md';
+    like @md[0]<path>, /'guide.md'/, '扩展名过滤命中 guide.md';
+
+    my @hidden = find-text($base, %(text => 'needle', exts => <md>, hidden => True));
+    is @hidden.elems, 3, '-a 纳入隐藏文件（.hidden.md）';
+
+    my @name = find-text($base, %(text => 'needle', name => 'guide'));
+    is @name.elems, 2, 'f:guide 先按 basename 过滤（guide.md 两行）';
+    is @name.map(*.<path>).unique.elems, 1, 'f:guide 只剩 guide.md';
+
+    my @glob = find-text($base, %(text => 'needle', glob => '**/*.md'));
+    is @glob.elems, 2, 'g:**/*.md 路径 glob 过滤';
+
+    my @pathed = find-text($base, %(text => 'needle', path => 'docs'));
+    is @pathed.elems, 2, 'p:docs 路径子串过滤';
+
+    my @prx = find-text($base, %(text => 'needle', path => '^docs/', path-regex => True));
+    is @prx.elems, 2, 'pr:^docs/ 路径正则过滤';
+
+    is find-text($base, %(text => 'needle', limit => 1)).elems, 1, 'limit 生效';
+    is find-text($base, %(text => '')).elems, 0, '空查询不返回结果';
+    is find-text($base, %(text => 'no-such-text-xyz')).elems, 0, '无匹配时为空';
+}
+
+# ── 4. 文件搜索 ───────────────────────────────────────────────────
+{
+    my @named = find-files($base, %(name => 'Feature'));
+    is @named.elems, 1, 'f:Feature 命中一个文件';
+    like @named[0]<path>, /'lib/Feature.rakumod'/, '命中 lib/Feature.rakumod';
+
+    my @glob = find-files($base, %(name => '*.md'));
+    is @glob.elems, 1, 'f:*.md 按 glob 匹配 basename';
+    like @glob[0]<path>, /'docs/guide.md'/, 'glob 命中 docs/guide.md';
+
+    my @exts = find-files($base, %(exts => <rakumod md>));
+    is @exts.elems, 3, 'e:rakumod,md 是 OR';
+    nok @exts.first({ .<path>.contains('dep.js') }).defined, '不匹配未列出的扩展名';
+
+    my @path = find-files($base, %(path => 'lib/'));
+    is @path.elems, 2, 'p:lib/ 只留 lib 下文件';
+
+    my @fuzzy = find-files($base, %(fuzzy => 'featr'));
+    ok @fuzzy.elems >= 1, 'z: 模糊命中';
+    like @fuzzy[0]<path>, /'Feature'/, '模糊结果最相关的是 Feature';
+
+    is find-files($base, %(fuzzy => 'zzzzz')).elems, 0, '模糊无匹配时为空';
+    is find-files($base, %(name => 'Feature', limit => 1)).elems, 1, '文件搜索 limit 生效';
+}
+
+# ── 5. 引擎探测与 rg 参数翻译 ────────────────────────────────────
+{
+    ok detect-engine() (elem) <rg builtin>, '引擎探测结果落在 rg / builtin';
+    is detect-engine(), 'builtin', 'RAKUISH_SEEK_ENGINE=builtin 可强制内置层';
+
+    my @a = rg-args(%(text => 'needle'));
+    ok '--vimgrep' (elem) @a, 'rg 使用 --vimgrep 便于解析';
+    ok '-F' (elem) @a, '字面量内容传 -F';
+    ok '--glob-case-insensitive' (elem) @a, '忽略大小写时 glob 也忽略';
+
+    my @r = rg-args(%(text => 'needle.one', text-regex => True));
+    nok '-F' (elem) @r, '正则内容不传 -F';
+
+    my @cs = rg-args(%(text => 'x', ignore-case => False));
+    ok '-s' (elem) @cs, '区分大小写传 -s';
+
+    my @w = rg-args(%(text => 'x', word => True));
+    ok '-w' (elem) @w, '整词传 -w';
+
+    my @ext = rg-args(%(text => 'x', exts => <md raku>));
+    is @ext.grep({ $_ eq '--glob' }).elems, 2, '两个扩展名生成两个 --glob';
+    ok '*.md' (elem) @ext, '扩展名翻译为 *.md';
+    ok '*.raku' (elem) @ext, '扩展名翻译为 *.raku';
+
+    my @nm = rg-args(%(text => 'x', name => 'guide'));
+    ok '*guide*' (elem) @nm, '字面文件名翻译为 *guide*';
+
+    my @ng = rg-args(%(text => 'x', name => '*.md'));
+    ok '*.md' (elem) @ng, 'glob 文件名原样传给 rg';
+
+    # 强制指定一个不存在的 rg：必须安静回落内置层。
+    {
+        temp %*ENV<RAKUISH_SEEK_RG> = $base.add('no-such-rg').Str;
+        my @fallback = search($base, %(text => 'needle'), :engine<rg>);
+        ok @fallback.elems > 0, 'rg 不可用时回落内置引擎';
+    }
+}
+
+# ── 6. 小窗（离屏渲染）───────────────────────────────────────────
 my @rows;
 @rows.push: %(path => 'docs/guide.md', line => 2, text => 'Needle one');
 @rows.push: %(path => 'lib/Feature.rakumod', line => 0, text => '');
 my $panel = Rakuish::Search::Panel.new(
     :paint(False), :rows(14), :cols(70),
-    :query('needle'), :results(@rows), :engine('builtin'),
+    :query('t:needle'), :results(@rows), :engine('builtin'),
 );
 ok $panel.usable, '14×70 的小窗可用';
 my Str $screen = $panel.render;
-like $screen, /'rak'/, '标题里有 rak';
+like $screen, /'seek'/, '标题里有 seek';
+like $screen, /'内容'/, '标题里有模式名';
 like $screen, /'Needle one'/, '结果行进入画面';
 like $screen, /'docs/guide.md:2'/, '带行号的定位';
-ok $screen.contains('(rak) needle'), '底部提示符带当前查询';
+ok $screen.contains('(seek) t:needle'), '底部提示符带当前查询';
+
+my $ext-panel = Rakuish::Search::Panel.new(
+    :paint(False), :rows(14), :cols(70), :mode('ext'), :results(@rows),
+);
+like $ext-panel.render, /'扩展名'/, 'mode=ext 显示扩展名标签';
 
 my $tiny = Rakuish::Search::Panel.new(:paint(False), :rows(4), :cols(20));
 nok $tiny.usable, '过小的窗口不可用（调用方退回普通输出）';
@@ -144,63 +277,71 @@ is $reader-panel.read-line, 'q', 'read-line 走注入的读行器';
     my $p = Rakuish::Search::Panel.new(
         :paint(True), :rows(14), :cols(70),
         :out(-> Str $text { @painted.push($text) }),
-        :query('needle'), :results(@rows), :engine('builtin'),
+        :query('t:needle'), :results(@rows), :engine('builtin'),
     );
     $p.start;
     $p.render;
     $p.teardown;
     my Str $paint = @painted.join;
     ok $paint.contains("\e[?1049h"), '可调用输出：进入备用屏';
-    ok $paint.contains('(rak) needle'), '可调用输出：渲染出画面';
+    ok $paint.contains('(seek) t:needle'), '可调用输出：渲染出画面';
     ok $paint.contains("\e[?1049l"), '可调用输出：退出并恢复屏幕';
 }
 
-# ── 6. Session 命令路径（非交互）─────────────────────────────────
+# ── 7. Session 命令路径（非交互）─────────────────────────────────
 {
     my $here = $*CWD;
     chdir $base;
     LEAVE { chdir $here }
 
-    temp %*ENV<RAKUISH_FEATURES> = '+rak';
+    temp %*ENV<RAKUISH_FEATURES> = '+seek';
     my $s = Rakuish::REPL::Session.new;
 
-    my $help = $s.eval-line('rak --help');
-    ok $help.ok, 'rak --help 成功';
+    my $help = $s.eval-line('seek --help');
+    ok $help.ok, 'seek --help 成功';
     like $help.out, /'用法'/, '--help 输出用法';
-    is $help.op // '', 'rak', 'op 为 rak';
+    is $help.op // '', 'seek', 'op 为 seek';
 
-    my $text = $s.eval-line('rak needle');
-    ok $text.ok, 'rak needle 成功';
-    is $text.op // '', 'rak', 'op 为 rak';
+    my $text = $s.eval-line('seek t:needle');
+    ok $text.ok, 'seek t:needle 成功';
+    is $text.op // '', 'seek', 'op 为 seek';
     is $text.value, 2, '命中两处';
     like $text.out, /'docs/guide.md:2'/, '非交互输出 path:line:text';
 
-    my $by-files = $s.eval-line('rak -f featr');
-    ok $by-files.value >= 1, '-f 走文件名模糊';
-    is $by-files.op // '', 'rak', '-f 的 op 仍为 rak';
+    my $combo = $s.eval-line('seek e:md t:needle');
+    is $combo.value, 2, '扩展名 + 内容组合只命中 guide.md 的两行';
+    like $combo.out, /'docs/guide.md:2'/, '组合过滤输出正确';
 
-    my $prefix = $s.eval-line('rak f:other');
-    ok $prefix.value >= 1, 'f: 前缀等价于文件名模糊';
+    my $by-files = $s.eval-line('seek f:guide');
+    ok $by-files.value >= 1, 'f: 走文件名过滤';
+    like $by-files.out, /'docs/guide.md'/, '文件名过滤输出文件路径';
 
-    my $rx = $s.eval-line('rak r:needle.one');
-    is $rx.value, 1, 'r: 前缀等价于正则文本搜索';
+    my $glob = $s.eval-line('seek g:**/*.md');
+    ok $glob.value >= 1, 'g: 路径 glob 过滤';
 
-    my $tprefix = $s.eval-line('rak t:needle');
-    is $tprefix.value, 2, 't: 前缀等价于文本搜索';
+    my $rx = $s.eval-line('seek tr:needle.one');
+    is $rx.value, 1, 'tr: 正则内容搜索';
 
-    my $empty = $s.eval-line('rak');
+    my $limit = $s.eval-line('seek -l 1 t:needle');
+    is $limit.value, 1, '-l 限制条数';
+
+    my $bad = $s.eval-line('seek --bogus');
+    is $bad.code, 2, '未知选项返回 code 2';
+    nok $bad.ok, '未知选项不算成功';
+
+    my $empty = $s.eval-line('seek');
     is $empty.code, 2, '空查询（非交互）返回 code 2';
     nok $empty.ok, '空查询不算成功';
     like $empty.err, /'用法'/, '空查询给出用法';
 }
 
-# ── 6b. 引擎模式（tty + chunk + input-handler）同样能进小窗 ──────
+# ── 7b. 引擎模式（tty + chunk + input-handler）同样能进小窗 ──────
 {
     my $here = $*CWD;
     chdir $base;
     LEAVE { chdir $here }
 
-    temp %*ENV<RAKUISH_FEATURES> = '+rak';
+    temp %*ENV<RAKUISH_FEATURES> = '+seek';
     my $s = Rakuish::REPL::Session.new;
     $s.set-tty(True);
     $s.set-size(:width(70), :height(14));
@@ -208,18 +349,18 @@ is $reader-panel.read-line, 'q', 'read-line 走注入的读行器';
     $s.chunk-handler = -> Str $ch, Str $text { @chunks.push($text) };
     my Int $prompted = 0;
     $s.input-handler = -> Str $p = '' { $prompted++; 'q' };
-    my $r = $s.eval-line('rak');
+    my $r = $s.eval-line('seek');
     ok $r.ok, '引擎模式空查询进小窗而不是报用法';
-    is $r.op // '', 'rak', '引擎模式 op 为 rak';
+    is $r.op // '', 'seek', '引擎模式 op 为 seek';
     ok @chunks.join.contains("\e[?1049h"), '画面经 chunk 帧送到父进程';
     is $prompted, 1, '输入经 input-handler 向用户要一行';
 }
 
-# ── 7. 功能门：未启用时被拦截 ────────────────────────────────────
+# ── 8. 功能门：关闭时被拦截 ──────────────────────────────────────
 {
-    temp %*ENV<RAKUISH_FEATURES> = '-rak';
+    temp %*ENV<RAKUISH_FEATURES> = '-seek';
     my $s = Rakuish::REPL::Session.new;
-    my $r = $s.eval-line('rak needle');
+    my $r = $s.eval-line('seek needle');
     is $r.code, 2, '功能关闭时返回 code 2';
     nok $r.ok, '功能关闭时不是成功';
     is $r.op // '', 'feature', 'op 为 feature（被功能门拦下）';
