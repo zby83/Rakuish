@@ -17,19 +17,35 @@ for @py -> $p {
 }
 
 # 用 compile() 而不是 py_compile：不写 __pycache__ 到源码树。
+my Str $py = (%*ENV<RAKUISH_PY> // '').trim;
+$py = $*DISTRO.is-win ?? 'python' !! 'python3' unless $py.chars;
+
+sub python-ok(--> Bool) {
+    my $p = try run $py, '--version', :out, :err;
+    return False unless $p.defined;
+    try { $p.out.slurp(:close) };
+    try { $p.err.slurp(:close) };
+    $p.exitcode == 0;
+}
+
 sub py-syntax-ok(Str $path --> Bool) {
-    my $p = run 'python3', '-c',
+    my $p = try run $py, '-c',
         'import sys; compile(open(sys.argv[1], encoding="utf-8").read(), sys.argv[1], "exec")',
         $root.add($path).Str, :out, :err;
-    return False unless $p;
+    return False unless $p.defined;
     my $out = $p.out.slurp(:close);
     my $err = $p.err.slurp(:close);
     diag "python compile $path: $err" if $p.exitcode != 0;
     $p.exitcode == 0;
 }
 
-for @py -> $p {
-    ok py-syntax-ok($p), "$p 语法可编译";
+if python-ok() {
+    for @py -> $p {
+        ok py-syntax-ok($p), "$p 语法可编译";
+    }
+}
+else {
+    skip "本机没有可用的 Python 3（设 RAKUISH_PY 指向解释器），跳过语法检查", @py.elems;
 }
 
 my $kernel = $root.add('tools/jupyter/rakuish_kernel/kernel.py').slurp;

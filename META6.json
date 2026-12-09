@@ -1,6 +1,6 @@
 {
   "name": "Rakuish",
-  "version": "1.22.0",
+  "version": "1.23.0",
   "api": "3",
   "raku": ">=2025.12",
   "auth": "zef:skyter10086",
@@ -83,6 +83,7 @@
     "Rakuish::REPL::Session::Debug": "lib/Rakuish/REPL/Session/Debug.rakumod",
     "Rakuish::REPL::Session::GrammarDebug": "lib/Rakuish/REPL/Session/GrammarDebug.rakumod",
     "Rakuish::REPL::Session::Search": "lib/Rakuish/REPL/Session/Search.rakumod",
+    "Rakuish::REPL::Session::Sync": "lib/Rakuish/REPL/Session/Sync.rakumod",
     "Rakuish::REPL::UnicodeInput": "lib/Rakuish/REPL/UnicodeInput.rakumod",
     "Rakuish::REPL::Shell": "lib/Rakuish/REPL/Shell.rakumod",
     "Rakuish::REPL::SqlComplete": "lib/Rakuish/REPL/SqlComplete.rakumod",

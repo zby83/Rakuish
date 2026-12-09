@@ -1,10 +1,10 @@
-# ADR 决策索引（1.22.0）
+# ADR 决策索引（1.23.0）
 
-> **本文件是仓库内 87 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
+> **本文件是仓库内 88 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
 > 逐条理由看各 ADR 原文。资料库另有一篇《Rakuish 0.80.0 状态与决策索引》，
 > 它是外部分析文档，**不作为仓库真值源**。
 >
-> 更新：2026-12-09 · 版本：1.22.0 · 条目数：87
+> 更新：2026-12-09 · 版本：1.23.0 · 条目数：88
 
 ## 1. 决策总表
 
@@ -99,6 +99,7 @@
 | [0085](ADR-0085-sync-relay-snapshot.md) | 同步中继与快照压缩（里程碑 2） | 1.20.0 | 已实施 | 中继是**无状态哑管道**：每个 origin 只由自己的设备追加，`seq` 从 1 连续，整批校验后落盘、重放忽略；只存不可变 op 段，不存业务状态、不租约、不裁决。本地文件布局 `meta/<hex>.json` + `log/<hex>.jsonl` + `snapshots/<hex>.json`，`<hex>` 为 origin UTF-8 字节十六进制；读取时 meta 与日志末行 `seq` 对账取最大。快照 = 全量业务状态 + 字段 HLC + 删除寄存器 + 各 origin 游标，恢复时折成 pseudo-op 交给 `Merge.apply` 并抬高 `_peer_cursor`，新设备直接走「快照 + 增量」。压缩必须先传快照，再截断 `seq <= upto`，`last_seq` 不变、`compacted_through` 单调；本地 oplog 不裁剪以保 `integrity`。协议仅 `POST/GET /log/{origin}`、`GET /origins`、`POST/GET /snapshot/{origin}`、`POST /compact/{origin}`；origin 支持 Unicode 百分号编码；无鉴权、单线程 accept，`stop` 置标志后自连唤醒。守卫 `t/116` 64 条 + `t/117` 34 条。 |
 | [0086](ADR-0086-pluggable-features.md) | 可插拔功能层（注册表 + 三入口 + 懒加载） | 1.21.0 | 已实施 | 功能 = 纯数据注册表项（名字 / 命令 / 模块 / 依赖 / 默认 / 摘要），加载注册表不碰可选依赖；状态按「内置默认 < 配置 `features` 段 < `RAKUISH_FEATURES`」合并，CLI 的 `--enable` / `--disable` 只折叠成环境变量，`--features` 打印后退出。默认「增强开（chart / debug-tui / grammar-debug）、重功能关（sync / rak）」。REPL 的 `features` / `enable` / `disable` 是唯一改写配置的入口：`enable` 先 `require` 再落盘，失败回滚；`disable` 不卸载模块。命令始终留在表里，表项带 `feature`，关闭时返回 `code=2` / `op=feature` 并提示 `enable NAME`，**不静默落回 Raku**。本地插件（`config set plugins on`）不并入。守卫 `t/118` 43 条，命令表 29 → 32。 |
 | [0087](ADR-0087-rak-search.md) | `rak` 搜索（三层引擎 + 备用屏小窗） | 1.22.0 | 已实施 | 搜索能力与界面分家：`Rakuish::Search` 三层兜底（`App::Rak` 模块 → PATH 上的 `rak` → 内置 glob + 文本 / 模糊），外部层返回空即回落，模块只在探测时 `require`；内置文本大小写不敏感、`/.../` 与 `r:xxx` 走 `EVAL "rx:i:s/ … /"`（只转义 `/`），遍历跳过 VCS / `node_modules` / 虚拟环境并嗅探 NUL，默认 20,000 文件 / 1 MiB / 200 条。`Rakuish::Search::Panel` 复用备用屏与行式输入（空行重画、数字打开、`q` 退出），按 CJK 显示宽度截断，小于 40×8 或非终端时退化为 `path:line:text`。`Session/Search` 是第十一个 role，只做参数 / 前缀解析；命令归功能包 `rak`（默认关），关闭时 `code=2` / `op=feature`。守卫 `t/119` 48 条，命令表 32 → 33，role 数 10 → 11。 |
+| [0088](ADR-0088-sync-command.md) | `sync` 控制面命令（status / init / push / pull / snapshot / compact） | 1.23.0 | 已实施 | 1.19 / 1.20 的同步层只有 Raku API；本 ADR 把运维面接进 REPL，同时**不新增同步语义**。命令只读 `sync.db` / `sync.origin` / `sync.relay` 三个配置键，临时打开 `Store`，调 `Journal.pending` / `Relay.push` / `mark-applied`、`Relay.origins`+`pull` / `Merge.apply` / 推进 `_peer_cursor`、`Snapshot.capture`（`--out` 经 `Sys.write`）与 `put-snapshot`+`compact`。不提供业务写接口（仍走 `Journal`）、不做租约 / fence / 裁决、不阻塞 REPL（无 `sync serve`）。`DB::SQLite` 仍为运行时可选依赖，缺失时 `code=1` 并给安装提示；`sync --help` 不碰数据库。命令归功能包 `sync`（默认关）。`Session/Sync` 是第十二个 role（292 行 / 11 方法）；守卫 `t/120` 34 条，命令表 33 → 34，role 数 11 → 12。 |
 
 ## 2. 决策演变链
 

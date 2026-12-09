@@ -10,6 +10,7 @@ use Rakuish::REPL::Session::Exec;        # 0.152.0：`!` 命令行分发（ADR-0
 use Rakuish::REPL::Session::Debug;       # 1.16.0：`debug <脚本>` 单步调试（ADR-0081）
 use Rakuish::REPL::Session::GrammarDebug; # 1.17.0：gprof / gdebug / rxdebug（ADR-0082）
 use Rakuish::REPL::Session::Search;      # 1.22.0：rak 模糊查找 / 文本搜索（ADR-0087）
+use Rakuish::REPL::Session::Sync;        # 1.23.0：sync 同步控制面（ADR-0088）
 
 unit class Rakuish::REPL::Session does Rakuish::REPL::Session::Commands
                                   does Rakuish::REPL::Session::Config
@@ -21,7 +22,8 @@ unit class Rakuish::REPL::Session does Rakuish::REPL::Session::Commands
                                   does Rakuish::REPL::Session::Exec
                                   does Rakuish::REPL::Session::Debug
                                   does Rakuish::REPL::Session::GrammarDebug
-                                  does Rakuish::REPL::Session::Search;
+                                  does Rakuish::REPL::Session::Search
+                                  does Rakuish::REPL::Session::Sync;
 
 # Rakuish::REPL::Session —— API v3 的会话与求值器（ADR-0001 §2.3 / 设计 §5）。
 #
@@ -1675,6 +1677,7 @@ my constant SESSION-COMMANDS = (
     %( name => 'explore',  mode => 'argv',      arg => 'raw',   m => 'cmd-explore' ),
     %( name => 'py',       mode => 'argv',      arg => 'trim',  m => 'cmd-py' ),
     %( name => 'rak',      mode => 'argv',      arg => 'raw',   m => 'cmd-rak', feature => 'rak' ),
+    %( name => 'sync',     mode => 'argv',      arg => 'raw',   m => 'cmd-sync', feature => 'sync' ),
 );
 
 # 表的分流器：命中返回 Result，未命中返回 Nil（调用方用 .defined 判断后继续往下）。

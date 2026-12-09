@@ -21,7 +21,7 @@ Raku 源码直接求值，`!` 直接起进程——同一用户能做的事，Ra
 > CSV 方言 / describe / 补全增强见 [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md)，
 > 交互式子进程 TTY 直通见 [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)，
 > 输入中断与 SQL 补全形态见 [`docs/ADR-0008-input-interrupt-sql-forms.md`](docs/ADR-0008-input-interrupt-sql-forms.md)，
-> 87 份 ADR 的决策索引见 [`docs/ADR-INDEX.md`](docs/ADR-INDEX.md)，
+> 88 份 ADR 的决策索引见 [`docs/ADR-INDEX.md`](docs/ADR-INDEX.md)，
 全权限 shell 后的策略收敛见 [`docs/ADR-0020-policy-slim.md`](docs/ADR-0020-policy-slim.md)，
 求值引擎子进程见 [`docs/ADR-0021-eval-worker.md`](docs/ADR-0021-eval-worker.md)，
 会话快照见 [`docs/ADR-0022-session-snapshot.md`](docs/ADR-0022-session-snapshot.md)，
@@ -49,7 +49,7 @@ TTY 后台作业 API 见 [`docs/ADR-0031-job-control-api.md`](docs/ADR-0031-job-
 英文入口见 [`README.en.md`](README.en.md)（安装、快速开始、核心 API、MANUAL 英文目录）；
 逐版本的新增 / 变更 / 修复见 [`CHANGELOG.md`](CHANGELOG.md)。
 
-当前版本：**`1.22.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`1.23.0`**（以 `META6.json` 为准，`api = 3`）。
 本地复核：`bash tools/ci.sh`（套件 + 真终端两层，报告 `tmp/ci-report.txt`）；
 云端 CI 自动触发未启用，见 [`docs/CI.md`](docs/CI.md)。
 
@@ -217,6 +217,15 @@ full 附回放帧，0.140）、`recall [n]`（历史放回预填缓冲、只回�
 模糊匹配（跳过 `.git`、`node_modules`、二进制，默认上限 20,000 文件 / 200 条）。
 功能包 `rak` 默认关闭，`enable rak` 或 `--enable=rak` 打开。边界见 ADR-0087 /
 SPEC V-412。
+
+**`sync` 同步控制面（1.23）**：`sync status` 看设备名、本地 seq、待推送数与
+各 peer 游标；`sync init NAME` 绑定设备并记住库 / 中继地址；`sync push` 把
+未推送的本地 op 推到中继，`sync pull` 增量拉取其他 origin 并合并；
+`sync snapshot [--out FILE]` 采集全量快照，`sync compact` 上传快照后截断中继段。
+配置键是 `sync.db` / `sync.origin` / `sync.relay`，命令行选项只覆盖本次。
+业务写入仍走 `Rakuish::Sync::Journal`，命令不新增同步语义。`DB::SQLite` 仍是
+可选依赖；功能包 `sync` 默认关闭，`enable sync` 或 `--enable=sync` 打开。
+边界见 ADR-0088 / SPEC V-413。
 
 TTY 下使用 `Terminal::LineEditor`：Up/Down 翻历史、Ctrl-R 循环历史检索、
 **Ctrl-X 符号输入**（输入名字后 Enter 插入 ∈ ⊆ ∪ ⇒ α 😄 等；Tab 两段式

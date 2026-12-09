@@ -12,6 +12,53 @@
 > 只保留 `git tag` 与 `git log`，不在此重复誊写——它们由 0.123.0 之前的
 > `docs/AUDIT-FIXES-*.md` 与 `docs/ROADMAP-2026-11-11.md` 覆盖。
 
+## 1.23.0 — 2026-12-09
+
+`sync` 同步控制面：把 1.19 / 1.20 的同步层接进 REPL，提供 status / init /
+push / pull / snapshot / compact。
+（V-413 / [ADR-0088](docs/ADR-0088-sync-command.md)）
+
+### 新增
+
+- `sync status`：显示本地库、设备名、中继地址、local / pushed / pending 与
+  各 peer 游标；缺省子命令。
+- `sync init ORIGIN`：绑定设备名，并把 `sync.origin` / `sync.db` / `sync.relay`
+  写回配置；已绑定其他 origin 的库拒绝改绑。
+- `sync push`：把 `Journal.pending` 整批推到中继，成功后 `mark-applied`；
+  空批次不联网。
+- `sync pull`：枚举中继 origin（`--from` 可限定），按 `_peer_cursor` 增量
+  拉取，`Merge.apply` 合并后推进 peer 游标。
+- `sync snapshot [--out FILE]`：采集业务状态 + 字段 HLC + 删除寄存器 + 游标；
+  `--out` 经 `Sys.write` 落 JSON。
+- `sync compact`：上传快照后调用中继 `compact`，截断 `seq <= snapshot_seq`。
+- 第十二个 Session role `Rakuish::REPL::Session::Sync`；命令归功能包
+  `sync`（默认关，依赖 `DB::SQLite`）。
+
+### 变更
+
+- 命令表 33 → 34 项；Session role 11 → 12；模块 provides 89 → 90。
+- `sync` 缺省 `DB::SQLite` 时返回 `code=1` 与安装提示；`sync --help` 不需要
+  `DB::SQLite`。
+
+### 修复
+
+- `rak` 的引擎探测支持 `RAKUISH_RAK_ENGINE=builtin|rak|App::Rak` 强制指定层：
+  机器上装了同名 `rak` 时外部层的大小写 / 跳过规则与内置层不同，`zef install .`
+  会命中不同行。`t/119` 固定内置层并补一条断言（48 → 49）。
+- `t/66` 的 Python 语法检查改用 `RAKUISH_PY` 或平台默认解释器（Windows
+  `python`，其余 `python3`），本机没有 Python 时跳过 5 条而不是报红。
+
+### 文档
+
+- 新增 SPEC §3.120 / V-413、ADR-0088；更新 §3.91 的 role 清单与行数。
+- 版本号同步到 `META6.json`、入口、CLI、Notebook 内核与 README / MANUAL / HANDOFF。
+
+### 测试
+
+- 新增 `t/120-sync-command.t`（34 条）：功能门、用法、两台设备经哑中继完成
+  init / status / push / pull / snapshot / compact；缺 `DB::SQLite` 时端到端 skip。
+- `t/91` / `t/95` 更新命令表与 role 数量守卫。
+
 ## 1.22.0 — 2026-12-09
 
 `rak` 搜索：模糊查找与文本搜索，三层引擎兜底，真终端里进备用屏小窗。

@@ -13,6 +13,7 @@ use Rakuish::REPL::Session;
 # 不是 Session 拆分（Session 一行没搬走）。它按上面第 ② 条走了 ADR + SPEC 流程。
 # 1.17.0（ADR-0082）：第十个 role `GrammarDebug` 同理，grammar/regex 调试命令。
 # 1.22.0（ADR-0087）：第十一个 role `Search` 同理，`rak` 搜索子系统的命令入口。
+# 1.23.0（ADR-0088）：第十二个 role `Sync` 同理，`sync` 同步控制面。
 #
 # 测不了的部分（方法之间怎么调、搬完是否 byte-identical）属于审阅范围，
 # 0.156.0 起由 ADR-0071 §3 的四条判据把关，不是测试能自动判的。
@@ -37,15 +38,15 @@ my Int $sess-lines = $sess-text.lines.elems;
 cmp-ok $sess-lines, '<', 2_650, "Session 行数 {$sess-lines} 在冻结线以内（< 2,650）";
 cmp-ok $sess-lines, '>', 2_200, "Session 行数 {$sess-lines} 没有空壳化（> 2,200）";
 
-# ── 十一个 role，不多不少 ─────────────────────────────────────────
+# ── 十二个 role，不多不少 ─────────────────────────────────────────
 my @role-files = $role-dir.dir.grep({ .extension eq 'rakumod' }).sort(*.basename);
-is @role-files.elems, 11, 'Session/ 下正好 11 个 role 文件（第十二个要先改 SPEC §3.91 与 ADR-0071）';
+is @role-files.elems, 12, 'Session/ 下正好 12 个 role 文件（第十三个要先改 SPEC §3.91 与 ADR-0071）';
 
 my @expected = <
-    Cells Commands Completion Config Debug Diagnostics Exec GrammarDebug Persistence Replay Search
+    Cells Commands Completion Config Debug Diagnostics Exec GrammarDebug Persistence Replay Search Sync
 >;
 is-deeply @role-files.map(*.basename).List, @expected.map({ "{$_}.rakumod" }).List,
-    '十一个 role 文件就是这十一个（名字与顺序）';
+    '十二个 role 文件就是这十二个（名字与顺序）';
 
 my @role-texts;
 for @role-files -> $f {
@@ -54,12 +55,12 @@ for @role-files -> $f {
     ok $text.contains("unit role Rakuish::REPL::Session::{$f.basename.subst('.rakumod')};"),
         "{$f.basename} 声明为 role";
 }
-ok @role-texts.elems == 11, '十一个 role 都可读';
+ok @role-texts.elems == 12, '十二个 role 都可读';
 
 # ── Session 的 does 列表 ──────────────────────────────────────────
 my Str $does-block = $sess-text.lines.grep({ .contains('does Rakuish::REPL::Session::') }).join("\n");
-is $does-block.match(:g, /'does Rakuish::REPL::Session::' (\w+)/).elems, 11,
-    'Session 组合了 11 个 role（does 列表长度）';
+is $does-block.match(:g, /'does Rakuish::REPL::Session::' (\w+)/).elems, 12,
+    'Session 组合了 12 个 role（does 列表长度）';
 for @expected -> $r {
     ok $does-block.contains("does Rakuish::REPL::Session::{$r}"), "Session does {$r}";
 }

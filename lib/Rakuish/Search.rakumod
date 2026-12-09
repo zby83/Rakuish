@@ -147,6 +147,9 @@ our sub find-files(IO::Path $root, Str $query,
 
 # ── 外部引擎 ─────────────────────────────────────────────────────────
 our sub detect-engine(--> Str) is export {
+    my Str $forced = (%*ENV<RAKUISH_RAK_ENGINE> // '').Str.trim;
+    return $forced if $forced (elem) <builtin rak App::Rak>;
+
     return $engine-cache if $engine-cache.defined;
 
     my $mod = try { require App::Rak };

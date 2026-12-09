@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.22.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.23.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -4293,8 +4293,9 @@ provides 不变（55），ADR 计数 69 → 70。
 | `Session/Debug.rakumod` | 94 | 1 | 1.16.0（V-407，非拆分） |
 | `Session/GrammarDebug.rakumod` | 230 | 6 | 1.17.0（V-408，非拆分） |
 | `Session/Search.rakumod` | 119 | 2 | 1.22.0（V-412，非拆分） |
+| `Session/Sync.rakumod` | 292 | 11 | 1.23.0（V-413，非拆分） |
 
-累计 4,304 → 2,425（−44%），2,259 行在八个 role 里。**本版起停止继续拆分。**
+十二个 role 合计 2,994 行，Session 2,623 行。**本版起停止继续拆分。**
 
 > **1.16.0（V-407 / ADR-0081）**：新增第九个 role `Session/Debug.rakumod`（1 个方法），
 > 作为 `debug` 命令的入口。它**不是** Session 拆分 —— Session 一行没搬走（2,425 → 2,598，
@@ -4329,6 +4330,13 @@ provides 不变（55），ADR 计数 69 → 70。
 > Session 只多了 `use` / `does` 与命令表一行；搜索实现落在 `Rakuish::Search`
 > 与 `Rakuish::Search::Panel` 两个独立模块，走功能包 `rak` 的门（默认关）。
 > 按 §3.91.2 第 ② 条走了 ADR-0087 + §3.119 + `t/119` 守卫。
+>
+> **1.23.0（V-413 / ADR-0088）**：新增第十二个 role `Session/Sync.rakumod`
+> （292 行 / 11 个方法），作为 `sync` 命令的控制面入口：解析子命令与选项、
+> 按配置打开本地 store、调用 `Rakuish::Sync::Journal` / `Merge` / `Snapshot` /
+> `Relay` 完成 push / pull / snapshot / compact。它**不**改求值核心与渲染段，
+> 同步算法仍在 `Rakuish::Sync::*` 模块里；走功能包 `sync` 的门（默认关）。
+> 按 §3.91.2 第 ② 条走了 ADR-0088 + §3.120 + `t/120` 守卫。
 
 ### 3.91.2 再拆的四条判据（同时满足才动）
 
@@ -4369,8 +4377,8 @@ provides 不变（55），ADR 计数 69 → 70。
 
 ### 3.91.5 结构不变量
 
-- `t/95-split-freeze.t`（结构守卫）：十一个 role 文件就是这十一个（名字与顺序，`Debug` 由
-  ADR-0081、`GrammarDebug` 由 ADR-0082、`Search` 由 ADR-0087 引入）、Session 的 `does` 列表长度、求值核心五个方法留在 Session 且不在任何 role、
+- `t/95-split-freeze.t`（结构守卫）：十二个 role 文件就是这十二个（名字与顺序，`Debug` 由
+  ADR-0081、`GrammarDebug` 由 ADR-0082、`Search` 由 ADR-0087、`Sync` 由 ADR-0088 引入）、Session 的 `does` 列表长度、求值核心五个方法留在 Session 且不在任何 role、
   `render` 同理、role 不读会话私有状态（排除注释与 `$!.message`；`Commands` 的三个自有属性例外）、
   role 自带 `use`、规模上下界（2,200 < 行数 < 2,650）、ADR-0071 与本章节存在。
 - 既有 `t/84`–`t/94` 的守卫全部保留：新增 role 文件会让 `t/95` 与 ADR 计数同时红。
@@ -4385,6 +4393,10 @@ provides 不变（55），ADR 计数 69 → 70。
 - 1.22.0 的第十一个 role `Search`：119 行 / 2 个方法（`!cmd-rak` 与查询前缀解析），
   自带 `use`、零会话私有状态读取、有专属测试 `t/119`；搜索与小窗在
   `Rakuish::Search` / `Rakuish::Search::Panel`，role 只做命令入口，同样不改变
+  Session 的搬移边界。
+- 1.23.0 的第十二个 role `Sync`：292 行 / 11 个方法（1 个命令入口 + 10 个
+  子命令 / 配置辅助），自带 `use`、零会话私有状态读取、有专属测试 `t/120`；
+  同步算法与存储仍在 `Rakuish::Sync::*`，role 只做控制面，同样不改变
   Session 的搬移边界。
 
 ### 3.91.6 本版不做
@@ -5360,7 +5372,38 @@ V-279（已按本节改写），这里记录设计与边界：
   其余作为新查询。非终端或窗口小于 40×8 时退化为普通输出（`path:line:text`）。
 - **命令**：`rak [--files|-f] [--text|-t] [查询]`，`f:` 前缀 = 文件名模糊，
   `r:` 前缀 = 正则文本搜索；空查询（非交互）返回 `code=2` 与用法。
-- 测试：`t/119-rak-search.t`（48 条）。
+- **引擎覆盖**（1.23.0）：`RAKUISH_RAK_ENGINE=builtin|rak|App::Rak` 跳过探测，
+  固定使用指定层；测试据此固定内置层，不受机器上是否装了 `rak` 影响。
+- 测试：`t/119-rak-search.t`（49 条）。
+
+## 3.120 同步命令面（V-413，1.23.0，ADR-0088）
+
+**V-413**：`sync` 是 §3.117 同步层的**控制面**，只做本地存储与中继的运维，
+不定义第二套同步算法：
+
+- **子命令**：`status` / `init ORIGIN` / `push` / `pull` / `snapshot` / `compact`；
+  缺省子命令是 `status`。`sync --help` 恒可用，不要求 `DB::SQLite`。
+- **配置键**：`sync.db`（本地 SQLite 路径，缺省 `<cwd>/.rakuish-sync.db`）、
+  `sync.origin`（设备名）、`sync.relay`（中继基 URL）。命令行
+  `--db` / `--relay` / `--from` / `--table` / `--out` / `--upto` 覆盖配置；
+  `sync init` 把 origin / db / relay 写回配置。
+- **本地库**：每次子命令按配置临时打开 `Rakuish::Sync::Store`，`LEAVE` 关闭；
+  `DB::SQLite` 缺失时返回 `code=1` 与安装提示（不进程崩溃）。
+- **push**：取 `Journal.pending`（未 `applied` 的本地 op），整批推给中继，
+  成功后 `mark-applied` 到本批最大 `seq`；空批次不联网。
+- **pull**：枚举中继 `origins`，跳过本地 origin（`--from` 可限定单个），
+  按 `_peer_cursor` 的 `last_seq` 增量拉取，交 `Merge.apply` 合并，
+  成功后推进该 peer 游标；重复拉取幂等。
+- **snapshot**：`Snapshot.capture` 采集业务状态 + 字段 HLC + 删除寄存器 + 游标；
+  `--out FILE` 经 `Sys.write` 落 JSON（不绕过 `Sys`），否则只打印摘要。
+- **compact**：先 `capture`（缺省 `last-pushed-seq`，`--upto` 可指定），
+  `put-snapshot` 上传后调用中继 `compact` 截断 `seq <= snapshot_seq`。
+- **边界**：不新增业务写入口（写入仍走 `Journal`），不建租约 / fence，
+  不做冲突裁决；命令本身不进 `Out[n]` / history / cell（`!mark-recorded`）。
+  防误用：`init` 不会把已绑定其他 origin 的库改绑。
+- **功能门**：`sync` 功能包默认关闭（依赖 `DB::SQLite`），三入口
+  （配置 `features` / `enable` / 启动 `--enable=`）与其他功能包一致。
+- 测试：`t/120-sync-command.t`（34 条；缺 `DB::SQLite` 时端到端整组 skip）。
 
 ## 4. Sys API（V-20x）
 

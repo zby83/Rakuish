@@ -12,6 +12,10 @@ use Rakuish::REPL::Session;
 # 三层引擎（App::Rak 模块 → PATH 上的 rak → 内置）里，本机只保证内置层可用；
 # 因此这里把内置层的每个函数都单独测一遍，再用 Session 走一次完整命令路径。
 # 外部引擎只断言「探测结果落在三选一里」，不假设装了 App::Rak。
+#
+# 外部引擎的大小写与跳过规则与本项目内置层不同（机器上若装了 `rak`，
+# 命中行和 node_modules 都会变），所以命令路径固定用内置层。
+%*ENV<RAKUISH_RAK_ENGINE> = 'builtin';
 
 my $base = $*TMPDIR.IO.add("rakuish-rak-{$*PID}");
 $base.mkdir unless $base.d;
@@ -73,6 +77,7 @@ is find-files($base, 'zzzzz').elems, 0, '无匹配时为空';
 
 # ── 4. 引擎探测 ───────────────────────────────────────────────────
 ok detect-engine() (elem) <App::Rak rak builtin>, '引擎探测结果落在三选一';
+is detect-engine(), 'builtin', 'RAKUISH_RAK_ENGINE 可强制内置层';
 
 # ── 5. 小窗（离屏渲染）───────────────────────────────────────────
 my @rows;
