@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.20.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.21.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -5303,6 +5303,31 @@ V-279（已按本节改写），这里记录设计与边界：
   `X::Rakuish::Sync` 的 `kind` 区分 `clock` / `store` / `journal` / `merge` / `relay`。
 - 测试：`t/114-sync-store.t`（81 条）、`t/115-sync-merge.t`（32 条）、
   `t/116-relay.t`（64 条）、`t/117-sync-e2e.t`（34 条），缺 `DB::SQLite` 时整组 skip。
+
+## 3.118 可插拔功能层（V-411，1.21.0，ADR-0086）
+
+**V-411**：功能按「纯数据注册表 + 三入口 + 懒加载」组织，启动只加载核心，
+重功能按需打开：
+
+- **注册表是纯数据**：`Rakuish::Feature` 的 `FEATURES` 常量声明每个功能包的
+  `commands` / `module` / `deps` / `default` / `since` / `summary`，加载注册表
+  本身不碰任何可选依赖（`t/52` 的裸加载约束照旧）。
+- **默认策略**：增强类默认开（`chart` / `debug-tui` / `grammar-debug`），
+  重功能默认关（`sync` / `rak`）。
+- **三入口合并到同一份状态**：内置 default < `~/.rakuish-config.json` 的
+  `features` 段 < 环境变量 `RAKUISH_FEATURES`（`+name` 开、`-name` 关，
+  逗号 / 空白 / 分号分隔）。`rakuish --enable=a,b` / `--disable=c` 折叠成该
+  环境变量，因此命令行优先级最高；`rakuish --features` 打印状态后退出。
+- **REPL 命令**：`features` 列出状态（当前值 / 默认值），
+  `enable NAME[,NAME...]` 立即 `require` 模块并写回配置，
+  `disable NAME[,NAME...]` 立即隐藏命令（不卸载已加载模块）。
+- **命令始终在表里，关闭时明确拒绝**：`SESSION-COMMANDS` 的表项可带
+  `feature` 字段；功能关闭时返回 `Result(:!ok, :code(2), :op<feature>)` 并提示
+  `enable NAME`，**不静默落回 Raku** —— 否则 `gprof` / `chart` 会被当成
+  代码求值，报一句与真实原因无关的错。Shell 侧同理（`SHELL-FEATURES`）。
+- **本地插件不并入**：`config set plugins on` 的既有语义保持不变，
+  插件仍由 `PluginManager` 管理。
+- 测试：`t/118-features.t`（43 条）。
 
 ## 4. Sys API（V-20x）
 

@@ -354,6 +354,7 @@ submethod TWEAK() {
     $!shell.commands = $!commands;
     $!plugins = PluginManager.new unless $!plugins.defined;
     self!load-config;
+    self!apply-features;
     bind-session($!sys);
     self!init-snapshot;
 }
@@ -1639,9 +1640,12 @@ my constant SESSION-COMMANDS = (
     %( name => 'tb',       mode => 'exact',     arg => 'raw',   m => 'cmd-tb',
        alias => <backtrace> ),
     %( name => 'debug',    mode => 'argv',      arg => 'raw',   m => 'cmd-debug' ),
-    %( name => 'gprof',    mode => 'argv',      arg => 'raw',   m => 'cmd-gprof' ),
-    %( name => 'gdebug',   mode => 'argv',      arg => 'raw',   m => 'cmd-gdebug' ),
-    %( name => 'rxdebug',  mode => 'argv',      arg => 'raw',   m => 'cmd-rxdebug' ),
+    %( name => 'gprof',    mode => 'argv',      arg => 'raw',   m => 'cmd-gprof',
+       feature => 'grammar-debug' ),
+    %( name => 'gdebug',   mode => 'argv',      arg => 'raw',   m => 'cmd-gdebug',
+       feature => 'grammar-debug' ),
+    %( name => 'rxdebug',  mode => 'argv',      arg => 'raw',   m => 'cmd-rxdebug',
+       feature => 'grammar-debug' ),
     %( name => 'errors',   mode => 'argv',      arg => 'trim',  m => 'cmd-errors' ),
     %( name => 'log',      mode => 'argv',      arg => 'raw',   m => 'cmd-log' ),
     %( name => 'audit',    mode => 'argv',      arg => 'raw',   m => 'cmd-audit' ),
@@ -1662,6 +1666,9 @@ my constant SESSION-COMMANDS = (
     %( name => 'alias',    mode => 'argv',      arg => 'raw',   m => 'cmd-alias' ),
     %( name => 'unalias',  mode => 'only-argv', arg => 'raw',   m => 'cmd-unalias' ),
     %( name => 'config',   mode => 'argv',      arg => 'raw',   m => 'cmd-config' ),
+    %( name => 'features', mode => 'exact',     arg => 'none',  m => 'cmd-features' ),
+    %( name => 'enable',   mode => 'argv',      arg => 'raw',   m => 'cmd-enable' ),
+    %( name => 'disable',  mode => 'argv',      arg => 'raw',   m => 'cmd-disable' ),
     %( name => 'hook',     mode => 'argv',      arg => 'raw',   m => 'cmd-hook' ),
     %( name => 'explore',  mode => 'argv',      arg => 'raw',   m => 'cmd-explore' ),
     %( name => 'py',       mode => 'argv',      arg => 'trim',  m => 'cmd-py' ),
@@ -1681,6 +1688,13 @@ method !dispatch-command(Str $t) {
         $hit = so %c<alias>.list.first({ $head eq $_ })
             if !$hit && %c<alias>;
         next unless $hit;
+
+        # 1.21.0 / ADR-0086：功能包关闭时命令不进求值，也不落回 Raku。
+        my Str $feat = (%c<feature> // '').Str;
+        if $feat.chars && !self.feature-on($feat) {
+            return Result.new(:!ok, :code(2), :op<feature>,
+                :err("功能 {$feat} 未启用: {$name}（用 enable {$feat} 打开）"));
+        }
 
         my Str $m = %c<m>;
         given %c<arg> {

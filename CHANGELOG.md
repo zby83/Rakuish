@@ -12,6 +12,51 @@
 > 只保留 `git tag` 与 `git log`，不在此重复誊写——它们由 0.123.0 之前的
 > `docs/AUDIT-FIXES-*.md` 与 `docs/ROADMAP-2026-11-11.md` 覆盖。
 
+## 1.21.0 — 2026-12-09
+
+功能层从「固定在命令表里」变成**可插拔的功能包**：注册表是纯数据，启动只加载
+核心，配置 / 环境变量 / 命令行 / REPL 四个入口写到同一份状态；关闭的功能明确
+拒绝，不静默落回 Raku。（V-411 / [ADR-0086](docs/ADR-0086-pluggable-features.md)）
+
+### 新增
+
+- `Rakuish::Feature`：纯数据注册表 + 状态合并 + CLI flag 解析。功能包
+  `chart` / `debug-tui` / `grammar-debug` / `sync` / `rak`，各自声明命令、
+  可选模块、可选依赖、默认值、引入版本与摘要；`FEATURES` 只声明元数据，
+  加载注册表不 `require` 任何可选依赖。导出 `feature-names` / `feature-spec` /
+  `feature-defaults` / `resolve-features` / `feature-flag-argv` /
+  `flag-env-tokens` / `feature-report`。
+- REPL 命令 `features`（列表：当前值 / 默认值 / 命令 / 摘要）、
+  `enable NAME[,NAME...]`（先 `require` 模块，成功才写回
+  `~/.rakuish-config.json`，失败回滚）、`disable NAME[,NAME...]`
+  （只改状态与配置，不卸载已加载模块）。
+- 启动参数 `--enable=a,b` / `--disable=c` / `--features`；前两者折叠成
+  `RAKUISH_FEATURES` 环境变量，与配置入口共用同一条优先级链。
+
+### 变更
+
+- 默认策略：增强类默认开（`chart` / `debug-tui` / `grammar-debug`），
+  重功能默认关（`sync` / `rak`）。
+- `gprof` / `gdebug` / `rxdebug` 的表项带 `feature => 'grammar-debug'`；
+  功能关闭时返回 `code=2` / `op=feature` 并提示 `enable grammar-debug`，
+  不再被当成 Raku 代码求值。Shell 的 `chart` 同理（`SHELL-FEATURES`）。
+- 命令表 29 → 32（`features` / `enable` / `disable` 插在 `config` 之后）；
+  `enable` / `disable` 用 `mode => 'argv'`，裸写与带参都能命中。
+- `META6.json` provides 85 → 86（新增 `Rakuish::Feature`）。
+- 本地插件（`config set plugins on`）不并入功能包，既有语义不变。
+
+### 文档
+
+- `SPEC.md` 新增 §3.118 / V-411；新增 `docs/ADR-0086-pluggable-features.md`；
+  README 增加「可插拔功能」一节，ADR 计数 85 → 86。
+
+### 测试
+
+- 新增 `t/118-features.t`（43 条）：注册表与默认值、三入口优先级、CLI flag
+  折叠、`features` 输出、关闭后命令被拦截、`enable` 写回配置、`disable chart`
+  拦截、未知功能与裸 `enable` 用法错误、环境变量入口。
+- `t/91` 命令表项数与顺序同步到 32 项。
+
 ## 1.20.0 — 2026-12-09
 
 里程碑 2：**极简 HTTP 中继 + 快照压缩**。中继只按 origin 追加不可变 oplog 段，

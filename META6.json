@@ -1,6 +1,6 @@
 {
   "name": "Rakuish",
-  "version": "1.20.0",
+  "version": "1.21.0",
   "api": "3",
   "raku": ">=2025.12",
   "auth": "zef:skyter10086",
@@ -31,6 +31,7 @@
     "Rakuish::Eval::Protocol": "lib/Rakuish/Eval/Protocol.rakumod",
     "Rakuish::Eval::Proxy": "lib/Rakuish/Eval/Proxy.rakumod",
     "Rakuish::Eval::Server": "lib/Rakuish/Eval/Server.rakumod",
+    "Rakuish::Feature": "lib/Rakuish/Feature.rakumod",
     "Rakuish::Script": "lib/Rakuish/Script.rakumod",
     "Rakuish::Snapshot": "lib/Rakuish/Snapshot.rakumod",
     "Rakuish::Store": "lib/Rakuish/Store.rakumod",

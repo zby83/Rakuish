@@ -1,10 +1,10 @@
-# ADR 决策索引（1.20.0）
+# ADR 决策索引（1.21.0）
 
-> **本文件是仓库内 85 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
+> **本文件是仓库内 86 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
 > 逐条理由看各 ADR 原文。资料库另有一篇《Rakuish 0.80.0 状态与决策索引》，
 > 它是外部分析文档，**不作为仓库真值源**。
 >
-> 更新：2026-12-09 · 版本：1.20.0 · 条目数：85
+> 更新：2026-12-09 · 版本：1.21.0 · 条目数：86
 
 ## 1. 决策总表
 
@@ -97,6 +97,7 @@
 | [0083](ADR-0083-anolis-tui.md) | debug 的 Anolis 分屏 TUI | 1.18.0 | 已实施 | Anolis 1.1.0 实测是终端模拟器库（`Screen` / `Cell` 网格），没有 widget / 布局层；因此 Tui 用它的网格模型、自己排版与 ANSI 绘制（左源码 / 右断点·栈·变量 / 底部输出与 `(dbg)`）。只实现同一个 `Debug::Frontend` role，Session 状态机与命令解释不改；`render-stop` 的视图模型新增 `script/breakpoints/frames/locals`，Plain 忽略、Tui 消费，`locals` 不额外请求协议。Anolis 仍为可选运行时依赖，缺包 / 非控制台 / 终端小于 60×14 自动降级 Plain 并提示 `zef install Anolis`。测试断言 `screen-text` 文本网格，不做 ANSI 快照。守卫 `t/112` 场景 4。 |
 | [0084](ADR-0084-local-first-sync.md) | 本地优先同步层（HLC + 字段级 LWW） | 1.19.0 | 已实施（里程碑 1；中继见 ADR-0085） | 权威数据只在各设备本地 SQLite，中继只存不可变 oplog 段；每个 origin 只由自己的设备追加，因此天然单写者、纯 append，不需要租约 / fence。字段是 LWW 寄存器（`_field_hlc`），删除也是寄存器（`_row_del`），`_deleted` 由「墓碑 vs 各字段 HLC」物化，晚于墓碑的字段编辑使行复活；比较规则 `hlc > reg.hlc OR (hlc = reg.hlc AND origin > reg.origin)` 在生成端与 apply 端逐字一致。`_applied(origin, seq)` 保幂等，整批失败连带回滚；HLC 定宽 18 字符、字符串序即全序；`seq` 连续无空洞，业务写与 oplog 同事务。新增 `Clock` / `Store` / `Journal` / `Merge` 四模块与 `X::Rakuish::Sync`；`DB::SQLite` 仍为运行时可选依赖。不做租约 / 409 裁决 / 人工裁决；`Relay` 与压缩留里程碑 2。守卫 `t/114` 81 条 + `t/115` 32 条。 |
 | [0085](ADR-0085-sync-relay-snapshot.md) | 同步中继与快照压缩（里程碑 2） | 1.20.0 | 已实施 | 中继是**无状态哑管道**：每个 origin 只由自己的设备追加，`seq` 从 1 连续，整批校验后落盘、重放忽略；只存不可变 op 段，不存业务状态、不租约、不裁决。本地文件布局 `meta/<hex>.json` + `log/<hex>.jsonl` + `snapshots/<hex>.json`，`<hex>` 为 origin UTF-8 字节十六进制；读取时 meta 与日志末行 `seq` 对账取最大。快照 = 全量业务状态 + 字段 HLC + 删除寄存器 + 各 origin 游标，恢复时折成 pseudo-op 交给 `Merge.apply` 并抬高 `_peer_cursor`，新设备直接走「快照 + 增量」。压缩必须先传快照，再截断 `seq <= upto`，`last_seq` 不变、`compacted_through` 单调；本地 oplog 不裁剪以保 `integrity`。协议仅 `POST/GET /log/{origin}`、`GET /origins`、`POST/GET /snapshot/{origin}`、`POST /compact/{origin}`；origin 支持 Unicode 百分号编码；无鉴权、单线程 accept，`stop` 置标志后自连唤醒。守卫 `t/116` 64 条 + `t/117` 34 条。 |
+| [0086](ADR-0086-pluggable-features.md) | 可插拔功能层（注册表 + 三入口 + 懒加载） | 1.21.0 | 已实施 | 功能 = 纯数据注册表项（名字 / 命令 / 模块 / 依赖 / 默认 / 摘要），加载注册表不碰可选依赖；状态按「内置默认 < 配置 `features` 段 < `RAKUISH_FEATURES`」合并，CLI 的 `--enable` / `--disable` 只折叠成环境变量，`--features` 打印后退出。默认「增强开（chart / debug-tui / grammar-debug）、重功能关（sync / rak）」。REPL 的 `features` / `enable` / `disable` 是唯一改写配置的入口：`enable` 先 `require` 再落盘，失败回滚；`disable` 不卸载模块。命令始终留在表里，表项带 `feature`，关闭时返回 `code=2` / `op=feature` 并提示 `enable NAME`，**不静默落回 Raku**。本地插件（`config set plugins on`）不并入。守卫 `t/118` 43 条，命令表 29 → 32。 |
 
 ## 2. 决策演变链
 

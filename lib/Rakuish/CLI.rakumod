@@ -22,6 +22,7 @@ use Rakuish::Sys::Console;
 use Rakuish::Sys::Term;
 use Rakuish::Data::Pager;
 use Rakuish::Audit;
+use Rakuish::Feature;
 
 
 # 0.106.1：入口按模式**懒加载**。原来这些 `use` 在编译期就会把行编辑器、
@@ -64,7 +65,7 @@ sub arm-linger-guard(--> Nil) {
     Nil
 }
 
-my constant FALLBACK_VERSION = '1.20.0';   # 与 META6.json 同步（t/51 守护）
+my constant FALLBACK_VERSION = '1.21.0';   # 与 META6.json 同步（t/51 守护）
 
 # 0.80.0：**默认开启**的统一审计。落盘路径按
 #   RAKUISH_AUDIT 环境变量 → $*HOME/.rakuish/audit.jsonl → 纯内存（都不可用时）
@@ -145,6 +146,9 @@ sub help-text(--> Str) {
       rakuish run foo.raku [args...] 跑 Raku 脚本（已预加载 DSL；use v6 / =finish / MAIN 都可用）
       rakuish -r foo.raku [args...] 同上（-r 是 run 的别名）
       rakuish foo.raku [args...]    同上（run / -r 可省略）
+      rakuish --features            列出功能包与开关状态
+      rakuish --enable=a,b          启动时启用功能包（可重复；REPL 里也能 enable a）
+      rakuish --disable=c           启动时禁用功能包（REPL 里也能 disable c）
       rakuish --help / --version    本说明 / 版本号
 
     输入（只有两类）
@@ -353,7 +357,19 @@ sub run-script(@rest --> Nil) {
 }
 
 our sub run(--> Nil) {
-    my @a = @*ARGS;
+    # 1.21.0 / ADR-0086：先消费前导功能选项，再按首参分流（bin 已剥过一遍，
+    # 这里留同一套逻辑，供进程内直接调 CLI.run 的调用方使用）。
+    my %ff = feature-flag-argv(@*ARGS);
+    my @a = %ff<rest>.List;
+    if %ff<show> {
+        say feature-report();
+        exit 0;
+    }
+    my Str $ftokens = flag-env-tokens(%ff);
+    if $ftokens.chars {
+        my Str $old = (%*ENV<RAKUISH_FEATURES> // '').Str;
+        %*ENV<RAKUISH_FEATURES> = ($old, $ftokens).grep(*.chars).join(',');
+    }
 
 if @a.elems {
     given @a[0] {

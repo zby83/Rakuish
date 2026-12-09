@@ -23,6 +23,8 @@ has Rakuish::Sys $.sys is required;
 # 0.132.0 / §4.6：会话 CommandRegistry（插件 / 用户命令）。由 Session 注入，
 # 只用于让 `help` 列表把注册表里的额外命令也列出来；Shell 不执行它们。
 has $.commands is rw;
+# 1.21.0 / ADR-0086：功能包状态（name => Bool），由 Session 注入。
+has %.features is rw;
 # 0.74.0 / ADR-0011：结果着色开关，由 Session 按入口的颜色能力注入。
 has Bool $.color is rw = False;
 # 0.87.0：同 Session.tty —— 引擎里 `$*OUT` 是管道，必须由入口告知。
@@ -67,7 +69,7 @@ my constant COMMAND-GROUPS = %(
     session => <
         history set alias unalias config hook explore perf hint plugin log audit describe
         who whos rerun source run cells paste store tb debug backtrace errors recall
-        gprof gdebug rxdebug
+        gprof gdebug rxdebug features enable disable
     >,
     # 只有 Raku 侧 API、没有同名文本命令的名字；列进 help 供发现
     # 0.97.3：补登记后来新增、此前只在 DSL 里导出导致 help 查不到 / Tab 补不出
@@ -82,6 +84,9 @@ my constant COMMANDS = (|COMMAND-GROUPS<shell>, |COMMAND-GROUPS<session>, |COMMA
 
 # 真正由 Shell 分发的命令；COMMANDS 还包含会话级与仅 Raku API 的名字。
 my constant SHELL-COMMANDS = COMMAND-GROUPS<shell>;
+
+# 1.21.0 / ADR-0086：Shell 薄层里受功能包控制的命令（chart -> chart 包）。
+my constant SHELL-FEATURES = %( chart => 'chart' );
 
 # 0.75.0 / ADR-0012 §2：命令选项的结构化清单（Tab 补全用）。
 # usage() 只是人读文本，解析它反推 flag 太脆弱，所以这里单独留一份。
@@ -883,6 +888,9 @@ method usage(Str $cmd --> Str) {
         when 'alias' { "用法: alias [name=command]\n  查看或设置会话别名（写入 ~/.rakuish-config.json）" }
         when 'unalias' { "用法: unalias name\n  删除别名" }
         when 'config' { "用法: config [get KEY|set KEY VALUE|unset KEY]\n  查看/修改会话配置" }
+        when 'features' { "用法: features\n  列出功能包及其开关状态（on/off），* 表示与内置默认不同" }
+        when 'enable' { "用法: enable NAME[,NAME...]\n  启用功能包并立即加载（写入 ~/.rakuish-config.json 的 features 段）" }
+        when 'disable' { "用法: disable NAME[,NAME...]\n  停用功能包并隐藏其命令（不卸载已加载的模块）" }
         when 'hook' { "用法: hook [add EVENT CODE|clear EVENT|run EVENT]\n  管理启动等事件 hook（写入配置）" }
         when 'explore' { "用法: explore [路径]\n  分页查看上一格 Table，或从 JSON/CSV/目录加载" }
         when 'set' { "用法: set [-e|+e] | set -o NAME | set +o NAME | set -o\n  errexit（同 -e）· histexpand · noglob · noexpand · xtrace\n  不带参数或 -o 单独出现时列出全部选项" }
@@ -2106,6 +2114,12 @@ method handle(Str $line --> Result) {
     # 只处理真正实现的 Shell 命令；其余（write/append/exec/...）是 Raku API，
     # 保留 help/补全条目，但执行时交回 Raku。
     return Nil unless $cmd (elem) SHELL-COMMANDS;
+
+    # 1.21.0 / ADR-0086：功能包关闭时给出明确提示，不静默交回 Raku。
+    my Str $feat = (SHELL-FEATURES{$cmd} // '').Str;
+    if $feat.chars && !(%.features{$feat} // True).Bool {
+        return self!err('feature', "功能 {$feat} 未启用: {$cmd}（用 enable {$feat} 打开）");
+    }
 
     if @args.grep({ $_ eq '|' || $_ eq '>' || $_ eq '>>' || $_ eq '<' }).elems {
         return self!err('shell', '不支持管道/重定向；用 ! 交给外部 argv 程序');

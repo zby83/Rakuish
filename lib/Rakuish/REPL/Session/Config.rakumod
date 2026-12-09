@@ -14,11 +14,17 @@ unit role Rakuish::REPL::Session::Config;
 use Rakuish::Result;
 use JSON::Fast;
 use Rakuish::REPL::Shell;
+use Rakuish::Feature;
+use Rakuish::Data::Table;
 
 # ── 本组自有的状态 ────────────────────────────────────────────────────
 # `%.config` 在搬走前只被这一组方法引用（脚本统计：移内 18 次 / 移外 0 次），
 # 所以整组搬走不牵动求值核心。其余四个是 `set -o` 的开关，同样只属于这一组。
 # ── 配置 / alias ─────────────────────────────────────────────────────
+# 1.21.0 / ADR-0086：功能包开关的当前状态（name => Bool），由 !apply-features
+# 合并「默认值 + 配置 features 段 + RAKUISH_FEATURES」得到；Shell 也读同一份。
+has %.features is rw;
+
 method config-path(--> IO::Path) {
     my $env = %*ENV<RAKUISH_CONFIG>;
     return IO::Path.new($env) if $env.defined && $env.chars;
@@ -40,6 +46,130 @@ method !save-config(--> Nil) {
     my $p = self.config-path;
     try { $p.parent.mkdir unless $p.parent.d; $p.spurt(to-json(%.config, :pretty)); }
     Nil
+}
+
+# ── 功能包开关（1.21.0 / ADR-0086）───────────────────────────────────
+# 内建功能的可插拔层：启动只读注册表，模块在 enable / 首条命令时才 require。
+# 优先级：内置 default < 配置 features < RAKUISH_FEATURES（CLI 折进来的也在这里）。
+
+method feature-on(Str $name --> Bool) {
+    %.features{$name} // True;
+}
+
+
+method !apply-features(--> Nil) {
+    %.features = resolve-features(
+        %.config,
+        env => (%*ENV<RAKUISH_FEATURES> // '').Str,
+    );
+    $.shell.features = %.features if $.shell.defined;
+    Nil
+}
+
+
+method !persist-feature(Str $name, Bool $on --> Nil) {
+    %.config<features> = %() unless %.config<features> ~~ Hash;
+    %.config<features>{$name} = $on;
+    self!save-config;
+    Nil
+}
+
+
+method !cmd-features(--> Result) {
+    my @rows;
+    for feature-names() -> $n {
+        my %spec = feature-spec($n);
+        my Bool $def = %spec<default>.Bool;
+        my Bool $now = self.feature-on($n);
+        @rows.push: %(
+            name     => $n,
+            state    => $now ?? 'on' !! 'off',
+            default  => $def ?? 'on' !! 'off',
+            commands => (%spec<commands> // ()).List.join(' '),
+            summary  => (%spec<summary> // '').Str,
+        );
+    }
+    my $t = Rakuish::Data::Table.from-rows(@rows);
+    Result.new(:ok, :op<features>, :value($t), :out($t.to-text));
+}
+
+
+method !cmd-enable(Str $raw --> Result) {
+    my @names = $raw.trim.subst(/^ 'enable' \s*/, '').split(/<[\s,]>+/).grep(*.chars).List;
+    return Result.new(:!ok, :code(2), :op<enable>,
+        :err('用法: enable NAME[,NAME...]（用 features 查看可用功能）')) unless @names;
+
+    my @out;
+    my @err;
+    for @names -> $n {
+        unless feature-spec($n).elems {
+            @err.push: "未知功能: {$n}（可用: {feature-names().join(', ')}）";
+            next;
+        }
+        if self.feature-on($n) {
+            @out.push: "{$n} 已是 on";
+            next;
+        }
+        my Str $mod = (feature-spec($n)<module> // '').Str;
+        if $mod.chars {
+            my Bool $ok = True;
+            my Str $why = '';
+            {
+                require ::($mod);
+                CATCH { default { $ok = False; $why = .message } }
+            }
+            unless $ok {
+                @err.push: "{$n}: 模块 {$mod} 加载失败（{$why}）";
+                next;
+            }
+        }
+        %.features{$n} = True;
+        self!persist-feature($n, True);
+        @out.push: "{$n} on";
+    }
+    $.shell.features = %.features if $.shell.defined;
+
+    Result.new(
+        :ok(!@err),
+        :code(@err ?? 1 !! 0),
+        :op<enable>,
+        :value(@names),
+        :out(@out.join("\n")),
+        :err(@err.join("\n")),
+    );
+}
+
+
+method !cmd-disable(Str $raw --> Result) {
+    my @names = $raw.trim.subst(/^ 'disable' \s*/, '').split(/<[\s,]>+/).grep(*.chars).List;
+    return Result.new(:!ok, :code(2), :op<disable>,
+        :err('用法: disable NAME[,NAME...]（用 features 查看可用功能）')) unless @names;
+
+    my @out;
+    my @err;
+    for @names -> $n {
+        unless feature-spec($n).elems {
+            @err.push: "未知功能: {$n}（可用: {feature-names().join(', ')}）";
+            next;
+        }
+        unless self.feature-on($n) {
+            @out.push: "{$n} 已是 off";
+            next;
+        }
+        %.features{$n} = False;
+        self!persist-feature($n, False);
+        @out.push: "{$n} off";
+    }
+    $.shell.features = %.features if $.shell.defined;
+
+    Result.new(
+        :ok(!@err),
+        :code(@err ?? 1 !! 0),
+        :op<disable>,
+        :value(@names),
+        :out(@out.join("\n")),
+        :err(@err.join("\n")),
+    );
 }
 
 # ── set -o 选项（0.90.0 / ADR-0025）──────────────────────────────────
