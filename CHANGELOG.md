@@ -12,6 +12,43 @@
 > 只保留 `git tag` 与 `git log`，不在此重复誊写——它们由 0.123.0 之前的
 > `docs/AUDIT-FIXES-*.md` 与 `docs/ROADMAP-2026-11-11.md` 覆盖。
 
+## 1.20.0 — 2026-12-09
+
+里程碑 2：**极简 HTTP 中继 + 快照压缩**。中继只按 origin 追加不可变 oplog 段，
+不存业务状态、不租约、不裁决；压缩先传快照再截断旧段，新设备走「快照 + 增量」。
+（V-410 / [ADR-0085](docs/ADR-0085-sync-relay-snapshot.md) / 设计稿
+[`docs/DESIGN-SYNC.md`](docs/DESIGN-SYNC.md) §13）
+
+### 新增
+
+- `Rakuish::Sync::Relay`：哑中继的 HTTP 客户端。`push` / `pull` / `origins` /
+  `put-snapshot` / `get-snapshot` / `compact`；origin 按 UTF-8 百分号编码，
+  非 2xx 归一为 `X::Rakuish::Sync`（`kind<relay>`），无快照的 404 返回 `Nil`。
+- `Rakuish::Sync::Relay::Server`：本地文件中继。每 origin 一段
+  `log/<hex>.jsonl`，`meta/<hex>.json` 记录 `last_seq` / `compacted_through`，
+  读取时与日志末行 `seq` 对账；整批 append 先校验后落盘、重放忽略；
+  `start` 返回实际端口（支持 0 自动分配），`stop` 置标志后自连唤醒 accept。
+- `Rakuish::Sync::Snapshot`：全量业务状态 + 字段 HLC + 删除寄存器 + 各 origin
+  游标；`capture` 产出快照，`restore` 折成 pseudo-op 交给 `Merge.apply` 并抬高
+  `_peer_cursor`，用于新设备「快照 + 增量」。压缩只截断中继侧，本地 oplog 不裁剪。
+- `t/116-relay.t`（64 条：存储 / 协议 / HTTP 端到端 / 压缩）与
+  `t/117-sync-e2e.t`（34 条：两设备离线收敛 + 复活 + 快照接入新设备 + 压缩后增量）。
+
+### 变更
+
+- `META6.json` provides 82 → 85（新增 `Relay` / `Relay::Server` / `Snapshot`）。
+- `X::Rakuish::Sync` 的 `kind` 增加 `relay`。
+
+### 修复
+
+- `Merge` 物化在同一事务多字段共享 HLC 时按 `seq` 取最后一条，使本地写入与远端
+  合并得到相同的行级 `_seq`，收敛哈希不再因 tie-break 漂移。
+
+### 文档
+
+- 新增 `docs/ADR-0085-sync-relay-snapshot.md`；`ADR-INDEX` 84 → 85。
+- `DESIGN-SYNC.md` §13.2 / §13.8 / §13.9 标记里程碑 2 已完成。
+
 ## 1.19.0 — 2026-12-09
 
 本地优先同步层（里程碑 1）：**各设备本地 SQLite 是唯一权威**，HLC + 字段级 /

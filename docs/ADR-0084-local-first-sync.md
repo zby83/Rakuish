@@ -2,7 +2,7 @@
 
 - **日期**：2026-12-09
 - **对象**：`main` @ 1.19.0
-- **状态**：已实施（里程碑 1：`Clock` / `Store` / `Journal` / `Merge`；`Relay` 待实施）
+- **状态**：已实施（里程碑 1：`Clock` / `Store` / `Journal` / `Merge`；里程碑 2 的中继与快照压缩见 [ADR-0085](ADR-0085-sync-relay-snapshot.md)）
 - **输入**：`docs/DESIGN-SYNC.md` §13 的部署修订 —— 本地 SQLite、弱远端、不做中心化权威存储、必须自动字段合并
 - **完整设计**：[`DESIGN-SYNC.md`](DESIGN-SYNC.md) §13
 - **相关**：[ADR-0069](ADR-0069-rakuish-duckula-boundary.md)（关系代数归 Duckula）、
@@ -81,7 +81,7 @@ Rakuish::Sync::Merge      _field_hlc / _row_del / _applied + 字段级与删除 
 - **压缩是必做项**：弱机约束下 oplog 线性膨胀，每 origin 需定期生成快照并截断
   `seq <= snapshot_seq`；新设备走「快照 + 增量」而非从 `seq = 1` 重放。
 - **不做的事**：不实现 `Lease`、不带 fence 的 409 裁决、不做同主键人工裁决 ——
-  这些由 LWW 取代；不在本版实现 `Relay` 与压缩工具。
+  这些由 LWW 取代。`Relay` 与快照压缩作为里程碑 2 另行落地（ADR-0085）。
 
 ## 5. 验证
 
@@ -91,6 +91,8 @@ Rakuish::Sync::Merge      _field_hlc / _row_del / _applied + 字段级与删除 
   同 HLC 按 origin 字典序 tie-break、墓碑 / 复活、正逆序终态一致、
   批量 apply 原子性、与 `Journal` 互通且 integrity 无孤儿行。
 - 两组测试都在 `DB::SQLite` 缺失时整组 skip，不把可选依赖变成硬前提。
+- 里程碑 2 的端到端验收见 ADR-0085：`t/116-relay.t`（64 条，中继与快照/压缩）
+  与 `t/117-sync-e2e.t`（34 条，两设备收敛 + 快照接入 + 压缩后增量）。
 
 ## 6. 代价
 
@@ -98,4 +100,5 @@ Rakuish::Sync::Merge      _field_hlc / _row_del / _applied + 字段级与删除 
   绕过它就等于绕过同步事实。
 - LWW 只保证收敛，不保证业务语义正确：同字段并发编辑总有一方被覆盖，
   解释成本落在 `_conflict` 与 HLC / origin 上。
-- 中继与端到端双设备验收、压缩阈值与鉴权部署形态留到里程碑 2。
+- 中继不存业务状态、不做裁决，只按 origin 追加不可变日志；压缩阈值、鉴权与
+  部署形态留待后续讨论（里程碑 2 已完成 Relay 与快照压缩本身）。

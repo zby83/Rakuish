@@ -113,11 +113,18 @@ method !materialize(Str $tbl, Str $pk) {
 
     my %best;
     for @fields -> %r {
-        if !%best.elems || $!clock.compare(
-            %r<hlc>.Str, %best<hlc>.Str, %r<origin>.Str, %best<origin>.Str
-        ) > 0 {
+        if !%best.elems {
             %best = %r;
+            next;
         }
+        my Int $cmp = $!clock.compare(
+            %r<hlc>.Str, %best<hlc>.Str, %r<origin>.Str, %best<origin>.Str
+        );
+        # 同一事务内多个字段共享同一 HLC：用 seq 做确定性 tie-break，
+        # 与 Journal 把行级 _seq 记为最后一条 op 的口径保持一致，否则
+        # 本地写入与远端合并会得到不同的 _seq，破坏收敛哈希。
+        %best = %r if $cmp > 0
+            || ($cmp == 0 && %r<seq>.Int > %best<seq>.Int);
     }
 
     my Bool $has-field = %best.elems > 0;

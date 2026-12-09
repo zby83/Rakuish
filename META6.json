@@ -1,6 +1,6 @@
 {
   "name": "Rakuish",
-  "version": "1.19.0",
+  "version": "1.20.0",
   "api": "3",
   "raku": ">=2025.12",
   "auth": "zef:skyter10086",
@@ -37,6 +37,9 @@
     "Rakuish::Sync::Clock": "lib/Rakuish/Sync/Clock.rakumod",
     "Rakuish::Sync::Journal": "lib/Rakuish/Sync/Journal.rakumod",
     "Rakuish::Sync::Merge": "lib/Rakuish/Sync/Merge.rakumod",
+    "Rakuish::Sync::Relay": "lib/Rakuish/Sync/Relay.rakumod",
+    "Rakuish::Sync::Relay::Server": "lib/Rakuish/Sync/Relay/Server.rakumod",
+    "Rakuish::Sync::Snapshot": "lib/Rakuish/Sync/Snapshot.rakumod",
     "Rakuish::Sync::Store": "lib/Rakuish/Sync/Store.rakumod",
     "Rakuish::Data": "lib/Rakuish/Data.rakumod",
     "Rakuish::Data::CsvOptions": "lib/Rakuish/Data/CsvOptions.rakumod",

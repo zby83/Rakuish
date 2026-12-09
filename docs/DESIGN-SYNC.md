@@ -1,6 +1,7 @@
 # 本地优先双向同步设计（单写者锁模型）
 
-> 状态：设计稿（里程碑 1 已实施：`Clock` / `Store` / `Journal` / `Merge`；`Relay` 待实施）· 日期：2026-12-09 · 目标版本：1.19.0 起
+> 状态：设计稿（里程碑 1、2 已实施：`Clock` / `Store` / `Journal` / `Merge` /
+> `Relay` / `Relay::Server` / `Snapshot`）· 日期：2026-12-09 · 目标版本：1.19.0 起
 >
 > 本文定义一套引擎无关的本地优先（local-first）双向同步机制：本地用 SQLite
 > 承载可写副本，离线可完整读写；联网后通过「租约 + Fencing Token」的单写者
@@ -1286,7 +1287,9 @@ create table if not exists _applied (            -- 幂等基石
 | `Rakuish::Sync::Clock` | 已实现 | HLC 生成与比较 —— 直接复用 |
 | `Rakuish::Sync::Journal` | 已实现 | 字段级 oplog —— 正是 LWW 的输入 |
 | `Rakuish::Sync::Merge` | 已实现（1.19.0） | 字段 / 删除寄存器 + 物化 `_deleted` |
-| `Rakuish::Sync::Relay` | 待新增 | 极简 HTTP 客户端（append / read / origins / snapshot） |
+| `Rakuish::Sync::Relay` | 已实现（1.20.0） | 极简 HTTP 客户端（append / read / origins / snapshot / compact） |
+| `Rakuish::Sync::Relay::Server` | 已实现（1.20.0） | 本地文件中继：每 origin 一段 jsonl + meta 对账 + 快照文件 |
+| `Rakuish::Sync::Snapshot` | 已实现（1.20.0） | 全量业务状态 + 字段 HLC + 游标；新设备快照恢复 |
 | `Rakuish::Sync::Lease`、`Push` 的 409 路径、`Conflict` 人工裁决 | 不实现 | 本模式由 LWW 取代 |
 
 ### 13.9 里程碑 2（建议）
@@ -1295,6 +1298,8 @@ create table if not exists _applied (            -- 幂等基石
 2. `Merge`：`_field_hlc` / `_row_del` / `_applied` + 字段级与删除 LWW + 物化，
    覆盖 §13.6 全部不变量。（**1.19.0 已完成**，见 `t/114` / `t/115`）
 3. `Relay`：极简 HTTP `append` / `read` / `origins` / `snapshot`（本地文件存储）。
+   （**1.20.0 已完成**，见 `t/116`，含客户端与服务端）
 4. 两设备端到端：离线各改不同字段 → 全自动合并；同字段 → 按 HLC 定序；
    删除与编辑交叉 → 按 LWW 复活 / 保持；乱序、重放、快照接入。
+   （**1.20.0 已完成**，见 `t/117`，含压缩后「快照 + 增量」）
 5. 再讨论压缩阈值、鉴权与部署形态。

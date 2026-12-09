@@ -1,10 +1,10 @@
-# ADR 决策索引（1.19.0）
+# ADR 决策索引（1.20.0）
 
-> **本文件是仓库内 84 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
+> **本文件是仓库内 85 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
 > 逐条理由看各 ADR 原文。资料库另有一篇《Rakuish 0.80.0 状态与决策索引》，
 > 它是外部分析文档，**不作为仓库真值源**。
 >
-> 更新：2026-12-09 · 版本：1.19.0 · 条目数：84
+> 更新：2026-12-09 · 版本：1.20.0 · 条目数：85
 
 ## 1. 决策总表
 
@@ -95,7 +95,8 @@
 | [0081](ADR-0081-debugger.md) | 单步调试模式（`debug <脚本>`） | 1.16.0 | 已实施（Plain + Anolis TUI） | 单步交给独立 debuggee：`raku --debug-port --debug-suspend <脚本>`，主进程与 `Eval::Server` 不改、调试期间引擎空闲。协议层复用可选运行时依赖 `MoarVM::Remote`（不进 depends），只做「带超时的同步封装 + 事件归一化 + 错误翻译」；只连 `::1`；每个请求带超时并在失败路径杀 debuggee；`p` 只读词法变量、不求值表达式；不注入会话状态。`debug` 裸用仍等价 `tb`，`tb` 去掉 `debug` 别名。新增 5 个模块，regex/grammar 调试另案。Anolis TUI 由 ADR-0083 补齐。 |
 | [0082](ADR-0082-grammar-debug.md) | grammar / regex 调试（`gprof` / `gdebug` / `rxdebug`） | 1.17.0 | 已实施 | 三个顶层命令全部跑独立子进程，不复用 ADR-0081 的单步内核：`gprof` 用 `Grammar::Profiler::Simple` + 报告模块在 `END` 打规则耗时表，`gdebug` 用 `Grammar::Debugger` 且父进程只逐行转发 stdin（`q` / EOF 退出），`rxdebug` 生成临时脚本用 `Grammar::Tracer` 整段匹配。父进程用 `$*REPO.resolve` 零副作用探测模块、不加载 `EXPORTHOW`；Rakudo 2026.11 的 `Proc::Async` 忽略 `:cwd`，故用环境变量 + `Chdir` 在 mainline 切目录。`LEAVE` 里 `!mark-recorded`，引擎 / notebook 拒绝。可选依赖不进 depends。守卫 `t/113`，命令表 26 → 29，新增第十个 role `GrammarDebug`。 |
 | [0083](ADR-0083-anolis-tui.md) | debug 的 Anolis 分屏 TUI | 1.18.0 | 已实施 | Anolis 1.1.0 实测是终端模拟器库（`Screen` / `Cell` 网格），没有 widget / 布局层；因此 Tui 用它的网格模型、自己排版与 ANSI 绘制（左源码 / 右断点·栈·变量 / 底部输出与 `(dbg)`）。只实现同一个 `Debug::Frontend` role，Session 状态机与命令解释不改；`render-stop` 的视图模型新增 `script/breakpoints/frames/locals`，Plain 忽略、Tui 消费，`locals` 不额外请求协议。Anolis 仍为可选运行时依赖，缺包 / 非控制台 / 终端小于 60×14 自动降级 Plain 并提示 `zef install Anolis`。测试断言 `screen-text` 文本网格，不做 ANSI 快照。守卫 `t/112` 场景 4。 |
-| [0084](ADR-0084-local-first-sync.md) | 本地优先同步层（HLC + 字段级 LWW） | 1.19.0 | 已实施（里程碑 1；Relay 待做） | 权威数据只在各设备本地 SQLite，中继只存不可变 oplog 段；每个 origin 只由自己的设备追加，因此天然单写者、纯 append，不需要租约 / fence。字段是 LWW 寄存器（`_field_hlc`），删除也是寄存器（`_row_del`），`_deleted` 由「墓碑 vs 各字段 HLC」物化，晚于墓碑的字段编辑使行复活；比较规则 `hlc > reg.hlc OR (hlc = reg.hlc AND origin > reg.origin)` 在生成端与 apply 端逐字一致。`_applied(origin, seq)` 保幂等，整批失败连带回滚；HLC 定宽 18 字符、字符串序即全序；`seq` 连续无空洞，业务写与 oplog 同事务。新增 `Clock` / `Store` / `Journal` / `Merge` 四模块与 `X::Rakuish::Sync`；`DB::SQLite` 仍为运行时可选依赖。不做租约 / 409 裁决 / 人工裁决；`Relay` 与压缩留里程碑 2。守卫 `t/114` 81 条 + `t/115` 32 条。 |
+| [0084](ADR-0084-local-first-sync.md) | 本地优先同步层（HLC + 字段级 LWW） | 1.19.0 | 已实施（里程碑 1；中继见 ADR-0085） | 权威数据只在各设备本地 SQLite，中继只存不可变 oplog 段；每个 origin 只由自己的设备追加，因此天然单写者、纯 append，不需要租约 / fence。字段是 LWW 寄存器（`_field_hlc`），删除也是寄存器（`_row_del`），`_deleted` 由「墓碑 vs 各字段 HLC」物化，晚于墓碑的字段编辑使行复活；比较规则 `hlc > reg.hlc OR (hlc = reg.hlc AND origin > reg.origin)` 在生成端与 apply 端逐字一致。`_applied(origin, seq)` 保幂等，整批失败连带回滚；HLC 定宽 18 字符、字符串序即全序；`seq` 连续无空洞，业务写与 oplog 同事务。新增 `Clock` / `Store` / `Journal` / `Merge` 四模块与 `X::Rakuish::Sync`；`DB::SQLite` 仍为运行时可选依赖。不做租约 / 409 裁决 / 人工裁决；`Relay` 与压缩留里程碑 2。守卫 `t/114` 81 条 + `t/115` 32 条。 |
+| [0085](ADR-0085-sync-relay-snapshot.md) | 同步中继与快照压缩（里程碑 2） | 1.20.0 | 已实施 | 中继是**无状态哑管道**：每个 origin 只由自己的设备追加，`seq` 从 1 连续，整批校验后落盘、重放忽略；只存不可变 op 段，不存业务状态、不租约、不裁决。本地文件布局 `meta/<hex>.json` + `log/<hex>.jsonl` + `snapshots/<hex>.json`，`<hex>` 为 origin UTF-8 字节十六进制；读取时 meta 与日志末行 `seq` 对账取最大。快照 = 全量业务状态 + 字段 HLC + 删除寄存器 + 各 origin 游标，恢复时折成 pseudo-op 交给 `Merge.apply` 并抬高 `_peer_cursor`，新设备直接走「快照 + 增量」。压缩必须先传快照，再截断 `seq <= upto`，`last_seq` 不变、`compacted_through` 单调；本地 oplog 不裁剪以保 `integrity`。协议仅 `POST/GET /log/{origin}`、`GET /origins`、`POST/GET /snapshot/{origin}`、`POST /compact/{origin}`；origin 支持 Unicode 百分号编码；无鉴权、单线程 accept，`stop` 置标志后自连唤醒。守卫 `t/116` 64 条 + `t/117` 34 条。 |
 
 ## 2. 决策演变链
 

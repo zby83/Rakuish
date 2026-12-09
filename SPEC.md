@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.19.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.20.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -4317,6 +4317,11 @@ provides 不变（55），ADR 计数 69 → 70。
 > `Rakuish::Sync::Clock` / `Store` / `Journal` / `Merge`。它们不接进 Session、
 > 不改求值核心与渲染段，Session 行数与 role 数都不变；同步以本地 SQLite 为
 > 唯一权威，HLC + 字段级 / 删除 LWW 自动合并（§3.117）。
+>
+> **1.20.0（V-410 / ADR-0085）**：同步层补齐里程碑 2 —— 极简 HTTP 中继
+> `Rakuish::Sync::Relay` / `Relay::Server` 与快照压缩 `Rakuish::Sync::Snapshot`。
+> 中继只按 origin 追加不可变 oplog 段，不存业务状态；压缩先传快照再截断旧段，
+> 新设备走「快照 + 增量」。同样不接进 Session、不改求值核心。
 
 ### 3.91.2 再拆的四条判据（同时满足才动）
 
@@ -5265,14 +5270,15 @@ V-279（已按本节改写），这里记录设计与边界：
   不以 ANSI 快照做回归，测试断言 `screen-text` 的纯文本网格。
 - 测试：`t/112-debugger.t` 场景 4（缺 Anolis 时 skip）；场景 1–3 仍驱动 Plain。
 
-## 3.117 本地优先同步层（V-410，1.19.0 / ADR-0084）
+## 3.117 本地优先同步层（V-410，1.19.0 / 1.20.0，ADR-0084 / ADR-0085）
 
 **V-410**：同步以**各设备本地 SQLite 为唯一权威**，通过「每 origin 只追加自己的
 日志」+ 字段级 LWW 自动收敛；不引入租约、fence 与人工裁决：
 
 - **无中心**：中继只存不可变 oplog 段，不存业务状态；每个 origin 的日志只由它
-  自己的设备追加，因此中继侧天然单写者、纯 append。本版实现客户端四模块，
-  `Relay` 与压缩留里程碑 2。
+  自己的设备追加，因此中继侧天然单写者、纯 append。1.20.0 起由
+  `Rakuish::Sync::Relay` / `Relay::Server` 提供 append / read / origins /
+  snapshot / compact，压缩与快照由 `Rakuish::Sync::Snapshot` 配合。
 - **HLC**：18 字符定宽（13 位 Unix 毫秒 + 5 位同毫秒计数），字符串字典序即时间
   全序；不要求 NTP，不信任墙钟。
 - **字段寄存器**：`_field_hlc(tbl, pk, field)` 记录最后一次生效的 `hlc + origin`；
@@ -5284,10 +5290,19 @@ V-279（已按本节改写），这里记录设计与边界：
   apply 失败时连同 `_applied` 一起回滚。
 - **本地写入口**：业务行与 `_oplog` 同事务提交；`seq` 单行分配、同一 origin 内
   连续无空洞；删除只写墓碑，不做物理 DELETE。
+- **中继协议**（无鉴权，面向可信内网 / 本机联调）：`POST/GET /log/{origin}`、
+  `GET /origins`、`POST/GET /snapshot/{origin}`、`POST /compact/{origin}`；
+  origin 支持任意 Unicode（UTF-8 百分号编码）。存储为
+  `meta/<hex>.json` + `log/<hex>.jsonl` + `snapshots/<hex>.json`，
+  读取时 meta 与日志末行 `seq` 对账取最大。
+- **快照与压缩**：快照 = 全量业务状态 + 字段 HLC + 删除寄存器 + 各 origin 游标；
+  恢复折成 pseudo-op 交给 `Merge.apply` 并抬高 `_peer_cursor`，用于新设备
+  「快照 + 增量」。压缩必须先上传快照，再截断 `seq <= snapshot_seq`；
+  中继 `compacted_through` 单调，`last_seq` 不变；本地 oplog 不裁剪以保 `integrity`。
 - **依赖边界**：`DB::SQLite` 是运行时可选依赖，缺失时抛 `X::Rakuish::Unsupported`；
-  `X::Rakuish::Sync` 的 `kind` 区分 `clock` / `store` / `journal` / `merge`。
-- 测试：`t/114-sync-store.t`（81 条）、`t/115-sync-merge.t`（32 条），缺
-  `DB::SQLite` 时整组 skip。
+  `X::Rakuish::Sync` 的 `kind` 区分 `clock` / `store` / `journal` / `merge` / `relay`。
+- 测试：`t/114-sync-store.t`（81 条）、`t/115-sync-merge.t`（32 条）、
+  `t/116-relay.t`（64 条）、`t/117-sync-e2e.t`（34 条），缺 `DB::SQLite` 时整组 skip。
 
 ## 4. Sys API（V-20x）
 
