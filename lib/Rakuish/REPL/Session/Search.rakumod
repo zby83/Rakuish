@@ -98,6 +98,8 @@ method !cmd-seek(Str $raw --> Result) {
         unless $panel.usable;
 
     my Str $picked = '';
+    my %chosen;
+    my Bool $has-chosen = False;
     LEAVE {
         try { $panel.teardown };
         self!mark-recorded;
@@ -114,6 +116,8 @@ method !cmd-seek(Str $raw --> Result) {
             my Int $i = $line.Int - 1;
             last unless 0 <= $i < @rows.elems;
             my %r = @rows[$i];
+            %chosen = %r;
+            $has-chosen = True;
             my Str $path = (%r<path> // '').Str;
             my Int $ln   = (%r<line> // 0).Int;
             # 1.24.2：选中内容匹配直接给出该行片段（±5 行、带行号），
@@ -146,6 +150,8 @@ method !cmd-seek(Str $raw --> Result) {
         @rows = search($root, %cur);
     }
 
-    # 1.24.3：小窗选中与否都返回整组行记录；`out` 才是选中项的展示文本。
-    return Result.new(:ok, :op<seek>, :out($picked), :value(@rows));
+    # 1.24.4：小窗按数字选中后 value 就是那一条记录（Hash），便于 `_<path>`
+    # 直接取字段；没选（q / 直接退出）则仍是整组行记录（List of Hash）。
+    return Result.new(:ok, :op<seek>, :out($picked),
+                      :value($has-chosen ?? %chosen !! @rows));
 }

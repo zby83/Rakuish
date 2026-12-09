@@ -371,6 +371,35 @@ is $reader-panel.read-line, 'q', 'read-line 走注入的读行器';
     is $prompted, 1, '输入经 input-handler 向用户要一行';
 }
 
+# ── 7c. 小窗选中：value 是那一条记录；不选仍是整组 ──────────────
+{
+    my $here = $*CWD;
+    chdir $base;
+    LEAVE { chdir $here }
+
+    temp %*ENV<RAKUISH_FEATURES> = '+seek';
+
+    my $pick = Rakuish::REPL::Session.new;
+    $pick.set-tty(True);
+    $pick.set-size(:width(70), :height(14));
+    $pick.chunk-handler = -> Str $ch, Str $text { };
+    $pick.input-handler = -> Str $p = '' { '1' };
+    my $r = $pick.eval-line('seek t:needle');
+    ok $r.value ~~ Hash, '选中后 value 是单条记录（Hash）';
+    is $r.value<path>, 'docs/guide.md', '单条记录带 path';
+    is $r.value<line>, 2, '单条记录带 line';
+    like $r.out, /'docs/guide.md:2'/, '选中仍输出 path:line 片段';
+
+    my $skip = Rakuish::REPL::Session.new;
+    $skip.set-tty(True);
+    $skip.set-size(:width(70), :height(14));
+    $skip.chunk-handler = -> Str $ch, Str $text { };
+    $skip.input-handler = -> Str $p = '' { 'q' };
+    my $q = $skip.eval-line('seek t:needle');
+    ok $q.value ~~ Positional, '不选（q）value 仍是整组行记录';
+    is $q.value.elems, 2, '不选时整组有 2 条';
+}
+
 # ── 8. 功能门：关闭时被拦截 ──────────────────────────────────────
 {
     temp %*ENV<RAKUISH_FEATURES> = '-seek';
