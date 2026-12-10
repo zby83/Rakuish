@@ -272,6 +272,32 @@ nok is-binary($base.add('docs/guide.md')), '文本文件不是二进制';
         my @fallback = search($base, %(text => 'needle'), :engine<rg>);
         ok @fallback.elems > 0, 'rg 不可用时回落内置引擎';
     }
+
+    # 1.24.9：rg 的 stdout 解析。假 rg 输出一行 vimgrep，断言行号 / 文本没被
+    # 路径清洗时的新匹配覆盖（旧实现读 `$1` / `$3` 时已变成 Nil）。
+    unless $*DISTRO.is-win {
+        my $fake = $base.add('fake-rg');
+        $fake.spurt("#!/bin/sh\nprintf '%s\\n' './docs/guide.md:2:1:Needle one'\n");
+        run('chmod', '+x', $fake.Str);
+        temp %*ENV<RAKUISH_SEEK_RG> = $fake.Str;
+        my @rows = search($base, %(text => 'Needle'), :engine<rg>);
+        is @rows.elems, 1, 'rg 输出解析为一行';
+        is @rows[0]<path>, 'docs/guide.md', 'rg 路径去掉开头的 ./';
+        is @rows[0]<line>, 2, 'rg 行号保留';
+        is @rows[0]<text>, 'Needle one', 'rg 行文本保留';
+    }
+
+    # 1.24.9：Windows 的 PATH 键名是 `Path`，`%*ENV<PATH>` 取不到。
+    if $*DISTRO.is-win {
+        my $dir = $base.add('fake-path-dir');
+        $dir.mkdir unless $dir.d;
+        $dir.add('rg.exe').spurt('');
+        temp %*ENV<RAKUISH_SEEK_RG> = '';
+        temp %*ENV<Path> = $dir.Str;
+        my $got = rg-executable();
+        ok $got.defined, 'Windows 下按 `Path`（非 PATH）也能找到 rg';
+        is $got.Str, $dir.add('rg.exe').Str, '找到的是 Path 里的 rg.exe';
+    }
 }
 
 # ── 6. 小窗（离屏渲染）───────────────────────────────────────────

@@ -770,8 +770,25 @@ multi sub find-files(IO::Path $root, Str $query,
 
 # ── ripgrep 引擎 ─────────────────────────────────────────────────────
 
+# 1.24.9：Windows 上环境变量的键是 `Path`（Rakudo 的 `%*ENV` 大小写敏感，
+# `%*ENV<PATH>` 返回 Nil），原来直接读 PATH 会让 rg 探测恒为空——装了
+# ripgrep 也只会走内置引擎。与 `Rakuish::Sys.env-var` 同一处理；本模块
+# 不 use Sys（t/52 裸加载约束），自带最小实现。
+my sub env-var(Str $name --> Str) {
+    my $v = %*ENV{$name};
+    return $v.Str if $v.defined;
+    return '' unless $*DISTRO.is-win;
+    my Str $want = $name.lc;
+    for %*ENV.keys -> $k {
+        next unless $k.Str.lc eq $want;
+        my $x = %*ENV{$k};
+        return $x.Str if $x.defined;
+    }
+    '';
+}
+
 our sub rg-executable() is export {
-    my Str $bin = (%*ENV<RAKUISH_SEEK_RG> // '').Str.trim;
+    my Str $bin = env-var('RAKUISH_SEEK_RG').trim;
     if $bin.chars {
         my $p = IO::Path.new($bin);
         return $p if (try { $p.e && ($*DISTRO.is-win || $p.x) });
@@ -780,7 +797,7 @@ our sub rg-executable() is export {
 
     my Str $sep  = $*DISTRO.is-win ?? ';' !! ':';
     my Str $name = $*DISTRO.is-win ?? 'rg.exe' !! 'rg';
-    for (%*ENV<PATH> // '').split($sep) -> $d {
+    for env-var('PATH').split($sep) -> $d {
         next unless $d.Str.chars;
         my $p = IO::Path.new($d.Str).add($name);
         return $p if (try { $p.e && ($*DISTRO.is-win || $p.x) });
@@ -789,7 +806,7 @@ our sub rg-executable() is export {
 }
 
 our sub detect-engine(--> Str) is export {
-    my Str $forced = (%*ENV<RAKUISH_SEEK_ENGINE> // '').Str.trim;
+    my Str $forced = env-var('RAKUISH_SEEK_ENGINE').trim;
     return 'builtin' if $forced eq 'builtin';
     rg-executable().defined ?? 'rg' !! 'builtin';
 }
@@ -843,38 +860,55 @@ sub rg-find(IO::Path $root, %spec --> Any) {
     my $proc = try { Proc::Async.new(~$bin, |rg-args(%s), :cwd($root)) };
     return Any unless $proc.defined;
 
+    # 1.24.9：tap 必须在 `start` **之前**同步完成。原来把 stdout/stderr 的
+    # 读取放在 `start { react { ... } }` 里，与 `$proc.start` 竞争；Rakudo
+    # 会抛「you must tap stdout before running the process」，Windows 上异步块
+    # 先起跑就命中——rg 输出漏到终端、rg-find 返回 Any 并静默回落内置引擎。
     my Buf $buf = Buf.new;
     my Bool $full = False;
-    my $pump = start {
-        react {
-            whenever $proc.stdout(:bin) -> $chunk {
-                if !$full && $buf.elems + $chunk.elems <= RG-MAX-BUF {
-                    $buf.append($chunk);
-                }
-                else {
-                    $full = True;
-                    try { $proc.kill };
-                }
+    my $drained = Promise.new;
+    $proc.stdout(:bin).tap(
+        -> $chunk {
+            if !$full && $buf.elems + $chunk.elems <= RG-MAX-BUF {
+                $buf.append($chunk);
             }
-            whenever $proc.stderr(:bin) -> $chunk { }
-        }
-    };
+            else {
+                $full = True;
+                try { $proc.kill };
+            }
+        },
+        done => { $drained.keep },
+        quit => { $drained.keep },
+    );
+    $proc.stderr(:bin).tap(-> $chunk { }, done => -> { }, quit => -> { });
 
     my $run = try { $proc.start };
     return Any unless $run.defined;
 
     my Bool $finished = False;
     try {
-        await Promise.anyof($pump, Promise.in(SEEK-TIMEOUT));
-        $finished = $pump.status ~~ Kept;
+        await Promise.anyof($drained, Promise.in(SEEK-TIMEOUT));
+        $finished = $drained.status ~~ Kept;
     }
     unless $finished {
         try { $proc.kill };
-        try { await Promise.anyof($pump, Promise.in(2)) };
+        try { await Promise.anyof($drained, Promise.in(2)) };
         return Any;
     }
 
-    my $done = $run.then({ .status == Kept ?? .result.Int !! 2 });
+    # 1.24.9：`$run.result` 在 Rakudo 2025.12+ 里是 `Proc` 对象，不是 Int
+    # （旧写法 `.result.Int` 会抛错 → `$done` 变 Broken → 恒判失败并回落内置
+    # 引擎，用户看到的就是「装了 rg 也没走 rg」）。退出码从 `.exitcode` 取；
+    # 1 表示「无匹配」，照常按空结果返回，不当失败。
+    my $done = $run.then({
+        if .status == Kept {
+            my $r = .result;
+            $r.defined
+                ?? (($r.^can('exitcode') ?? $r.exitcode !! $r.Int) // 2)
+                !! 2;
+        }
+        else { 2 }
+    });
     try { await Promise.anyof($done, Promise.in(1)) };
     my Int $code = $done.status ~~ Kept ?? $done.result.Int !! 2;
     return Any if $code > 1;
@@ -889,10 +923,15 @@ sub rg-find(IO::Path $root, %spec --> Any) {
     for $out.lines -> $ln {
         last if @rows.elems >= %s<limit>;
         next unless $ln ~~ /^ (.*?) ':' (\d+) ':' (\d+) ':' (.*) $/;
-        my Str $path = ~$0;
-        $path = $path.subst(/^ '.' <[\\\/]>/, '').subst('\\', '/', :g);
+        # 1.24.9：先把捕获存下来再动字符串。原来在 `subst`（内部又一次匹配）
+        # 之后才读 `$1` / `$3`，此时 `$/` 已被替换，捕获全成 Nil——每行都退化成
+        # `line => 0, text => ''`，等于只剩文件路径。
+        my Str $raw  = ~$0;
+        my Int $no   = +$1;
+        my Str $body = ~$3;
+        my Str $path = $raw.subst(/^ '.' <[\\\/]>/, '').subst('\\', '/', :g);
         next unless rg-row-allowed($path, %s, $rx-name, $rx-path);
-        @rows.push: %(path => $path, line => +$1, text => clip(~$3));
+        @rows.push: %(path => $path, line => $no, text => clip($body));
     }
     @rows.List;
 }

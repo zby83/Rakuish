@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.24.8）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.24.9）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -5557,6 +5557,29 @@ seek --dir .other e:md
 - 协议不变：`input_request` / `input_reply` 帧、引擎侧处理器与
   `Rakuish::Eval::Client.!answer-input` 均未改动。
 - 测试：`t/119-rak-search.t`、`t/05-repl-session.t`、`t/112-debugger.t`。
+
+## 3.128 seek 的 ripgrep 路径在 Windows 上真正生效（V-421，1.24.9）
+
+**V-421**：`seek` 的内容搜索必须真的走 ripgrep（装了 `rg` 时），三处缺陷一并修正：
+
+- **PATH 键名**：Windows 的进程环境里键是 `Path`，Rakudo 的 `%*ENV` 大小写敏感，
+  `%*ENV<PATH>` 返回 `Nil`——原来 `rg-executable()` 因此恒为空，`detect-engine()`
+  恒判 `builtin`，小窗标题也一直显示内置引擎。现在按 `Rakuish::Sys.env-var`
+  的口径做大小写不敏感查找（本模块不 `use` Sys，自带最小实现）。
+- **tap 时序**：`Proc::Async` 的 stdout/stderr 必须在 `$proc.start` **之前**同步
+  tap；原来放在 `start { react { ... } }` 里与启动竞争，命中
+  `X::Proc::Async::TapBeforeSpawn` 时 rg 输出漏到终端、`rg-find` 返回 `Any`
+  并静默回落内置引擎。现在先 tap（用 `done` / `quit` 保证读完），再启动。
+- **退出码**：Rakudo 2025.12+ 的 `$proc.start` Promise 结果（`.result`）是
+  `Proc` 对象而非 `Int`，旧写法 `.result.Int` 抛错使每次调用都判失败、回落内置
+  引擎。现在从 `.exitcode` 取退出码；`1` 表示「无匹配」，按空结果返回而不回落。
+  `> 1` 才视为 rg 失败。
+- **结果解析**：解析 `--vimgrep` 行后必须先保存捕获再清洗路径——原实现先
+  `subst`（内部又一次匹配）再读 `$1` / `$3`，捕获已被覆盖成 `Nil`，每行退化成
+  `line => 0, text => ''`（只剩文件路径）。
+- 行为不变：`rg` 缺失 / 超时 / 退出码 `> 1` 时仍静默回落内置引擎；
+  `RAKUISH_SEEK_RG` / `RAKUISH_SEEK_ENGINE` 的强制语义不变（前者做大小写不敏感读取）。
+- 测试：`t/119-rak-search.t`（假 `rg` 的解析、Windows `Path` 探测）。
 
 ## 4. Sys API（V-20x）
 

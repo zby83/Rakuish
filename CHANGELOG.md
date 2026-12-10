@@ -12,6 +12,18 @@
 > 只保留 `git tag` 与 `git log`，不在此重复誊写——它们由 0.123.0 之前的
 > `docs/AUDIT-FIXES-*.md` 与 `docs/ROADMAP-2026-11-11.md` 覆盖。
 
+## 1.24.9 — 2026-12-10
+
+### 修复
+
+- `seek` 装了 ripgrep 也不走它（尤其 Windows）。三处问题：Windows 环境变量键是
+  `Path`，`%*ENV<PATH>` 取不到导致 rg 探测恒为空、引擎恒判 `builtin`；
+  `Proc::Async` 的 stdout 与 `$proc.start` 竞争（tap 后置）触发
+  `TapBeforeSpawn`；`start` 结果在 Rakudo 2025.12+ 是 `Proc` 而非 `Int`，
+  `.result.Int` 抛错使每次 rg 调用都回落内置引擎。另外 `--vimgrep` 行解析
+  在清洗路径后读捕获，`line` / `text` 恒为 `0` / 空串。现在 rg 真正生效，
+  换行 / 行号 / 文本完整。规格：V-421（§3.128）。
+
 ## 1.24.8 — 2026-12-10
 
 ### 修复
