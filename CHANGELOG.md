@@ -12,6 +12,14 @@
 > 只保留 `git tag` 与 `git log`，不在此重复誊写——它们由 0.123.0 之前的
 > `docs/AUDIT-FIXES-*.md` 与 `docs/ROADMAP-2026-11-11.md` 覆盖。
 
+## 1.25.12 — 2026-12-10
+
+### 变更
+
+- `ci.yml` 增加 `concurrency`（`ci-${{ github.ref }}`、`cancel-in-progress: true`）：
+  自建 runner 单并发，此前新 push 只能排队等旧 run 跑完；手动重启 runner 取消旧 job
+  还会连累刚接单的 run（1.25.11 的 #124 就是这样被取消的）。
+
 ## 1.25.11 — 2026-12-10
 
 ### 修复

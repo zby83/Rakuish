@@ -13,7 +13,9 @@
 > `zef install .` 会红 4 条）；1.25.9 修 runner 服务 `TERM=dumb` 导致
 > 三个真 PTY 测试（`t/30`、`t/56`、`t/59`）在渲染 / 交互断言上失败；
 > 1.25.11 改成 CI 下显式 skip（`TERM` 不是根因：runner 无真实控制终端），
-> 并把 `t/26` 的 `exec` 超时 400 → 2500 ms。部署见 §8。
+> 并把 `t/26` 的 `exec` 超时 400 → 2500 ms；1.25.12 给 workflow 加
+> `concurrency`（`cancel-in-progress`），新 push 自动取消旧 run，重跑仍需网页
+> `Re-run jobs` 或 token（runner 机器上没有 `gh`）。部署见 §8。
 > 远端有两个：`origin` = Gitee（Actions 不触发），`github` = GitHub（触发）。
 > 1.25.2 托管 runner 的 run #115 仍在跑，新 push 起改由自建 runner 接单。
 

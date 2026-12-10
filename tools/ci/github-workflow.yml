@@ -21,6 +21,12 @@ on:
   pull_request:
   workflow_dispatch:
 
+# 自建 runner 一次只跑一个 job。没有这一节时，新 push 的 run 只能排队等旧 run
+# 跑完（或超时），取消旧 run 还得手动点（1.25.12）。
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   linux:
     # job 的 name 不支持 env 上下文（1.25.2：此前写成 ${{ env.RAKUDO_VERSION }}，
