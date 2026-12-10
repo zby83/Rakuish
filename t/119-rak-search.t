@@ -343,7 +343,7 @@ nok is-binary($base.add('docs/guide.md')), '文本文件不是二进制';
     is $other.value.elems, 1, '在 .other 目录里命中';
     is $other.value[0]<path>, '.other/notes.md',
        '结果路径按当前目录给出（可直接 cat）';
-    like $other.out, /'.other\/notes.md:2'/, '输出 path:line 与当前目录一致';
+    ok $other.out.contains('.other/notes.md:2'), '输出 path:line 与当前目录一致';
 
     # 文件级路径：只搜这一个文件
     my $single = $s.eval-line('seek t:Needle docs/guide.md');
@@ -395,7 +395,7 @@ nok is-binary($base.add('docs/guide.md')), '文本文件不是二进制';
     my $empty = $s.eval-line('seek');
     ok $empty.ok, '空查询（默认 . + 空过滤器）成功 —— 列出文件（v1.26.0 改）';
     ok $empty.value.elems > 0, '空查询（默认 .）返回 root 下若干文件';
-    like $empty.out, /'path'/, '空查询输出包含 path（列出文件）';
+    ok $empty.out.contains('lib/Feature.rakumod'), '空查询输出是文件路径列表（line=0 只出 path）';
 }
 
 # ── 6. 功能门：关闭时被拦截 ──────────────────────────────────────
@@ -501,7 +501,8 @@ nok is-binary($base.add('docs/guide.md')), '文本文件不是二进制';
         is @facade.elems, @ci.elems, '门面与后端直调命中数一致';
         ok @facade[0]<engine>.chars > 0, '门面自动填 engine 字段';
         ok defined(@facade[0]<score>), '门面自动填 score 字段（零值或 fuzzy 计算值）';
-        ok (grep { .keys.sort.eq(<engine line path score text>.sort) } @facade).elems == @facade.elems,
+        my $expect-k = <engine line path score text>.sort;
+        ok (grep { .keys.sort eqv $expect-k }, @facade).elems == @facade.elems,
             '每条 Hash 字段一致（path/line/text/engine/score 五字段）';
 
         # 纯文件名查询回落内置

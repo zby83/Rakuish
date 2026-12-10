@@ -36,7 +36,6 @@
     "Rakuish::Snapshot": "lib/Rakuish/Snapshot.rakumod",
     "Rakuish::Store": "lib/Rakuish/Store.rakumod",
     "Rakuish::Search": "lib/Rakuish/Search.rakumod",
-    "Rakuish::Search::Panel": "lib/Rakuish/Search/Panel.rakumod",
     "Rakuish::Search::Backend": "lib/Rakuish/Search/Backend.rakumod",
     "Rakuish::Search::Builtin": "lib/Rakuish/Search/Builtin.rakumod",
     "Rakuish::Search::Ripgrep": "lib/Rakuish/Search/Ripgrep.rakumod",
