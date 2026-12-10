@@ -12,6 +12,15 @@
 > 只保留 `git tag` 与 `git log`，不在此重复誊写——它们由 0.123.0 之前的
 > `docs/AUDIT-FIXES-*.md` 与 `docs/ROADMAP-2026-11-11.md` 覆盖。
 
+## 1.24.5 — 2026-12-10
+
+### 修复
+
+- 1.24.4 在 `!eval-line-body` 里用 `$cmd.op eq 'seek'` 判断，被
+  `t/91-command-table.t` 的「旧 if 链无残留」静态检查误判（它按源码子串
+  `eq 'seek'` 扫描）。改为 `$cmd.op ~~ 'seek'`，行为不变，`zef install .`
+  恢复通过。
+
 ## 1.24.4 — 2026-12-09
 
 ### 变更

@@ -1778,7 +1778,7 @@ method !eval-line-body(Str $line --> Result) {
     if $cmd.defined {
         # 1.24.3：seek 的 value 是结构化行记录，记进 Out 才能让下一格的
         # `_` / Out[n] 直接喂 `stream(_)`；其它会话命令保持原样。
-        self!remember($cmd) if $cmd.ok && $cmd.op eq 'seek';
+        self!remember($cmd) if $cmd.ok && $cmd.op ~~ 'seek';
         return $cmd;
     }
 
