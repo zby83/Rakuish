@@ -637,6 +637,57 @@ sub read-text(IO::Path $p, Int $max-bytes --> Hash) {
     %(text => $text);
 }
 
+# ── L1: 文件级并发控制 ────────────────────────────────────────────
+# walk-files 保持串行（遍历目录本身 IO-bound 不是瓶颈），
+# 每个文件的 open + read + content-hits 交给 .race 并发处理。
+# 并发安全：Regex 对象 Raku 自动 immutable；worker 只操作 per-file
+# 局部变量；合并时 .flat 由主线程串行完成。
+my constant RACE-BATCH = do {
+    my Int $c = (try { $*KERNEL.cpu-cores.Int }) // 2;
+    $c = 2 if $c < 2;
+    $c = 8 if $c > 8;
+    $c;
+};
+my constant RACE-ENABLED = do {
+    my Str $v = (%*ENV<RAKUISH_SEEK_NORACE> // '').Str;
+    $v ne '1';
+};
+
+# per-file worker for find-text：返回该文件的命中行 List（空 List = 不匹配）。
+sub process-text-file(IO::Path $p, IO::Path $root, %s, $rx, $rx-name, $rx-path --> List) {
+    my ($ok, Str $rel) = file-match($p, $root, %s, $rx-name, $rx-path);
+    return ().List unless $ok;
+    my %read = read-text($p, %s<max-bytes>);
+    return ().List unless %read<text>:exists;
+    my Str $text = %read<text>;
+    my @starts = (0, |$text.indices("\n").map(* + 1));
+    my %seen;
+    my @out;
+    for content-hits($text, %s, $rx) -> %hit {
+        my Int $line = line-of(@starts, %hit<from>).Int;
+        next if %seen{$line}++;
+        @out.push: %(
+            path => $rel,
+            line => $line,
+            text => line-text($text, @starts, $line),
+        );
+    }
+    @out.List;
+}
+
+# per-file worker for find-files：返回该文件的匹配 List（空 List = 不匹配）。
+sub process-file-match(IO::Path $p, IO::Path $root, %s, $rx-name, $rx-path,
+                       Bool $fuzzy --> List) {
+    my ($ok, Str $rel) = file-match($p, $root, %s, $rx-name, $rx-path);
+    return ().List unless $ok;
+    if $fuzzy {
+        my Real $score = fuzzy-score(%s<fuzzy>, $rel);
+        return ().List unless $score > 0;
+        return (%(path => $rel, line => 0, text => '', score => $score)).List;
+    }
+    return (%(path => $rel, line => 0, text => '')).List;
+}
+
 multi sub find-text(IO::Path $root, %spec --> List) is export {
     my %s = normalize-spec(%spec);
     return ().List unless %s<text>.chars;
@@ -661,6 +712,15 @@ multi sub find-text(IO::Path $root, %spec --> List) is export {
     return ().List if %s<name-regex> && %s<name>.chars && !$rx-name.defined;
     return ().List if %s<path-regex> && %s<path>.chars && !$rx-path.defined;
 
+    if RACE-ENABLED {
+        # L1 并发：race 不支持提前 last，所以合并后统一 head(limit)
+        my @all = walk-files($root, :max(%s<max-files>), :hidden(%s<hidden>))
+            .race(batch => RACE-BATCH)
+            .map({ process-text-file($_, $root, %s, $rx, $rx-name, $rx-path) })
+            .flat;
+        return @all.head(%s<limit>).List;
+    }
+    # 串行回退：原始 for 循环，保留 limit 提前停能力
     my @rows;
     for walk-files($root, :max(%s<max-files>), :hidden(%s<hidden>)) -> $p {
         last if @rows.elems >= %s<limit>;
@@ -709,19 +769,34 @@ multi sub find-files(IO::Path $root, %spec --> List) is export {
     return ().List if %s<path-regex> && %s<path>.chars && !$rx-path.defined;
 
     my Bool $fuzzy = %s<fuzzy>.chars > 0;
-    my @out;
-    for walk-files($root, :max(%s<max-files>), :hidden(%s<hidden>)) -> $p {
-        my ($ok, Str $rel) = file-match($p, $root, %s, $rx-name, $rx-path);
-        next unless $ok;
-        if $fuzzy {
-            my Real $score = fuzzy-score(%s<fuzzy>, $rel);
-            next unless $score > 0;
-            @out.push: %(path => $rel, line => 0, text => '', score => $score);
+
+    # race batch：find-files 不读文件，纯 glob 过滤，batch 可以更大
+    my Int $fbatch = RACE-ENABLED ?? (RACE-BATCH * 2) !! 0;
+
+    my @out = do {
+        if RACE-ENABLED {
+            walk-files($root, :max(%s<max-files>), :hidden(%s<hidden>))
+                .race(batch => $fbatch)
+                .map({ process-file-match($_, $root, %s, $rx-name, $rx-path, $fuzzy) })
+                .flat
         }
         else {
-            @out.push: %(path => $rel, line => 0, text => '');
+            my @serial;
+            for walk-files($root, :max(%s<max-files>), :hidden(%s<hidden>)) -> $p {
+                my ($ok, Str $rel) = file-match($p, $root, %s, $rx-name, $rx-path);
+                next unless $ok;
+                if $fuzzy {
+                    my Real $score = fuzzy-score(%s<fuzzy>, $rel);
+                    next unless $score > 0;
+                    @serial.push: %(path => $rel, line => 0, text => '', score => $score);
+                }
+                else {
+                    @serial.push: %(path => $rel, line => 0, text => '');
+                }
+            }
+            @serial
         }
-    }
+    };
 
     my @sorted = $fuzzy
         ?? @out.sort({ -.<score> })
