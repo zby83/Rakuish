@@ -1078,6 +1078,15 @@ sub normalize-rows(@raw, Str $engine --> List) {
     }).List;
 }
 
+# 1.27.0：返回 Result 而不是裸 List。方便 Raku 代码链：
+#   seek($root, %(text => 'Needle')).read
+# Result 类已不依赖 Search（内联 snippet 逻辑），所以这里顶层 use 安全。
+use Rakuish::Result;
+our sub seek(IO::Path $root, %spec, Str :$engine = '' --> Rakuish::Result::Result) is export {
+    my @rows = search($root, %spec, :engine($engine));
+    Rakuish::Result::Result.new(:ok, :op<seek>, :value(@rows.List));
+}
+
 # 1.24.2：`path:line` 定位片段。`from` / `to` 行号从 1 起；默认上下各 5 行。
 # 直接按行号惰性读，不受 `read()` 的 1 MiB 上限影响（定位大文件里的某一行
 # 不应该先整份读进来）。输出带行号，便于和 `seek` 的 `path:line` 对齐。

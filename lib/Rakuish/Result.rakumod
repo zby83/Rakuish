@@ -156,8 +156,9 @@ class Result is export {
     method lines(--> List) { $!out.lines.List }
 
     # 1.27.0：seek 结果直接读上下文（Raku 代码链）。
-    #   seek($spec).read  →  每行 path:line 调 snippet 读前后 5 行
+    #   seek($root, %spec).read  →  每行 path:line 读前后 5 行
     #   $session.eval-line('seek t:n').read  →  同上
+    # 内联 snippet 逻辑避免 use Rakuish::Search（否则 Search 顶层 use Result 循环）。
     method read(--> Result) {
         unless self.value-defined && $!value ~~ List && $!value.elems {
             return Result.new(:!ok, :code(2), :op<read>,
@@ -168,18 +169,26 @@ class Result is export {
             return Result.new(:!ok, :code(2), :op<read>,
                 :err('Result.value 的元素缺少 path 字段'));
         }
-        # lazy use —— Result.rakumod 顶层不 use Search，避免循环依赖
-        use Rakuish::Search;
         my Str $text = '';
         for @rows -> %r {
             my Str $rel = (%r<path> // '').Str;
-            my Int $line = (%r<line> // 0).Int;
-            next unless $rel.chars && $line > 0;
+            my Int $ln  = (%r<line> // 0).Int;
+            next unless $rel.chars && $ln > 0;
             my $p = IO::Path.new($rel);
             $p = $*CWD.IO.add($rel) unless $p.is-absolute;
             next unless $p.e && $p.f;
-            my $snip = try { snippet($p, $line, $line) };
-            $text ~= $snip ~ "\n" if $snip.defined;
+            my Int $lo = max(1, $ln - 5);
+            my Int $hi = $ln + 5;
+            my @snip;
+            my Int $i = 0;
+            try {
+                for $p.lines -> Str $l {
+                    $i++;
+                    last if $i > $hi;
+                    @snip.push("{$i.fmt('%6d')}\t{$l}") if $i >= $lo;
+                }
+            }
+            $text ~= @snip.join("\n") ~ "\n" if @snip;
         }
         return Result.new(:!ok, :code(2), :op<read>, :err('没有可读取的 seek 结果'))
             unless $text.chars;
