@@ -12,6 +12,35 @@
 > 只保留 `git tag` 与 `git log`，不在此重复誊写——它们由 0.123.0 之前的
 > `docs/AUDIT-FIXES-*.md` 与 `docs/ROADMAP-2026-11-11.md` 覆盖。
 
+## 1.25.0 — 2026-12-10
+
+### 新增
+
+- 搜索后端接口 `role Rakuish::Search::Backend`（`name` / `available` /
+  `supports` / `search`），门面 `search()` 只负责选择与回落；现有 rg / 内置
+  两个后端分别落到 `Search::Builtin` / `Search::Ripgrep`，行为不变。
+- `Search::Rak`：接入 zef:lizmat 的 `rak` 模块（`App::Rak` 的搜索内核，纯
+  Raku）。`auto` 链变为 `rg > rak > builtin`，也可以 `--engine rak` 或
+  `RAKUISH_SEEK_ENGINE=rak` 强制。`rak` 是**可选**依赖：模块用一次性
+  `EVAL 'use rak; …'` 加载，没装时 `available` 为 False、静默回落内置，
+  安装 Rakuish 本身不依赖它。
+- `--engine` 白名单扩展为 `auto|rg|rak|builtin`，非法值仍归一为 `auto`。
+
+### 变更
+
+- `Rakuish::Search` 不再在 `search()` 里写死后端分支；后端模块由门面运行时
+  `require`（`t/52` 的裸加载约束不变）。
+- `rak` 后端只承担内容搜索；纯文件名 / 扩展名 / 路径查询仍由内置引擎处理。
+
+### 修复
+
+- 新增的 `rak` 后端在过滤回调里用 `sub` 而不是点状块：点状块里的 `return`
+  会返回到外层 Routine（与 1.24.10 的引擎钩子同类问题），表现为每个源都被
+  判失败、结果恒为空。
+
+规格：V-423（§3.130）、ADR-0090；测试 `t/119` 165 → 203 条（未装 `rak` 时
+§10 整段 skip）。
+
 ## 1.24.10 — 2026-12-10
 
 ### 修复

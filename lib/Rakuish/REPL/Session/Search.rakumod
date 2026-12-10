@@ -20,7 +20,7 @@ my constant USAGE =
     '  选项: -t/-f/-e/-g/-p/-z 取下一参数 · -r 正则 · -F 字面 · ' ~
     '-s 区分大小写（默认忽略） · -w 整词 · -a 含隐藏 · -l N 条数 · ' ~
     '-d/--root 目录（默认当前目录） · ' ~
-    '--engine auto|rg|builtin · 空查询进小窗';
+    '--engine auto|rg|rak|builtin · 空查询进小窗';
 
 # 1.24.7：`-d/--root` 的目录解析。返回 (root, error)；error 为空串表示成功。
 # 走 $.sys.resolve 以保留 Sys 的根约束（Windows 下 all-drives 已放行整个盘符）。
@@ -137,7 +137,7 @@ method !cmd-seek(Str $raw --> Result) {
         :root-label(~$root),
         :results(@rows),
     );
-    $panel.notice = '引擎 builtin（未找到 rg；设 RAKUISH_SEEK_ENGINE=rg 或装 ripgrep 可加速）'
+    $panel.notice = '引擎 builtin（未找到 rg / rak；设 RAKUISH_SEEK_ENGINE=rg 或装 ripgrep / rak 模块可加速）'
         if $engine eq 'builtin';
     $panel.notice = '终端太小（至少 40×8），改用普通输出；直接输入查询回车，q 退出'
         unless $panel.usable;

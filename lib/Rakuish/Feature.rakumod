@@ -49,10 +49,11 @@ my constant FEATURES = %(
         since    => '1.21.0',
     ),
     'seek' => %(
-        summary  => '精确搜索：内容 / 文件名 / 扩展名 / 路径（rg 可选加速）',
+        summary  => '精确搜索：内容 / 文件名 / 扩展名 / 路径（rg / rak 可选加速）',
         commands => ('seek',),
         module   => '',
-        # 没有任何必装依赖：内置引擎始终可用，PATH 上有 ripgrep 时自动加速。
+        # 没有任何必装依赖：内置引擎始终可用，PATH 上有 ripgrep 或装了 rak
+        # 模块时自动加速（rg 优先，见 ADR-0090）。
         deps     => (),
         default  => True,
         since    => '1.24.0',

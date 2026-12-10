@@ -19,7 +19,7 @@ use lib $?FILE.IO.parent.parent.add('lib');
 # `--version` 只读 META6.json，不必加载 CLI（0.106.1：1.2s → ~0.3s）。
 if @*ARGS.elems && (@*ARGS[0] eq '--version' || @*ARGS[0] eq '-V') {
     my $meta = $?FILE.IO.parent.parent.add('META6.json');
-    my Str $v = '1.24.10';
+    my Str $v = '1.25.0';
     if $meta.e {
         my $t = try { $meta.slurp };
         $v = $0.Str

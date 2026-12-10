@@ -1,6 +1,6 @@
 {
   "name": "Rakuish",
-  "version": "1.24.10",
+  "version": "1.25.0",
   "api": "3",
   "raku": ">=2025.12",
   "auth": "zef:skyter10086",
@@ -37,6 +37,10 @@
     "Rakuish::Store": "lib/Rakuish/Store.rakumod",
     "Rakuish::Search": "lib/Rakuish/Search.rakumod",
     "Rakuish::Search::Panel": "lib/Rakuish/Search/Panel.rakumod",
+    "Rakuish::Search::Backend": "lib/Rakuish/Search/Backend.rakumod",
+    "Rakuish::Search::Builtin": "lib/Rakuish/Search/Builtin.rakumod",
+    "Rakuish::Search::Ripgrep": "lib/Rakuish/Search/Ripgrep.rakumod",
+    "Rakuish::Search::Rak": "lib/Rakuish/Search/Rak.rakumod",
     "Rakuish::Sync::Clock": "lib/Rakuish/Sync/Clock.rakumod",
     "Rakuish::Sync::Journal": "lib/Rakuish/Sync/Journal.rakumod",
     "Rakuish::Sync::Merge": "lib/Rakuish/Sync/Merge.rakumod",

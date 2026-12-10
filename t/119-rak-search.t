@@ -4,6 +4,7 @@ use lib 'lib';
 
 use Rakuish::Result;
 use Rakuish::Search;
+use Rakuish::Search::Backend;
 use Rakuish::Search::Panel;
 use Rakuish::REPL::Session;
 
@@ -238,7 +239,7 @@ nok is-binary($base.add('docs/guide.md')), '文本文件不是二进制';
 
 # ── 5. 引擎探测与 rg 参数翻译 ────────────────────────────────────
 {
-    ok detect-engine() (elem) <rg builtin>, '引擎探测结果落在 rg / builtin';
+    ok detect-engine() (elem) <rg rak builtin>, '引擎探测结果落在 rg / rak / builtin';
     is detect-engine(), 'builtin', 'RAKUISH_SEEK_ENGINE=builtin 可强制内置层';
 
     my @a = rg-args(%(text => 'needle'));
@@ -476,6 +477,102 @@ is $reader-panel.read-line, 'q', 'read-line 走注入的读行器';
     nok $r.ok, '功能关闭时不是成功';
     is $r.op // '', 'feature', 'op 为 feature（被功能门拦下）';
     like $r.err, /'未启用'/, '错误信息说明未启用';
+}
+
+# ── 9. 后端角色化（1.25.0 / ADR-0090）───────────────────────────────
+{
+    my $bi = backend-for('builtin');
+    ok $bi.defined, 'backend-for(builtin) 返回后端对象';
+    ok $bi.does(Rakuish::Search::Backend), 'Builtin 实现 Backend role';
+    is $bi.name, 'builtin', 'Builtin 的引擎名';
+
+    my $rg = backend-for('rg');
+    ok $rg.defined, 'backend-for(rg) 返回后端对象';
+    ok $rg.does(Rakuish::Search::Backend), 'Ripgrep 实现 Backend role';
+    ok $rg.supports(%(text => 'x')), 'rg 后端接管内容搜索';
+    nok $rg.supports(%(name => 'x')), 'rg 后端不接管纯文件名搜索（回落内置）';
+
+    is normalize-spec(%(engine => 'rak'))<engine>, 'rak', 'engine 白名单接受 rak';
+    is normalize-spec(%(engine => 'bogus'))<engine>, 'auto', '未知 engine 归一为 auto';
+
+    temp %*ENV<RAKUISH_SEEK_ENGINE> = 'rak';
+    is detect-engine(), 'rak', 'RAKUISH_SEEK_ENGINE=rak 可强制 rak 后端';
+    temp %*ENV<RAKUISH_SEEK_ENGINE> = 'builtin';
+    is detect-engine(), 'builtin', '强制 builtin 不受 rak 模块影响';
+}
+
+# ── 10. rak 模块后端（可选依赖；未安装则整段 skip）───────────────────
+{
+    my $rakbase = $*TMPDIR.add("rakuish-seek-rak-{$*PID}");
+    $rakbase.mkdir unless $rakbase.d;
+    $rakbase.add('sub').mkdir unless $rakbase.add('sub').d;
+    $rakbase.add('node_modules').mkdir unless $rakbase.add('node_modules').d;
+
+    $rakbase.add('a.txt').spurt("Needle here\nplain line\n");
+    $rakbase.add('words.txt').spurt("needles plural\nneedle alone\n");
+    $rakbase.add('b.raku').spurt("nothing\n");
+    $rakbase.add('c.md').spurt("needle again\nneedle twice\n");
+    $rakbase.add('sub/d.raku').spurt("path needle\n");
+    $rakbase.add('special.txt').spurt("a.b (c) [d]\n");
+    $rakbase.add('.hid.txt').spurt("needle hidden\n");
+    $rakbase.add('node_modules/dep.js').spurt("needle deps\n");
+    $rakbase.add('bin.dat').spurt("needle\0needle");
+    END { try { $rakbase.rmtree } }
+
+    my $be = backend-for('rak');
+    ok $be.defined, 'backend-for(rak) 返回后端对象';
+
+    if !$be.available {
+        skip-rest 'rak 模块未安装（可选依赖），跳过 rak 后端用例';
+    }
+    else {
+        ok $be.does(Rakuish::Search::Backend), 'Rak 实现 Backend role';
+        ok $be.supports(%(text => 'x')), 'Rak 后端接管内容搜索';
+        nok $be.supports(%(name => 'x')), 'Rak 后端不接管纯文件名搜索';
+
+        my @ci = $be.search($rakbase, %(text => 'needle'));
+        is @ci.grep({ .<path> eq 'a.txt' }).elems, 1, '字面量默认忽略大小写';
+        is @ci.grep({ .<path> eq 'a.txt' })[0]<line>, 1, '行号从 1 起';
+        is @ci.grep({ .<path> eq 'a.txt' })[0]<text>, 'Needle here', '行文本是命中行';
+        is @ci.grep({ .<path> eq 'c.md' }).elems, 2, '同一文件多行各一条';
+        is @ci.grep({ .<path> eq 'sub/d.raku' }).elems, 1, '相对路径保留子目录';
+        is @ci.grep({ .<path>.contains('node_modules') }).elems, 0, '跳过 node_modules';
+        is @ci.grep({ .<path> eq 'bin.dat' }).elems, 0, '跳过二进制文件';
+        is @ci.grep({ .<path> eq '.hid.txt' }).elems, 0, '默认跳过隐藏文件';
+
+        my @cs = $be.search($rakbase, %(text => 'needle', 'ignore-case' => False));
+        is @cs.grep({ .<path> eq 'a.txt' }).elems, 0, '-s 区分大小写';
+
+        my @w = $be.search($rakbase, %(text => 'needle', word => True));
+        is @w.grep({ .<path> eq 'words.txt' }).elems, 1, '-w 整词不命中 needles';
+        is @w.grep({ .<path> eq 'words.txt' })[0]<line>, 2, '-w 只命中 needle alone';
+
+        my @ext = $be.search($rakbase, %(text => 'needle', exts => ('md',)));
+        is @ext.elems, 2, '扩展名过滤';
+        is @ext.map({ .<path> }).unique.join(','), 'c.md', '扩展名过滤只留 .md';
+
+        is $be.search($rakbase, %(text => 'needle', name => 'a.txt')).elems, 1,
+            '文件名过滤';
+        my @pf = $be.search($rakbase, %(text => 'needle', path => 'sub'));
+        is @pf.elems, 1, '路径过滤';
+        is @pf[0]<path>, 'sub/d.raku', '路径过滤命中 sub/ 下文件';
+
+        my @lit = $be.search($rakbase, %(text => 'a.b (c) [d]'));
+        is @lit.elems, 1, '正则元字符按字面量处理';
+        is @lit[0]<path>, 'special.txt', '字面量命中特殊字符文件';
+
+        is $be.search($rakbase, %(text => 'needle', limit => 1)).elems, 1,
+            'limit 生效';
+        is $be.search($rakbase, %(text => 'needle', hidden => True))
+            .grep({ .<path> eq '.hid.txt' }).elems, 1, 'hidden 含隐藏文件';
+
+        # 门面：显式 --engine rak 与 auto 都走同一后端；纯文件名查询回落内置。
+        is search($rakbase, %(text => 'needle'), :engine<rak>).elems, @ci.elems,
+            '门面 --engine rak 与后端直调结果一致';
+        my @files = search($rakbase, %(name => 'a.txt'), :engine<rak>);
+        is @files.elems, 1, '纯文件名查询回落内置';
+        is @files[0]<line>, 0, '回落内置返回文件级记录';
+    }
 }
 
 done-testing;

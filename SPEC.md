@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.24.10）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.25.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -5595,6 +5595,32 @@ seek --dir .other e:md
 - **写法**：需要早退的分支改成条件 + 赋值；异常由 `CATCH { default { $res = ... } }`
   收敛成 `Result`；块的最后一行交出值。
 - 测试：`t/120-hook-return-guard.t`（源码扫描，剥注释后断言四个钩子内无 `return`）。
+
+## 3.130 搜索后端改成 Role，新增 rak 模块后端（V-423，1.25.0）
+
+**V-423**：`seek` 的后端选择必须走 `role Rakuish::Search::Backend`，不得再写死在
+`search()` 里：
+
+- **接口**：`name` / `available` / `supports(%spec)` / `search($root, %spec)`。
+  `search` 返回 `List of Hash`（`path` / `line` / `text`，`line = 0` 表示文件级），
+  返回 `Any` 表示失败或放弃，由门面回落内置。
+- **实现**：`Search::Builtin`（现有 `find-text` / `find-files`）、`Search::Ripgrep`
+  （`rg-find`，只认内容搜索）、`Search::Rak`（zef:lizmat 的 `rak` 模块）。
+- **载入**：后端一律**运行时** `require`；`Rakuish::Search` 不 `use` 任何后端，
+  装没装 rg / rak 都不影响它被加载（`t/52`）。`Search::Rak` 不得编译期 `use rak`
+  —— zef 预编译所有模块，那会把可选依赖变成安装期硬依赖；改为一次性
+  `EVAL 'use rak; sub (&pattern, *%args) { rak(&pattern, |%args) }'` 并缓存。
+- **`rak` 适配**：`:accept` 复用内置的扩展名 / 文件名 / glob / 路径 / 模糊规则，
+  外加隐藏项、`SKIP-DIRS`、`--max-bytes` / `--max-files`；`:is-text` 跳过二进制；
+  `PairMatched` 的 key / value 就是行号 / 行文本；只承担内容搜索（纯文件名查询
+  `supports` 返回 False，回落内置）。
+- **选择**：`auto` = `rg > rak > builtin`；显式 `--engine` 指定的后端不可用、
+  不支持该查询或运行失败时，一律**静默回落内置**（与 1.24.x 的 rg 口径一致）。
+  `RAKUISH_SEEK_ENGINE` 白名单扩为 `builtin | rg | rak`，其余值归一为 `auto`。
+- **已知限制**：`rak` 没有超时参数，惰性结果也无法可靠中断；默认 hyper 下结果
+  顺序不保证（超限时的集合与 rg 同类）。
+- 测试：`t/119` §9（角色与能力边界、白名单、强制引擎）与 §10（`rak` 夹具；
+  未安装 `rak` 时整段 `skip-rest`），`t/52` 94 个模块裸加载。
 
 ## 4. Sys API（V-20x）
 

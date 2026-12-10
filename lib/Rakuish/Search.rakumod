@@ -79,8 +79,8 @@ our sub normalize-spec(%spec --> Hash) is export {
     %s<ignore-case> = %s<ignore-case> ?? True !! False;
     %s<word>        = %s<word>        ?? True !! False;
     %s<hidden>      = %s<hidden>      ?? True !! False;
-    %s<engine>      = (%s<engine> // 'auto').Str.trim;
-    %s<engine>      = 'auto' unless %s<engine> (elem) < auto rg builtin >;
+    %s<engine>      = (%s<engine> // 'auto').Str.trim.lc;
+    %s<engine>      = 'auto' unless %s<engine> (elem) < auto rg rak builtin >;
     %s;
 }
 
@@ -350,7 +350,7 @@ our sub compile-regex(Str $src, Bool :$ignore-case = True --> Any) is export {
     try { quietly { EVAL "rx{$flag}/ {$q} /" } };
 }
 
-sub regex-escape(Str $s --> Str) {
+sub regex-escape(Str $s --> Str) is export {
     $s.comb.map({ META-CHARS{$_} ?? '\\' ~ $_ !! $_ }).join;
 }
 
@@ -546,11 +546,11 @@ our sub glob-match(Str $s is copy, Str $pat is copy, Bool :$ignore-case = True -
 
 # ── 内置引擎 ─────────────────────────────────────────────────────────
 
-sub rel-path(IO::Path $p, IO::Path $root --> Str) {
+our sub rel-path(IO::Path $p, IO::Path $root --> Str) is export {
     $p.relative($root).Str.subst('\\', '/', :g);
 }
 
-sub name-has-glob(Str $pat --> Bool) {
+our sub name-has-glob(Str $pat --> Bool) is export {
     so $pat.contains(any('*', '?', '[', ']', '{', '}'));
 }
 
@@ -805,10 +805,36 @@ our sub rg-executable() is export {
     Nil;
 }
 
+# ── 后端注册表（1.25.0 / ADR-0090）────────────────────────────────────
+
+# 后端模块一律**运行时** `require`：`Rakuish::Search` 不 `use` 任何后端，
+# 装没装 ripgrep / rak 都不影响本模块被加载（t/52 的裸加载约束）。
+my %BACKENDS;
+
+our sub backend-for(Str $name --> Any) is export {
+    return %BACKENDS{$name} if %BACKENDS{$name}:exists;
+    my Str $mod = do given $name {
+        when 'rg'  { 'Rakuish::Search::Ripgrep' }
+        when 'rak' { 'Rakuish::Search::Rak' }
+        default    { 'Rakuish::Search::Builtin' }
+    };
+    my $be = try {
+        require ::($mod);
+        ::($mod).new;
+    };
+    %BACKENDS{$name} = $be // Nil;
+    $be;
+}
+
 our sub detect-engine(--> Str) is export {
-    my Str $forced = env-var('RAKUISH_SEEK_ENGINE').trim;
-    return 'builtin' if $forced eq 'builtin';
-    rg-executable().defined ?? 'rg' !! 'builtin';
+    my Str $forced = env-var('RAKUISH_SEEK_ENGINE').trim.lc;
+    return $forced if $forced (elem) < builtin rg rak >;
+    return 'rg' if rg-executable().defined;
+    # `rak` 是纯 Raku 的可选模块（zef:lizmat），没有可执行文件可查：
+    # 只有真的能加载它时才认。探测本身是惰性的、失败后不会重试。
+    my $rak-be = backend-for('rak');
+    return 'rak' if $rak-be.defined && $rak-be.available;
+    'builtin';
 }
 
 # 供测试断言：把 spec 翻译成 rg 参数（不启动进程）。
@@ -852,7 +878,7 @@ sub rg-row-allowed(Str $path, %s, $rx-name, $rx-path --> Bool) {
     True;
 }
 
-sub rg-find(IO::Path $root, %spec --> Any) {
+our sub rg-find(IO::Path $root, %spec --> Any) is export {
     my %s = normalize-spec(%spec);
     my $bin = rg-executable();
     return Any unless $bin.defined;
@@ -943,17 +969,15 @@ multi sub search(IO::Path $root, %spec, Str :$engine = '' --> List) is export {
     %s<engine> = $engine if $engine.chars;
     return ().List unless has-query(%s);
 
-    if %s<text>.chars {
-        my Str $use = %s<engine> eq 'auto'
-            ?? detect-engine()
-            !! %s<engine>;
-        if $use eq 'rg' {
-            my $rows = rg-find($root, %s);
-            return $rows.List if $rows.defined;
-        }
-        return find-text($root, %s);
+    my Str $use = %s<engine> eq 'auto' ?? detect-engine() !! %s<engine>;
+    my $be = backend-for($use);
+    if $be.defined && $be.available && $be.supports(%s) {
+        my $rows = try { $be.search($root, %s) };
+        return $rows.List if $rows.defined;
     }
-    find-files($root, %s);
+    # 后端不可用 / 不支持这组过滤条件 / 运行失败：静默回落内置引擎
+    # （与 1.24.x 的 rg 口径一致；显式 `--engine` 也不报错）。
+    %s<text>.chars ?? find-text($root, %s) !! find-files($root, %s);
 }
 
 # 1.24.2：`path:line` 定位片段。`from` / `to` 行号从 1 起；默认上下各 5 行。
