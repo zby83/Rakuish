@@ -3,7 +3,8 @@
 > 状态：**本地 CI 入口已接并双平台实测；GitHub 侧已改用自建 runner（1.25.3），
 > 待首次绿跑确认**。1.25.2 及之前 `ci.yml` 一直是非法 workflow（job `name` 引用
 > `env`，共 114 次 0 job 失败）；1.25.2 修了解析错误，1.25.3 把 `runs-on` 换成
-> 云主机上的 `[self-hosted, linux, raku]`，部署见 §8。
+> 云主机上的 `[self-hosted, linux, raku]`，1.25.4 修正版本断言
+> （`$*RAKU.version` 是语言版本 v6.d，编译器版本在 `$*RAKU.compiler.version`）；部署见 §8。
 > 远端有两个：`origin` = Gitee（Actions 不触发），`github` = GitHub（触发）。
 > 1.25.2 托管 runner 的 run #115 仍在跑，新 push 起改由自建 runner 接单。
 

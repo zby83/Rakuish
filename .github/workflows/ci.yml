@@ -1,4 +1,4 @@
-# 云端 CI（0.157.0 / V-365 / ADR-0072；1.25.3 改为自建 runner）
+# 云端 CI（0.157.0 / V-365 / ADR-0072；1.25.3 改为自建 runner，1.25.4 修版本断言）
 #
 # 四条纪律，写在这里免得后来人放宽：
 #   1. 入口只有一条：`bash tools/ci.sh`。云端不另写一套测试命令 —— 本地怎么跑，
@@ -44,7 +44,8 @@ jobs:
           fi
           command -v raku
           raku -v
-          raku -e 'exit 2 unless $*RAKU.version >= v2025.12; say "rakudo {$*RAKU.version} ok"'
+          # $*RAKU.version 是语言版本（v6.d）；编译器版本在 .compiler.version。
+          raku -e 'exit 2 unless $*RAKU.compiler.version >= v2025.12; say "rakudo {$*RAKU.compiler.version} ok"'
           command -v zef
           zef --version
 

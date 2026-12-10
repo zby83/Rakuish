@@ -12,6 +12,14 @@
 > 只保留 `git tag` 与 `git log`，不在此重复誊写——它们由 0.123.0 之前的
 > `docs/AUDIT-FIXES-*.md` 与 `docs/ROADMAP-2026-11-11.md` 覆盖。
 
+## 1.25.4 — 2026-12-10
+
+### 修复
+
+- CI 的 Rakudo 版本断言用错了对象：`$*RAKU.version` 是语言版本（`v6.d`），
+  1.25.3 的自建 runner 因此在「校验 Rakudo 与 zef」这一步直接失败。改用
+  `$*RAKU.compiler.version`（Rakudo v2026.11）；`docs/CI.md` 与首行状态同步。
+
 ## 1.25.3 — 2026-12-10
 
 ### 变更
