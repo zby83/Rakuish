@@ -12,6 +12,21 @@
 > 只保留 `git tag` 与 `git log`，不在此重复誊写——它们由 0.123.0 之前的
 > `docs/AUDIT-FIXES-*.md` 与 `docs/ROADMAP-2026-11-11.md` 覆盖。
 
+## 1.25.3 — 2026-12-10
+
+### 变更
+
+- CI 改为自建 runner：[ci.yml](.github/workflows/ci.yml) 的 `runs-on` 从
+  `ubuntu-latest` 换成 `[self-hosted, linux, raku]`，由云主机上的 `raku-ci-01`
+  接单。Rakudo 由机器预装（v2026.11），workflow 只校验 ≥ 2025.12，不再下载
+  tarball、不再用 `actions/cache`；依赖已满足则跳过。
+- 依赖安装补上 `Arrow::IPC:ver<0.1.0+>`（META6 硬依赖，此前 workflow 漏装）。
+
+### 文档
+
+- [docs/CI.md](docs/CI.md) 新增 §8：自建 runner 的机器前提、安装 / 注册 /
+  服务化、root 运行的 `RUNNER_ALLOW_RUNASROOT`、升级 / 卸载、安全边界与故障排查。
+
 ## 1.25.2 — 2026-12-10
 
 ### 修复

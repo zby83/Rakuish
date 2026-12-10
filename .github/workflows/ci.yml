@@ -1,12 +1,14 @@
-# 云端 CI（0.157.0 / V-365 / ADR-0072）
+# 云端 CI（0.157.0 / V-365 / ADR-0072；1.25.3 改为自建 runner）
 #
-# 三条纪律，写在这里免得后来人放宽：
+# 四条纪律，写在这里免得后来人放宽：
 #   1. 入口只有一条：`bash tools/ci.sh`。云端不另写一套测试命令 —— 本地怎么跑，
 #      云端就怎么跑（同一份退出码语义、同一份防空跑判据）。
-#   2. Rakudo 用**官方预编译 tarball**，不 build、不装 rakubrew。tarball 里自带 zef，
-#      装完即可用；版本号只在 RAKUDO_VERSION 一处。
+#   2. Rakudo 由 runner 机器**预装**（自建机），workflow 只校验版本，不下载、
+#      不 build。容器 / 托管 runner 若要用，仍按 docs/CI.md §5.1 的 tarball 方式。
 #   3. 依赖装不上就失败，绝不 `|| true`。CI 报红的意思是"这里没准备好"，
 #      不是"我们假装它过了"（docs/CI.md §7）。
+#   4. 自建 runner 跑的是本仓库主分支代码：不要在这台机器上放无关的敏感数据；
+#      fork PR 默认不会被调度（GitHub 要求维护者批准）。
 #
 # 这台 runner 上没有 TTY，所以 ci.sh 的 console 层（Ctrl-C 探针）会记 skip ——
 # 那是如实上报，不算通过也不算失败（docs/CI.md §3）。
@@ -19,52 +21,43 @@ on:
   pull_request:
   workflow_dispatch:
 
-env:
-  RAKUDO_VERSION: '2026.11'
-
 jobs:
   linux:
     # job 的 name 不支持 env 上下文（1.25.2：此前写成 ${{ env.RAKUDO_VERSION }}，
     # 每次 push 都在解析阶段报 "Unrecognized named-value: 'env'"、0 job 失败）。
-    name: Linux / Rakudo 2026.11
-    runs-on: ubuntu-latest
+    name: Linux / self-hosted Rakudo
+    # 需要在云主机上注册的 runner 带这些标签（docs/CI.md §8）。
+    runs-on: [self-hosted, linux, raku]
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
-      - name: 缓存 Rakudo 与已装模块
-        uses: actions/cache@v4
-        with:
-          path: |
-            ${{ runner.temp }}/rakudo
-            ~/.raku
-          key: rakudo-${{ env.RAKUDO_VERSION }}-${{ hashFiles('META6.json') }}
-          restore-keys: |
-            rakudo-${{ env.RAKUDO_VERSION }}-
-
-      - name: 装 Rakudo（预编译 tarball，自带 zef）
+      - name: 校验 Rakudo 与 zef
         run: |
           set -euo pipefail
-          root="$RUNNER_TEMP/rakudo"
-          if [ ! -x "$root/bin/raku" ]; then
-            url="https://rakudo.org/dl/rakudo/rakudo-moar-${RAKUDO_VERSION}-01-linux-x86_64-gcc.tar.gz"
-            echo "下载 $url"
-            curl -fsSL -o /tmp/rakudo.tar.gz "$url"
-            mkdir -p "$root"
-            tar -xzf /tmp/rakudo.tar.gz -C "$root" --strip-components=1
+          # runner 服务的 PATH 不一定含 raku：找不到时按常见安装位置兜底。
+          if ! command -v raku >/dev/null 2>&1; then
+            for c in /usr/local/bin/raku /usr/bin/raku /opt/rakudo/bin/raku \
+                     "$HOME"/.rakubrew/versions/*/install/bin/raku; do
+              if [ -x "$c" ]; then export PATH="$(dirname "$c"):$PATH"; break; fi
+            done
           fi
-          "$root/bin/raku" -v
-          echo "$root/bin" >> "$GITHUB_PATH"
-          echo "$root/share/perl6/site/bin" >> "$GITHUB_PATH"
+          command -v raku
+          raku -v
+          raku -e 'exit 2 unless $*RAKU.version >= v2025.12; say "rakudo {$*RAKU.version} ok"'
+          command -v zef
+          zef --version
 
-      - name: 装依赖
+      - name: 装依赖（已满足则跳过）
         run: |
           set -euo pipefail
           # Terminal::API 的上游测试在无 TTY 环境会失败（docs/CI.md §2.1），
           # 只跳上游的测试；Rakuish 自己的测试照常跑。
-          zef install --force-install JSON::Fast
-          zef install --force-test --force-install Terminal::API
-          zef install --force-install Terminal::LineEditor
+          zef install JSON::Fast
+          zef install --force-test Terminal::API
+          zef install Terminal::LineEditor
+          # Arrow::IPC 是 META6 硬依赖，1.25.2 之前的 workflow 漏了它。
+          zef install 'Arrow::IPC:ver<0.1.0+>'
 
       - name: 跑套件（tools/ci.sh）
         run: bash tools/ci.sh

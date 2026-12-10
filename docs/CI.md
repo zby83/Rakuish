@@ -1,9 +1,11 @@
 # 持续集成（0.120.1，1.25.2 更新云端状态）
 
-> 状态：**本地 CI 入口已接并双平台实测；GitHub 镜像会触发 Actions，但截至 1.25.2
-> 没有一次绿跑** —— `ci.yml` 的 job `name` 引用了 `env` 上下文，每次 push 都在解析
-> 阶段 0 job 失败（1.25.1 及之前共 114 次）。1.25.2 已修，等下一次 push 的首个绿跑。
+> 状态：**本地 CI 入口已接并双平台实测；GitHub 侧已改用自建 runner（1.25.3），
+> 待首次绿跑确认**。1.25.2 及之前 `ci.yml` 一直是非法 workflow（job `name` 引用
+> `env`，共 114 次 0 job 失败）；1.25.2 修了解析错误，1.25.3 把 `runs-on` 换成
+> 云主机上的 `[self-hosted, linux, raku]`，部署见 §8。
 > 远端有两个：`origin` = Gitee（Actions 不触发），`github` = GitHub（触发）。
+> 1.25.2 托管 runner 的 run #115 仍在跑，新 push 起改由自建 runner 接单。
 
 ## 1. 为什么是这样
 
@@ -297,11 +299,12 @@ bash tools/ci.sh
 **关键前提**：构建机镜像里要有 §4 的 Rakudo 与依赖——用 §5.1 的 tarball 步骤即可，
 不需要预装。
 
-### GitHub Actions（当前镜像）
+### GitHub Actions（当前：自建 runner）
 
-`.github/workflows/ci.yml` 在 `github` 远端（`zby83/Rakuish`）上会随 push 触发：
-单一 Linux job，缓存 Rakudo 与 `~/.raku`，失败也上传
-`tmp/ci-report.txt` / `tmp/ci-runner.log` / `tmp/console.log`。
+`.github/workflows/ci.yml` 在 `github` 远端（`zby83/Rakuish`）上会随 push 触发。
+1.25.3 起 `runs-on` 是 `[self-hosted, linux, raku]`，由云主机上的
+`raku-ci-01` 接单（部署见 §8）：Rakudo 由机器预装，workflow 只校验版本 ≥ 2025.12，
+不再下载 tarball、不再用 `actions/cache`；依赖已满足则跳过。
 1.25.2 之前它的 job `name` 引用了 `env` 上下文，workflow 在解析阶段就失败
 （0 job，Annotations 报 `Unrecognized named-value: 'env'`）；现已改为字面量。
 Gitee 远端不触发，这是仓库远端决定的，不是文件的问题。
@@ -310,9 +313,9 @@ Windows job 暂时没有：console 层要 winpty / ConPTY，云端 runner 上没
 
 ## 6. 明确未验证 / 未承诺
 
-- **云端自动触发已在 GitHub 镜像启用**，但截至 1.25.2 没有绿跑：
-  `ci.yml` 的 job `name` 引用 `env` 导致解析失败（1.25.2 已修，首个绿跑待确认）。
-  已实测的是**安装 + 入口**这条链路（§5.1），不是云端 runner 本身。
+- **云端自动触发已在 GitHub 侧启用**，1.25.3 起由自建 runner 执行；
+  截至本文仍无绿跑（1.25.2 修掉了解析错误，首个绿跑待确认）。
+  已实测的是**安装 + 入口**这条链路（§5.1），不是托管 runner 本身。
 - Windows 云端 runner 未验证；本地 Windows 是 Git Bash + 本机 Rakudo Star 2026.09。
 - `assertions` 是 TAP `^ok ` 行数（或 prove6 的 `Tests=`），
   不是独立重算的断言真值；与 `t/51` 守的 provides、`t/52` 的模块冒烟是互补关系。
@@ -330,3 +333,81 @@ Windows job 暂时没有：console 层要 winpty / ConPTY，云端 runner 上没
 GitHub 侧已经接通，1.25.2 修掉了 workflow 解析错误；等**第一次绿跑有日志链接可查**
 之后，再把本文首行状态从「无绿跑」改成「已启用、最近绿」 —— 不要提前改。
 （0.157.0 只把「能不能装、能不能跑」证掉了，首行状态当时没动，理由见 §5 与 ADR-0072 §2。）
+
+## 8. 自建 runner 部署（1.25.3 起的现状）
+
+云主机上一台专用 runner，仓库级注册。**不含任何凭据**；注册 token 一次性生成、
+用完即失效，不落盘。
+
+### 8.1 机器前提
+
+| 项 | 当前值 |
+|---|---|
+| 地址 / 用户 | `root@149.104.27.133`（x86_64） |
+| Rakudo | v2026.11（`~/.rakubrew/versions/moar-2026.11`） |
+| zef | 1.1.4 |
+| runner | v2.338.2，目录 `/opt/actions-runner` |
+| 名称 / 标签 | `raku-ci-01` / `raku`（另有默认的 `self-hosted`、`linux`、`x64`） |
+| 服务 | `actions.runner.zby83-Rakuish.raku-ci-01.service` |
+
+runner 的 PATH 由 `runsvc.sh` 从登录 shell 继承，已包含 rakubrew 的 `bin`；
+若以后换安装方式，确认 `systemctl show -p Environment` 里能看到 `raku`。
+
+### 8.2 安装与注册
+
+```bash
+# 1. 取最新 runner（版本号以 actions/runner releases 为准，2026-12 为 2.338.2）
+mkdir -p /opt/actions-runner && cd /opt/actions-runner
+curl -fsSL -o runner.tar.gz \
+  https://github.com/actions/runner/releases/download/v2.338.2/actions-runner-linux-x64-2.338.2.tar.gz
+tar xzf runner.tar.gz && rm runner.tar.gz
+
+# 2. 注册（TOKEN 从仓库 Settings → Actions → Runners → New self-hosted runner 取）
+RUNNER_ALLOW_RUNASROOT=1 ./config.sh \
+  --url https://github.com/zby83/Rakuish \
+  --token <TOKEN> --labels raku --name raku-ci-01 \
+  --work /opt/actions-runner/_work --unattended --replace
+
+# 3. 服务化
+./svc.sh install
+```
+
+**以 root 运行的额外一步**：`config.sh` 与 `runsvc.sh` 默认拒绝 root
+（报 `Must not run with sudo`）。服务化之后把环境变量写进 unit，否则服务起不来：
+
+```bash
+u=/etc/systemd/system/actions.runner.zby83-Rakuish.raku-ci-01.service
+sed -i '/^\[Service\]/a Environment=RUNNER_ALLOW_RUNASROOT=1' "$u"
+systemctl daemon-reload
+./svc.sh start
+systemctl is-active actions.runner.zby83-Rakuish.raku-ci-01   # active
+journalctl -u actions.runner.zby83-Rakuish.raku-ci-01 -n 20 | grep 'Listening for Jobs'
+```
+
+### 8.3 升级 / 卸载
+
+- **升级**：`./svc.sh stop` → 删除目录重下最新包 → `./config.sh` 用 `--replace`
+  重新注册（需要新 token）→ 补回 8.2 的 `Environment` → `./svc.sh start`。
+  GitHub 强制最低版本（2026-02 起 2.329.0），旧版会在注册时直接 404。
+- **卸载**：`./svc.sh stop && ./svc.sh uninstall`，再到仓库 Settings → Actions →
+  Runners 删除 `raku-ci-01`（或 `./config.sh remove --token <TOKEN>`）。
+
+### 8.4 安全边界（必须知道）
+
+- 这台 runner 执行的是**本仓库主分支代码**：任何能 push 到 `main` 的人等于能在这台
+  机器上执行任意命令。机器上不要放与项目无关的私钥、数据或生产凭据。
+- 公开仓库的 **fork PR 默认不会被调度**（GitHub 要求维护者批准首次贡献者），
+  这是当前唯一的隔离；不要放宽 `Settings → Actions → General` 的 fork 审批。
+- 以 root 运行是为了省事，不是推荐姿势。要收紧时新建专用用户、
+  `chown /opt/actions-runner`、去掉 `RUNNER_ALLOW_RUNASROOT` 即可，workflow 不用改。
+- runner 机器重启后服务会自启；离线超过 GitHub 的回收期后需重新注册。
+
+### 8.5 故障排查
+
+| 现象 | 原因 / 处理 |
+|---|---|
+| `Must not run with sudo` | 缺 `RUNNER_ALLOW_RUNASROOT=1`（8.2 第三步） |
+| 注册报 404 / `RUNNER UPDATE REQUIRED` | runner 版本低于 GitHub 下限，按 8.3 升级 |
+| run 一直 queued | runner 离线：`systemctl status` + `journalctl`，确认 `Listening for Jobs` |
+| job 里 `raku: command not found` | 服务的 PATH 没继承 rakubrew；在 unit 里补 `Environment=PATH=...` |
+| `tools/ci.sh` 记 `console=skip` | 无 TTY，正常；不算失败（§3） |
