@@ -29,6 +29,10 @@ jobs:
     # 需要在云主机上注册的 runner 带这些标签（docs/CI.md §8）。
     runs-on: [self-hosted, linux, raku]
     timeout-minutes: 120
+    env:
+      # runner 服务默认没有 TERM（或为 dumb），PTY 渲染类测试会直接失败。
+      # 1.25.9：没有这一行时 t/30、t/56、t/59 各挂几条。
+      TERM: xterm-256color
     steps:
       - uses: actions/checkout@v4
 

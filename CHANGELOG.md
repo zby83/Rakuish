@@ -12,6 +12,15 @@
 > 只保留 `git tag` 与 `git log`，不在此重复誊写——它们由 0.123.0 之前的
 > `docs/AUDIT-FIXES-*.md` 与 `docs/ROADMAP-2026-11-11.md` 覆盖。
 
+## 1.25.9 — 2026-12-10
+
+### 修复
+
+- 自建 runner 的 `TERM` 是 `dumb`，三个真 PTY 测试（`t/30`、`t/56`、`t/59`）
+  在渲染 / 交互断言上失败。runner 服务 unit 增加
+  `Environment=TERM=xterm-256color`，workflow 也加 job 级 `env.TERM`；
+  `tools/ci/github-workflow.yml` 副本同步。
+
 ## 1.25.8 — 2026-12-10
 
 ### 修复

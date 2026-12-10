@@ -10,7 +10,8 @@
 > （zef 的 `guess-path` 读到 Nil，配置解析直接崩）；1.25.7 把 job 超时
 > 45 → 120 分钟（全套 118 个文件约需 60 分钟）；1.25.8 把 `t/96` 的结构守卫
 > 同步到自建 runner 口径（此前仍在断言托管 runner 的 tarball 写法，
-> `zef install .` 会红 4 条）。部署见 §8。
+> `zef install .` 会红 4 条）；1.25.9 修 runner 服务 `TERM=dumb` 导致
+> 三个真 PTY 测试（`t/30`、`t/56`、`t/59`）在渲染 / 交互断言上失败。部署见 §8。
 > 远端有两个：`origin` = Gitee（Actions 不触发），`github` = GitHub（触发）。
 > 1.25.2 托管 runner 的 run #115 仍在跑，新 push 起改由自建 runner 接单。
 
@@ -418,4 +419,5 @@ journalctl -u actions.runner.zby83-Rakuish.raku-ci-01 -n 20 | grep 'Listening fo
 | run 一直 queued | runner 离线：`systemctl status` + `journalctl`，确认 `Listening for Jobs` |
 | job 里 `raku: command not found` | 服务的 PATH 没继承 rakubrew。1.25.5 起 unit 里显式写了 `Environment=PATH=…`，workflow 也有兜底（含 `versions/<ver>/bin/raku`）；改完 `systemctl daemon-reload && systemctl restart` |
 | zef 报 `Use of Nil in string context` / `Failed to parse ... config` | 进程没有 `HOME`（1.25.6）。unit 补 `Environment=HOME=/root`；workflow 也会 `export HOME=${HOME:-/root}` |
+| `t/30`、`t/56`、`t/59` 报 PTY / 建议行断言失败 | 进程 `TERM=dumb`（1.25.9）。unit 补 `Environment=TERM=xterm-256color`，workflow 也设 `env.TERM` |
 | `tools/ci.sh` 记 `console=skip` | 无 TTY，正常；不算失败（§3） |
