@@ -1078,9 +1078,9 @@ sub normalize-rows(@raw, Str $engine --> List) {
     }).List;
 }
 
-# 1.27.0：返回 Result 而不是裸 List。方便 Raku 代码链：
-#   seek($root, %(text => 'Needle')).read
-# Result 类已不依赖 Search（内联 snippet 逻辑），所以这里顶层 use 安全。
+# 1.27.0：返回 Result 而不是裸 List。方便放进 Rakuish stream 链：
+#   stream(seek($root, %(text => 'Needle')).value).sort-by('path').table
+# Result 类不依赖 Search（循环已破），所以这里顶层 use 安全。
 use Rakuish::Result;
 our sub seek(IO::Path $root, %spec, Str :$engine = '' --> Rakuish::Result::Result) is export {
     my @rows = search($root, %spec, :engine($engine));

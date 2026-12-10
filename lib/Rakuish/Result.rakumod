@@ -155,45 +155,7 @@ class Result is export {
     method Bool(--> Bool) { $!ok }                 # Raku 的 && / || 直接可用
     method lines(--> List) { $!out.lines.List }
 
-    # 1.27.0：seek 结果直接读上下文（Raku 代码链）。
-    #   seek($root, %spec).read  →  每行 path:line 读前后 5 行
-    #   $session.eval-line('seek t:n').read  →  同上
-    # 内联 snippet 逻辑避免 use Rakuish::Search（否则 Search 顶层 use Result 循环）。
-    method read(--> Result) {
-        unless self.value-defined && $!value ~~ List && $!value.elems {
-            return Result.new(:!ok, :code(2), :op<read>,
-                :err('Result.value 不是 seek 行列表（需要先 seek）'));
-        }
-        my @rows = $!value.List;
-        unless @rows[0] ~~ Hash && (@rows[0]<path> // '').Str.chars {
-            return Result.new(:!ok, :code(2), :op<read>,
-                :err('Result.value 的元素缺少 path 字段'));
-        }
-        my Str $text = '';
-        for @rows -> %r {
-            my Str $rel = (%r<path> // '').Str;
-            my Int $ln  = (%r<line> // 0).Int;
-            next unless $rel.chars && $ln > 0;
-            my $p = IO::Path.new($rel);
-            $p = $*CWD.IO.add($rel) unless $p.is-absolute;
-            next unless $p.e && $p.f;
-            my Int $lo = max(1, $ln - 5);
-            my Int $hi = $ln + 5;
-            my @snip;
-            my Int $i = 0;
-            try {
-                for $p.lines -> Str $l {
-                    $i++;
-                    last if $i > $hi;
-                    @snip.push("{$i.fmt('%6d')}\t{$l}") if $i >= $lo;
-                }
-            }
-            $text ~= @snip.join("\n") ~ "\n" if @snip;
-        }
-        return Result.new(:!ok, :code(2), :op<read>, :err('没有可读取的 seek 结果'))
-            unless $text.chars;
-        Result.new(:ok, :op<read>, :out($text), :value($text));
-    }
+
 
     # 「有没有值」不能用 `$!value.defined`：junction（`1|2`）的 `.defined`
     # 会逐分支求值、在布尔上下文里 splat 并抛异常。junction 本身就是值。
