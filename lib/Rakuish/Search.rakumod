@@ -354,12 +354,11 @@ sub walk-one-dir(IO::Path $dir, Bool $hidden --> List) {
     my @kids = try { $dir.dir } // ();
     @kids.grep({
         my Str $b = $_.basename.Str;
-        return False if !$hidden && $b.starts-with('.');
-        if $_.d {
-            return False if $_.l;
-            return False if skipped-dir($b);
-        }
-        True;
+        my Bool $keep = True;
+        if !$hidden && $b.starts-with('.') { $keep = False }
+        elsif $_.d && $_.l { $keep = False }
+        elsif $_.d && skipped-dir($b) { $keep = False }
+        $keep;
     }).List;
 }
 
@@ -693,22 +692,6 @@ sub read-text(IO::Path $p, Int $max-bytes --> Hash) {
     %(text => $text);
 }
 
-# ── L1: 文件级并发控制 ────────────────────────────────────────────
-# walk-files 保持串行（遍历目录本身 IO-bound 不是瓶颈），
-# 每个文件的 open + read + content-hits 交给 .race 并发处理。
-# 并发安全：Regex 对象 Raku 自动 immutable；worker 只操作 per-file
-# 局部变量；合并时 .flat 由主线程串行完成。
-my constant RACE-BATCH = do {
-    my Int $c = (try { $*KERNEL.cpu-cores.Int }) // 2;
-    $c = 2 if $c < 2;
-    $c = 8 if $c > 8;
-    $c;
-};
-my constant RACE-ENABLED = do {
-    my Str $v = (%*ENV<RAKUISH_SEEK_NORACE> // '').Str;
-    $v ne '1';
-};
-
 # per-file worker for find-text：返回该文件的命中行 List（空 List = 不匹配）。
 sub process-text-file(IO::Path $p, IO::Path $root, %s, $rx, $rx-name, $rx-path --> List) {
     my ($ok, Str $rel) = file-match($p, $root, %s, $rx-name, $rx-path);
@@ -799,41 +782,6 @@ multi sub find-text(IO::Path $root, %spec --> List) is export {
         }
     }
     @rows.List;
-}
-
-# per-file worker for find-text
-sub process-text-file(IO::Path $p, IO::Path $root, %s, $rx, $rx-name, $rx-path --> List) {
-    my ($ok, Str $rel) = file-match($p, $root, %s, $rx-name, $rx-path);
-    return ().List unless $ok;
-    my %read = read-text($p, %s<max-bytes>);
-    return ().List unless %read<text>:exists;
-    my Str $text = %read<text>;
-    my @starts = (0, |$text.indices("\n").map(* + 1));
-    my %seen;
-    my @out;
-    for content-hits($text, %s, $rx) -> %hit {
-        my Int $line = line-of(@starts, %hit<from>).Int;
-        next if %seen{$line}++;
-        @out.push: %(
-            path => $rel,
-            line => $line,
-            text => line-text($text, @starts, $line),
-        );
-    }
-    @out.List;
-}
-
-# per-file worker for find-files
-sub process-file-match(IO::Path $p, IO::Path $root, %s, $rx-name, $rx-path,
-                       Bool $fuzzy --> List) {
-    my ($ok, Str $rel) = file-match($p, $root, %s, $rx-name, $rx-path);
-    return ().List unless $ok;
-    if $fuzzy {
-        my Real $score = fuzzy-score(%s<fuzzy>, $rel);
-        return ().List unless $score > 0;
-        return (%(path => $rel, line => 0, text => '', score => $score)).List;
-    }
-    return (%(path => $rel, line => 0, text => '')).List;
 }
 
 multi sub find-text(IO::Path $root, Str $query,

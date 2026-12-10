@@ -12,6 +12,24 @@ use Rakuish::REPL::Session;
 # 搜索后端角色化、auto 降级、normalize-rows 统一字段契约保留。
 %*ENV<RAKUISH_SEEK_ENGINE> = 'builtin';
 
+# ── 每次跑测试前清掉所有历史残留 rakuish-seek-* 目录 ───────────
+# 原因：Windows 上 PID 可能复用；测试崩溃时 END block 不执行；
+#       Windows 上 Raku 没有 IO::Path.rmtree，必须手动递归删。
+sub recursive-rmdir(IO::Path $d) {
+    return unless $d.d;
+    for $d.dir -> $f {
+        if $f.d { recursive-rmdir($f) }
+        else { try { $f.unlink } }
+    }
+    try { $d.rmdir }
+}
+{
+    my $tmp = $*TMPDIR.IO;
+    for $tmp.dir.grep({ .d && .basename.Str.starts-with('rakuish-seek-') }) -> $d {
+        recursive-rmdir($d);
+    }
+}
+
 my $base = $*TMPDIR.IO.add("rakuish-seek-{$*PID}");
 $base.mkdir unless $base.d;
 $base.add('lib').mkdir       unless $base.add('lib').d;
