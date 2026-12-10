@@ -1714,6 +1714,35 @@ method !dispatch-command(Str $t) {
     Nil
 }
 
+# 1.27.0：内建命令管道执行器。
+# 上一段 Result.value 存进 %*PIPE_IN<value>，out 存进 %*PIPE_IN<out>，
+# 下一段命令如果能消费就自动消费（read/grep/head 等）。
+# 只有一段直接返回；中间段失败立即返回该段错误。
+method !run-pipeline(@segs --> Result) {
+    my Result $prev;
+    my Str $merged-out = '';
+    my Int $max-code = 0;
+    for @segs.kv -> $i, $seg {
+        my Str $line = $seg.trim;
+        # 动态变量：当前段能读到上一段的 Result
+        my $*PIPE-IN = $prev if defined $prev;
+        my Result $cur;
+        # 先试 Session 命令（seek/sync...），再试 Shell 命令（read/cat...）
+        $cur = self!dispatch-command($line);
+        $cur = $!shell.handle($line) unless $cur.defined;
+        $cur //= Result.new(:!ok, :code(127), :op<pipeline>,
+                            :err("管道段 {$i+1}: 未识别命令: " ~ $line.split(' ')[0]));
+        $merged-out ~= $cur.out ~ "\n" if $cur.out.chars;
+        $max-code = max($max-code, $cur.code.Int);
+        # pipefail：中间段失败立即停
+        return $cur unless $cur.ok;
+        $prev = $cur;
+    }
+    Result.new(:ok, :op<pipeline>, :code($max-code),
+               :out($merged-out.trim),
+               :value(defined($prev) && $prev.value-defined ?? $prev.value !! Nil));
+}
+
 # 命令表项 history 的实现（0.153.0 从 !eval-line-body 搬出，行为不变）。
 method !cmd-history(--> Result) {
     my Str $text = @!history.kv.map(-> $i, $v { "{$i + 1}  {$v}" }).join("\n");
@@ -1739,6 +1768,13 @@ method !eval-line-body(Str $line --> Result) {
     return Result.new(:ok, :op<skip>) if $line.trim.chars == 0;
 
     my Str $t = $line.trim-leading;
+
+    # 内建命令管道（1.27.0）：seek → read / grep 串联。
+    # 复用 !split-pipeline（引号内 | 不切）。只有一段走原来逻辑。
+    my @segs = self!split-pipeline($t);
+    if @segs.elems > 1 {
+        return self!run-pipeline(@segs);
+    }
 
     # 0.163.0：中文输入法下 `！`（U+FF01）很常见。它落到 Raku 求值只会得到
     # 一句 `Bogus statement`，用户根本看不出是标点的问题 —— 在这里直说。

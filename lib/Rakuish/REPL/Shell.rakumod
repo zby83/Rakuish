@@ -574,8 +574,33 @@ method !cmd-cat(@args --> Result) {
 }
 
 method !cmd-read(@args --> Result) {
+    # 1.27.0：管道输入支持 —— 上一段 seek 的 rows 自动读上下文。
+    # $*PIPE-IN 是 Session 层设置的动态变量，指向管道上一段 Result。
+    my @pipe-rows;
+    if $*PIPE-IN.defined {
+        # Result 类在 module Rakuish::Result 里，全名 Rakuish::Result::Result。
+        # 用 .^name 检查而不是 ~~ Rakuish::Result（后者是 module）。
+        if $*PIPE-IN.^name eq 'Rakuish::Result::Result' || $*PIPE-IN.can('value-defined') {
+            my $v = $*PIPE-IN.value;
+            if $v ~~ List && $v.elems && $v[0] ~~ Hash {
+                @pipe-rows = $v.List;
+            }
+        }
+    }
+
+    # 显式参数优先；没有显式参数但有管道 rows → 直接消费。
+    unless @args.elems {
+        if @pipe-rows.elems {
+            return self!read-rows(@pipe-rows);
+        }
+        return self!err('read', '用法: read [--max-bytes=N] [--enc=编码] 文件...');
+    }
+
     my ($cap, $enc, @files) = self!split-read-opts(@args);
-    return self!err('read', '用法: read [--max-bytes=N] [--enc=编码] 文件...') unless @files.elems;
+    # 混合：显式路径 + 管道 rows（rows 追加在后面）
+    if @pipe-rows.elems {
+        return self!read-mixed(@files, @pipe-rows, :$cap, :$enc);
+    }
     return self!err('read', '--max-bytes 需要正整数（支持 K/M/G）')
         if $cap.defined && $cap <= 0;
     my Str $text = '';
@@ -599,6 +624,56 @@ method !cmd-read(@args --> Result) {
             return self!err('read', $msg);
         }
         $text ~= $v.Str;
+    }
+    self!ok('read', $text, :out($text));
+}
+
+# 1.27.0：从 seek rows（Hash{path,line,text,...}）直接读上下文。
+# 跳过 !split-loc，直接 snippet($path, $line, $line) 拿该行前后 5 行。
+method !read-rows(@rows, Str :$enc = 'utf-8' --> Result) {
+    my Str $text = '';
+    for @rows -> %r {
+        my Str $rel = (%r<path> // '').Str;
+        my Int $line = (%r<line> // 0).Int;
+        next unless $rel.chars && $line > 0;
+        my $p = try { $!sys.resolve($rel) };
+        next unless $p.defined && $p.f;
+        my $snip = try { snippet($p, $line, $line, :enc($enc)) };
+        if $snip.defined {
+            $text ~= $snip ~ "\n";
+        }
+    }
+    return self!err('read', '没有可读取的 seek 结果') unless $text.chars;
+    self!ok('read', $text, :out($text));
+}
+
+# 1.27.0：混合 —— 显式路径 + 管道 rows。
+method !read-mixed(@files, @rows, Int :$cap, Str :$enc --> Result) {
+    my Bool $bad-cap = $cap.defined && $cap <= 0;
+    return self!err('read', '--max-bytes 需要正整数（支持 K/M/G）') if $bad-cap;
+    my Str $text = '';
+    # 先处理显式路径（可能是 file:line 定位）
+    for self!expand-globs(@files) -> $p {
+        my @loc = self!split-loc($p.Str);
+        if @loc.elems {
+            my $snip = try { snippet(@loc[0], @loc[1], @loc[2], :enc($enc // 'utf-8')) };
+            if $snip.defined { $text ~= $snip ~ "\n" }
+            next;
+        }
+        my $v = $cap.defined
+            ?? (try { $!sys.read($p, :max-bytes($cap), :enc($enc // 'utf-8')) })
+            !! (try { $!sys.read($p, :enc($enc // 'utf-8')) });
+        $text ~= $v.Str if $v.defined;
+    }
+    # 再追加管道 rows 的上下文
+    for @rows -> %r {
+        my Str $rel = (%r<path> // '').Str;
+        my Int $line = (%r<line> // 0).Int;
+        next unless $rel.chars && $line > 0;
+        my $p = try { $!sys.resolve($rel) };
+        next unless $p.defined && $p.f;
+        my $snip = try { snippet($p, $line, $line, :enc($enc // 'utf-8')) };
+        if $snip.defined { $text ~= $snip ~ "\n" }
     }
     self!ok('read', $text, :out($text));
 }

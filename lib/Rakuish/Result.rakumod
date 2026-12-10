@@ -155,6 +155,37 @@ class Result is export {
     method Bool(--> Bool) { $!ok }                 # Raku 的 && / || 直接可用
     method lines(--> List) { $!out.lines.List }
 
+    # 1.27.0：seek 结果直接读上下文（Raku 代码链）。
+    #   seek($spec).read  →  每行 path:line 调 snippet 读前后 5 行
+    #   $session.eval-line('seek t:n').read  →  同上
+    method read(--> Result) {
+        unless self.value-defined && $!value ~~ List && $!value.elems {
+            return Result.new(:!ok, :code(2), :op<read>,
+                :err('Result.value 不是 seek 行列表（需要先 seek）'));
+        }
+        my @rows = $!value.List;
+        unless @rows[0] ~~ Hash && (@rows[0]<path> // '').Str.chars {
+            return Result.new(:!ok, :code(2), :op<read>,
+                :err('Result.value 的元素缺少 path 字段'));
+        }
+        # lazy use —— Result.rakumod 顶层不 use Search，避免循环依赖
+        use Rakuish::Search;
+        my Str $text = '';
+        for @rows -> %r {
+            my Str $rel = (%r<path> // '').Str;
+            my Int $line = (%r<line> // 0).Int;
+            next unless $rel.chars && $line > 0;
+            my $p = IO::Path.new($rel);
+            $p = $*CWD.IO.add($rel) unless $p.is-absolute;
+            next unless $p.e && $p.f;
+            my $snip = try { snippet($p, $line, $line) };
+            $text ~= $snip ~ "\n" if $snip.defined;
+        }
+        return Result.new(:!ok, :code(2), :op<read>, :err('没有可读取的 seek 结果'))
+            unless $text.chars;
+        Result.new(:ok, :op<read>, :out($text), :value($text));
+    }
+
     # 「有没有值」不能用 `$!value.defined`：junction（`1|2`）的 `.defined`
     # 会逐分支求值、在布尔上下文里 splat 并抛异常。junction 本身就是值。
     method value-defined(--> Bool) {
