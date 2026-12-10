@@ -48,6 +48,7 @@ our sub default-spec(--> Hash) is export {
         'max-files'   => DEFAULT-MAX-FILES,
         'max-bytes'   => DEFAULT-MAX-BYTES,
         engine        => 'auto',
+        root          => '',
     );
 }
 
@@ -58,7 +59,7 @@ our sub normalize-spec(%spec --> Hash) is export {
         %s{$k} = $v;
     }
 
-    for <text name path glob fuzzy> -> $k {
+    for <text name path glob fuzzy root> -> $k {
         %s{$k} = (%s{$k} // '').Str;
     }
     my Str $text = %s<text>;
@@ -173,6 +174,22 @@ our sub parse-args(*@args --> Hash) is export {
                     }
                 }
             }
+        }
+        elsif $tok eq '-d' || $tok eq '--root' || $tok eq '--dir' {
+            my Str $v = '';
+            if $eq {
+                $v = $val;
+                $i++;
+            }
+            elsif $i + 1 < @a.elems {
+                $v = @a[$i + 1];
+                $i += 2;
+            }
+            else {
+                %s<error> = "选项 {$tok} 缺少目录";
+                $i++;
+            }
+            %s<root> = $v if $v.chars && !%s<error>;
         }
         elsif $tok eq '--engine' {
             my Str $v = '';

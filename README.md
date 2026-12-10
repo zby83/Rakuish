@@ -49,7 +49,7 @@ TTY 后台作业 API 见 [`docs/ADR-0031-job-control-api.md`](docs/ADR-0031-job-
 英文入口见 [`README.en.md`](README.en.md)（安装、快速开始、核心 API、MANUAL 英文目录）；
 逐版本的新增 / 变更 / 修复见 [`CHANGELOG.md`](CHANGELOG.md)。
 
-当前版本：**`1.24.6`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`1.24.7`**（以 `META6.json` 为准，`api = 3`）。
 本地复核：`bash tools/ci.sh`（套件 + 真终端两层，报告 `tmp/ci-report.txt`）；
 云端 CI 自动触发未启用，见 [`docs/CI.md`](docs/CI.md)。
 
@@ -217,6 +217,7 @@ basename（含 `* ? [ ]` 时按 glob）、`fr:正则`、`e:raku,rakumod` 按扩�
 `p:子串` / `pr:正则` / `g:glob` 按路径、`z:子序列` 模糊路径；裸词按内容字面量，
 `/…/` 按内容正则。选项 `-t/-f/-e/-g/-p/-z`、`-r/--regex`、`-F/--literal`、
 `-i`（默认）/`-s`、`-w`、`-a`、`-l/--limit`、`--max-files`、`--max-bytes`、
+`-d/--root 目录`（默认当前目录，1.24.7）、
 `--engine auto|rg|builtin`。真终端里进备用屏小窗，边输边筛，数字键打开第 N 条、
 `q` 退出；非终端逐行输出 `path:line:text`。内置引擎一次读入整文件、整段扫描，
 PATH 上有 `rg` 时自动加速（8 秒超时 / 8 MiB 上限，失败静默回落内置），

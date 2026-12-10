@@ -19,7 +19,45 @@ my constant USAGE =
     'p:路径 pr:正则 g:glob z:模糊' ~
     '  选项: -t/-f/-e/-g/-p/-z 取下一参数 · -r 正则 · -F 字面 · ' ~
     '-s 区分大小写（默认忽略） · -w 整词 · -a 含隐藏 · -l N 条数 · ' ~
+    '-d/--root 目录（默认当前目录） · ' ~
     '--engine auto|rg|builtin · 空查询进小窗';
+
+# 1.24.7：`-d/--root` 的目录解析。返回 (root, error)；error 为空串表示成功。
+# 走 $.sys.resolve 以保留 Sys 的根约束（Windows 下 all-drives 已放行整个盘符）。
+method !seek-root(Str $dir --> List) {
+    my $root = try { $.sys.resolve($dir) };
+    my Str $why = $root.defined ?? '' !! (try { $!.message } // '');
+    unless $root.defined {
+        return (Any, "目录不存在: {$dir}" ~ ($why.chars ?? "（{$why}）" !! ''));
+    }
+    return (Any, "目录不存在: {$dir}") unless $root.e;
+    return ($root, "不是目录: {$dir}") unless $root.d;
+    ($root, '');
+}
+
+# 1.24.7：结果路径统一按**当前目录**给出（默认 root 就是 cwd，等于不改）。
+# 搜别的目录时，用户拿到 `path:line` 仍能直接 `cat` / `read` / 小窗选中；
+# 跨盘符等无法相对化的情况退回绝对路径。
+method !seek-rows(IO::Path $root, %spec --> List) {
+    my @rows = search($root, %spec);
+    my $cwd = try { $.sys.cwd } // $*CWD;
+    return @rows if ~$root eq ~$cwd;
+    @rows.map(-> %r {
+        my Str $rel = (%r<path> // '').Str;
+        if $rel.chars {
+            my $abs = $root.add($rel);
+            my $r2 = try { $abs.relative($cwd).IO };
+            my Str $shown = ($r2.defined && !$r2.is-absolute)
+                ?? $r2.Str !! $abs.Str;
+            my %n = %r;
+            %n<path> = $shown.subst('\\', '/', :g);
+            %n;
+        }
+        else {
+            %r;
+        }
+    }).List;
+}
 
 method !cmd-seek(Str $raw --> Result) {
     my @argv = self!split-argv($raw.trim).map(*.Str).List;
@@ -35,6 +73,13 @@ method !cmd-seek(Str $raw --> Result) {
     }
 
     my $root = try { $.sys.cwd } // $*CWD;
+    if %spec<root>.chars {
+        my ($r2, $rerr) = self!seek-root(%spec<root>);
+        if $rerr.chars {
+            return Result.new(:!ok, :code(1), :op<seek>, :err($rerr));
+        }
+        $root = $r2;
+    }
 
     # 引擎子进程里 stdout 是协议管道（live-out 恒 False），但父进程持有真终端：
     # tty 已由父进程同步，输出走 chunk 帧、输入走 input-handler，小窗照样可用。
@@ -45,7 +90,7 @@ method !cmd-seek(Str $raw --> Result) {
         unless has-query(%spec) {
             return Result.new(:!ok, :code(2), :op<seek>, :err(USAGE));
         }
-        my @rows = search($root, %spec);
+        my @rows = self!seek-rows($root, %spec);
         self!mark-recorded;
         my Str $out = @rows.map(-> %r {
             (%r<line> // 0).Int > 0
@@ -58,7 +103,7 @@ method !cmd-seek(Str $raw --> Result) {
     }
 
     my %cur = %spec;
-    my @rows = has-query(%cur) ?? search($root, %cur) !! ();
+    my @rows = has-query(%cur) ?? self!seek-rows($root, %cur) !! ();
 
     my $rl = $.read-line;
     my &reader;
@@ -144,10 +189,19 @@ method !cmd-seek(Str $raw --> Result) {
             $panel.notice = $bad;
             next;
         }
+        if %next<root>.chars {
+            my ($nr, $rerr) = self!seek-root(%next<root>);
+            if $rerr.chars {
+                $panel.notice = $rerr;
+                next;
+            }
+            $root = $nr;
+            $panel.root-label = ~$root;
+        }
 
         %cur = %next;
         $panel.query = $line;
-        @rows = search($root, %cur);
+        @rows = self!seek-rows($root, %cur);
     }
 
     # 1.24.4：小窗按数字选中后 value 就是那一条记录（Hash），便于 `_<path>`

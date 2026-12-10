@@ -18,19 +18,26 @@ my $base = $*TMPDIR.IO.add("rakuish-seek-{$*PID}");
 $base.mkdir unless $base.d;
 $base.add('lib').mkdir       unless $base.add('lib').d;
 $base.add('docs').mkdir      unless $base.add('docs').d;
+$base.add('.other').mkdir    unless $base.add('.other').d;
 $base.add('.git').mkdir      unless $base.add('.git').d;
 $base.add('node_modules').mkdir unless $base.add('node_modules').d;
 
 $base.add('lib/Feature.rakumod').spurt("unit module Feature;\n# feature pack table\n");
 $base.add('lib/Other.rakumod').spurt("unit module Other;\n");
 $base.add('docs/guide.md').spurt("alpha\nNeedle one\nbeta needle two\n");
+$base.add('.other/notes.md').spurt("alpha note here\nsecond line\n");
 $base.add('.hidden.md').spurt("needle in hidden\n");
 $base.add('.git/config').spurt("needle in git\n");
 $base.add('node_modules/dep.js').spurt("needle in deps\n");
 $base.add('blob.bin').spurt("needle\0needle");
 
 END {
-    try { $base.dir>>.unlink; $base.rmdir };
+    try {
+        for $base.dir -> $p {
+            $p.d ?? (try { $p.dir>>.unlink; $p.rmdir }) !! $p.unlink;
+        }
+        $base.rmdir;
+    }
 }
 
 # ── 1. 基础纯函数 ─────────────────────────────────────────────────
@@ -116,6 +123,18 @@ nok is-binary($base.add('docs/guide.md')), '文本文件不是二进制';
     is mode-of(%()), 'files', 'mode-of 空过滤器';
     ok has-query(%(exts => <md>)), '只有扩展名也算查询';
     nok has-query(%()), '空查询不算查询';
+}
+
+# 1.24.7：-d / --root / --dir 指定搜索目录
+{
+    my %dir = parse-args(<-d other t:needle>);
+    is %dir<root>, 'other', '-d 取下一参数作为搜索目录';
+    is %dir<text>, 'needle', '-d 不影响查询文本';
+    nok %dir<error>, '-d 合法时不报错';
+
+    is parse-args(<--root=../src t:x>)<root>, '../src', '--root= 形式';
+    is parse-args(<--dir ../src t:x>)<root>, '../src', '--dir 取下一参数';
+    like parse-args(<-d>)<error>, /'缺少目录'/, '-d 缺值报错';
 }
 
 # 选项与错误
@@ -339,6 +358,26 @@ is $reader-panel.read-line, 'q', 'read-line 走注入的读行器';
 
     my $limit = $s.eval-line('seek -l 1 t:needle');
     is $limit.value.elems, 1, '-l 限制条数';
+
+    # 1.24.7：-d / --root 指定非当前目录（.other 默认被隐藏规则跳过）
+    is $s.eval-line('seek t:second').value.elems, 0, '默认不搜隐藏目录';
+    my $other = $s.eval-line('seek -d .other t:second');
+    ok $other.ok, 'seek -d 指定其它目录成功';
+    is $other.value.elems, 1, '在 .other 目录里命中';
+    is $other.value[0]<path>, '.other/notes.md',
+       '结果路径按当前目录给出（可直接 cat）';
+    like $other.out, /'.other/notes.md:2'/, '输出 path:line 与当前目录一致';
+
+    my $root-eq = $s.eval-line('seek --root=.other f:notes');
+    ok $root-eq.value.elems >= 1, '--root= 形式同样可用';
+
+    my $nod = $s.eval-line('seek -d no-such-dir-zzz t:x');
+    is $nod.code, 1, '目录不存在返回 code 1';
+    like $nod.err, /'目录不存在'/, '错误说明目录不存在';
+
+    my $nd = $s.eval-line('seek -d docs/guide.md t:x');
+    is $nd.code, 1, '给文件而不是目录返回 code 1';
+    like $nd.err, /'不是目录'/, '错误说明不是目录';
 
     my $bad = $s.eval-line('seek --bogus');
     is $bad.code, 2, '未知选项返回 code 2';
