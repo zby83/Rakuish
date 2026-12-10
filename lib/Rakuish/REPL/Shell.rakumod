@@ -512,14 +512,34 @@ my sub parse-size(Str $s --> Int) {
 # Windows 盘符自带冒号，所以**从右侧**解析；只有左侧能解析成真实的普通文件
 # 时才按定位处理，否则整体仍当路径（保持原来的报错）。
 method !split-loc(Str $arg --> List) {
-    return () unless $arg ~~ /^ (.*) ':' (\d+) [ '-' (\d+) ]? $/;
-    my Str $left = ~$0;
-    return () unless $left.chars;
-    my $p = try { $!sys.resolve($left) };
+    # 五元组 (file, from-line, to-line, from-col, to-col)；0 表示未指定。
+    if $arg ~~ /^ (.*) ':' (\d+) ':' (\d+) '-' (\d+) ':' (\d+) $/ {
+        my $p = try { $!sys.resolve(~$0) };
+        return () unless $p.defined && $p.f;
+        return ($p, $1.Int, $3.Int, $2.Int, $4.Int);
+    }
+    if $arg ~~ /^ (.*) ':' (\d+) ':' (\d+) '-' (\d+) $/ {
+        my $p = try { $!sys.resolve(~$0) };
+        return () unless $p.defined && $p.f;
+        return ($p, $1.Int, $1.Int, $2.Int, $3.Int);
+    }
+    if $arg ~~ /^ (.*) ':' (\d+) ':' (\d+) $/ {
+        my $p = try { $!sys.resolve(~$0) };
+        return () unless $p.defined && $p.f;
+        return ($p, $1.Int, $1.Int, $2.Int, 0);
+    }
+    if $arg ~~ /^ (.*) ':' (\d+) [ '-' (\d+) ]? $/ {
+        my Str $left = ~$0;
+        return () unless $left.chars;
+        my $p = try { $!sys.resolve($left) };
+        return () unless $p.defined && $p.f;
+        my Int $from = $1.Int;
+        my Int $to   = $2.defined ?? $2.Int !! $from;
+        return ($p, $from, $to, 0, 0);
+    }
+    my $p = try { $!sys.resolve($arg) };
     return () unless $p.defined && $p.f;
-    my Int $from = $1.Int;
-    my Int $to   = $2.defined ?? $2.Int !! $from;
-    ($p, $from, $to);
+    return ($p, 0, 0, 0, 0);
 }
 
 method !cmd-cat(@args --> Result) {
@@ -543,11 +563,20 @@ method !cmd-cat(@args --> Result) {
     for self!expand-globs(@files) -> $p {
         my @loc = self!split-loc($p.Str);
         if @loc.elems {
-            my $snip = try { snippet(@loc[0], @loc[1], @loc[2], :enc($enc // 'utf-8')) };
-            unless $snip.defined {
-                return self!err('cat', $!.message);
+            my ($fp, $from, $to, $cf, $ct) = (@loc, 0, 0, 0, 0)[0..4].list;
+            if $from > 0 {
+                my %o = :enc($enc // 'utf-8');
+                %o<col-from> = $cf if $cf > 0;
+                %o<col-to>   = $ct if $ct > 0;
+                my $snip = try { snippet($fp, $from, $to, |%o) };
+                return self!err('cat', $!.message) unless $snip.defined;
+                $text ~= $snip ~ "\n";
+                next;
             }
-            $text ~= $snip ~ "\n";
+            my $v = $cap.defined
+                ?? (try { $!sys.read($p, :max-bytes($cap), :enc($enc // 'utf-8')) })
+                !! (try { $!sys.read($p, :enc($enc // 'utf-8')) });
+            $text ~= $v.Str if $v.defined;
             next;
         }
         my $v = $cap.defined
@@ -607,11 +636,20 @@ method !cmd-read(@args --> Result) {
     for self!expand-globs(@files) -> $p {
         my @loc = self!split-loc($p.Str);
         if @loc.elems {
-            my $snip = try { snippet(@loc[0], @loc[1], @loc[2], :enc($enc // 'utf-8')) };
-            unless $snip.defined {
-                return self!err('read', $!.message);
+            my ($fp, $from, $to, $cf, $ct) = (@loc, 0, 0, 0, 0)[0..4].list;
+            if $from > 0 {
+                my %o = :enc($enc // 'utf-8');
+                %o<col-from> = $cf if $cf > 0;
+                %o<col-to>   = $ct if $ct > 0;
+                my $snip = try { snippet($fp, $from, $to, |%o) };
+                return self!err('read', $!.message) unless $snip.defined;
+                $text ~= $snip ~ "\n";
+                next;
             }
-            $text ~= $snip ~ "\n";
+            my $v = $cap.defined
+                ?? (try { $!sys.read($p, :max-bytes($cap), :enc($enc // 'utf-8')) })
+                !! (try { $!sys.read($p, :enc($enc // 'utf-8')) });
+            $text ~= $v.Str if $v.defined;
             next;
         }
         my $v = $cap.defined
@@ -652,12 +690,23 @@ method !read-mixed(@files, @rows, Int :$cap, Str :$enc --> Result) {
     my Bool $bad-cap = $cap.defined && $cap <= 0;
     return self!err('read', '--max-bytes 需要正整数（支持 K/M/G）') if $bad-cap;
     my Str $text = '';
-    # 先处理显式路径（可能是 file:line 定位）
+    # 先处理显式路径（可能是 file:line:col 定位）
     for self!expand-globs(@files) -> $p {
         my @loc = self!split-loc($p.Str);
         if @loc.elems {
-            my $snip = try { snippet(@loc[0], @loc[1], @loc[2], :enc($enc // 'utf-8')) };
-            if $snip.defined { $text ~= $snip ~ "\n" }
+            my ($fp, $from, $to, $cf, $ct) = (@loc, 0, 0, 0, 0)[0..4].list;
+            if $from > 0 {
+                my %o = :enc($enc // 'utf-8');
+                %o<col-from> = $cf if $cf > 0;
+                %o<col-to>   = $ct if $ct > 0;
+                my $snip = try { snippet($fp, $from, $to, |%o) };
+                $text ~= $snip ~ "\n" if $snip.defined;
+                next;
+            }
+            my $v = $cap.defined
+                ?? (try { $!sys.read($p, :max-bytes($cap), :enc($enc // 'utf-8')) })
+                !! (try { $!sys.read($p, :enc($enc // 'utf-8')) });
+            $text ~= $v.Str if $v.defined;
             next;
         }
         my $v = $cap.defined
@@ -1231,8 +1280,17 @@ method !cmd-head-tail(Str $op, @args --> Result) {
             $i++;
         }
     }
+    my Bool $has-pipe = $*PIPE-IN.defined && $*PIPE-IN.^name eq 'Rakuish::Result::Result';
     return self!err($op, '用法: head|tail [-n N] [-f] 文件')
-        unless $file.chars && $n >= 0;
+        unless ($file.chars || $has-pipe) && $n >= 0;
+
+    # 管道输入：用上一段 Result.out 作为数据源
+    if !$file.chars && $has-pipe {
+        my Str $src = $*PIPE-IN.out // '';
+        my @lines = $src.lines;
+        my @out = $op eq 'head' ?? @lines.head($n) !! @lines.tail($n);
+        return self!ok($op, @out.join("\n"), :out(@out.join("\n")));
+    }
 
     # 0.99.0：跟随走 job-op('tail-follow') —— 引擎模式转给持有真终端的
     # 父进程跑循环（Ctrl-C 只停跟随、不杀引擎），单进程模式本地跑。
@@ -1326,8 +1384,32 @@ method !cmd-grep(@args --> Result) {
         }
         else { @rest.push($s) }
     }
-    return self!err('grep', '用法: grep [-inv] 模式 文件...') unless @rest.elems >= 2;
+    my Bool $has-pipe = $*PIPE-IN.defined && $*PIPE-IN.^name eq 'Rakuish::Result::Result';
+    return self!err('grep', '用法: grep [-inv] 模式 文件...')
+        unless @rest.elems >= 2 || (@rest.elems == 1 && $has-pipe);
     my Str $pat = @rest.shift;
+
+    # 管道输入：上一段 Result.out 作为数据源
+    if @rest.elems == 0 && $has-pipe {
+        my Str $src = $*PIPE-IN.out // '';
+        my @lines = $src.lines;
+        my @out;
+        for @lines.kv -> $i, $line {
+            my Bool $hit;
+            if $fixed {
+                $hit = $ignore
+                    ?? $line.lc.contains($pat.lc)
+                    !! $line.contains($pat);
+            } else {
+                $hit = so($line ~~ ($ignore ?? rx:i/ <$pat> / !! rx/ <$pat> /));
+            }
+            $hit = !$hit if $invert;
+            next unless $hit;
+            @out.push($line-no ?? "{$i + 1}:{$line}" !! $line);
+        }
+        return self!ok('grep', @out.join("\n"), :out(@out.join("\n")));
+    }
+
     my @files = self!expand-globs(@rest);
     my $rx = $fixed ?? Nil !! (try {
         $ignore ?? rx:i/ <$pat> / !! rx/ <$pat> /

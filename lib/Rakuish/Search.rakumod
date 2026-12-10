@@ -1082,11 +1082,14 @@ sub normalize-rows(@raw, Str $engine --> List) {
 # 直接按行号惰性读，不受 `read()` 的 1 MiB 上限影响（定位大文件里的某一行
 # 不应该先整份读进来）。输出带行号，便于和 `seek` 的 `path:line` 对齐。
 our sub snippet(IO::Path $file, Int $from, Int $to = 0, Int :$context = 5,
-                Str :$enc = 'utf-8' --> Str) is export {
+                Str :$enc = 'utf-8',
+                Int :$col-from = 1, Int :$col-to = 0 --> Str) is export {
     my Int $a = $from < 1 ?? 1 !! $from;
     my Int $b = $to  < 1 ?? $a !! $to;
     my Int $lo = max(1, min($a, $b) - $context);
     my Int $hi = max($a, $b) + $context;
+    my Int $cf = $col-from < 1 ?? 1 !! $col-from;
+    my Int $ct = $col-to   < 1 ?? 0 !! $col-to;
 
     my Str $e = $enc.lc.trim;
     $e = 'gb18030'
@@ -1098,7 +1101,19 @@ our sub snippet(IO::Path $file, Int $from, Int $to = 0, Int :$context = 5,
     for $file.lines(:enc($e)) -> Str $l {
         $i++;
         last if $i > $hi;
-        @out.push("{$i.fmt('%6d')}\t{$l}") if $i >= $lo;
+        if $i >= $lo {
+            # 列切片（1-based 码点）。$col-from=1, $col-to=0 → 保留整行。
+            my Str $line = $l;
+            if $cf > 1 || $ct > 0 {
+                my Int $lenc = $l.codes;
+                my Int $end;
+                if $ct == 0 { $end = $cf }
+                elsif $ct < $cf { $end = $lenc }
+                else { $end = min($ct, $lenc) }
+                $line = $l.substr($cf - 1, max(0, $end - $cf + 1));
+            }
+            @out.push("{$i.fmt('%6d')}\t{$line}");
+        }
     }
     @out.join("\n");
 }
