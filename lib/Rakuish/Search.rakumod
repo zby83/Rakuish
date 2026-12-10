@@ -512,44 +512,56 @@ sub ext-match(Str $base, Str $ext --> Bool) {
 }
 
 # 文件过滤：扩展名（OR）、文件名、完整路径、路径 glob。
-sub file-match(IO::Path $p, IO::Path $root, %s, $rx-name, $rx-path --> Bool) {
+# 返回 `(Bool $ok, Str $rel)` —— rel-path 只算一次，调用方直接拿。
+# v1.26.0-L0：glob 粗筛 —— 简单扩展名 glob（如 `*.md`、`**/*.md`）先按 basename 的
+# extension 过滤，省掉回溯版 glob-match 被每个文件跑一遍。
+sub file-match(IO::Path $p, IO::Path $root, %s, $rx-name, $rx-path --> List) {
     my Str $rel  = rel-path($p, $root);
     my Str $base = $p.basename.Str;
 
     my @exts = @(%s<exts>);
     if @exts.elems && !@exts.first({ ext-match($base, $_) }) {
-        return False;
+        return False, $rel;
     }
 
     if %s<name>.chars {
         my Str $n = %s<name>;
         if %s<name-regex> {
-            return False unless $rx-name.defined && ($base ~~ $rx-name);
+            return False, $rel unless $rx-name.defined && ($base ~~ $rx-name);
         }
         elsif name-has-glob($n) {
-            return False unless glob-match($base, $n, :ignore-case(%s<ignore-case>));
+            return False, $rel unless glob-match($base, $n, :ignore-case(%s<ignore-case>));
         }
         else {
-            return False unless %s<ignore-case> ?? $base.lc.contains($n.lc) !! $base.contains($n);
+            return False, $rel unless %s<ignore-case> ?? $base.lc.contains($n.lc) !! $base.contains($n);
         }
     }
 
     if %s<glob>.chars {
         my Str $g = %s<glob>;
+        # 粗筛：glob 只含扩展名时（`*.xxx`、`**/*.xxx`、`dir/*.xxx`），
+        # 直接 basename extension 过滤，跳过回溯 glob-match。
+        # 识别规则：前缀 `**/` 或任意不含 `/` 的 `xxx/` 或无前缀，后跟 `*.xxx`。
+        if $g ~~ /^ ( '**/' || (<-[\/]>+) '/' )? '*.' (\w+) $/ {
+            my Str $want = $1.Str.lc;
+            my Str $have = $base.IO.extension.Str.lc;
+            return False, $rel unless $have eq $want;
+        }
+        # 复杂 glob（含 ? / [ / { 或非扩展名）老老实实跑 glob-match。
         my Str $target = $g.contains('/') ?? $rel !! $base;
-        return False unless glob-match($target, $g, :ignore-case(%s<ignore-case>));
+        return False, $rel unless glob-match($target, $g, :ignore-case(%s<ignore-case>));
     }
 
     if %s<path>.chars {
         my Str $v = %s<path>;
         if %s<path-regex> {
-            return False unless $rx-path.defined && ($rel ~~ $rx-path);
+            return False, $rel unless $rx-path.defined && ($rel ~~ $rx-path);
         }
         else {
-            return False unless %s<ignore-case> ?? $rel.lc.contains($v.lc) !! $rel.contains($v);
+            return False, $rel unless %s<ignore-case> ?? $rel.lc.contains($v.lc) !! $rel.contains($v);
         }
     }
-    True;
+    True, $rel;
 }
 
 # 返回命中区间列表；`word` 只保留两侧都不是词字符的命中。
@@ -652,13 +664,13 @@ multi sub find-text(IO::Path $root, %spec --> List) is export {
     my @rows;
     for walk-files($root, :max(%s<max-files>), :hidden(%s<hidden>)) -> $p {
         last if @rows.elems >= %s<limit>;
-        next unless file-match($p, $root, %s, $rx-name, $rx-path);
+        my ($ok, Str $rel) = file-match($p, $root, %s, $rx-name, $rx-path);
+        next unless $ok;
         my %read = read-text($p, %s<max-bytes>);
         next unless %read<text>:exists;
         my Str $text = %read<text>;
         my @starts = (0, |$text.indices("\n").map(* + 1));
         my %seen;
-        my Str $rel = rel-path($p, $root);
         for content-hits($text, %s, $rx) -> %hit {
             my Int $line = line-of(@starts, %hit<from>).Int;
             next if %seen{$line}++;
@@ -699,8 +711,8 @@ multi sub find-files(IO::Path $root, %spec --> List) is export {
     my Bool $fuzzy = %s<fuzzy>.chars > 0;
     my @out;
     for walk-files($root, :max(%s<max-files>), :hidden(%s<hidden>)) -> $p {
-        next unless file-match($p, $root, %s, $rx-name, $rx-path);
-        my Str $rel = rel-path($p, $root);
+        my ($ok, Str $rel) = file-match($p, $root, %s, $rx-name, $rx-path);
+        next unless $ok;
         if $fuzzy {
             my Real $score = fuzzy-score(%s<fuzzy>, $rel);
             next unless $score > 0;
