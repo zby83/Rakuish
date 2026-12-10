@@ -1,7 +1,9 @@
-# 持续集成（0.120.1）
+# 持续集成（0.120.1，1.25.2 更新云端状态）
 
-> 状态：**本地 CI 入口已接并双平台实测；云端自动触发未启用。**
-> 远端是 `https://gitee.com/skyter10086/rakuish.git`（Gitee），不是 GitHub。
+> 状态：**本地 CI 入口已接并双平台实测；GitHub 镜像会触发 Actions，但截至 1.25.2
+> 没有一次绿跑** —— `ci.yml` 的 job `name` 引用了 `env` 上下文，每次 push 都在解析
+> 阶段 0 job 失败（1.25.1 及之前共 114 次）。1.25.2 已修，等下一次 push 的首个绿跑。
+> 远端有两个：`origin` = Gitee（Actions 不触发），`github` = GitHub（触发）。
 
 ## 1. 为什么是这样
 
@@ -11,7 +13,9 @@
 
 **本版故意不放一个「看起来像 CI、但永远不会跑」的 YAML**：
 
-- 远端是 Gitee，GitHub Actions 的 `.github/workflows/*.yml` 不会触发；
+- Gitee 侧的 GitHub Actions 不触发（远端是 Gitee）；GitHub 镜像侧会触发，
+  但 1.25.2 之前 `ci.yml` 一直是非法 workflow（见首行状态），所以「有 run」
+  不等于「有验证」；
 - Gitee Go 需要在仓库网页端开通流水线，且构建机里默认**没有 Rakudo**
   （本项目要求 Rakudo ≥ 2025.12 的 `:pty`，发行版自带包通常太旧）；
 - Gitee Go 的 `shell@agent` 是「到主机组执行」、要 `hostGroupID`，
@@ -242,18 +246,20 @@ python），记 `console=skip`、**不算失败也不算出绿**——报告里�
   数据栈的可选依赖（`DB::DuckDB` / `DB::SQLite`）缺失时相关用例按既有语义跳过。
 - 不需要 root、不需要网络、（Windows 侧）不需要管理员权限。
 
-## 5. 云端触发：启用配方（0.157.0 起工作流已入库，云端仍待首次绿跑）
+## 5. 云端触发：GitHub 镜像已触发，待首次绿跑（0.157.0 入库，1.25.2 修解析错误）
 
 ### 0.157.0 的更新（ADR-0072）
 
 上面那条决定保留，但 0.157.0 把问题拆成了两个：
 
 - **"在干净机器上从零装到绿"能不能做到？** —— 能，已实测。见下面 §5.1。
-- **"GitHub 上第一次跑会不会绿？"** —— **仍然没验证**。所以本文首行状态不动。
+- **"GitHub 上第一次跑会不会绿？"** —— 1.25.2 之前连「跑」都没做到：
+  workflow 在解析阶段就 0 job 失败（`env` 上下文用在 job `name`）。首行状态
+  已按事实改写，绿跑仍待下一次 push 确认。
 
 `.github/workflows/ci.yml` 已入库，它就是三条纪律的载体：入口只有 `bash tools/ci.sh`、
-Rakudo 用官方预编译 tarball、依赖装不上就失败。远端仍是 Gitee，**这份文件不会自己触发**；
-要触发有两条路：镜像到 GitHub（Actions 直接跑），或在 Gitee Go 里按 §5.1 的命令手搓流水线。
+Rakudo 用官方预编译 tarball、依赖装不上就失败。`github` 远端的 Actions 会触发，
+`origin`（Gitee）不会；Gitee 侧要跑仍得按 §5.1 的命令手搓流水线。
 
 ### 5.1 已实测的安装步骤（Linux，无 TTY，无需 sudo）
 
@@ -291,17 +297,21 @@ bash tools/ci.sh
 **关键前提**：构建机镜像里要有 §4 的 Rakudo 与依赖——用 §5.1 的 tarball 步骤即可，
 不需要预装。
 
-### GitHub Actions（若镜像 / 迁移到 GitHub）
+### GitHub Actions（当前镜像）
 
-`.github/workflows/ci.yml` 已经写好（单一 Linux job，缓存 Rakudo 与 `~/.raku`，
-失败也上传 `tmp/ci-report.txt` / `tmp/ci-runner.log` / `tmp/console.log`）。
-它不会在 Gitee 上触发——这是仓库远端决定的，不是文件的问题。
+`.github/workflows/ci.yml` 在 `github` 远端（`zby83/Rakuish`）上会随 push 触发：
+单一 Linux job，缓存 Rakudo 与 `~/.raku`，失败也上传
+`tmp/ci-report.txt` / `tmp/ci-runner.log` / `tmp/console.log`。
+1.25.2 之前它的 job `name` 引用了 `env` 上下文，workflow 在解析阶段就失败
+（0 job，Annotations 报 `Unrecognized named-value: 'env'`）；现已改为字面量。
+Gitee 远端不触发，这是仓库远端决定的，不是文件的问题。
 Windows job 暂时没有：console 层要 winpty / ConPTY，云端 runner 上没法保证，
 与其挂一个必然 skip 的腿，不如等真要了再加（ADR-0072 §5）。
 
 ## 6. 明确未验证 / 未承诺
 
-- **云端自动触发未启用**（远端是 Gitee，`ci.yml` 不会自己跑；第一次绿跑还没有日志链接）。
+- **云端自动触发已在 GitHub 镜像启用**，但截至 1.25.2 没有绿跑：
+  `ci.yml` 的 job `name` 引用 `env` 导致解析失败（1.25.2 已修，首个绿跑待确认）。
   已实测的是**安装 + 入口**这条链路（§5.1），不是云端 runner 本身。
 - Windows 云端 runner 未验证；本地 Windows 是 Git Bash + 本机 Rakudo Star 2026.09。
 - `assertions` 是 TAP `^ok ` 行数（或 prove6 的 `Tests=`），
@@ -317,6 +327,6 @@ Windows job 暂时没有：console 层要 winpty / ConPTY，云端 runner 上没
 ## 7. 建议的停止条件
 
 `bash tools/ci.sh` 在推送前跑一次，结果写进提交说明。
-等真的把云端触发接通（并且第一次绿跑有日志链接可查）之后，
-再把本文首行状态从「云端未启用」改掉 —— 不要提前改。
-（0.157.0 只把「能不能装、能不能跑」证掉了，首行状态**没动**，理由见 §5 与 ADR-0072 §2。）
+GitHub 侧已经接通，1.25.2 修掉了 workflow 解析错误；等**第一次绿跑有日志链接可查**
+之后，再把本文首行状态从「无绿跑」改成「已启用、最近绿」 —— 不要提前改。
+（0.157.0 只把「能不能装、能不能跑」证掉了，首行状态当时没动，理由见 §5 与 ADR-0072 §2。）

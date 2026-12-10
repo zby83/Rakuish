@@ -18,6 +18,11 @@ giff-0.26-summary.md
 probe_daily.sh
 probe_detail.sh
 docs/MANUAL.html
+
+# 数据 / chart 命令的输出目录与本地助手工作目录（1.25.2）。
+# dist 按目录扫描、不读 .gitignore，不列出来就会把业务数据打进发布包。
+output/
+.trae/
 # 仓库根目录里他人的临时补丁 / 探针（未跟踪，dist 仍会扫进来）
 patch_c1.py
 patch_c2.py

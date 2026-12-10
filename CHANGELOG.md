@@ -12,6 +12,25 @@
 > 只保留 `git tag` 与 `git log`，不在此重复誊写——它们由 0.123.0 之前的
 > `docs/AUDIT-FIXES-*.md` 与 `docs/ROADMAP-2026-11-11.md` 覆盖。
 
+## 1.25.2 — 2026-12-10
+
+### 修复
+
+- `.gitignore` 与 `.distignore` 补 `output/`、`.trae/`：`output/` 里 37 MB
+  业务数据既可能被一次 `git add -A` 推上两个公开远端，也会被 `raku-pm dist`
+  扫进发布包（`.distignore` 按目录扫描、不读 `.gitignore`）。
+- `.github/workflows/ci.yml` 的 job `name` 引用了 `env.RAKUDO_VERSION`，
+  GitHub Actions 在解析阶段即报 `Unrecognized named-value: 'env'`、0 job 失败
+  （1.25.1 及之前共 114 次）。改为字面量；`docs/CI.md` 的「云端未启用」口径
+  同步为「GitHub 已触发、待首次绿跑」。
+
+### 文档
+
+- 入库 `docs/AUDIT-2026-12-10.md`（1.25.1 基线全项目静态审计），README 的
+  「最新复核」指向它。
+- `HANDOFF.md` 的测试文件数 116 → 118（断言总数待下一轮实测更新）。
+- 新增 SPEC §3.132（V-425）：提交与发布路径不得包含运行产物。
+
 ## 1.25.1 — 2026-12-10
 
 ### 变更

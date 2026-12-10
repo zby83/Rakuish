@@ -24,7 +24,9 @@ env:
 
 jobs:
   linux:
-    name: Linux / Rakudo ${{ env.RAKUDO_VERSION }}
+    # job 的 name 不支持 env 上下文（1.25.2：此前写成 ${{ env.RAKUDO_VERSION }}，
+    # 每次 push 都在解析阶段报 "Unrecognized named-value: 'env'"、0 job 失败）。
+    name: Linux / Rakudo 2026.11
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
