@@ -45,6 +45,7 @@ bash tools/ci.sh                 # 唯一准入检查：退出码 0，报告 res
 - 不新造 lint/typecheck 配置；`tools/ci.sh` 已是仓库定义的唯一入口（`docs/CI.md`）。
 - **Gitee 不会在 PR 上自动跑 CI**（Gitee Go 未启用，`.github/workflows/ci.yml` 只在 GitHub 镜像上生效且镜像只读）。因此 PR 里的 `bash tools/ci.sh` 真实输出就是评审依据，PR 合并前必须贴出 `tmp/ci-report.txt` 的内容。
 - `console=skip`（无 TTY）是如实上报，不算失败也不算绿；`result=PASS` 才是通过。
+- Windows 运行端若 `bash tools/ci.sh` 因 PATH 上的 Git `usr/bin/dir.exe` 触发 `t/10-repl-shell.t` 的既有断言错误（`value<argv>` 不含 exe，测试却断言 2 项），用 WSL 跑同一入口作为准入证据；不要为此改测试或跳过套件。
 
 ## 4. 合并与 GitHub 镜像回写
 
