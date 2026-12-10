@@ -49,7 +49,7 @@ TTY 后台作业 API 见 [`docs/ADR-0031-job-control-api.md`](docs/ADR-0031-job-
 英文入口见 [`README.en.md`](README.en.md)（安装、快速开始、核心 API、MANUAL 英文目录）；
 逐版本的新增 / 变更 / 修复见 [`CHANGELOG.md`](CHANGELOG.md)。
 
-当前版本：**`1.24.5`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`1.24.6`**（以 `META6.json` 为准，`api = 3`）。
 本地复核：`bash tools/ci.sh`（套件 + 真终端两层，报告 `tmp/ci-report.txt`）；
 云端 CI 自动触发未启用，见 [`docs/CI.md`](docs/CI.md)。
 
@@ -163,6 +163,7 @@ rakuish> recall 3                 # 把历史第 3 条放回输入行（只回�
 每个命令支持 `--help`（或 `-?`）查看自己的用法；也可以 `help ls`。
 会话自省另有一组不占 `Out[n]` 的只读命令：`who` / `whos`（变量、类型、大小、
 声明的 sub/class/use）、`$x?` / `Box?` / `ls?`（看一眼文档或类型）、
+`forget $x` / `forget --all`（删除跨格变量并折叠快照，1.24.6）、
 `rerun [n]`（重跑历史第 n 条，0.108）、`paste`（块输入：读 stdin 到一行为 `--`，整段源码当一个格执行，0.138）、
 `store`（跨会话变量库：`store $x @rows` / `store -l` / `store -r x` / `store -d x`，
 小时级持久化走快照而不是它，0.139）、`errors short|full`（错误头一行给类型与位置，

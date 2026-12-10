@@ -1659,6 +1659,7 @@ my constant SESSION-COMMANDS = (
     %( name => 'who',      mode => 'argv',      arg => 'raw',   m => 'cmd-who' ),
     %( name => 'whos',     mode => 'exact',     arg => 'const', m => 'cmd-who',
        const => 'who -l' ),
+    %( name => 'forget',   mode => 'argv',      arg => 'raw',   m => 'cmd-forget' ),
     %( name => 'rerun',    mode => 'argv',      arg => 'raw',   m => 'cmd-rerun' ),
     %( name => 'recall',   mode => 'argv',      arg => 'trim',  m => 'cmd-recall' ),
     %( name => 'source',   mode => 'argv',      arg => 'raw',   m => 'cmd-source' ),

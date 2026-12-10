@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**1.24.5**（API v3）
+适用版本：**1.24.6**（API v3）
 
 本文是使用手册；按场景查具体写法见 [`COOKBOOK.md`](COOKBOOK.md)（每个配方都是
 「场景 → 代码 → 关键点 / 坑」），规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
@@ -972,7 +972,15 @@ Box?                    # 本会话声明的 class：方法列表
 ls?                     # 命令：等价 doc ls
 rerun                   # 重跑上一条
 rerun 3 / rerun -2      # 重跑 history 第 3 条 / 倒数第 2 条
+forget $x               # 删除跨格变量（带不带 sigil 都行）
+forget @rows %cfg       # 一次删多个
+forget --all            # 清空全部变量（不动声明 / Out / 历史）
 ```
+
+`forget` 只删变量本身：声明（`@.decls`）、`Out`、历史、环境变量都不动。
+如果被删变量还被 `sub` / `class` 源码引用，命令会提示「后续重放可能报未声明」；
+需要时先 `repl.decls = ()`。删除后会强制折叠快照（`save-snapshot(:force)`），
+重启会话不会把已删变量复活。
 
 它们只读 `%STATE` / 声明缓存 / 历史，**不 EVAL、不占 `Out[n]`**（`Box?` 是
 例外：为了拿到类型对象会把声明重放一次）。`rerun` 走真实求值，会产生新的

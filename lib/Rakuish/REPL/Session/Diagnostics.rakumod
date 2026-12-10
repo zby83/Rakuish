@@ -438,6 +438,87 @@ method !cmd-who(Str $raw --> Result) {
     Result.new(:ok, :op<who>, :value(@names.List), :out(@lines.join("\n")));
 }
 
+# 1.24.6 / V-418：删除跨格变量。
+#
+# 跨格变量底层是 `%.state`，`forget` 删键之后，下一格的 prelude 不再注入别名，
+# `$x` 就回到「未声明」。删除必须**立即折叠一次快照**：增量快照只记录存在的
+# 键（`capture-keys` 会跳过缺失项），不折叠的话重启后变量会从旧底稿复活。
+#
+# 不自动清声明：被 `sub f { $x }` 引用的变量删掉后，声明重放会编译失败；
+# 这里只提示，让用户自己决定是保留变量还是清声明。
+method !cmd-forget(Str $raw --> Result) {
+    my Str $usage = '用法: forget [--all] 变量...'
+        ~ "\n  删除跨格变量：\$x / \@a / \%h（带不带 sigil 都行）"
+        ~ "\n  --all  清空全部变量（不动声明、Out、history、环境变量）";
+    my Str $arg-str = $raw.trim.subst(/^ 'forget' \s*/, '');
+    my @args = $arg-str.split(/\s+/, :skip-empty);
+    return Result.new(:!ok, :code(2), :op<forget>, :err($usage)) unless @args.elems;
+
+    my Bool $all = @args.first({ $_ eq '--all' }).defined;
+    if $all && @args.elems > 1 {
+        return Result.new(:!ok, :code(2), :op<forget>,
+            :err("--all 不能和变量名一起用\n{$usage}"));
+    }
+
+    if $all {
+        my Int $n = %.state.elems;
+        %.state = %();
+        try { self.save-snapshot(:force) };
+        return Result.new(:ok, :op<forget>, :value(().List),
+            :out($n ?? "已清空 {$n} 个变量" !! '（本会话没有变量）'));
+    }
+
+    my Str @names;
+    for @args -> $a {
+        my Str $n = $a.trim;
+        if $n ~~ /^ <[$@%&]> / {
+            unless $n ~~ /^ <[$@%&]> <[A..Za..z_]> <[A..Za..z0..9_-]>* $/ {
+                return Result.new(:!ok, :code(2), :op<forget>,
+                    :err("变量名不合法: {$a}\n{$usage}"));
+            }
+        }
+        else {
+            unless $n ~~ /^ <[A..Za..z_]> <[A..Za..z0..9_-]>* $/ {
+                return Result.new(:!ok, :code(2), :op<forget>,
+                    :err("变量名不合法: {$a}\n{$usage}"));
+            }
+            # 裸名按会话里实际存在的 sigil 解析；多个同名（$a / @a）时要求显式写 sigil。
+            my Str @cand = %.state.keys.grep({ $_.substr(1) eq $n });
+            if @cand.elems > 1 {
+                return Result.new(:!ok, :code(1), :op<forget>,
+                    :err("变量名有歧义: {@cand.sort.join(' / ')}（请带 sigil）"));
+            }
+            $n = @cand.elems ?? @cand[0] !! '$' ~ $n;
+        }
+        @names.push($n);
+    }
+    @names = @names.unique.List;
+
+    my Str @missing = @names.grep({ not %.state{$_}:exists });
+    if @missing.elems {
+        return Result.new(:!ok, :code(1), :op<forget>,
+            :err("没有这个变量: {@missing.join(' ')}（who 查看）"));
+    }
+
+    my Str @warn;
+    for @names -> $n {
+        for @.decls -> $d {
+            my Str $src = ($d<src> // '').Str;
+            next unless $src.chars;
+            @warn.push(($d<key> // '').Str) if $src.contains($n);
+        }
+        %.state{$n}:delete;
+    }
+    try { self.save-snapshot(:force) };
+
+    my Str $out = '已删除 ' ~ @names.elems ~ ' 个变量: ' ~ @names.join(' ');
+    if @warn.elems {
+        $out ~= "\n注意: " ~ @warn.unique.join(' / ') ~ ' 引用了被删变量，'
+              ~ '后续重放可能报未声明；需要时先 repl.decls = () 再 forget';
+    }
+    Result.new(:ok, :op<forget>, :value(@names.List), :out($out));
+}
+
 # ── 表格 / Duckula Frame 的默认展示（1.2.2 / V-385）────────────────────
 # Table 走 `to-text(:box, :shape)`；Duckula::Frame 先经 Rakuish::Data::Duck
 # 转成 Table —— Frame 自己的 `.gist` 是三线表（`---+---`、

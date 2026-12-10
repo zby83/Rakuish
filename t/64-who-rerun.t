@@ -140,4 +140,40 @@ my $before = $rr.index;
 $rr.eval-line('who');
 is $rr.index, $before, 'rerun 会话里 who 也不推动格号';
 
+# ── 8. forget：删除跨格变量（1.24.6 / V-418）────────────────────────
+my $fs = Rakuish::REPL::Session.new;
+$fs.eval-line('my $x = 42');
+$fs.eval-line('my @a = 1, 2');
+$fs.eval-line('my %h = a => 1');
+
+my $f1 = $fs.eval-line('forget $x');
+ok $f1.ok, 'forget 删除标量成功';
+is-deeply $f1.value.List, ('$x',).List, 'forget 的 value 是删掉的变量名';
+like $f1.out, /'已删除 1 个变量'/ && /'$x'/, '输出写明删了哪个变量';
+nok $fs.eval-line('$x').ok, '删掉之后 $x 变成未声明';
+
+my $f2 = $fs.eval-line('forget a h');
+ok $f2.ok, '不带 sigil 也能删';
+is $f2.value.sort.join(' '), '%h @a', '裸名补全 sigil 后删除';
+nok $fs.eval-line('@a').ok, '@a 已不存在';
+nok $fs.eval-line('%h').ok, '%h 已不存在';
+
+my $miss = $fs.eval-line('forget $nope');
+nok $miss.ok, '删除不存在的变量会失败';
+is $miss.code, 1, '不存在用 code 1';
+like $miss.err, /'没有这个变量'/, '错误指明没有这个变量';
+
+my $mix = $fs.eval-line('forget --all $x');
+nok $mix.ok, '--all 不能和变量名混用';
+is $mix.code, 2, '混用是用法错误';
+
+$fs.eval-line('my $p = 1');
+$fs.eval-line('my $q = 2');
+my $fa = $fs.eval-line('forget --all');
+ok $fa.ok, 'forget --all 成功';
+is $fs.state.elems, 0, '--all 真的清空变量';
+like $fa.out, /'已清空 2 个变量'/, '--all 报告清空数量';
+
+ok $fs.eval-line('doc forget').out.contains('forget [--all]'), 'doc forget 有用法';
+
 done-testing;

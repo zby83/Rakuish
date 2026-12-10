@@ -857,6 +857,7 @@ method usage(Str $cmd --> Str) {
         when 'history' { "用法: history\n  显示本会话已执行的命令行（带编号）" }
         when 'who' { "用法: who [-l]\n  列出本会话的变量名；-l 连类型/大小与声明一起看（等价 whos）" }
         when 'whos' { "用法: whos\n  变量 + 声明的总览表（who -l 的别名）" }
+        when 'forget' { "用法: forget [--all] 变量...\n  删除跨格变量：\$x / \@a / %h（带不带 sigil 都行）\n  --all  清空全部变量（不动声明、Out、history、环境变量）" }
         when 'rerun' { "用法: rerun [n]\n  重跑历史里的第 n 条（负数从末尾算；不带参数 = 上一条）\n  编号用 history 查；重跑会计入 Out[n]" }
         when 'recall' { q:to/RECALLUSE/
         用法: recall [n]

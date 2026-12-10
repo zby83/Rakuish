@@ -117,7 +117,8 @@ The expression form takes in-memory values and shares the same inference rules:
 `chart($t)` (with parentheses) — bare `chart $t` is parsed by the shell as a file name.
 
 **Session commands that do not allocate `Out[n]`.**
-`who` / `whos` (variables, types, sizes, declarations), `cells` (cell log, exportable
+`who` / `whos` (variables, types, sizes, declarations), `forget $x` / `forget --all`
+(drop cross-cell variables and fold the snapshot, 1.24.6), `cells` (cell log, exportable
 as a replayable script), `paste` (block input, 0.138), `store` (cross-session variables,
 0.139), `errors short|full` (error classes: compile / runtime / denied, with a
 cell-relative location, 0.140), `recall [n]` (history into the prefill buffer, 0.140).
