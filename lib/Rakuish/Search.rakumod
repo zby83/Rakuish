@@ -24,6 +24,17 @@ my constant RG-MAX-BUF   = 8_388_608;
 my constant GLOB-ESC     = '\\';
 my constant META-CHARS   = set('\\', '.', '^', '$', '*', '+', '?', '{', '}', '[', ']', '(', ')', '|', '/', '-');
 
+my constant RACE-BATCH = do {
+    my Int $c = (try { $*KERNEL.cpu-cores.Int }) // 2;
+    $c = 2 if $c < 2;
+    $c = 8 if $c > 8;
+    $c;
+};
+my constant RACE-ENABLED = do {
+    my Str $v = (%*ENV<RAKUISH_SEEK_NORACE> // '').Str;
+    $v ne '1';
+};
+
 our sub skipped-dir(Str $name --> Bool) is export {
     SKIP-DIRS.first({ $_ eq $name }).defined;
 }
@@ -307,9 +318,54 @@ sub regex-escape(Str $s --> Str) is export {
     $s.comb.map({ META-CHARS{$_} ?? '\\' ~ $_ !! $_ }).join;
 }
 
-# 遍历：深度优先、跳过 SKIP-DIRS 与符号链接目录；默认不遍历隐藏项。
-# 数量到上限即停（不保证全序，调用方需要时自行排序）。
+# ── walk-files 门面：根据 RACE-ENABLED 选择并行或串行遍历 ──────────────
 our sub walk-files(IO::Path $root, Int :$max = DEFAULT-MAX-FILES, Bool :$hidden = False --> List) is export {
+    return walk-files-parallel($root, :$max, :$hidden) if RACE-ENABLED;
+    walk-files-serial($root, :$max, :$hidden);
+}
+
+# 并行遍历：BFS + 层内 hyper（自适应阈值：本层目录 ≥ 16 才启用 hyper）
+sub walk-files-parallel(IO::Path $root, Int :$max = DEFAULT-MAX-FILES, Bool :$hidden = False --> List) {
+    my @out;
+    my @queue = ($root,);
+    while @queue.elems && @out.elems < $max {
+        my @dirs = @queue;
+        @queue = ();
+        my @kids = do if @dirs.elems >= 16 {
+            @dirs.hyper(batch => RACE-BATCH).map({ |walk-one-dir($_, $hidden) }).flat
+        } else {
+            @dirs.map({ |walk-one-dir($_, $hidden) }).flat
+        };
+        for @kids -> $p {
+            if $p.d {
+                next if $p.l;
+                @queue.push($p);
+            }
+            elsif $p.f {
+                @out.push($p);
+                last if @out.elems >= $max;
+            }
+        }
+    }
+    @out.List;
+}
+
+sub walk-one-dir(IO::Path $dir, Bool $hidden --> List) {
+    my @kids = try { $dir.dir } // ();
+    @kids.grep({
+        my Str $b = $_.basename.Str;
+        return False if !$hidden && $b.starts-with('.');
+        if $_.d {
+            return False if $_.l;
+            return False if skipped-dir($b);
+        }
+        True;
+    }).List;
+}
+
+# 串行遍历：深度优先、跳过 SKIP-DIRS 与符号链接目录；默认不遍历隐藏项。
+# 数量到上限即停（不保证全序，调用方需要时自行排序）。
+sub walk-files-serial(IO::Path $root, Int :$max = DEFAULT-MAX-FILES, Bool :$hidden = False --> List) {
     my @out;
     my @stack = ($root,);
     while @stack.elems && @out.elems < $max {
@@ -743,6 +799,41 @@ multi sub find-text(IO::Path $root, %spec --> List) is export {
         }
     }
     @rows.List;
+}
+
+# per-file worker for find-text
+sub process-text-file(IO::Path $p, IO::Path $root, %s, $rx, $rx-name, $rx-path --> List) {
+    my ($ok, Str $rel) = file-match($p, $root, %s, $rx-name, $rx-path);
+    return ().List unless $ok;
+    my %read = read-text($p, %s<max-bytes>);
+    return ().List unless %read<text>:exists;
+    my Str $text = %read<text>;
+    my @starts = (0, |$text.indices("\n").map(* + 1));
+    my %seen;
+    my @out;
+    for content-hits($text, %s, $rx) -> %hit {
+        my Int $line = line-of(@starts, %hit<from>).Int;
+        next if %seen{$line}++;
+        @out.push: %(
+            path => $rel,
+            line => $line,
+            text => line-text($text, @starts, $line),
+        );
+    }
+    @out.List;
+}
+
+# per-file worker for find-files
+sub process-file-match(IO::Path $p, IO::Path $root, %s, $rx-name, $rx-path,
+                       Bool $fuzzy --> List) {
+    my ($ok, Str $rel) = file-match($p, $root, %s, $rx-name, $rx-path);
+    return ().List unless $ok;
+    if $fuzzy {
+        my Real $score = fuzzy-score(%s<fuzzy>, $rel);
+        return ().List unless $score > 0;
+        return (%(path => $rel, line => 0, text => '', score => $score)).List;
+    }
+    return (%(path => $rel, line => 0, text => '')).List;
 }
 
 multi sub find-text(IO::Path $root, Str $query,
