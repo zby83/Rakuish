@@ -1,4 +1,4 @@
-# 云端 CI（0.157.0 / V-365 / ADR-0072；1.25.3 改为自建 runner，1.25.4 修版本断言）
+# 云端 CI（0.157.0 / V-365 / ADR-0072；1.25.3 改自建 runner，1.25.5 修 PATH 兜底）
 #
 # 四条纪律，写在这里免得后来人放宽：
 #   1. 入口只有一条：`bash tools/ci.sh`。云端不另写一套测试命令 —— 本地怎么跑，
@@ -36,9 +36,13 @@ jobs:
         run: |
           set -euo pipefail
           # runner 服务的 PATH 不一定含 raku：找不到时按常见安装位置兜底。
+          # 注意 set -u：HOME 可能未设置，用 ${HOME:-/root}；rakubrew 的实际布局
+          # 是 versions/<ver>/bin/raku（不是 install/bin）。
           if ! command -v raku >/dev/null 2>&1; then
+            home="${HOME:-/root}"
             for c in /usr/local/bin/raku /usr/bin/raku /opt/rakudo/bin/raku \
-                     "$HOME"/.rakubrew/versions/*/install/bin/raku; do
+                     "$home"/.rakubrew/versions/*/bin/raku \
+                     "$home"/.rakubrew/versions/*/install/bin/raku; do
               if [ -x "$c" ]; then export PATH="$(dirname "$c"):$PATH"; break; fi
             done
           fi

@@ -12,6 +12,15 @@
 > 只保留 `git tag` 与 `git log`，不在此重复誊写——它们由 0.123.0 之前的
 > `docs/AUDIT-FIXES-*.md` 与 `docs/ROADMAP-2026-11-11.md` 覆盖。
 
+## 1.25.5 — 2026-12-10
+
+### 修复
+
+- 自建 runner 的 systemd unit 没有继承 rakubrew 的 PATH，job 里
+  `command -v raku` 失败；兜底分支又引用了 `set -u` 下可能未定义的 `$HOME`，
+  于是 step 以 exit 1 结束。unit 补 `Environment=PATH=…`，workflow 兜底改用
+  `${HOME:-/root}` 并覆盖 rakubrew 的实际布局 `versions/<ver>/bin/raku`。
+
 ## 1.25.4 — 2026-12-10
 
 ### 修复

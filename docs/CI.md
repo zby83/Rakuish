@@ -3,8 +3,10 @@
 > 状态：**本地 CI 入口已接并双平台实测；GitHub 侧已改用自建 runner（1.25.3），
 > 待首次绿跑确认**。1.25.2 及之前 `ci.yml` 一直是非法 workflow（job `name` 引用
 > `env`，共 114 次 0 job 失败）；1.25.2 修了解析错误，1.25.3 把 `runs-on` 换成
-> 云主机上的 `[self-hosted, linux, raku]`，1.25.4 修正版本断言
-> （`$*RAKU.version` 是语言版本 v6.d，编译器版本在 `$*RAKU.compiler.version`）；部署见 §8。
+> 云主机上的 `[self-hosted, linux, raku]`；1.25.4 修正版本断言
+> （`$*RAKU.version` 是语言版本 v6.d，编译器版本在 `$*RAKU.compiler.version`）；
+> 1.25.5 修 runner 服务的 PATH 与兜底（`set -u` 下未定义的 `$HOME`，以及
+> rakubrew 的 `versions/<ver>/bin` 布局）。部署见 §8。
 > 远端有两个：`origin` = Gitee（Actions 不触发），`github` = GitHub（触发）。
 > 1.25.2 托管 runner 的 run #115 仍在跑，新 push 起改由自建 runner 接单。
 
@@ -410,5 +412,5 @@ journalctl -u actions.runner.zby83-Rakuish.raku-ci-01 -n 20 | grep 'Listening fo
 | `Must not run with sudo` | 缺 `RUNNER_ALLOW_RUNASROOT=1`（8.2 第三步） |
 | 注册报 404 / `RUNNER UPDATE REQUIRED` | runner 版本低于 GitHub 下限，按 8.3 升级 |
 | run 一直 queued | runner 离线：`systemctl status` + `journalctl`，确认 `Listening for Jobs` |
-| job 里 `raku: command not found` | 服务的 PATH 没继承 rakubrew；在 unit 里补 `Environment=PATH=...` |
+| job 里 `raku: command not found` | 服务的 PATH 没继承 rakubrew。1.25.5 起 unit 里显式写了 `Environment=PATH=…`，workflow 也有兜底（含 `versions/<ver>/bin/raku`）；改完 `systemctl daemon-reload && systemctl restart` |
 | `tools/ci.sh` 记 `console=skip` | 无 TTY，正常；不算失败（§3） |
