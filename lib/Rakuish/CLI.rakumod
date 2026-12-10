@@ -65,7 +65,7 @@ sub arm-linger-guard(--> Nil) {
     Nil
 }
 
-my constant FALLBACK_VERSION = '1.24.7';   # 与 META6.json 同步（t/51 守护）
+my constant FALLBACK_VERSION = '1.24.8';   # 与 META6.json 同步（t/51 守护）
 
 # 0.80.0：**默认开启**的统一审计。落盘路径按
 #   RAKUISH_AUDIT 环境变量 → $*HOME/.rakuish/audit.jsonl → 纯内存（都不可用时）
@@ -461,6 +461,12 @@ my Bool $tty-out = stdout-is-console();
 # 崩了就崩了，多一层进程只是多一处出错点。所以这里按 `$tty` 分流。
 my $engine;
 my $sess;
+# 1.24.8：行编辑器要在 input 钩子里用（见下），所以声明提前到引擎构造之前。
+my $cli;
+# 1.24.8：钩子里调行编辑器时，引擎正阻塞在 input 帧上**等回复**；
+# 补全 / 语义标记若在这期间再向引擎发请求，就成了「引擎等父进程的回复、
+# 父进程等引擎的回复」的死锁。置位期间这两个回调一律返回空。
+my Bool $ask-input = False;
 if $tty {
     $engine = ::("Rakuish")::Eval::Client.new(
         :lib(project-root().add('lib')),
@@ -524,10 +530,25 @@ if $tty {
         }),
         # 0.132.0 / §4.9j：stdin 钩子 —— TTY 模式下父进程持有真终端，
         # 引擎的 stdin 是协议管道、读不到用户输入。把 prompt 委托回父进程。
+        #
+        # 1.24.8：**必须复用行编辑器**（$cli.prompt），不能再用核心 `prompt`
+        # （$*IN.get）。行编辑器 leave-raw-mode 后残留的解析线程仍阻塞在
+        # $*IN.read(1) 上；核心 prompt 走的是另一条带缓冲的 readline 路径，
+        # 两者混读同一个句柄时残留线程会把字节（包括换行）吞掉，这一行就
+        # 永远等不到 —— 现象是 seek 小窗里再查一次就卡死、只能 Ctrl-C。
+        # 走同一个行编辑器后父进程只有一条受控的读路径。
         :input-handler(-> Str $prompt-text = '' {
             {
                 CATCH { default { return '' } }
-                prompt($prompt-text);
+                my $c = $cli;
+                if $c.defined {
+                    $ask-input = True;
+                    LEAVE $ask-input = False;
+                    my $line = $c.prompt($prompt-text);
+                    return $line.defined ?? $line.Str !! '';
+                }
+                my $line = prompt($prompt-text);
+                $line.defined ?? $line.Str !! '';
             }
         }),
     );
@@ -561,7 +582,7 @@ my $kernel = make-kernel($sess, shared-audit());
 
 # 交互式行编辑：上下翻历史、Ctrl-R 循环检索、光标编辑、历史落盘。
 # 管道/脚本仍走 $*IN.get，避免把控制序列混进 stdout。
-my $cli;
+# （$cli 的声明在引擎构造之前，见 1.24.8。）
 my $history-file;
 my Str $edit-mode = ($sess.config<edit-mode> // 'emacs').Str.lc;
 my Str $vi-start  = ($sess.config<vi-start>  // 'insert').Str.lc;
@@ -571,8 +592,10 @@ my &build-cli = -> Str $style --> Any {
     make-cli(
         :$style,
         :start-mode($vi-start),
-        :get-completions(-> $line, $pos { $sess.completions($line, $pos) }),
-        :get-marks(-> $line { $sess.error-marks($line) }),
+        :get-completions(-> $line, $pos {
+            $ask-input ?? ().List !! $sess.completions($line, $pos) }),
+        :get-marks(-> $line {
+            $ask-input ?? ().List !! $sess.error-marks($line) }),
     )
 };
 if $tty {

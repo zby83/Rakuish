@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.24.7）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.24.8）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -5539,6 +5539,24 @@ seek --dir .other e:md
 - **小窗**：初始行可带 `-d`；小窗内输入 `-d DIR` 会切换根目录并刷新标题，
   过滤条件照常生效。
 - 测试：`t/119-rak-search.t`。
+
+## 3.127 seek 小窗的输入复用行编辑器（V-420，1.24.8）
+
+**V-420**：引擎模式下父进程代读 stdin 的钩子改用行编辑器（`$cli.prompt`），
+不再调用核心 `prompt`（`$*IN.get`）：
+
+- **根因**：`Terminal::LineEditor` 在 `leave-raw-mode` 后可能残留一个仍阻塞在
+  `$*IN.read(1)` 的解析线程；核心 `prompt` 走另一条带缓冲的 readline 路径。
+  两者混读同一个句柄时，残留线程会吞掉字节（包括换行），这一行就永远等不到——
+  `seek` 小窗里再查一次即卡死，只能 Ctrl-C（连带重启引擎）。
+- **行为**：钩子优先 `$cli.prompt($prompt-text)`，与 REPL 共用同一条读路径、
+  同一套编辑键位与历史；`$cli` 未建立（非 TTY / 行编辑器构造失败）时回退核心
+  `prompt`；EOF / Ctrl-C 得到的 `Str` 类型对象一律归一为空串。
+- **防死锁**：调用期间置 `$ask-input`，补全 / 错误标记回调直接返回空列表——
+  此时引擎正阻塞在 input 帧上等回复，回调若再向引擎发请求会互相等待。
+- 协议不变：`input_request` / `input_reply` 帧、引擎侧处理器与
+  `Rakuish::Eval::Client.!answer-input` 均未改动。
+- 测试：`t/119-rak-search.t`、`t/05-repl-session.t`、`t/112-debugger.t`。
 
 ## 4. Sys API（V-20x）
 
