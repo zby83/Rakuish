@@ -46,6 +46,8 @@ git tag --list 'v*'          # v0.80.0 … v0.163.0 / v1.3.0 / … / v1.22.0 / v
 无 TTY 的构建机：`Terminal::API` 上游测试会中断 `zef install .`，按
 `docs/CI.md` §2.1 先 `--force-test --force-install` 装依赖再装本包。
 
+交付流程（分支命名 / Gitee PR / 必须检查 / GitHub 镜像回写）：[`docs/DELIVERY.md`](docs/DELIVERY.md)。
+
 | 项 | 当前值 |
 |---|---|
 | Windows 测试 | 116 个文件 / 6,007 条断言（t/43 在该平台 skip 12 条，t/56 / t/59 整段 skip；`t/66` 缺 Python 时 skip 5 条；`prove6` 在**去掉 Git `usr/bin` 的 PATH** 上也复跑过，防夹具依赖 Git 自带 exe） |
