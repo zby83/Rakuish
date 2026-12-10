@@ -15,6 +15,15 @@ use Test;
 # Windows 无 pty 模块，整段 skip（渲染 / 动作契约由 t/58 覆盖）。
 
 my Bool $pty-ok = !$*DISTRO.is-win;
+
+# CI 的 runner 没有真实控制终端：灰字建议依赖行编辑器对终端的判定（1.25.9 起）。
+# 本地照常跑；要在 CI 里强制执行时设 RAKUISH_PTY_STRICT=1。
+if $pty-ok && %*ENV<CI> && !%*ENV<RAKUISH_PTY_STRICT> {
+    plan 1;
+    skip 'CI 无真实交互终端（键盘时序 / ctty），跳过真 PTY 断言', 1;
+    done-testing;
+    exit 0;
+}
 my Str $py = '';
 if $pty-ok {
     my $probe = try {

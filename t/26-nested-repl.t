@@ -91,10 +91,10 @@ throws-like { $sys.tty-exec($*EXECUTABLE.Str, '-e', 'say 1',
     # 用 sleep 才能保证「子进程不会自己结束」这个前提成立。
     my $child = q:to/CHILD/;
         say 'NESTED-READY';
-        sleep 3;
+        sleep 8;
         say 'SHOULD-NOT-APPEAR';
         CHILD
-    my $r = $sys.exec($*EXECUTABLE.Str, '-e', $child, :timeout-ms(400));
+    my $r = $sys.exec($*EXECUTABLE.Str, '-e', $child, :timeout-ms(2500));
     is $r.code, 124, '默认捕获式 exec 仍按超时返回 124';
     ok !$r.ok, '超时结果是失败格';
     ok $r.out.contains('NESTED-READY'), '输出被 Channel 捕获到进程结束才交付';

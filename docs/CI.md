@@ -11,7 +11,9 @@
 > 45 → 120 分钟（全套 118 个文件约需 60 分钟）；1.25.8 把 `t/96` 的结构守卫
 > 同步到自建 runner 口径（此前仍在断言托管 runner 的 tarball 写法，
 > `zef install .` 会红 4 条）；1.25.9 修 runner 服务 `TERM=dumb` 导致
-> 三个真 PTY 测试（`t/30`、`t/56`、`t/59`）在渲染 / 交互断言上失败。部署见 §8。
+> 三个真 PTY 测试（`t/30`、`t/56`、`t/59`）在渲染 / 交互断言上失败；
+> 1.25.11 改成 CI 下显式 skip（`TERM` 不是根因：runner 无真实控制终端），
+> 并把 `t/26` 的 `exec` 超时 400 → 2500 ms。部署见 §8。
 > 远端有两个：`origin` = Gitee（Actions 不触发），`github` = GitHub（触发）。
 > 1.25.2 托管 runner 的 run #115 仍在跑，新 push 起改由自建 runner 接单。
 
