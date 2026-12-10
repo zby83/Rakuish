@@ -33,6 +33,8 @@ PR 描述必须包含四段，缺一段视为未交付：
 模板在 [`.gitee/PULL_REQUEST_TEMPLATE.zh-CN.md`](../.gitee/PULL_REQUEST_TEMPLATE.zh-CN.md)。
 Gitee 创建 PR 时需勾选「使用 Pull Request 模板」才会带入，**不会自动填充**；用 API/命令行建 PR 时直接把四段写进 body。
 
+建 PR 本身需要 Gitee 登录会话或私人令牌（API v5，`projects` 权限）。运行端两者都没有时，交付到「分支已推送 + PR 链接与 body 就绪」并报告阻塞：不要伪造 PR、不要声称已合并。
+
 ## 3. 必须检查
 
 ```bash
