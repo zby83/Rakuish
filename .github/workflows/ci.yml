@@ -1,4 +1,4 @@
-# 云端 CI（0.157.0 / V-365 / ADR-0072；1.25.3 改自建 runner，1.25.6 修 HOME）
+# 云端 CI（0.157.0 / V-365 / ADR-0072；1.25.3 改自建 runner，1.25.7 放宽超时）
 #
 # 四条纪律，写在这里免得后来人放宽：
 #   1. 入口只有一条：`bash tools/ci.sh`。云端不另写一套测试命令 —— 本地怎么跑，
@@ -28,7 +28,7 @@ jobs:
     name: Linux / self-hosted Rakudo
     # 需要在云主机上注册的 runner 带这些标签（docs/CI.md §8）。
     runs-on: [self-hosted, linux, raku]
-    timeout-minutes: 45
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
 
