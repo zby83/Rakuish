@@ -11,36 +11,19 @@
 #
 # Anolis 是**可选运行时依赖**：缺失、非控制台或终端过小时由 Session::Debug
 # 回落到 Frontend::Plain。构造本类不会 `use Anolis`，只在 available 时 require。
+#
+# 1.25.1 / ADR-0091：备用屏序列、读行、宽字符度量已收进 `Rakuish::Term::Screen`
+# 与 `Rakuish::Term::Width`，与 seek 小窗共用；本类只留四栏布局。
 
 use Rakuish::Debug::Frontend;
 use Rakuish::Sys::Term;
+use Rakuish::Term::Width;      # char-width（1.25.1 / ADR-0091）
+use Rakuish::Term::Screen;     # 备用屏与读行原语
 
 unit class Rakuish::Debug::Frontend::Tui does Rakuish::Debug::Frontend;
 
 my constant MIN-ROWS = 14;
 my constant MIN-COLS = 60;
-
-# 显示宽度：0 = 组合符 / 零宽，2 = 东亚宽字符，1 = 其余。
-my constant WIDE-RANGES = (
-    0x1100..0x115F, 0x2E80..0x303E, 0x3041..0x33FF,
-    0x3400..0x4DBF, 0x4E00..0x9FFF, 0xA000..0xA4CF,
-    0xAC00..0xD7A3, 0xF900..0xFAFF, 0xFE30..0xFE6F,
-    0xFF00..0xFF60, 0xFFE0..0xFFE6, 0x1F300..0x1F64F,
-    0x1F900..0x1F9FF, 0x20000..0x3FFFD,
-);
-my constant ZERO-RANGES = (
-    0x0300..0x036F, 0x0483..0x0489, 0x0591..0x05BD,
-    0x200B..0x200F, 0x2028..0x202E, 0x2060..0x2064,
-    0xFE00..0xFE0F, 0xFE20..0xFE2F,
-);
-
-sub char-width(Str $g --> Int) {
-    return 0 unless $g.chars;
-    my Int $o = $g.ord;
-    return 0 if ZERO-RANGES.first({ $o ~~ $_ }).defined;
-    return 2 if WIDE-RANGES.first({ $o ~~ $_ }).defined;
-    1;
-}
 
 has &.reader;
 has $.out is rw;
@@ -258,12 +241,12 @@ method !paint(--> Nil) {
     return unless @!grid.elems;
     my Str $buf = '';
     if !$!painted {
-        $buf ~= "\e[?1049h\e[?25l\e[2J";
+        $buf ~= screen-enter();
         $!painted = True;
     }
-    $buf ~= "\e[1;1H";
+    $buf ~= at(1, 1);
     for @!grid.kv -> $y, @row {
-        $buf ~= "\e[{ $y + 1 };1H";
+        $buf ~= at($y + 1, 1);
         my Str $cur = '∅';
         for @row -> $c {
             my Str $ch = $c.char;
@@ -276,7 +259,7 @@ method !paint(--> Nil) {
             $buf ~= $ch;
         }
     }
-    $buf ~= "\e[0m\e[{$!rows};7H";
+    $buf ~= "\e[0m" ~ at($!rows, 7);
     $!out.print($buf);
     $!out.flush;
     Nil;
@@ -314,18 +297,15 @@ method note(Str $text) {
 
 method read-command(--> Str) {
     if $!paint && $!painted && $!out.defined {
-        $!out.print("\e[{$!rows};7H");
+        $!out.print(at($!rows, 7));
         $!out.flush;
     }
-    my $r = &!reader;
-    my $line = $r.defined ?? $r() !! $*IN.get;
-    return 'q' unless $line.defined;
-    $line.Str;
+    read-line(:reader(&!reader), :eof('q'));
 }
 
 method teardown(--> Nil) {
     return unless $!painted && $!out.defined;
-    $!out.print("\e[0m\e[?25h\e[?1049l");
+    $!out.print(screen-leave());
     $!out.flush;
     $!painted = False;
     Nil;

@@ -12,6 +12,21 @@
 > 只保留 `git tag` 与 `git log`，不在此重复誊写——它们由 0.123.0 之前的
 > `docs/AUDIT-FIXES-*.md` 与 `docs/ROADMAP-2026-11-11.md` 覆盖。
 
+## 1.25.1 — 2026-12-10
+
+### 变更
+
+- 终端基元收进 `Rakuish::Term::Width`（`char-width` / `clip-width`）与
+  `Rakuish::Term::Screen`（`screen-enter` / `screen-leave` / `at` / `erase-line` /
+  `erase-down` / `read-line`）。`seek` 小窗与 Debug TUI 原先各写一份的宽字符
+  度量、备用屏序列与读行逻辑改为共用，行为不变。
+- 只共享基元，不合并窗口类：Anolis 仍是 Tui 的可选依赖，Panel 保持零依赖；
+  两者各自的排版与降级逻辑原地保留。
+
+### 文档
+
+- 新增 ADR-0091 与 SPEC §3.131（V-424）；`t/121` 补 25 条基元断言。
+
 ## 1.25.0 — 2026-12-10
 
 ### 新增

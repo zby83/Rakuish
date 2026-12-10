@@ -4,48 +4,19 @@
 # 退出时还原屏幕。区别是**不依赖 Anolis** —— seek 的界面只需要「标题 + 列表 +
 # 提示行 + 提示符」，用普通 ANSI 逐行重画即可，因此默认就能用。
 #
+# 1.25.1 / ADR-0091：备用屏序列、读行、宽字符度量已收进 `Rakuish::Term::Screen`
+# 与 `Rakuish::Term::Width`，与 Debug TUI 共用；本类只留单列表排版。
+#
 # 输入是行式的（与 Rakuish 的行编辑器一致）：每行一条查询，空行 = 重画，
 # 数字 = 打开第 N 条，q / :q = 退出。列表本身由 Rakuish::Search 提供。
 unit class Rakuish::Search::Panel;
 
-use Rakuish::Sys::Term;   # term-size（窗口尺寸默认值）
+use Rakuish::Sys::Term;        # term-size（窗口尺寸默认值）
+use Rakuish::Term::Width;      # char-width / clip-width（1.25.1 / ADR-0091）
+use Rakuish::Term::Screen;     # 备用屏与读行原语
 
 my constant MIN-COLS = 40;
 my constant MIN-ROWS = 8;
-my constant WIDE-RANGES = (
-    0x1100..0x115F, 0x2E80..0x303E, 0x3041..0x33FF,
-    0x3400..0x4DBF, 0x4E00..0x9FFF, 0xA000..0xA4CF,
-    0xAC00..0xD7A3, 0xF900..0xFAFF, 0xFE30..0xFE6F,
-    0xFF00..0xFF60, 0xFFE0..0xFFE6, 0x1F300..0x1F64F,
-    0x1F900..0x1F9FF, 0x20000..0x3FFFD,
-);
-my constant ZERO-RANGES = (
-    0x0300..0x036F, 0x0483..0x0489, 0x0591..0x05BD,
-    0x200B..0x200F, 0x2028..0x202E, 0x2060..0x2064,
-    0xFE00..0xFE0F, 0xFE20..0xFE2F,
-);
-
-sub char-width(Str $g --> Int) {
-    return 0 unless $g.chars;
-    my Int $o = $g.ord;
-    return 0 if ZERO-RANGES.first({ $o ~~ $_ }).defined;
-    return 2 if WIDE-RANGES.first({ $o ~~ $_ }).defined;
-    1;
-}
-
-# 按**显示宽度**截断（CJK 占 2 列），保证行不越过窗口右缘。
-sub clip-width(Str $s, Int $width --> Str) {
-    return '' if $width <= 0;
-    my Str $out = '';
-    my Int $used = 0;
-    for $s.comb -> $g {
-        my Int $cw = char-width($g);
-        last if $used + $cw > $width;
-        $out ~= $g;
-        $used += $cw;
-    }
-    $out;
-}
 
 has &.reader;
 has $.out is rw;
@@ -90,14 +61,14 @@ method !write(Str $text --> Nil) {
 
 method start(--> Nil) {
     return unless $!paint && $!out.defined;
-    self!write("\e[?1049h\e[2J\e[H\e[?25l");
+    self!write(screen-enter());
     $!started = True;
     Nil;
 }
 
 method teardown(--> Nil) {
     return unless $!started;
-    self!write("\e[0m\e[?25h\e[?1049l");
+    self!write(screen-leave());
     $!started = False;
     Nil;
 }
@@ -150,11 +121,11 @@ method !compose(--> List) {
 method render(--> Str) {
     my @lines = self!compose;
     if $!paint && $!out.defined && $!started {
-        my Str $buf = "\e[H";
+        my Str $buf = at(1, 1);
         for @lines.kv -> $y, $l {
-            $buf ~= ($y ?? "\r\n" !! '') ~ $l ~ "\e[K";
+            $buf ~= ($y ?? "\r\n" !! '') ~ $l ~ erase-line();
         }
-        $buf ~= "\e[J";
+        $buf ~= erase-down();
         self!write($buf);
     }
     @lines.join("\n");
@@ -163,7 +134,5 @@ method render(--> Str) {
 # 读一行命令：优先注入的读行器（--tty / 测试），否则进程 stdin。
 # EOF 返回 'q'，避免死循环。
 method read-line(--> Str) {
-    my $r = &!reader;
-    my $line = $r.defined ?? $r() !! $*IN.get;
-    $line.defined ?? $line.Str !! 'q';
+    read-line(:reader(&!reader), :eof('q'));
 }

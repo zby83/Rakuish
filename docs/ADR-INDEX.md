@@ -1,10 +1,10 @@
-# ADR 决策索引（1.25.0）
+# ADR 决策索引（1.25.1）
 
-> **本文件是仓库内 90 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
+> **本文件是仓库内 91 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
 > 逐条理由看各 ADR 原文。资料库另有一篇《Rakuish 0.80.0 状态与决策索引》，
 > 它是外部分析文档，**不作为仓库真值源**。
 >
-> 更新：2026-12-10 · 版本：1.25.0 · 条目数：90
+> 更新：2026-12-10 · 版本：1.25.1 · 条目数：91
 
 ## 1. 决策总表
 
@@ -102,6 +102,7 @@
 | [0088](ADR-0088-sync-command.md) | `sync` 控制面命令（status / init / push / pull / snapshot / compact） | 1.23.0 | 已实施 | 1.19 / 1.20 的同步层只有 Raku API；本 ADR 把运维面接进 REPL，同时**不新增同步语义**。命令只读 `sync.db` / `sync.origin` / `sync.relay` 三个配置键，临时打开 `Store`，调 `Journal.pending` / `Relay.push` / `mark-applied`、`Relay.origins`+`pull` / `Merge.apply` / 推进 `_peer_cursor`、`Snapshot.capture`（`--out` 经 `Sys.write`）与 `put-snapshot`+`compact`。不提供业务写接口（仍走 `Journal`）、不做租约 / fence / 裁决、不阻塞 REPL（无 `sync serve`）。`DB::SQLite` 仍为运行时可选依赖，缺失时 `code=1` 并给安装提示；`sync --help` 不碰数据库。命令归功能包 `sync`（默认关）。`Session/Sync` 是第十二个 role（292 行 / 11 方法）；守卫 `t/120` 34 条，命令表 33 → 34，role 数 11 → 12。 |
 | [0089](ADR-0089-seek-search.md) | `seek` 精确搜索：命令改名 + 过滤器组合语法 + rg 自动加速 | 1.24.0 | 已实施（后端选择由 0090 接管） | 取代 ADR-0087 的 `rak` 命令名（与 `App::Rak` 的可执行文件 `rak` 撞名），改叫 `seek`；功能包 `seek` 默认开（无必装依赖，rg 可选）。查询从「单串 + 前缀」升级为**过滤器组合**（AND 组合，扩展名列表内 OR）：内容 `t:文本`（字面、默认忽略大小写）/ `tr:正则` / 兼容 `r:正则`；文件名 `f:名称`（basename 字面，含 glob 元字符时按 glob）/ `fr:正则`；扩展名 `e:raku,rakumod`（大小写不敏感）；路径 `p:子串` / `pr:正则` / `g:glob`（`**` 可用）/ `z:模糊子序列`。内置引擎重写为「一次 `open(:bin)` 读入 → 同一 Buf 嗅探解码 → 整文件一次 `:g` 扫描」，去掉目录排序与逐行 IO；性能不够时自动用 PATH 上的 `rg`（`--vimgrep` + `--glob` 翻译过滤条件，8 秒超时 / 8 MiB 上限，失败或超时静默回落内置）。`-t/-f/-e/-g/-p/-z` 取下一参数，`-r/--regex`、`-F/--literal`、`-i`（默认）/ `-s`、`-w`、`-a`、`-l/--limit`（默认 200）、`--max-files`（20000）、`--max-bytes`（1 MiB）、`--engine auto\|rg\|builtin`。命令表保持 34 项（`rak` 改名 `seek`），role 数不变（`Session/Search` 改实现）；守卫 `t/119` 134 条，t/91 / t/95 / t/118 同步。1.25.0 起后端选择改由 `Search::Backend` role 承载（ADR-0090），命令与查询语法不变。 |
 | [0090](ADR-0090-search-backend-role.md) | 搜索后端角色化 + `rak` 模块后端 | 1.25.0 | 已实施 | 把「rg / 内置二选一」改成 `role Rakuish::Search::Backend`（`name` / `available` / `supports` / `search`），门面 `search()` 只做选择与回落；三个实现 `Search::Builtin`（现有 `find-text` / `find-files`）、`Search::Ripgrep`（`rg-find`，只认内容搜索）、`Search::Rak`（zef:lizmat 的 `rak` 模块，纯 Raku）。后端模块一律运行时 `require`，门面不 `use`，装没装 rg / rak 都不影响加载。`rak` 后端不得编译期 `use rak`（会成为安装期硬依赖），用一次性 `EVAL 'use rak; …'` 取子程序并缓存；`:accept` 复用内置的文件 / 路径过滤规则，`:is-text` 跳二进制，`PairMatched` 的「行号 => 文本」直接映射 `path:line:text`；只承担内容搜索，纯文件名查询回落内置；无超时、hyper 下顺序不保证。`auto` 链改为 `rg > rak > builtin`，显式引擎失败静默回落。provides 90 → 94，`t/119` 165 → 203 条。 |
+| [0091](ADR-0091-term-primitives.md) | 两个终端小窗共用基元 | 1.25.1 | 已实施 | `seek` 小窗（`Search::Panel`）与 Debug TUI（`Debug::Frontend::Tui`）原先各写一份宽字符区间、备用屏序列与读行逻辑，收进 `Rakuish::Term::Width`（`char-width` / `clip-width`）与 `Rakuish::Term::Screen`（`screen-enter` / `screen-leave` / `at` / `erase-line` / `erase-down` / `read-line`）。只共享基元，不合并窗口类：Anolis 仍是 Tui 的可选依赖、Panel 保持零依赖，四栏网格 vs 单列表、`%view` vs 查询这两组模型各自保留。`Data::Table` / `REPL::Keymap` 的私有 `char-width` 本次不动。provides 94 → 96，新增 `t/121` 25 条；`t/119` / `t/112` 行为不变。 |
 
 ## 2. 决策演变链
 

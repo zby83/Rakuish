@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.25.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.25.1）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -5621,6 +5621,21 @@ seek --dir .other e:md
   顺序不保证（超限时的集合与 rg 同类）。
 - 测试：`t/119` §9（角色与能力边界、白名单、强制引擎）与 §10（`rak` 夹具；
   未安装 `rak` 时整段 `skip-rest`），`t/52` 94 个模块裸加载。
+
+## 3.131 终端基元收进 Rakuish::Term（V-424，1.25.1）
+
+**V-424**：`seek` 小窗（`Search::Panel`）与 Debug TUI（`Debug::Frontend::Tui`）
+必须共用同一套终端基元，不得各写一份：
+
+- `Rakuish::Term::Width`：`char-width`（单个字素簇的显示列数：0 = 组合符 /
+  零宽，2 = 东亚宽字符，1 = 其余）与 `clip-width`（按列宽截断，不切开宽字符）。
+- `Rakuish::Term::Screen`：`screen-enter` / `screen-leave`（备用屏进出与光标
+  显隐）、`at($row, $col)`（1 起定位）、`erase-line` / `erase-down`、
+  `read-line(:$reader, :$eof)`（优先注入读行器，EOF 返回 `:$eof`，默认 `q`）。
+- **边界**：只共享基元，不合并窗口类 —— Anolis 是 Tui 的可选依赖，Panel 必须
+  零依赖；布局模型（单列表 vs Screen/Cell 四栏）与状态模型（查询 vs `%view`）
+  不同。窗口各自保留排版与降级逻辑。
+- 测试：`t/121` 25 条；`t/119`（Panel）与 `t/112`（Tui）行为不变。
 
 ## 4. Sys API（V-20x）
 
