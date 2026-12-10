@@ -6,7 +6,8 @@
 > 云主机上的 `[self-hosted, linux, raku]`；1.25.4 修正版本断言
 > （`$*RAKU.version` 是语言版本 v6.d，编译器版本在 `$*RAKU.compiler.version`）；
 > 1.25.5 修 runner 服务的 PATH 与兜底（`set -u` 下未定义的 `$HOME`，以及
-> rakubrew 的 `versions/<ver>/bin` 布局）。部署见 §8。
+> rakubrew 的 `versions/<ver>/bin` 布局）；1.25.6 修 runner 进程缺 `HOME`
+> （zef 的 `guess-path` 读到 Nil，配置解析直接崩）。部署见 §8。
 > 远端有两个：`origin` = Gitee（Actions 不触发），`github` = GitHub（触发）。
 > 1.25.2 托管 runner 的 run #115 仍在跑，新 push 起改由自建 runner 接单。
 
@@ -413,4 +414,5 @@ journalctl -u actions.runner.zby83-Rakuish.raku-ci-01 -n 20 | grep 'Listening fo
 | 注册报 404 / `RUNNER UPDATE REQUIRED` | runner 版本低于 GitHub 下限，按 8.3 升级 |
 | run 一直 queued | runner 离线：`systemctl status` + `journalctl`，确认 `Listening for Jobs` |
 | job 里 `raku: command not found` | 服务的 PATH 没继承 rakubrew。1.25.5 起 unit 里显式写了 `Environment=PATH=…`，workflow 也有兜底（含 `versions/<ver>/bin/raku`）；改完 `systemctl daemon-reload && systemctl restart` |
+| zef 报 `Use of Nil in string context` / `Failed to parse ... config` | 进程没有 `HOME`（1.25.6）。unit 补 `Environment=HOME=/root`；workflow 也会 `export HOME=${HOME:-/root}` |
 | `tools/ci.sh` 记 `console=skip` | 无 TTY，正常；不算失败（§3） |

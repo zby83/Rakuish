@@ -12,6 +12,14 @@
 > 只保留 `git tag` 与 `git log`，不在此重复誊写——它们由 0.123.0 之前的
 > `docs/AUDIT-FIXES-*.md` 与 `docs/ROADMAP-2026-11-11.md` 覆盖。
 
+## 1.25.6 — 2026-12-10
+
+### 修复
+
+- 自建 runner 的进程环境没有 `HOME`，zef 的 `guess-path` 读到 Nil，
+  `zef --version` 在「校验 Rakudo 与 zef」这一步直接崩（exit 1）。unit 补
+  `Environment=HOME=/root`；workflow 也加 `export HOME="${HOME:-/root}"` 兜底。
+
 ## 1.25.5 — 2026-12-10
 
 ### 修复

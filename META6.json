@@ -1,6 +1,6 @@
 {
   "name": "Rakuish",
-  "version": "1.25.5",
+  "version": "1.25.6",
   "api": "3",
   "raku": ">=2025.12",
   "auth": "zef:skyter10086",
