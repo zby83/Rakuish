@@ -8,7 +8,9 @@
 > 1.25.5 修 runner 服务的 PATH 与兜底（`set -u` 下未定义的 `$HOME`，以及
 > rakubrew 的 `versions/<ver>/bin` 布局）；1.25.6 修 runner 进程缺 `HOME`
 > （zef 的 `guess-path` 读到 Nil，配置解析直接崩）；1.25.7 把 job 超时
-> 45 → 120 分钟（全套 118 个文件约需 60 分钟）。部署见 §8。
+> 45 → 120 分钟（全套 118 个文件约需 60 分钟）；1.25.8 把 `t/96` 的结构守卫
+> 同步到自建 runner 口径（此前仍在断言托管 runner 的 tarball 写法，
+> `zef install .` 会红 4 条）。部署见 §8。
 > 远端有两个：`origin` = Gitee（Actions 不触发），`github` = GitHub（触发）。
 > 1.25.2 托管 runner 的 run #115 仍在跑，新 push 起改由自建 runner 接单。
 

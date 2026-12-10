@@ -12,6 +12,17 @@
 > 只保留 `git tag` 与 `git log`，不在此重复誊写——它们由 0.123.0 之前的
 > `docs/AUDIT-FIXES-*.md` 与 `docs/ROADMAP-2026-11-11.md` 覆盖。
 
+## 1.25.8 — 2026-12-10
+
+### 修复
+
+- `t/96-cloud-ci.t` 的结构守卫仍按 1.25.2 之前的托管 runner 写法断言
+  （`ubuntu-latest`、`RAKUDO_VERSION`、官方预编译 tarball），1.25.3 改用自建
+  runner 后这 4 条一直红，`zef install .` 因此在测试阶段失败。守卫改为守当前
+  策略：自建 runner 标签、`$*RAKU.compiler.version` 版本下限、不下载 tarball；
+  `tools/ci/github-workflow.yml` 发布包副本也重新与 `.github/workflows/ci.yml`
+  逐字节一致。
+
 ## 1.25.7 — 2026-12-10
 
 ### 变更
