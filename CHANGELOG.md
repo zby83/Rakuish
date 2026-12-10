@@ -12,6 +12,19 @@
 > 只保留 `git tag` 与 `git log`，不在此重复誊写——它们由 0.123.0 之前的
 > `docs/AUDIT-FIXES-*.md` 与 `docs/ROADMAP-2026-11-11.md` 覆盖。
 
+## 1.24.10 — 2026-12-10
+
+### 修复
+
+- `seek` 小窗里输入任意内容都会**静默退出整个 Rakuish 主进程**（exit 0，连主
+  提示符收尾都不跑）。根因：`Rakuish::CLI.run()` 注册给引擎客户端的四个钩子
+  （`tty-exec` / `pipe-exec` / `job-dispatch` / `input-handler`）是点状块
+  （Block，不是 Routine），内层裸块里的 `return` 会返回到词法上最近的
+  Routine——也就是 `run()` 本身，主循环被整个跳过。`seek` 每次输入都经
+  `input-handler` 转发，因此必然触发。四个钩子统一改成「块的值」写法
+  （分支与 CATCH 只赋值，末行交出值），不再使用 `return`。
+  规格：V-422（§3.129）；回归守护 `t/120-hook-return-guard.t`。
+
 ## 1.24.9 — 2026-12-10
 
 ### 修复

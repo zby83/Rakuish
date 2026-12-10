@@ -65,7 +65,7 @@ sub arm-linger-guard(--> Nil) {
     Nil
 }
 
-my constant FALLBACK_VERSION = '1.24.9';   # 与 META6.json 同步（t/51 守护）
+my constant FALLBACK_VERSION = '1.24.10';   # 与 META6.json 同步（t/51 守护）
 
 # 0.80.0：**默认开启**的统一审计。落盘路径按
 #   RAKUISH_AUDIT 环境变量 → $*HOME/.rakuish/audit.jsonl → 纯内存（都不可用时）
@@ -472,13 +472,15 @@ if $tty {
         :lib(project-root().add('lib')),
         # `! --tty` 必须由持有终端的父进程执行：引擎的 stdio 是协议管道。
         :tty-exec(-> Str $exe, @argv {
+            my $res;
             {
                 CATCH { default {
-                    return Result.new(
+                    $res = Result.new(
                         :!ok, :code(127), :op<tty-exec>, :err(.message));
                 } }
-                $sess.sys.tty-exec($exe, |@argv);
+                $res = $sess.sys.tty-exec($exe, |@argv);
             }
+            $res;
         }),
         # 0.144.0 / V-348 / ADR-0057：`! --tty a | b` 的整条管道也交给父进程
         # —— 只有它的 stdin 是真终端，第 0 段才能边读键盘边往管道里写。
@@ -487,46 +489,51 @@ if $tty {
         # 与 tty-exec 同款 CATCH 形状；每次重设 child-cb，因为 `cd` 会与引擎
         # 同步并重建 Proxy 的 Sys。
         :pipe-exec(-> @stages, *%opts {
+            my $res;
             {
                 CATCH { default {
-                    return Result.new(
+                    $res = Result.new(
                         :!ok, :code(127), :op<exec>, :err(.message));
                 } }
-                return Result.new(:!ok, :code(127), :op<exec>,
-                    :err('交互式管道需要 stdin 是 TTY')) unless $*IN.t;
-                $sess.sys.proc.set-child-cb(-> @pids {
-                    $engine.adopt-command(@pids);
-                });
-                my Bool $transparent = ?(%opts<no-capture> // False);
-                my Int $tm = (%opts<timeout-ms> // -1).Int;
-                my %o = :timeout-ms($tm >= 0 ?? $tm !! 0);
-                %o<no-capture> = True if $transparent;
-                %o<pipefail> = True if %opts<pipefail>;
-                %o<stdin-file> = %opts<stdin-file>.Str
-                    if %opts<stdin-file>.defined;
-                if $transparent {
-                    $sess.sys.pipe-exec(@stages, |%o,
-                        :on-out(-> Str $t { try { $*OUT.print($t); $*OUT.flush } }),
-                        :on-err(-> Str $t { try { $*ERR.print($t); $*ERR.flush } }));
+                if !$*IN.t {
+                    $res = Result.new(:!ok, :code(127), :op<exec>,
+                        :err('交互式管道需要 stdin 是 TTY'));
                 }
                 else {
-                    $sess.sys.pipe-exec(@stages, |%o);
+                    $sess.sys.proc.set-child-cb(-> @pids {
+                        $engine.adopt-command(@pids);
+                    });
+                    my Bool $transparent = ?(%opts<no-capture> // False);
+                    my Int $tm = (%opts<timeout-ms> // -1).Int;
+                    my %o = :timeout-ms($tm >= 0 ?? $tm !! 0);
+                    %o<no-capture> = True if $transparent;
+                    %o<pipefail> = True if %opts<pipefail>;
+                    %o<stdin-file> = %opts<stdin-file>.Str
+                        if %opts<stdin-file>.defined;
+                    $res = $transparent
+                        ?? $sess.sys.pipe-exec(@stages, |%o,
+                            :on-out(-> Str $t { try { $*OUT.print($t); $*OUT.flush } }),
+                            :on-err(-> Str $t { try { $*ERR.print($t); $*ERR.flush } }))
+                        !! $sess.sys.pipe-exec(@stages, |%o);
                 }
             }
+            $res;
         }),
         # 0.96.0 / ADR-0031：作业控制在持有真终端 + 作业表的父进程执行。
         # 与 tty-exec 同一个 CATCH 形状：hook 不抛异常，异常收敛成 Result/Table。
         # 0.99.0：should-stop 把「Ctrl-C 停跟随」的判据带给 tail-follow
         # （Eval::Client 的 job-interactive 期间信号置 job-stop）。
         :job-dispatch(-> Str $op, @args {
+            my $res;
             {
                 CATCH { default {
-                    return Result.new(
+                    $res = Result.new(
                         :!ok, :code(127), :op($op), :err(.message));
                 } }
-                $sess.sys.job-op($op, |@args,
+                $res = $sess.sys.job-op($op, |@args,
                                  :should-stop(-> { $engine.job-stop }));
             }
+            $res;
         }),
         # 0.132.0 / §4.9j：stdin 钩子 —— TTY 模式下父进程持有真终端，
         # 引擎的 stdin 是协议管道、读不到用户输入。把 prompt 委托回父进程。
@@ -537,19 +544,23 @@ if $tty {
         # 两者混读同一个句柄时残留线程会把字节（包括换行）吞掉，这一行就
         # 永远等不到 —— 现象是 seek 小窗里再查一次就卡死、只能 Ctrl-C。
         # 走同一个行编辑器后父进程只有一条受控的读路径。
+        # 1.24.10：**钩子里不能写 `return`**。这些钩子是点状块（Block），
+        # 不是 Routine；内层裸块里的 `return` 会一路返回到词法上最近的
+        # Routine —— 也就是 run() 本身。表现是 seek 小窗里一输入就静默
+        # 退出整个 REPL（exit 0，连主循环收尾都不跑）。一律改成「块的
+        # 值」写法；CATCH 里也只赋值，不 return。
         :input-handler(-> Str $prompt-text = '' {
-            {
-                CATCH { default { return '' } }
-                my $c = $cli;
-                if $c.defined {
-                    $ask-input = True;
-                    LEAVE $ask-input = False;
-                    my $line = $c.prompt($prompt-text);
-                    return $line.defined ?? $line.Str !! '';
-                }
-                my $line = prompt($prompt-text);
-                $line.defined ?? $line.Str !! '';
+            my $c = $cli;
+            my $line;
+            if $c.defined {
+                $ask-input = True;
+                LEAVE $ask-input = False;
+                $line = try { $c.prompt($prompt-text) };
             }
+            else {
+                $line = try { prompt($prompt-text) };
+            }
+            $line.defined ?? $line.Str !! '';
         }),
     );
     $engine.start;

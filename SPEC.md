@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.24.9）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.24.10）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -5580,6 +5580,21 @@ seek --dir .other e:md
 - 行为不变：`rg` 缺失 / 超时 / 退出码 `> 1` 时仍静默回落内置引擎；
   `RAKUISH_SEEK_RG` / `RAKUISH_SEEK_ENGINE` 的强制语义不变（前者做大小写不敏感读取）。
 - 测试：`t/119-rak-search.t`（假 `rg` 的解析、Windows `Path` 探测）。
+
+## 3.129 引擎钩子里不得使用 return（V-422，1.24.10）
+
+**V-422**：注册给 `Rakuish::Eval::Client` 的钩子（`:tty-exec` / `:pipe-exec` /
+`:job-dispatch` / `:input-handler`）必须用「块的值」表达结果，**不得写 `return`**：
+
+- **语义**：这些钩子是点状块（`-> ... { }`，类型 `Block`），不是 Routine。
+  块内 `return` 会返回到词法上**最近的 Routine**——对 `Rakuish::CLI.run()` 内
+  注册的钩子而言就是 `run()` 本身。于是主循环被整个跳过，`bin/rakuish` 正常走完、
+  END 块执行、进程以 0 静默退出（无报错、无面板 teardown）。
+- **症状**：`seek` 小窗中每次输入都经 `input-handler` 转发到父进程，所以输入任意
+  内容都会退出 Rakuish 主进程。
+- **写法**：需要早退的分支改成条件 + 赋值；异常由 `CATCH { default { $res = ... } }`
+  收敛成 `Result`；块的最后一行交出值。
+- 测试：`t/120-hook-return-guard.t`（源码扫描，剥注释后断言四个钩子内无 `return`）。
 
 ## 4. Sys API（V-20x）
 
