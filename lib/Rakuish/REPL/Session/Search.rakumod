@@ -124,7 +124,8 @@ method !cmd-seek(Str $raw --> Result) {
         ?? -> Str $text { self!emit-chunk('stdout', $text) }
         !! $*OUT;
 
-    my Str $engine = detect-engine();
+    # 显式 --engine 时小窗标题要显示用户指定的后端；auto 才走探测。
+    my Str $engine = %cur<engine> eq 'auto' ?? detect-engine() !! %cur<engine>;
     my $panel = Rakuish::Search::Panel.new(
         :reader(&reader),
         :out($panel-out),
@@ -200,6 +201,7 @@ method !cmd-seek(Str $raw --> Result) {
         }
 
         %cur = %next;
+        $panel.engine = %cur<engine> eq 'auto' ?? detect-engine() !! %cur<engine>;
         $panel.query = $line;
         @rows = self!seek-rows($root, %cur);
     }

@@ -12,6 +12,21 @@
 > 只保留 `git tag` 与 `git log`，不在此重复誊写——它们由 0.123.0 之前的
 > `docs/AUDIT-FIXES-*.md` 与 `docs/ROADMAP-2026-11-11.md` 覆盖。
 
+## 1.25.10 — 2026-12-10
+
+### 修复
+
+- `seek --engine rak` 在命令行不可用：`parse-args` 的白名单仍停在
+  `auto / rg / builtin`，而 `normalize-spec`、`detect-engine`、
+  `RAKUISH_SEEK_ENGINE` 与文档早已支持 `rak`。补上白名单与报错文案。
+- `spec-error` 先 `normalize-spec` 再读 `error`，但归一化只保留已知字段，
+  所有 `parse-args` 的选项错误（未知选项、非法数值、非法 `--engine`）都被
+  静默吞掉；改为先查原始输入的 `error`。
+- `seek` 小窗标题只显示自动探测的引擎，显式 `--engine` 指定时看起来像没生效；
+  改为显式值优先，`auto` 才走探测。
+- `t/119` 增加 8 条守卫（`--engine rak` / `--engine=rak` / 非法引擎 /
+  未知选项错误浮出 / 命令面 `--engine rak` 端到端）。
+
 ## 1.25.9 — 2026-12-10
 
 ### 修复

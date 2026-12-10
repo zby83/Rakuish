@@ -158,6 +158,15 @@ nok is-binary($base.add('docs/guide.md')), '文本文件不是二进制';
 
     my %bad-opt = parse-args(<--bogus>);
     ok %bad-opt<error>.defined, '未知选项报错';
+    like spec-error(%bad-opt), /'未知选项'/,
+        'parse-args 的报错能经 spec-error 浮出（不再被 normalize-spec 吞掉）';
+
+    my %eng = parse-args(<--engine rak t:needle>);
+    is %eng<engine>, 'rak', '--engine rak 被接受';
+    is %eng<error> // '', '', '--engine rak 不报错';
+    is parse-args(<--engine=rak>)<engine>, 'rak', '--engine=rak 形式同样接受';
+    like spec-error(parse-args(<--engine bogus>)), /'只接受'/,
+        '非法 --engine 仍被拒绝';
 
     my %bad-num = parse-args(<-l 0>);
     like %bad-num<error>, /'正整数'/, '-l 0 报错';
@@ -408,9 +417,18 @@ is $reader-panel.read-line, 'q', 'read-line 走注入的读行器';
     is $nd.code, 1, '给文件而不是目录返回 code 1';
     like $nd.err, /'不是目录'/, '错误说明不是目录';
 
+    my $eng-rak = $s.eval-line('seek --engine rak t:needle');
+    ok $eng-rak.ok, '--engine rak 在命令面可用（后端不可用时静默回落）';
+    is $eng-rak.value.elems, 2, '--engine rak 命中数与 auto 一致';
+
     my $bad = $s.eval-line('seek --bogus');
     is $bad.code, 2, '未知选项返回 code 2';
     nok $bad.ok, '未知选项不算成功';
+    like $bad.err, /'未知选项'/, '错误信息点名未知选项';
+
+    my $bad-eng = $s.eval-line('seek --engine bogus t:needle');
+    is $bad-eng.code, 2, '非法 --engine 返回 code 2';
+    like $bad-eng.err, /'只接受'/, '错误信息说明 --engine 的取值范围';
 
     my $empty = $s.eval-line('seek');
     is $empty.code, 2, '空查询（非交互）返回 code 2';

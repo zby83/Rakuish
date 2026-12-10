@@ -202,15 +202,15 @@ our sub parse-args(*@args --> Hash) is export {
                 $i += 2;
             }
             else {
-                %s<error> = '选项 --engine 缺少值（auto / rg / builtin）';
+                %s<error> = '选项 --engine 缺少值（auto / rg / rak / builtin）';
                 $i++;
             }
             if $v.chars && !%s<error> {
-                if $v (elem) < auto rg builtin > {
+                if $v (elem) < auto rg rak builtin > {
                     %s<engine> = $v;
                 }
                 else {
-                    %s<error> = "--engine 只接受 auto / rg / builtin，收到 {$v}";
+                    %s<error> = "--engine 只接受 auto / rg / rak / builtin，收到 {$v}";
                 }
             }
         }
@@ -294,6 +294,9 @@ sub apply-prefix(%s, Str $tok --> Bool) {
 
 # 校验正则字段；返回空串表示通过。
 our sub spec-error(%spec --> Str) is export {
+    # `error` / `help` 不是 spec 字段，`normalize-spec` 只保留已知键：
+    # 必须先查原始输入，否则 parse-args 的报错会被静默吞掉。
+    return "选项错误：{%spec<error>}" if %spec<error>;
     my %s = normalize-spec(%spec);
     return "选项错误：{%s<error>}" if %s<error>;
     if %s<fuzzy>.chars && %s<text>.chars {
