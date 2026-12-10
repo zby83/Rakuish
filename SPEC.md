@@ -4292,7 +4292,7 @@ provides 不变（55），ADR 计数 69 → 70。
 | `Session/Commands.rakumod` | 49 | 1 | 0.146.0（V-350） |
 | `Session/Debug.rakumod` | 94 | 1 | 1.16.0（V-407，非拆分） |
 | `Session/GrammarDebug.rakumod` | 230 | 6 | 1.17.0（V-408，非拆分） |
-| `Session/Search.rakumod` | 138 | 1 | 1.24.0（V-414，非拆分） |
+| `Session/Search.rakumod` | 95 | 1 | 1.26.0（V-414，简化为纯命令式，砍掉小窗 / -d / --engine） |
 | `Session/Sync.rakumod` | 292 | 11 | 1.23.0（V-413，非拆分） |
 
 十二个 role 合计 3,013 行，Session 2,623 行。**本版起停止继续拆分。**
@@ -4328,7 +4328,7 @@ provides 不变（55），ADR 计数 69 → 70。
 > **1.22.0（V-412 / ADR-0087）**：新增第十一个 role `Session/Search.rakumod`
 > （119 行 / 2 个方法），作为 `rak` 命令的入口。同类**不是** Session 拆分：
 > Session 只多了 `use` / `does` 与命令表一行；搜索实现落在 `Rakuish::Search`
-> 与 `Rakuish::Search::Panel` 两个独立模块，走功能包 `rak` 的门（默认关）。
+> 与 `Rakuish::Search::Panel`（v1.26.0 已删）两个独立模块，走功能包 `rak` 的门（默认关）。
 > 按 §3.91.2 第 ② 条走了 ADR-0087 + §3.119 + `t/119` 守卫。
 > **1.24.0 起该 role 随命令改名 `seek`、查询改为过滤器组合，见下方 V-414。**
 >
@@ -4342,7 +4342,7 @@ provides 不变（55），ADR 计数 69 → 70。
 > **1.24.0（V-414 / ADR-0089）**：`Session/Search.rakumod` 随命令改名 `seek`
 > 重写（138 行 / 1 个方法），查询从「单串 + 前缀」升级为过滤器组合；内置引擎
 > 重写为一次读入 + 整段扫描，PATH 上有 `rg` 时自动加速。role 数量不变，
-> 搜索实现仍在 `Rakuish::Search` / `Rakuish::Search::Panel`。
+> 搜索实现仍在 `Rakuish::Search`（v1.26.0 砍 Panel 后仅剩门面 + 后端）。
 
 ### 3.91.2 再拆的四条判据（同时满足才动）
 
@@ -4398,7 +4398,7 @@ provides 不变（55），ADR 计数 69 → 70。
   `t/95` 的 role 数、does 列表与 Session 行数上界都不受影响。
 - 1.22.0 的第十一个 role `Search`：119 行 / 2 个方法（`!cmd-rak` 与查询前缀解析），
   自带 `use`、零会话私有状态读取、有专属测试 `t/119`；搜索与小窗在
-  `Rakuish::Search` / `Rakuish::Search::Panel`，role 只做命令入口，同样不改变
+  `Rakuish::Search` / `Rakuish::Search::Panel`（后者 v1.26.0 已删），role 只做命令入口，同样不改变
   Session 的搬移边界。
 - 1.23.0 的第十二个 role `Sync`：292 行 / 11 个方法（1 个命令入口 + 10 个
   子命令 / 配置辅助），自带 `use`、零会话私有状态读取、有专属测试 `t/120`；
@@ -5427,46 +5427,61 @@ V-279（已按本节改写），这里记录设计与边界：
   （配置 `features` / `enable` / 启动 `--enable=`）与其他功能包一致。
 - 测试：`t/120-sync-command.t`（34 条；缺 `DB::SQLite` 时端到端整组 skip）。
 
-## 3.121 `seek` 精确搜索（V-414，1.24.0，ADR-0089）
+## 3.121 `seek` 精确搜索（V-414，1.24.0 → v1.26.0 简化，ADR-0089）
 
 **V-414**：`seek` 取代 ADR-0087 的 `rak`（与 `App::Rak` 的可执行文件撞名）。
-查询是**过滤器组合**，过滤器之间 AND，扩展名列表内部 OR：
+查询是**过滤器组合**，过滤器之间 AND，扩展名列表内部 OR。v1.26.0 砍掉了
+备用屏小窗 / Search::Panel / 命令行 `-d/--root` / `--engine`，改为**纯命令式**：
+返回 `Result`（`value` = `List` of 行记录，`out` = `path:line:text` 文本），
+天然喂管道 / `stream(_)` / Table。
 
-- **内容**：`t:文本`（字面、默认忽略大小写）、`tr:正则`、兼容 `r:正则`；
-  裸词按内容字面量，`/…/` 按内容正则。
-- **文件名**：`f:名称`（basename 字面；含 `* ? [ ]` 时按 glob）、`fr:正则`。
-- **扩展名**：`e:raku,rakumod`（列表 OR，大小写不敏感，可带点也可不带）。
-- **路径**：`p:子串`、`pr:正则`、`g:glob`（`**` 跨目录）、`z:模糊子序列`。
-- **前缀消歧**：`t:` / `tr:`、`f:` / `fr:`、`p:` / `pr:` 先长后短匹配，避免
-  `tr:` 被 `t:` 吃掉。
+- **命令签名**：`seek [过滤器…] [选项] [<path>]`。`<path>` 是位置参数
+  （可选，默认 `.`）—— 目录时搜其下所有文件，文件时只搜这一个文件。
+  过滤器语法与旧版一致：
+  - **内容**：`t:文本`（字面、默认忽略大小写）、`tr:正则`、兼容 `r:正则`；
+    `/…/` 按内容正则。v1.26.0 起**裸词不再自动当内容**——必须显式写 `t:`。
+  - **文件名**：`f:名称`（basename 字面；含 `* ? [ ]` 时按 glob）、`fr:正则`。
+  - **扩展名**：`e:raku,rakumod`（列表 OR，大小写不敏感，可带点也可不带）。
+  - **路径**：`p:子串`、`pr:正则`、`g:glob`（`**` 跨目录）、`z:模糊子序列`。
+  - **前缀消歧**：`t:` / `tr:`、`f:` / `fr:`、`p:` / `pr:` 先长后短匹配。
 - **选项**：`-t/-f/-e/-g/-p/-z` 取下一参数；`-r/--regex`、`-F/--literal`、
   `-i`（默认）/`-s`、`-w`、`-a`、`-l/--limit N`（默认 200）、`--max-files N`
-  （默认 20000）、`--max-bytes N`（默认 1 MiB）、`--engine auto|rg|rak|builtin`、`-h`；
-  支持 `--opt=value`。
+  （默认 20000）、`--max-bytes N`（默认 1 MiB）、`-h`；
+  支持 `--opt=value`。**v1.26.0 砍：`-d/--root/--dir`、`--engine`**（引擎选择对
+  用户透明，门面自动降级；`value` 里的 `engine` 字段告知消费者实际用了哪个）。
+- **统一字段契约（v1.26.0 新增）**：`Result.value` 的每条 `Hash` 五个字段，
+  由 `Search.rakumod::normalize-rows` 在门面层统一装配：
+  `path`（相对路径，正斜杠）/ `line`（正整数，0 = 文件级匹配）/ `text`（匹配行文本，
+  后端返回完整行，门面层统一截断到 max-text，默认 200）/ `engine`（`builtin` / `rg` / `rak`）/
+  `score`（≥ 0，fuzzy 模式有值，其余统一填 0）。
 - **内置引擎**：`open(:bin)` 一次读入，同一 `Buf` 做二进制嗅探与文本解码；
   内容匹配在整段文本上 `.match($rx, :g)` 一次完成，行号按换行回算；
   忽略大小写用 `rx:i:s`（`:s` 保留空格语义）。不得用 `:pos` 推进匹配
   （Raku 的 `:pos` 是锚定，不是续扫）。
-- **rg 加速**：`--engine auto` 在 PATH 有 `rg` 时使用 `--vimgrep`，按查询翻译
-  `-i/-s`、`-w`、`-F`、`-e`、`--glob`；8 秒超时 / 8 MiB 输出上限，失败或超时
-  静默回落内置。`RAKUISH_SEEK_ENGINE` 可强制引擎，`RAKUISH_SEEK_RG` 指定路径
-  （不存在则视为不可用）。
+- **rg 加速**：`search()` 门面自动探测 PATH（`rg > rak > builtin`）；
+  显式 `--engine` CLI flag 已砍掉，内部仍支持 `:$engine` 命名参数（测试 /
+  `RAKUISH_SEEK_ENGINE` 环境变量仍生效）。`--vimgrep` + `-i/-s/-w/-F/-e/--glob`
+  按查询翻译；8 秒超时 / 8 MiB 输出上限，失败或超时静默回落内置。
 - **遍历**：跳过 `SKIP-DIRS`（含 `.git`、`node_modules`）与以 `.` 开头的
   文件 / 目录，`-a` 关闭后者；二进制文件跳过。
-- **交互**：真终端进备用屏小窗（边输边筛、数字定位、`q` 退出）；非终端输出
-  `path:line:text`（文件搜索只出路径）；选中内容结果直接显示该行片段（V-415）。
-- **结果**：`Result.value` 是命中行的记录列表（`path` / `line` / `text`），
-  可直接接 `stream(_)` 做筛选与输出（V-416）；`out` 仍是给人看的文本。
+- **空过滤器合法（v1.26.0 改）**：`seek` 不带任何过滤器时，`find-files`
+  直接列出 root 下所有文件（默认 `seek .` 列出当前目录，受 `--max-files` 和
+  `--limit` 上限约束）。旧版 `has-query` 守卫已移除。
+- **结果**：`Result.value` 是**始终为 `List` 的行记录**（零结果 = 空 List）；
+  `path:line:text` 人类可读的 `out` 文本不变，`stream(_)` / `.table` /
+  任意 `List` 方法天然消费。
 - **功能门**：`seek` 功能包默认开启（无必装依赖）；关闭时 `code=2` / `op=feature`。
-- 测试：`t/119-rak-search.t`（147 条）。
+- **历史**：v1.24.0-1.24.10 期间曾有 Search::Panel 备用屏小窗、数字选中、
+  `input-handler` 代读 stdin 等功能（V-417 / V-419 / V-420）；v1.26.0 整体砍掉，
+  回归纯命令式。
+- 测试：`t/119-rak-search.t`、`t/121-term-primitives.t`。
 
 ## 3.122 `path:line` 定位片段（V-415，1.24.2，ADR-0089）
 
 **V-415**：`cat` / `read` 的参数若是 `文件:行号` 或 `文件:起-止`，且左侧能解析为
 存在的普通文件，就显示该行前后各 5 行（带行号），`seek` 输出的 `path:line` 可
 原样喂回。片段按行惰性读取，不受 1 MiB 整份读取上限影响；Windows 盘符的冒号
-从右侧解析，左侧不是真实普通文件时整体仍当路径。`seek` 小窗按数字选中内容
-结果时同样直接显示片段（底部提示为「数字=定位」）。
+从右侧解析，左侧不是真实普通文件时整体仍当路径。
 
 - 公开函数：`snippet(IO::Path $file, Int $from, Int $to = 0, Int :$context = 5, Str :$enc = 'utf-8')`。
 - 测试：`t/10-repl-shell.t`、`t/119-rak-search.t`。
@@ -5474,31 +5489,22 @@ V-279（已按本节改写），这里记录设计与边界：
 ## 3.123 `seek` 结果可接 `stream`（V-416，1.24.3，ADR-0089）
 
 **V-416**：`seek` 已经是 `Result`；本版把它的 `value` 从「条数」改为命中行记录
-（`List of Hash`；小窗选中的单条语义见 V-417），并让会话命令的 `seek` 结果进入
-`Out` 栈。于是：
+（`List of Hash`），并让会话命令的 `seek` 结果进入 `Out` 栈。v1.26.0 进一步
+收紧：`value` **永远是 `List`**（零结果 = 空 List），不再因是否选中而切换类型。
+于是：
 
 ```raku
 seek t:needle
 stream(_).where({ .<line> > 1 }).sort-by('path').table
 ```
 
-`stream` 直接拿到 `path / line / text` 列，不需要再解析 `out` 文本。`out` 保持
-原样（`path:line:text` 或小窗选中片段），不影响现有展示。
+`stream` 直接拿到 `path / line / text / engine / score` 列，不需要再解析 `out`
+文本。`out` 保持原样（`path:line:text`），不影响现有展示。
 
 - 测试：`t/119-rak-search.t`。
 
-## 3.124 小窗选中的 `_` 语义（V-417，1.24.4，ADR-0089）
-
-**V-417**：小窗按数字选中后，`seek` 的 `value` 是**那一条记录**（`Hash`），
-便于直接取字段；不选（`q` / 直接退出）仍是整组行记录（`List of Hash`）。
-`out` 的展示文本不变。
-
-```raku
-seek t:needle          # 小窗里选 2
-_<path>                # docs/guide.md
-```
-
-- 测试：`t/119-rak-search.t`。
+<!-- V-417（1.24.4 小窗选中 value=单 Hash）：v1.26.0 砍掉小窗，条款作废；
+     value 始终为 List，见 V-414 / V-416。 -->
 
 ## 3.125 删除跨格变量（V-418，1.24.6）
 
@@ -5519,45 +5525,8 @@ _<path>                # docs/guide.md
 - `out` 是删除摘要，`value` 是被删变量名 `List`。
 - 测试：`t/64-who-rerun.t`（17 条）、`t/91-command-table.t`（35 项）。
 
-## 3.126 seek 指定搜索目录（V-419，1.24.7）
-
-**V-419**：`seek` 的根目录不再固定为当前目录，新增 `-d` / `--dir` / `--root`：
-
-```
-seek -d ../other t:needle
-seek --root=lib f:Feature
-seek --dir .other e:md
-```
-
-- **解析**：`parse-args` 把目录写进 `%spec<root>`；空串表示当前目录（旧行为）。
-  缺值报 `选项 -d 缺少目录`（code 2）。
-- **校验**：走 `$.sys.resolve`（保留 Sys 根约束；Windows 下 `all-drives` 放行
-  整个盘符）。不存在报 `目录不存在`、不是目录报 `不是目录`，均为 code 1。
-- **路径口径**：结果 `<path>` 统一按**当前目录**给出。搜别的目录时
-  `path:line` 仍可直接 `cat` / `read` / 小窗选中；跨盘符无法相对化时退回
-  绝对路径（`/` 分隔）。默认 root 等于 cwd 时不改路径。
-- **小窗**：初始行可带 `-d`；小窗内输入 `-d DIR` 会切换根目录并刷新标题，
-  过滤条件照常生效。
-- 测试：`t/119-rak-search.t`。
-
-## 3.127 seek 小窗的输入复用行编辑器（V-420，1.24.8）
-
-**V-420**：引擎模式下父进程代读 stdin 的钩子改用行编辑器（`$cli.prompt`），
-不再调用核心 `prompt`（`$*IN.get`）：
-
-- **根因**：`Terminal::LineEditor` 在 `leave-raw-mode` 后可能残留一个仍阻塞在
-  `$*IN.read(1)` 的解析线程；核心 `prompt` 走另一条带缓冲的 readline 路径。
-  两者混读同一个句柄时，残留线程会吞掉字节（包括换行），这一行就永远等不到——
-  `seek` 小窗里再查一次即卡死，只能 Ctrl-C（连带重启引擎）。
-- **行为**：钩子优先 `$cli.prompt($prompt-text)`，与 REPL 共用同一条读路径、
-  同一套编辑键位与历史；`$cli` 未建立（非 TTY / 行编辑器构造失败）时回退核心
-  `prompt`；EOF / Ctrl-C 得到的 `Str` 类型对象一律归一为空串。
-- **防死锁**：调用期间置 `$ask-input`，补全 / 错误标记回调直接返回空列表——
-  此时引擎正阻塞在 input 帧上等回复，回调若再向引擎发请求会互相等待。
-- 协议不变：`input_request` / `input_reply` 帧、引擎侧处理器与
-  `Rakuish::Eval::Client.!answer-input` 均未改动。
-- 测试：`t/119-rak-search.t`、`t/05-repl-session.t`、`t/112-debugger.t`。
-
+<!-- V-419（1.24.7 `-d/--root/--dir` 指定搜索目录）：
+     v1.26.0 砍掉——路径改为位置参数（默认 `.`），见 V-414。 -->
 ## 3.128 seek 的 ripgrep 路径在 Windows 上真正生效（V-421，1.24.9）
 
 **V-421**：`seek` 的内容搜索必须真的走 ripgrep（装了 `rg` 时），三处缺陷一并修正：
@@ -5624,8 +5593,9 @@ seek --dir .other e:md
 
 ## 3.131 终端基元收进 Rakuish::Term（V-424，1.25.1）
 
-**V-424**：`seek` 小窗（`Search::Panel`）与 Debug TUI（`Debug::Frontend::Tui`）
-必须共用同一套终端基元，不得各写一份：
+**V-424**：`seek` 小窗（v1.26.0 已随 Search::Panel 整体砍掉）曾经与 Debug TUI
+共用同一套终端基元——历史原因已不存在，但 **Debug TUI 仍是唯一消费者**，共用基元
+的必要性依然成立（不能让 TUI 自己再写一份）。基元保持原样：
 
 - `Rakuish::Term::Width`：`char-width`（单个字素簇的显示列数：0 = 组合符 /
   零宽，2 = 东亚宽字符，1 = 其余）与 `clip-width`（按列宽截断，不切开宽字符）。

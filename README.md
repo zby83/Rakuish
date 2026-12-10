@@ -49,7 +49,7 @@ TTY 后台作业 API 见 [`docs/ADR-0031-job-control-api.md`](docs/ADR-0031-job-
 英文入口见 [`README.en.md`](README.en.md)（安装、快速开始、核心 API、MANUAL 英文目录）；
 逐版本的新增 / 变更 / 修复见 [`CHANGELOG.md`](CHANGELOG.md)。
 
-当前版本：**`1.25.12`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`1.26.0`**（以 `META6.json` 为准，`api = 3`）。
 本地复核：`bash tools/ci.sh`（套件 + 真终端两层，报告 `tmp/ci-report.txt`）；
 云端 CI 自动触发未启用，见 [`docs/CI.md`](docs/CI.md)。
 

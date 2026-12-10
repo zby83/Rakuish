@@ -5,14 +5,11 @@ use lib 'lib';
 use Rakuish::Result;
 use Rakuish::Search;
 use Rakuish::Search::Backend;
-use Rakuish::Search::Panel;
 use Rakuish::REPL::Session;
 
-# 1.24.0 / ADR-0089：`seek` 的搜索后端、查询语法与小窗。
-#
-# 查询是**过滤器组合**（内容 / 文件名 / 扩展名 / 路径），本机只保证内置引擎
-# 可用；rg 只在 PATH 上存在时才自动采用，因此这里断言参数翻译与回落，而不是
-# 假设装了 ripgrep。命令路径固定用内置层，避免 CI 机器差异。
+# 1.26.0 / 砍掉小窗 / 砍掉 -d/--root/--engine / 位置参数当搜索范围路径 /
+# Search::Panel 已删除（历史见 1.24.3-1.24.10 的 seek 小窗实现与 1.26.0 简化决策）。
+# 搜索后端角色化、auto 降级、normalize-rows 统一字段契约保留。
 %*ENV<RAKUISH_SEEK_ENGINE> = 'builtin';
 
 my $base = $*TMPDIR.IO.add("rakuish-seek-{$*PID}");
@@ -61,7 +58,6 @@ nok @walked.first({ .relative($base).Str.contains('.git') }).defined,
 ok is-binary($base.add('blob.bin')), '二进制嗅探（NUL 字节）';
 nok is-binary($base.add('docs/guide.md')), '文本文件不是二进制';
 
-# 1.24.2：`path:line` 定位片段（snippet 是 cat/read 与小窗选择的共同出口）
 {
     my $f = $base.add('docs/guide.md');
     is snippet($f, 2, :context(0)), "     2\tNeedle one", 'snippet 只取指定行并带行号';
@@ -72,7 +68,7 @@ nok is-binary($base.add('docs/guide.md')), '文本文件不是二进制';
     is snippet($f, 99, :context(0)), '', '超出文件末尾返回空串（不报错）';
 }
 
-# ── 2. 查询语法：消歧 f: / fr: / e: / 组合 ───────────────────────
+# ── 2. 查询语法 ───────────────────────────────────────────────────
 {
     my %s = parse-args(<t:TODO>);
     is %s<text>, 'TODO', 't: 是内容字面量';
@@ -126,16 +122,31 @@ nok is-binary($base.add('docs/guide.md')), '文本文件不是二进制';
     nok has-query(%()), '空查询不算查询';
 }
 
-# 1.24.7：-d / --root / --dir 指定搜索目录
+# 1.26.0：位置参数 = 搜索范围路径（砍掉 -d/--root/--dir）
 {
-    my %dir = parse-args(<-d other t:needle>);
-    is %dir<root>, 'other', '-d 取下一参数作为搜索目录';
-    is %dir<text>, 'needle', '-d 不影响查询文本';
-    nok %dir<error>, '-d 合法时不报错';
+    my %dir = parse-args(<t:needle .other>);
+    is %dir<path-pos>, '.other', '位置参数落到 path-pos 字段';
+    is %dir<text>, 'needle', '过滤器正常消费';
 
-    is parse-args(<--root=../src t:x>)<root>, '../src', '--root= 形式';
-    is parse-args(<--dir ../src t:x>)<root>, '../src', '--dir 取下一参数';
-    like parse-args(<-d>)<error>, /'缺少目录'/, '-d 缺值报错';
+    my %multi = parse-args(<e:md t:needle lib/docs>);
+    is %multi<path-pos>, 'lib/docs', '过滤器优先消费剩下的非 flag token';
+
+    my %onlypath = parse-args(<lib>);
+    is %onlypath<path-pos>, 'lib', '纯路径 token 落到 path-pos';
+    is %onlypath<text>, '', '不再把裸词当内容文本（v1.26.0 改）';
+
+    my %noflag = parse-args(<t:needle>);
+    nok %noflag<path-pos>.defined, '没有路径 token 时 path-pos 不存在（Session 层默认 .）';
+
+    # -d/--root/--dir 全部砍成未知选项
+    like parse-args(<-d other>)<error>, /'未知选项'/, '-d 变成未知选项';
+    like parse-args(<--root=other>)<error>, /'未知选项'/, '--root 变成未知选项';
+}
+
+# 1.26.0：--engine 选项砍掉（引擎选择对用户透明，内部自动降级）
+{
+    like parse-args(<--engine rak t:x>)<error>, /'未知选项'/, '--engine 变成未知选项';
+    like parse-args(<--engine=rak>)<error>, /'未知选项'/, '--engine= 形式也被拒';
 }
 
 # 选项与错误
@@ -150,23 +161,10 @@ nok is-binary($base.add('docs/guide.md')), '文本文件不是二进制';
     is %dash<limit>, 3, '-l 取下一个参数';
     is %dash<text>, 'needle', '-t 取下一个参数';
 
-    my %bare = parse-args(<needle two>);
-    is %bare<text>, 'needle two', '裸词拼成内容查询（空格保留）';
-
-    my %rmode = parse-args(<-r>);
-    ok %rmode<engine> eq 'auto', '-r 不影响引擎';
-
     my %bad-opt = parse-args(<--bogus>);
     ok %bad-opt<error>.defined, '未知选项报错';
     like spec-error(%bad-opt), /'未知选项'/,
         'parse-args 的报错能经 spec-error 浮出（不再被 normalize-spec 吞掉）';
-
-    my %eng = parse-args(<--engine rak t:needle>);
-    is %eng<engine>, 'rak', '--engine rak 被接受';
-    is %eng<error> // '', '', '--engine rak 不报错';
-    is parse-args(<--engine=rak>)<engine>, 'rak', '--engine=rak 形式同样接受';
-    like spec-error(parse-args(<--engine bogus>)), /'只接受'/,
-        '非法 --engine 仍被拒绝';
 
     my %bad-num = parse-args(<-l 0>);
     like %bad-num<error>, /'正整数'/, '-l 0 报错';
@@ -221,7 +219,7 @@ nok is-binary($base.add('docs/guide.md')), '文本文件不是二进制';
     is find-text($base, %(text => 'no-such-text-xyz')).elems, 0, '无匹配时为空';
 }
 
-# ── 4. 文件搜索 ───────────────────────────────────────────────────
+# ── 4. 文件搜索（1.26.0：空过滤器也合法——列出全部文件）────────────
 {
     my @named = find-files($base, %(name => 'Feature'));
     is @named.elems, 1, 'f:Feature 命中一个文件';
@@ -244,6 +242,9 @@ nok is-binary($base.add('docs/guide.md')), '文本文件不是二进制';
 
     is find-files($base, %(fuzzy => 'zzzzz')).elems, 0, '模糊无匹配时为空';
     is find-files($base, %(name => 'Feature', limit => 1)).elems, 1, '文件搜索 limit 生效';
+
+    # 1.26.0：空过滤器 → 列出全部文件（默认 root 下 200 条上限）
+    ok find-files($base, %()).elems > 0, '空过滤器 = 列出 root 下文件（不再被 has-query 拦下）';
 }
 
 # ── 5. 引擎探测与 rg 参数翻译 ────────────────────────────────────
@@ -283,9 +284,7 @@ nok is-binary($base.add('docs/guide.md')), '文本文件不是二进制';
         ok @fallback.elems > 0, 'rg 不可用时回落内置引擎';
     }
 
-    # 1.24.9：rg 的 stdout 解析。假 rg 输出一行 vimgrep，断言行号 / 文本没被
-    # 路径清洗时的新匹配覆盖（旧实现读 `$1` / `$3` 时已变成 Nil）。
-    # 假可执行文件放在 fixture 之外（放在里面会变成后续用例的额外命中）。
+    # rg 的 stdout 解析。
     my $scratch = $*TMPDIR.add('rakuish-t119-' ~ $*PID);
     $scratch.mkdir unless $scratch.d;
     END { try { $scratch.rmtree } }
@@ -301,7 +300,6 @@ nok is-binary($base.add('docs/guide.md')), '文本文件不是二进制';
         is @rows[0]<text>, 'Needle one', 'rg 行文本保留';
     }
 
-    # 1.24.9：Windows 的 PATH 键名是 `Path`，`%*ENV<PATH>` 取不到。
     if $*DISTRO.is-win {
         $scratch.add('rg.exe').spurt('');
         temp %*ENV<RAKUISH_SEEK_RG> = '';
@@ -312,51 +310,7 @@ nok is-binary($base.add('docs/guide.md')), '文本文件不是二进制';
     }
 }
 
-# ── 6. 小窗（离屏渲染）───────────────────────────────────────────
-my @rows;
-@rows.push: %(path => 'docs/guide.md', line => 2, text => 'Needle one');
-@rows.push: %(path => 'lib/Feature.rakumod', line => 0, text => '');
-my $panel = Rakuish::Search::Panel.new(
-    :paint(False), :rows(14), :cols(70),
-    :query('t:needle'), :results(@rows), :engine('builtin'),
-);
-ok $panel.usable, '14×70 的小窗可用';
-my Str $screen = $panel.render;
-like $screen, /'seek'/, '标题里有 seek';
-like $screen, /'内容'/, '标题里有模式名';
-like $screen, /'Needle one'/, '结果行进入画面';
-like $screen, /'docs/guide.md:2'/, '带行号的定位';
-ok $screen.contains('(seek) t:needle'), '底部提示符带当前查询';
-
-my $ext-panel = Rakuish::Search::Panel.new(
-    :paint(False), :rows(14), :cols(70), :mode('ext'), :results(@rows),
-);
-like $ext-panel.render, /'扩展名'/, 'mode=ext 显示扩展名标签';
-
-my $tiny = Rakuish::Search::Panel.new(:paint(False), :rows(4), :cols(20));
-nok $tiny.usable, '过小的窗口不可用（调用方退回普通输出）';
-
-my $reader-panel = Rakuish::Search::Panel.new(:paint(False), :reader(-> { 'q' }));
-is $reader-panel.read-line, 'q', 'read-line 走注入的读行器';
-
-# 可调用输出：引擎模式把画面转成 chunk 帧交给父进程，不再要求进程 stdout 是终端。
-{
-    my @painted;
-    my $p = Rakuish::Search::Panel.new(
-        :paint(True), :rows(14), :cols(70),
-        :out(-> Str $text { @painted.push($text) }),
-        :query('t:needle'), :results(@rows), :engine('builtin'),
-    );
-    $p.start;
-    $p.render;
-    $p.teardown;
-    my Str $paint = @painted.join;
-    ok $paint.contains("\e[?1049h"), '可调用输出：进入备用屏';
-    ok $paint.contains('(seek) t:needle'), '可调用输出：渲染出画面';
-    ok $paint.contains("\e[?1049l"), '可调用输出：退出并恢复屏幕';
-}
-
-# ── 7. Session 命令路径（非交互）─────────────────────────────────
+# ── 6. Session 命令路径（纯命令式，无小窗）───────────────────────
 {
     my $here = $*CWD;
     chdir $base;
@@ -370,15 +324,38 @@ is $reader-panel.read-line, 'q', 'read-line 走注入的读行器';
     like $help.out, /'用法'/, '--help 输出用法';
     is $help.op // '', 'seek', 'op 为 seek';
 
+    # 默认路径是当前 cwd（即 $base）
     my $text = $s.eval-line('seek t:needle');
     ok $text.ok, 'seek t:needle 成功';
     is $text.op // '', 'seek', 'op 为 seek';
-    is $text.value.elems, 2, '命中两处（value 是行记录）';
-    like $text.out, /'docs/guide.md:2'/, '非交互输出 path:line:text';
+    is $text.value.elems, 2, '命中两处（value 是行记录 List）';
+    like $text.out, /'docs/guide.md:2'/, '输出 path:line:text';
+    # value 永远是 List，不再因是否选中而切换类型（v1.26.0）
+    ok $text.value ~~ Positional, 'value 永远是 Positional（不再有单 Hash 路径）';
     # 1.24.3：value 是结构化行记录，`_` 因此能直接喂 stream。
     my $piped = $s.eval-line('stream(_).count');
     ok $piped.ok, 'seek 之后 stream(_) 可求值';
     is $piped.value, 2, 'stream(_) 拿到同一批 2 行';
+
+    # 1.26.0：路径改位置参数
+    my $other = $s.eval-line('seek t:second .other');
+    ok $other.ok, 'seek + 位置参数路径成功';
+    is $other.value.elems, 1, '在 .other 目录里命中';
+    is $other.value[0]<path>, '.other/notes.md',
+       '结果路径按当前目录给出（可直接 cat）';
+    like $other.out, /'.other\/notes.md:2'/, '输出 path:line 与当前目录一致';
+
+    # 文件级路径：只搜这一个文件
+    my $single = $s.eval-line('seek t:Needle docs/guide.md');
+    ok $single.ok, 'seek + 文件路径成功';
+    is $single.value.elems, 2, '单文件里命中两行';
+    is $single.value[0]<path>, 'docs/guide.md', '单文件路径正确';
+
+    # 纯文件列表（空过滤器 + 文件路径）
+    my $filelist = $s.eval-line('seek lib/Feature.rakumod');
+    ok $filelist.ok, '空过滤器 + 文件路径 成功';
+    is $filelist.value.elems, 1, '只返回这一个文件的文件级记录';
+    is $filelist.value[0]<line>, 0, '文件级记录 line=0';
 
     my $combo = $s.eval-line('seek e:md t:needle');
     is $combo.value.elems, 2, '扩展名 + 内容组合只命中 guide.md 的两行';
@@ -397,107 +374,42 @@ is $reader-panel.read-line, 'q', 'read-line 走注入的读行器';
     my $limit = $s.eval-line('seek -l 1 t:needle');
     is $limit.value.elems, 1, '-l 限制条数';
 
-    # 1.24.7：-d / --root 指定非当前目录（.other 默认被隐藏规则跳过）
-    is $s.eval-line('seek t:second').value.elems, 0, '默认不搜隐藏目录';
-    my $other = $s.eval-line('seek -d .other t:second');
-    ok $other.ok, 'seek -d 指定其它目录成功';
-    is $other.value.elems, 1, '在 .other 目录里命中';
-    is $other.value[0]<path>, '.other/notes.md',
-       '结果路径按当前目录给出（可直接 cat）';
-    like $other.out, /'.other/notes.md:2'/, '输出 path:line 与当前目录一致';
+    # v1.26.0 砍掉 -d/--root/--engine
+    my $bad-d = $s.eval-line('seek -d .other t:second');
+    is $bad-d.code, 2, '砍掉 -d → code 2（未知选项）';
 
-    my $root-eq = $s.eval-line('seek --root=.other f:notes');
-    ok $root-eq.value.elems >= 1, '--root= 形式同样可用';
+    my $bad-eng = $s.eval-line('seek --engine rak t:needle');
+    is $bad-eng.code, 2, '砍掉 --engine → code 2';
 
-    my $nod = $s.eval-line('seek -d no-such-dir-zzz t:x');
-    is $nod.code, 1, '目录不存在返回 code 1';
-    like $nod.err, /'目录不存在'/, '错误说明目录不存在';
-
-    my $nd = $s.eval-line('seek -d docs/guide.md t:x');
-    is $nd.code, 1, '给文件而不是目录返回 code 1';
-    like $nd.err, /'不是目录'/, '错误说明不是目录';
-
-    my $eng-rak = $s.eval-line('seek --engine rak t:needle');
-    ok $eng-rak.ok, '--engine rak 在命令面可用（后端不可用时静默回落）';
-    is $eng-rak.value.elems, 2, '--engine rak 命中数与 auto 一致';
+    # 路径不存在 / 不是文件或目录
+    my $nod = $s.eval-line('seek t:x no-such-dir-zzz');
+    is $nod.code, 1, '路径不存在返回 code 1';
+    like $nod.err, /'路径不存在'/, '错误说明路径不存在';
 
     my $bad = $s.eval-line('seek --bogus');
     is $bad.code, 2, '未知选项返回 code 2';
     nok $bad.ok, '未知选项不算成功';
     like $bad.err, /'未知选项'/, '错误信息点名未知选项';
 
-    my $bad-eng = $s.eval-line('seek --engine bogus t:needle');
-    is $bad-eng.code, 2, '非法 --engine 返回 code 2';
-    like $bad-eng.err, /'只接受'/, '错误信息说明 --engine 的取值范围';
-
+    # 1.26.0：空查询不再被 has-query 拦下 → 默认 .，空过滤器 → 列出文件
     my $empty = $s.eval-line('seek');
-    is $empty.code, 2, '空查询（非交互）返回 code 2';
-    nok $empty.ok, '空查询不算成功';
-    like $empty.err, /'用法'/, '空查询给出用法';
+    ok $empty.ok, '空查询（默认 . + 空过滤器）成功 —— 列出文件（v1.26.0 改）';
+    ok $empty.value.elems > 0, '空查询（默认 .）返回 root 下若干文件';
+    like $empty.out, /'path'/, '空查询输出包含 path（列出文件）';
 }
 
-# ── 7b. 引擎模式（tty + chunk + input-handler）同样能进小窗 ──────
-{
-    my $here = $*CWD;
-    chdir $base;
-    LEAVE { chdir $here }
-
-    temp %*ENV<RAKUISH_FEATURES> = '+seek';
-    my $s = Rakuish::REPL::Session.new;
-    $s.set-tty(True);
-    $s.set-size(:width(70), :height(14));
-    my @chunks;
-    $s.chunk-handler = -> Str $ch, Str $text { @chunks.push($text) };
-    my Int $prompted = 0;
-    $s.input-handler = -> Str $p = '' { $prompted++; 'q' };
-    my $r = $s.eval-line('seek');
-    ok $r.ok, '引擎模式空查询进小窗而不是报用法';
-    is $r.op // '', 'seek', '引擎模式 op 为 seek';
-    ok @chunks.join.contains("\e[?1049h"), '画面经 chunk 帧送到父进程';
-    is $prompted, 1, '输入经 input-handler 向用户要一行';
-}
-
-# ── 7c. 小窗选中：value 是那一条记录；不选仍是整组 ──────────────
-{
-    my $here = $*CWD;
-    chdir $base;
-    LEAVE { chdir $here }
-
-    temp %*ENV<RAKUISH_FEATURES> = '+seek';
-
-    my $pick = Rakuish::REPL::Session.new;
-    $pick.set-tty(True);
-    $pick.set-size(:width(70), :height(14));
-    $pick.chunk-handler = -> Str $ch, Str $text { };
-    $pick.input-handler = -> Str $p = '' { '1' };
-    my $r = $pick.eval-line('seek t:needle');
-    ok $r.value ~~ Hash, '选中后 value 是单条记录（Hash）';
-    is $r.value<path>, 'docs/guide.md', '单条记录带 path';
-    is $r.value<line>, 2, '单条记录带 line';
-    like $r.out, /'docs/guide.md:2'/, '选中仍输出 path:line 片段';
-
-    my $skip = Rakuish::REPL::Session.new;
-    $skip.set-tty(True);
-    $skip.set-size(:width(70), :height(14));
-    $skip.chunk-handler = -> Str $ch, Str $text { };
-    $skip.input-handler = -> Str $p = '' { 'q' };
-    my $q = $skip.eval-line('seek t:needle');
-    ok $q.value ~~ Positional, '不选（q）value 仍是整组行记录';
-    is $q.value.elems, 2, '不选时整组有 2 条';
-}
-
-# ── 8. 功能门：关闭时被拦截 ──────────────────────────────────────
+# ── 6. 功能门：关闭时被拦截 ──────────────────────────────────────
 {
     temp %*ENV<RAKUISH_FEATURES> = '-seek';
     my $s = Rakuish::REPL::Session.new;
-    my $r = $s.eval-line('seek needle');
+    my $r = $s.eval-line('seek t:x');
     is $r.code, 2, '功能关闭时返回 code 2';
     nok $r.ok, '功能关闭时不是成功';
     is $r.op // '', 'feature', 'op 为 feature（被功能门拦下）';
     like $r.err, /'未启用'/, '错误信息说明未启用';
 }
 
-# ── 9. 后端角色化（1.25.0 / ADR-0090）───────────────────────────────
+# ── 7. 后端角色化（保留 v1.25.0 / ADR-0090）────────────────────────
 {
     my $bi = backend-for('builtin');
     ok $bi.defined, 'backend-for(builtin) 返回后端对象';
@@ -519,7 +431,7 @@ is $reader-panel.read-line, 'q', 'read-line 走注入的读行器';
     is detect-engine(), 'builtin', '强制 builtin 不受 rak 模块影响';
 }
 
-# ── 10. rak 模块后端（可选依赖；未安装则整段 skip）───────────────────
+# ── 8. rak 模块后端（可选依赖）───────────────────────────────────
 {
     my $rakbase = $*TMPDIR.add("rakuish-seek-rak-{$*PID}");
     $rakbase.mkdir unless $rakbase.d;
@@ -551,7 +463,7 @@ is $reader-panel.read-line, 'q', 'read-line 走注入的读行器';
         my @ci = $be.search($rakbase, %(text => 'needle'));
         is @ci.grep({ .<path> eq 'a.txt' }).elems, 1, '字面量默认忽略大小写';
         is @ci.grep({ .<path> eq 'a.txt' })[0]<line>, 1, '行号从 1 起';
-        is @ci.grep({ .<path> eq 'a.txt' })[0]<text>, 'Needle here', '行文本是命中行';
+        is @ci.grep({ .<path> eq 'a.txt' })[0]<text>, 'Needle here', '行文本完整（1.26.0：后端返回完整行，门面统一截断）';
         is @ci.grep({ .<path> eq 'c.md' }).elems, 2, '同一文件多行各一条';
         is @ci.grep({ .<path> eq 'sub/d.raku' }).elems, 1, '相对路径保留子目录';
         is @ci.grep({ .<path>.contains('node_modules') }).elems, 0, '跳过 node_modules';
@@ -584,12 +496,19 @@ is $reader-panel.read-line, 'q', 'read-line 走注入的读行器';
         is $be.search($rakbase, %(text => 'needle', hidden => True))
             .grep({ .<path> eq '.hid.txt' }).elems, 1, 'hidden 含隐藏文件';
 
-        # 门面：显式 --engine rak 与 auto 都走同一后端；纯文件名查询回落内置。
-        is search($rakbase, %(text => 'needle'), :engine<rak>).elems, @ci.elems,
-            '门面 --engine rak 与后端直调结果一致';
+        # 1.26.0：search() 门面自动填 engine + score
+        my @facade = search($rakbase, %(text => 'needle'), :engine<rak>);
+        is @facade.elems, @ci.elems, '门面与后端直调命中数一致';
+        ok @facade[0]<engine>.chars > 0, '门面自动填 engine 字段';
+        ok defined(@facade[0]<score>), '门面自动填 score 字段（零值或 fuzzy 计算值）';
+        ok (grep { .keys.sort.eq(<engine line path score text>.sort) } @facade).elems == @facade.elems,
+            '每条 Hash 字段一致（path/line/text/engine/score 五字段）';
+
+        # 纯文件名查询回落内置
         my @files = search($rakbase, %(name => 'a.txt'), :engine<rak>);
         is @files.elems, 1, '纯文件名查询回落内置';
         is @files[0]<line>, 0, '回落内置返回文件级记录';
+        ok @files[0]<engine> ne 'rak', '回落内置时 engine 字段是 builtin（不是 rak）';
     }
 }
 

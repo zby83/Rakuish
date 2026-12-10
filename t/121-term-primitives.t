@@ -5,8 +5,8 @@ use lib 'lib';
 use Rakuish::Term::Width;
 use Rakuish::Term::Screen;
 
-# 1.25.1 / ADR-0091：seek 小窗与 Debug TUI 共用的终端基元。
-# 这里只测原语本身；两个消费者的行为由 t/119（Panel）与 t/112（Tui）守住。
+# 1.25.1 / ADR-0091：终端基元，当前被 Debug TUI 消费（seek 小窗 1.26.0 砍掉
+# 前也是消费者；历史见 ADR-0091）。这里只测原语本身。
 
 # ── 1. 显示宽度 ───────────────────────────────────────────────────
 is char-width('a'), 1, 'ASCII 占 1 列';

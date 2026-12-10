@@ -1,5 +1,37 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.26.0 — 2026-12-10
+
+### 变更
+
+- `seek` 从「查询 + 可选小窗 + 命令行 root/engine 选项」简化为**纯命令式搜索**：
+  - 砍掉 `Rakuish::Search::Panel`（138 行，v1.24.0-1.24.10 间作为备用屏小窗 / 行编辑器复用 / 数字选中的实现）；
+  - 砍掉 `-d / --root / --dir` 命令行选项 —— 搜索范围改**位置参数**（默认 `.`，目录搜其下所有文件，文件搜这一个文件）；
+  - 砍掉 `--engine` 命令行选项 —— 引擎选择对用户透明，门面层自动降级，`RAKUISH_SEEK_ENGINE` 环境变量仍可强制，`Result.value` 里的 `engine` 字段告知消费者；
+  - 砍掉 `value` 因是否选中而在 `Hash` / `List` 间切换的语义 —— **始终为 `List`**（零结果 = 空 List），V-417 作废；
+  - 砍掉裸词自动拼接成内容查询的语义 —— text 必须显式写 `t:`，位置参数 token 归 `path-pos`；
+  - `find-files` 与 `search()` 门面不再 `has-query` 拦截 —— 空过滤器合法（`seek .` 列出当前目录文件）；
+  - `normalize-rows`（门面统一装配）：每条 Hash 统一五字段 `path / line / text / engine / score`；后端返回完整行文本，统一的截断留给单独 max-text 参数（暂未暴露）；fuzzy 排序用的 score 字段不再被 find-files 偷偷塞后又 strip。
+
+### 删除
+
+- `lib/Rakuish/Search/Panel.rakumod`（随本次简化整体删除）。
+- SPEC V-417（小窗选中 value=单 Hash）、V-419（`-d/--root` 指定搜索目录）、V-420（小窗 input-handler + 行编辑器）—— 三条款以注释占位。
+- ADR-0089 需补 §3 决策段（本文档已含 v1.26.0 记录，ADR 本身见 `docs/ADR-0089-seek-search.md`）。
+
+### 影响
+
+- 会话命令 `seek <path>` 行为变化：旧版 `seek foo` 把裸词当内容搜；新版 `seek foo` 把 `foo` 当路径搜（目录或文件均可）。
+- `seek` 不再在 TTY 环境自动进小窗 —— 任何场景都是纯 Result 返回，下游管道 (`stream(_)` / `.table` / `sort-by` / `chart` / ...) 完全承接 UI。
+- 结果字段新增 `engine` / `score`（所有行统一装配）；Rak 后端不再 `clip(text)` 截断。
+- 测试 `t/119-rak-search.t` 重写，`t/121-term-primitives.t` 注释更新。
+
+### SPEC
+
+- V-414（seek 主条款）改写为 v1.26.0 简化版，附历史说明。
+- V-415、V-416、V-424 更新小窗删除后的描述。
+- V-417 / V-419 / V-420 保留注释占位。
+
 本文件按**版本**记录对外可见的变化：新增命令 / API、行为变更、缺陷修复，
 以及对应的规格条款（SPEC `V-nnn`）与决策记录（`docs/ADR-####`）。
 每个版本都有 annotated tag（`v0.x.y`），提交级细节用 `git log v0.122.3..v0.140.0`。

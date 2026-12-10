@@ -162,7 +162,7 @@ method search(IO::Path $root, %spec --> Any) {
                 @rows.push: %(
                     path => rel-path($src.IO, $root),
                     line => $line,
-                    text => clip($text),
+                    text => $text,
                 );
             }
         }

@@ -48,7 +48,6 @@ our sub default-spec(--> Hash) is export {
         'max-files'   => DEFAULT-MAX-FILES,
         'max-bytes'   => DEFAULT-MAX-BYTES,
         engine        => 'auto',
-        root          => '',
     );
 }
 
@@ -59,7 +58,7 @@ our sub normalize-spec(%spec --> Hash) is export {
         %s{$k} = $v;
     }
 
-    for <text name path glob fuzzy root> -> $k {
+    for <text name path glob fuzzy> -> $k {
         %s{$k} = (%s{$k} // '').Str;
     }
     my Str $text = %s<text>;
@@ -105,7 +104,7 @@ our sub has-query(%spec --> Bool) is export {
 our sub parse-args(*@args --> Hash) is export {
     my %s = default-spec();
     my Str $regex-mode = '';
-    my @bare;
+    my @pos;
     my @a = @args.map(*.Str).List;
     my Int $i = 0;
 
@@ -175,45 +174,6 @@ our sub parse-args(*@args --> Hash) is export {
                 }
             }
         }
-        elsif $tok eq '-d' || $tok eq '--root' || $tok eq '--dir' {
-            my Str $v = '';
-            if $eq {
-                $v = $val;
-                $i++;
-            }
-            elsif $i + 1 < @a.elems {
-                $v = @a[$i + 1];
-                $i += 2;
-            }
-            else {
-                %s<error> = "选项 {$tok} 缺少目录";
-                $i++;
-            }
-            %s<root> = $v if $v.chars && !%s<error>;
-        }
-        elsif $tok eq '--engine' {
-            my Str $v = '';
-            if $eq {
-                $v = $val;
-                $i++;
-            }
-            elsif $i + 1 < @a.elems {
-                $v = @a[$i + 1];
-                $i += 2;
-            }
-            else {
-                %s<error> = '选项 --engine 缺少值（auto / rg / rak / builtin）';
-                $i++;
-            }
-            if $v.chars && !%s<error> {
-                if $v (elem) < auto rg rak builtin > {
-                    %s<engine> = $v;
-                }
-                else {
-                    %s<error> = "--engine 只接受 auto / rg / rak / builtin，收到 {$v}";
-                }
-            }
-        }
         elsif $tok eq '-t' || $tok eq '--text' || $tok eq '-f' || $tok eq '--file' ||
               $tok eq '-e' || $tok eq '--ext'  || $tok eq '-g' || $tok eq '--glob' ||
               $tok eq '-p' || $tok eq '--path' || $tok eq '-z' || $tok eq '--fuzzy' {
@@ -249,23 +209,13 @@ our sub parse-args(*@args --> Hash) is export {
             $i++;
         }
         else {
-            @bare.push($tok);
+            @pos.push($tok);
             $i++;
         }
     }
 
-    if @bare.elems && !%s<error> {
-        my Str $q = @bare.join(' ').trim;
-        if $q.chars {
-            if %s<text>.chars {
-                %s<text> ~= ' ' ~ $q;
-            }
-            else {
-                %s<text> = $q;
-                %s<text-regex> = $regex-mode eq 'r';
-            }
-        }
-    }
+    # 非 flag、非前缀的第一个 token 作为搜索范围路径；其余忽略
+    %s<path-pos> = @pos[0].Str if @pos.elems;
     %s;
 }
 
@@ -715,7 +665,7 @@ multi sub find-text(IO::Path $root, %spec --> List) is export {
             @rows.push: %(
                 path => $rel,
                 line => $line,
-                text => clip(line-text($text, @starts, $line)),
+                text => line-text($text, @starts, $line),
             );
             last if @rows.elems >= %s<limit>;
         }
@@ -737,7 +687,7 @@ multi sub find-text(IO::Path $root, Str $query,
 
 multi sub find-files(IO::Path $root, %spec --> List) is export {
     my %s = normalize-spec(%spec);
-    return ().List unless has-query(%s) && !%s<text>.chars;
+    return ().List if %s<text>.chars;   # 有 text 字段时走 find-text
 
     my $rx-name = %s<name-regex> && %s<name>.chars
         ?? compile-regex(%s<name>, :ignore-case(%s<ignore-case>)) !! Any;
@@ -751,18 +701,20 @@ multi sub find-files(IO::Path $root, %spec --> List) is export {
     for walk-files($root, :max(%s<max-files>), :hidden(%s<hidden>)) -> $p {
         next unless file-match($p, $root, %s, $rx-name, $rx-path);
         my Str $rel = rel-path($p, $root);
-        my Real $score = 1;
         if $fuzzy {
-            $score = fuzzy-score(%s<fuzzy>, $rel);
+            my Real $score = fuzzy-score(%s<fuzzy>, $rel);
             next unless $score > 0;
+            @out.push: %(path => $rel, line => 0, text => '', score => $score);
         }
-        @out.push: %(path => $rel, line => 0, text => '', score => $score);
+        else {
+            @out.push: %(path => $rel, line => 0, text => '');
+        }
     }
 
     my @sorted = $fuzzy
         ?? @out.sort({ -.<score> })
         !! @out.sort({ .<path> });
-    @sorted.head(%s<limit>).map({ %(path => .<path>, line => 0, text => '') }).List;
+    @sorted.head(%s<limit>).List;
 }
 
 multi sub find-files(IO::Path $root, Str $query,
@@ -970,17 +922,34 @@ our sub rg-find(IO::Path $root, %spec --> Any) is export {
 multi sub search(IO::Path $root, %spec, Str :$engine = '' --> List) is export {
     my %s = normalize-spec(%spec);
     %s<engine> = $engine if $engine.chars;
-    return ().List unless has-query(%s);
 
     my Str $use = %s<engine> eq 'auto' ?? detect-engine() !! %s<engine>;
     my $be = backend-for($use);
     if $be.defined && $be.available && $be.supports(%s) {
         my $rows = try { $be.search($root, %s) };
-        return $rows.List if $rows.defined;
+        if $rows.defined {
+            return normalize-rows($rows, $use);
+        }
     }
     # 后端不可用 / 不支持这组过滤条件 / 运行失败：静默回落内置引擎
-    # （与 1.24.x 的 rg 口径一致；显式 `--engine` 也不报错）。
-    %s<text>.chars ?? find-text($root, %s) !! find-files($root, %s);
+    # （与 1.24.x 的 rg 口径一致；--engine flag 已砍掉，内部自动降级）。
+    my @rows = %s<text>.chars ?? find-text($root, %s) !! find-files($root, %s);
+    normalize-rows(@rows, detect-engine());
+}
+
+# 统一字段装配：门面层是唯一出口，保证所有后端 / 所有查询模式
+# 返回的每条 Hash 都有相同字段（path / line / text / engine / score）。
+# 三个内置 find-* 函数只负责搜，不塞 score；后端返回不保证完整。
+sub normalize-rows(@raw, Str $engine --> List) {
+    @raw.map(-> %r {
+        %(
+            path   => (%r<path> // '').Str,
+            line   => (%r<line> // 0).Int,
+            text   => (%r<text> // '').Str,
+            engine => $engine,
+            score  => (%r<score> // 0).Num,
+        )
+    }).List;
 }
 
 # 1.24.2：`path:line` 定位片段。`from` / `to` 行号从 1 起；默认上下各 5 行。
