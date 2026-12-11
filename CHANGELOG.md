@@ -1,5 +1,26 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.28.0 — 2026-12-11
+
+### 新增
+
+- `seek(...) ==> read()` 代码链打通：DSL re-export `seek`（返回 `Result`）并新增 `multi sub read(Result)`，seek 命中行无缝喂给 `read` 展开上下文。
+- `read` 支持**路径列表链式**（`==>` feed，ADR-0026）：新增 `multi sub read(@paths --> Str)` 分派（DSL.rakumod），`ls(".") ==> read()`、`ls(".").head(2) ==> read()`、`ls(".").tail(1) ==> read()`、`ls(".").grep({ $_.basename ~~ /txt/ }) ==> read()` 逐文件拼接内容并以 `== path ==` 分隔。
+- REPL 输入提示增加 seek 专属 hint（SESSION-HINTS）。
+
+### 修复
+
+- seek 并行分支行记录损坏：`( %(a=>1) ).List` 是 Pair 列表，`.map(...).flat` 把每条行 Hash 拆成 Pair，导致 Nil 警告、`fr:` 分支无结果、行记录错乱；双层 `for + push`（Search.rakumod L761-775 / L829-842）修复。
+- `fr:token` 只匹配子串：`compile-regex` 模板两侧垫空格引入整词边界；改为 `rx{i}(?{q})` 无垫空格，`f:/p:/fr:` 定界符端到端生效。
+- Windows `rg-find` 搜错目录：`Proc::Async` 的 `:cwd` 在 Windows 失效，子进程落在**进程 cwd**；`temp $*CWD = $root` 兜底（POSIX 双保险无副作用）。
+- `usage('seek')` 残留已砍的 `--engine` 选项文案，改为「引擎自动降级（RAKUISH_SEEK_ENGINE 可强制）」。
+- DSL `read(@paths)` 注释里的 WhateverCode 星号形式 `*.basename` 在 REPL EVAL 被当成字符串导致空输出；改为显式块 `{ $_.basename ~~ /txt/ }`（注释同步修正）。
+
+### 影响
+
+- `read(Result)` / `read(@paths)` 与既有 `read(Str)` 共存（多分派），不破坏 `cat` / `read` 既有定位语义。
+- `seek` 顶层子例程返回 `Result`，`search()` 门面保留返回 `List[Hash]` 向后兼容。
+
 ## 1.27.0 — 2026-12-11
 
 ### 新增

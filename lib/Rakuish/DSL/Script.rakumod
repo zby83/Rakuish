@@ -17,10 +17,13 @@ sub EXPORT(*@) {
     my %drop = $skip.split(',').grep(*.chars).map({ .trim => True });
     my %exports;
     # 导出面以 DSL 的 EXPORT::DEFAULT 为准，不另抄一份名单。
+    # 取值必须也从 EXPORT::DEFAULT 取：multi 符号（`read(Result)` / `read(@paths)`，
+    # 1.28.0）在模块包里 `::Rakuish::DSL::{'&read'}` 取到 Any（实测 2026.12），
+    # 只有 `EXPORT::DEFAULT::{'&read'}` 才能拿到 proto 本体。
     for ::Rakuish::DSL::EXPORT::DEFAULT::.keys -> $k {
         my Str $name = $k.Str;
         next if %drop{$name.subst(/^ '&'/, '')};
-        %exports{$name} = ::Rakuish::DSL::{$name};
+        %exports{$name} = ::Rakuish::DSL::EXPORT::DEFAULT::{$name};
     }
     %exports;
 }
