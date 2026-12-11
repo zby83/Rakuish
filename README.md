@@ -116,6 +116,20 @@ jupyter lab                                # 或 jupyter console --kernel rakuis
 中断会杀掉求值引擎并丢会话状态，内核不声称 debugger；详见 MANUAL。
 notebook 里跑过的操作可用 `audit notebook` 查账本（0.112 起）。
 
+### 当 MCP 服务器用（1.30.0）
+
+任意支持 Model Context Protocol 的客户端（Claude Desktop 等）都能把 Rakuish
+当工具调：注册一个 stdio 服务器，command = `rakuish`、args = `["mcp"]`
+（源码树开发用 `raku -Ilib bin/rakuish mcp`）。
+
+- 工具：`eval`（一行输入，Raku 表达式 / `!` 命令，**跨调用持久** —— 变量、
+  声明、cd 之后的 cwd 都在）、`repl`、`inspect`、`info`、`history`、
+  `capabilities`、`snapshot`。
+- 与 REPL / `-e` 同一信任域（本地全权限，ADR-0019）；求值走 `Kernel.execute`，
+  审计 origin 记 `x-mcp`，`audit` 分账能查到 MCP 侧跑过什么。
+- 冒烟：`python tmp-smoke/mcp-client.py`（官方 `mcp` Python 客户端全流程，
+  退出码 0 = 全通过）。
+
 ### REPL 输入只有两类
 
 | 你敲的 | 处理 |

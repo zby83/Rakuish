@@ -4,6 +4,24 @@
 
 ### 新增
 
+- **MCP 接入口（`rakuish mcp`）**：本地 Model Context Protocol stdio 服务器（JSON-RPC 2.0，协议版本 2025-06-18）。Rakuish 从此可以被 Claude Desktop / 任意 MCP 客户端当作工具调用。要点：
+  - 走 ADR-0019 §5 恢复路径的**本地可信**重开：与 REPL / `-e` 同一信任域，不做沙箱 / 白名单 / token；全部求值过 `Kernel.execute`，审计 origin 记 `x-mcp`（`audit` 分账可查）。
+  - 7 个工具：`eval`（一行输入，Raku 表达式 / `!` 命令，跨调用持久）、`repl`（重放上一格终端视图）、`inspect`、`info`、`history`、`capabilities`、`snapshot`。
+  - 独立进程、懒加载：`bin/rakuish` 在 require CLI 之前分流 `mcp`，REPL / `-e` / `--version` 启动不受影响。
+  - Windows 上的两个实测坑都修在协议层：① MoarVM 的 `print` 输出 CRLF（nl-out 属性改不动 `$*OUT`），官方 Python 客户端按行分割把 `\r` 留在行尾导致 JSON-RPC 校验失败 → emit 走 `write(Blob)` 绕开行层；② `[ %( ... ) ]` 字面量会把内层 Hash 摊平成 Pair 序列（2026.11），content 数组必须 push 组装。
+  - 帧契约钉死：响应帧顶层恰为 `{jsonrpc, id, result|error}` 三键，result 里不外溢多余字段；坏 JSON → -32700 且**服务器不死**；未 initialize 的 tools 调用 → -32002；求值失败 → `isError=true` 的工具结果（不是协议错误）。
+- `t/120-mcp.t`（30 断言）：工具清单形状、协议帧契约、`bin/rakuish mcp` 真进程 e2e（initialize / tools/list / 求值持久 / die→isError / 三条错误路径 / EOF rc=0）。
+- `tmp-smoke/mcp-client.py`：官方 `mcp` Python 客户端全流程冒烟（initialize → tools/list → eval 持久 → `!` 命令 → die → 未知工具 → inspect/info/capabilities → 审计 `x-mcp` 分账），退出码 0 = 全通过。
+
+### 影响
+
+- 配置方式（任何支持 MCP 的客户端）：command = `rakuish`，args = `["mcp"]`；源码树开发用 `raku -Ilib bin/rakuish mcp`。
+- 对不使用 MCP 的用户零影响：新增 1 个子命令 + 1 个模块，无语义变化。
+
+## 1.29.1 — 2026-12-11
+
+### 新增
+
 - **本地 MCP（Model Context Protocol）接入口**（`rakuish mcp` / `Rakuish::MCP`）：JSON-RPC 2.0 stdio 服务器（协议 2025-06-18），供本机 MCP 客户端（Claude Desktop / 其它 Agent）以 `eval` / `repl` / `inspect` / `info` / `history` / `capabilities` / `snapshot` 七个 tool 驱动 Rakuish 会话。定位：0.80 删除 Agent 线之后「本地可信」的窄化重开（ADR-0019 同信任域，全权限、无沙箱/白名单/token）；全部走 `Kernel.execute`（V-182），审计 origin 记 `x-mcp`。
 - bin 入口在 require CLI **之前**分流 `mcp`（与脚本模式同理由，stdio 上不能有多余打印）；CLI 同义分支供进程内调用。
 

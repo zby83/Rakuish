@@ -229,7 +229,9 @@ class Server is export {
                 return Call.new(:id(Nil), :result(%()));
             }
             when 'ping' {
-                return Call.new(:$id, :result(%()));
+                # result 必须是对象（{}）不是 null —— pydantic 客户端判
+                # null result 为非法帧（实测）。
+                return Call.new(:$id, :result(%( result => %() )));
             }
             when 'tools/list' {
                 self!require-init;
@@ -352,7 +354,8 @@ class Server is export {
             ?? $b<content>.Str
             !! ($r.err.chars ?? $r.err !! '(空)');
         # stderr 捕获也计入失败：`!cmd` 退出码非 0 时 err 有话要说。
-        my Bool $failed = !$r.ok || ($r.err.chars && !$r.out.chars && !$r.value-defined);
+        # （?() 显式 Bool 化 —— Raku 的 || 链会漏出 Int。）
+        my Bool $failed = (!$r.ok || ($r.err.chars && !$r.out.chars && !$r.value-defined)).Bool;
         %( text => $text, is-error => $failed );
     }
 
@@ -387,17 +390,20 @@ class Server is export {
             my $line = $!proto-in.get;
             return 0 unless $line.defined;      # EOF：客户端关闭 = 正常退出
             next unless $line.trim.chars;
-            my %msg = try { from-json($line) };
-            unless %msg.defined && %msg ~~ Hash {
-                self!send(Call.new(
-                    :id(Nil),
-                    :result(%( error => %(
+            # 坏 JSON 的兜底帧必须走同一条 !emit（!send 会因为 id=Nil 静默）。
+            my $ok-json = try { from-json($line) };
+            if !$ok-json.defined || !($ok-json ~~ Hash) {
+                self!emit(%(
+                    jsonrpc => '2.0',
+                    id      => Nil,
+                    error   => %(
                         code    => -32700,
                         message => 'Parse error（不是合法 JSON）',
-                    ))),
+                    ),
                 ));
                 next;
             }
+            my %msg = %($ok-json);
             my Bool $is-request = %msg<id>:exists;
             my $c = try { self!handle(%msg) };
             if $! {
