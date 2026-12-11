@@ -129,6 +129,17 @@ nok is-binary($base.add('docs/guide.md')), '文本文件不是二进制';
     ok %slashed<text-regex>, '/…/ 自动转为正则';
     is %slashed<text>, 'needle\s+two', '/…/ 去掉定界符';
 
+    # 1.27.0：/…/ 定界符对 name / path 一致生效（f:/p: 也认，fr:/pr: 显式
+    # 正则同样剥掉）—— `seek fr:/token/` 不再把斜杠当字面量而永远无结果。
+    my %f-slashed = normalize-spec(%(name => '/token/'));
+    ok %f-slashed<name-regex>, 'f:/token/ 自动转文件名正则';
+    is %f-slashed<name>, 'token', 'f:/token/ 去掉定界符';
+    my %fr-slashed = normalize-spec(%(name => '/token/', 'name-regex' => True));
+    is %fr-slashed<name>, 'token', 'fr:/token/ 显式正则同样剥定界符';
+    my %p-slashed = normalize-spec(%(path => '/sub/'));
+    ok %p-slashed<path-regex>, 'p:/sub/ 自动转路径正则';
+    is %p-slashed<path>, 'sub', 'p:/sub/ 去掉定界符';
+
     is mode-of(%(text => 'x')), 'text', 'mode-of 内容';
     is mode-of(%(name => 'x')), 'name', 'mode-of 文件名';
     is mode-of(%(exts => <md>)), 'ext', 'mode-of 扩展名';
@@ -328,6 +339,37 @@ nok is-binary($base.add('docs/guide.md')), '文本文件不是二进制';
     }
 }
 
+# ── 5b. compile-regex 子串语义 + f:/fr: 定界符（1.27.0）────────────────
+# 回归：`:s` sigspace 曾把「字面 + 尾随空格」当整词边界 —— `rx:i:s/ token /`
+# 匹配不了 token2.txt / Tokens.md，`fr:token` 静默漏结果。
+{
+    my $td = $*TMPDIR.add("rakuish-seek-rx-{$*PID}");
+    $td.mkdir unless $td.d;
+    END { try { $td.rmtree } }
+    $td.add('token.txt').spurt('x');
+    $td.add('token2.txt').spurt('x');
+    $td.add('Tokens.md').spurt('x');
+    $td.add('other.txt').spurt('x');
+
+    my @rx1 = find-files($td, %(name => 'token', 'name-regex' => True));
+    is @rx1.elems, 3, 'fr:token 命中 token.txt / token2.txt / Tokens.md';
+    ok @rx1.first({ .<path> eq 'token2.txt' }).defined,
+        'fr:token 子串命中 token2.txt（整词边界回归）';
+
+    my @rx2 = find-files($td, %(name => '/token/'));
+    is @rx2.elems, 3, 'f:/token/ 定界符写法同样命中三个';
+
+    my @rx3 = find-files($td, %(name => '/token/', 'name-regex' => True));
+    is @rx3.elems, 3, 'fr:/token/ 剥定界符后命中三个';
+
+    my @rx4 = find-files($td, %(name => '^token2', 'name-regex' => True));
+    is @rx4.elems, 1, 'fr:^token2 锚定命中 token2.txt';
+    is @rx4[0]<path>, 'token2.txt', '锚定结果正确';
+
+    my @rx5 = find-files($td, %(name => '/token2/', 'name-regex' => True));
+    is @rx5.elems, 1, 'fr:/token2/ 命中 token2.txt';
+}
+
 # ── 6. Session 命令路径（纯命令式，无小窗）───────────────────────
 {
     my $here = $*CWD;
@@ -388,6 +430,25 @@ nok is-binary($base.add('docs/guide.md')), '文本文件不是二进制';
 
     my $rx = $s.eval-line('seek tr:needle.one');
     is $rx.value.elems, 1, 'tr: 正则内容搜索';
+
+    # 1.27.0：`fr:/token/` 定界符写法端到端可用（用户原命令形态）
+    {
+        my $td = $*TMPDIR.add("rakuish-seek-e2e-{$*PID}");
+        $td.mkdir unless $td.d;
+        END { try { $td.rmtree } }
+        my $dl = $td.add('Downloads');
+        $dl.mkdir unless $dl.d;
+        $dl.add('token.txt').spurt('token here');
+        $dl.add('sub').mkdir unless $dl.add('sub').d;
+        $dl.add('sub/token2.txt').spurt('x');
+        my $s2 = Rakuish::REPL::Session.new(
+            sys => Rakuish::Sys.new(:root($td), :cwd($td)));
+        my $e1 = $s2.eval-line('seek fr:/token/ e:txt ./Downloads');
+        ok $e1.ok, 'fr:/token/ e:txt ./Downloads 成功';
+        is $e1.value.elems, 2, '定界符正则命中 token.txt 与 sub/token2.txt';
+        my $e2 = $s2.eval-line('seek f:token e:txt ./Downloads');
+        is $e2.value.elems, 2, 'f: 字面同样命中两个';
+    }
 
     my $limit = $s.eval-line('seek -l 1 t:needle');
     is $limit.value.elems, 1, '-l 限制条数';

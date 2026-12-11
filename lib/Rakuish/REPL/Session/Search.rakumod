@@ -95,7 +95,7 @@ method !cmd-seek(Str $raw --> Result) {
 
     my Str $out = @rows.map(-> %r {
         (%r<line> // 0).Int > 0
-            ?? "{%r<path>}:{%r<line>}:{%r<text>}"
+            ?? "{(%r<path> // '').Str}:{(%r<line> // 0).Int}:{(%r<text> // '').Str}"
             !! (%r<path> // '').Str
     }).join("\n");
 

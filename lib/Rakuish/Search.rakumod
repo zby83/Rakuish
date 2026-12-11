@@ -72,10 +72,14 @@ our sub normalize-spec(%spec --> Hash) is export {
     for <text name path glob fuzzy> -> $k {
         %s{$k} = (%s{$k} // '').Str;
     }
-    my Str $text = %s<text>;
-    if !%s<text-regex> && $text.chars > 2 && $text.starts-with('/') && $text.ends-with('/') {
-        %s<text> = $text.substr(1, $text.chars - 2);
-        %s<text-regex> = True;
+    # `/…/` 写法表示正则，对 text / name / path 一致生效（v1.27.0 起 f:/p:
+    # 也认，fr:/pr:/tr: 显式正则同样剥掉定界符）。长度 > 2 排除空对 `//`。
+    for <text name path> -> $k {
+        my Str $v = %s{$k};
+        if $v.chars > 2 && $v.starts-with('/') && $v.ends-with('/') {
+            %s{$k} = $v.substr(1, $v.chars - 2);
+            %s{$k ~ '-regex'} = True;
+        }
     }
 
     %s<exts> = @(%s<exts> // ())
@@ -311,7 +315,10 @@ our sub clip(Str $s, Int :$width = TEXT-CLIP --> Str) is export {
 our sub compile-regex(Str $src, Bool :$ignore-case = True --> Any) is export {
     my Str $q = $src.subst('/', { '\\/' }, :g);
     my Str $flag = $ignore-case ?? ':i:s' !! ':s';
-    try { quietly { EVAL "rx{$flag}/ {$q} /" } };
+    # 1.27.0：模板里不再给模式两侧垫空格。`:s` sigspace 会把「字面量 + 尾随
+    # 空格」当成整词边界 —— `rx:i:s/ token /` 匹配不了 token2.txt / Tokens.md。
+    # 模式**内部**的空格仍走 sigspace（`\s*`），多词模式（tr:foo bar）语义不变。
+    try { quietly { EVAL "rx{$flag}/{$q}/" } };
 }
 
 sub regex-escape(Str $s --> Str) is export {
@@ -719,12 +726,19 @@ sub process-file-match(IO::Path $p, IO::Path $root, %s, $rx-name, $rx-path,
                        Bool $fuzzy --> List) {
     my ($ok, Str $rel) = file-match($p, $root, %s, $rx-name, $rx-path);
     return ().List unless $ok;
+    # 1.27.0：不能 `(%(...)).List` —— 那会把 Hash 拆成 Pair 列表
+    # （`(%(a=>1)).List` 是 `(:a(1),)` 不是含一个 Hash 的 List）。
+    # 先 push 进数组容器，再取 List，行 Hash 保持完整。
+    my @row;
     if $fuzzy {
         my Real $score = fuzzy-score(%s<fuzzy>, $rel);
         return ().List unless $score > 0;
-        return (%(path => $rel, line => 0, text => '', score => $score)).List;
+        @row.push: %(path => $rel, line => 0, text => '', score => $score);
     }
-    return (%(path => $rel, line => 0, text => '')).List;
+    else {
+        @row.push: %(path => $rel, line => 0, text => '');
+    }
+    @row.List;
 }
 
 multi sub find-text(IO::Path $root, %spec --> List) is export {
@@ -752,11 +766,18 @@ multi sub find-text(IO::Path $root, %spec --> List) is export {
     return ().List if %s<path-regex> && %s<path>.chars && !$rx-path.defined;
 
     if RACE-ENABLED {
-        # L1 并发：race 不支持提前 last，所以合并后统一 head(limit)
-        my @all = walk-files($root, :max(%s<max-files>), :hidden(%s<hidden>))
-            .race(batch => RACE-BATCH)
-            .map({ process-text-file($_, $root, %s, $rx, $rx-name, $rx-path) })
-            .flat;
+        # L1 并发：race 不支持提前 last，所以合并后统一 head(limit)。
+        # 1.27.0：不能 `.flat` —— flat 会把每条行 Hash 拆成 Pair（map 产出的
+        # 裸值不被容器包裹，flat 会继续下钻；Array 元素才会被当成原子）。
+        # 双层 for + push 让 Hash 落进 Array 容器，保持完整（t/119 行记录
+        # 曾因此字段散落、出 Nil 警告）。
+        my @all;
+        for walk-files($root, :max(%s<max-files>), :hidden(%s<hidden>))
+            .race(batch => RACE-BATCH) -> $p {
+            for process-text-file($p, $root, %s, $rx, $rx-name, $rx-path) -> %row {
+                @all.push(%row);
+            }
+        }
         return @all.head(%s<limit>).List;
     }
     # 串行回退：原始 for 循环，保留 limit 提前停能力
@@ -814,10 +835,16 @@ multi sub find-files(IO::Path $root, %spec --> List) is export {
 
     my @out = do {
         if RACE-ENABLED {
-            walk-files($root, :max(%s<max-files>), :hidden(%s<hidden>))
-                .race(batch => $fbatch)
-                .map({ process-file-match($_, $root, %s, $rx-name, $rx-path, $fuzzy) })
-                .flat
+            # 1.27.0：同 find-text —— `.flat` 会把每条行 Hash 拆成 Pair，
+            # 改用双层 for + push 保持行记录完整。
+            my @par;
+            for walk-files($root, :max(%s<max-files>), :hidden(%s<hidden>))
+                .race(batch => $fbatch) -> $p {
+                for process-file-match($p, $root, %s, $rx-name, $rx-path, $fuzzy) -> %row {
+                    @par.push(%row);
+                }
+            }
+            @par
         }
         else {
             my @serial;
