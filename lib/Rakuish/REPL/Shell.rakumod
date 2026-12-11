@@ -1038,7 +1038,7 @@ method usage(Str $cmd --> Str) {
         when 'perf' { "用法: perf [N]\n  显示最近 N 格耗时（默认 10，上限 200）与平均/最慢；耗时由 prompt 同源数据记录" }
         when 'tb' { "用法: tb\n  回放上一格异常的异常族 / 消息 / backtrace（含源码行）\n  repl.bt=False 关闭记录，repl.trace=True 出错时自动打印" }
         when 'debug' { "用法: debug [脚本 [参数…]]\n  不带参数：同 tb，回放上一格失败位置（IPython 的 %debug 层次）\n  带脚本： 启动单步调试器（rakuish debug app.raku），在调试会话里用\n           b/s/n/f/c/p/l/bt 等命令；详见 docs/DESIGN-DEBUGGER.md" }
-        when 'seek' { "用法: seek [过滤器…] [选项]\n  过滤器（可组合，AND）: t:文本 · tr:正则 · f:文件名（字面/glob） ·\n    fr:文件名正则 · e:raku,rakumod（OR） · p:路径 · pr:路径正则 ·\n    g:路径 glob · z:模糊路径\n  选项: -t/-f/-e/-g/-p/-z 取下一参数 · -r 正则 · -F 字面 ·\n    -i/-s 忽略/区分大小写（默认忽略） · -w 整词 · -a 含隐藏 ·\n    -l N 条数（默认 200） · --max-files N · --max-bytes N ·\n    --engine auto|rg|builtin（默认 auto；有 ripgrep 自动加速）\n  有内容过滤器时输出 path:line:text，否则输出文件路径；空查询进小窗" }
+        when 'seek' { "用法: seek [过滤器…] [选项]\n  过滤器（可组合，AND）: t:文本 · tr:正则 · f:文件名（字面/glob） ·\n    fr:文件名正则 · e:raku,rakumod（OR） · p:路径 · pr:路径正则 ·\n    g:路径 glob · z:模糊路径\n  选项: -t/-f/-e/-g/-p/-z 取下一参数 · -r 正则 · -F 字面 ·\n    -i/-s 忽略/区分大小写（默认忽略） · -w 整词 · -a 含隐藏 ·\n    -l N 条数（默认 200） · --max-files N · --max-bytes N ·\n  引擎：自动 rg→rak→builtin 降级（v1.26.0 起无 --engine；\n    RAKUISH_SEEK_ENGINE=rg|rak|builtin 可强制）\n  有内容过滤器时输出 path:line:text，否则输出文件路径" }
         when 'backtrace' { "用法: backtrace\n  tb 的长名字；两个名字走同一个实现" }
         when 'gprof' { "用法: gprof <脚本> [参数…]\n  独立子进程里用 Grammar::Profiler::Simple 跑脚本，结束后按耗时降序列出\n  每条 grammar 规则的 calls、累计耗时与占比（需 zef install Grammar::Profiler::Simple）" }
         when 'gdebug' { "用法: gdebug <脚本> [参数…]\n  独立子进程里用 Grammar::Debugger 交互调试 grammar 规则（回车单步，q 退出）\n  需 zef install Grammar::Debugger" }

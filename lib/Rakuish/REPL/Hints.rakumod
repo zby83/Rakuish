@@ -26,6 +26,7 @@ my constant SESSION-HINTS = %(
     'bg' => 'bg(job-id) 让 stopped 的作业后台继续',
     'open-db' => 'open-db(\":memory:\") 注册会话 Engine；duckdb/sqlite 引擎是可选依赖，需先 zef install',
     'tty-exec' => 'tty-exec(命令) TTY 直通、无超时；适合嵌套 REPL / 编辑器（! --tty 是它的命令形式）',
+    'seek' => 'seek [过滤器…] [<path>]：t:文本 tr:正则 · f:名称 fr:正则 · e:扩展名 · p:路径 g:glob z:模糊；引擎自动降级（RAKUISH_SEEK_ENGINE 可强制）',
 );
 
 sub hint-for(Str $line, :$shell, :$registry --> Str) is export {
