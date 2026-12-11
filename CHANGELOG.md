@@ -1,5 +1,28 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.29.0 — 2026-12-11
+
+### 新增
+
+- **DSL `read` 定位字符串**：`read('a.txt:5:3')` / `read('a.txt:3:1-5:2')` —— Str 分派先按 `Rakuish::Search::split-loc` 解析定位规格（与 REPL 命令层 `read a.txt:5:3` 同一语法），命中走 `snippet` 矩形切片，未命中（普通路径）回退整份读。`read('a.txt:12')` 与 `read(seek(...))` 从此走同一 snippet 核心。
+- **DSL `write` 单点定位插入**：`write($path, $data, :line, :col, :before)` —— 行级（只给 `:line`，目标行前/后插整行）与字符级（`:line`+`:col`，点位前/后插）统一；默认点位后（`:before` 切换）；空文件可 `:line(1)` 创建；越界抛 `X::Rakuish::Path`；与 `:append` 互斥。
+- **DSL `seek` 补 `out` 字段**：`seek(...)` 返回的 Result 现在带 `out`（`path:line:text` 紧凑文本），与命令行 `seek` 完全同构 —— 之前 DSL seek 在 REPL 里显示成 value 键值展开。
+
+### 变更
+
+- `!split-loc` 从 Shell 私有方法提升为 `Rakuish::Search::split-loc` 公共函数（无类型标注、不引入 Sys 依赖，t/52 裸加载约束照旧），REPL 命令层与 DSL 层共用同一套 `文件:行:列` 语法。
+
+### 修复
+
+- **snippet 列切片语义**：此前 `:col-from/:col-to` 应用到 ±context 全部上下文行，`read('a.txt:2:2')` 会把第 1/3 行也切成第 2 列；现在列切片只作用于定位行（from..to），上下文行保持整行。
+- **DSL read 分派歧义**：`read(Str, *@rest, *%opts)` 与 capture `read(|c)` 并存导致 `read('a.txt')` 分派歧义（实测 2026.12）；删除 capture 兜底，全部调用形态由 Str / @paths / Result 三个具体分派覆盖（t/04 回归确认）。
+- **write 定位 splice 越界**：空文件（0 行）且 `:line(1)` 行级插入时 splice offset 传 1 越界；钳到 0（`$at = $n if $at > $n`）。
+
+### 影响
+
+- DSL `read` 的 Str 形态行为不变（普通路径仍整读）；`read(seek(...))` / `read(@paths)` 链式不受影响。
+- 定位读仍带 ±5 行上下文（与 seek 的 `path:line` 对齐）；跨行矩形切片只作用于 from..to 行。
+
 ## 1.28.0 — 2026-12-11
 
 ### 新增

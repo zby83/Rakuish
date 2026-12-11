@@ -83,6 +83,36 @@ my $tiny = Rakuish::Sys::FS.new(:max-bytes(4));
 throws-like { $tiny.write($base.add('a.txt'), 'x', :backup) },
     X::Rakuish::Limit, ':backup 旧文件超过 max-bytes 时拒绝，不整文件读入';
 
+# ── 1.29.0：write 单点定位插入（:line/:col/:before）──────────────────
+{
+    my $loc = $base.add('loc.txt');
+    $loc.spurt("ab\ncd\n");
+    # 字符级 after（默认）
+    my $wa = $sys.write('loc.txt', 'X', :line(1), :col(2));
+    is $loc.slurp, "abX\ncd\n", 'write :line(1) :col(2) 默认点位后插入';
+    is $wa.atomic, True, '定位插入仍走原子写';
+    # 字符级 before
+    $sys.write('loc.txt', 'Y', :line(1), :col(2), :before);
+    is $loc.slurp, "aYbX\ncd\n", 'write :before 点位前插入';
+    # 行级（只给 :line）：目标行后插整行
+    $sys.write('loc.txt', 'NEW', :line(1));
+    is $loc.slurp, "aYbX\nNEW\ncd\n", 'write :line(1) 行级后插整行';
+    # 行级 before
+    $sys.write('loc.txt', 'TOP', :line(1), :before);
+    is $loc.slurp, "TOP\naYbX\nNEW\ncd\n", 'write :line(1) :before 行级前插';
+    # 空文件行级插入
+    my $empty = $base.add('empty-loc.txt');
+    $sys.write('empty-loc.txt', 'E', :line(1));
+    is $empty.slurp, 'E', 'write 空文件行级插入';
+    # 越界
+    throws-like { $sys.write('loc.txt', 'X', :line(99)) },
+        X::Rakuish::Path, 'write 行号越界抛 X::Path';
+    throws-like { $sys.write('loc.txt', 'X', :line(1), :col(99)) },
+        X::Rakuish::Path, 'write 列号越界抛 X::Path';
+    throws-like { $sys.write('loc.txt', 'X', :line(1), :append) },
+        X::Rakuish::Path, 'write 定位与 :append 互斥抛 X::Path';
+}
+
 # ── 异常路径 ──────────────────────────────────────────────────────────
 throws-like { $sys.read('nope.txt') }, X::Rakuish::NotFound,
     'read 不存在抛 X::NotFound';

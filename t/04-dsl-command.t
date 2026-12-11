@@ -113,7 +113,63 @@ is read('a.txt'), '中文 hello', 'DSL read';
 is write('b.txt', 'B').bytes, 1, 'DSL write';
 is append('b.txt', '!').bytes, 1, 'DSL append';
 is read('b.txt'), 'B!', 'DSL append 生效';
-is ls('.').map(*.basename).sort.join(','), 'a.txt,b.txt', 'DSL ls 返回 IO::Path 列表';
+
+# ── 1.29.0：DSL read 定位字符串（与 REPL 命令层同一语法）────────────
+{
+    my $multi = $base.add('multi.loc');
+    $multi.spurt("alpha one\nalpha two\nbeta\n");
+    # 单行单列：第 2 行第 2 列 = 'l'（alpha two 的第 2 码点）
+    my $loc = read('multi.loc:2:2');
+    ok $loc.contains("     2\tl"), 'read(path:line:col) 精确取单行单列';
+    ok $loc.contains("     1\talpha one"), '定位读仍带 ±5 上下文整行';
+    # 跨行矩形：第 1 行 1-4 列 + 第 2 行 1-4 列
+    my $rect = read('multi.loc:1:1-2:4');
+    ok $rect.contains("     1\talph"), 'read(path:l1:c1-l2:c2) 跨行矩形切片';
+    ok $rect.contains("     2\talph"), '矩形作用到 to 行';
+    # 普通路径回退整读（不破坏既有行为）
+    is read('multi.loc'), "alpha one\nalpha two\nbeta\n", '普通路径仍整读';
+    # 行范围（无列）不受列切片影响
+    my $lines = read('multi.loc:1-2');
+    ok $lines.contains("     2\talpha two"), '行范围定位照旧';
+    # 不存在文件不被误当定位：split-loc 左侧 resolve 不到真实文件 → 回退整读 → NotFound
+    my $miss = try { read('missing-xyz.loc'); 'NO-THROW' } // 'THREW';
+    is $miss, 'THREW', '不存在文件不被误当定位（回退整读并抛 NotFound）';
+}
+
+# ── 1.29.0：DSL write 单点定位插入 ──────────────────────────────────
+{
+    # 字符级 before：第 1 行第 3 列前插 XY
+    my $f1 = $base.add('w1.loc');
+    $f1.spurt("abcde\n");
+    write('w1.loc', 'XY', :line(1), :col(3), :before);
+    is $f1.slurp, "abXYcde\n", 'write :col(3) :before 在点位前插入';
+    # 字符级 after（默认）：第 1 行第 3 列后插 Z
+    my $f2 = $base.add('w2.loc');
+    $f2.spurt("abcde\n");
+    write('w2.loc', 'Z', :line(1), :col(3));
+    is $f2.slurp, "abcZde\n", 'write :col(3) after 在点位后插入（默认）';
+    # 行级：只给 :line 不给 :col，在目标行后插整行
+    my $f3 = $base.add('w3.loc');
+    $f3.spurt("ab\ncd\n");
+    write('w3.loc', 'NEW', :line(1));
+    is $f3.slurp, "ab\nNEW\ncd\n", 'write :line(N) 行级后插整行';
+    # 行级 before
+    write('w3.loc', 'HEAD', :line(1), :before);
+    is $f3.slurp, "HEAD\nab\nNEW\ncd\n", 'write :line(N) :before 行级前插';
+    # 空文件行级插入
+    my $f4 = $base.add('w4.loc');
+    write('w4.loc', 'E', :line(1));
+    is $f4.slurp, 'E', 'write 空文件行级插入';
+    # 越界
+    throws-like { write('w1.loc', 'X', :line(99)) },
+        X::Rakuish::Path, 'write 行号越界抛异常';
+    throws-like { write('w1.loc', 'X', :line(1), :col(99)) },
+        X::Rakuish::Path, 'write 列号越界抛异常';
+}
+
+is ls('.').map(*.basename).sort.join(','),
+    'a.txt,b.txt,multi.loc,w1.loc,w2.loc,w3.loc,w4.loc',
+    'DSL ls 返回 IO::Path 列表';
 is glob('*.txt').elems, 2, 'DSL glob';
 is stat('a.txt').type, 'file', 'DSL stat';
 my $txt = read('a.txt');
@@ -152,7 +208,9 @@ my $rm = rm('b.txt');
 ok $rm.ok, 'DSL rm 返回 Result';
 nok $base.add('b.txt').e, 'rm 真的删掉了文件';
 
-for <a.txt c.md> -> $n { $base.add($n).unlink if $base.add($n).e }
+for <a.txt c.md multi.loc w1.loc w2.loc w3.loc w4.loc> -> $n {
+    $base.add($n).unlink if $base.add($n).e
+}
 $base.rmdir;
 
 done-testing;

@@ -1121,6 +1121,41 @@ our sub seek(IO::Path(Str) $root, %spec, Str :$engine = '' --> Rakuish::Result::
     Rakuish::Result::Result.new(:ok, :op<seek>, :value(@rows.List));
 }
 
+# 1.29.0：`文件:行:列` 定位规格解析（从 Shell 的私有方法提升为公共函数，
+# REPL 命令层与 DSL 层共用同一套语法）。`$sys` 只用来 resolve 验证左侧
+# 是真实普通文件——不引入 Rakuish::Sys 依赖，参数无类型标注（t/52 裸加载）。
+# 返回五元组 (file, from-line, to-line, col-from, col-to)；0 = 未指定；
+# 左侧解析不出真实普通文件时返回空列表（调用方回退整份读取）。
+# Windows 盘符自带冒号，所以**从右侧**解析；只有左侧能解析成真实的普通文件
+# 时才按定位处理，否则整体仍当路径（保持原来的报错）。
+our sub split-loc($sys, Str $arg --> List) is export {
+    if $arg ~~ /^ (.*) ':' (\d+) ':' (\d+) '-' (\d+) ':' (\d+) $/ {
+        my $p = try { $sys.resolve(~$0) };
+        return () unless $p.defined && $p.f;
+        return ($p, $1.Int, $3.Int, $2.Int, $4.Int);
+    }
+    if $arg ~~ /^ (.*) ':' (\d+) ':' (\d+) '-' (\d+) $/ {
+        my $p = try { $sys.resolve(~$0) };
+        return () unless $p.defined && $p.f;
+        return ($p, $1.Int, $1.Int, $2.Int, $3.Int);
+    }
+    if $arg ~~ /^ (.*) ':' (\d+) ':' (\d+) $/ {
+        my $p = try { $sys.resolve(~$0) };
+        return () unless $p.defined && $p.f;
+        return ($p, $1.Int, $1.Int, $2.Int, 0);
+    }
+    if $arg ~~ /^ (.*) ':' (\d+) [ '-' (\d+) ]? $/ {
+        my Str $left = ~$0;
+        return () unless $left.chars;
+        my $p = try { $sys.resolve($left) };
+        return () unless $p.defined && $p.f;
+        my Int $from = $1.Int;
+        my Int $to   = $2.defined ?? $2.Int !! $from;
+        return ($p, $from, $to, 0, 0);
+    }
+    return ();
+}
+
 # 1.24.2：`path:line` 定位片段。`from` / `to` 行号从 1 起；默认上下各 5 行。
 # 直接按行号惰性读，不受 `read()` 的 1 MiB 上限影响（定位大文件里的某一行
 # 不应该先整份读进来）。输出带行号，便于和 `seek` 的 `path:line` 对齐。
@@ -1145,9 +1180,12 @@ our sub snippet(IO::Path $file, Int $from, Int $to = 0, Int :$context = 5,
         $i++;
         last if $i > $hi;
         if $i >= $lo {
-            # 列切片（1-based 码点）。$col-from=1, $col-to=0 → 保留整行。
+            # 列切片（1-based 码点）只作用于定位行（from..to），上下文行
+            # （±context）保持整行 —— `read('a.txt:2:2')` 应精确取第 2 行
+            # 第 2 列，而不是把第 1/3 行也切成第 2 列（1.29.0 修正）。
+            # $col-from=1, $col-to=0 → 保留整行。
             my Str $line = $l;
-            if $cf > 1 || $ct > 0 {
+            if ($cf > 1 || $ct > 0) && $i >= min($a, $b) && $i <= max($a, $b) {
                 my Int $lenc = $l.codes;
                 my Int $end;
                 if $ct == 0 { $end = $cf }

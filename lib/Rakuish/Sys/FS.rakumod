@@ -424,10 +424,23 @@ method follow($p, Int :$lines = 10, :&should-stop, :&emit --> Result) {
 method write($p, $data, Bool :$append = False, Bool :$atomic = True,
              Bool :$mkdir = False, Bool :$backup = False,
              Bool :$bin = False, Str :$enc = 'utf-8',
-             Int :$max-bytes --> WriteResult) {
+             Int :$max-bytes, Int :$line = 0, Int :$col = 0,
+             Bool :$before = False --> WriteResult) {
 
     my IO::Path $f = self!resolve($p);
-    my $bytes = self!bytes($data, $enc);
+
+    # 1.29.0：单点定位插入 —— :line 指定行（1-based），:col 指定列
+    # （1-based 码点；缺省 0 = 行级插入整行），:before 决定点位前/后
+    # （缺省 False = 点位后）。先整读原文件（受 max-bytes 限制），在目标
+    # 点位插入 $data，拼回的新文本作为本次整写内容，继续走原子写 / 备份。
+    my $content = $data;
+    if $line > 0 {
+        X::Rakuish::Path.new(:detail("定位插入与 :append 互斥")).throw if $append;
+        $content = self!insert-loc($f, $data, :$line, :$col, :$before,
+                                   :$enc, :max-bytes($max-bytes));
+    }
+
+    my $bytes = self!bytes($content, $enc);
     my Int $n = $bytes.elems;
 
     # 0.102.0：单次调用也能抬上限 —— 否则想写一个 2 MB 字符串只能重建
@@ -514,6 +527,60 @@ method write($p, $data, Bool :$append = False, Bool :$atomic = True,
 
     WriteResult.new(:path($f), :bytes($n), :atomic($did-atomic),
                     :backup($backup-path))
+}
+
+# 1.29.0：单点定位插入的正文。读原文件整份（受 max-bytes 限制），在
+# (line, col) 点位前（:before）或后插入 $data，返回拼回的新文本。
+#   · :col = 0 → 行级插入：把 $data 当作一整行（含 \n 则多行），插到
+#     目标行前/后；:line 允许 = 行数+1（即文件末尾追加）。
+#   · :col > 0 → 字符级插入：把 $data 插到目标行第 col 个码点前/后。
+# 行号/列号均 1-based；越界抛 X::Rakuish::Path。
+method !insert-loc(IO::Path $f, $data, Int :$line, Int :$col,
+                   Bool :$before, Str :$enc, Int :$max-bytes --> Str) {
+    my Int $cap = $max-bytes // $!max-bytes;
+
+    my Str $old = '';
+    if $f.e {
+        my $v = self.read($f, :enc($enc), :max-bytes($cap));
+        $old = $v.Str;
+    }
+    my @lines = $old.lines;
+    my Bool $ends-nl = $old.ends-with("\n");
+    my Int $n = @lines.elems;
+
+    my Int $idx = $line - 1;
+    my Str $result;
+
+    if $col > 0 {
+        # 字符级：目标行必须存在
+        X::Rakuish::Path.new(:detail("行号越界: {$line}（文件共 {$n} 行）")).throw
+            if $line > $n;
+        my Str $l = @lines[$idx];
+        my Int $codes = $l.codes;
+        X::Rakuish::Path.new(:detail("列号越界: {$col}（第 {$line} 行共 {$codes} 列）")).throw
+            if $col > $codes + 1;
+        # :before → 在点位前插（前 $col-1 个码点后）；否则点位后插。
+        my Int $cut = $before ?? $col - 1 !! $col;
+        @lines[$idx] = $l.substr(0, $cut) ~ $data ~ $l.substr($cut);
+        $result = @lines.join("\n");
+    }
+    else {
+        # 行级：:line 允许 = 行数+1（末尾追加一行）
+        X::Rakuish::Path.new(:detail("行号越界: {$line}（文件共 {$n} 行）")).throw
+            if $line > $n + 1;
+        my @ins = $data.lines;
+        @ins = ('') unless @ins.elems;
+        # 空文件（n=0）且 :line(1) 时，插入点钳到 0 —— splice 的 offset
+        # 上限是元素数，不能传 1。
+        my Int $at = $before ?? $idx !! ($idx + 1);
+        $at = $n if $at > $n;
+        @lines.splice($at, 0, @ins);
+        $result = @lines.join("\n");
+    }
+
+    # 原文件以换行结尾时保持同样的尾换行
+    $result ~= "\n" if $ends-nl && $result.chars;
+    $result
 }
 
 method append($p, $data, Bool :$mkdir = False, Str :$enc = 'utf-8',

@@ -84,7 +84,26 @@ our sub help(Bool :$api = False --> List) is export {
 # ── 文件 / 目录 ──────────────────────────────────────────────────────
 our sub ls(|c)     is export { session().ls(|c) }
 our sub ls-table(|c) is export { session().ls-table(|c) }
-multi sub read(|c) is export { session().read(|c) }
+# 1.29.0：`read('a.txt:5:3')` 定位读 —— Str 参数先按定位规格解析
+# （Rakuish::Search::split-loc，与 REPL 命令层 `read a.txt:5:3` 同一语法），
+# 命中 → snippet 矩形切片；未命中（普通路径）→ 回退整份读。这样
+# `read('a.txt:12')` 与 `read(seek(...))` 走同一个 snippet 核心。
+# 注意：这里**不**保留 `(|c)` capture 兜底 —— 与 `(Str, *@rest, *%opts)`
+# 同时存在会让 `read('a.txt')` 分派歧义（实测 2026.12）；全部调用形态
+# 都由 Str / @paths / Result 三个具体分派覆盖。
+multi sub read(Str $s, *@rest, *%opts) is export {
+    my $loc = Rakuish::Search::split-loc(session(), $s);
+    if $loc.elems {
+        my ($fp, $from, $to, $cf, $ct) = $loc;
+        my Str $enc = (%opts<enc> // 'utf-8').Str;
+        my Int $ctx = (%opts<context> // 5).Int;
+        my %o = :enc($enc), :context($ctx);
+        %o<col-from> = $cf if $cf > 0;
+        %o<col-to>   = $ct if $ct > 0;
+        return Rakuish::Search::snippet($fp, $from, $to, |%o);
+    }
+    session().read($s, |@rest, |%opts);
+}
 our sub cat(|c)    is export { session().read(|c) }
 our sub echo(*@args) is export { @args.join(' ') }
 
@@ -148,20 +167,31 @@ our sub seek(IO::Path(Str) $root, %spec, Str :$engine = '' --> Rakuish::Result::
     my $p = try { $sys.resolve($root.Str) } // $sys.cwd.IO;
     my $orig = Rakuish::Search::seek($p, %spec, :$engine);
     my $cwd = $sys.cwd;
-    return $orig if ~$p eq ~$cwd;
-    my @rows = $orig.value.List.map(-> %h {
-        my Str $rel = (%h<path> // '').Str;
-        if $rel.chars {
-            my $abs = $p.add($rel);
-            my $r2 = try { $abs.relative($cwd).IO };
-            my Str $shown = ($r2.defined && !$r2.is-absolute) ?? $r2.Str !! $abs.Str;
-            my %n = %h;
-            %n<path> = $shown.subst('\\', '/', :g);
-            %n;
-        }
-        else { %h }
-    }).List;
-    Rakuish::Result::Result.new(:ok, :op<seek>, :value(@rows));
+    my @rows = $orig.value.List;
+    # root≠cwd 时重算 path 为相对会话 cwd（1.27.0 起复刻命令版路径语义；
+    # root==cwd 时 path 本就相对 cwd，无需重算）。
+    unless ~$p eq ~$cwd {
+        @rows = @rows.map(-> %h {
+            my Str $rel = (%h<path> // '').Str;
+            if $rel.chars {
+                my $abs = $p.add($rel);
+                my $r2 = try { $abs.relative($cwd).IO };
+                my Str $shown = ($r2.defined && !$r2.is-absolute) ?? $r2.Str !! $abs.Str;
+                my %n = %h;
+                %n<path> = $shown.subst('\\', '/', :g);
+                %n;
+            }
+            else { %h }
+        }).List;
+    }
+    # 1.29.0：补 out（path:line:text 紧凑文本，与命令行 `seek` 同构）——
+    # 之前只给 value，DSL seek 在 REPL 里显示成 value 键值展开而不是一行命中。
+    my Str $out = @rows.map(-> %r {
+        (%r<line> // 0).Int > 0
+            ?? "{(%r<path> // '').Str}:{(%r<line> // 0).Int}:{(%r<text> // '').Str}"
+            !! (%r<path> // '').Str
+    }).join("\n");
+    Rakuish::Result::Result.new(:ok, :op<seek>, :out($out), :value(@rows));
 }
 
 our sub open-data($path, Bool :$raw = False,

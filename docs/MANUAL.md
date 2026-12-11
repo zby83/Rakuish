@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**1.28.0**（API v3）
+适用版本：**1.29.0**（API v3）
 
 本文是使用手册；按场景查具体写法见 [`COOKBOOK.md`](COOKBOOK.md)（每个配方都是
 「场景 → 代码 → 关键点 / 坑」），规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
@@ -846,8 +846,8 @@ prompt 与选项」。
 | `pwd [-L|-P]` | 当前会话目录 |
 | `cd [dir|-]` | 切换会话 cwd；不 `chdir` 进程 |
 | `ls [-a -A -l -h -F -p -R -t -S -r -d -1 --json] [paths]` | 目录列表；`-l` 长格式，`--json` 返回 `Table` |
-| `cat [--max-bytes=N] [--enc=编码] 文件...` | 原样输出；`--enc=gbk` 读 GBK/GB2312；`文件:行号` / `文件:起-止` 显示该行前后片段 |
-| `read [--max-bytes=N] [--enc=编码] 文件...` | 与 `cat` 同源；`文件:行号` 同样定位片段；二进制用 `sys.read(..., :bin)`；Raku 链式 `ls(...) ==> read()` 读路径列表（1.28.0，逐文件拼接，`== path ==` 分隔） |
+| `cat [--max-bytes=N] [--enc=编码] 文件...` | 原样输出；`--enc=gbk` 读 GBK/GB2312；`文件:行号` / `文件:起-止` / `文件:行:列` 显示定位片段（1.29.0 支持列） |
+| `read [--max-bytes=N] [--enc=编码] 文件...` | 与 `cat` 同源；`文件:行号` 同样定位片段；二进制用 `sys.read(..., :bin)`；Raku 链式 `ls(...) ==> read()` 读路径列表（1.28.0，逐文件拼接，`== path ==` 分隔）；DSL `read('a.txt:5:3')` 直接定位（1.29.0，与命令层同一语法）；`write(path, data, :line, :col, :before)` 单点定位插入（1.29.0） |
 | `head [-n N]` / `tail [-n N] [-f\|--follow]` | 前/后 N 行（0.97 流式读，大文件也能用）；`tail -f` 轮询跟随新增（0.99） |
 | `mkdir [-p]` | 建目录 |
 | `touch` | 建空文件 |

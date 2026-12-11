@@ -509,39 +509,9 @@ my sub parse-size(Str $s --> Int) {
 }
 
 # 1.24.2 / ADR-0089：`文件:行号` / `文件:起-止` 定位。
-# Windows 盘符自带冒号，所以**从右侧**解析；只有左侧能解析成真实的普通文件
-# 时才按定位处理，否则整体仍当路径（保持原来的报错）。
-method !split-loc(Str $arg --> List) {
-    # 五元组 (file, from-line, to-line, from-col, to-col)；0 表示未指定。
-    if $arg ~~ /^ (.*) ':' (\d+) ':' (\d+) '-' (\d+) ':' (\d+) $/ {
-        my $p = try { $!sys.resolve(~$0) };
-        return () unless $p.defined && $p.f;
-        return ($p, $1.Int, $3.Int, $2.Int, $4.Int);
-    }
-    if $arg ~~ /^ (.*) ':' (\d+) ':' (\d+) '-' (\d+) $/ {
-        my $p = try { $!sys.resolve(~$0) };
-        return () unless $p.defined && $p.f;
-        return ($p, $1.Int, $1.Int, $2.Int, $3.Int);
-    }
-    if $arg ~~ /^ (.*) ':' (\d+) ':' (\d+) $/ {
-        my $p = try { $!sys.resolve(~$0) };
-        return () unless $p.defined && $p.f;
-        return ($p, $1.Int, $1.Int, $2.Int, 0);
-    }
-    if $arg ~~ /^ (.*) ':' (\d+) [ '-' (\d+) ]? $/ {
-        my Str $left = ~$0;
-        return () unless $left.chars;
-        my $p = try { $!sys.resolve($left) };
-        return () unless $p.defined && $p.f;
-        my Int $from = $1.Int;
-        my Int $to   = $2.defined ?? $2.Int !! $from;
-        return ($p, $from, $to, 0, 0);
-    }
-    # 普通路径不是定位规格：返回空列表，让调用方走整份读取分支
-    # （1.27.0 之前误返回 ($p, 0, 0, 0, 0)，导致 @loc.elems 恒真，
-    #  `cat 大文件` 的超限错误被 next 静默吞掉）。
-    return ();
-}
+# 1.29.0：逻辑提升为 Rakuish::Search::split-loc（公共函数），这里只转发，
+# 保证 REPL 命令层与 DSL 层同一套语法。
+method !split-loc(Str $arg --> List) { split-loc($!sys, $arg) }
 
 method !cmd-cat(@args --> Result) {
     # 0.161.0 / ADR-0077：--color 强制、--no-color 关闭；默认只在交互终端
