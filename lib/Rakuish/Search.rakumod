@@ -1020,7 +1020,11 @@ our sub rg-find(IO::Path $root, %spec --> Any) is export {
         done => { $drained.keep },
         quit => { $drained.keep },
     );
-    $proc.stderr(:bin).tap(-> $chunk { }, done => -> { }, quit => -> { });
+    # 1.29.1：quit 回调必须收异常参数——Supply 的 quit 会带异常进来，
+    # 0 参块 `quit => -> { }` 在 rg 启动失败（如 root 是单文件、rg 报错）时
+    # 抛「Too many positionals passed; expected 0 arguments but got 1」，
+    # 异步线程崩溃导致整个 seek 炸掉（DSL `seek('test.log', ...)` 必现）。
+    $proc.stderr(:bin).tap(-> $chunk { }, done => -> { }, quit => -> $e { });
 
     my $run = try { $proc.start };
     return Any unless $run.defined;
@@ -1082,17 +1086,31 @@ multi sub search(IO::Path $root, %spec, Str :$engine = '' --> List) is export {
     my %s = normalize-spec(%spec);
     %s<engine> = $engine if $engine.chars;
 
+    # 1.29.1：单文件 root 统一转父目录 + 隐式 name 过滤（与命令层 !cmd-seek
+    # 同口径）。之前只在命令层做：`seek t:TVB test.log` 由 Session::Search
+    # 转成 root=父目录+name，而 DSL `seek('test.log', %(...))` 直接传文件，
+    # rg-find / 内置引擎的 walk-files 都不认单文件 → 0 结果（且 rg 报错触发
+    # stderr quit）。这里门面统一处理，两个入口行为一致。
+    my IO::Path $r = $root;
+    if $root.f {
+        $r = $root.parent // $*CWD.IO;
+        unless %s<name>.chars || %s<glob>.chars {
+            %s<name> = $root.basename.Str;
+            %s<name-regex> = False;
+        }
+    }
+
     my Str $use = %s<engine> eq 'auto' ?? detect-engine() !! %s<engine>;
     my $be = backend-for($use);
     if $be.defined && $be.available && $be.supports(%s) {
-        my $rows = try { $be.search($root, %s) };
+        my $rows = try { $be.search($r, %s) };
         if $rows.defined {
             return normalize-rows($rows, $use);
         }
     }
     # 后端不可用 / 不支持这组过滤条件 / 运行失败：静默回落内置引擎
     # （与 1.24.x 的 rg 口径一致；--engine flag 已砍掉，内部自动降级）。
-    my @rows = %s<text>.chars ?? find-text($root, %s) !! find-files($root, %s);
+    my @rows = %s<text>.chars ?? find-text($r, %s) !! find-files($r, %s);
     normalize-rows(@rows, detect-engine());
 }
 
