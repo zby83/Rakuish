@@ -1091,6 +1091,10 @@ multi sub search(IO::Path $root, %spec, Str :$engine = '' --> List) is export {
     # 转成 root=父目录+name，而 DSL `seek('test.log', %(...))` 直接传文件，
     # rg-find / 内置引擎的 walk-files 都不认单文件 → 0 结果（且 rg 报错触发
     # stderr quit）。这里门面统一处理，两个入口行为一致。
+    # 同时把 max-bytes 抬到文件大小：用户显式指定单个文件，1 MiB 的
+    # max-bytes 防的是目录遍历吞大文件，单文件场景不适用——否则 21 MB 的
+    # test.log 被 rg --max-filesize 1MiB 静默跳过，`seek t:TVB test.log`
+    # 0 结果而 `! rg TVB test.log`（显式文件参数绕过限制）能搜到。
     my IO::Path $r = $root;
     if $root.f {
         $r = $root.parent // $*CWD.IO;
@@ -1098,6 +1102,8 @@ multi sub search(IO::Path $root, %spec, Str :$engine = '' --> List) is export {
             %s<name> = $root.basename.Str;
             %s<name-regex> = False;
         }
+        my Int $sz = try { $root.s.Int } // 0;
+        %s<max-bytes> = $sz max %s<max-bytes>;
     }
 
     my Str $use = %s<engine> eq 'auto' ?? detect-engine() !! %s<engine>;
