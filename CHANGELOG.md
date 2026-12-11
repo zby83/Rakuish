@@ -1,5 +1,30 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.27.0 — 2026-12-11
+
+### 新增
+
+- `read` / `cat` 支持**列定位**：`文件:行:列` / `文件:行:起-止列` / `文件:起-止行`（列按 1 起算、以码点计），复用 `snippet()` 的 ±5 行上下文输出；seek 输出的 `path:line` 可原样喂回 `read` / `cat`。
+- `seek()` 返回 `Rakuish::Result::Result`（而非裸 List），可放进 `stream(_)` 方法链（ADR-0026）。
+- 内置搜索并行化：glob 扩展名粗筛 + `rel-path` 去重（L0）、文件级 `.race` 并发（L1）、`walk-files` BFS + 自适应 hyper 并行遍历（L2）。
+
+### 变更
+
+- **内置命令不再有 `|` 管道**：设计里管道只在 `!` 外部命令里实现（ADR-0056 / V-347），Raku 代码链用 `stream(_)` 方法链（ADR-0026）。`seek t:x | read`、`cat a.txt | head -2` 这类输入现在返回明确提示错误（指向 `!` 用法与 `stream(_)`），不再被解释成内置管道；1.27.0 开发期内引入的 `!run-pipeline` 与 Shell 的 `$*PIPE-IN` 消费（read / grep / head / tail）随之删除。
+- `Result.read` 删除：seek 结果读上下文改用 `stream(_)` 链。
+
+### 修复
+
+- `cat` / `read` 普通路径误走定位分支：`!split-loc` 对普通文件返回 `(path, 0, 0, 0, 0)` 五元组，`@loc.elems` 恒真，读取失败（如 1 MiB 超限）被静默吞掉、输出为空。普通路径改为返回空列表，`读取超限` / `--max-bytes` / `read-lines` 提示恢复。
+- `文件:行号` 定位失效：`(@loc, 0, 0, 0, 0)[0..4].list` 把 `@loc` 当单个元素，`$from` 恒 0，snippet 分支永远走不到；改为直接解构 `@loc`。
+- `t/119` 的 `search()` 门面字段断言把 `.sort` 惰性 Seq 在 `eqv` 里复用，抛「iterator already in use」导致整个文件 Wstat 256（`zef install .` 判失败）；物化两侧后消除。
+
+### 影响
+
+- `seek t:x | read` 不再是合法写法：改 `seek(...).stream(...)` 代码链或 `!` 外部管道（`!cat a.txt | findstr two`）。
+- `read` 无参数从「消费 seek rows」回到用法错误提示。
+- `Session.rakumod` 行数 2665 → 2643，冻结线测试（t/90 / t/91 / t/95）恢复达标。
+
 ## 1.26.0 — 2026-12-10
 
 ### 变更

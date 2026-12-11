@@ -519,8 +519,10 @@ nok is-binary($base.add('docs/guide.md')), '文本文件不是二进制';
         is @facade.elems, @ci.elems, '门面与后端直调命中数一致';
         ok @facade[0]<engine>.chars > 0, '门面自动填 engine 字段';
         ok defined(@facade[0]<score>), '门面自动填 score 字段（零值或 fuzzy 计算值）';
-        my $expect-k = <engine line path score text>.sort;
-        ok (grep { .keys.sort eqv $expect-k }, @facade).elems == @facade.elems,
+        # .sort 是惰性 Seq，不能在 grep 的 eqv 里复用（第二次迭代抛
+        # 「iterator already in use」）；先 .list 物化，两侧同型 List 再 eqv。
+        my $expect-k = <engine line path score text>.sort.list;
+        ok @facade.grep({ .keys.sort.list eqv $expect-k }).elems == @facade.elems,
             '每条 Hash 字段一致（path/line/text/engine/score 五字段）';
 
         # 纯文件名查询回落内置

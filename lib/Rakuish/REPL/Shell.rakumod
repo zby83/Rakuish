@@ -537,9 +537,10 @@ method !split-loc(Str $arg --> List) {
         my Int $to   = $2.defined ?? $2.Int !! $from;
         return ($p, $from, $to, 0, 0);
     }
-    my $p = try { $!sys.resolve($arg) };
-    return () unless $p.defined && $p.f;
-    return ($p, 0, 0, 0, 0);
+    # 普通路径不是定位规格：返回空列表，让调用方走整份读取分支
+    # （1.27.0 之前误返回 ($p, 0, 0, 0, 0)，导致 @loc.elems 恒真，
+    #  `cat 大文件` 的超限错误被 next 静默吞掉）。
+    return ();
 }
 
 method !cmd-cat(@args --> Result) {
@@ -563,7 +564,10 @@ method !cmd-cat(@args --> Result) {
     for self!expand-globs(@files) -> $p {
         my @loc = self!split-loc($p.Str);
         if @loc.elems {
-            my ($fp, $from, $to, $cf, $ct) = (@loc, 0, 0, 0, 0)[0..4].list;
+            # 1.27.0：@loc 恒为五元组 (file, from, to, col-from, col-to)。
+            # 之前的 `(@loc, 0, 0, 0, 0)[0..4].list` 把 @loc 当单个元素，
+            # $fp 绑到整个 List、$from 恒 0，定位分支永远走不到（t/10 定位用例）。
+            my ($fp, $from, $to, $cf, $ct) = @loc;
             if $from > 0 {
                 my %o = :enc($enc // 'utf-8');
                 %o<col-from> = $cf if $cf > 0;
@@ -603,40 +607,17 @@ method !cmd-cat(@args --> Result) {
 }
 
 method !cmd-read(@args --> Result) {
-    # 1.27.0：管道输入支持 —— 上一段 seek 的 rows 自动读上下文。
-    # $*PIPE-IN 是 Session 层设置的动态变量，指向管道上一段 Result。
-    my @pipe-rows;
-    if $*PIPE-IN.defined {
-        # Result 类在 module Rakuish::Result 里，全名 Rakuish::Result::Result。
-        # 用 .^name 检查而不是 ~~ Rakuish::Result（后者是 module）。
-        if $*PIPE-IN.^name eq 'Rakuish::Result::Result' || $*PIPE-IN.can('value-defined') {
-            my $v = $*PIPE-IN.value;
-            if $v ~~ List && $v.elems && $v[0] ~~ Hash {
-                @pipe-rows = $v.List;
-            }
-        }
-    }
-
-    # 显式参数优先；没有显式参数但有管道 rows → 直接消费。
-    unless @args.elems {
-        if @pipe-rows.elems {
-            return self!read-rows(@pipe-rows);
-        }
-        return self!err('read', '用法: read [--max-bytes=N] [--enc=编码] 文件...');
-    }
-
+    return self!err('read', '用法: read [--max-bytes=N] [--enc=编码] 文件...')
+        unless @args.elems;
     my ($cap, $enc, @files) = self!split-read-opts(@args);
-    # 混合：显式路径 + 管道 rows（rows 追加在后面）
-    if @pipe-rows.elems {
-        return self!read-mixed(@files, @pipe-rows, :$cap, :$enc);
-    }
     return self!err('read', '--max-bytes 需要正整数（支持 K/M/G）')
         if $cap.defined && $cap <= 0;
     my Str $text = '';
     for self!expand-globs(@files) -> $p {
         my @loc = self!split-loc($p.Str);
         if @loc.elems {
-            my ($fp, $from, $to, $cf, $ct) = (@loc, 0, 0, 0, 0)[0..4].list;
+            # @loc 恒为五元组 (file, from, to, col-from, col-to)。
+            my ($fp, $from, $to, $cf, $ct) = @loc;
             if $from > 0 {
                 my %o = :enc($enc // 'utf-8');
                 %o<col-from> = $cf if $cf > 0;
@@ -666,66 +647,8 @@ method !cmd-read(@args --> Result) {
     self!ok('read', $text, :out($text));
 }
 
-# 1.27.0：从 seek rows（Hash{path,line,text,...}）直接读上下文。
-# 跳过 !split-loc，直接 snippet($path, $line, $line) 拿该行前后 5 行。
-method !read-rows(@rows, Str :$enc = 'utf-8' --> Result) {
-    my Str $text = '';
-    for @rows -> %r {
-        my Str $rel = (%r<path> // '').Str;
-        my Int $line = (%r<line> // 0).Int;
-        next unless $rel.chars && $line > 0;
-        my $p = try { $!sys.resolve($rel) };
-        next unless $p.defined && $p.f;
-        my $snip = try { snippet($p, $line, $line, :enc($enc)) };
-        if $snip.defined {
-            $text ~= $snip ~ "\n";
-        }
-    }
-    return self!err('read', '没有可读取的 seek 结果') unless $text.chars;
-    self!ok('read', $text, :out($text));
-}
-
-# 1.27.0：混合 —— 显式路径 + 管道 rows。
-method !read-mixed(@files, @rows, Int :$cap, Str :$enc --> Result) {
-    my Bool $bad-cap = $cap.defined && $cap <= 0;
-    return self!err('read', '--max-bytes 需要正整数（支持 K/M/G）') if $bad-cap;
-    my Str $text = '';
-    # 先处理显式路径（可能是 file:line:col 定位）
-    for self!expand-globs(@files) -> $p {
-        my @loc = self!split-loc($p.Str);
-        if @loc.elems {
-            my ($fp, $from, $to, $cf, $ct) = (@loc, 0, 0, 0, 0)[0..4].list;
-            if $from > 0 {
-                my %o = :enc($enc // 'utf-8');
-                %o<col-from> = $cf if $cf > 0;
-                %o<col-to>   = $ct if $ct > 0;
-                my $snip = try { snippet($fp, $from, $to, |%o) };
-                $text ~= $snip ~ "\n" if $snip.defined;
-                next;
-            }
-            my $v = $cap.defined
-                ?? (try { $!sys.read($p, :max-bytes($cap), :enc($enc // 'utf-8')) })
-                !! (try { $!sys.read($p, :enc($enc // 'utf-8')) });
-            $text ~= $v.Str if $v.defined;
-            next;
-        }
-        my $v = $cap.defined
-            ?? (try { $!sys.read($p, :max-bytes($cap), :enc($enc // 'utf-8')) })
-            !! (try { $!sys.read($p, :enc($enc // 'utf-8')) });
-        $text ~= $v.Str if $v.defined;
-    }
-    # 再追加管道 rows 的上下文
-    for @rows -> %r {
-        my Str $rel = (%r<path> // '').Str;
-        my Int $line = (%r<line> // 0).Int;
-        next unless $rel.chars && $line > 0;
-        my $p = try { $!sys.resolve($rel) };
-        next unless $p.defined && $p.f;
-        my $snip = try { snippet($p, $line, $line, :enc($enc // 'utf-8')) };
-        if $snip.defined { $text ~= $snip ~ "\n" }
-    }
-    self!ok('read', $text, :out($text));
-}
+# 1.27.0 前曾有 seek rows 管道（`seek t:x | read`），1.28.0 起内建命令
+# 不再有 `|` 管道（设计里只在 `!` 外部命令里实现）；read 直接读文件或定位。
 
 # 所有「改当前目录」的入口都过这里：cd / pushd / popd / bookmark go。
 # 只此一处更新 prev-cwd，cd - 才不会和目录栈各说各话。
@@ -1280,17 +1203,8 @@ method !cmd-head-tail(Str $op, @args --> Result) {
             $i++;
         }
     }
-    my Bool $has-pipe = $*PIPE-IN.defined && $*PIPE-IN.^name eq 'Rakuish::Result::Result';
     return self!err($op, '用法: head|tail [-n N] [-f] 文件')
-        unless ($file.chars || $has-pipe) && $n >= 0;
-
-    # 管道输入：用上一段 Result.out 作为数据源
-    if !$file.chars && $has-pipe {
-        my Str $src = $*PIPE-IN.out // '';
-        my @lines = $src.lines;
-        my @out = $op eq 'head' ?? @lines.head($n) !! @lines.tail($n);
-        return self!ok($op, @out.join("\n"), :out(@out.join("\n")));
-    }
+        unless $file.chars && $n >= 0;
 
     # 0.99.0：跟随走 job-op('tail-follow') —— 引擎模式转给持有真终端的
     # 父进程跑循环（Ctrl-C 只停跟随、不杀引擎），单进程模式本地跑。
@@ -1384,31 +1298,9 @@ method !cmd-grep(@args --> Result) {
         }
         else { @rest.push($s) }
     }
-    my Bool $has-pipe = $*PIPE-IN.defined && $*PIPE-IN.^name eq 'Rakuish::Result::Result';
     return self!err('grep', '用法: grep [-inv] 模式 文件...')
-        unless @rest.elems >= 2 || (@rest.elems == 1 && $has-pipe);
+        unless @rest.elems >= 2;
     my Str $pat = @rest.shift;
-
-    # 管道输入：上一段 Result.out 作为数据源
-    if @rest.elems == 0 && $has-pipe {
-        my Str $src = $*PIPE-IN.out // '';
-        my @lines = $src.lines;
-        my @out;
-        for @lines.kv -> $i, $line {
-            my Bool $hit;
-            if $fixed {
-                $hit = $ignore
-                    ?? $line.lc.contains($pat.lc)
-                    !! $line.contains($pat);
-            } else {
-                $hit = so($line ~~ ($ignore ?? rx:i/ <$pat> / !! rx/ <$pat> /));
-            }
-            $hit = !$hit if $invert;
-            next unless $hit;
-            @out.push($line-no ?? "{$i + 1}:{$line}" !! $line);
-        }
-        return self!ok('grep', @out.join("\n"), :out(@out.join("\n")));
-    }
 
     my @files = self!expand-globs(@rest);
     my $rx = $fixed ?? Nil !! (try {
