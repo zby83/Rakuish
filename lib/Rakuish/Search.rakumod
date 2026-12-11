@@ -706,7 +706,11 @@ sub process-text-file(IO::Path $p, IO::Path $root, %s, $rx, $rx-name, $rx-path -
     my %read = read-text($p, %s<max-bytes>);
     return ().List unless %read<text>:exists;
     my Str $text = %read<text>;
-    my @starts = (0, |$text.indices("\n").map(* + 1));
+    # 1.29.1：行起始不能用 `indices("\n")` —— NFG 把 `\r\n` 组合成单个
+    # grapheme，CRLF 文件（Windows 常见）里 `indices("\n")` 漏掉 CRLF 的行
+    # 分隔，所有命中归到第 1 行（rows=1）。`match(/\n/, :g)` 能匹配组合里
+    # 的 \n，`.from` 与 `index()` 同是 grapheme 坐标，+1 即下一行起始。
+    my @starts = (0, |$text.match(/ \n /, :g).map({ $_.from + 1 }));
     my %seen;
     my @out;
     for content-hits($text, %s, $rx) -> %hit {
@@ -789,7 +793,9 @@ multi sub find-text(IO::Path $root, %spec --> List) is export {
         my %read = read-text($p, %s<max-bytes>);
         next unless %read<text>:exists;
         my Str $text = %read<text>;
-        my @starts = (0, |$text.indices("\n").map(* + 1));
+        # 1.29.1：同 process-text-file —— `indices("\n")` 在 CRLF 文件（NFG
+        # 组合 \r\n）下漏掉行分隔，命中全归第 1 行；改用 match(/\n/, :g)。
+        my @starts = (0, |$text.match(/ \n /, :g).map({ $_.from + 1 }));
         my %seen;
         for content-hits($text, %s, $rx) -> %hit {
             my Int $line = line-of(@starts, %hit<from>).Int;

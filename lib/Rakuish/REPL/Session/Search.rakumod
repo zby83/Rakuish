@@ -60,6 +60,12 @@ method !cmd-seek(Str $raw --> Result) {
             %search-spec<name> = $scope.basename.Str;
             %search-spec<name-regex> = False;
         }
+        # 1.29.1：单文件显式指定时把 max-bytes 抬到文件大小 —— 用户指定
+        # 单个文件，1 MiB 的 max-bytes 防的是目录遍历吞大文件，单文件场景
+        # 不适用；否则 21 MB 的 test.log 被 rg --max-filesize 1MiB 静默跳过
+        # （`! rg TVB test.log` 显式文件参数能搜到、seek 0 结果）。
+        my Int $sz = try { $scope.s.Int } // 0;
+        %search-spec<max-bytes> = $sz max (%search-spec<max-bytes> // DEFAULT-MAX-BYTES);
     }
     elsif $scope.d {
         $root = $scope;
