@@ -477,6 +477,54 @@ nok is-binary($base.add('docs/guide.md')), '文本文件不是二进制';
     ok $empty.out.contains('lib/Feature.rakumod'), '空查询输出是文件路径列表（line=0 只出 path）';
 }
 
+# ── 5b. 1.29.1：单文件 root + 大文件 max-bytes + CRLF 行起始 ──────────
+{
+    my $td = $*TMPDIR.add("rakuish-seek-single-{$*PID}");
+    $td.mkdir unless $td.d;
+    END { try { $td.rmtree } }
+
+    # 单文件 root（DSL seek 直接传文件）：应自动转父目录 + name 过滤
+    {
+        $td.add('one.log').spurt("alpha\nbeta TVB gamma\n");
+        my $s = Rakuish::REPL::Session.new(
+            sys => Rakuish::Sys.new(:root($td), :cwd($td)));
+        my $r = $s.eval-line('seek t:TVB one.log');
+        ok $r.ok, 'seek t:TVB one.log（单文件 root）成功';
+        is $r.value.elems, 1, '单文件 root 命中 1 行';
+        like $r.out, /'one.log:2'/, '单文件 root 输出 path:line';
+    }
+
+    # 大文件（> 默认 1 MiB max-bytes）：单文件 root 自动抬上限
+    {
+        my $big = $td.add('big.log');
+        my $fh = $big.open(:w);
+        for ^30000 { $fh.print("line {$_} TVB data\n") }
+        $fh.close;
+        my $s = Rakuish::REPL::Session.new(
+            sys => Rakuish::Sys.new(:root($td), :cwd($td)));
+        my $r = $s.eval-line('seek t:TVB big.log');
+        ok $r.ok, 'seek t:TVB big.log（>1MiB）成功';
+        ok $r.value.elems >= 1, '大文件单文件 root 不再被 max-bytes 拦下';
+        like $r.out, /'big.log:1'/, '大文件命中输出 path:line';
+    }
+
+    # CRLF 文件（Windows 文本模式写入）：内置引擎行起始不被 NFG 吞掉
+    {
+        my $crlf = $td.add('crlf.log');
+        my $fh = $crlf.open(:w);
+        for ^10 { $fh.print("line {$_} TVB data\n") }
+        $fh.close;
+        my $s = Rakuish::REPL::Session.new(
+            sys => Rakuish::Sys.new(:root($td), :cwd($td)));
+        %*ENV<RAKUISH_SEEK_ENGINE> = 'builtin';
+        my $r = $s.eval-line('seek t:TVB crlf.log');
+        ok $r.ok, 'seek t:TVB crlf.log（CRLF）成功';
+        ok $r.value.elems >= 10, "CRLF 文件命中 {$r.value.elems} 行（不应全归第 1 行）";
+        like $r.out, /'crlf.log:10'/, 'CRLF 行号正确到第 10 行';
+        %*ENV<RAKUISH_SEEK_ENGINE>:delete;
+    }
+}
+
 # ── 6. 功能门：关闭时被拦截 ──────────────────────────────────────
 {
     temp %*ENV<RAKUISH_FEATURES> = '-seek';
