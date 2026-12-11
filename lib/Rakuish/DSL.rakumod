@@ -113,6 +113,30 @@ multi sub read(Rakuish::Result::Result $r,
     return $text.trim-trailing;
 }
 
+# 1.27.0：`ls(...) ==> read()` / `grep(...) ==> read()` —— 读路径列表
+# （IO::Path / Str），逐文件拼接内容。配合 Raku 内置 grep / head / tail
+# 可先筛选再读：`ls(".") ==> read()`、
+# `ls(".").grep({ $_.basename ~~ /txt/ }) ==> read()`、`ls(".").head(2) ==> read()`。
+# 注意：grep 的 WhateverCode 星号形式 `*.basename` 在 REPL EVAL 会被当成字符串，
+# 必须用显式块。
+multi sub read(@paths --> Str) is export {
+    my $sys = session();
+    my Str $text = '';
+    my Str $last = '';
+    for @paths -> $p {
+        my $resolved = try { $sys.resolve($p.Str) };
+        next unless $resolved.defined && $resolved.f;
+        my Str $rel = $resolved.relative($sys.cwd).Str.subst('\\', '/', :g);
+        if $rel ne $last {
+            $text ~= "\n== {$rel} ==\n" if $text.chars;
+            $last = $rel;
+        }
+        my $v = try { $sys.read($resolved) };
+        $text ~= $v.Str if $v.defined;
+    }
+    return $text.trim-trailing;
+}
+
 # `use Rakuish::Search` 的导出不会自动 re-export 给 REPL EVAL，这里显式
 # 转发 `seek`（1.27.0）：`seek(path, %过滤器)` 返回 Result，是 ==> read 链的入口。
 # 复刻命令版的路径语义：root 按会话 cwd 解析（`.`=会话目录），root≠cwd 时
