@@ -991,6 +991,12 @@ our sub rg-find(IO::Path $root, %spec --> Any) is export {
     my $bin = rg-executable();
     return Any unless $bin.defined;
 
+    # 1.27.0：Windows 上 Proc::Async 的 `:cwd` 失效——子进程落在**进程 cwd**，
+    # rg 的 `-- .` 会搜错目录、返回项目文件的行记录（t/119 的 fake-rg 测试
+    # 在 Windows 被跳过，没拦住）。用 `temp $*CWD` 兜底：子进程继承启动时
+    # 的 $*CWD，动态作用域只在 rg-find 内，返回即恢复；POSIX 上 `:cwd` 正常，
+    # 双保险无副作用。
+    temp $*CWD = $root;
     my $proc = try { Proc::Async.new(~$bin, |rg-args(%s), :cwd($root)) };
     return Any unless $proc.defined;
 
@@ -1108,8 +1114,9 @@ sub normalize-rows(@raw, Str $engine --> List) {
 # 1.27.0：返回 Result 而不是裸 List。方便放进 Rakuish stream 链：
 #   stream(seek($root, %(text => 'Needle')).value).sort-by('path').table
 # Result 类不依赖 Search（循环已破），所以这里顶层 use 安全。
+# $root 用 IO::Path(Str) 收窄：REPL 里 `seek(".", %(...))` 直接可用。
 use Rakuish::Result;
-our sub seek(IO::Path $root, %spec, Str :$engine = '' --> Rakuish::Result::Result) is export {
+our sub seek(IO::Path(Str) $root, %spec, Str :$engine = '' --> Rakuish::Result::Result) is export {
     my @rows = search($root, %spec, :engine($engine));
     Rakuish::Result::Result.new(:ok, :op<seek>, :value(@rows.List));
 }

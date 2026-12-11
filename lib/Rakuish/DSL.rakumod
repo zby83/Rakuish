@@ -18,6 +18,7 @@ use Rakuish::Command;
 use Rakuish::REPL::Shell;      # 0.132.0：help() 与文本 help 共用命令表
 use Rakuish::Display;          # 0.124.0：display() / 包装类型（ADR-0048）
 use Rakuish::Chart;             # 1.8.0：chart() 与 Shell `chart` 共用 chart-run
+need Rakuish::Search;           # 1.27.0：seek()/snippet 全限定调用（need 不导入，避免 &seek 重声明）
 use JSON::Fast;
 need Rakuish::Data;
 need Rakuish::Data::Net;
@@ -83,9 +84,61 @@ our sub help(Bool :$api = False --> List) is export {
 # ── 文件 / 目录 ──────────────────────────────────────────────────────
 our sub ls(|c)     is export { session().ls(|c) }
 our sub ls-table(|c) is export { session().ls-table(|c) }
-our sub read(|c)   is export { session().read(|c) }
+multi sub read(|c) is export { session().read(|c) }
 our sub cat(|c)    is export { session().read(|c) }
 our sub echo(*@args) is export { @args.join(' ') }
+
+# 1.27.0：`seek(...) ==> read()` —— 把 seek 命中行展开成带行号的上下文片段
+# （每个命中行 ±$context 行）。走 DSL 多分派而不是 Result 方法，避免
+# Result → Search → Result 模块循环（砍 Result.read 的同一个原因）。
+# `==>` 是 Raku 原生链式运算符：`seek(...) ==> read()` ≡ `read(seek(...))`。
+multi sub read(Rakuish::Result::Result $r,
+               Int :$context = 5,
+               Str :$enc = 'utf-8' --> Str) is export {
+    my Str $text = '';
+    my Str $last-path = '';
+    for $r.value.List -> %h {
+        my Str $rel = (%h<path> // '').Str;
+        my Int $line = (%h<line> // 0).Int;
+        next unless $rel.chars && $line > 0;
+        my $p = try { session().resolve($rel) };
+        next unless $p.defined && $p.f;
+        if $rel ne $last-path {
+            $text ~= "\n== {$rel} ==\n" if $text.chars;
+            $last-path = $rel;
+        }
+        my $snip = try { Rakuish::Search::snippet($p, $line, $line, :context($context), :enc($enc)) };
+        $text ~= $snip ~ "\n" if $snip.defined;
+    }
+    return $text.trim-trailing;
+}
+
+# `use Rakuish::Search` 的导出不会自动 re-export 给 REPL EVAL，这里显式
+# 转发 `seek`（1.27.0）：`seek(path, %过滤器)` 返回 Result，是 ==> read 链的入口。
+# 复刻命令版的路径语义：root 按会话 cwd 解析（`.`=会话目录），root≠cwd 时
+# 结果 path 重算为相对会话 cwd，read(Result) 才能按同一基准定位。
+our sub seek(IO::Path(Str) $root, %spec, Str :$engine = '' --> Rakuish::Result::Result) is export {
+    my $sys = session();
+    # resolve 必须收 Str：IO::Path 对象已绑定进程 cwd（IO::Path(".").absolute
+    # 基于 $*CWD），直接传会绕开会话 cwd。命令版就是这么收 Str 的。
+    my $p = try { $sys.resolve($root.Str) } // $sys.cwd.IO;
+    my $orig = Rakuish::Search::seek($p, %spec, :$engine);
+    my $cwd = $sys.cwd;
+    return $orig if ~$p eq ~$cwd;
+    my @rows = $orig.value.List.map(-> %h {
+        my Str $rel = (%h<path> // '').Str;
+        if $rel.chars {
+            my $abs = $p.add($rel);
+            my $r2 = try { $abs.relative($cwd).IO };
+            my Str $shown = ($r2.defined && !$r2.is-absolute) ?? $r2.Str !! $abs.Str;
+            my %n = %h;
+            %n<path> = $shown.subst('\\', '/', :g);
+            %n;
+        }
+        else { %h }
+    }).List;
+    Rakuish::Result::Result.new(:ok, :op<seek>, :value(@rows));
+}
 
 our sub open-data($path, Bool :$raw = False,
                   Bool :$allow-external = False,
