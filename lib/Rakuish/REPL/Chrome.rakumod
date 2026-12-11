@@ -6,8 +6,9 @@ unit module Rakuish::REPL::Chrome;
 # 不求值、不注册命令、不解析输入，也不绕过 Sys 读写文件（git 分支查询用
 # 传入的 Sys 实例）。因此它可以在非 TTY 的测试里被直接断言。
 #
-# 风格约定（产品确认过，别改回字符拼字）：
-#   · 字标就是 `  Rakuish` + 一条细分割线，不用 ASCII art / 制表符拼大字；
+# 风格约定（2026-12-11 产品确认改大字，替换原来的 `  Rakuish` 极简字标）：
+#   · 字标是 figlet standard 渲染的 `Raku is Shell` 字符画（BOLD-CYAN），
+#     下接版本小字 / 细分割线 / 副标题 / meta 行；不再用拼字小标；
 #   · 颜色只在 TTY 且未设置 NO_COLOR 时出现，管道/脚本一律纯文本；
 #   · `%` 是 Raku 哈希，这里没有任何 magic 分流。
 
@@ -178,8 +179,20 @@ our sub banner-text(Str :$version!, Str :$cwd = '', Str :$editor = '',
     my Str $raku = (try { $*RAKU.version.Str }) // '';
     my Str $vm   = (try { $*VM.config<name> })  // (try { $*VM.name }) // 'MoarVM';
     my @lines;
-    @lines.push(paint('  Rakuish', BOLD-CYAN, $color)
-                ~ paint('  v' ~ $version, GRAY, $color));
+
+    # 1.29.1：figlet standard 渲染的 `Raku is Shell` 字符画（pyfiglet 1.0.4
+    # 输出，行末对齐；反斜杠/反引号/单引号全部按字面转义）。
+    my @art = (
+        ' ____       _            _       ____  _          _ _ ',
+        '|  _ \\ __ _| | ___   _  (_)___  / ___|| |__   ___| | |',
+        '| |_) / _` | |/ / | | | | / __| \\___ \\| \'_ \\ / _ \\ | |',
+        '|  _ < (_| |   <| |_| | | \\__ \\  ___) | | | |  __/ | |',
+        '|_| \\_\\__,_|_|\\_\\\\__,_| |_|___/ |____/|_| |_|\\___|_|_|',
+    );
+    for @art -> $l {
+        @lines.push(paint('  ' ~ $l, BOLD-CYAN, $color));
+    }
+    @lines.push(paint('  v' ~ $version, GRAY, $color));
     @lines.push(paint('  ────────────────────────────────────────────────────────',
                       DIM, $color));
     @lines.push(paint('  Raku 原生命令与数据环境 · 输入即 Raku · ! 外部命令 · help() 帮助',

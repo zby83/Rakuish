@@ -40,13 +40,14 @@ nok color-mode('on',   :tty(False)), '非 TTY 时 on 也不输出颜色';
 my Str $plain-banner = banner-text(:version<9.9.9>, :cwd('C:/work/rakuish'));
 my Str $color-banner = banner-text(:version<9.9.9>, :cwd('C:/work/rakuish'),
                                    :color);
-like $plain-banner, /'  Rakuish'/, 'banner 是极简字标，不拼大字';
+like $plain-banner, /' ____       _'/, 'banner 是 figlet 字符画字标（1.29.1）';
+like $plain-banner, /'Raku'/,        '字符画含 Raku 字样';
 like $plain-banner, /'9.9.9'/,      'banner 带版本';
 like $plain-banner, /'─'/,          'banner 带细分割线';
 like $plain-banner, /\d**4 '-' \d**2 '-' \d**2/, 'banner 带日期';
 nok $plain-banner.contains("\e["), '纯文本 banner 无 ANSI';
 ok  $color-banner.contains("\e["), '彩色 banner 有 ANSI';
-nok $plain-banner.contains('ASCII art'), 'banner 不含字符画噪点';
+like $plain-banner, /'|_|'/, 'banner 字符画含 figlet 末行';
 
 # ── prompt ──────────────────────────────────────────────────────────
 my Str $p = prompt-text(:cwd('C:/Users/Admin/rakuish'), :index(3),
