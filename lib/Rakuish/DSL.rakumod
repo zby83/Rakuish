@@ -171,10 +171,14 @@ our sub seek(IO::Path(Str) $root, %spec, Str :$engine = '' --> Rakuish::Result::
     # root≠cwd 时重算 path 为相对会话 cwd（1.27.0 起复刻命令版路径语义；
     # root==cwd 时 path 本就相对 cwd，无需重算）。
     unless ~$p eq ~$cwd {
+        # 1.29.1：单文件 root 时 search() 门面已把 root 转成父目录 + name
+        # 过滤，rg/内置引擎返回的 rel 相对**父目录**；这里必须以 $p.parent
+        # 为基准 add，否则叠成 `test.log/test.log`。
+        my IO::Path $base = $p.f ?? ($p.parent // $p) !! $p;
         @rows = @rows.map(-> %h {
             my Str $rel = (%h<path> // '').Str;
             if $rel.chars {
-                my $abs = $p.add($rel);
+                my $abs = $base.add($rel);
                 my $r2 = try { $abs.relative($cwd).IO };
                 my Str $shown = ($r2.defined && !$r2.is-absolute) ?? $r2.Str !! $abs.Str;
                 my %n = %h;
