@@ -1,5 +1,25 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.29.1 — 2026-12-11
+
+### 新增
+
+- **REPL banner 换字标**：figlet standard 渲染的 `Raku is Shell` 字符画（BOLD-CYAN 主色，5 行），替代原来的 `Rakuish vX.Y.Z` 极简小标；下接版本小字 / 分隔线 / 副标题 / meta 行不变。
+
+### 修复
+
+- **seek 单文件 root 无结果（WSL 用户场景）**：`seek t:TVB test.log`（21 MB 大文件）返回 0 结果，`! rg TVB test.log` 却能搜到。三个叠加根因：
+  - `rg-find` 的 stderr tap 用 `quit => -> { }`（0 参块），rg 启动失败时 quit 回调收到异常参数 → 异步线程抛「Too many positionals passed」直接崩；
+  - DSL `seek('test.log', %(...))` 把文件直接当 root 传给 rg-find / walk-files，两者只认目录 → 0 结果（命令层 `!cmd-seek` 会转父目录+name，DSL 缺）→ `search()` 门面统一处理单文件（转父目录 + 隐式 name 过滤）；
+  - 单文件 root 时 `max-bytes` 未抬升 → 21 MB test.log 被 `rg --max-filesize 1MiB` 静默跳过（`! rg` 显式文件参数绕过限制）→ 门面与命令层单文件分支都把 max-bytes 抬到文件大小。
+- **seek DSL 单文件路径叠字**：root 转父目录后，DSL 用 `$p.add($rel)` 把路径叠成 `test.log/test.log` → 改用 `$p.parent` 做基准。
+- **内置引擎 CRLF 行起始**：`indices("\n")` 在 NFG 下把 `\r\n` 组合成单个 grapheme，CRLF 文件（Windows 常见）漏掉行分隔 → 命中全归第 1 行；改用 `match(/\n/, :g)` 找行起始。
+
+### 影响
+
+- `seek` 单文件 / 大文件搜索在 Windows + WSL 双端恢复正常；rg 与内置引擎同口径。
+- banner 颜色行为不变：仅 TTY 且未设置 NO_COLOR 时上色，管道/脚本纯文本。
+
 ## 1.29.0 — 2026-12-11
 
 ### 新增
