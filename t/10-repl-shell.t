@@ -640,7 +640,9 @@ if $*DISTRO.is-win {
         # PATH 上有同名真 exe：断言「不插手」这条设计本身 —— spawn 的就是 dir
         is $d.value<exe>.Str.lc, 'dir', 'PATH 上有 dir.exe 时不插 cmd 回落（真 exe 优先）';
         diag "PATH 上有 dir.exe —— 本机测不到 cmd 回落，这里改断「真 exe 优先」";
-        is $d.value<argv>.List.elems, 2, "真 dir.exe 收到原样 argv(2 项：dir /b)";
+        # argv 语义是「参数数组」不含 exe（Sys::Proc 的 spawn 只记 @args）：
+        # `/b` 被原样交给真 dir.exe 就是 1 项。exe 字段已断言是 dir。
+        is $d.value<argv>.List.elems, 1, "真 dir.exe 收到原样参数（/b 不被 cmd 重写）";
     }
     nok $s.eval-line('! definitely-not-cmd-builtin').ok,
         '非白名单命令仍按原样失败（不扩张成任意 shell）';

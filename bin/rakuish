@@ -19,7 +19,7 @@ use lib $?FILE.IO.parent.parent.add('lib');
 # `--version` 只读 META6.json，不必加载 CLI（0.106.1：1.2s → ~0.3s）。
 if @*ARGS.elems && (@*ARGS[0] eq '--version' || @*ARGS[0] eq '-V') {
     my $meta = $?FILE.IO.parent.parent.add('META6.json');
-    my Str $v = '1.29.1';
+    my Str $v = '1.30.0';
     if $meta.e {
         my $t = try { $meta.slurp };
         $v = $0.Str
@@ -34,6 +34,13 @@ if @*ARGS.elems && @*ARGS[0] eq '--features' {
     require Rakuish::Feature;
     say Rakuish::Feature::feature-report();
     exit 0;
+}
+
+# 1.30.0：MCP stdio 服务器在 require CLI 之前分流 —— 与脚本模式同样的理由，
+# REPL / -e 不必装载 MCP 模块；stdio 上不能有任何多余的打印。
+if @*ARGS.elems && @*ARGS[0] eq 'mcp' {
+    require Rakuish::MCP;
+    exit(Rakuish::MCP::serve());
 }
 
 # 1.3.0：脚本模式在 require CLI **之前**分流。普通脚本不需要 Session /

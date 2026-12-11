@@ -65,7 +65,7 @@ sub arm-linger-guard(--> Nil) {
     Nil
 }
 
-my constant FALLBACK_VERSION = '1.29.1';   # 与 META6.json 同步（t/51 守护）
+my constant FALLBACK_VERSION = '1.30.0';   # 与 META6.json 同步（t/51 守护）
 
 # 0.80.0：**默认开启**的统一审计。落盘路径按
 #   RAKUISH_AUDIT 环境变量 → $*HOME/.rakuish/audit.jsonl → 纯内存（都不可用时）
@@ -421,6 +421,13 @@ if @a.elems {
             # 1.3.0：`rakuish run <脚本> [参数...]`，`-r` 是别名。bin/rakuish
             # 已拦截这条路径（不装载 CLI）；这里保留同义分支，供进程内直接调 CLI.run。
             run-script(@a.skip(1).List);
+        }
+        when 'mcp' {
+            # 1.30.0：本地 MCP（Model Context Protocol）stdio 服务器。
+            # 与 REPL / -e 同一信任域（本地全权限，ADR-0019）；审计 origin=x-mcp。
+            # 懒加载：REPL / -e / --version 不必装载 MCP 模块。
+            require Rakuish::MCP;
+            exit(Rakuish::MCP::serve());
         }
         default {
             if @a[0].starts-with('-') {

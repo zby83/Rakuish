@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**1.29.1**（API v3）
+适用版本：**1.30.0**（API v3）
 
 本文是使用手册；按场景查具体写法见 [`COOKBOOK.md`](COOKBOOK.md)（每个配方都是
 「场景 → 代码 → 关键点 / 坑」），规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
@@ -72,6 +72,7 @@ Windows 上若 `rakuish.exe` / precomp 文件被残留 `raku` 进程占用，先
 | `rakuish script.raku a b` | 等价简写（裸脚本也走 run 模式） |
 | `rakuish --help` | 启动参数帮助 |
 | `rakuish --version` | 版本 |
+| `rakuish mcp` | **MCP stdio 服务器**（1.30.0）：本地 MCP（Model Context Protocol）接入口，供本机 MCP 客户端（Claude Desktop / 其它 Agent）以 JSON-RPC 2.0 驱动 Rakuish 会话；与 REPL / `-e` 同一信任域（全权限，无沙箱），审计 origin 记 `x-mcp` |
 | `rakuish-notebook` | notebook 前端的协议入口（一行一 JSON，0.109） |
 
 notebook 协议（0.109 / ADR-0037）：`rakuish-notebook` 不接 ZMQ，只做「一行一条

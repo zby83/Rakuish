@@ -45,3 +45,4 @@ __pycache__/
 *.pyc
 # 本地生成的 HTML 版手册（发布包也不带，见 .distignore）
 docs/MANUAL.html
+tmp-smoke/*.jsonl

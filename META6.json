@@ -1,6 +1,6 @@
 {
   "name": "Rakuish",
-  "version": "1.29.1",
+  "version": "1.30.0",
   "api": "3",
   "raku": ">=2025.12",
   "auth": "zef:skyter10086",
@@ -94,6 +94,7 @@
     "Rakuish::REPL::SqlComplete": "lib/Rakuish/REPL/SqlComplete.rakumod",
     "Rakuish::REPL::Complete": "lib/Rakuish/REPL/Complete.rakumod",
     "Rakuish::REPL::Highlight": "lib/Rakuish/REPL/Highlight.rakumod",
+    "Rakuish::MCP": "lib/Rakuish/MCP.rakumod",
     "Rakuish::REPL::Introspect": "lib/Rakuish/REPL/Introspect.rakumod",
     "Rakuish::CLI": "lib/Rakuish/CLI.rakumod",
     "Rakuish::Kernel": "lib/Rakuish/Kernel.rakumod",

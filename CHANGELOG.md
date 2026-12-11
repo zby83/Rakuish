@@ -1,5 +1,21 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.30.0 — 2026-12-12
+
+### 新增
+
+- **本地 MCP（Model Context Protocol）接入口**（`rakuish mcp` / `Rakuish::MCP`）：JSON-RPC 2.0 stdio 服务器（协议 2025-06-18），供本机 MCP 客户端（Claude Desktop / 其它 Agent）以 `eval` / `repl` / `inspect` / `info` / `history` / `capabilities` / `snapshot` 七个 tool 驱动 Rakuish 会话。定位：0.80 删除 Agent 线之后「本地可信」的窄化重开（ADR-0019 同信任域，全权限、无沙箱/白名单/token）；全部走 `Kernel.execute`（V-182），审计 origin 记 `x-mcp`。
+- bin 入口在 require CLI **之前**分流 `mcp`（与脚本模式同理由，stdio 上不能有多余打印）；CLI 同义分支供进程内调用。
+
+### 修复
+
+- `t/10` 的 `! dir /b` 断言适配 PATH 有真 `dir.exe` 的环境：`value<argv>` 语义是参数数组（不含 exe），真 exe 分支断言从「2 项」改为「参数 /b 原样 1 项」（此前该分支从未被 PATH 真 exe 的机器触发过，断言写错）。
+
+### 影响
+
+- MCP 服务器与 REPL / `-e` 同一信任域：不做沙箱、白名单、token；调用方是本机用户自己启动的 MCP 客户端。
+- `rakuish mcp` 是独立进程（不装载 REPL / Kernel 前端），stdin/stdout 每行一个 JSON-RPC 消息（LF 帧尾）。
+
 ## 1.29.1 — 2026-12-11
 
 ### 新增
