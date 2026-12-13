@@ -184,9 +184,14 @@ is %r9<frames>[2]<result><content>[0]<text>, '49',
     'prompt 后下一条请求仍响应（🔴-2）';
 
 # 🔴-3（exec 硬规则）：!cmd 的 stderr-only 输出是 stderr 文本，不是审计 Hash。
+# 平台分派：Windows 用 cmd、POSIX 用 sh —— 命令只是载体，断言的是
+# 「stderr 文本被带回客户端、不泄漏审计 Hash」这条行为本身。
+my $exec-stderr-only = $*DISTRO.is-win
+    ?? '!cmd /c "echo ONLY-STDERR 1>&2 & exit 0"'
+    !! '!sh -c "echo ONLY-STDERR 1>&2"';
 my %r10 = run-server([
     req('initialize'),
-    tool-req('eval', %(code => '!cmd /c "echo ONLY-STDERR 1>&2 & exit 0"')),
+    tool-req('eval', %(code => $exec-stderr-only)),
 ]);
 my $t10 = %r10<frames>[1]<result><content>[0]<text>;
 ok $t10 ~~ /'ONLY-STDERR'/, '!cmd stderr 带回客户端（🔴-3）';
