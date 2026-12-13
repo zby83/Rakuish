@@ -41,7 +41,8 @@ sub run-server(@lines --> Hash) {
     my $fh-err = $tmp-err.open(:w);
     my %env = %*ENV;
     %env<RAKUISH_AUDIT> = $tmp-err.Str;   # 审计写 tmp，不碰用户目录
-    %env<RAKUISH_NO_RC> = '1';
+    # 注意：MCP 会话**从不加载** .rakuishrc（与 -e 一致，审查确认有意行为），
+    # 这里不需要 RAKUISH_NO_RC（它是装饰性的，会误导读者）。
     my $p = run($*EXECUTABLE, '-I', $root.add('lib').Str,
                 $root.add('bin/rakuish').Str, 'mcp',
                 :in($fh-in), :out($fh-out), :err($fh-err), :env(%env));
@@ -100,7 +101,10 @@ my %r4 = run-server([
 ]);
 is %r4<frames>[0]<error><code>, -32700, '坏 JSON → -32700';
 # 坏行后服务器**不死**：下一帧仍被正常处理。
-is %r4<frames>[1]<id>, 3, '坏 JSON 之后服务器继续服务';
+# （审查 2026-12-12 🟡-7：原断言只看 id —— 错误帧同样带 id，区分不出
+# 「正常 result」还是「错误 error」。改成双重断言钉死是 result 帧。）
+ok %r4<frames>[1]<result>:exists, '坏 JSON 之后服务器继续服务（result 帧）';
+ok !(%r4<frames>[1]<error>:exists), '…且不是错误帧混充';
 
 # 未 initialize 直接 tools/list：MCP 语义错误（-32002）。
 my %r5 = run-server([
@@ -125,5 +129,92 @@ is %r6<frames>[2]<result><content>[0]<text>, '43', '跨调用持久：$v+1 = 43'
 ok %r6<frames>[3]<result><isError>, 'die → isError=True';
 ok %r6<frames>[3]<result><content>[0]<text> ~~ /'boom'/, '错误文本带异常信息';
 is %r6<rc>, 0, 'EOF 正常退出 rc=0';
+
+# ── ④ 审查回归（REVIEW-MCP-2026-12-12：🔴-1/2/3 + 🟡-4/5 + 💭）─────────
+# 请求行用 to-json 生成：code 里的引号 / 反斜杠交给 JSON::Fast，不手拼嵌套。
+
+my Int $call-seq = 0;
+sub req(Str $method, *%params) {
+    to-json(%( jsonrpc => '2.0', id => ++$call-seq, method => $method,
+               params => %params ), :!pretty)
+}
+sub tool-req(Str $name, %args) { req('tools/call', name => $name, arguments => %args) }
+
+# 🔴-3：say 的输出必须回到客户端，不许渲染 value(True)。
+my %r7 = run-server([
+    req('initialize'),
+    tool-req('eval', %(code => 'say 1')),
+]);
+my $t7 = %r7<frames>[1]<result><content>[0]<text>;
+ok $t7 ~~ /'1'/,     'say 1 带回打印输出';
+ok $t7 !~~ /'True'/, 'say 1 不渲染 value（🔴-3）';
+
+# 🔴-1：repl 只渲染上一格，绝不重跑（write 副作用只落一次盘）。
+my Int $nw = ++$seq;
+my $tmp-w = $*TMPDIR.IO.add("mcp-t120-write-$nw.txt").absolute.subst(:g, '\\', '/');
+my %r8 = run-server([
+    req('initialize'),
+    tool-req('eval', %(code => 'write(\'' ~ $tmp-w ~ '\',\'probe\n\',:line(1))')),
+    tool-req('repl', %()),
+    tool-req('eval', %(code => 'read(\'' ~ $tmp-w ~ '\')')),
+    tool-req('history', %()),
+]);
+ok %r8<frames>[1]<result><content>[0]<text> ~~ /^'wrote '/, 'write 给 wrote 摘要（🔴-3）';
+ok %r8<frames>[2]<result><content>[0]<text> ~~ /^'wrote '/, 'repl 渲染上一格';
+is %r8<frames>[3]<result><content>[0]<text>, 'probe\n',
+    'repl 后文件仍是单行（无二次副作用，🔴-1）';
+ok %r8<frames>[4]<result><content>[0]<text> !~~ /'3:'/,
+    'repl 不增加 history 条目（🔴-1）';
+ok %r8<frames>[4]<result><content>[0]<text> ~~ /'1: write'/,
+    'history 编号递增 1（🟡-4）';
+ok %r8<frames>[4]<result><content>[0]<text> ~~ /'2: read'/,
+    'history 编号递增 2（🟡-4）';
+try { $tmp-w.IO.unlink };
+
+# 🔴-2：prompt 明确报错（不读协议流），下一条请求仍正常响应。
+my %r9 = run-server([
+    req('initialize'),
+    tool-req('eval', %(code => 'prompt("q?")')),
+    tool-req('eval', %(code => '7*7')),
+]);
+ok %r9<frames>[1]<result><isError>, 'prompt 失败（MCP 无 stdin，🔴-2）';
+ok %r9<frames>[1]<result><content>[0]<text> ~~ /'没有 stdin'/,
+    'prompt 错误说明无 stdin';
+is %r9<frames>[2]<result><content>[0]<text>, '49',
+    'prompt 后下一条请求仍响应（🔴-2）';
+
+# 🔴-3（exec 硬规则）：!cmd 的 stderr-only 输出是 stderr 文本，不是审计 Hash。
+my %r10 = run-server([
+    req('initialize'),
+    tool-req('eval', %(code => '!cmd /c "echo ONLY-STDERR 1>&2 & exit 0"')),
+]);
+my $t10 = %r10<frames>[1]<result><content>[0]<text>;
+ok $t10 ~~ /'ONLY-STDERR'/, '!cmd stderr 带回客户端（🔴-3）';
+ok $t10 !~~ /'argv='/ ,   '!cmd 不泄漏审计 Hash（🔴-3）';
+
+# 🟡-5：id:null 的请求必须回帧（id 键存在、值为 null）。
+my %r11 = run-server([
+    req('initialize'),
+    '{"jsonrpc":"2.0","id":null,"method":"ping"}',
+]);
+ok %r11<frames>.elems == 2, 'id:null ping 有响应帧（🟡-5）';
+ok %r11<frames>[1]<id>:exists, 'id:null 响应帧带 id 键';
+ok !(%r11<frames>[1]<id>.defined), 'id 值为 null（JSON null → 未定义值）';
+ok %r11<frames>[1]<result>:exists, 'id:null 响应是 result 不是 error';
+
+# 🟡-5：批量数组帧 / 缺 method → -32600；logging/setLevel 回成功。
+my %r12 = run-server([
+    req('initialize'),
+    '[{"jsonrpc":"2.0","id":2,"method":"ping"}]',
+    '{"jsonrpc":"2.0","id":9,"params":{}}',
+    '{"jsonrpc":"2.0","id":10,"method":"logging/setLevel","params":{"level":"error"}}',
+]);
+is %r12<frames>[1]<error><code>, -32600, '批量数组帧 → -32600（🟡-5）';
+is %r12<frames>[2]<error><code>, -32600, '缺 method → -32600（🟡-5）';
+ok %r12<frames>[3]<result>:exists, 'logging/setLevel 回成功（🟡-5）';
+
+# 💭：SERVER-VERSION 与 META6 双写，这里钉住一致性（审查 💭 表）。
+my %meta = from-json($root.add('META6.json').slurp);
+is Rakuish::MCP::SERVER-VERSION, %meta<version>, 'MCP SERVER-VERSION 与 META6 一致';
 
 done-testing;
