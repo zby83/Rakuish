@@ -25,6 +25,16 @@ if $pty-ok && %*ENV<CI> && !%*ENV<RAKUISH_PTY_STRICT> {
     done-testing;
     exit 0;
 }
+# 容器 / ssh（无 -t）没有控制终端：tty-exec 的 /dev/tty 接管在容器里拿不到
+# （实测 root 容器：REPL 交互正常，tty-exec 子进程拿不到 TTY → nested_ready=0）。
+# 真 PTY 契约只在宿主有 ctty 的交互环境跑；RAKUISH_PTY_STRICT=1 强制。
+my Bool $ctty = so try { my $fh = open('/dev/tty', :r); $fh.close; True };
+if $pty-ok && !$ctty && !%*ENV<RAKUISH_PTY_STRICT> {
+    plan 1;
+    skip '无控制终端（容器 / ssh 无 -t）：tty-exec 需要 /dev/tty，跳过真 PTY 断言', 1;
+    done-testing;
+    exit 0;
+}
 my Str $py = '';
 if $pty-ok {
     my $probe = try {

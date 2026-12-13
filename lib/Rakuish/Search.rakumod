@@ -1123,7 +1123,11 @@ multi sub search(IO::Path $root, %spec, Str :$engine = '' --> List) is export {
     # 后端不可用 / 不支持这组过滤条件 / 运行失败：静默回落内置引擎
     # （与 1.24.x 的 rg 口径一致；--engine flag 已砍掉，内部自动降级）。
     my @rows = %s<text>.chars ?? find-text($r, %s) !! find-files($r, %s);
-    normalize-rows(@rows, detect-engine());
+    # 1.30.1：回落时 engine 字段标 `builtin`，不标 detect-engine()。
+    # 原写法在装有 rak / rg 的环境会把「实际跑内置」标成 rak/rg —— engine
+    # 字段撒谎（t/119 在 WSL 实测：装了 rak 后 detect-engine()=rak，回落
+    # 行 engine='rak'）。builtin 是这段代码真正执行的内置 find-*。
+    normalize-rows(@rows, 'builtin');
 }
 
 # 统一字段装配：门面层是唯一出口，保证所有后端 / 所有查询模式
