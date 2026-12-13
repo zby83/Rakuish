@@ -1,6 +1,6 @@
 unit module Rakuish::MCP;
 
-# Rakuish::MCP —— 本地 MCP（Model Context Protocol）接入口（1.30.0）。
+# Rakuish::MCP —— 本地 MCP（Model Context Protocol）接入口（1.30.1）。
 #
 # 定位（ADR-0019 §5 恢复路径的窄化重开）：Rakuish 曾在 0.80 有一条 Agent 线
 # （JSONL / TCP / 结构化 op），因「为了不可信输入付出的成本盖过能力」整体删除。
@@ -43,7 +43,7 @@ use Rakuish::REPL::Session;
 use Rakuish::Audit;
 
 our constant PROTOCOL-VERSION = '2025-06-18';
-our constant SERVER-VERSION   = '1.30.0';
+our constant SERVER-VERSION   = '1.30.1';
 
 # ── 工具清单 ────────────────────────────────────────────────────────
 # 只列真的能调的（Kernel capabilities 同一条纪律）。inputSchema 是
