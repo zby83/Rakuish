@@ -1,34 +1,19 @@
 # raku-pm dist/publish 的打包排除清单。
 # 注意：dist 是【按目录扫描】，不读 .gitignore —— 被 git 忽略的本地文件照样会被打进发布包。
 # 每行一条相对路径；目录条目自动覆盖整棵子树；不支持通配符。
+# 以 . 开头的隐藏项（.git / .precomp / .trae / .gitignore …）由 raku-pm 自动排除，不必列。
 
 # ls -r 等压力测试留下的临时目录树（数千文件，未被 git 跟踪）。
 # 不排除时 tar 的命令行参数约 140KB，超过 Windows CreateProcess 的 32767 字节上限，
 # Raku run() 返回 -16，会被误报成「tar 命令未找到」。
 tmp/
 
-# 临时探针脚本（.gitignore 里的 _probe_* 同理）
-
-# 0.163.0（正式发布前清理）：这些是本地脚手架 / 生成物，不该进发布包。
-# dist 按目录扫描、不读 .gitignore，所以必须逐条列出（不支持通配符）。
-patch-archive
-diff_cases15.txt
-giff-review.md
-giff-0.26-summary.md
-probe_daily.sh
-probe_detail.sh
-docs/MANUAL.html
+# smoke 脚本的 jsonl 输出（未跟踪，但 dist 照样会扫进来）
+tmp-smoke/
 
 # 数据 / chart 命令的输出目录与本地助手工作目录（1.25.2）。
 # dist 按目录扫描、不读 .gitignore，不列出来就会把业务数据打进发布包。
 output/
-.trae/
-# 仓库根目录里他人的临时补丁 / 探针（未跟踪，dist 仍会扫进来）
-patch_c1.py
-patch_c2.py
-probe_bash_u.sh
-probe_c2.sh
-probe_nounset.sh
-probe_zsh.sh
-release-plan.md
-ci
+
+# 本地生成的 HTML 版手册（发布包不带，.gitignore 里也有一条）
+docs/MANUAL.html
