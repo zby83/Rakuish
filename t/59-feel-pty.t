@@ -24,6 +24,16 @@ if $pty-ok && %*ENV<CI> && !%*ENV<RAKUISH_PTY_STRICT> {
     done-testing;
     exit 0;
 }
+# 容器 / ssh（无 -t）没有控制终端：行编辑器的终端判定与灰字建议在无 ctty
+# 的容器里不可靠（实测 root 容器失败）。真 PTY 契约只在宿主有 ctty 的
+# 交互环境跑；RAKUISH_PTY_STRICT=1 强制。
+my Bool $ctty = so try { my $fh = open('/dev/tty', :r); $fh.close; True };
+if $pty-ok && !$ctty && !%*ENV<RAKUISH_PTY_STRICT> {
+    plan 1;
+    skip '无控制终端（容器 / ssh 无 -t）：行编辑器终端判定不可靠，跳过真 PTY 断言', 1;
+    done-testing;
+    exit 0;
+}
 my Str $py = '';
 if $pty-ok {
     my $probe = try {
