@@ -143,12 +143,13 @@ if $pty-ok && $py eq 'ok' {
         probe = {}
         ready = wait_for('\u276f', 40)
         probe['ready'] = 1 if ready else 0
-        # 1.30.2：环境可用性 gate —— 首格求值必须在 15 秒内出 Out[1]。
-        # 云主机（每格求值 20-40s）判定不可用，Raku 侧跳过 tail -f 契约。
+        # 1.30.2：环境可用性 gate —— 首格求值必须在 5 秒内出 Out[1]。
+        # 正常机器（本机 WSL / 桌面）首格 <1-2s；云主机每格 10-40s 且时快
+        # 时慢，判定不可用，Raku 侧跳过 tail -f 契约。
         probe['first-eval'] = 0
         if ready:
             send('my $x = 42\r', 0.8)
-            probe['first-eval'] = 1 if wait_for('Out[1] = 42', 15) else 0
+            probe['first-eval'] = 1 if wait_for('Out[1] = 42', 5) else 0
         if ready and probe['first-eval']:
             # 前置：记录引擎 pid（慢机器 marker 轮询，等到为止）
             send('my $p = $*PID\r', 0.8)

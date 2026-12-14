@@ -172,13 +172,14 @@ if $pty-ok && $py eq 'ok' {
 
         ready = wait_for('\u276f', 30) or dsr_count >= 2
         probe['ready'] = 1 if ready else 0
-        # 1.30.2：环境可用性 gate —— 首格求值在 15 秒内出 Out[1] = 2
-        # （云主机每格 20-40s 判定不可用，Raku 侧跳过中断归属契约）。
+        # 1.30.2：环境可用性 gate —— 首格求值必须在 5 秒内出 Out[1] = 2。
+        # 正常机器（本机 WSL / 桌面）首格 <1-2s；云主机每格 10-40s 且时快时
+        # 慢，判定不可用，Raku 侧跳过中断归属契约。
         probe['first_eval'] = 0
         if ready:
             before = prompts()
             send('1 + 1\r', 0.7)
-            wait_new_prompt(before, 15)
+            wait_new_prompt(before, 5)
             probe['first_eval'] = 1 if b'Out[1] = 2' in clean() else 0
         if ready and probe['first_eval']:
             cmd = '! --tty %s %s\n' % (raku, child_rel)

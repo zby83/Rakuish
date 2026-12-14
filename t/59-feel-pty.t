@@ -145,15 +145,16 @@ if $pty-ok && $py eq 'ok' {
         probe = {}
         ready = wait_for('❯', 40)
         probe['ready'] = 1 if ready else 0
-        # 1.30.2：环境可用性 gate —— 首格求值（say）20 秒内出输出行
-        # （云主机每格 20-40s 判定不可用，Raku 侧跳过手感契约）。
+        # 1.30.2：环境可用性 gate —— 首格求值（say）必须在 5 秒内出输出行。
+        # 正常机器（本机 WSL / 桌面）首格 <1-2s；云主机每格 10-40s 且时快
+        # 时慢，判定不可用，Raku 侧跳过手感契约。
         probe['first_eval'] = 0
         if ready:
             # 前置：进历史（say 可重复求值，无 my 重声明问题）。
             # 等回显出现后再静置 2.5s，让首格的输出行全部落进 raw，
             # 免得它的 feel-ok-77\r\n 漏进后面的 accept 探针窗口。
             send('say "feel-ok-77"\r', 1.0)
-            probe['first_eval'] = 1 if wait_for('feel-ok-77', 20) else 0
+            probe['first_eval'] = 1 if wait_for('feel-ok-77', 5) else 0
             if probe['first_eval']:
                 pump(2.5)
         if ready and probe['first_eval']:
