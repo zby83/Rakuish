@@ -4,7 +4,7 @@ use lib 'lib';
 use Rakuish::MCP;
 
 # ════════════════════════════════════════════════════════════════════
-# t/120 — MCP stdio 服务器（1.30.1）
+# t/120 — MCP stdio 服务器（1.30.2）
 #
 # 钉住四件事：
 #   ① 工具清单形状：name / description / inputSchema 齐全，eval 必在

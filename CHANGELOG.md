@@ -1,5 +1,17 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.30.2 — 2026-12-14
+
+### 修复
+
+- **`search()` 门面回落标 engine 撒谎**：后端不可用 / 不支持过滤条件时，回落行原用 `detect-engine()` 标注 engine 字段 —— 装有 rak / rg 的环境会把「实际跑内置 find-*」标成 `engine=rak` / `engine=rg`（WSL 云主机实测 t/119 失败）。改为回落时标 `builtin`（诚实标注实际执行引擎）。
+- **真 PTY 契约测试容器兼容**（t/30 / t/56 / t/59）：容器 / ssh（无 `-t`）没有控制终端（`/dev/tty` 打不开），tty-exec 的终端接管与行编辑器的终端判定不可靠（云主机实测失败）。三份 PTY 交互测试统一加「无控制终端」守卫：宿主有 `/dev/tty` 才跑真 PTY 断言，`RAKUISH_PTY_STRICT=1` 强制。
+- **t/120 平台分派**：`!cmd` stderr 回归用例在 POSIX 用 `!sh -c`（原 `!cmd /c` 是 Windows 语法，Linux 没有 cmd 命令）。
+
+### 影响
+
+- 零行为变化：search 回落行的 engine 字段值更诚实（此前在装有 rak/rg 的环境标错），PTY 契约测试在无控制终端环境从「失败」变「跳过」。
+
 ## 1.30.1 — 2026-12-13
 
 ### 修复
