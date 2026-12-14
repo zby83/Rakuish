@@ -145,10 +145,13 @@ if $pty-ok && $py eq 'ok' {
         probe['ready'] = 1 if ready else 0
         if ready:
             # 前置：my 变量 + 记录引擎 pid
+            # 1.30.2：固定短等待（pump 1s）在慢机器（云主机每格求值 20-40s）
+            # 上匹配不到 Out —— 改成 marker 轮询，等到为止（快机器秒过）。
             send('my $x = 42\r', 0.8)
-            wait_for('Out[1] = 42')
+            wait_for('Out[1] = 42', 45)
             send('my $p = $*PID\r', 0.8)
-            pump(1.0)
+            wait_for(rb'Out\[2\] = ', 45)
+            pump(0.3)
             m = re.search(rb'Out\[2\] = (\d+)', clean())
             engine_pid = int(m.group(1)) if m else 0
             probe['pid-captured'] = 1 if engine_pid else 0
@@ -173,8 +176,14 @@ if $pty-ok && $py eq 'ok' {
             cmark = len(clean())
             send('$x\r', 1.2)
             probe['x-alive'] = 1 if re.search(rb'Out\[\d+\] = 42', clean()[cmark:]) else 0
+            # 1.30.2：同上，固定等待在慢机器上匹配不到，轮询到出现为止。
             cmark = len(clean())
-            send('$p == $*PID\r', 1.2)
+            send('$p == $*PID\r', 0.8)
+            end = time.time() + 45
+            while time.time() < end:
+                pump(0.2)
+                if re.search(rb'Out\[\d+\] = (Bool::)?True', clean()[cmark:]):
+                    break
             probe['same-engine'] = 1 if re.search(rb'Out\[\d+\] = (Bool::)?True', clean()[cmark:]) else 0
 
             # ④ head -f 拒绝
