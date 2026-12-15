@@ -1,6 +1,6 @@
 # Session 组合式重构设计（草案）
 
-> 状态：**已实施第一步（Parse 拆独立模块）**，草案 v2（2026-12-15）。
+> 状态：**已实施第一、二步（Parse / Render 拆独立模块）**，草案 v3（2026-12-15）。
 > 关联：本设计将修订 ADR-0071（Session 拆分冻结）与 SPEC §3.91。
 > 背景动因：`lib/Rakuish/REPL/Session.rakumod` 2,657 行，一个对象同时承担
 > 会话状态 / 求值 / 输入解析 / 命令分流 / 渲染五个角色，属"长臂管辖"。
@@ -162,6 +162,30 @@ Diagnostics role，须随迁或注入）。`!emit-chunk` **留 Session**（t/90 
   等 60+ 套件全绿；运行验证（跨格求值 / 声明重放 / set / 历史替换 / `!` 命令）通过；
 - 待办（后续步骤做）：SPEC §3.91 表格与冻结章节更新、ADR-0071 追加裁决记录、
   新增 Parse 模块自身的大小守卫（§9 未决问题 3）。
+
+### 第二步（2026-12-15）：Render 拆独立模块 ✅
+
+- 新文件 `lib/Rakuish/REPL/Render.rakumod`（23 方法 + 5 常量，505 行）：渲染主方法
+  （render / render-prompt / 4 个 !render-* / !color-on / 各 setter）从 Session 搬入；
+  值渲染辅助（fmt / render-table-value / render-path-list / render-bytes / table-text /
+  render-wide-table / fits-width / col-cap / fit-cap）从 Diagnostics 搬入；
+- Session：2,010 → 1,806 行（-204）。删除渲染方法族与 want-display/@!displays/
+  $!render-source 状态；`use Rakuish::REPL::Render` + `has $.render`（注入 session）；
+  10 个委托方法保留公开 API（C2）；`!finish` 写 `$!render.render-source`；
+  set-stream-out / set-code-stream / !emit-chunk 留 Session；
+- Diagnostics：813 → 545 行（-268）。渲染辅助与常量（FRAME-*/MIN-COL-WIDTH/
+  MIN-READABLE-CAP/MAX-RENDER-CHARS/BUF-PREVIEW）迁出；剩余 1 处 `self!color-on`
+  改 `$.render.color-on`（其余调用随方法迁走）；
+- 守卫测试：t/95（render 断言改"在 Render 模块 + Session 委托"）、t/90/91/89
+  （行数下界 1,900 → 1,700）；META6 provides 登记 Render；
+- 验证：t/05/08/09/10/18/19/33/34/37/42/45/51/52/64/73/80/82/85/87/88/89/90/91/
+  92/94/95/100/112/113/119/120 等 30+ 套件全绿；运行验证（render/set-color/
+  set-tty/set-size/prompt/display/who 命令链）通过；
+- 经验：单行方法（`{ ... }` 整行）的 span 定位要单独处理；`&!prompt()` 迁组件后
+  必须写成 `$!session.prompt.()`（方法调用 vs Callable 调用语义不同）；
+  Diagnostics 常量分散（MAX-RENDER-CHARS 在 706 行、BUF-PREVIEW 在 735 行），
+  分段提取避免吞入方法；
+- 待办：SPEC §3.91 / ADR-0071 更新、Render 模块守卫（§9 未决问题 3）。
 
 ## 7. 守卫测试与文档改造（每步同步）
 

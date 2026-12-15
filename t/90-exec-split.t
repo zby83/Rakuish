@@ -82,8 +82,8 @@ my Int $sess-lines = $sess-text.lines.elems;
 # 这里漏了（Session 实际 2,657 已越 2,650），1.31.4 一并抬到与 t/95 同数。
 cmp-ok $sess-lines, '<', 2680,
        "Session 行数 {$sess-lines} 低于 2,680（不再把 `!` 分发长回来）";
-cmp-ok $sess-lines, '>', 1900,
-       "Session 行数 {$sess-lines} 仍大于 1,900（防空跑：文件没被截断）";
+cmp-ok $sess-lines, '>', 1700,
+       "Session 行数 {$sess-lines} 仍大于 1,700（防空跑：文件没被截断）";
 
 # ── META6 provides：新增文件必须登记（t/51 也会查，这里显式钉住）─────
 my Str $meta = 'META6.json'.IO.slurp;

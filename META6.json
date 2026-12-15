@@ -78,6 +78,7 @@
     "Rakuish::REPL::Output": "lib/Rakuish/REPL/Output.rakumod",
     "Rakuish::REPL::Parse": "lib/Rakuish/REPL/Parse.rakumod",
     "Rakuish::REPL::Plugins": "lib/Rakuish/REPL/Plugins.rakumod",
+    "Rakuish::REPL::Render": "lib/Rakuish/REPL/Render.rakumod",
     "Rakuish::REPL::Session": "lib/Rakuish/REPL/Session.rakumod",
     "Rakuish::REPL::Session::Commands": "lib/Rakuish/REPL/Session/Commands.rakumod",
     "Rakuish::REPL::Session::Config": "lib/Rakuish/REPL/Session/Config.rakumod",

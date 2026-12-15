@@ -39,7 +39,7 @@ my Int $sess-lines = $sess-text.lines.elems;
 # 且 1.31.1 那笔还没抬线，两笔一起抬到 2,680（探针 +8、延迟加载 +10，共 +18）。
 # 下界 = 没有把求值核心也搬走（否则下面几条会先红，这里是双保险）。
 cmp-ok $sess-lines, '<', 2_680, "Session 行数 {$sess-lines} 在冻结线以内（< 2,680）";
-cmp-ok $sess-lines, '>', 1_900, "Session 行数 {$sess-lines} 没有空壳化（> 1,900）";
+cmp-ok $sess-lines, '>', 1_700, "Session 行数 {$sess-lines} 没有空壳化（> 1,700）";
 
 # ── 十二个 role，不多不少 ─────────────────────────────────────────
 my @role-files = $role-dir.dir.grep({ .extension eq 'rakumod' }).sort(*.basename);
@@ -91,8 +91,12 @@ for <pure-decl scan-cell error-loc> -> $m {
     is @in-roles, 0, "解析层 !{$m} 不在任何 role 里";
 }
 
-# 渲染段同理：它是被依赖方（朝外 13 个属性里 6 个私有），搬走只会把依赖倒过来。
-ok $sess-text.contains('method render('), 'render 留在 Session';
+# 渲染段同理：0.2xx.0 组合式重构第二步随渲染层搬进 Render.rakumod
+# （docs/design-session-composition.md §4.2），门面只留委托方法。
+my IO::Path $render-file = $lib.add('Render.rakumod');
+ok $render-file.e, 'Render.rakumod 在';
+ok $render-file.slurp.contains('method render('), 'render 在 Render 模块';
+ok $sess-text.contains('$!render.render($r)'), 'Session 的 render 是委托（逻辑在 Render）';
 is @role-texts.grep({ .contains('method render(') }).elems, 0, 'render 不在任何 role 里';
 
 # ── 接缝规则：role 不许读会话的私有状态、必须自带 use ──────────────

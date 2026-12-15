@@ -90,7 +90,7 @@ ok $sess-text.contains(q{'set' \s+ <[-+]> 'o'}),
    'set 家族仍留在 !eval-line-body（解析型，不进表）';
 # ── 6. 规模与历史上的 if 链 ────────────────────────────────────────
 my Int $sess-lines = $sess-text.lines.elems;
-ok $sess-lines > 1900, "Session 行数 {$sess-lines} 仍大于 1,900（防空跑）";
+ok $sess-lines > 1700, "Session 行数 {$sess-lines} 仍大于 1,700（防空跑）";
 # 0.156.0：混合格声明那三个辅助方法（!top-statements / !decls-in-cell /
 # !put-decl）加进来 +70 行上下，上界从 2,400 放到 2,500。命令表本身没有变长，
 # 这条断言的意图是「if 链没有偷偷回来」，不是「文件不许涨行」。

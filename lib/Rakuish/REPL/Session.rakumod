@@ -12,6 +12,7 @@ use Rakuish::REPL::Session::Search;      # 1.24.0：seek 精确搜索（ADR-0089
 use Rakuish::REPL::Session::Sync;        # 1.23.0：sync 同步控制面（ADR-0088）
 
 use Rakuish::REPL::Parse;
+use Rakuish::REPL::Render;
 unit class Rakuish::REPL::Session does Rakuish::REPL::Session::Commands
                                   does Rakuish::REPL::Session::Config
                                   does Rakuish::REPL::Session::Diagnostics
@@ -70,6 +71,7 @@ use Rakuish::REPL::Output; # 1.12.0：单格输出捕获上限（T5）
 use JSON::Fast;
 
 # 1.31.2：Py / Script / Plugins / Snapshot / Store 延迟加载（方法内 require + 全限定调用）。
+has Rakuish::REPL::Render $.render = Rakuish::REPL::Render.new(:session(self));
 has Rakuish::REPL::Parse $.parse = Rakuish::REPL::Parse.new;
 has Rakuish::Sys $.sys;
 has CommandRegistry $.commands;
@@ -250,7 +252,7 @@ has @.log-lines is rw;
 #   · 为假（TTY / 管道 / 脚本）：直接写 stdout，立即可见。
 # 收集后必须由 result-frame 取走（take-displays），否则会跨格泄漏。
 has Bool $.want-display is rw = False;
-has @!displays;
+
 
 # ── 求值器内部状态 ───────────────────────────────────────────────────
 has Str $.accum is rw = '';      # 兼容旧字段；不再用于整份重 EVAL
@@ -925,26 +927,6 @@ method !reset-counters(--> Nil) {
     Nil
 }
 
-# ── 可编程 prompt（0.90.0 / ADR-0025）────────────────────────────────
-# 返回值就是用户看到的整个 prompt（含箭头）。函数里 `say` 的内容会被
-# 吞掉：prompt 计算不能污染结果流 / 协议流。任何异常都退回空串，由前端
-# 使用默认样式 —— 一个坏 prompt 不该让 REPL 无法输入。
-method render-prompt(--> Str) {
-    return '' unless &!prompt.defined;
-    my Str $text = '';
-    my Bool $ok = True;
-    {
-        CATCH { default { $ok = False } }
-        my $cap = CapturingOut.new;
-        temp $*OUT = $cap;
-        temp $*ERR = $cap;
-        my $v = &!prompt();
-        $text = $v.defined ?? $v.Str !! '';
-    }
-    return '' unless $ok;
-    # prompt 必须是单行：行编辑器按行计算光标位置。
-    $text.subst(:g, /<[\r\n]>/, ' ');
-}
 
 # 唯一记账点：输入序（history）在这里增长，与格号（index）彻底解耦。
 # 刻意**不**在这里碰 $!index —— 「失败的 Raku 格不占 Out 编号」是既定契约
@@ -955,7 +937,7 @@ method !finish(Str $line, Result $r --> Nil) {
         return;
     }
     my Str $src = $!cell-source;
-    $!render-source = $src;     # render 在 !finish 之后才跑，留副本判「是不是声明格」
+    $!render.render-source = $src;
     $!cell-source = '';
     # 空行、续行中间态（`for ... {` 只敲了一半）都不是「用户提交的一行」。
     return unless $line.trim.chars;
@@ -1262,78 +1244,12 @@ method !eval-line-body(Str $line --> Result) {
 # Rakuish::REPL::Session::Diagnostics（释放行数冻结余量）；本类直接调用
 # role 声明的私有方法（t/76 已验证）。
 
-# help() / registry.names：命令列表给人看，不要显示成 $("...")。
-method !render-command-help(@specs --> Str) {
-    my Int $w = @specs.map(*.name.chars).max // 0;
-    my Bool $c = self!color-on;
-    # padding 按纯文本名字长度算；着色不参与对齐。
-    @specs.sort({ .name }).map({
-        paint(.name, %CLR{'b-cyan'}, $c)
-        ~ (' ' x ($w - .name.chars + 2))
-        ~ paint(.summary, %CLR<dim>, $c)
-    }).join("\n");
-}
 
-# env()：按 shell `env` 的习惯输出 KEY=VALUE，而不是 Raku Hash 的 raku 结构。
-method !render-env-hash(%h --> Str) {
-    my Bool $c = self!color-on;
-    %h.keys.sort({ .Str }).map({
-        paint($_.Str, %CLR<cyan>, $c) ~ '=' ~ %h{$_}.Str
-    }).join("\n");
-}
 
-method !render-stat(Stat $s --> Str) {
-    my Bool $c = self!color-on;
-    # $value 可能是 IO::Path / Int / Bool，统一在这里 stringify —— 原来用
-    # 字符串插值自动转了，包成函数后必须显式做。
-    my sub k(Str $name, $value --> Str) {
-        paint($name, %CLR<dim>, $c) ~ ': ' ~ $value.Str
-    }
-    my @lines;
-    @lines.push(k('path', $s.path.Str.subst(:g, '\\', '/')));
-    @lines.push(k('type', $s.type));
-    @lines.push(k('size', $s.size.Str));
-    @lines.push(k('mode', '0' ~ $s.mode.fmt('%o'))) if $s.mode > 0;
-    # Windows 的 modified 可能是 1969 年假值；不可信就不显示，别给用户看 -0.15。
-    my $y2k = Instant.from-posix(946684800);
-    @lines.push(k('modified', $s.modified.DateTime.Str))
-        if $s.modified.defined && $s.modified >= $y2k;
-    @lines.push(k('readable', $s.readable.Str)
-                ~ '  ' ~ k('writable', $s.writable.Str)
-                ~ '  ' ~ k('executable', $s.executable.Str));
-    @lines.join("\n");
-}
 
-method !render-write(WriteResult $w --> Str) {
-    my Bool $c = self!color-on;
-    my Str $text = paint('wrote', %CLR<green>, $c)
-        ~ " {$w.bytes} bytes to {$w.path.subst(:g, '\\', '/')}";
-    $text ~= ' (backup: ' ~ $w.backup.subst(:g, '\\', '/') ~ ')' if $w.backup.chars;
-    $text ~= ' ' ~ paint('[non-atomic]', %CLR<yellow>, $c) unless $w.atomic;
-    $text;
-}
 
-# 0.74.0 / ADR-0011：入口每格按 config 重算颜色能力后调它。
-# 必须同时同步 Shell —— ls 的长格式 / 普通列表在 Shell 里渲染，
-# 只改 Session 会出现「路径列表彩色、ls -l 无色」的半截状态。
-# 渲染层唯一该问的一句话：开关开着**且**当前 stdout 是终端。
-# 只问 $!color 会漏掉管道：`rakuish -e 'ls' | cat` 的 stdout 不是 TTY，
-# 混进 ANSI 就违反了 SPEC V-116（管道输出只能是求值结果）。
-method !color-on(--> Bool) {
-    return False unless $!color;
-    $!tty;
-}
 
-method set-color(Bool $on --> Nil) {
-    $!color = $on;
-    $!shell.color = $on if $!shell.defined;
-}
 
-# 与 set-color 同理：Shell 也要同步，否则 `clear` 认 TTY、`ls` 认管道。
-method set-tty(Bool $on --> Nil) {
-    $!tty = $on;
-    $!shell.tty = $on if $!shell.defined;
-}
 
 # 0.90.0 / ADR-0024：流式开关由入口决定（stdout 是不是真终端）。
 # 引擎里恒为 False 的 `live-out` 解决不了这个问题：引擎没有终端，但
@@ -1350,21 +1266,8 @@ method set-code-stream(Bool $on --> Nil) {
     Nil
 }
 
-# 0.124.0 / ADR-0048 P1：`display()` 的收集端。
-# `want-display` 由前端每格下发（notebook 为真）；收集的 bundle 必须由
-# `take-displays` 在结果帧里取走，否则会跨格泄漏。
-method set-display(Bool $on --> Nil) { $!want-display = $on; Nil }
 
-method add-display(%bundle --> Nil) {
-    @!displays.push(%bundle);
-    Nil
-}
 
-method take-displays(--> List) {
-    my @d = @!displays.List;
-    @!displays = ();
-    @d.List;
-}
 
 # 把一块输出交给「能看到用户的那一层」：引擎用协议帧，进程内直接打印。
 # 两边都不在（测试 / 管道）时静默丢弃 —— 调用方只有在 stream-out 时才走这里。
@@ -1380,128 +1283,21 @@ method !emit-chunk(Str $ch, Str $text --> Nil) {
     Nil
 }
 
-# 尺寸每格同步一次（和 tty / color 同一趟）：用户 `resize` 之后下一格就生效，
-# 不需要 SIGWINCH 状态机。0 = 未知，保留上一份有效值。
-# 每页行数由终端高度推出（留 2 行给提示符与 "-- more --"）。
-# 独立成方法是为了可测：`height` 若没人读，就只是「被存起来的数字」。
-method pager-page-size(--> Int) {
-    $!height > 2 ?? $!height - 2 !! 20;
-}
+# ── 渲染层委托（0.2xx.0 组合式重构第二步：Rakuish::REPL::Render）────
+# 公开 API 保留在门面，逻辑在 Render 组件；状态经公开访问器读写。
+method render(Result $r --> Str) { $!render.render($r) }
+method render-prompt(--> Str) { $!render.render-prompt }
+method set-color(Bool $on --> Nil) { $!render.set-color($on); Nil }
+method set-tty(Bool $on --> Nil) { $!render.set-tty($on); Nil }
+method set-display(Bool $on --> Nil) { $!render.set-display($on); Nil }
+method add-display(%bundle --> Nil) { $!render.add-display(%bundle); Nil }
+method take-displays(--> List) { $!render.take-displays }
+method pager-page-size(--> Int) { $!render.pager-page-size }
+method set-size(Int :$width = 0, Int :$height = 0 --> Nil) { $!render.set-size(:$width, :$height); Nil }
+method want-display(--> Bool) { $!render.want-display }
 
-method set-size(Int :$width = 0, Int :$height = 0 --> Nil) {
-    $!width  = $width  if $width  > 0;
-    $!height = $height if $height > 0;
-    if $!shell.defined {
-        $!shell.width  = $!width  if $width  > 0;
-        $!shell.height = $!height if $height > 0;
-    }
-}
 
-method render(Result $r --> Str) {
-    my @lines;
-    # 0.90.0 / ADR-0024：流式输出的字节已经实时写过，不能再重放。
-    @lines.push($r.out.chomp) if !$r.streamed && $r.out.chars;
-    # Shell 薄层的 Result 也按普通值展示；exec 的 value 是审计 Hash，不能套。
-    # 0.77.0：op 名单从 Shell 的命令表取，不再在这里另抄一份 —— 抄写版漏过
-    # doc / pushd / popd / dirs / bookmark（它们的 out 已经自带文本，所以之前
-    # 没暴露；但下一次新增命令就会踩）。
-    my List $shell-ops = $!shell.shell-command-names;
-    my Bool $value-op = $r.op eq 'eval' || ($r.op (elem) $shell-ops);
-    my Bool $shell-op = ($r.op (elem) $shell-ops);
-    my Bool $shell-value = $r.op eq 'ls' && $r.out.chars == 0;
-    if $r.ok && $r.value-defined && $value-op && (!$shell-op || $shell-value) {
-        my $v = $r.value;
-        # junction 不能进 fmt / smartmatch：Raku 会把参数逐分支喂给函数体。
-        # 展示用它自己的 `.raku`（`any(1, 2)`），`_` / `Out[n]` 里仍是原对象。
-        $v = $v.raku if $v.WHAT === Junction;
-        if $v ~~ Result {
-            @lines.push($v.display);
-        }
-        elsif $v ~~ Rakuish::Data::Table || $v.^name eq 'Duckula::Frame' {
-            @lines.push(self!render-table-value($v));
-        }
-        elsif $v ~~ Rakuish::Data::Stream {
-            # 0.91.0：流的默认展示就是它自己的表格形态（与 Table 一致）。
-            # 这里会真的消费一次；一次性来源（游标）被展示后再取会明确报错，
-            # 所以 Out[n] 里存的是「已经渲染过的流」，不是可以反复读的东西。
-            @lines.push($v.text);
-        }
-        elsif $r.op eq 'ls' && $v ~~ Positional && $v.elems == 0 {
-            # 空目录：shell ls 不打印任何东西
-        }
-        elsif $v ~~ Positional && $v.elems && $v.all ~~ IO::Path {
-            # ls / glob / recent 的 shell 风格列表
-            @lines.push(self!render-path-list($v));
-        }
-        elsif $v ~~ Positional && $v.elems && $v.all ~~ CommandSpec {
-            # help() 的命令列表
-            @lines.push(self!render-command-help($v));
-        }
-        elsif $v ~~ Positional && $v.elems && $v.all ~~ Str {
-            # registry.names 这类字符串列表，一行一个
-            @lines.push($v.join("\n"));
-        }
-        elsif $v ~~ Str {
-            # read / pwd：shell 习惯是直接显示内容/路径，不显示 Raku 引号
-            @lines.push($v);
-        }
-        elsif $v ~~ Hash {
-            # env()：shell `env` 风格
-            @lines.push(self!render-env-hash($v));
-        }
-        elsif $v ~~ Stat {
-            @lines.push(self!render-stat($v));
-        }
-        elsif $v ~~ WriteResult {
-            @lines.push(self!render-write($v));
-        }
-        elsif $v ~~ IO::Path {
-            # cd / ls().pick 等单路径结果；显示层统一 '/'（cwd 是 'C:/...'，
-            # 而 .dir 子项在 Windows 上会拼成 'cwd\child'，不归一会半 / 半 \）。
-            @lines.push($v.Str.subst(:g, '\\', '/'));
-        }
-        elsif $v ~~ Rakuish::Display::Shown {
-            # 0.124.0 / ADR-0048：display() 的哨兵。内容已在调用时写进 out，
-            # 这里不再套 `Out[n] =`（否则一格会显示两遍）。
-        }
-        else {
-            @lines.push(paint("Out[{$!index}] =", %CLR<dim>, self!color-on)
-                        ~ ' ' ~ self!fmt($v));
-        }
-    }
-    # 0.125.0 / §4.9b：Nil / 类型对象（Int.WHAT）value-defined=False 但
-    # 应该有 Out 行。Raku 里 Nil 是合法求值结果，用户输入了就该看到 "Nil"。
-    # 注意：声明格（sub/class/module/constant）也是 value-defined=False，
-    # 但 P0 V-320 特意要求它们不渲染 Out — 用声明关键字前缀过滤。
-    # 0.161.3：源码取 `!render-source`（`!finish` 清 cell-source 之前留的副本）。
-    # 以前这里读 `$!cell-source`，但它永远已经被清空 → 整个分支是死代码，
-    # `Int` / `Int.WHAT` / `Nil` 都静默（2026-12-01 用户报障）。
-    # 源码为空（独立调 render，比如测试里的 `$s.render($decl)`）时仍跳过。
-    elsif $r.ok && !$r.value-defined && $r.op ne 'shell' && $r.op ne 'shell-eval'
-         && $!render-source.chars
-         && $!render-source !~~ /^ \s* (sub | class | grammar | role | module | enum | constant | subset | multi | proto) <|w>/ {
-        # 未定义值有两种：类型对象（`Int`、`Int.WHAT`）与 `Nil`。
-        # Raku REPL 把类型对象显示成 `(Int)`，把 Nil 显示成 `Nil`；
-        # 但 Nil 赋进 `Mu` 属性后已经是 `Any`，两者在值层不可分 ——
-        # 用 `^name` 区分：`Any` 按 Nil 显示，其余按类型对象。
-        my Str $g = $r.value.^name eq 'Any' ?? 'Nil' !! '(' ~ $r.value.^name ~ ')';
-        @lines.push(paint("Out[{$!index}] =", %CLR<dim>, self!color-on) ~ ' ' ~ $g);
-    }
-    @lines.push(paint('错误: ' ~ $r.err.trim, %CLR<red>, self!color-on)) if $r.err.chars;
-    # 0.125.0 / §4.9f：timed/bench/perf 在 Out[n] 后显示耗时。
-    # Kernel 会把 timed 的 Result 再包一层 eval，所以要么 op 是 timed/bench/perf，
-    # 要么 value 里嵌了一个 timed/bench/perf Result — 两种都要抓。
-    my Bool $is-timed = $r.op ~~ <timed bench perf>;
-    $is-timed ||= $r.value ~~ Rakuish::Result::Result && $r.value.op ~~ <timed bench perf>;
-    if $is-timed {
-        my $elapsed = $r.elapsed // ($r.value ~~ Rakuish::Result::Result ?? $r.value.elapsed !! Nil);
-        if $elapsed.defined {
-            my Int $ms = ($elapsed * 1000).round;
-            @lines.push(paint(sprintf("（耗时 %d ms）", $ms), %CLR<dim>, self!color-on));
-        }
-    }
-    @lines.join("\n")
-}
+
 
 # ── 计时：入口对每一格统一写入，perf 命令读 ─────────────────────────
 # 这是「%time 的 Raku 原生替代」的一半：不用文本魔法，耗时是会话数据，
