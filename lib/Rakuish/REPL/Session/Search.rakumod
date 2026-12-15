@@ -74,38 +74,46 @@ method !cmd-seek(Str $raw --> Result) {
         return Result.new(:!ok, :code(1), :op<seek>, :err("不是文件或目录: {$raw-path}"));
     }
 
-    my @rows = search($root, %search-spec);
-    self!mark-recorded;
-
-    # 结果路径统一按当前 cwd 相对化（与旧版 !seek-rows 同口径，
-    # 但不再需要 Session 自己做——让 Search 门面返回相对根目录的路径，
-    # 这里只做"root 不是 cwd 时重算相对"的最后一步；跨盘符退回绝对）。
+    # 结果路径统一按当前 cwd 相对化（与旧版 !seek-rows 同口径）。
     my $cwd = try { $.sys.cwd } // $*CWD;
-    unless ~$root eq ~$cwd {
-        @rows = @rows.map(-> %r {
-            my Str $rel = (%r<path> // '').Str;
-            if $rel.chars {
-                my $abs = $root.add($rel);
-                my $r2 = try { $abs.relative($cwd).IO };
-                my Str $shown = ($r2.defined && !$r2.is-absolute)
-                    ?? $r2.Str !! $abs.Str;
-                my %n = %r;
-                %n<path> = $shown.subst('\\', '/', :g);
-                %n;
-            }
-            else {
-                %r;
-            }
-        }).List;
-    }
-
-    my Str $out = @rows.map(-> %r {
+    my Bool $same-root = ~$root eq ~$cwd;
+    my &shown = -> %r {
+        return %r if $same-root;
+        my Str $rel = (%r<path> // '').Str;
+        return %r unless $rel.chars;
+        my $abs = $root.add($rel);
+        my $r2 = try { $abs.relative($cwd).IO };
+        my Str $p = ($r2.defined && !$r2.is-absolute)
+            ?? $r2.Str !! $abs.Str;
+        my %n = %r;
+        %n<path> = $p.subst('\\', '/', :g);
+        %n;
+    };
+    my &as-line = -> %r {
         (%r<line> // 0).Int > 0
             ?? "{(%r<path> // '').Str}:{(%r<line> // 0).Int}:{(%r<text> // '').Str}"
             !! (%r<path> // '').Str
-    }).join("\n");
+    };
+
+    # 终端里内容搜索边搜边出（父进程判定 stdout 是 TTY 时 stream-out 为真）；
+    # 非终端 / DSL / 测试保持原契约：Result.out 一次性给全。
+    my Bool $live = $.stream-out && %search-spec<text>.chars > 0;
+    my @rows;
+    if $live {
+        @rows = search-each($root, %search-spec, -> %r {
+            self!emit-chunk('out', as-line(shown(%r)) ~ "\n");
+        }).map({ shown($_) }).List;
+    }
+    else {
+        @rows = search($root, %search-spec);
+        @rows = @rows.map({ shown($_) }).List unless $same-root;
+    }
+    self!mark-recorded;
+
+    # 流式时行已经实时写过，Result.out 留空（Session.render 见 streamed 跳过重放）。
+    my Str $out = $live ?? '' !! @rows.map(&as-line).join("\n");
 
     # value 永远是 List of Hash（零结果就是空 List）；字段统一由
     # Search.rakumod 的 normalize-rows 装配，这里不再二次加工。
-    return Result.new(:ok, :op<seek>, :out($out), :value(@rows));
+    return Result.new(:ok, :op<seek>, :out($out), :value(@rows), :streamed($live));
 }

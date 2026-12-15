@@ -823,6 +823,45 @@ multi sub find-text(IO::Path $root, Str $query,
     ));
 }
 
+# 内容搜索的流式版本：串行遍历（并行 race 无法保证产出顺序，也做不了
+# 逐步显示），每命中一行立刻交给 `&emit`；行记录与 find-text 同构。
+# 只处理内容查询；文件名 / 路径 / 模糊查询依赖全量排序，仍走 find-files。
+our sub find-text-stream(IO::Path $root, %spec, &emit --> List) is export {
+    my %s = normalize-spec(%spec);
+    return ().List unless %s<text>.chars;
+
+    my $rx = do {
+        if %s<text-regex> {
+            compile-regex(%s<text>, :ignore-case(%s<ignore-case>));
+        }
+        elsif %s<ignore-case> {
+            compile-regex(regex-escape(%s<text>), :ignore-case(True));
+        }
+        else {
+            Any;
+        }
+    };
+    return ().List if (%s<text-regex> || %s<ignore-case>) && !$rx.defined;
+
+    my $rx-name = %s<name-regex> && %s<name>.chars
+        ?? compile-regex(%s<name>, :ignore-case(%s<ignore-case>)) !! Any;
+    my $rx-path = %s<path-regex> && %s<path>.chars
+        ?? compile-regex(%s<path>, :ignore-case(%s<ignore-case>)) !! Any;
+    return ().List if %s<name-regex> && %s<name>.chars && !$rx-name.defined;
+    return ().List if %s<path-regex> && %s<path>.chars && !$rx-path.defined;
+
+    my @rows;
+    for walk-files-serial($root, :max(%s<max-files>), :hidden(%s<hidden>)) -> $p {
+        last if @rows.elems >= %s<limit>;
+        for process-text-file($p, $root, %s, $rx, $rx-name, $rx-path) -> %r {
+            last if @rows.elems >= %s<limit>;
+            @rows.push(%r);
+            try { &emit(%r) };
+        }
+    }
+    @rows.List;
+}
+
 multi sub find-files(IO::Path $root, %spec --> List) is export {
     my %s = normalize-spec(%spec);
     return ().List if %s<text>.chars;   # 有 text 字段时走 find-text
@@ -992,6 +1031,21 @@ sub rg-row-allowed(Str $path, %s, $rx-name, $rx-path --> Bool) {
     True;
 }
 
+# 单行 `--vimgrep` 输出 → 行记录；格式不符或被过滤时返回空 Hash。
+# rg-find（收完再解析）与 rg-stream（边收边解析）共用，避免两套解析漂移。
+sub rg-row(Str $ln, %s, $rx-name, $rx-path --> Hash) {
+    return %() unless $ln ~~ /^ (.*?) ':' (\d+) ':' (\d+) ':' (.*) $/;
+    # 1.24.9：先把捕获存下来再动字符串。原来在 `subst`（内部又一次匹配）
+    # 之后才读 `$1` / `$3`，此时 `$/` 已被替换，捕获全成 Nil——每行都退化成
+    # `line => 0, text => ''`，等于只剩文件路径。
+    my Str $raw  = ~$0;
+    my Int $no   = +$1;
+    my Str $body = ~$3;
+    my Str $path = $raw.subst(/^ '.' <[\\\/]>/, '').subst('\\', '/', :g);
+    return %() unless rg-row-allowed($path, %s, $rx-name, $rx-path);
+    %(path => $path, line => $no, text => clip($body));
+}
+
 our sub rg-find(IO::Path $root, %spec --> Any) is export {
     my %s = normalize-spec(%spec);
     my $bin = rg-executable();
@@ -1072,17 +1126,93 @@ our sub rg-find(IO::Path $root, %spec --> Any) is export {
     my @rows;
     for $out.lines -> $ln {
         last if @rows.elems >= %s<limit>;
-        next unless $ln ~~ /^ (.*?) ':' (\d+) ':' (\d+) ':' (.*) $/;
-        # 1.24.9：先把捕获存下来再动字符串。原来在 `subst`（内部又一次匹配）
-        # 之后才读 `$1` / `$3`，此时 `$/` 已被替换，捕获全成 Nil——每行都退化成
-        # `line => 0, text => ''`，等于只剩文件路径。
-        my Str $raw  = ~$0;
-        my Int $no   = +$1;
-        my Str $body = ~$3;
-        my Str $path = $raw.subst(/^ '.' <[\\\/]>/, '').subst('\\', '/', :g);
-        next unless rg-row-allowed($path, %s, $rx-name, $rx-path);
-        @rows.push: %(path => $path, line => $no, text => clip($body));
+        my %row = rg-row($ln, %s, $rx-name, $rx-path);
+        next unless %row;
+        @rows.push(%row);
     }
+    @rows.List;
+}
+
+# 流式 rg：边收 stdout 边解析，命中一行就交给 `&emit`（终端逐行显示）。
+# 返回已产出的行记录；rg 起不来 / 超时 / 报错且**一行都没出**时返回 Any，
+# 让门面回落内置引擎（已经出过行就不回退，避免重复显示）。
+our sub rg-stream(IO::Path $root, %spec, &emit --> Any) is export {
+    my %s = normalize-spec(%spec);
+    my $bin = rg-executable();
+    return Any unless $bin.defined;
+
+    # 与 rg-find 同一套 Windows `:cwd` 兜底。
+    temp $*CWD = $root;
+    my $proc = try { Proc::Async.new(~$bin, |rg-args(%s), :cwd($root)) };
+    return Any unless $proc.defined;
+
+    my $rx-name = %s<name-regex> && %s<name>.chars
+        ?? compile-regex(%s<name>, :ignore-case(%s<ignore-case>)) !! Any;
+    my $rx-path = %s<path-regex> && %s<path>.chars
+        ?? compile-regex(%s<path>, :ignore-case(%s<ignore-case>)) !! Any;
+    return Any if %s<name-regex> && %s<name>.chars && !$rx-name.defined;
+    return Any if %s<path-regex> && %s<path>.chars && !$rx-path.defined;
+
+    # 异步 tap 只负责把行塞进 Channel，解析 / 显示都在主线程做：
+    # 直接在线程里写终端（尤其经 chunk 协议帧）容易与主线程输出交错。
+    my $ch = Channel.new;
+    my Bool $closed = False;
+    $proc.stdout.tap(
+        -> Str $ln { $ch.send($ln) },
+        done => { $closed = True; $ch.close },
+        quit => -> $e { $closed = True; $ch.close },
+    );
+    $proc.stderr.tap(-> $c { }, done => -> { }, quit => -> $e { });
+
+    my $run = try { $proc.start };
+    return Any unless $run.defined;
+
+    my @rows;
+    my Bool $timed-out = False;
+    my Instant $t0 = now;
+    loop {
+        if @rows.elems >= %s<limit> {
+            try { $proc.kill };
+            last;
+        }
+        my $ln = $ch.poll;
+        if $ln.defined {
+            my %row = rg-row($ln.Str, %s, $rx-name, $rx-path);
+            if %row {
+                @rows.push(%row);
+                try { &emit(%row) };
+            }
+            next;
+        }
+        last if $closed;
+        if (now - $t0) > SEEK-TIMEOUT {
+            $timed-out = True;
+            try { $proc.kill };
+            last;
+        }
+        sleep 0.01;
+    }
+    # kill 之后 Channel 里可能还剩几行，排空（不多于 limit）。
+    while @rows.elems < %s<limit> {
+        my $ln = $ch.poll;
+        last unless $ln.defined;
+        my %row = rg-row($ln.Str, %s, $rx-name, $rx-path);
+        next unless %row;
+        @rows.push(%row);
+        try { &emit(%row) };
+    }
+
+    my Int $code = 0;
+    try {
+        await Promise.anyof($run, Promise.in(2));
+        if $run.status ~~ Kept {
+            my $r = $run.result;
+            $code = $r.defined
+                ?? (($r.^can('exitcode') ?? $r.exitcode !! $r.Int) // 2)
+                !! 2;
+        }
+    }
+    return Any if ($timed-out || $code > 1) && @rows.elems == 0;
     @rows.List;
 }
 
@@ -1128,6 +1258,53 @@ multi sub search(IO::Path $root, %spec, Str :$engine = '' --> List) is export {
     # 字段撒谎（t/119 在 WSL 实测：装了 rak 后 detect-engine()=rak，回落
     # 行 engine='rak'）。builtin 是这段代码真正执行的内置 find-*。
     normalize-rows(@rows, 'builtin');
+}
+
+# 流式搜索门面：与 search 同口径的引擎选择 / 单文件归一，但命中行边搜边
+# 交给 `&emit`（终端逐行显示）。返回完整行记录（与 search 结果一致），
+# 调用方拿它构造 Result.value。非内容查询无法边排队边排序，仍等全量后
+# 逐条 emit。
+our sub search-each(IO::Path $root, %spec, &emit, Str :$engine = '' --> List) is export {
+    my %s = normalize-spec(%spec);
+    %s<engine> = $engine if $engine.chars;
+
+    my IO::Path $r = $root;
+    if $root.f {
+        $r = $root.parent // $*CWD.IO;
+        unless %s<name>.chars || %s<glob>.chars {
+            %s<name> = $root.basename.Str;
+            %s<name-regex> = False;
+        }
+        my Int $sz = try { $root.s.Int } // 0;
+        %s<max-bytes> = $sz max %s<max-bytes>;
+    }
+
+    if %s<text>.chars {
+        my Str $use = %s<engine> eq 'auto' ?? detect-engine() !! %s<engine>;
+        if $use eq 'rg' {
+            my $rows = rg-stream($r, %s, &emit);
+            return normalize-rows($rows, 'rg') if $rows.defined;
+        }
+        elsif $use eq 'rak' {
+            my $be = backend-for('rak');
+            if $be.defined && $be.available && $be.supports(%s) {
+                my $rows = try { $be.search($r, %s) };
+                if $rows.defined {
+                    my @n = normalize-rows($rows, 'rak');
+                    for @n -> %row { try { &emit(%row) } }
+                    return @n.List;
+                }
+            }
+        }
+        # rg 起不来 / rak 不可用 / 指定 builtin：串行内置引擎边搜边出。
+        my @rows = find-text-stream($r, %s, &emit);
+        return normalize-rows(@rows, 'builtin');
+    }
+
+    # 文件名 / 路径 / 模糊：排序依赖全集，先算完再逐条 emit。
+    my @rows = search($r, %s);
+    for @rows -> %row { try { &emit(%row) } }
+    @rows.List;
 }
 
 # 统一字段装配：门面层是唯一出口，保证所有后端 / 所有查询模式

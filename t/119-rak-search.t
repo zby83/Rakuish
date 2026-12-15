@@ -248,6 +248,26 @@ nok is-binary($base.add('docs/guide.md')), '文本文件不是二进制';
     is find-text($base, %(text => 'no-such-text-xyz')).elems, 0, '无匹配时为空';
 }
 
+# ── 3b. 流式搜索：边搜边回调（1.31.0）────────────────────────────
+{
+    my @emitted;
+    my @rows = search-each($base, %(text => 'needle'),
+        -> %r { @emitted.push(%r) }, :engine<builtin>);
+    is @emitted.elems, @rows.elems, 'search-each 的 emit 次数等于结果数';
+    is @emitted.map({ .<path> ~ ':' ~ .<line> }).join('|'),
+       @rows.map({ .<path> ~ ':' ~ .<line> }).join('|'),
+       'emit 顺序与最终结果一致';
+    is @rows.elems, find-text($base, %(text => 'needle')).elems,
+       '流式与一次性结果数一致';
+    is @rows.map({ .<engine> }).unique.join(','), 'builtin',
+       '流式行同样装配 engine 字段';
+
+    my @file-emits;
+    my @fl = search-each($base, %(name => 'Feature'),
+        -> %r { @file-emits.push(%r) }, :engine<builtin>);
+    is @file-emits.elems, @fl.elems, '文件查询也逐条 emit（排序后）';
+}
+
 # ── 4. 文件搜索（1.26.0：空过滤器也合法——列出全部文件）────────────
 {
     my @named = find-files($base, %(name => 'Feature'));
@@ -327,6 +347,13 @@ nok is-binary($base.add('docs/guide.md')), '文本文件不是二进制';
         is @rows[0]<path>, 'docs/guide.md', 'rg 路径去掉开头的 ./';
         is @rows[0]<line>, 2, 'rg 行号保留';
         is @rows[0]<text>, 'Needle one', 'rg 行文本保留';
+
+        my @em;
+        my @stream-rows = search-each($base, %(text => 'Needle'),
+            -> %r { @em.push(%r) }, :engine<rg>);
+        is @em.elems, 1, 'rg 流式同样逐行回调';
+        is @em[0]<path>, 'docs/guide.md', 'rg 流式路径解析与 rg-find 一致';
+        is @stream-rows.elems, 1, 'rg 流式返回完整行记录';
     }
 
     if $*DISTRO.is-win {
@@ -396,6 +423,18 @@ nok is-binary($base.add('docs/guide.md')), '文本文件不是二进制';
     my $piped = $s.eval-line('stream(_).count');
     ok $piped.ok, 'seek 之后 stream(_) 可求值';
     is $piped.value, 2, 'stream(_) 拿到同一批 2 行';
+
+    # 1.31.0：终端（stream-out）里内容搜索边搜边写出，Result 不再重放 out。
+    my @chunks;
+    $s.set-stream-out(True);
+    $s.chunk-handler = -> Str $ch, Str $txt { @chunks.push($txt) if $ch eq 'out' };
+    my $live = $s.eval-line('seek t:needle');
+    ok $live.ok, '流式 seek 成功';
+    ok $live.streamed, '流式结果标 streamed';
+    is $live.out, '', '流式结果不重复携带 out';
+    like @chunks.join, /'docs/guide.md:2'/, '命中行在搜索过程中已写出';
+    is $live.value.elems, 2, '流式结果 value 仍完整';
+    $s.set-stream-out(False);
 
     # 1.26.0：路径改位置参数
     my $other = $s.eval-line('seek t:second .other');

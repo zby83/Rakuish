@@ -43,7 +43,7 @@ use Rakuish::REPL::Session;
 use Rakuish::Audit;
 
 our constant PROTOCOL-VERSION = '2025-06-18';
-our constant SERVER-VERSION   = '1.30.2';
+our constant SERVER-VERSION   = '1.31.0';
 
 # ── 工具清单 ────────────────────────────────────────────────────────
 # 只列真的能调的（Kernel capabilities 同一条纪律）。inputSchema 是
