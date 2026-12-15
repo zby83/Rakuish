@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.31.1）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.31.2）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -1283,6 +1283,9 @@ Rakuish 里都能做，这是设计目标而不是缺口。
 - **启动探针**（1.31.1）：`RAKUISH_STARTUP_PROFILE=1` 时向 stderr 打
   `startup.<phase>=<ms>ms`（`cli.*` / `session.*`），默认完全静默；
   用于定位启动耗时，不改变任何可观察行为。
+- **延迟加载**（1.31.2）：`Py` / `Script` / `Plugins` / `Snapshot` / `Store`
+  不再在 Session 编译期 `use`，改在方法内 `require`（调用点全限定化）；
+  首用对应命令时才加载。role 组合（Session::*）的编译期 `use` 不变。
 - **可观测**（1.12.0 / T4）：`snapshot` 会话命令只读地输出：是否启用、底稿
   路径与字节数 / 版本 / `saved-at`、增量文件的有效行与坏行数、内存
   `delta-count` / `compact-every`、已持久化变量数与失效数。命令不折叠、

@@ -19,9 +19,12 @@ unit role Rakuish::REPL::Session::Persistence;
 
 use Rakuish::Result;
 use Rakuish::Audit;       # 快照路径用同一个 FNV 指纹（ADR-0022）
-use Rakuish::Snapshot;    # 会话快照（ADR-0022）
-use Rakuish::Store;       # 跨会话变量库（ADR-0053）
 use JSON::Fast;           # 冻结数据（frozen 记录）用的是 JSON 文本
+# Rakuish::Snapshot / Rakuish::Store 从 1.31.2 起延迟加载（方法内 require）：
+# 这两个模块合计 ~220ms 编译期加载，而大多数会话从不用 store、快照也只在
+# 第一次保存前需要 —— 移到方法里后，`-e` / 普通启动省掉这笔开销。
+# 调用点全部是 `Rakuish::Snapshot::…` / `Rakuish::Store::…` 全限定形式，
+# 与 require 兼容，不需要改调用语法。
 
 # ── 会话快照（0.84.0 / ADR-0022）─────────────────────────────────────
 # 路径：RAKUISH_SNAPSHOT 显式指定 → $*HOME/.rakuish/session-<cwd指纹>.json
@@ -44,14 +47,18 @@ method !init-snapshot(--> Nil) {
     # （那是用户点名的文件 / 目录，不归清理管）。失败只提示一次，绝不影响求值。
     # 1.31.1：目录可能堆上千份快照，Windows 上逐个 open/stat 要 1.5s+，
     # 改为每 6 小时最多扫一次；`-e` 由 CLI 传 `:!snapshot-prune` 完全跳过。
+    # 1.31.2：require 只在真正要清理时才加载 Rakuish::Snapshot —— 这个模块
+    # 编译期约 164ms，而路径计算本身不需要它。
     if $dir.defined && $.snapshot-prune
-            && !(%*ENV<RAKUISH_NO_SNAPSHOT_PRUNE> // '').Str.chars
-            && Rakuish::Snapshot::prune-due($dir) {
-        my %pr;
-        try { %pr = Rakuish::Snapshot::prune-snapshots($dir, :keep-path($p)) };
-        Rakuish::Snapshot::mark-prune($dir);
-        note "! 快照清理：{%pr<errors>} 个文件无法删除（不影响求值）"
-            if (%pr<errors> // 0) > 0;
+            && !(%*ENV<RAKUISH_NO_SNAPSHOT_PRUNE> // '').Str.chars {
+        require Rakuish::Snapshot;
+        if Rakuish::Snapshot::prune-due($dir) {
+            my %pr;
+            try { %pr = Rakuish::Snapshot::prune-snapshots($dir, :keep-path($p)) };
+            Rakuish::Snapshot::mark-prune($dir);
+            note "! 快照清理：{%pr<errors>} 个文件无法删除（不影响求值）"
+                if (%pr<errors> // 0) > 0;
+        }
     }
     Nil
 }
@@ -67,6 +74,7 @@ method !init-snapshot(--> Nil) {
 # `:decls-changed` = 本格动了声明缓存，增量记录里要带上完整声明列表。
 method save-snapshot(:@names = (), Bool :$decls-changed = False,
                      Bool :$force = False --> List) {
+    require Rakuish::Snapshot;
     return ().List unless $.snapshot-on && $.snapshot-path.chars;
     my IO::Path $path = $.snapshot-path.IO;
 
@@ -125,6 +133,7 @@ method save-snapshot(:@names = (), Bool :$decls-changed = False,
 # 快照开没开、底稿在哪、有没有未折叠增量、增量坏了几行、待折叠计数多少。
 # 硬约束：不折叠、不写盘、不改 $.snapshot-delta-count；坏行必须宽容跳过。
 method !cmd-snapshot(--> Result) {
+    require Rakuish::Snapshot;
     my @lines;
     my Str $path = $.snapshot-path;
     @lines.push("快照: on={$.snapshot-on ?? 'true' !! 'false'}");
@@ -206,6 +215,7 @@ method !cmd-snapshot(--> Result) {
 # 值必须**带着 prelude 一起 EVAL**：Raku 的 `EVAL` 定义的类型不会跨 EVAL
 # 存活（实测），所以 `Foo.new(...)` 单独求值只会得到「Undeclared routine」。
 method restore-snapshot(%snap --> Hash) {
+    require Rakuish::Snapshot;
     my @decls = (%snap<decls> // []).List;
     my %values = (%snap<state> // %{}).Hash;
     return %( decls => 0, vars => 0, failed => ().List, 'saved-at' => '' )
@@ -331,6 +341,7 @@ method restored(--> Hash) { %.restored-info }
 # 每次调用都遍历全部 pending：数量等于「快照里 frozen 且当前无 thaw 的变量」，
 # 正常是个位数；反复失败也不会写盘，只更新摘要。
 method thaw-pending(--> Int) {
+    require Rakuish::Snapshot;
     return 0 unless %.pending-thaw.elems;
     my Int $n = 0;
     my @restored;
@@ -375,6 +386,8 @@ method thaw-pending(--> Int) {
 # 名字解析（`$x` / `x` 都认）：IPython 没有 sigil，Raku 有。用户不带 sigil 时
 # 按 $ @ % & 找唯一匹配；两个都命中就报「名字不唯一」，而不是替他挑一个。
 method !cmd-store(Str $raw --> Result) {
+    require Rakuish::Snapshot;
+    require Rakuish::Store;
     my Str $usage = '用法: store [-r|-d|-l] [--clear] [-f 文件] [名字...]'
         ~ "\n  不带模式：把变量存进库（跨会话、跨目录；默认 \$*HOME/.rakuish/store.json）"
         ~ "\n  -r（--recall）：从库里读回变量    -d（--delete）：从库里删掉"

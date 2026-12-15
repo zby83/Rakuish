@@ -60,23 +60,20 @@ use Rakuish::REPL::Chrome;        # banner/prompt/耗时格式化（纯展示层
 use Rakuish::REPL::Keymap;        # Vi/Helix 模态与键位预设（ADR-0003）
 use Rakuish::REPL::Highlight;     # 0.97：续行时把多行引号状态传给输入高亮器
 use Rakuish::REPL::Hints;         # 上下文提示（纯函数）
-use Rakuish::REPL::Plugins;       # 显式本地 Raku 插件
 use Rakuish::REPL::SqlComplete;   # SQL 字符串上下文补全（ADR-0005，纯函数）
 use Rakuish::REPL::Complete;      # 公共前缀 / suggest-suffix（0.100.0 / ADR-0034）
 use Rakuish::REPL::Methods;       # 0.107.0：`$obj.` / `Type::Name.` 的方法名补全
 use Rakuish::Incomplete;          # 纯 Raku 多行续行，设计 §5.1 允许复用
 use Rakuish::Audit;               # 0.84：快照路径用同一个 FNV 指纹
-use Rakuish::Script;              # 1.3.0：run 命令（独立 raku 子进程 + DSL）
 use Rakuish::Startup;                # 启动阶段计时（RAKUISH_STARTUP_PROFILE=1）
-use Rakuish::Snapshot;            # 0.84：会话快照（ADR-0022）
-use Rakuish::Store;               # 0.139：跨会话变量库（ADR-0053）
 use Rakuish::REPL::Output; # 1.12.0：单格输出捕获上限（T5）
 use JSON::Fast;
 
+# 1.31.2：Py / Script / Plugins / Snapshot / Store 延迟加载（方法内 require + 全限定调用）。
 has Rakuish::Sys $.sys;
 has CommandRegistry $.commands;
 has Rakuish::REPL::Shell $.shell;
-has PluginManager $.plugins;
+has $.plugins is rw;               # 延迟加载：见 TWEAK（Rakuish::REPL::Plugins）
 has $.engine is rw;               # 当前会话数据引擎（open-db 注册，SQL 补全用）
 
 # 0.83.0 / ADR-0021：引擎子进程模式下，`! --tty` 必须由**持有终端的父进程**
@@ -364,7 +361,9 @@ submethod TWEAK() {
     # 0.132.0 / §4.6：`help` 列表要能列出插件 / 用户注册的命令。
     $!shell.commands = $!commands;
     startup-mark('session.shell');
-    $!plugins = PluginManager.new unless $!plugins.defined;
+    require Rakuish::REPL::Plugins;
+    # require 的 stub 不暴露子符号，类对象必须用 ::('…') 字符串查表。
+    $!plugins //= ::('Rakuish::REPL::Plugins::PluginManager').new;
     startup-mark('session.plugins');
     self!load-config;
     startup-mark('session.config');
@@ -1507,9 +1506,10 @@ method eval-script(Str $src --> Result) {
 # `$*PROGRAM`。与 `source` 的分工：source 在当前会话里执行、共享变量；
 # run 是干净的独立进程，脚本内部状态不回灌会话。
 method run-script(Str $file, *@args --> Result) {
-    my ($ok, Str $msg) = precheck($file);
+    require Rakuish::Script;
+    my ($ok, Str $msg) = Rakuish::Script::precheck($file);
     return Result.new(:!ok, :code(2), :op<run>, :err($msg)) unless $ok;
-    capture($file, |@args, :cwd($!sys.cwd.Str));
+    Rakuish::Script::capture($file, |@args, :cwd($!sys.cwd.Str));
 }
 
 # ── 启动文件（0.90.0 / ADR-0025）────────────────────────────────────
@@ -2358,6 +2358,7 @@ method inspect-name(Str $name --> Hash) {
 #
 # 不做的事：不写 `py --` 之类的转发语法，也不做对象句柄（ADR-0073 §3.1）。
 method !cmd-py(Str $raw --> Result) {
+    require Rakuish::Py;
     my Str $body = $raw.trim;
     $body = $body.substr(2).trim if $body.starts-with('py');
     my Str $usage = '用法: py <代码> | py --table <代码> | py --image <代码> | py --mime <代码> | py --close'
@@ -2374,18 +2375,18 @@ method !cmd-py(Str $raw --> Result) {
     return Result.new(:ok, :op<py>, :out($usage)) if !$body.chars || $body eq '--help' || $body eq '-h';
     return Result.new(:ok, :op<py>, :out($usage)) if $body eq 'help';
 
-    if !py-available() {
+    if !Rakuish::Py::py-available() {
         return Result.new(:!ok, :code(1), :op<py>,
-            :err("py: 找不到 Python 3（试过 {py-exe().subst(:g, '\\', '/')}；用 RAKUISH_PY 指定解释器）"));
+            :err("py: 找不到 Python 3（试过 {Rakuish::Py::py-exe().subst(:g, '\\', '/')}；用 RAKUISH_PY 指定解释器）"));
     }
-    if !worker-script-found() {
+    if !Rakuish::Py::worker-script-found() {
         return Result.new(:!ok, :code(1), :op<py>,
-            :err("py: 找不到 worker 脚本 {worker-script().subst(:g, '\\', '/')}（源码树里应是 resources/tools/py/rakuish_py_worker.py；也可用 RAKUISH_PY_WORKER 指定）"));
+            :err("py: 找不到 worker 脚本 {Rakuish::Py::worker-script().subst(:g, '\\', '/')}（源码树里应是 resources/tools/py/rakuish_py_worker.py；也可用 RAKUISH_PY_WORKER 指定）"));
     }
 
     # --close：幂等，不算错误
     if $body eq '--close' || $body eq 'close' {
-        py-close();
+        Rakuish::Py::py-close();
         return Result.new(:ok, :op<py>, :out('已关闭 Python worker（下次 py 会重启）'));
     }
 
@@ -2406,10 +2407,10 @@ method !cmd-py(Str $raw --> Result) {
     return self!py-usage($usage) if $body.starts-with('-');
 
     # 默认：表达式优先，失败按错误信息升级
-    my $r = py-eval($body);
+    my $r = Rakuish::Py::py-eval($body);
     # worker 的提示原文是「语句请用 mode=exec」；匹配整个片段而不是猜措辞。
     if !$r.ok && $r.err.contains('mode=exec') {
-        my $e = py-exec($body);
+        my $e = Rakuish::Py::py-exec($body);
         my Str $printed = ($e.out // '').Str;
         return Result.new(:ok, :op<py>, :out($printed.trim-trailing)) if $e.ok;
         # 1.0.1：exec 也可能失败（`import 不存在的模块`、运行期异常）。
@@ -2440,11 +2441,11 @@ method !cmd-py(Str $raw --> Result) {
     # 这里**不能**写 `my $x = try { … }`（失败值可能是 VMNull，`.defined` 会再炸，
     # 见 DEVELOPMENT §8.7）；统一走 !py-attempt。
     if $r.err.contains('不可 JSON 化') {
-        my $tbl = self!py-attempt({ py-get-table-auto($body) });
+        my $tbl = self!py-attempt({ Rakuish::Py::py-get-table-auto($body) });
         return Result.new(:ok, :op<py>, :value($tbl)) if $tbl.defined;
-        my $img = self!py-attempt({ py-get-image($body) });
+        my $img = self!py-attempt({ Rakuish::Py::py-get-image($body) });
         return Result.new(:ok, :op<py>, :value($img)) if $img.defined;
-        my $bundle = self!py-attempt({ py-get-mime($body) });
+        my $bundle = self!py-attempt({ Rakuish::Py::py-get-mime($body) });
         return Result.new(:ok, :op<py>, :value($bundle)) if $bundle.defined;
     }
     Result.new(:!ok, :code(1), :op<py>, :err("py: {$r.err}"));
@@ -2454,14 +2455,14 @@ method !py-usage(Str $usage --> Result) { Result.new(:!ok, :code(2), :op<py>, :e
 
 # 表格形态：大表自动走 Arrow（Py 里的阈值），拿不到就明确报错而不是给半张表。
 method !py-table(Str $code --> Result) {
-    my Bool $arrow = py-arrow-available();
-    my $t = try { py-get-table-auto($code) };
+    my Bool $arrow = Rakuish::Py::py-arrow-available();
+    my $t = try { Rakuish::Py::py-get-table-auto($code) };
     return Result.new(:!ok, :code(1), :op<py>,
         :err("py --table: 拿回表格失败（表达式：{$code}；Arrow={$arrow ?? 'on' !! 'off'}）"))
         unless $t.defined;
     # 单引号串不插值，常量得显式拼（这里踩过一次：输出了字面 {PY-ARROW-ROWS}）。
     my Str $note = $arrow
-        ?? ('（≥ ' ~ PY-ARROW-ROWS ~ ' 行自动走 Arrow）')
+        ?? ('（≥ ' ~ Rakuish::Py::PY-ARROW-ROWS ~ ' 行自动走 Arrow）')
         !! '（pyarrow 不可用，全走列式 JSON）';
     Result.new(:ok, :op<py>, :value($t),
         :out("py --table: {$t.rows.elems} 行 × {$t.columns.elems} 列 {$note}"));
@@ -2470,7 +2471,7 @@ method !py-table(Str $code --> Result) {
 # mime 包形态：图表生态的通用出口。plotly 给 text/html、matplotlib 给 image/png、
 # altair 给 application/vnd.vega-lite+json —— 我们只搬，不解释（ADR-0076 §2）。
 method !py-mime(Str $code --> Result) {
-    my $bundle = self!py-attempt({ py-get-mime($code) });
+    my $bundle = self!py-attempt({ Rakuish::Py::py-get-mime($code) });
     return Result.new(:!ok, :code(1), :op<py>,
         :err("py --mime: 这个对象没有可显示的 mime（表达式：{$code}；"
            ~ "要 matplotlib 图请用 py --image plt.gcf()）"))
@@ -2486,7 +2487,7 @@ method !py-attempt(&code) {
 }
 # 图像形态：走 Image.to-mime，于是 notebook / html 里直接可见（ADR-0074 §3）。
 method !py-image(Str $code --> Result) {
-    my $img = try { py-get-image($code) };
+    my $img = try { Rakuish::Py::py-get-image($code) };
     return Result.new(:!ok, :code(1), :op<py>,
         :err("py --image: 拿回图像失败（表达式：{$code}；要 matplotlib Figure / PIL Image / 图片字节 / 图片路径）"))
         unless $img.defined;
