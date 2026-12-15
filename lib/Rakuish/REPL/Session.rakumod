@@ -4,7 +4,6 @@ use Rakuish::REPL::Session::Diagnostics; # 0.147.0：诊断 / 渲染层（ADR-00
 use Rakuish::REPL::Session::Persistence; # 0.148.0：快照 / store 层（ADR-0062 / V-352）
 use Rakuish::REPL::Session::Cells;       # 0.149.0：格记录查看 / 导出层（ADR-0063 / V-353）
 use Rakuish::REPL::Session::Replay;      # 0.150.0：recall / source / paste（ADR-0064 / V-354）
-use Rakuish::Py;                          # 0.160.0：`py` 命令 / Python 常驻 worker（ADR-0073 / ADR-0075）
 use Rakuish::REPL::Session::Completion;  # 0.151.0：补全层（ADR-0065 / V-355）
 use Rakuish::REPL::Session::Exec;        # 0.152.0：`!` 命令行分发（ADR-0066 / V-356）
 use Rakuish::REPL::Session::Debug;       # 1.16.0：`debug <脚本>` 单步调试（ADR-0081）
@@ -73,7 +72,7 @@ use JSON::Fast;
 has Rakuish::Sys $.sys;
 has CommandRegistry $.commands;
 has Rakuish::REPL::Shell $.shell;
-has $.plugins is rw;               # 延迟加载：见 TWEAK（Rakuish::REPL::Plugins）
+has $!plugins;                     # 懒加载：plugin 命令 / ready 帧才 require（1.31.6）
 has $.engine is rw;               # 当前会话数据引擎（open-db 注册，SQL 补全用）
 
 # 0.83.0 / ADR-0021：引擎子进程模式下，`! --tty` 必须由**持有终端的父进程**
@@ -153,7 +152,17 @@ method set-engine($e --> Nil) { $!engine = $e; Nil }
 
 # 插件名单：前端只需要数量与名字，不必拿到 PluginManager 本身。
 # Proxy（引擎子进程）也实现同名方法，两者形状一致。
-method plugin-names(--> List) { $!plugins.names.List }
+method plugin-names(--> List) { self.plugins.names.List }
+
+# 1.31.6：插件管理器懒加载 —— TWEAK 不再 require Rakuish::REPL::Plugins
+#（-e / 纯求值启动每次白付 ~370ms）。只在 plugin 命令、Eval::Server ready
+# 帧、MCP 查询点名时加载并缓存。
+method plugins {
+    $!plugins //= do {
+        require Rakuish::REPL::Plugins;
+        ::('Rakuish::REPL::Plugins::PluginManager').new;
+    }
+}
 
 # ── 原 %magic 的 REPL 运行时状态（会话级，可读写）────────────────────
 has @.history is rw;
@@ -361,9 +370,6 @@ submethod TWEAK() {
     # 0.132.0 / §4.6：`help` 列表要能列出插件 / 用户注册的命令。
     $!shell.commands = $!commands;
     startup-mark('session.shell');
-    require Rakuish::REPL::Plugins;
-    # require 的 stub 不暴露子符号，类对象必须用 ::('…') 字符串查表。
-    $!plugins //= ::('Rakuish::REPL::Plugins::PluginManager').new;
     startup-mark('session.plugins');
     self!load-config;
     startup-mark('session.config');

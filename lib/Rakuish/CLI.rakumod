@@ -9,21 +9,32 @@ unit module Rakuish::CLI;
 # `use` 过对应模块，全名才等于全局名。这里把入口会用到的模块统一 use
 # 一次（模块本身走预编译缓存），否则运行期 require 后再写全名会变成
 # `Rakuish::CLI::Rakuish::...`（实测）。
-use Rakuish::REPL::Session;
-use Rakuish::REPL::Chrome;
-use Rakuish::REPL::Shell;
 use Rakuish::REPL::Keymap;   # 导出 make-cli / set-highlight / vi-state，主循环直接用，必须 eager
-use Rakuish::Kernel;
-use Rakuish::Kernel::Factory;
-use Rakuish::Eval;
-use Rakuish::Eval::Proxy;
+# 1.31.6：能懒的绝不顶层 use —— REPL 前端（Session / Chrome / Shell /
+# Kernel / Factory / Eval / Proxy / Pager）全部走函数内 require（run() 的
+# -e 分支与 REPL 主循环各自 require，见下）。这里只剩运行期所有分支都
+# 可能直接用的小模块。
 use Rakuish::Result;
 use Rakuish::Sys::Console;
 use Rakuish::Sys::Term;
-use Rakuish::Data::Pager;
 use Rakuish::Audit;
 use Rakuish::Feature;
 use Rakuish::Startup;
+
+# 1.31.6：转发 stub —— 编译期符号可见，真正加载靠函数内 require。
+# Raku 的 require 不提供编译期符号解析，这些未限定调用点需要顶层声明；
+# 直接 use 会在启动时全量加载 Chrome / Kernel::Factory，stub 把加载推迟到
+# 首次调用（run() 的 -e 分支与 REPL 主循环各自 require 对应模块）。
+# 注意用静态限定名（Rakuish::REPL::Chrome::color-mode）而不是 ::('...')：前者
+# 未加载时可编译、require 后按全名解析；后者的字符串查表拿不到导出符号。
+sub color-mode(**@a, *%o) { Rakuish::REPL::Chrome::color-mode(|@a, |%o) }
+sub banner-text(**@a, *%o) { Rakuish::REPL::Chrome::banner-text(|@a, |%o) }
+sub git-branch(**@a, *%o)  { Rakuish::REPL::Chrome::git-branch(|@a, |%o) }
+sub prompt-text(**@a, *%o) { Rakuish::REPL::Chrome::prompt-text(|@a, |%o) }
+sub make-kernel($sess, $audit) { Rakuish::Kernel::Factory::make-kernel($sess, $audit) }
+sub make-request(Str $src, Str :$origin = 'human', Str :$kind = 'source') {
+    Rakuish::Kernel::Factory::make-request($src, :$origin, :$kind)
+}
 
 
 # 0.106.1：入口按模式**懒加载**。原来这些 `use` 在编译期就会把行编辑器、
@@ -66,7 +77,7 @@ sub arm-linger-guard(--> Nil) {
     Nil
 }
 
-my constant FALLBACK_VERSION = '1.31.5';   # 与 META6.json 同步（t/51 守护）
+my constant FALLBACK_VERSION = '1.31.6';   # 与 META6.json 同步（t/51 守护）
 
 # 0.80.0：**默认开启**的统一审计。落盘路径按
 #   RAKUISH_AUDIT 环境变量 → $*HOME/.rakuish/audit.jsonl → 纯内存（都不可用时）
@@ -395,6 +406,7 @@ if @a.elems {
             require ::("Rakuish")::REPL::Session;
             require Rakuish::REPL::Chrome;
             require Rakuish::Sys::Term;
+            require Rakuish::Kernel::Factory;
             startup-mark('cli.e-requires');
             my $sess = ::("Rakuish")::REPL::Session.new(
                 :snapshot-prune(False),
@@ -459,6 +471,7 @@ require ::("Rakuish")::REPL::Session;
 require Rakuish::REPL::Chrome;
 require Rakuish::REPL::Shell;    # 0.105.0：`!` 的 PATH 补全预热
 require Rakuish::REPL::Keymap;
+require Rakuish::Kernel::Factory;
 require Rakuish::Eval;           # 0.83：引擎子进程客户端（ADR-0021）
 require ::("Rakuish")::Eval::Proxy;    # 0.83：引擎的 Session 形状门面
 require Rakuish::Result;         # Proxy 的 TTY 回传需要真正的 Result

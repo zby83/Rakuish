@@ -1,5 +1,34 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.31.6 — 2026-12-15
+
+### 性能
+
+- **启动提速（`-e '1+1'` Windows 实测 3.1s → ~1.5s；`--version` 1.4s → ~0.7s）**：
+  - **PluginManager 真正懒加载**（-e 的 `session.plugins` 相位 370ms → 0.1ms）：
+    v1.31.2 只把 `use Rakuish::REPL::Plugins` 从编译期挪进了 Session 构造器
+    TWEAK——构造器每次都执行，等于还是启动即加载。改成 `method plugins`
+    懒访问器（`require` + 缓存），只在 `plugin` 命令 / Eval::Server ready 帧 /
+    MCP 查询点名时加载；`plugin-names`、Config 的 `plugin` 命令走访问器，调用点不变。
+  - **CLI 顶层 `use` 链瘦身**：原来 12-26 行的编译期 `use` 把 Session / Chrome /
+    Shell / Kernel / Factory / Eval / Proxy / Pager 全量拉进进程启动（约 2-3s），
+    与 0.106.1「入口按模式懒加载」的设计注释自相矛盾。删掉冗余顶层 use，
+    靠 run() 的 -e 分支与 REPL 主循环的既有函数级 `require` 加载；Chrome /
+    Kernel::Factory 的导出（color-mode / banner-text / git-branch / prompt-text /
+    make-kernel / make-request）用**转发 stub**（编译期符号可见、运行时查表，
+    require 后按静态全名解析）保持调用点不变。
+  - Session 的 `use Rakuish::Py` 是 v1.31.2 的漏网之鱼（全是全限定调用、
+    冗余）一并删除。
+  - 相对基线：`session.plugins` 370→0.1ms，`cli.e-requires` 31→12ms，
+    `cli.e-console` 77→24ms，总相位 ~870ms → ~450ms。
+  - 剩余大头：Session 链加载（`cli.e-requires` ~197ms）+ 求值本身
+    （`cli.e-execute` ~150ms）+ 进程启动 ~1s（解释器 + 预编译字节码装载）。
+    再压需要把 Session 内部的 REPL 专用 use（Shell / Chrome / Keymap /
+    Highlight / Complete 等）也改成懒加载，属于下一个迭代。
+- t/52（97 模块）、t/05（165）、t/18（86）、t/19（98）、t/37（96）、t/42（229）、
+  t/84（34）、t/86（41）、t/90（63）、t/91（237）、t/95（71）、t/105（55）、
+  t/119（229）全绿；`plugin list` / `plugin-names` 走懒加载路径验证通过。
+
 ## 1.31.5 — 2026-12-15
 
 ### 修复
