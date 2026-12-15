@@ -4291,8 +4291,10 @@ provides 不变（55），ADR 计数 69 → 70。
 
 | 文件 | 行数 | 方法数 | 什么时候搬走的 |
 |---|---:|---:|---|
-| `lib/Rakuish/REPL/Session.rakumod` | 2,425 | 79 | —— |
-| `Session/Diagnostics.rakumod` | 437 | 17 | 0.147.0（V-351） |
+| `lib/Rakuish/REPL/Session.rakumod` | 1,806 | 64 | —— |
+| `lib/Rakuish/REPL/Parse.rakumod` | 640 | 16 | 0.2xx.0（组合式重构第一步） |
+| `lib/Rakuish/REPL/Render.rakumod` | 506 | 23 | 0.2xx.0（组合式重构第二步） |
+| `Session/Diagnostics.rakumod` | 545 | 18 | 0.147.0（V-351）+ 0.2xx.0（渲染辅助迁 Render） |
 | `Session/Persistence.rakumod` | 417 | 7 | 0.148.0（V-352） |
 | `Session/Exec.rakumod` | 343 | 1 | 0.152.0（V-356） |
 | `Session/Config.rakumod` | 295 | 16 | 0.146.0（V-350） |
@@ -4305,7 +4307,8 @@ provides 不变（55），ADR 计数 69 → 70。
 | `Session/Search.rakumod` | 95 | 1 | 1.26.0（V-414，简化为纯命令式，砍掉小窗 / -d / --engine） |
 | `Session/Sync.rakumod` | 292 | 11 | 1.23.0（V-413，非拆分） |
 
-十二个 role 合计 3,013 行，Session 2,623 行。**本版起停止继续拆分。**
+十二个 role 合计约 2,750 行；独立模块 Parse + Render 合计 1,146 行；
+Session 1,806 行。**本版起停止继续拆分。**
 
 > **1.16.0（V-407 / ADR-0081）**：新增第九个 role `Session/Debug.rakumod`（1 个方法），
 > 作为 `debug` 命令的入口。它**不是** Session 拆分 —— Session 一行没搬走（2,425 → 2,598，
@@ -4354,6 +4357,18 @@ provides 不变（55），ADR 计数 69 → 70。
 > 重写为一次读入 + 整段扫描，PATH 上有 `rg` 时自动加速。role 数量不变，
 > 搜索实现仍在 `Rakuish::Search`（v1.26.0 砍 Panel 后仅剩门面 + 后端）。
 
+> **0.2xx.0（V-4xx / ADR-0071 修订）**：组合式重构，Session 从 2,657 → 1,806 行。
+> 与 0.146-0.152 的 role 拆分（逻辑搬走、状态留 Session）不同，这次是**状态随逻辑
+> 一起下沉**到独立模块：
+> - 第一步：`Rakuish::REPL::Parse`（640 行 / 16 方法）——纯函数解析层
+>   （scan-cell / pure-decl / split-* / error-* / prelude-tokens），零会话状态；
+> - 第二步：`Rakuish::REPL::Render`（506 行 / 23 方法）——渲染层
+>   （render / render-prompt / 各 setter / 值渲染辅助），经注入 `$.session`
+>   读会话公开访问器；
+> - 求值核心（`!eval-raku` / `!eval-line-body`）因 EVAL 词法包约束（C1）仍留 Session。
+> 设计依据与实施记录见 `docs/design-session-composition.md`；
+> 守卫更新见 `t/90` / `t/91` / `t/95`（核心清单收窄、行数下界 1,700）。
+
 ### 3.91.2 再拆的四条判据（同时满足才动）
 
 1. **朝外零私有状态读取**：所需状态已通过公开属性/方法可得，或只有 `self!` 调用（窄入口算这一类）。
@@ -4361,23 +4376,22 @@ provides 不变（55），ADR 计数 69 → 70。
 3. **有专属测试**：能钉住"搬没搬对"，不靠全套件兜底。
 4. **搬完 byte-identical**：纯搬移；顺带改逻辑的一律另开版本。
 
-### 3.91.3 为什么求值核心与渲染段不拆（测量）
+### 3.91.3 为什么求值核心不拆（测量）
 
-私有属性种数 / 公开属性数 / `self!` 调用数（按方法体区间统计）：
+私有属性种数 / 公开属性数 / `self!` 调用数（按方法体区间统计，0.157.0 时点）：
 
 | 方法 | 行数 | 私有 | 公开 | `self!` |
 |---|---:|---:|---:|---:|
 | `!eval-raku` | 285 | 19 | 63 | 11 |
-| `!error-loc` | 131 | 17 | 13 | 2 |
 | `!eval-line-body` | 139 | 10 | 20 | 13 |
-| `render` | 103 | 3 | 16 | 10 |
-| `!scan-cell` | 222 | 0 | 37 | 2 |
-| `!pure-decl` | 226 | 0 | 24 | 6 |
 
 求值核心一手管 `@.decls` / `%.state` / `@.out` / `@.cells` / `$!index` / `$!last-error*`，
-搬进 role 等于让 role 反向拥有会话状态；渲染段是**被依赖方**（13 个属性里 6 个仍私有，
-朝外 8 个辅助），搬走只会把依赖倒过来。`!scan-cell` + `!pure-decl` 机械上干净
-（0 私有属性、单入口），但收益不值一次新接缝 —— 它是声明解析状态机，改动频率极低。
+搬进 role 等于让 role 反向拥有会话状态。0.157.0 时 `!pure-decl` / `!scan-cell` /
+`!error-loc` / `render` 也因"收益不值新接缝"留 Session；**0.2xx.0 组合式重构
+（状态随逻辑下沉）后，解析层（Parse）与渲染层（Render）已拆成独立模块**——
+拆的是"逻辑 + 它自己的状态"整簇，不复用 role 的"只搬逻辑"模式，因此不反转依赖。
+`!eval-raku` 与 `!eval-line-body` 受 EVAL 词法包约束（`my class Foo` 落在 Session
+命名空间、快照前缀剥离认本类名），仍是"会话本身"，不拆。
 
 ### 3.91.4 八刀的回归账（全部在接缝上）
 
@@ -4394,9 +4408,11 @@ provides 不变（55），ADR 计数 69 → 70。
 ### 3.91.5 结构不变量
 
 - `t/95-split-freeze.t`（结构守卫）：十二个 role 文件就是这十二个（名字与顺序，`Debug` 由
-  ADR-0081、`GrammarDebug` 由 ADR-0082、`Search` 由 ADR-0087、`Sync` 由 ADR-0088 引入）、Session 的 `does` 列表长度、求值核心五个方法留在 Session 且不在任何 role、
-  `render` 同理、role 不读会话私有状态（排除注释与 `$!.message`；`Commands` 的三个自有属性例外）、
-  role 自带 `use`、规模上下界（2,200 < 行数 < 2,650）、ADR-0071 与本章节存在。
+  ADR-0081、`GrammarDebug` 由 ADR-0082、`Search` 由 ADR-0087、`Sync` 由 ADR-0088 引入）、Session 的 `does` 列表长度、求值核心两个方法（`!eval-raku` / `!eval-line-body`）留在
+  Session 且不在任何 role、`Parse.rakumod` 持有解析层（pure-decl / scan-cell / error-loc）、
+  `Render.rakumod` 持有 `render`、role 不读会话私有状态（排除注释与 `$!.message`；
+  `Commands` 的三个自有属性例外）、role 自带 `use`、规模上下界（1,700 < 行数 < 2,680）、
+  ADR-0071 与本章节存在。
 - 既有 `t/84`–`t/94` 的守卫全部保留：新增 role 文件会让 `t/95` 与 ADR 计数同时红。
 - 1.16.0 的第九个 role 与既有三条判据的关系：`Debug` 走的是命令入口（单方法）、
   自带 `use`、零会话私有状态读取、有专属测试 `t/112`，且不改变 Session 的搬移边界。
@@ -4417,10 +4433,11 @@ provides 不变（55），ADR 计数 69 → 70。
 
 ### 3.91.6 本版不做
 
-- 不拆求值核心（`!eval-raku` / `!pure-decl` / `!scan-cell` / `!error-loc` / `!eval-line-body`）。
-- 不拆渲染段（`render` + `!render-*`）。
+- 不拆求值核心（`!eval-raku` / `!eval-line-body`）——EVAL 词法包约束（C1），且一手管会话状态。
+- 不拆命令分流（命令表 / `!dispatch-command`）——`self!"$m"` 动态派发要求方法在 Session
+  或组合 role 内；仅 `!handle-set-family` / `!handle-histexpand` 可搬，收益 ~120 行，不值接缝。
 - 不按行数硬拆方法（`> 400 行` 是"重看"的触发条件，不是拆分许可）。
-- 不为拆而公开私有属性 —— 公开与否看**外部是否该看见**（ADR-0064 §2），不看 role 是否需要。
+- 不为拆而公开私有属性 —— 公开与否看**外部是否该看见**（ADR-0064 §2），不看组件是否需要。
 
 ## 3.92 借生态三层与 Python 值级桥（V-367，0.158.0 / ADR-0073）
 

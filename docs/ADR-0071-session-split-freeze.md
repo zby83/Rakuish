@@ -118,3 +118,44 @@ ADR-0081 + SPEC §3.114 + `t/112` 同时落地，`t/95` 的名单随之扩到九
 - 出现 **> 400 行**的方法，且它自己构成一个子系统（不是状态机的一支）。
 - 出现新的簇，同时满足 §3 的四条，并且**有独立的失败模式**（不是"会话的一部分"）。
 - 或者 Session 重新长回 3,000 行以上——那说明这次冻结判断错了，按判据重来。
+
+## 10. 0.2xx.0 修订：组合式重构（Parse / Render 拆独立模块）
+
+- **日期**：2026-12-15
+- **相关**：`docs/design-session-composition.md`（设计与实施记录）
+- **测试**：`t/90` / `t/91` / `t/95` 同步更新
+
+### 10.1 裁决修订
+
+0.157.0 冻结的"求值核心五方法 + 渲染段留 Session"在 0.2xx.0 被**部分修订**：
+
+| 簇 | 0.157.0 裁决 | 0.2xx.0 结果 |
+|---|---|---|
+| 解析层（`!pure-decl` / `!scan-cell` / `!error-loc` + split-* / find-* 等） | 留 Session | **拆**：`Rakuish::REPL::Parse`（640 行 / 16 方法，纯函数） |
+| 渲染段（`render` + `!render-*` + 值渲染辅助） | 留 Session | **拆**：`Rakuish::REPL::Render`（506 行 / 23 方法，注入 `$.session`） |
+| 求值核心（`!eval-raku` / `!eval-line-body`） | 留 Session | **留**（C1：EVAL 词法包约束） |
+| 命令分流（命令表 / `!dispatch-command`） | 留 Session | **留**（`self!"$m"` 动态派发机制约束） |
+
+### 10.2 为什么这次能拆（与 role 拆分的关键区别）
+
+0.146-0.152 的 role 拆分是"逻辑搬走、状态留 Session"——role 反向读 Session 状态，
+所以 ADR-0071 冻结它。0.2xx.0 换了一种拆法：**状态随逻辑一起下沉到独立模块**。
+
+- Parse：零状态（纯输入输出），无接缝；
+- Render：把自己的状态（want-display / displays / render-source）带走，
+  其余（color/tty/width/index/shell/prompt）经注入的 `$.session` 读**公开访问器**，
+  不碰私有状态——依赖方向是"组件 → 门面公开面"，不反转。
+
+### 10.3 不变量的修订（§8 第 2 条）
+
+- 旧：求值核心（五方法）与渲染段留在 Session。
+- 新：求值核心（`!eval-raku` / `!eval-line-body`）留在 Session；解析层在 Parse、
+  渲染层在 Render；门面保留公开 API（委托方法）与公开访问器（转发组件）。
+
+### 10.4 实施要点（供后续步骤参考）
+
+- Session 拆方法族（整方法搬走）**不触发** Rakudo 2026.11 的 resolver bug；
+  方法体内删段才触发（`docs/rakudo-bugs-2026.11.md` Issue 1）。
+- 单行方法（`{ ... }` 整行）的 span 定位需单独处理；
+- `&!prompt()` 迁组件后须写 `$!session.prompt.()`（方法调用 vs Callable 调用）；
+- unit class 顶层 sub 无法经 `::` 访问（Issue 2），一律做成方法。
