@@ -78,16 +78,30 @@ method !cmd-seek(Str $raw --> Result) {
     my $cwd = try { $.sys.cwd } // $*CWD;
     my Bool $same-root = ~$root eq ~$cwd;
     my &shown = -> %r {
-        return %r if $same-root;
-        my Str $rel = (%r<path> // '').Str;
-        return %r unless $rel.chars;
-        my $abs = $root.add($rel);
-        my $r2 = try { $abs.relative($cwd).IO };
-        my Str $p = ($r2.defined && !$r2.is-absolute)
-            ?? $r2.Str !! $abs.Str;
-        my %n = %r;
-        %n<path> = $p.subst('\\', '/', :g);
-        %n;
+        # 注意：块内禁止用 `return` —— Raku 里闭包内的 return 返回的是
+        # 最近的例程（即 !cmd-seek 本身），不是闭包。v1.31.0 流式重构引入
+        # 了这个写法，导致终端流式路径（same-root）带着一行 Hash 提前退出
+        # 方法，触发 `Type check failed for return value; expected Result
+        # but got Hash`（Fedora 上稳定复现）。全部改用末表达式语义：
+        # 块求值完的值就是闭包的值，.map 正常收集。
+        if $same-root {
+            %r;
+        }
+        else {
+            my Str $rel = (%r<path> // '').Str;
+            if $rel.chars {
+                my $abs = $root.add($rel);
+                my $r2 = try { $abs.relative($cwd).IO };
+                my Str $p = ($r2.defined && !$r2.is-absolute)
+                    ?? $r2.Str !! $abs.Str;
+                my %n = %r;
+                %n<path> = $p.subst('\\', '/', :g);
+                %n;
+            }
+            else {
+                %r;
+            }
+        }
     };
     my &as-line = -> %r {
         (%r<line> // 0).Int > 0
