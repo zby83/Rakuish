@@ -699,6 +699,23 @@ sub cleanup() {
     try { $pdir.rmdir }
 }
 
+# ── ⑬b T1b：清理节流（1.31.1）──────────────────────────────────
+# 目录堆上千份快照时，每次启动都全量 open/stat 要 1.5s+（Windows 实测）。
+# 改为每 6 小时最多扫一次；标记文件放在快照目录里。
+{
+    my $pd = $*TMPDIR.add("rakuish-prune-due-{$*PID}");
+    $pd.mkdir unless $pd.e;
+    my $stamp = $pd.add(Rakuish::Snapshot::SNAPSHOT-PRUNE-STAMP);
+    $stamp.unlink if $stamp.e;
+    ok Rakuish::Snapshot::prune-due($pd), 'T1b 没有节流标记时该清理';
+    Rakuish::Snapshot::mark-prune($pd);
+    nok Rakuish::Snapshot::prune-due($pd), 'T1b 刚清理过 6 小时内不再扫';
+    ok Rakuish::Snapshot::prune-due($pd, :now(now + 7 * 3600)),
+        'T1b 超过 6 小时后再次清理';
+    for $pd.dir -> $f { $f.unlink if $f.f }
+    try { $pd.rmdir }
+}
+
 # ── ⑭ T4：`snapshot` 只读命令 ──────────────────────────────────
 # 必须能回答「启动后变量为什么少了」：开没开、底稿在哪、增量几行好坏、
 # 待折叠计数多少。硬约束：不折叠、不写盘、不改 delta-count；坏行宽容。

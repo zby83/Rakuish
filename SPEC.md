@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.31.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.31.1）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -1276,6 +1276,13 @@ Rakuish 里都能做，这是设计目标而不是缺口。
   打不开的文件。`RAKUISH_NO_SNAPSHOT_PRUNE=1` 只关清理，不影响快照读写；
   清理失败只报告一次，绝不影响求值。平台 `mtime` 不可信（实测某些
   Windows/Rakudo 返回 1969）时按「未知」处理，不参与年龄淘汰。
+  **1.31.1 起节流**：默认每 6 小时最多扫一次（标记
+  `$*HOME/.rakuish/.last-prune`）；目录堆上千份快照时全量 open/stat 在
+  Windows 上要 1.5s+，节流后常态启动只剩 2ms 级。`-e` 由 CLI 传
+  `:snapshot-prune(False)`，完全不扫。
+- **启动探针**（1.31.1）：`RAKUISH_STARTUP_PROFILE=1` 时向 stderr 打
+  `startup.<phase>=<ms>ms`（`cli.*` / `session.*`），默认完全静默；
+  用于定位启动耗时，不改变任何可观察行为。
 - **可观测**（1.12.0 / T4）：`snapshot` 会话命令只读地输出：是否启用、底稿
   路径与字节数 / 版本 / `saved-at`、增量文件的有效行与坏行数、内存
   `delta-count` / `compact-every`、已持久化变量数与失效数。命令不折叠、

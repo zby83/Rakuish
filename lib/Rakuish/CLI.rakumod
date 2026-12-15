@@ -23,6 +23,7 @@ use Rakuish::Sys::Term;
 use Rakuish::Data::Pager;
 use Rakuish::Audit;
 use Rakuish::Feature;
+use Rakuish::Startup;
 
 
 # 0.106.1：入口按模式**懒加载**。原来这些 `use` 在编译期就会把行编辑器、
@@ -65,7 +66,7 @@ sub arm-linger-guard(--> Nil) {
     Nil
 }
 
-my constant FALLBACK_VERSION = '1.31.0';   # 与 META6.json 同步（t/51 守护）
+my constant FALLBACK_VERSION = '1.31.1';   # 与 META6.json 同步（t/51 守护）
 
 # 0.80.0：**默认开启**的统一审计。落盘路径按
 #   RAKUISH_AUDIT 环境变量 → $*HOME/.rakuish/audit.jsonl → 纯内存（都不可用时）
@@ -357,6 +358,8 @@ sub run-script(@rest --> Nil) {
 }
 
 our sub run(--> Nil) {
+    # RAKUISH_STARTUP_PROFILE=1：CLI 层的阶段计时（见 Rakuish::Startup）。
+    startup-mark('cli.enter');
     # 1.21.0 / ADR-0086：先消费前导功能选项，再按首参分流（bin 已剥过一遍，
     # 这里留同一套逻辑，供进程内直接调 CLI.run 的调用方使用）。
     my %ff = feature-flag-argv(@*ARGS);
@@ -388,19 +391,26 @@ if @a.elems {
                 exit 2;
             }
             setup-console();
+            startup-mark('cli.e-console');
             require ::("Rakuish")::REPL::Session;
             require Rakuish::REPL::Chrome;
             require Rakuish::Sys::Term;
+            startup-mark('cli.e-requires');
             my $sess = ::("Rakuish")::REPL::Session.new(
+                :snapshot-prune(False),
                 :color(color-mode('auto',
                     :tty(stdout-is-console()))));
+            startup-mark('cli.e-session');
             # 0.90.0：stdout 是终端时 `!` 边跑边出；管道 / 测试保持「收完再出」，
             # 免得把 `Result.out` 契约和断言一起改掉。
             $sess.set-stream-out(stdout-is-console());
             run-start-hooks($sess);
+            startup-mark('cli.e-hooks');
             my $kernel = make-kernel($sess, shared-audit());
+            startup-mark('cli.e-kernel');
             my $r = $kernel.execute(
                 make-request(@a[1], :origin<human>));
+            startup-mark('cli.e-execute');
             # `-e` 等于跑一个 REPL 格，默认仍打印 `Out[1] = ...`。
             # 唯一例外：值恰好是 `Bool::True` 时不打印那行 —— Raku 里 say / print /
             # note 都返回 True，渲染它只会给 `-e 'say 1'` 添噪声。
@@ -415,6 +425,7 @@ if @a.elems {
                     $r.no-newline ?? print($text) !! say($text);
                 }
             }
+            startup-mark('cli.e-render');
             exit($r.ok ?? 0 !! 1);
         }
         when 'run' | '-r' {
@@ -590,13 +601,16 @@ if $tty {
         }
     }
     END { $engine.shutdown if $engine.defined }
+    startup-mark('repl.engine');
 }
 else {
     $sess = ::("Rakuish")::REPL::Session.new(
         :color(color-mode('auto', :tty($tty-out))));
     run-start-hooks($sess);
+    startup-mark('repl.session');
 }
 my $kernel = make-kernel($sess, shared-audit());
+startup-mark('repl.kernel');
 
 # 交互式行编辑：上下翻历史、Ctrl-R 循环检索、光标编辑、历史落盘。
 # 管道/脚本仍走 $*IN.get，避免把控制序列混进 stdout。
@@ -681,6 +695,7 @@ sub page-result($r, Str $text, Bool :$tty, Int :$rows --> Bool) {
 # 就是「刚启动就卡」的来源。表已落盘缓存（见 Shell::path-executables），
 # 首次按 Tab 直接读缓存；只有从没扫过或 PATH 变了才真扫。
 
+startup-mark('repl.ready');
 loop {
     my Bool $color   = color-mode(conf('color', 'auto'), :tty($tty-out));
     # 0.74.0 / ADR-0011：结果渲染层与输入行高亮的开关都要跟着 config 走，

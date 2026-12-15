@@ -709,6 +709,27 @@ our constant DEFAULT-PRUNE-KEEP     = 32;
 our constant DEFAULT-PRUNE-MAX-AGE  = 90;
 our constant DEFAULT-PRUNE-MAX-SIZE = 64 * 1024 * 1024;
 
+# 清理节流（1.31.1）：目录里可能堆上千份快照，Windows 上逐个 open/stat
+# 要 1.5s+。默认每 6 小时最多扫一次；节流标记放在快照目录里，跟着目录走。
+our constant SNAPSHOT-PRUNE-INTERVAL = 6 * 3600;
+our constant SNAPSHOT-PRUNE-STAMP = '.last-prune';
+
+# 距离上次清理是否已超过间隔（没有标记 = 该清理）。
+# 必须走 mtime-instant：Windows 上 IO::Path.modified 只给小数部分（1969 假值）。
+our sub prune-due(IO::Path $dir, Instant :$now = now --> Bool) is export {
+    my IO::Path $stamp = $dir.add(SNAPSHOT-PRUNE-STAMP);
+    return True unless $stamp.e;
+    my Instant $m = try { mtime-instant($stamp) };
+    return True unless $m.defined && $m.Num > 1_000_000_000;
+    (($now - $m).Num) > SNAPSHOT-PRUNE-INTERVAL;
+}
+
+# 记一次清理（写失败不影响求值）。
+our sub mark-prune(IO::Path $dir --> Nil) is export {
+    try { $dir.add(SNAPSHOT-PRUNE-STAMP).spurt(now.Str) };
+    Nil
+}
+
 our sub prune-snapshots(IO::Path $dir,
         Str :$keep-path = '',
         Int :$keep-per-cwd = DEFAULT-PRUNE-KEEP,

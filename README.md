@@ -49,7 +49,7 @@ TTY 后台作业 API 见 [`docs/ADR-0031-job-control-api.md`](docs/ADR-0031-job-
 英文入口见 [`README.en.md`](README.en.md)（安装、快速开始、核心 API、MANUAL 英文目录）；
 逐版本的新增 / 变更 / 修复见 [`CHANGELOG.md`](CHANGELOG.md)。
 
-当前版本：**`1.31.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`1.31.1`**（以 `META6.json` 为准，`api = 3`）。
 本地复核：`bash tools/ci.sh`（套件 + 真终端两层，报告 `tmp/ci-report.txt`）；
 云端 CI 自动触发未启用，见 [`docs/CI.md`](docs/CI.md)。
 
@@ -1069,6 +1069,9 @@ bash / POSIX 语法本身：变量展开、glob、heredoc、`&&` 短路语义、
 **Linux 是正式目标平台；Windows 11 可用**：文件 API 与 argv 外部命令两平台都验证过，
 不承诺任何 POSIX shell 语义。Windows 下 REPL / 脚本默认允许访问所有盘符（`D:/`、`F:/`）；
 给 `Sys.new(:root(...))` 时才有目录边界（防误操作，非安全隔离）。
+
+启动慢想定位时用 `RAKUISH_STARTUP_PROFILE=1`（向 stderr 打各阶段毫秒）；
+Windows 上快照清理已节流为每 6 小时一次，`-e` 不清理。
 
 ## 许可
 

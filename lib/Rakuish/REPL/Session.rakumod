@@ -67,6 +67,7 @@ use Rakuish::REPL::Methods;       # 0.107.0：`$obj.` / `Type::Name.` 的方法�
 use Rakuish::Incomplete;          # 纯 Raku 多行续行，设计 §5.1 允许复用
 use Rakuish::Audit;               # 0.84：快照路径用同一个 FNV 指纹
 use Rakuish::Script;              # 1.3.0：run 命令（独立 raku 子进程 + DSL）
+use Rakuish::Startup;                # 启动阶段计时（RAKUISH_STARTUP_PROFILE=1）
 use Rakuish::Snapshot;            # 0.84：会话快照（ADR-0022）
 use Rakuish::Store;               # 0.139：跨会话变量库（ADR-0053）
 use Rakuish::REPL::Output; # 1.12.0：单格输出捕获上限（T5）
@@ -307,6 +308,9 @@ has Int $.prelude-decls is rw = 0;
 # 快照只存**声明 + 纯值**：语句格不重放（`write` / `! rm` 幂等性不成立）。
 has Str  $.snapshot-path is rw = '';
 has Bool $.snapshot-on   is rw = True;
+# 启动时是否允许扫目录做清理（1.31.1）。目录里可能堆上千份快照，
+# 在 Windows 上逐个 open/stat 要 1.5s+；`-e` 这种一次性求值直接关掉。
+has Bool $.snapshot-prune is rw = True;
 # 自上次折叠以来追加了多少行增量（写盘策略的内部记账，公开只为
 # 让持久化层能经访问器读写 —— role 不碰类私有属性，ADR-0060 §3.2）。
 has Int  $.snapshot-delta-count is rw = 0;
@@ -338,6 +342,7 @@ submethod TWEAK() {
     # 0.98.2：不用 `$*OUT.t` —— Windows 上它对 NUL 误报 True（见 Term）。
     $!tty = Rakuish::Sys::Term::stdout-is-console();
     $!live-out = Rakuish::Sys::Term::stdout-is-console();
+    startup-mark('session.flags');
     unless $!sys.defined {
         # REPL/脚本是可信的本地环境：默认 root 是文件系统根，而不是启动 cwd。
         # 否则用户连 `cd ..` / 读绝对路径都做不到；Agent 入口仍要求显式 root。
@@ -351,16 +356,24 @@ submethod TWEAK() {
             :all-drives($*DISTRO.is-win),
         );
     }
+    startup-mark('session.sys');
     $!commands = default-registry()  unless $!commands.defined;
+    startup-mark('session.commands');
     $!shell = Rakuish::REPL::Shell.new(:sys($!sys), :color($!color), :tty($!tty))
         unless $!shell.defined;
     # 0.132.0 / §4.6：`help` 列表要能列出插件 / 用户注册的命令。
     $!shell.commands = $!commands;
+    startup-mark('session.shell');
     $!plugins = PluginManager.new unless $!plugins.defined;
+    startup-mark('session.plugins');
     self!load-config;
+    startup-mark('session.config');
     self!apply-features;
+    startup-mark('session.features');
     bind-session($!sys);
+    startup-mark('session.bind');
     self!init-snapshot;
+    startup-mark('session.snapshot');
 }
 
 # ── 配置 / alias / 选项 / hook 见

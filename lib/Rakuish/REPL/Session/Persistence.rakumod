@@ -42,9 +42,14 @@ method !init-snapshot(--> Nil) {
     $.snapshot-path = $p;
     # T1：只在默认目录、且用户没关清理时跑一次。显式 RAKUISH_SNAPSHOT 不参与
     # （那是用户点名的文件 / 目录，不归清理管）。失败只提示一次，绝不影响求值。
-    if $dir.defined && !(%*ENV<RAKUISH_NO_SNAPSHOT_PRUNE> // '').Str.chars {
+    # 1.31.1：目录可能堆上千份快照，Windows 上逐个 open/stat 要 1.5s+，
+    # 改为每 6 小时最多扫一次；`-e` 由 CLI 传 `:!snapshot-prune` 完全跳过。
+    if $dir.defined && $.snapshot-prune
+            && !(%*ENV<RAKUISH_NO_SNAPSHOT_PRUNE> // '').Str.chars
+            && Rakuish::Snapshot::prune-due($dir) {
         my %pr;
         try { %pr = Rakuish::Snapshot::prune-snapshots($dir, :keep-path($p)) };
+        Rakuish::Snapshot::mark-prune($dir);
         note "! 快照清理：{%pr<errors>} 个文件无法删除（不影响求值）"
             if (%pr<errors> // 0) > 0;
     }

@@ -1,6 +1,6 @@
 {
   "name": "Rakuish",
-  "version": "1.31.0",
+  "version": "1.31.1",
   "api": "3",
   "raku": ">=2025.12",
   "auth": "zef:skyter10086",
@@ -34,6 +34,7 @@
     "Rakuish::Feature": "lib/Rakuish/Feature.rakumod",
     "Rakuish::Script": "lib/Rakuish/Script.rakumod",
     "Rakuish::Snapshot": "lib/Rakuish/Snapshot.rakumod",
+    "Rakuish::Startup": "lib/Rakuish/Startup.rakumod",
     "Rakuish::Store": "lib/Rakuish/Store.rakumod",
     "Rakuish::Search": "lib/Rakuish/Search.rakumod",
     "Rakuish::Search::Backend": "lib/Rakuish/Search/Backend.rakumod",

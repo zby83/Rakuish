@@ -1,5 +1,25 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.31.1 — 2026-12-15
+
+### 修复
+
+- **Windows 启动慢的根因**：`Session.new` 的 `!init-snapshot` 每次启动都对
+  `~/.rakuish` 做全量清理扫描（逐个 open + stat）。本机 2147 个文件实测
+  **1652.7ms**，占 `Session.new` 耗时 97%。现在默认每 6 小时最多扫一次
+  （节流标记 `~/.rakuish/.last-prune`，用 `mtime-instant` 读，避开 Windows
+  `IO::Path.modified` 的 1969 假值）；`-e` 由 CLI 传 `:snapshot-prune(False)`
+  完全不扫。
+  - 实测：`session.snapshot` 1652.7ms → 1.7ms；`-e '1+1'` 3.1–5.1s → 1.2–1.6s；
+    `Session.new`（含 require）~2.35s → ~0.79s。
+- `t/42` 增加节流守卫（无标记该扫 / 6 小时内不扫 / 超时后再扫）。
+
+### 新增
+
+- **启动探针**：`RAKUISH_STARTUP_PROFILE=1` 时向 stderr 输出
+  `startup.<phase>=<ms>ms`（`cli.enter`、`session.snapshot`、`cli.e-execute` 等），
+  默认完全静默。新增 `Rakuish::Startup` 模块统一开关与格式。
+
 ## 1.31.0 — 2026-12-15
 
 ### 新增
