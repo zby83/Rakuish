@@ -1,5 +1,33 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.31.4 — 2026-12-15
+
+### 修复
+
+- **`seek` 终端流式路径的闭包 `return` 提前退出（Fedora 上 `zef install` 的
+  `Type check failed for return value; expected Result but got Hash` 真根因）**：
+  v1.31.0 流式重构把路径相对化抽成 `&shown` 闭包并在块内用了 `return %r`。
+  Raku 里闭包内的 `return` 返回的是**最近的例程（即 `!cmd-seek` 本身）**而不是
+  闭包——终端流式路径（`stream-out` && 搜索目录 == cwd，即交互终端里
+  `seek t:needle`）命中 `return %r if $same-root` 时，方法带着第一行 Hash
+  提前退出，`--> Result` 类型守卫在方法边界报错。CATCH 拦不住（`return` 不是
+  异常）；测试 harness 全走非 TTY 路径（`$live=False`，且非流式分支只在
+  `unless $same-root` 时才调 `shown`），所以 Windows / WSL / CI 全部复现不出，
+  只有交互终端里的真人用户踩得到。
+  - 修复：`&shown` 全部改回**末表达式语义**（v1.30 原写法，块的值就是闭包的值），
+    并**恢复 `--> Result` 注解**（注解本身无问题，去掉只是把错误从「类型检查崩」
+    变成「静默返回 Hash、下游再崩」）。端到端 harness 复现验证：修复前返回 Hash、
+    修复后返回 Result；`t/119`（229）/ `t/05`（165）/ `t/52`（98）全绿。
+  - v1.31.3 的「排查结论」把问题误判成脏工作树 / 拉取不完整，已作废。
+- **版本同步遗漏**：`HANDOFF.md` 版本行与 tag 列表、`CHANGELOG.md` 首节在
+  v1.31.4 发版时漏改（t/51 两条守卫当场拦住）；`t/90` / `t/91` 的 Session
+  行数上界 2,650 在 v1.31.2 抬 t/95 到 2,680 时漏抬（Session 实际 2,657 行
+  已越线），一并抬到与 t/95 同数 2,680。
+- **t/71（Windows Job Object）慢机器容错**：TerminateJobObject /
+  KILL_ON_JOB_CLOSE 之后的固定 `sleep 1` 在负载高的 Windows 上偶发误报
+  「进程还活着」，改成 `wait-dead` 轮询（200ms 步进、5s 上限），进程消失
+  才算通过。
+
 ## 1.31.3 — 2026-12-15
 
 ### 修复

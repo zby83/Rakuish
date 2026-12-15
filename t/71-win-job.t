@@ -31,6 +31,18 @@ sub spawn-sleeper(--> Hash) {
     %( proc => $p, pid => $p.pid.result.Int, done => $done );
 }
 
+# 慢机器容错：TerminateJobObject / KILL_ON_JOB_CLOSE 之后进程句柄可能还残留
+# 一两个 tick，固定 sleep 1 在负载高的机器上偶发误报。改成轮询等到进程消失
+#（默认 5s 上限），「还活着」才算是真失败。
+sub wait-dead(Int $pid, Int $sec = 5 --> Bool) {
+    my $deadline = now + $sec;
+    while now < $deadline {
+        return True unless alive($pid);
+        sleep 0.2;
+    }
+    !alive($pid);
+}
+
 if !$win {
     skip "Job Object 是 Windows 专有；POSIX 侧本来就有进程组", 17;
 } else {
@@ -50,8 +62,7 @@ if !$win {
     ok in-job($job, %s1<pid>), 'IsProcessInJob 确认归类成功';
 
     ok terminate($job, 1), 'TerminateJobObject 成功';
-    sleep 1;
-    nok alive(%s1<pid>), 'TerminateJobObject 之后子进程没了（子树回收）';
+    ok wait-dead(%s1<pid>), 'TerminateJobObject 之后子进程没了（子树回收）';
     close($job);
 
     # ── 3. KILL_ON_JOB_CLOSE：宿主退出时不留孤儿 ─────────────────────
@@ -59,8 +70,7 @@ if !$win {
     my %s2 = spawn-sleeper();
     ok assign($job2, %s2<pid>), '第二个 job 归类成功';
     close($job2);                       # 只关句柄，不显式 terminate
-    sleep 1;
-    nok alive(%s2<pid>), '关掉最后一个句柄就把 job 里的进程收掉（KILL_ON_JOB_CLOSE）';
+    ok wait-dead(%s2<pid>), '关掉最后一个句柄就把 job 里的进程收掉（KILL_ON_JOB_CLOSE）';
 
     # ── 4. 端到端：引擎的孙进程在重启时被回收 ───────────────────────
     my $c = Rakuish::Eval::Client.new(:lib($*CWD.add('lib')));
@@ -78,8 +88,7 @@ if !$win {
     ok alive($gc), '孙进程先证明是活的';
 
     $c.restart;
-    sleep 1;
-    nok alive($gc), '引擎重启后孙进程被回收（原来会变孤儿）';
+    ok wait-dead($gc), '引擎重启后孙进程被回收（原来会变孤儿）';
 
     $c.shutdown;
     nok $c.job-active, 'shutdown 之后 job 句柄已释放';

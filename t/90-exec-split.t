@@ -70,9 +70,10 @@ ok $exec-text.contains('Nil'), '未命中的分支明确返回 Nil，不吞掉 R
 my Int $sess-lines = $sess-text.lines.elems;
 # 上界随命令面抬过两次（0.160.0 `py` +95 行，ADR-0075 §6；1.17.0 命令表三行
 # + role 接线）。这条断言的本意是「`!` 分发别长回来」，不是「Session 永远不许长」
-# —— 所以随新增的命令面同步抬。
-cmp-ok $sess-lines, '<', 2650,
-       "Session 行数 {$sess-lines} 低于 2,650（不再把 `!` 分发长回来）";
+# —— 所以随新增的命令面同步抬。v1.31.2 延迟加载 +10 行时只抬了 t/95（2,680），
+# 这里漏了（Session 实际 2,657 已越 2,650），1.31.4 一并抬到与 t/95 同数。
+cmp-ok $sess-lines, '<', 2680,
+       "Session 行数 {$sess-lines} 低于 2,680（不再把 `!` 分发长回来）";
 cmp-ok $sess-lines, '>', 2200,
        "Session 行数 {$sess-lines} 仍大于 2,200（防空跑：文件没被截断）";
 
