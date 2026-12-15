@@ -167,6 +167,9 @@ ok $front.contains('make-request('), 'TTY 前端构造 Request';
 # ── 8. REPL / -e 共用同一构造点（否则 policy 会各写一套）───────────
 # 1.3.0：脚本模式改走独立 `raku -M Rakuish::DSL::Script 子进程`，不再经过 kernel，
 # 所以构造点从 3 处降为 2 处（REPL 与 -e）。
-is $front.comb('make-kernel($sess').elems, 2, 'REPL 与 -e 都用 make-kernel';
+# 1.31.6：CLI 顶层加了 make-kernel 转发 stub（编译期符号可见、运行时 require
+# Kernel::Factory），`make-kernel($sess` 会多匹配 stub 定义与转发调用；这里
+# 只数真实调用点（`= make-kernel($sess`），stub 不是构造点。
+is $front.comb('= make-kernel($sess').elems, 2, 'REPL 与 -e 都用 make-kernel';
 
 done-testing;
