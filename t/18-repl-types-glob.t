@@ -137,6 +137,34 @@ ok hit('sub\x.txt', 'x.txt'), '裸反斜杠仍归一化为路径分隔符';
 ok hit('sub\x*.txt', 'x.txt'), '归一化后通配符继续生效';
 ok hit('sub\\\\x.txt', 'x.txt'), '双反斜杠归一化后命中深层文件';
 
+# ── 绝对路径 / ~ 模式（1.31.5 / bash 同口径）──────────────────────────
+# 静态前缀当 root，glob 段从根下匹配；`~` 展开到 home。相对模式行为不变。
+my Str $abs-base = $base.Str.subst(:g, '\\', '/');
+ok hit($abs-base ~ '/*.txt', 'a.txt'), '绝对路径 glob 命中当前目录';
+nok hit($abs-base ~ '/*.md', 'x.txt'), '绝对路径 glob 不跨目录（*.md 只中 b.md）';
+ok hit($abs-base ~ '/sub/*.txt', 'x.txt'), '绝对路径 glob 带目录段';
+# 深层递归精确计数放 sub/ 下（会话测试会在 $base 根写 log.txt，根下计数不可靠）
+$base.add('sub/deep.txt').spurt('deep2');
+is cnt($abs-base ~ '/sub/**/*.txt'), 2, '绝对路径 ** 递归跨目录（含深层）';
+ok hit($abs-base ~ '/**/*.txt', 'a.txt'), '根下 ** 也命中当前层文件';
+is cnt($abs-base ~ '/{a,c}.txt'), 2, '绝对路径 + brace 展开';
+ok hit($abs-base ~ '/sub\\x.txt', 'x.txt'), '绝对路径 + 反斜杠归一化';
+my $lit = $g.glob($abs-base ~ '/a.txt');
+ok $lit.elems == 1 && $lit[0].basename eq 'a.txt', '字面绝对路径直接返回该文件';
+my $miss = $g.glob($abs-base ~ '/nope.txt');
+ok $miss.elems == 0, '不存在的字面绝对路径返回空';
+if $*HOME.defined {
+    temp $*HOME = $base;                 # 保证解析落在 root 内
+    ok hit('~/*.txt', 'a.txt'), '~ 前缀展开为 home';
+    is cnt('~/sub/*.txt'), 2, '~ 模式带目录段（x.txt + deep.txt）';
+    my $h = $g.glob('~');
+    ok $h.elems == 1 && $h[0].Str.subst(:g, '\\', '/') eq $abs-base,
+        '纯 ~ 返回 home 目录';
+    ok $g.resolve('~').Str.subst(:g, '\\', '/') eq $abs-base, 'resolve 展开 ~';
+    ok $g.resolve('~/sub').Str.subst(:g, '\\', '/')
+        eq ($abs-base ~ '/sub'), 'resolve 展开 ~/子目录';
+}
+
 # DSL / Shell 薄层的入口
 my $sh = sess();
 sub out(Str $line --> Str) { $sh.render($sh.eval-line($line)) }
@@ -148,6 +176,8 @@ ok $dsl.value.map(*.basename).grep(* eq '{a,b}.txt').elems == 1,
 
 like out('glob {a,{b,c}}.txt'), /'a.txt'/, 'glob 命令支持嵌套 brace';
 like out('glob [a-c].txt'), /'c.txt'/, 'glob 命令支持字符集';
+like out("glob $abs-base/*.txt"), /'a.txt'/, 'glob 命令接受绝对路径模式';
+like out("ls -alh $abs-base/*.txt"), /'a.txt'/, 'ls 接受绝对路径 glob 参数';
 is $sh.eval-line('ls {a,b}.txt').op, 'eval',
     '非 glob 命令的花括号参数仍交回 Raku';
 

@@ -1,5 +1,24 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.31.5 — 2026-12-15
+
+### 修复
+
+- **`ls` / `glob` 支持绝对路径与 `~` 模式（bash 同口径）**：`glob '/home/zby/*.log'`
+  、`ls -alh '/abs/*.log'`、`glob '~/*.log'` 之前全部静默返回空 —— `FS.glob` 把
+  模式当相对路径在 cwd 下匹配，绝对模式永远对不上（静态前缀没拆出来当 root）；
+  `~` 也只有 cd / pushd 展开，glob / ls 的路径参数不展开。修复：
+  - `FS.glob`（lib/Rakuish/Sys/FS.rakumod）：绝对模式（POSIX `/`、Windows 盘符、
+    UNC）把静态前缀（无 glob 元字符的段）当 root，glob 段从根下匹配 ——
+    `/home/zby/*.log` → root=/home/zby、模式=`*.log`；`/home/zby/**/*.log` →
+    递归跨目录；无元字符的绝对路径按字面返回（存在才给）；`~` / `~/xxx` 展开到
+    `$*HOME`。相对模式（`*.log`、`sub/*.log`、`**/*.md`）行为不变。
+  - `Sys.resolve`（lib/Rakuish/Sys.rakumod）：`~` / `~/xxx` 统一展开，ls / cat /
+    read / stat / glob 等所有走 resolve 的入口受益（`cd ~` 原来就靠 Shell 层
+    `!expand-home`，现在收敛到一处）。
+  - `t/18` 补 20 条：绝对路径 `*.txt` / 目录段 / `**` 递归 / brace / 反斜杠归一化 /
+    字面路径存在与不存在 / `~` 三种形态 / resolve 展开 / `glob` 与 `ls` 命令层。
+
 ## 1.31.4 — 2026-12-15
 
 ### 修复

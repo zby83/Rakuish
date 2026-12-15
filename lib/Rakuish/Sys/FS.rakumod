@@ -1111,11 +1111,53 @@ method !expand-braces(Str $pat --> List) {
     @out.unique.List
 }
 
+# 绝对 / `~` 模式的 root 推导（1.31.5 / bash 同口径）：
+# - `~` / `~/xxx` → `$*HOME` / `$*HOME/xxx`（当前用户，不做 `~user`）；
+# - 绝对模式（POSIX `/`、Windows 盘符、UNC）的静态前缀（无 glob 元字符的段）
+#   当 root，glob 段从根下匹配：`/home/zby/*.log` → root=/home/zby、模式=*.log，
+#   `/home/zby/**/*.log` → root=/home/zby、模式=**/*.log；
+# - 无 glob 元字符的绝对路径按字面返回（存在才给）；
+# - 相对模式返回 ('', 原模式) —— root 用调用方的 $root 参数（现状不变）。
+method !glob-abs-split(Str $pat --> List) {
+    my Str $p = $pat;
+    if $p eq '~' || $p.starts-with('~/') {
+        my Str $home = (try { $*HOME.Str }) // '';
+        return ($home, $p.substr(2)) if $home.chars && $p.starts-with('~/');
+        return ($home, '') if $home.chars;      # 纯 ~ → home 目录本身
+        return ('', $p);                        # 拿不到 HOME：按相对处理
+    }
+    my Bool $abs = $p.starts-with('/')
+        || ($p.chars >= 3 && $p.substr(1, 1) eq ':'
+            && so($p.substr(0, 1) ~~ /^<[A..Z a..z]>$/))
+        || $p.starts-with('//');
+    return ('', $p) unless $abs;
+
+    my @segs = $p.split('/');
+    my Int $split = @segs.elems;                # 没有 meta → 整串是字面路径
+    for @segs.kv -> $i, $seg {
+        if $seg.contains('*') || $seg.contains('?')
+           || $seg.contains('[') || $seg.contains('{') {
+            $split = $i;
+            last;
+        }
+    }
+    my Str $base = @segs[0 ..^ $split].join('/');
+    my Str $rest = @segs[$split .. *].join('/');
+    # 根下直接通配（如 `/*.log`）时静态前缀 join 出来是空串；UNC 前缀保留。
+    $base = '/' if $base eq '' && !$p.starts-with('//');
+    ($base, $rest);
+}
+
 method glob(Str $pattern, $root = '.', Bool :$all = False --> List) {
-    my IO::Path $r = self!resolve($root);
+    my ($base, $pat) = self!glob-abs-split(self!normalize-pattern($pattern));
+    # 字面绝对路径 / 纯 ~：不遍历，存在才返回。
+    if $base.chars && $pat eq '' {
+        my $hit = try { self!resolve($base) };
+        return $hit.defined && ($hit.e || $hit.l) ?? ($hit,).List !! ();
+    }
+    my IO::Path $r = $base.chars ?? self!resolve($base) !! self!resolve($root);
     my Str $prefix = $r.Str.subst(:g, '\\', '/');
     $prefix ~= '/' unless $prefix.ends-with('/');
-    my Str $pat = self!normalize-pattern($pattern);
     my @patterns = self!expand-braces($pat);
 
     # 只有 ** 才需要无界递归；普通 *.jpg 只扫当前目录。按模式段数设置
@@ -1128,8 +1170,8 @@ method glob(Str $pattern, $root = '.', Bool :$all = False --> List) {
     }
 
     my @entries = $deep
-        ?? self.ls($root, :$all, :recursive)
-        !! self.ls($root, :$all, :max-depth($depth));
+        ?? self.ls($r, :$all, :recursive)
+        !! self.ls($r, :$all, :max-depth($depth));
 
     @entries.grep({
         my Str $s = .Str.subst(:g, '\\', '/');

@@ -230,6 +230,12 @@ method !assert-links-in-root(IO::Path $p --> Nil) {
 
 method resolve($p --> IO::Path) {
     my Str $raw = $p.Str;
+    # 1.31.5：`~` / `~/xxx` 展开（与 Shell 的 !expand-home 同口径，收敛到
+    # resolve 一处，ls/cat/read/stat/glob 等所有走 resolve 的入口都受益）。
+    if $raw eq '~' || $raw.starts-with('~/') {
+        my Str $home = (try { $*HOME.Str }) // '';
+        $raw = $home ~ $raw.substr(1) if $home.chars;
+    }
     my IO::Path $io = IO::Path.new($raw);
     my Str $abs = $io.is-absolute ?? $io.Str !! $io.absolute($!cwd.Str).Str;
     my IO::Path $norm = IO::Path.new(self!norm($abs));
