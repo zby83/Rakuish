@@ -43,13 +43,21 @@ ok $exec-text.contains('method !dispatch-bang('),
 ok $sess-text.contains('self!dispatch-bang('),
    'Session 经 self!dispatch-bang 委派（role 组合后按名字解析）';
 
-# ── 留在 Session 的：分词 / 补全记账 / 结果收敛 ───────────────────────
-# 这些不是 `!` 一簇的私产：分词服务管道与补全，!remember / !strict-result
-# 服务所有格，!emit-chunk 服务渲染。
-for <!split-argv !split-pipeline !unclosed-quote !remember !strict-result
-     !emit-chunk> -> $m {
+# ── 留在 Session 的：补全记账 / 结果收敛 ─────────────────────────────
+# 0.2xx.0 组合式重构：分词（split-argv / split-pipeline / unclosed-quote）
+# 随输入解析层搬进 Parse.rakumod（docs/design-session-composition.md §4.1）。
+for <!remember !strict-result !emit-chunk> -> $m {
     ok $sess-text.contains('method ' ~ $m ~ '('), "$m 留在 Session";
     nok $exec-text.contains('method ' ~ $m ~ '('), "$m 不在 `!` 分发层";
+}
+
+# ── 分词搬到 Parse 层（role 经 $.parse 调用）─────────────────────────
+my IO::Path $parse = $root.add('Parse.rakumod');
+ok $parse.e, 'Parse.rakumod 在';
+my Str $parse-text = $parse.slurp.subst("\x[FEFF]", '');
+for <split-argv split-pipeline unclosed-quote> -> $m {
+    ok $parse-text.contains('method ' ~ $m ~ '('), "$m 在 Parse 层";
+    nok $sess-text.contains('method !' ~ $m ~ '('), "!$m 不在 Session";
 }
 
 # ── role 的卫生：不许碰类私有属性、依赖自己 use ──────────────────────
@@ -74,8 +82,8 @@ my Int $sess-lines = $sess-text.lines.elems;
 # 这里漏了（Session 实际 2,657 已越 2,650），1.31.4 一并抬到与 t/95 同数。
 cmp-ok $sess-lines, '<', 2680,
        "Session 行数 {$sess-lines} 低于 2,680（不再把 `!` 分发长回来）";
-cmp-ok $sess-lines, '>', 2200,
-       "Session 行数 {$sess-lines} 仍大于 2,200（防空跑：文件没被截断）";
+cmp-ok $sess-lines, '>', 1900,
+       "Session 行数 {$sess-lines} 仍大于 1,900（防空跑：文件没被截断）";
 
 # ── META6 provides：新增文件必须登记（t/51 也会查，这里显式钉住）─────
 my Str $meta = 'META6.json'.IO.slurp;

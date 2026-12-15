@@ -11,6 +11,7 @@ use Rakuish::REPL::Session::GrammarDebug; # 1.17.0：gprof / gdebug / rxdebug（
 use Rakuish::REPL::Session::Search;      # 1.24.0：seek 精确搜索（ADR-0089）
 use Rakuish::REPL::Session::Sync;        # 1.23.0：sync 同步控制面（ADR-0088）
 
+use Rakuish::REPL::Parse;
 unit class Rakuish::REPL::Session does Rakuish::REPL::Session::Commands
                                   does Rakuish::REPL::Session::Config
                                   does Rakuish::REPL::Session::Diagnostics
@@ -69,6 +70,7 @@ use Rakuish::REPL::Output; # 1.12.0：单格输出捕获上限（T5）
 use JSON::Fast;
 
 # 1.31.2：Py / Script / Plugins / Snapshot / Store 延迟加载（方法内 require + 全限定调用）。
+has Rakuish::REPL::Parse $.parse = Rakuish::REPL::Parse.new;
 has Rakuish::Sys $.sys;
 has CommandRegistry $.commands;
 has Rakuish::REPL::Shell $.shell;
@@ -209,53 +211,8 @@ method last-error-text(--> Str) is export { $!last-error-text }
 method last-error-kind(--> Str) is export { $!last-error-kind }
 method last-error-loc(--> Str)  is export { $!last-error-loc }
 
-# 编译期异常族：`X::Comp` 的子类（`X::Comp::AdHoc` /
-# `CompUnit::UnsatisfiedDependency+{X::Comp}`）走类型判定，
-# 其余按类名前缀兜底 —— 不同 Rakudo 版本把 `X::Undeclared::Symbols`
-# 归在 X::Comp 下的行为并不一致（实测 2026.06 上它是独立族）。
-my constant COMPILE-ERROR-NAME = /^ 'X::' [ 'Comp' | 'Syntax' | 'Undeclared'
-    | 'Obsolete' | 'Redeclaration' | 'Declaration' | 'Attribute' ] /;
 
-# Rakuish 自己的异常族（`X::Rakuish::NotFound` / `::Limit` /
-# `::Unsupported` / `::Protocol` …）。注意它们**不在 X:: 顶层**：
-# 声明在 `lib/Rakuish/Result.rakumod` 里、由那个模块 `export`，因此
-# 实际 `^name` 是 `Rakuish::Result::X::Rakuish::NotFound`（实测 0.140.0）。
-# 所以判定用包含，不用前缀。
-my constant DENIED-NAME = / 'X::Rakuish' /;
 
-method !error-kind($ex --> Str) {
-    my Str $name = $ex.^name;
-    return '被拒绝' if $name ~~ DENIED-NAME;
-    return '编译错误' if ((try { $ex ~~ X::Comp }) // False) || $name ~~ COMPILE-ERROR-NAME;
-    '运行错误';
-}
-
-# 位置口径（0.140.0 / V-344）：只报「第 N 格第 M 行」。
-#   · Rakudo 给 EVAL 帧的 `EVAL_k` 行号是**整段拼接源码**的行号（wrapper
-#     `no worries; do {` + prelude + 本格），所以减去 `prelude-lines + 1`
-#     才是用户在自己那一格里看到的行；
-#   · SETTING:: / src/ / .nqp / 驱动自身（含 `Rakuish::` 包名后缀）/ 调用方
-#     （CLI 主循环或测试脚本）全部跳过 —— 那不是用户能去改的地方；
-#   · `source` 的文件:行由 !cmd-source 自己加前缀（{$label}:{$n}:），
-#     这里再加一层只会重复。
-method !error-loc($ex, Int :$prelude-lines = 0, Int :$cell = 0 --> Str) {
-    my $bt = try { $ex.backtrace };
-    return '' unless $bt.defined;
-    return '' unless $cell > 0;
-    my Int $ev-line = 0;
-    for $bt.list.List -> $f {
-        next if (try { $f.is-hidden }) // False;
-        my Str $file = (try { $f.file } // '').Str;
-        next unless $file.starts-with('EVAL') || $file.starts-with('-e');
-        my Int $line = (try { $f.line } // 0).Int;
-        $ev-line = $line if !$ev-line && $line > 0;
-        # EVAL 帧按规则升序（首先是抛出点），取第一个有行号的就够。
-        last if $ev-line;
-    }
-    my Int $rel = $ev-line - ($prelude-lines + 1);
-    return "第 {$cell} 格" if $rel <= 0;
-    "第 {$cell} 格第 {$rel} 行";
-}
 has @.perf-hist is rw;
 has Int  $.index is rw = 0;
 has Bool $.exit-requested is rw = False;
@@ -390,81 +347,8 @@ submethod TWEAK() {
 #    lib/Rakuish/REPL/Session/Diagnostics.rakumod（0.147.0 / ADR-0061）──
 # 同上：role 里的方法调本类的 `!` 私有辅助也是按名查的，不需要再搬。
 
-# ── `!` 的 argv 分词：只处理空格与引号，其余元字符原样当参数 ──────────
-# 不做 $VAR / * / ? / && / ; / heredoc / 命令替换。
-# 顶层引号外的 `|`（0.143.0 / V-347）先切成多段；0.162.0 起，段内顶层
-# 引号外的 `>` `>>` `<` `2>` `2>>` `2>&1` 再由 !split-redirect 摘出来。
-# 两者都只在 `!` 行生效，不进 Raku 表达式，也不是 bash 兼容层。
-method !unclosed-quote(Str $s --> Bool) {
-    my Str $q = '';
-    my Bool $escape = False;
-    for $s.comb -> $ch {
-        if $escape { $escape = False; next }
-        if $q eq '' {
-            if $ch eq '\\' { $escape = True; next }
-            $q = $ch if $ch eq "'" || $ch eq '"';
-        }
-        else {
-            if $ch eq '\\' { $escape = True; next }
-            $q = '' if $ch eq $q;
-        }
-    }
-    $q ne '';
-}
 
-method !split-argv(Str $s --> List) {
-    my @out;
-    my Str $cur   = '';
-    my Str $quote = '';
-    my Bool $has  = False;
-    for $s.comb -> $ch {
-        if $quote eq '' {
-            if $ch eq "'" || $ch eq '"' {
-                $quote = $ch;
-                $has = True;
-            }
-            elsif so($ch ~~ /\s/) {
-                if $has { @out.push($cur); $cur = ''; $has = False }
-            }
-            else { $cur ~= $ch; $has = True }
-        }
-        else {
-            if $ch eq $quote { $quote = '' }
-            else             { $cur ~= $ch }
-        }
-    }
-    @out.push($cur) if $has;
-    @out.List
-}
 
-# 0.143.0 / V-347：按**顶层** `|` 切管道段（ADR-0056）。
-# 引号内的 `|` 是普通字符（`! grep "a|b"` 照旧）；这里只切分，不做 argv 解析，
-# 每段各自再交给 !split-argv。空段不在这里报错 —— 调用方统一给一条提示，
-# 免得 `! a |` 和 `! | b` 报出两种不一样的话。
-method !split-pipeline(Str $s --> List) {
-    my @out;
-    my Str $cur   = '';
-    my Str $quote = '';
-    for $s.comb -> $ch {
-        if $quote eq '' {
-            if $ch eq "'" || $ch eq '"' {
-                $quote = $ch;
-                $cur ~= $ch;
-            }
-            elsif $ch eq '|' {
-                @out.push($cur);
-                $cur = '';
-            }
-            else { $cur ~= $ch }
-        }
-        else {
-            if $ch eq $quote { $quote = '' }
-            $cur ~= $ch;
-        }
-    }
-    @out.push($cur);
-    @out.map(*.trim).List
-}
 
 # 0.162.0：`>` / `>>` / `<` / `2>` / `2>>` / `2>&1` 的切分是 `!` 分发层的
 # 私事（不进 Raku 表达式、也不服务补全），实现放在
@@ -482,234 +366,7 @@ method !split-pipeline(Str $s --> List) {
 # 重新跑一遍。已知边界：嵌套块里的 my 保持局部（正确）；复杂类型约束/
 # 自定义 trait 会被简化掉；sub/class 的跨格持久仍不在本状态层内。
 
-method !take-name(Int $at, @ch, Int $n --> Str) {
-    return '' if $at >= $n;
-    my Str $sig = @ch[$at];
-    return '' unless $sig ~~ /^<[$@%&]>$/;
-    return '' if $at + 1 >= $n;
-    return '' unless @ch[$at + 1] ~~ /^<[A..Za..z_]>$/;
-    my Str $name = $sig;
-    my Int $j = $at + 1;
-    while $j < $n && @ch[$j] ~~ /^<[A..Za..z0..9_-]>$/ {
-        $name ~= @ch[$j];
-        $j++;
-    }
-    $name;
-}
 
-method !scan-cell(Str $src --> Hash) {
-    my @ch = $src.comb;
-    my Int $n = @ch.elems;
-    my Str $out = '';
-    my @names;
-    my Str $quote = '';
-    my Bool $esc = False;
-    my Int $brace = 0;
-    my Int $paren = 0;
-    my Int $bracket = 0;
-    my Bool $stmt-start = True;
-    my Int $i = 0;
-
-    while $i < $n {
-        my Str $c = @ch[$i];
-
-        if $quote ne '' {
-            $out ~= $c;
-            if $quote eq '"' && $esc {
-                $esc = False;
-            }
-            elsif $quote eq '"' && $c eq '\\' {
-                $esc = True;
-            }
-            elsif $c eq $quote {
-                $quote = '';
-            }
-            $i++;
-            next;
-        }
-
-        if $c eq q{'} || $c eq q{"} {
-            $quote = $c;
-            $out ~= $c;
-            $stmt-start = False;
-            $i++;
-            next;
-        }
-
-        if $c eq '#' {
-            while $i < $n {
-                $out ~= @ch[$i];
-                last if @ch[$i] eq "\n";
-                $i++;
-            }
-            $i++;
-            next;
-        }
-
-        if $stmt-start && $brace == 0 && $paren == 0 && $bracket == 0 {
-            my Str $rest = $src.substr($i);
-
-            # 0.106.2：`use Foo` 不带分号、后面直接换行时，同一编译单元里
-            # 看不到它导入的名字（Rakudo 2026.09 实测：`do { use X⏎X::Y }` 报
-            # "Could not find symbol '&Y' in '<pkg>::X'"）。这里补一个 `;`，
-            # 让「用户敲 use X」和「prelude 重放 use X」都等价于 `use X;`。
-            if $rest ~~ /^ use \s / {
-                my Int $mark = $out.chars;
-                my Str $q = '';
-                my Int $hash = -1;
-                my Int $depth = 0;
-                while $i < $n {
-                    my Str $ch = @ch[$i];
-                    if $q ne '' {
-                        $out ~= $ch;
-                        if $q eq '"' && $ch eq '\\' && $i + 1 < $n {
-                            $i++;
-                            $out ~= @ch[$i];
-                        }
-                        elsif $ch eq $q {
-                            $q = '';
-                        }
-                        $i++;
-                        next;
-                    }
-                    if $ch eq q{'} || $ch eq q{"} {
-                        $q = $ch;
-                        $out ~= $ch;
-                        $i++;
-                        next;
-                    }
-                    if $ch eq '#' {
-                        $hash = $out.chars;
-                        last;
-                    }
-                    last if $ch eq "\n";
-                    $depth++ if $ch eq '(' || $ch eq '[' || $ch eq '{';
-                    $depth-- if $ch eq ')' || $ch eq ']' || $ch eq '}';
-                    $out ~= $ch;
-                    $i++;
-                }
-                # 括号没闭合（多行 use）时不动它，维持原行为。
-                if $depth == 0 {
-                    $out ~= ';' unless $out.substr($mark).trim-trailing.ends-with(';');
-                    # `use Foo # 注释`：分号要补在注释之前，注释原样接回。
-                    while $hash >= 0 && $i < $n && @ch[$i] ne "\n" {
-                        $out ~= @ch[$i];
-                        $i++;
-                    }
-                }
-                $stmt-start = True;
-                next;
-            }
-
-            my Str $kw = '';
-            for <my our state> -> $cand {
-                next unless $rest.starts-with($cand);
-                my Str $after = $rest.substr($cand.chars, 1);
-                next if $after ~~ /^<[A..Za..z0..9_-]>$/;
-                $kw = $cand;
-                last;
-            }
-            # 顶层类型声明必须留在词法作用域：裸 class/role/grammar 会被 EVAL
-            # 安装到 GLOBAL，跨格前置重放时触发 "Redeclaration of symbol"。
-            # 统一改写为 my；同时不能让下面的 %STATE 扫描把 my/our/state 剥掉
-            # （剥离只适用于带 sigil 的变量声明）。
-            if $kw.chars {
-                my Str $ahead = $rest.substr($kw.chars).trim-leading;
-                # 0.114.0：`sub` / `method` / `multi` 也得走这条。旧清单里没有
-                # 它们，于是 `our sub f {}` 会掉进下面的「变量声明」扫描：把
-                # `sub` 当成类型约束吃掉，cell 变成 `f($n) { $n }`，然后报
-                # 「Unexpected block in infix position」—— 声明根本没被保留。
-                if $ahead ~~ /^ (class|role|grammar|subset|enum|constant|sub|submethod|method|multi) \s / {
-                    $out ~= 'my';
-                    $i += $kw.chars;
-                    $stmt-start = False;
-                    next;
-                }
-            }
-            # 0.132.1 / V-334：`enum` / `subset` / `constant` 也必须补 `my`。
-            # 以前这里只有 class/role/grammar，于是裸 `enum Color <Red Green>`
-            # 被装进 GLOBAL：下一格重放时 `Redeclaration of symbol 'Color'`，
-            # 而且**此后每一格都失败**（整场会话锁死）。`constant` 在 EVAL 的
-            # do 块里恰好是词法的，所以只有 enum/subset 暴露，但一并收编更稳。
-            my $tm = $kw.chars ?? Nil
-                !! ($rest ~~ /^ (class|role|grammar|subset|enum|constant) \s /);
-            if $tm {
-                my Str $tk = ~$tm[0];
-                $out ~= 'my ' ~ $tk;
-                $i += $tk.chars;
-                $stmt-start = False;
-                next;
-            }
-            if $kw.chars {
-                my Int $j = $i + $kw.chars;
-                $j++ while $j < $n && @ch[$j] ~~ /\s/;
-
-                # 可选类型约束：`my Int $x` / `my IO::Path $p`
-                if $j < $n && @ch[$j] ne '(' && @ch[$j] !~~ /^<[$@%&]>/ {
-                    while $j < $n && @ch[$j] ~~ /^<[A..Za..z0..9_:]>$/ { $j++ }
-                    $j++ while $j < $n && @ch[$j] ~~ /\s/;
-                }
-
-                my @new;
-                if $j < $n && @ch[$j] eq '(' {
-                    my Int $k = $j + 1;
-                    while $k < $n && @ch[$k] ne ')' {
-                        my Str $name = self!take-name($k, @ch, $n);
-                        if $name.chars {
-                            @new.push($name);
-                            $k += $name.chars;
-                        }
-                        else {
-                            $k++;
-                        }
-                    }
-                }
-                else {
-                    my Int $k = $j;
-                    while $k < $n && @ch[$k] ne '=' && @ch[$k] ne ';' && @ch[$k] ne "\n" {
-                        if @ch[$k] eq ',' { $k++; next }
-                        my Str $name = self!take-name($k, @ch, $n);
-                        if $name.chars {
-                            @new.push($name);
-                            $k += $name.chars;
-                        }
-                        else {
-                            $k++;
-                        }
-                    }
-                }
-
-                @names.append(@new);
-                $i = $j;
-                $stmt-start = False;
-                next;
-            }
-        }
-
-        $out ~= $c;
-        given $c {
-            when '{' { $brace++ }
-            when '}' { $brace-- if $brace > 0 }
-            when '(' { $paren++ }
-            when ')' { $paren-- if $paren > 0 }
-            when '[' { $bracket++ }
-            when ']' { $bracket-- if $bracket > 0 }
-        }
-
-        if $c eq ';' && $brace == 0 && $paren == 0 && $bracket == 0 {
-            $stmt-start = True;
-        }
-        elsif $c eq "\n" {
-            $stmt-start = True;
-        }
-        elsif $c !~~ /\s/ {
-            $stmt-start = False;
-        }
-        $i++;
-    }
-
-    %( code => $out, names => @names.unique.List );
-}
 
 # ── 会话快照：实现在 lib/Rakuish/REPL/Session/Persistence.rakumod ───────
 # 0.148.0 / ADR-0062 / V-352：!init-snapshot / save-snapshot /
@@ -739,310 +396,14 @@ method !state-alias(Str $name --> Str) {
     }
 }
 
-# 0.131.0 / §4.9l：从一段源码里取「可能被点名的名字」——带 sigil 的变量名
-# 和裸标识符都算。正则故意宽（字符串、注释里的也收），因为这份集合只用来
-# **多留**前奏：多编译一条无用的声明只是慢一点，少一条就是运行期报错。
-sub prelude-tokens(Str $s --> Set) {
-    $s.comb(/ <[$@%&]>? <[A..Za..z_]> <[A..Za..z0..9_-]>* /).map(*.Str).Set;
-}
 
-# 只接受“纯声明格”：整个 cell 就是一个 sub/class/role/grammar 或 use。
-# 混有其它语句的 cell 不缓存，避免把副作用也带进后续格。
-# 编译期/运行期 phaser 也不缓存：prelude 每格前置重放一次，BEGIN/INIT/END
-# 之类的副作用会被反复执行；拒绝缓存后该格仍照常求值，只是不跨格持久。
-my constant DECL-STMT-START = rx/^ \s*
-    ['our'|'my'] \s+ ['sub'|'submethod'|'method'|'class'|'role'|'grammar'|'module'|'package'] <?wb>/;
 
-# 带声明符的块声明需要语句结束符（见 !eval-raku 里的调用点）。
-# 行尾有注释时不补：分号会落进注释里，等于没补，还可能误导。
-method !terminate-decl-stmt(Str $src --> Str) {
-    my Str $t = $src.trim;
-    return $src unless $t ~~ DECL-STMT-START;
-    return $src if $t.ends-with(';');
-    my Str $last = $src.lines.grep({ .trim.chars }).tail // '';
-    return $src if $last.contains('#');
-    $src ~ ';';
-}
 
-method !pure-decl(Str $src --> Hash) {
-    my Str $t = $src.trim;
-    return Nil unless $t.chars;
 
-    # 0.106.2：扫描阶段会给 `use` 补分号，这里按「第一条语句」切，
-    # 允许后面只跟注释；旧快照里没分号的写法也一并收编。
-    if $t ~~ /^ use \s+ \S+ / {
-        my Int $semi = $t.index(';') // -1;
-        my Str $one  = $semi >= 0 ?? $t.substr(0, $semi + 1) !! $t;
-        my Str $tail = $semi >= 0 ?? $t.substr($semi + 1) !! '';
-        return Nil unless $tail.trim ~~ /^ ['#' .*]? $/;
-        $one = $one.subst(/\s* '#' .* $/, '') unless $semi >= 0;
-        $one = $one.trim;
-        $one ~= ';' unless $one.ends-with(';');
-        return %( key => "use:$one", src => $one );
-    }
 
-    for <BEGIN INIT CHECK END START FIRST> -> $phaser {
-        return Nil if $t ~~ / << $phaser >> /;
-    }
 
-    # 0.114.0：`our sub f {}` 也是顶层声明，但旧正则只认 `my`，于是它既
-    # 进不了 @.decls（下一格看不见），又因为缺 `;` 连编译都过不去。
-    # 0.125.0：扩展到 constant / enum / subset（S2c）。sub/class/role/grammar
-    # 路径保持不变（要求纯声明格）；新类型允许混合格 — 截断到结束位置存。
-    my $m = $t ~~ /^ [ ['my'|'our'] \s+ ]? [multi \s+]* (sub|class|role|grammar|constant|enum|subset) \s+ (\S+) /;
-    return Nil unless $m;
-    my Str $kind = ~$m[0];
-    my Str $name = (~$m[1]).subst(/<[{;(]>.*$/, '');
-    return Nil unless $name.chars;
 
-    # ── sub：块查找 + 截断 src（支持混合格 S2b）───────────────────────
-    if $kind eq 'sub' {
-        my Int $open = $t.index('{');
-        return Nil unless $open.defined;
-        my @ch = $t.comb;
-        my Int $n = @ch.elems;
-        my Str $quote = '';
-        my Bool $esc = False;
-        my Int $depth = 0;
-        my Int $i = $open;
-        my Int $close = -1;
-        while $i < $n {
-            my Str $c = @ch[$i];
-            if $quote ne '' {
-                if $quote eq '"' && $esc { $esc = False }
-                elsif $quote eq '"' && $c eq '\\' { $esc = True }
-                elsif $c eq $quote { $quote = '' }
-                $i++; next;
-            }
-            if $c eq q{'} || $c eq q{"} { $quote = $c; $i++; next }
-            if $c eq '#' {
-                while $i < $n && @ch[$i] ne "\n" { $i++ }
-                next;
-            }
-            if $c eq '{' { $depth++ }
-            elsif $c eq '}' {
-                $depth--;
-                if $depth == 0 { $close = $i; last }
-            }
-            $i++;
-        }
-        return Nil if $close < 0;
-        # 0.126.0 / S2b：截断到 } 关闭，允许混合格（不再要求 tail 为空）
-        my Str $decl-src = $t.substr(0, $close + 1).trim;
-        $decl-src ~= ';' unless $decl-src.ends-with(';');
-        return %( key => "{$kind}:{$name}", src => $decl-src, :name($name),
-            is-type => False );
-    }
 
-    # ── class/role/grammar：保持原逻辑（纯声明格 + tail 检查）─────────
-    if $kind eq any(<class role grammar>) {
-        my Int $open = $t.index('{');
-        return Nil unless $open.defined;
-        my @ch = $t.comb;
-        my Int $n = @ch.elems;
-        my Str $quote = '';
-        my Bool $esc = False;
-        my Int $depth = 0;
-        my Int $i = $open;
-        my Int $close = -1;
-        while $i < $n {
-            my Str $c = @ch[$i];
-            if $quote ne '' {
-                if $quote eq '"' && $esc { $esc = False }
-                elsif $quote eq '"' && $c eq '\\' { $esc = True }
-                elsif $c eq $quote { $quote = '' }
-                $i++; next;
-            }
-            if $c eq q{'} || $c eq q{"} { $quote = $c; $i++; next }
-            if $c eq '#' {
-                while $i < $n && @ch[$i] ne "\n" { $i++ }
-                next;
-            }
-            if $c eq '{' { $depth++ }
-            elsif $c eq '}' {
-                $depth--;
-                if $depth == 0 { $close = $i; last }
-            }
-            $i++;
-        }
-        return Nil if $close < 0;
-        # class/role/grammar：原逻辑 — 要求纯声明格（tail 只允许注释或空）
-        my Str $tail = $t.substr($close + 1).trim;
-        return Nil if $tail.chars && $tail ne ';';
-        return %( key => "{$kind}:{$name}", src => $t, :name($name),
-            is-type => True );
-    }
-
-    # ── constant：到第一个顶层分号（或字符串结尾，constant 可不写分号）─
-    elsif $kind eq 'constant' {
-        my Int $end = self!find-top-level-semi($t);
-        $end = $t.chars - 1 if $end < 0;
-        my Str $src = $t.substr(0, $end + 1).trim;
-        $src ~= ';' unless $src.ends-with(';');
-        return %( key => "{$kind}:{$name}",
-            src => $src, :name($name), is-type => False );
-    }
-
-    # ── enum：到 > 或 {} 或顶层分号 ────────────────────────────────
-    elsif $kind eq 'enum' {
-        my Int $end = -1;
-        if $t ~~ /^ .* '<' / {
-            $end = self!find-top-level-gt($t);
-        }
-        if $end < 0 {
-            my Int $open = $t.index('{');
-            if $open.defined && $open >= 0 {
-                $end = self!find-block-close($t, $open);
-            }
-        }
-        if $end < 0 {
-            $end = self!find-top-level-semi($t);
-        }
-        $end = $t.chars - 1 if $end < 0;  # fallback：无分隔符到末尾
-        my Str $src = $t.substr(0, $end + 1).trim;
-        $src ~= ';' unless $src.ends-with(';');
-        return %( key => "{$kind}:{$name}",
-            src => $src, :name($name), is-type => False );
-    }
-
-    # ── subset：到 {} 或顶层分号 ────────────────────────────────────
-    elsif $kind eq 'subset' {
-        my Int $end = -1;
-        my Int $open = $t.index('{');
-        if $open.defined && $open >= 0 {
-            $end = self!find-block-close($t, $open);
-        }
-        if $end < 0 {
-            $end = self!find-top-level-semi($t);
-        }
-        $end = $t.chars - 1 if $end < 0;  # fallback：无分隔符到末尾
-        my Str $src = $t.substr(0, $end + 1).trim;
-        $src ~= ';' unless $src.ends-with(';');
-        return %( key => "{$kind}:{$name}",
-            src => $src, :name($name), is-type => False );
-    }
-
-    Nil;
-}
-
-# ── 辅助方法：块 / 分号 / 尖括号匹配 ────────────────────────────────
-method!find-block-close(Str $src, Int $open --> Int) {
-    my @ch = $src.comb;
-    my Int $n = @ch.elems;
-    my Str $quote = '';
-    my Int $depth = 0;
-    my Int $i = $open;
-    while $i < $n {
-        my Str $c = @ch[$i];
-        if $quote ne '' {
-            if $c eq $quote { $quote = '' }
-            $i++; next;
-        }
-        if $c eq q{'} || $c eq q{"} { $quote = $c; $i++; next }
-        if $c eq '#' { while $i < $n && @ch[$i] ne "\n" { $i++ }; next }
-        if $c eq '{' { $depth++ }
-        elsif $c eq '}' { $depth--; return $i if $depth == 0 }
-        $i++;
-    }
-    return -1;
-}
-
-method!find-top-level-semi(Str $src --> Int) {
-    my @ch = $src.comb;
-    my Int $n = @ch.elems;
-    my Str $quote = '';
-    my Int $depth = 0;
-    my Int $i = 0;
-    while $i < $n {
-        my Str $c = @ch[$i];
-        if $quote ne '' { if $c eq $quote { $quote = '' }; $i++; next }
-        if $c eq q{'} || $c eq q{"} { $quote = $c; $i++; next }
-        if $c eq '#' { while $i < $n && @ch[$i] ne "\n" { $i++ }; next }
-        if $c eq '{' | '(' | '<' { $depth++ }
-        elsif $c eq '}' | ')' | '>' { $depth-- }
-        elsif $c eq ';' && $depth == 0 { return $i }
-        $i++;
-    }
-    return -1;
-}
-
-method!find-top-level-gt(Str $src --> Int) {
-    my @ch = $src.comb;
-    my Int $n = @ch.elems;
-    my Str $quote = '';
-    my Int $depth = 0;
-    my Int $i = 0;
-    my Int $start = $src.index('<') // return -1;
-    while $i < $start { $i++ }
-    $depth = 1; $i++;
-    while $i < $n {
-        my Str $c = @ch[$i];
-        if $quote ne '' { if $c eq $quote { $quote = '' }; $i++; next }
-        if $c eq q{'} || $c eq q{"} { $quote = $c; $i++; next }
-        if $c eq '<' { $depth++ }
-        elsif $c eq '>' { $depth--; return $i if $depth == 0 }
-        $i++;
-    }
-    return -1;
-}
-
-# 0.156.0 / ADR-0070：把一格切成顶层语句（只在深度 0 的 `;` 处切）。
-# 用途是「逐条试 !pure-decl」，不是改代码 —— 真正的纯声明格仍走 %decl 老路，
-# 这里只处理「声明和别的语句混在一格」的形状（`my $a = 1; sub f { 42 }`）。
-# 引号、注释、括号/方括号/花括号里的 `;` 一律不算边界。
-method !top-statements(Str $src --> List) {
-    my @ch = $src.comb;
-    my Int $n = @ch.elems;
-    my Str $quote = '';
-    my Bool $esc = False;
-    my Int $depth = 0;
-    my Int $start = 0;
-    my @out;
-    my Int $i = 0;
-    while $i < $n {
-        my Str $c = @ch[$i];
-        if $quote ne '' {
-            if $quote eq '"' && $esc { $esc = False }
-            elsif $quote eq '"' && $c eq '\\' { $esc = True }
-            elsif $c eq $quote { $quote = '' }
-            $i++; next;
-        }
-        if $c eq q{'} || $c eq q{"} { $quote = $c; $i++; next }
-        if $c eq '#' {
-            while $i < $n && @ch[$i] ne "\n" { $i++ }
-            next;
-        }
-        if $c eq '(' || $c eq '[' || $c eq '{' { $depth++ }
-        elsif $c eq ')' || $c eq ']' || $c eq '}' { $depth-- if $depth > 0 }
-        elsif $c eq ';' && $depth == 0 {
-            @out.push($src.substr($start, $i - $start + 1));
-            $start = $i + 1;
-        }
-        $i++;
-    }
-    @out.push($src.substr($start)) if $start < $n;
-    @out.grep({ $_.trim.chars }).List;
-}
-
-# 0.156.0 / ADR-0070：混合格里的顶层声明。
-# 历史行为：`!pure-decl` 的正则锚在格首，格子只要不是「一条纯声明」就整格不进
-# @.decls —— 于是 `my $a = 1; sub f { 42 }` 里的 f 下一格直接 Undeclared
-# routine（词法声明随 EVAL 块结束而消失，prelude 重放是唯一的跨格手段）。
-method !decls-in-cell(Str $src --> List) {
-    my @out;
-    for self!top-statements($src) -> Str $st {
-        my %d = self!pure-decl($st) // %();
-        next unless %d<key>;
-        # 只收 sub / use。类型（class/role/grammar）与 constant/enum/subset 的
-        # 声明体是**声明期求值**的，混合格每格重放会把副作用带进后续每一格 ——
-        # 这是 ADR-0050 与 t/18 第 21/23 条的红线（`class Mixed {…}; …` 不被
-        # 缓存、含 phaser 的声明不被缓存），这里不为补全去破它。
-        my Str $kind = %d<key>.Str.split(':')[0];
-        next unless $kind eq 'sub' || $kind eq 'use';
-        @out.push(%d);
-    }
-    @out.List;
-}
 
 # 同名列的原位替换（与 !eval-raku 里纯声明格的处理保持一致：先删后插等价于
 # 原位覆盖，只是这里不需保留顺序敏感性 —— 混合格里各声明彼此独立）。
@@ -1053,20 +414,6 @@ method !put-decl(%decl --> Nil) {
     Nil;
 }
 
-# 0.106.2：从任意 cell 里挑出顶层 `use` 语句（每行一条、必须已有 `;`，
-# 扫描阶段保证）。用于「use 和其它语句混在一格」时也不丢导入。
-method !collect-uses(Str $code --> List) {
-    my @found;
-    for $code.lines -> $ln {
-        next unless $ln ~~ /^ use \s+ \S+ /;
-        my Str $t = $ln.trim;
-        my Int $semi = $t.index(';') // -1;
-        next if $semi < 0;
-        my Str $one = $t.substr(0, $semi + 1);
-        @found.push(%( key => "use:$one", src => $one ));
-    }
-    @found.List;
-}
 
 # ── Raku 求值：只执行当前格；顶层声明用 %STATE / @decls 持久化 ──────
 method !remember(Result $r --> Nil) {
@@ -1097,15 +444,15 @@ method !snapshot-skip-note(@skips --> Str) {
 }
 
 method !eval-raku(Str $src --> Result) {
-    my %scanned = self!scan-cell($src);
+    my %scanned = $!parse.scan-cell($src);
     my @new-names = %scanned<names>.List;
     my Str $cell-code = %scanned<code>;
-    my %decl = self!pure-decl($cell-code) // %();
+    my %decl = $!parse.pure-decl($cell-code) // %();
     my Bool $is-type = so %decl<is-type>;
     # 0.156.0 / ADR-0070：声明不在格首时（`my $a = 1; sub f { 42 }`）整格不是纯
     # 声明格，%decl 为空 —— 但这些顶层声明同样必须进 @.decls，否则下一格就
     # Undeclared routine。只在没有 %decl 时扫，纯声明格的结果一动不动。
-    my @mixed-decls = %decl<key> ?? () !! self!decls-in-cell($cell-code);
+    my @mixed-decls = %decl<key> ?? () !! $!parse.decls-in-cell($cell-code);
 
     # 声明进入 prelude 的方式：
     #   · sub / use：当前 cell 自己声明，成功后按原位插回缓存；
@@ -1115,7 +462,7 @@ method !eval-raku(Str $src --> Result) {
     my @saved-decls = @.decls.List;
     # 0.106.2：混着其它语句的 cell（`use X; say 1`）不算纯声明格，
     # 但里面的顶层 `use` 必须留下 —— 它只是加载 + 导入，重放无副作用。
-    my @uses = self!collect-uses($cell-code);
+    my @uses = $!parse.collect-uses($cell-code);
     for @uses -> $u {
         next if @.decls.first({ .<key> eq $u<key> });
         @.decls.push($u);
@@ -1179,7 +526,7 @@ method !eval-raku(Str $src --> Result) {
     }
 
     # 本格「点了哪些名」：带 sigil 的与不带 sigil 的都收（`&f` 也要算 f）。
-    my Set $cell-tokens = prelude-tokens($cell-code);
+    my Set $cell-tokens = $!parse.prelude-tokens($cell-code);
     my %wanted;
     for $cell-tokens.keys -> $t {
         %wanted{$t} = True;
@@ -1198,7 +545,7 @@ method !eval-raku(Str $src --> Result) {
         next if %keep{$i}:exists;
         %picked{$i} = True;
         my Str $d-src = (@.decls[$i]<src> // '').Str;
-        for prelude-tokens($d-src).keys -> $t {
+        for $!parse.prelude-tokens($d-src).keys -> $t {
             my Str $bare = $t ~~ /^ <[$@%&]> / ?? $t.substr(1) !! $t;
             for $bare, $t -> $cand {
                 @queue.append(|%name-idx{$cand}) if %name-idx{$cand}:exists;
@@ -1211,7 +558,7 @@ method !eval-raku(Str $src --> Result) {
 
     my Str $reach-src = $cell-code;
     $reach-src ~= "\n" ~ @kept-src.join("\n") if @kept-src.elems;
-    my $reach = prelude-tokens($reach-src);
+    my $reach = $!parse.prelude-tokens($reach-src);
     my Int $alias-count = 0;
     # ADR-0022 §10：本格**可能改动**的变量（能拿到别名的就是会被
     # 注入到格里的），增量快照只写这几个 key。间接改动（闭包里改 @a）不在
@@ -1241,7 +588,7 @@ method !eval-raku(Str $src --> Result) {
     # 语句结束符 —— 否则报「Unexpected block in infix position」。裸 `sub f {}`
     # 是 statement 不需要分号，带上声明符就变成了 term。这里补一个 `;`；
     # 只补在**整格**末尾，所以多行声明（`our sub f {\n ... \n}`）同样适用。
-    $cell-code = self!terminate-decl-stmt($cell-code);
+    $cell-code = $!parse.terminate-decl-stmt($cell-code);
 
     my Str $code = @prelude.join("\n")
         ~ (@prelude.elems ?? "\n" !! '')
@@ -1302,8 +649,8 @@ method !eval-raku(Str $src --> Result) {
             my Str $shown = $text.chars ?? $text !! $ex.^name;
             # 0.140.0 / V-344：先分类再拼头一行。`full` 也要记录异常 ——
             # 否则 bt=False 的会话里 full 只能打出「编译错误: xxx」而没有帧。
-            my Str $kind = self!error-kind($ex);
-            my Str $loc  = self!error-loc($ex,
+            my Str $kind = $!parse.error-kind($ex);
+            my Str $loc  = $!parse.error-loc($ex,
                 :prelude-lines(@prelude.elems + $pre-extra),
                 :cell($!cell-seq + 1));
             $!last-error-kind = $kind;
@@ -1743,7 +1090,7 @@ method !cmd-history(--> Result) {
 # run-script）。显式 `run` 命令总是当脚本，不会把 `run git status` 误当外部命令。
 my constant RUN-COMMAND = 'run';
 method !cmd-run(Str $line --> Result) {
-    my @argv = self!split-argv($line.trim).map(*.Str).List;
+    my @argv = $!parse.split-argv($line.trim).map(*.Str).List;
     @argv.shift if @argv.elems && @argv[0] eq RUN-COMMAND;
     unless @argv.elems {
         return Result.new(:!ok, :code(2), :op<run>,
@@ -1766,7 +1113,7 @@ method !eval-line-body(Str $line --> Result) {
     my Str $first-tok = ($t ~~ /^ (\S+)/) ?? ~$0 !! '';
     if $first-tok.chars && !$first-tok.starts-with('!')
         && $first-tok ∈ $!shell.command-names
-        && self!split-pipeline($t).elems > 1 {
+        && $!parse.split-pipeline($t).elems > 1 {
         return Result.new(:!ok, :code(2), :op<pipe>, :err(
             "内置命令不支持管道：管道只在 `!` 外部命令里实现\n"
             ~ "  · 例：!cat a.txt | findstr two\n"

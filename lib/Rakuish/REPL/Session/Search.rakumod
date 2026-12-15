@@ -27,7 +27,7 @@ my constant USAGE =
     '  <path>: 默认当前目录；目录=搜其下所有文件，文件=搜这一个文件';
 
 method !cmd-seek(Str $raw --> Result) {
-    my @argv = self!split-argv($raw.trim).map(*.Str).List;
+    my @argv = $.parse.split-argv($raw.trim).map(*.Str).List;
     @argv.shift if @argv.elems && @argv[0] eq 'seek';
 
     my %spec = parse-args(@argv);

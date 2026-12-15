@@ -95,7 +95,7 @@ method !cmd-source(Str $raw --> Result) {
         return Result.new(:ok, :op<source>, :out($usage));
     }
 
-    my @argv = self!split-argv($body);
+    my @argv = $.parse.split-argv($body);
     my Str $given = @argv[0];
     my @args = @argv.skip(1).List;
 

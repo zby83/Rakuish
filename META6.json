@@ -76,6 +76,7 @@
     "Rakuish::REPL::Keymap": "lib/Rakuish/REPL/Keymap.rakumod",
     "Rakuish::REPL::Methods": "lib/Rakuish/REPL/Methods.rakumod",
     "Rakuish::REPL::Output": "lib/Rakuish/REPL/Output.rakumod",
+    "Rakuish::REPL::Parse": "lib/Rakuish/REPL/Parse.rakumod",
     "Rakuish::REPL::Plugins": "lib/Rakuish/REPL/Plugins.rakumod",
     "Rakuish::REPL::Session": "lib/Rakuish/REPL/Session.rakumod",
     "Rakuish::REPL::Session::Commands": "lib/Rakuish/REPL/Session/Commands.rakumod",

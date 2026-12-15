@@ -38,7 +38,7 @@ method !cmd-cells(Str $raw --> Result) {
 
     my Str $trimmed = $raw.trim;
     my Str $body = $trimmed.chars > 5 ?? $trimmed.substr(5).trim !! '';
-    my @argv = $body.chars ?? self!split-argv($body) !! ();
+    my @argv = $body.chars ?? $.parse.split-argv($body) !! ();
     my Str $fmt = 'text';
     my Str $path = '';
     for @argv -> $a {

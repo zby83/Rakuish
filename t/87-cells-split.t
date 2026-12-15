@@ -44,10 +44,14 @@ for <!cmd-cells !render-cells-list !render-cells-text !render-cells-json> -> $m 
     ok $cells-text.contains($sig), "$m 在格记录层";
 }
 
-# ── 必须留在 Session 的：argv 切分属于输入层 ─────────────────────────
-ok $sess-text.contains('method !split-argv('), '!split-argv 留在 Session（输入层，不是导出层）';
+# ── argv 切分随解析层搬到 Parse（0.2xx.0 组合式重构）──────────────────
+my IO::Path $parse-file = $root.add('Parse.rakumod');
+ok $parse-file.e, 'Parse.rakumod 在（0.2xx.0 组合式重构）';
+my Str $parse-text = $parse-file.slurp.subst("\x[FEFF]", '');
+ok $parse-text.contains('method split-argv('), '!split-argv 在 Parse 层（public split-argv）';
+nok $sess-text.contains('method !split-argv('), '!split-argv 不在 Session';
 nok $cells-text.contains('method !split-argv('), '!split-argv 不在格记录层';
-ok $cells-text.contains('self!split-argv('), '格记录层经 self!split-argv 切参数（role 调类私有方法）';
+ok $cells-text.contains('$.parse.split-argv('), '格记录层经 $.parse.split-argv 切参数（role 调公开组件）';
 
 # ── 状态公开：role 只能走访问器 ─────────────────────────────────────
 ok $sess-text.contains('has @.cells is rw;'), '格表是公开属性 @.cells';

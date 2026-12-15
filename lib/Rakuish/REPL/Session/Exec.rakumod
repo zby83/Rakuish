@@ -173,7 +173,7 @@ method !dispatch-bang(Str $t --> Any) {
             # 1.5.2 / V-395：`!!命令` 是 `! --tty 命令` 的简写（连写或留空格都行）。
             my Bool $bang-tty = $t.starts-with('!!');
             my Str $cmdline = $t.substr($bang-tty ?? 2 !! 1).trim;
-            if self!unclosed-quote($cmdline) {
+            if $.parse.unclosed-quote($cmdline) {
                 return self!strict-result(
                     Result.new(:!ok, :code(127), :op<exec>,
                                :err('! 命令的引号未闭合')));
@@ -182,8 +182,8 @@ method !dispatch-bang(Str $t --> Any) {
             # 0.162.0：每段再摘出顶层重定向（`>` `>>` `<` `2>` `2>>` `2>&1`）。
             # `! -- ...` 整行不解析重定向 —— 与元选项 `--` 的「之后全字面」
             # 保持一致，也给「真的要传字面量 >」留了唯一逃生口。
-            my @raw-segs  = self!split-pipeline($cmdline);
-            my @head-argv = self!split-argv(@raw-segs[0].Str);
+            my @raw-segs  = $.parse.split-pipeline($cmdline);
+            my @head-argv = $.parse.split-argv(@raw-segs[0].Str);
             my Bool $bare = so (@head-argv.elems && @head-argv[0].Str eq '--');
             my @specs = @raw-segs.map: -> $seg {
                 $bare
@@ -198,7 +198,7 @@ method !dispatch-bang(Str $t --> Any) {
                         :err('! 重定向: ' ~ $sp<error>.Str)));
                 }
             }
-            my @argv = self!split-argv(@specs[0]<cmd>.Str);
+            my @argv = $.parse.split-argv(@specs[0]<cmd>.Str);
             # 0.70 / ADR-0007：`! --tty` / `! -t` 是显式 TTY 直通的元选项，
             # 只认首个 token；`! -- ...` 之后全部按字面 argv，不再解析元选项。
             # 0.90.0 / ADR-0024：同一层新增 `--capture` / `--timeout-ms` /
@@ -401,7 +401,7 @@ method !dispatch-bang(Str $t --> Any) {
             if @specs.elems > 1 {
                 my @stages = ([$exe.Str, |@argv.map(*.Str)],);
                 for @specs[1 .. *] -> $spec {
-                    my @a = self!split-argv($spec<cmd>.Str);
+                    my @a = $.parse.split-argv($spec<cmd>.Str);
                     unless @a.elems {
                         return self!strict-result(Result.new(
                             :!ok, :code(127), :op<exec>,

@@ -27,7 +27,7 @@ my constant USAGE =
     "\n        --out FILE · --upto SEQ";
 
 method !cmd-sync(Str $raw --> Result) {
-    my @argv = self!split-argv($raw.trim).map(*.Str).List;
+    my @argv = $.parse.split-argv($raw.trim).map(*.Str).List;
     @argv.shift if @argv.elems && @argv[0] eq 'sync';
 
     my Str $sub = '';

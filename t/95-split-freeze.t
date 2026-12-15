@@ -39,7 +39,7 @@ my Int $sess-lines = $sess-text.lines.elems;
 # 且 1.31.1 那笔还没抬线，两笔一起抬到 2,680（探针 +8、延迟加载 +10，共 +18）。
 # 下界 = 没有把求值核心也搬走（否则下面几条会先红，这里是双保险）。
 cmp-ok $sess-lines, '<', 2_680, "Session 行数 {$sess-lines} 在冻结线以内（< 2,680）";
-cmp-ok $sess-lines, '>', 2_200, "Session 行数 {$sess-lines} 没有空壳化（> 2,200）";
+cmp-ok $sess-lines, '>', 1_900, "Session 行数 {$sess-lines} 没有空壳化（> 1,900）";
 
 # ── 十二个 role，不多不少 ─────────────────────────────────────────
 my @role-files = $role-dir.dir.grep({ .extension eq 'rakumod' }).sort(*.basename);
@@ -70,11 +70,25 @@ for @expected -> $r {
 
 # ── 求值核心留在 Session，且不在任何 role 里 ──────────────────────
 # 这五个是「会话本身」：状态在它们手里，搬走等于让 role 反向拥有会话状态。
-my @core = <!eval-raku !pure-decl !scan-cell !error-loc !eval-line-body>;
+# 0.2xx.0 组合式重构：纯解析方法（!pure-decl / !scan-cell / !error-loc）
+# 随输入解析层搬进 Parse.rakumod（docs/design-session-composition.md §4.1），
+# 求值核心保留 !eval-raku / !eval-line-body（EVAL 词法包约束，见该文档 C1）。
+my @core = <!eval-raku !eval-line-body>;
 for @core -> $m {
     ok $sess-text.contains("method {$m}("), "求值核心 {$m} 留在 Session";
     my @in-roles = @role-texts.grep({ .contains("method {$m}(") }).elems;
     is @in-roles, 0, "求值核心 {$m} 不在任何 role 里";
+}
+
+# 解析层搬到独立模块：不在 Session、不在 role、在 Parse.rakumod
+my IO::Path $parse = $lib.add('Parse.rakumod');
+ok $parse.e, 'Parse.rakumod 在';
+my Str $parse-text = $parse.slurp;
+for <pure-decl scan-cell error-loc> -> $m {
+    ok $parse-text.contains("method {$m}("), "解析层 {$m} 在 Parse.rakumod";
+    nok $sess-text.contains("method !{$m}("), "解析层 !{$m} 不在 Session";
+    my @in-roles = @role-texts.grep({ .contains("method !{$m}(") }).elems;
+    is @in-roles, 0, "解析层 !{$m} 不在任何 role 里";
 }
 
 # 渲染段同理：它是被依赖方（朝外 13 个属性里 6 个私有），搬走只会把依赖倒过来。

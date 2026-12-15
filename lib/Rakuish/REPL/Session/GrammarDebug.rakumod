@@ -83,7 +83,7 @@ method !grammar-runner(Str $op, Str $abs, List $extra, Str :$module!, --> Rakuis
 }
 
 method !cmd-gprof(Str $raw --> Result) {
-    my @argv = self!split-argv($raw.trim).map(*.Str).List;
+    my @argv = $.parse.split-argv($raw.trim).map(*.Str).List;
     @argv.shift if @argv.elems && @argv[0] eq 'gprof';
     if !@argv.elems || @argv[0] eq '-h' || @argv[0] eq '--help' {
         return Result.new(:ok, :op<gprof>, :out($GPROF-USAGE), :value($GPROF-USAGE));
@@ -114,7 +114,7 @@ method !cmd-gprof(Str $raw --> Result) {
 }
 
 method !cmd-gdebug(Str $raw --> Result) {
-    my @argv = self!split-argv($raw.trim).map(*.Str).List;
+    my @argv = $.parse.split-argv($raw.trim).map(*.Str).List;
     @argv.shift if @argv.elems && @argv[0] eq 'gdebug';
     if !@argv.elems || @argv[0] eq '-h' || @argv[0] eq '--help' {
         return Result.new(:ok, :op<gdebug>, :out($GDEBUG-USAGE), :value($GDEBUG-USAGE));
@@ -164,7 +164,7 @@ method !cmd-gdebug(Str $raw --> Result) {
 }
 
 method !cmd-rxdebug(Str $raw --> Result) {
-    my @argv = self!split-argv($raw.trim).map(*.Str).List;
+    my @argv = $.parse.split-argv($raw.trim).map(*.Str).List;
     @argv.shift if @argv.elems && @argv[0] eq 'rxdebug';
     if !@argv.elems || @argv[0] eq '-h' || @argv[0] eq '--help' {
         return Result.new(:ok, :op<rxdebug>, :out($RXDEBUG-USAGE), :value($RXDEBUG-USAGE));

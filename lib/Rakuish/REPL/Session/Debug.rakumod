@@ -40,7 +40,7 @@ use Rakuish::Debug::Frontend::Plain;
 use Rakuish::Debug::Frontend::Tui;
 
 method !cmd-debug(Str $raw --> Result) {
-    my @argv = self!split-argv($raw.trim).map(*.Str).List;
+    my @argv = $.parse.split-argv($raw.trim).map(*.Str).List;
     @argv.shift if @argv.elems && @argv[0] eq 'debug';
 
     # 没有脚本参数：回放模式（与 1.15.0 的 debug 完全一致）。
