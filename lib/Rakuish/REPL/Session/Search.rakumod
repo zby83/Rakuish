@@ -99,19 +99,28 @@ method !cmd-seek(Str $raw --> Result) {
     # 非终端 / DSL / 测试保持原契约：Result.out 一次性给全。
     my Bool $live = $.stream-out && %search-spec<text>.chars > 0;
     my @rows;
-    if $live {
-        @rows = search-each($root, %search-spec, -> %r {
-            self!emit-chunk('out', as-line(shown(%r)) ~ "\n");
-        }).map({ shown($_) }).List;
+    my Str $out;
+    my Str $seek-err;
+    {
+        # 1.31.3：搜索 / 渲染整段兜底 —— 任何后端或平台异常（含行记录
+        # 类型不齐）都收成「seek 出错」err Result，而不是让命令崩成类型
+        # 检查异常把整个会话带下去。正常路径行为不变。
+        CATCH { default { $seek-err = $!.message; @rows = (); $out = '' } }
+        if $live {
+            @rows = search-each($root, %search-spec, -> %r {
+                self!emit-chunk('out', as-line(shown(%r)) ~ "\n");
+            }).map({ shown($_) }).List;
+        }
+        else {
+            @rows = search($root, %search-spec);
+            @rows = @rows.map({ shown($_) }).List unless $same-root;
+        }
+        self!mark-recorded;
+        # 流式时行已经实时写过，Result.out 留空（Session.render 见 streamed 跳过重放）。
+        $out = $live ?? '' !! @rows.map(&as-line).join("\n");
     }
-    else {
-        @rows = search($root, %search-spec);
-        @rows = @rows.map({ shown($_) }).List unless $same-root;
-    }
-    self!mark-recorded;
-
-    # 流式时行已经实时写过，Result.out 留空（Session.render 见 streamed 跳过重放）。
-    my Str $out = $live ?? '' !! @rows.map(&as-line).join("\n");
+    return Result.new(:!ok, :code(1), :op<seek>, :err("seek 出错: {$seek-err}"))
+        if $seek-err.defined;
 
     # value 永远是 List of Hash（零结果就是空 List）；字段统一由
     # Search.rakumod 的 normalize-rows 装配，这里不再二次加工。

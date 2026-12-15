@@ -12,6 +12,11 @@
 # 本模块不 `use` 任何可选依赖，`t/52` 的裸加载约束照旧；`rg` 只是一次 PATH 查找。
 unit module Rakuish::Search;
 
+# 动态正则（compile-regex）用 EVAL 编译一次 `rx:…/…/`；某些发行版 Rakudo
+# （Fedora 2026.06 实测）默认拒绝任何 EVAL 使用，必须显式授权。输入经
+# parse-args 白名单收窄 + try/quietly 守卫，这里只是放行 EVAL 语法本身。
+use MONKEY-SEE-NO-EVAL;
+
 our constant DEFAULT-MAX-FILES is export = 20_000;
 our constant DEFAULT-MAX-BYTES is export = 1_048_576;
 our constant DEFAULT-LIMIT     is export = 200;

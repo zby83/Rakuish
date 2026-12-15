@@ -1,5 +1,27 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.31.3 — 2026-12-15
+
+### 修复
+
+- **`seek` 在部分发行版 Rakudo 编译不过**：`Search.rakumod` 的动态正则用
+  `EVAL` 编译一次 `rx:…/…/`，但未声明 `use MONKEY-SEE-NO-EVAL`；Fedora 的
+  Rakudo 2026.06 实测默认拒绝任何 EVAL 使用，seek 在这些环境连模块加载都会
+  报「EVAL is a very dangerous function」。补上 pragma（输入已由 parse-args
+  白名单收窄 + try/quietly 守卫，此处只是放行 EVAL 语法本身）。
+- **`!cmd-seek` 崩溃兜底**：搜索 / 渲染整段加 CATCH，任何后端或平台异常
+  （含行记录类型不齐）都收成 `seek 出错` 的 err Result，不再让命令以类型
+  检查异常把会话带下去；正常路径行为不变。
+
+### 排查结论
+
+- 用户在 Linux 的 `zef install .` 报「cmd-seek 期望 Result 却得到 Hash」：
+  经错误格式探针 + WSL（Rakudo 2026.06）复现 + 逐版本检查，**提交版代码
+  cmd-seek 所有返回路径都是 `Result.new`，无法产生该错误**，疑似脏工作树 /
+  拉取不完整（`git status` 若显示 Search.rakumod 被改/冲突即可印证）。
+  若 `git pull` 到 v1.31.3 后仍复现，把 `sed -n '110,120p'
+  lib/Rakuish/REPL/Session/Search.rakumod` 与 `raku --version` 贴回。
+
 ## 1.31.2 — 2026-12-15
 
 ### 变更
