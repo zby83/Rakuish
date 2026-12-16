@@ -237,7 +237,7 @@ class ViState is export {
 }
 
 my ViState $VI = ViState.new;
-sub vi-state(--> ViState) is export { $VI }
+our sub vi-state(--> ViState) is export { $VI }
 
 # ── Ctrl-C 中断（0.71 / ADR-0008 §3.1）──────────────────────────────
 # 依赖的 read-input 把 `Ctrl-C => abort-input` 变成「返回未定义 Str」，宿主
@@ -890,7 +890,7 @@ my class ViCLIInput is InterruptCLIInput {
 }
 
 # 模态键位：可打印字符在 normal 模式下由 decode-keyname 变成 vi-<char>。
-sub vi-actions(--> Hash) is export {
+our sub vi-actions(--> Hash) is export {
     %(
         'Escape' => 'vi-normal',
         'vi-i'   => 'vi-insert',
@@ -918,7 +918,7 @@ sub vi-actions(--> Hash) is export {
 }
 
 # Alt-* 预设：即使回退到原生 CLIInput 也能用（全部是依赖已有的 edit action）。
-sub keymap-preset(Str $style --> Hash) is export {
+our sub keymap-preset(Str $style --> Hash) is export {
     my %common = (
         'Alt-h' => 'move-char-back',
         'Alt-l' => 'move-char-forward',
@@ -946,7 +946,7 @@ sub keymap-preset(Str $style --> Hash) is export {
     }
 }
 
-sub apply-keymap($cli, Str $style --> Int) is export {
+our sub apply-keymap($cli, Str $style --> Int) is export {
     return 0 unless $cli.defined && $cli.^can('bind-key');
     my Int $n = 0;
     for keymap-preset($style).kv -> $k, $v {
@@ -955,7 +955,7 @@ sub apply-keymap($cli, Str $style --> Int) is export {
     $n
 }
 
-sub bind-vi-keys($cli --> Int) is export {
+our sub bind-vi-keys($cli --> Int) is export {
     return 0 unless $cli.defined;
     my Int $n = 0;
     for vi-actions().kv -> $k, $v {
@@ -967,7 +967,7 @@ sub bind-vi-keys($cli --> Int) is export {
 # 0.100.0 / ADR-0034 §2.7：交互手感键（CursorRight/Ctrl-F 接受建议、
 # Ctrl-R 循环检索、ShiftTab 候选菜单）。全部 try 包裹——回退到原生
 # CLIInput 时动作不存在，bind-key 抛异常被吞，键保持上游默认（优雅降级）。
-sub bind-interaction-keys($cli --> Int) is export {
+our sub bind-interaction-keys($cli --> Int) is export {
     return 0 unless $cli.defined && $cli.^can('bind-key');
     my Int $n = 0;
     my %binds = (
@@ -1005,7 +1005,7 @@ sub bind-interaction-keys($cli --> Int) is export {
 }
 
 # 构造行编辑器：vi/helix 用子类；任何异常都回退到原生 CLIInput。
-sub make-cli(Str :$style = 'emacs', Str :$start-mode = 'insert',
+our sub make-cli(Str :$style = 'emacs', Str :$start-mode = 'insert',
              :&get-completions, :&get-marks --> Any) is export {
     $UNI-MODE = False;   # 新建编辑器时清掉上一条残留（1.2.0 / ADR-0079）
     $MENU-OPEN = False; $MENU-DRAWN = 0;   # 菜单态同样不跨编辑器（1.4.0）

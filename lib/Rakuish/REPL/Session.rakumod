@@ -50,20 +50,20 @@ use Rakuish::Command;
 use Rakuish::Display;          # 0.124.0：Bundle / Shown / bundle-of（ADR-0048）
 use Rakuish::DSL;
 use Rakuish::Data::Table;
-use Rakuish::Data::Stream;
-use Rakuish::Data::Pager;
 # 必须只加载、不导入：Rakuish::Data 也导出 open-data/save-data，但那是带
 # $sys 的底层签名。若用 use 会覆盖 DSL 的同名导出，使 EVAL 里文档示例的
 # open-data('x.csv') / save-data(...) 变成参数错误（0.69 修，V-165）。
 need Rakuish::Data;
 use Rakuish::REPL::Shell;
-use Rakuish::REPL::Chrome;        # banner/prompt/耗时格式化（纯展示层）
-use Rakuish::REPL::Keymap;        # Vi/Helix 模态与键位预设（ADR-0003）
+# 1.33.1 / Phase 2：交互前端模块不再在 Session 编译期 use ——
+#   · 删除（role 拆分后 Session 已不引它们的符号，各自 role 自带 use）：
+#     Chrome / Hints / SqlComplete / Complete / Methods / Data::Pager / Data::Stream；
+#   · 懒化（Session 只在个别命令方法里用）：Keymap（vi / vi-keys）——
+#     方法内 require + 全限定调用。
+# Highlight 仍 top-level use：set-continuation 在求值核心 !eval-line-body
+# 里调用（C5 不改该方法体）。`-e` 因而不再为 Terminal::LineEditor + Complete
+# + UnicodeInput 这条交互子图买单（实测 use Keymap 单项 ~0.42s）。
 use Rakuish::REPL::Highlight;     # 0.97：续行时把多行引号状态传给输入高亮器
-use Rakuish::REPL::Hints;         # 上下文提示（纯函数）
-use Rakuish::REPL::SqlComplete;   # SQL 字符串上下文补全（ADR-0005，纯函数）
-use Rakuish::REPL::Complete;      # 公共前缀 / suggest-suffix（0.100.0 / ADR-0034）
-use Rakuish::REPL::Methods;       # 0.107.0：`$obj.` / `Type::Name.` 的方法名补全
 use Rakuish::Incomplete;          # 纯 Raku 多行续行，设计 §5.1 允许复用
 use Rakuish::Audit;               # 0.84：快照路径用同一个 FNV 指纹
 use Rakuish::Startup;                # 启动阶段计时（RAKUISH_STARTUP_PROFILE=1）
@@ -1352,8 +1352,14 @@ sub prefix-start(Str $line, Int $pos --> Int) {
 }
 
 # ── 0.66：Vi/Helix 状态、hints、插件（ADR-0003）─────────────────────
-method vi(--> ViState)   { vi-state() }
-method vi-keys(--> Hash) { vi-actions() }
+method vi(--> Any) {
+    require Rakuish::REPL::Keymap;
+    Rakuish::REPL::Keymap::vi-state();
+}
+method vi-keys(--> Hash) {
+    require Rakuish::REPL::Keymap;
+    Rakuish::REPL::Keymap::vi-actions();
+}
 
 method !cmd-rerun(Str $raw --> Result) {
     my @p = $raw.trim.split(/\s+/, 2);
@@ -1754,7 +1760,8 @@ method !known-name(Str $w --> Bool) {
 }
 
 method error-marks(Str $line --> List) {
-    error-marks($line,
+    require Rakuish::REPL::Highlight;
+    Rakuish::REPL::Highlight::error-marks($line,
         known-command => sub (Str $w --> Bool) {
             return True if $!shell.defined && $!shell.usage($w).chars;
             return True if $!commands.defined && $!commands.has($w);

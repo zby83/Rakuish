@@ -64,8 +64,11 @@ ok $comp-text.contains('self!eval-in-session'),
    '类型解析的 EVAL 走 Session 的 !eval-in-session（ADR-0062 §3）';
 nok $comp-text.contains(' EVAL "'), '补全层没有裸 EVAL（会把用户声明落到 role 包名下）';
 for <Complete Methods SqlComplete> -> $m {
-    ok $comp-text.contains("use Rakuish::REPL::{$m};"),
-       "补全层自己 use 了 {$m}（Session 的 use 不泄漏进 role）";
+    # 1.33.1 / Phase 2：依赖声明改方法内 require（懒加载）后，use 或 require 都算
+    # —— 只要不是靠 Session 的 use 泄漏。
+    ok $comp-text.contains("use Rakuish::REPL::{$m};")
+        || $comp-text.contains("require Rakuish::REPL::{$m};"),
+       "补全层自己 use/require 了 {$m}（Session 的 use 不泄漏进 role）";
 }
 
 # ── 规模上限：拆分后不该再长回去 ─────────────────────────────────────

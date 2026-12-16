@@ -1,5 +1,30 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.33.1 — 2026-12-16
+
+### 性能
+
+- **M6 Tier 1 Phase 2（第一批）—— 交互前端 `use` 改懒加载/删除**：
+  - `CLI.rakumod`：顶层 `use Rakuish::REPL::Keymap` 改 stub 转发 + 主循环已有
+    `require`（`-e` / `--version` 不再为 Terminal::LineEditor + Highlight +
+    Complete + UnicodeInput 子图买单，实测 `use Keymap` ~0.42s）；
+  - `Session.rakumod`：删除 role 拆分后已无符号引用的顶层 `use`（Chrome /
+    Hints / SqlComplete / Complete / Methods / Data::Pager / Data::Stream）；
+    Keymap 改 `vi` / `vi-keys` 方法内 require + 全限定调用（返回标注 `--> Any`）；
+  - role 懒加载：`Debug`（Protocol/Session/Frontend::Plain/Tui，入口
+    `!cmd-debug` require）、`GrammarDebug`（Grammar::Runner）、`Sync`
+    （Store/Journal/Merge/Snapshot/Relay，入口 `!cmd-sync` require）、
+    `Completion`（Complete/Methods/SqlComplete，各方法 require + 全限定）；
+    `Search`/`Replay`/`Exec` 暂留（其模块由 DSL/Session 仍 eager 加载，待下批）。
+  - 懒加载的几个实现要点（实测踩坑，记下来）：
+    - role 内未编译期 `use` 的 **class/type 引用**会相对 role 包解析（`Rakuish::REPL::Session::Sync::Rakuish::Sync::Merge` 空壳）→ 用 `::("全名")` 动态查类；
+    - `::("全名")` 只在 `require` 的**同一方法作用域**可见（require 把模块名装进该词法作用域），所以 Sync 的 require 放进各自 `!sync-*` 方法；
+    - Keymap 的 `vi-state` / `vi-actions` / `make-cli` 等导出 sub 原来没有 `our`（`is export` 词法 sub 不能按全限定名调用）→ 补 `our`（7 个）。
+  - 效果（静态 eager `use`/`need` 图）：78 → 61 模块；`use Rakuish::CLI`
+    0.80s → 0.62s，`use Rakuish::REPL::Session` 1.01s → 0.79s。
+  - 测试：`t/89` / `t/95` 的「role 自带 use」守卫改 accepted `require`（懒加载口径）；
+    t/05/19/57/86/89/90/95/105/112/113/118/120/122/124 全绿；全量套件见验收。
+
 ## 1.33.0 — 2026-12-16
 
 ### 功能

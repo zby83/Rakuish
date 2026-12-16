@@ -16,9 +16,9 @@
 #   与补全管线不共用状态（名字解析只是碰巧都读 @.decls）。
 unit role Rakuish::REPL::Session::Completion;
 
-use Rakuish::REPL::Complete;      # common-prefix / fuzzy-words / in-out-completions
-use Rakuish::REPL::Methods;       # method-context / method-names / filter-names
-use Rakuish::REPL::SqlComplete;   # sql-completions
+# 1.33.1 / Phase 2：补全辅助模块（Complete / Methods / SqlComplete）按需加载 ——
+# 删顶层 use，在用到它们的方法内 require + 全限定调用。`-e` / 普通 REPL
+# 不再为这棵补全子图买单。
 
 # 1.3.1：常用动态变量 / 环境哈希。此前 `$*` 一个候选都没有 —— 这些名字不在
 # %.state 里（不是用户 my 的），却几乎每个会话都要用。只补上面这批，
@@ -33,9 +33,11 @@ my constant CORE-SUBS =
     <say print note put dd die exit prompt run slurp spurt open close>;
 
 method completions(Str $line, Int $pos --> List) {
+    require Rakuish::REPL::Complete;
+    require Rakuish::REPL::SqlComplete;
     # In[n] / Out[n] 引用补全（V-285 / V-322）：两者长度不同 —— `In` 是输入
     # 历史（含失败格与会话命令），`Out` 只记成功结果，所以分开传。
-    my @refs = in-out-completions($line, $pos, @.out.elems,
+    my @refs = Rakuish::REPL::Complete::in-out-completions($line, $pos, @.out.elems,
                                   :in-count(@.history.elems));
     return @refs.List if @refs.elems;
 
@@ -45,7 +47,7 @@ method completions(Str $line, Int $pos --> List) {
     return @meth.List if @meth.elems;
 
     # SQL 字符串上下文优先（纯函数、engine 缺失/异常时返回空）。
-    my @sql = sql-completions($line, $pos, :engine($.engine));
+    my @sql = Rakuish::REPL::SqlComplete::sql-completions($line, $pos, :engine($.engine));
     return @sql.List if @sql.elems;
 
     # 0.156.0 / V-364：字符串字面量里的路径（`open-data('tmp/`）。
@@ -75,7 +77,7 @@ method completions(Str $line, Int $pos --> List) {
     # 补全（首位无尾随空格），其后才是逐个候选——等价 fish 的「先补最长
     # 公共前缀」。上游 do-complete 按序循环，不动它的循环逻辑。
     if @c.elems > 1 {
-        my Str $cp = common-prefix(@c);
+        my Str $cp = Rakuish::REPL::Complete::common-prefix(@c);
         my Str $typed = $line.substr(0, $pos min $line.chars);
         @c = ($cp, |@c) if $cp.chars > $typed.chars
                         && !@c.first({ .Str eq $cp });
@@ -112,6 +114,7 @@ method !string-path-prefix(Str $line, Int $pos --> List) {
 # 来源：%.state（变量，含 sigil）、@.decls（sub/class/role/grammar/constant/enum/subset/use）。
 # 只补全「用户自己声明过的」名字 —— 比 Jedi/raku-lang server 窄，但零外部依赖。
 method !session-name-completions(Str $line, Int $pos --> List) {
+    require Rakuish::REPL::Complete;
     my Str $prefix = $line.substr(0, $pos min $line.chars);
     return () unless $prefix.chars;
 
@@ -133,7 +136,7 @@ method !session-name-completions(Str $line, Int $pos --> List) {
         push @mods, |@core-mods;
         # 1.3.1：前缀零命中时退回子序列（`use JSN` → JSON::Fast），
         # 大小写不敏感（`use json` 同样命中）。
-        my @filtered = fuzzy-words($frag, @mods.unique.List, :limit(50));
+        my @filtered = Rakuish::REPL::Complete::fuzzy-words($frag, @mods.unique.List, :limit(50));
         return (@filtered.map({ "use $_" })).List if @filtered.elems;
         return ();
     }
@@ -175,7 +178,7 @@ method !session-name-completions(Str $line, Int $pos --> List) {
             }
         }
         # 1.3.1：大小写不敏感；前缀零命中时退回子序列
-        my @picked = fuzzy-words($tok, @out.unique.List, :limit(50));
+        my @picked = Rakuish::REPL::Complete::fuzzy-words($tok, @out.unique.List, :limit(50));
         return @picked.map({ $head ~ $_ }).List if @picked.elems;
         return ();
     }
@@ -235,7 +238,7 @@ method !session-name-completions(Str $line, Int $pos --> List) {
 
         # 1.3.1：前缀零命中时，只在**用户自己的名字**上做大小写不敏感 /
         # 子序列回退（`alce` → alice）。内置名单不参与，免得再撞 Shell 命令。
-        my @picked = fuzzy-words($frag, @user.unique.List, :limit(60));
+        my @picked = Rakuish::REPL::Complete::fuzzy-words($frag, @user.unique.List, :limit(60));
         return @picked.map({ $head ~ $_ }).List if @picked.elems;
         return ();
     }
@@ -247,12 +250,14 @@ method !session-name-completions(Str $line, Int $pos --> List) {
 # `$db.` / `DB::DuckDB.` 之后 Tab 出方法名。解析规则在 Methods（纯函数），
 # 取值和类型解析在这里：只有会话知道 %.state、@.out 和已 use 的模块。
 method !method-completions(Str $line, Int $pos --> List) {
-    my %ctx = method-context($line, $pos);
+    require Rakuish::REPL::Complete;
+    require Rakuish::REPL::Methods;
+    my %ctx = Rakuish::REPL::Methods::method-context($line, $pos);
     return () unless %ctx<target>:exists;
 
     my Str $target = %ctx<target>.Str;
     my $obj = self!completion-value($target);
-    my @names = method-names($obj);
+    my @names = Rakuish::REPL::Methods::method-names($obj);
     return () unless @names.elems;
 
     # 类型对象本身 `.defined` 为假，但方法表是有效的；只有 Any / Mu 这种
@@ -262,7 +267,7 @@ method !method-completions(Str $line, Int $pos --> List) {
         return () if $tn eq 'Any' || $tn eq 'Mu';
     }
 
-    @names = filter-names(@names, %ctx<frag>.Str);
+    @names = Rakuish::REPL::Methods::filter-names(@names, %ctx<frag>.Str);
     return () unless @names.elems;
 
     my Str $base = (%ctx<head>.Str) ~ $target ~ '.';
@@ -271,7 +276,7 @@ method !method-completions(Str $line, Int $pos --> List) {
     # 与 Shell 的口径一致：多候选时把公共前缀放首位（V-278）；
     # 前缀恰好等于某个候选时不重复塞一份。
     if @out.elems > 1 {
-        my Str $cp = common-prefix(@out);
+        my Str $cp = Rakuish::REPL::Complete::common-prefix(@out);
         my Str $typed = $line.substr(0, $pos min $line.chars);
         @out = ($cp, |@out) if $cp.chars > $typed.chars
                             && !@out.first({ .Str eq $cp });

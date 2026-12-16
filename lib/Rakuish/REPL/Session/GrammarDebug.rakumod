@@ -17,7 +17,8 @@
 unit role Rakuish::REPL::Session::GrammarDebug;
 
 use Rakuish::Result;
-use Rakuish::Debug::Grammar::Runner;
+# 1.33.1 / Phase 2：调试用 Grammar::Runner 按需加载（方法内 require）——
+# `-e` 不再为 Debug::Grammar::Runner（及其 Chdir 附加模块）买单。
 
 # 本 role 位于 lib/Rakuish/REPL/Session/ 下：往上四层就是 lib，
 # 作为 -I 传给子进程，让从源码目录运行的 rakuish 也能找到 Rakuish::Debug::*。
@@ -61,13 +62,14 @@ method !grammar-abs(Str $given --> Str) {
     $p.defined && $p.f ?? $p.absolute.Str !! Str;
 }
 
-method !grammar-runner(Str $op, Str $abs, List $extra, Str :$module!, --> Rakuish::Debug::Grammar::Runner) {
+method !grammar-runner(Str $op, Str $abs, List $extra, Str :$module!, --> Any) {
+    require Rakuish::Debug::Grammar::Runner;
     unless module-present($module) {
         die X::AdHoc.new(:payload(
             "{$op} 需要 {$module}。先安装：\n  zef install {$module}"));
     }
     my $out = $*OUT;
-    Rakuish::Debug::Grammar::Runner.new(
+    ::("Rakuish::Debug::Grammar::Runner").new(
         :exe($*EXECUTABLE.Str),
         :args([
             '-I' ~ rakuish-lib(),
@@ -174,6 +176,7 @@ method !cmd-rxdebug(Str $raw --> Result) {
             :err("rxdebug 需要两个参数：<正则> <文本>。\n{$RXDEBUG-USAGE}"));
     }
     return self!grammar-refuse('rxdebug') if self.input-handler.defined;
+    require Rakuish::Debug::Grammar::Runner;
 
     unless module-present('Grammar::Tracer') {
         return Result.new(:!ok, :code(1), :op<rxdebug>,
@@ -211,7 +214,7 @@ method !cmd-rxdebug(Str $raw --> Result) {
     my $out = $*OUT;
     my Int $code = -1;
     my Bool $ran = try {
-        $runner = Rakuish::Debug::Grammar::Runner.new(
+        $runner = ::("Rakuish::Debug::Grammar::Runner").new(
             :exe($*EXECUTABLE.Str),
             :args([ '-I' ~ rakuish-lib(), '-M', 'Rakuish::Debug::Grammar::Chdir',
                     $tmp.absolute.Str ].flat.List),

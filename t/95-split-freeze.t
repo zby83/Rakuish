@@ -117,8 +117,10 @@ for @role-files -> $f {
 }
 for @role-files -> $f {
     my Str $text = $f.slurp;
-    ok $text.lines.grep({ .trim.starts-with('use ') }).elems > 0,
-        "{$f.basename} 自带 use（ADR-0063：Session 的 use 不泄漏进 role）";
+    # 1.33.1 / Phase 2：交互前端依赖改方法内 require（懒加载）后，role 的
+    # 依赖声明可以是顶层 use 也可以是 require —— 只要不是靠 Session 的 use 泄漏。
+    ok $text.lines.grep({ my $t = .trim; $t.starts-with('use ') || $t.starts-with('require ') }).elems > 0,
+        "{$f.basename} 自带 use/require（ADR-0063：Session 的 use 不泄漏进 role）";
 }
 
 # ── 冻结决定本身要可查 ────────────────────────────────────────────

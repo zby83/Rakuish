@@ -34,11 +34,9 @@ sub engine-out(&sink) {
 }
 
 use Rakuish::Result;
-use Rakuish::Debug::Protocol;
-use Rakuish::Debug::Session;
-use Rakuish::Debug::Frontend::Plain;
-use Rakuish::Debug::Frontend::Tui;
-
+# 1.33.1 / Phase 2：调试子系统按需加载（方法内 require，全部走全限定名）——
+# `-e` / 普通 REPL 不再为 Debug::Protocol/Session/Frontend(Tui→Term::Screen/
+# Term::Width) 与 GrammarDebug 的子图买单。
 method !cmd-debug(Str $raw --> Result) {
     my @argv = $.parse.split-argv($raw.trim).map(*.Str).List;
     @argv.shift if @argv.elems && @argv[0] eq 'debug';
@@ -47,6 +45,11 @@ method !cmd-debug(Str $raw --> Result) {
     unless @argv.elems {
         return self!cmd-tb('debug');
     }
+
+    require Rakuish::Debug::Protocol;
+    require Rakuish::Debug::Session;
+    require Rakuish::Debug::Frontend::Plain;
+    require Rakuish::Debug::Frontend::Tui;
 
     # 引擎子进程里 stdout 是协议管道，直接 print 会污染协议；改走 chunk 帧，
     # 由持有真终端的父进程打印。输入同理，交给 input-handler。
@@ -62,7 +65,7 @@ method !cmd-debug(Str $raw --> Result) {
     my Str $abs = $path.absolute.Str;
     my Str $cwd = $.sys.cwd.absolute.Str;
 
-    my $proto = Rakuish::Debug::Protocol.new(
+    my $proto = ::("Rakuish::Debug::Protocol").new(
         :script($abs), :args(@argv.skip(1).List), :cwd($cwd));
 
     my $out = $via-engine
@@ -82,12 +85,12 @@ method !cmd-debug(Str $raw --> Result) {
     # 前端选择：Anolis + 真终端 + 尺寸够 → 分屏；否则 Plain（并说明原因）。
     my $front;
     my Str $fallback = '';
-    my $tui = Rakuish::Debug::Frontend::Tui.new(:reader(&reader), :out($out));
+    my $tui = ::("Rakuish::Debug::Frontend::Tui").new(:reader(&reader), :out($out));
     if $tui.usable {
         $front = $tui;
     }
     else {
-        $front = Rakuish::Debug::Frontend::Plain.new(
+        $front = ::("Rakuish::Debug::Frontend::Plain").new(
             :reader(&reader), :out($out), :echo-prompt(!$via-engine));
         $fallback = $tui.fallback-note;
     }
@@ -103,7 +106,7 @@ method !cmd-debug(Str $raw --> Result) {
 
     my $ran = try {
         $proto.start;
-        Rakuish::Debug::Session.new(
+        ::("Rakuish::Debug::Session").new(
             :protocol($proto),
             :frontend($front),
             :script($abs),

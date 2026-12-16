@@ -9,12 +9,9 @@ unit role Rakuish::REPL::Session::Sync;
 
 use JSON::Fast;
 use Rakuish::Result;
-use Rakuish::Sync::Store;
-use Rakuish::Sync::Journal;
-use Rakuish::Sync::Merge;
-use Rakuish::Sync::Snapshot;
-use Rakuish::Sync::Relay;
-
+# 1.33.1 / Phase 2：同步子系统（Sync::Store/Journal/Merge/Snapshot/Relay + Clock）
+# 只在 sync 命令里用 —— 删顶层 use，入口 !cmd-sync 内 require。`-e` 不再为
+# 这棵子树买单；X::Rakuish::Sync 在 Rakuish::Result 里（仍 use）。
 my constant USAGE =
     '用法: sync <子命令> [选项]' ~
     "\n  status              本地游标 / 中继配置" ~
@@ -98,20 +95,23 @@ method !sync-relay(%opt --> Str) {
     (%opt<relay> // %.config{'sync.relay'} // '').Str;
 }
 
-method !sync-store(%opt --> Rakuish::Sync::Store) {
-    Rakuish::Sync::Store.new(:path(self!sync-db(%opt)));
+method !sync-store(%opt --> Any) {
+    require Rakuish::Sync::Store;
+    ::("Rakuish::Sync::Store").new(:path(self!sync-db(%opt)));
 }
 
-method !sync-relay-client(%opt --> Rakuish::Sync::Relay) {
+method !sync-relay-client(%opt --> Any) {
+    require Rakuish::Sync::Relay;
     my Str $url = self!sync-relay(%opt);
     X::Rakuish::Sync.new(
         :kind<relay>,
         :detail('未配置中继地址：用 --relay URL 或 config set sync.relay URL')
     ).throw unless $url.chars;
-    Rakuish::Sync::Relay.new(:url($url));
+    ::("Rakuish::Sync::Relay").new(:url($url));
 }
 
 method !sync-status(%opt --> Result) {
+    require Rakuish::Sync::Journal;
     my Str $db = self!sync-db(%opt);
     my Str $url = self!sync-relay(%opt);
     my $store = self!sync-store(%opt);
@@ -120,7 +120,7 @@ method !sync-status(%opt --> Result) {
     my Str $origin = $store.origin;
     my Int $pending = 0;
     if $origin.chars {
-        my $journal = Rakuish::Sync::Journal.new(:$store);
+        my $journal = ::("Rakuish::Sync::Journal").new(:$store);
         $pending = $journal.pending.elems;
     }
     my @peers = $store.rows(
@@ -168,6 +168,7 @@ method !sync-init(Str $arg, %opt --> Result) {
 }
 
 method !sync-push(%opt --> Result) {
+    require Rakuish::Sync::Journal;
     my $store = self!sync-store(%opt);
     LEAVE { try $store.close }
     my Str $origin = $store.origin;
@@ -175,7 +176,7 @@ method !sync-push(%opt --> Result) {
         :kind<store>, :detail('本地库未绑定设备名：先 sync init NAME')
     ).throw unless $origin.chars;
 
-    my $journal = Rakuish::Sync::Journal.new(:$store);
+    my $journal = ::("Rakuish::Sync::Journal").new(:$store);
     my @ops = $journal.pending;
     unless @ops.elems {
         return Result.new(:ok, :op<sync>,
@@ -195,6 +196,7 @@ method !sync-push(%opt --> Result) {
 }
 
 method !sync-pull(%opt --> Result) {
+    require Rakuish::Sync::Merge;
     my $store = self!sync-store(%opt);
     LEAVE { try $store.close }
     my Str $origin = $store.origin;
@@ -211,7 +213,7 @@ method !sync-pull(%opt --> Result) {
             :value(%( peers => 0, applied => 0 )));
     }
 
-    my $merge = Rakuish::Sync::Merge.new(:$store);
+    my $merge = ::("Rakuish::Sync::Merge").new(:$store);
     my Int $applied = 0;
     my Int $seen = 0;
     my @lines;
@@ -245,6 +247,7 @@ method !sync-pull(%opt --> Result) {
 }
 
 method !sync-snapshot(%opt, @tables --> Result) {
+    require Rakuish::Sync::Snapshot;
     my $store = self!sync-store(%opt);
     LEAVE { try $store.close }
     my Str $origin = $store.origin;
@@ -252,7 +255,7 @@ method !sync-snapshot(%opt, @tables --> Result) {
         :kind<store>, :detail('本地库未绑定设备名：先 sync init NAME')
     ).throw unless $origin.chars;
 
-    my $snapshot = Rakuish::Sync::Snapshot.new(:$store);
+    my $snapshot = ::("Rakuish::Sync::Snapshot").new(:$store);
     my %snap = $snapshot.capture(|@tables);
     my Str $out = '';
     my Str $file = (%opt<out> // '').Str;
@@ -268,6 +271,7 @@ method !sync-snapshot(%opt, @tables --> Result) {
 }
 
 method !sync-compact(%opt, @tables --> Result) {
+    require Rakuish::Sync::Snapshot;
     my $store = self!sync-store(%opt);
     LEAVE { try $store.close }
     my Str $origin = $store.origin;
@@ -276,7 +280,7 @@ method !sync-compact(%opt, @tables --> Result) {
     ).throw unless $origin.chars;
 
     my $relay = self!sync-relay-client(%opt);
-    my $snapshot = Rakuish::Sync::Snapshot.new(:$store);
+    my $snapshot = ::("Rakuish::Sync::Snapshot").new(:$store);
     my Int $upto = (%opt<upto> // 0).Int;
     my %snap = $upto > 0
         ?? $snapshot.capture(|@tables, :seq($upto))
