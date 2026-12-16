@@ -39,12 +39,13 @@ like $sess-text, /'use Rakuish::REPL::Session::Config;'/,
      'Session 在 unit 之前 use 了 Config';
 
 # ── 反方向：搬走的东西不许留在 Session ─────────────────────────────
-nok $sess-text.contains('method !cmd-errors('),
-    '!cmd-errors 不在 Session（否则就是又长回去了）';
-ok $cmds-text.contains('method !cmd-errors('),
-    '!cmd-errors 在命令层';
+# 1.34.0 / Phase 3 角色优化：命令表动态派发的是公开 cmd-* 方法（self."$m"）。
+nok $sess-text.contains('method cmd-errors('),
+    'cmd-errors 不在 Session（否则就是又长回去了）';
+ok $cmds-text.contains('method cmd-errors('),
+    'cmd-errors 在命令层';
 
-for <!cmd-alias !cmd-unalias !cmd-config !cmd-hook !cmd-plugin !expand-alias !save-config> -> $m {
+for <cmd-alias cmd-unalias cmd-config cmd-hook cmd-plugin !expand-alias !save-config> -> $m {
     my Str $sig = 'method ' ~ $m ~ '(';
     nok $sess-text.contains($sig),
         "$m 不在 Session";

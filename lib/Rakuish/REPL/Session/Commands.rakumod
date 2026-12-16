@@ -15,7 +15,7 @@ unit role Rakuish::REPL::Session::Commands;
 
 use Rakuish::Result;
 
-# 错误分级（0.140.0 / V-344）。属性跟着 `!cmd-errors` 搬进来：
+# 错误分级（0.140.0 / V-344）。属性跟着 `cmd-errors` 搬进来：
 # `!eval-raku` 里的 CATCH 也要写它们，而类方法读 role 私有属性是允许的。
 has Str $.error-mode is rw = 'short';
 has Str $!last-error-kind = '';
@@ -23,7 +23,7 @@ has Str $!last-error-loc  = '';
 
 # ── 0.140.0 / P2.2 / V-344：errors [short|full] ──────────────────────
 # 只切**显示**，不改判定：求值行为、Result.ok/code、异常对象都照旧。
-method !cmd-errors(Str $raw --> Result) {
+method cmd-errors(Str $raw --> Result) {
     my Str $t = $raw.trim;
     my Str $arg = $t.chars > 6 ?? $t.substr(6).trim !! '';
     my Str $usage = '用法: errors [short|full]'

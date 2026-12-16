@@ -29,19 +29,15 @@ like $sess-text, /'does Rakuish::REPL::Session::Commands'/,
      'Session 仍声明 does ...Commands（第一步没被回退）';
 like $sess-text, /'does Rakuish::REPL::Session::Config'/,
      'Session 仍声明 does ...Config（第一步没被回退）';
-like $sess-text, /'does Rakuish::REPL::Session::Diagnostics'/,
-     'Session 仍声明 does ...Diagnostics（第二步没被回退）';
-like $sess-text, /'does Rakuish::REPL::Session::Persistence'/,
-     'Session 仍声明 does ...Persistence（第三步没被回退）';
-like $sess-text, /'does Rakuish::REPL::Session::Cells'/,
-     'Session 仍声明 does ...Cells（第四步没被回退）';
-like $sess-text, /'does Rakuish::REPL::Session::Replay'/,
-     'Session 声明了 does ...Replay';
-like $sess-text, /'use Rakuish::REPL::Session::Replay;'/,
-     'Session 在 unit 之前 use 了 Replay（否则 does 解析不到）';
+# 1.34.0 / Phase 3 角色优化：Diagnostics / Persistence / Cells / Replay
+# 改为运行期按需组合（懒 require）。
+for <Diagnostics Persistence Cells Replay> -> $r {
+    like $sess-text, /"require Rakuish::REPL::Session::{$r};"/,
+         "Session 懒组合 {$r}（1.34.0 运行期 require）";
+}
 
 # ── 反方向：三条命令不许留在 Session ─────────────────────────────────
-for <!cmd-recall !cmd-source !cmd-paste> -> $m {
+for <cmd-recall cmd-source cmd-paste> -> $m {
     my Str $sig = 'method ' ~ $m ~ '(';
     nok $sess-text.contains($sig), "$m 不在 Session（否则就是又长回去了）";
     ok $replay-text.contains($sig), "$m 在重放层";

@@ -60,12 +60,21 @@ for @role-files -> $f {
 }
 ok @role-texts.elems == 12, '十二个 role 都可读';
 
-# ── Session 的 does 列表 ──────────────────────────────────────────
+# ── Session 的 role 接线（1.34.0 / Phase 3 角色优化）────────────────
+# 2 个带属性的 role 静态 does（Rakudo 不能在实例创建后补属性槽）；
+# 其余 10 个无属性 role 改为运行期按需组合：!compose-lazy-role 里静态 require
+# + ^add_role + ^compose，首次调用其方法时由 FALLBACK 触发；非 minimal 会话在
+# TWEAK 里一次性组合全部 10 个，语义与原 does 等价。
 my Str $does-block = $sess-text.lines.grep({ .contains('does Rakuish::REPL::Session::') }).join("\n");
-is $does-block.match(:g, /'does Rakuish::REPL::Session::' (\w+)/).elems, 12,
-    'Session 组合了 12 个 role（does 列表长度）';
-for @expected -> $r {
+is $does-block.match(:g, /'does Rakuish::REPL::Session::' (\w+)/).elems, 2,
+    'Session 静态 does 2 个带属性的 role（Commands / Config）';
+for <Commands Config> -> $r {
     ok $does-block.contains("does Rakuish::REPL::Session::{$r}"), "Session does {$r}";
+}
+for @expected -> $r {
+    next if $r eq 'Commands' || $r eq 'Config';
+    ok $sess-text.contains("require Rakuish::REPL::Session::{$r};"),
+        "Session 懒组合 {$r}（运行期 require + ^add_role）";
 }
 
 # ── 求值核心留在 Session，且不在任何 role 里 ──────────────────────

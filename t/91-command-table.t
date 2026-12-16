@@ -62,9 +62,10 @@ for @chunks.kv -> $i, $c {
 
 # ── 2. 每个 m 都真实存在（拼错名字只在运行到那行时才炸）─────────────
 for @methods.kv -> $i, $m {
-    my Str $sig = "method !{$m}(";
+    # 1.34.0 / Phase 3 角色优化：命令方法改公开 cmd-*（懒组合的 role 方法不能私有派发）。
+    my Str $sig = "method {$m}(";
     ok @all-text.first({ $_.contains($sig) }).defined,
-       "命令表项 {@names[$i]} 的 !{$m} 真的有定义（同类或 role 里）";
+       "命令表项 {@names[$i]} 的 {$m} 真的有定义（同类或 role 里）";
 }
 
 # ── 3. 别名与固定实参这两处特例没被表压平 ───────────────────────────
@@ -75,7 +76,7 @@ like $whos-chunk, /'const' \s* '=>' \s* \x27 'who -l' \x27/, 'whos 保留「就�
 
 # ── 4. 分流器在，且只有一个 ─────────────────────────────────────────
 ok $sess-text.contains('method !dispatch-command('), 'Session 有 !dispatch-command 分流器';
-like $sess-text, /'self!"$m"'/, '分流器用动态私有方法调用（self!"$m"）派发';
+like $sess-text, /'self."$m"'/, '分流器用动态方法调用（self."$m"）派发（1.34.0 公开 cmd-*）';
 ok $sess-text.contains('self!dispatch-command($t)'), '!eval-line-body 经分流器处理会话命令';
 is $sess-text.indices('method !dispatch-command(').elems, 1, '分流器只有一处（不散落）';
 

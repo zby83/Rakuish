@@ -22,7 +22,7 @@ unit role Rakuish::REPL::Session::Replay;
 use Rakuish::Result;
 # 1.33.4 / Phase 3：set-continuation 现在在 Rakuish::REPL::Continuation（小模块）。
 use Rakuish::REPL::Continuation;   # set-continuation：脚本结束清续行状态
-# 1.33.3 / Phase 3：Incomplete 移到 !cmd-paste 内 require（is-incomplete）。
+# 1.33.3 / Phase 3：Incomplete 移到 cmd-paste 内 require（is-incomplete）。
 # ── 0.140.0 / P2.7 / V-344：recall [n] ───────────────────────────────
 # 契约 = 把第 n 条历史放进**下一次输入**的预填缓冲（`take-prefill`），
 # 同时把原文回显。不在这里重跑：recall 的用处是「改一个字再执行」，
@@ -33,7 +33,7 @@ use Rakuish::REPL::Continuation;   # set-continuation：脚本结束清续行状
 # `try` 就是为此）。假装能塞进去只能靠按键注入，那是 ADR-0036 明令
 # 不走的路。所以这里给出**可被前端消费的契约**（Notebook / 未来的行
 # 编辑器实现 take-prefill 即可真预填），其余情况如实说明退路。
-method !cmd-recall(Str $raw --> Result) {
+method cmd-recall(Str $raw --> Result) {
     my @p = $raw.trim.split(/\s+/, 2);
     my Str $arg = (@p[1] // '').trim;
     my Str $usage = '用法: recall [n]'
@@ -81,7 +81,7 @@ method !cmd-recall(Str $raw --> Result) {
 # 当一个 cell 跑，里面的 `sub` 只活在那次 EVAL 里，跑完就没了 —— 那正好
 # 废掉 source 最主要的用途。代价是脚本语义比「一个编译单元」弱一点
 # （BEGIN 按行触发、声明必须先于使用），这与 REPL 的既有语义一致。
-method !cmd-source(Str $raw --> Result) {
+method cmd-source(Str $raw --> Result) {
     my Str $usage = '用法: source <文件> [参数...]'
         ~ "\n  在当前会话里执行脚本文件：脚本能看到会话的变量，"
         ~ "\n  文件里的 sub / class / use / 顶层 my 也留在会话里"
@@ -225,7 +225,7 @@ method !cmd-source(Str $raw --> Result) {
 # 已经交还输入权，直接读 stdin 即可；TTY 与管道因此同语义。
 # 引擎 / notebook 模式下 stdin 是协议流，读它等于把协议帧当源码 —— 明确
 # 拒绝，而不是给出一个会吃掉协议帧的实现。
-method !cmd-paste(Str $raw --> Result) {
+method cmd-paste(Str $raw --> Result) {
     require Rakuish::Incomplete;
     my Str $usage = '用法: paste'
         ~ "\n  读 stdin 直到一行恰为 -- （或 Ctrl-D / EOF），把整段源码当一个格执行"

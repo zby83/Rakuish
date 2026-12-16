@@ -187,6 +187,34 @@ Diagnostics role，须随迁或注入）。`!emit-chunk` **留 Session**（t/90 
   分段提取避免吞入方法；
 - 待办：SPEC §3.91 / ADR-0071 更新、Render 模块守卫（§9 未决问题 3）。
 
+### 6.2 第三步（2026-12-16，M6 角色优化）：role 运行期按需组合 ✅
+
+- 背景：Session 编译期 `does` 12 个 role，`-e` 被迫加载全部 role 模块
+  （M6 Tier 1 减重的外在依赖）。
+- 方案：保留 12 个 role 文件；Session 仅静态 `does` 带属性的 Commands / Config
+  （两个 role 把 `$.error-mode` / `$!last-error-kind` / `$!last-error-loc` /
+  `%.features` 并进 Session 布局，Rakudo 实例创建后不能补属性槽）。其余 10 个
+  无属性 role 改运行期组合：
+  - `METHOD-ROLE` 表（方法名 → role 短名）、`LAZY-ROLE-ORDER`；
+  - `FALLBACK` 首次调用未知方法时找表 → `!compose-lazy-role`：静态字面量
+    `require Rakuish::REPL::Session::X;` + `Rakuish::REPL::Session.^add_role(::(...))`
+    + `^compose`；
+  - 非 minimal 会话在 TWEAK 一次性组合全部 10 个（`^can` / 方法可用性与旧
+    `does` 一致）；`:minimal(True)` 的 `-e` 只按实际调用的方法加载。
+- 跨边界私有方法改公开名（懒 role 的私有方法不在类方法表里，无法从
+  Session / 命令表派发）：`cmd-*`、`dispatch-bang`、`resolve-type`、
+  `render-trace`、`value-size`、`value-type`、`init-snapshot`；命令表分流由
+  `self!"$m"()` 改 `self."$m"()`。
+- 实测经验：metamodel 调用必须针对类类型对象（`Rakuish::REPL::Session.^add_role`），
+  对实例 `self.^add_role` 会使实例类型与类身份分离，typed 参数绑定报
+  `expected Rakuish::REPL::Session but got ...`。
+- 其他：`!eval-raku` 的快照收尾加 `if $.snapshot-on` 守卫（minimal 下不再为
+  no-op `save-snapshot` 懒加载 Persistence）；Config / Search 两处动态
+  `require ::($mod)` 改静态字面量分支，Reku 可达集清零 unresolved → `certain`。
+- 效果：静态 eager `use`/`need` 图 29 → 19 模块（累计 78 → 19）；`-e '1+1'`
+  实际加载 lib 模块 23 → 22 个；守卫 `t/84`–`t/91` / `t/95` / `t/100` 同步。
+- 文档：SPEC §3.91 追加 1.34.0 记录；ADR-0071 §11 追加裁决。
+
 ## 7. 守卫测试与文档改造（每步同步）
 
 | 文件 | 现状 | 改造 |

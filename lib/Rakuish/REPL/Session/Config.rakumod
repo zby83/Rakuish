@@ -14,10 +14,10 @@ unit role Rakuish::REPL::Session::Config;
 use Rakuish::Result;
 use JSON::Fast;
 use Rakuish::REPL::Shell;
-# 1.33.3 / Phase 3：Feature 不在编译期 use —— 只在 !apply-features / !cmd-features /
-# !cmd-enable / !cmd-disable 里 require + 全限定。`-e` minimal 不跑 apply-features，
+# 1.33.3 / Phase 3：Feature 不在编译期 use —— 只在 !apply-features / cmd-features /
+# cmd-enable / cmd-disable 里 require + 全限定。`-e` minimal 不跑 apply-features，
 # 因而完全不加载 Feature/Feature 注册表。
-# 1.33.2 / Phase 2 Batch 2：Data::Table 只在 !cmd-features 里用 → 方法内 require。
+# 1.33.2 / Phase 2 Batch 2：Data::Table 只在 cmd-features 里用 → 方法内 require。
 
 # ── 本组自有的状态 ────────────────────────────────────────────────────
 # `%.config` 在搬走前只被这一组方法引用（脚本统计：移内 18 次 / 移外 0 次），
@@ -78,7 +78,7 @@ method !persist-feature(Str $name, Bool $on --> Nil) {
 }
 
 
-method !cmd-features(--> Result) {
+method cmd-features(--> Result) {
     require Rakuish::Feature;
     require Rakuish::Data::Table;
     my @rows;
@@ -99,7 +99,7 @@ method !cmd-features(--> Result) {
 }
 
 
-method !cmd-enable(Str $raw --> Result) {
+method cmd-enable(Str $raw --> Result) {
     require Rakuish::Feature;
     my @names = $raw.trim.subst(/^ 'enable' \s*/, '').split(/<[\s,]>+/).grep(*.chars).List;
     return Result.new(:!ok, :code(2), :op<enable>,
@@ -121,7 +121,17 @@ method !cmd-enable(Str $raw --> Result) {
             my Bool $ok = True;
             my Str $why = '';
             {
-                require ::($mod);
+                # 1.34.0 / M6：改静态字面量分支（Reku 静态可达集可解析，不产生
+                # unresolved）。当前功能注册表里唯一非空 module 是 debug-tui。
+                given $mod {
+                    when 'Rakuish::Debug::Frontend::Tui' {
+                        require Rakuish::Debug::Frontend::Tui;
+                    }
+                    default {
+                        $ok = False;
+                        $why = "未登记的静态模块分支: {$mod}";
+                    }
+                }
                 CATCH { default { $ok = False; $why = .message } }
             }
             unless $ok {
@@ -146,7 +156,7 @@ method !cmd-enable(Str $raw --> Result) {
 }
 
 
-method !cmd-disable(Str $raw --> Result) {
+method cmd-disable(Str $raw --> Result) {
     require Rakuish::Feature;
     my @names = $raw.trim.subst(/^ 'disable' \s*/, '').split(/<[\s,]>+/).grep(*.chars).List;
     return Result.new(:!ok, :code(2), :op<disable>,
@@ -245,7 +255,7 @@ method !expand-alias(Str $line --> Str) {
 }
 
 
-method !cmd-alias(Str $raw --> Result) {
+method cmd-alias(Str $raw --> Result) {
     my Str $t = $raw.trim;
     if $t eq 'alias' {
         my @lines = self!aliases.keys.sort.map({ "{$_}={self!aliases{$_}}" });
@@ -282,7 +292,7 @@ method !cmd-alias(Str $raw --> Result) {
 }
 
 
-method !cmd-unalias(Str $raw --> Result) {
+method cmd-unalias(Str $raw --> Result) {
     my Str $name = $raw.trim.substr(8).trim;
     return Result.new(:!ok, :code(2), :op<unalias>,
                       :err('用法: unalias name')) unless $name.chars;
@@ -292,7 +302,7 @@ method !cmd-unalias(Str $raw --> Result) {
 }
 
 
-method !cmd-config(Str $raw --> Result) {
+method cmd-config(Str $raw --> Result) {
     my Str $t = $raw.trim;
     my @args = $t.split(/\s+/);
     if @args.elems <= 1 {
@@ -347,7 +357,7 @@ method run-hooks(Str $event --> List) {
 }
 
 
-method !cmd-hook(Str $raw --> Result) {
+method cmd-hook(Str $raw --> Result) {
     my Str $t = $raw.trim;
     my @args = $t.split(/\s+/);
     if @args.elems <= 1 {
@@ -394,7 +404,7 @@ method !cmd-hook(Str $raw --> Result) {
 }
 
 
-method !cmd-plugin(Str $raw --> Result) {
+method cmd-plugin(Str $raw --> Result) {
     my @p = $raw.trim.split(/\s+/, 3);
     my Str $sub = @p[1] // 'list';
     my Str $arg = (@p[2] // '').trim;

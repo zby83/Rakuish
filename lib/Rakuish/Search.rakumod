@@ -971,14 +971,22 @@ my %BACKENDS;
 
 our sub backend-for(Str $name --> Any) is export {
     return %BACKENDS{$name} if %BACKENDS{$name}:exists;
-    my Str $mod = do given $name {
-        when 'rg'  { 'Rakuish::Search::Ripgrep' }
-        when 'rak' { 'Rakuish::Search::Rak' }
-        default    { 'Rakuish::Search::Builtin' }
-    };
+    # 1.34.0 / M6：静态字面量 require 分支（Reku 静态可达集可解析，不产生 unresolved）。
     my $be = try {
-        require ::($mod);
-        ::($mod).new;
+        given $name {
+            when 'rg' {
+                require Rakuish::Search::Ripgrep;
+                ::("Rakuish::Search::Ripgrep").new;
+            }
+            when 'rak' {
+                require Rakuish::Search::Rak;
+                ::("Rakuish::Search::Rak").new;
+            }
+            default {
+                require Rakuish::Search::Builtin;
+                ::("Rakuish::Search::Builtin").new;
+            }
+        }
     };
     %BACKENDS{$name} = $be // Nil;
     $be;

@@ -29,20 +29,19 @@ like $sess-text, /'unit class Rakuish::REPL::Session does Rakuish::REPL::Session
      'Session 仍声明 does ...Commands（第一步没被回退）';
 like $sess-text, /'does Rakuish::REPL::Session::Config'/,
      'Session 仍声明 does ...Config（第一步没被回退）';
-like $sess-text, /'does Rakuish::REPL::Session::Diagnostics'/,
-     'Session 声明了 does ...Diagnostics';
-like $sess-text, /'use Rakuish::REPL::Session::Diagnostics;'/,
-     'Session 在 unit 之前 use 了 Diagnostics（否则 does 解析不到）';
+# 1.34.0 / Phase 3 角色优化：Diagnostics 改为运行期按需组合（懒 require）。
+like $sess-text, /'require Rakuish::REPL::Session::Diagnostics;'/,
+     'Session 懒组合 Diagnostics（1.34.0 运行期 require）';
 
 # ── 反方向：7 条命令不许留在 Session ────────────────────────────────
-for <!cmd-explore !cmd-perf !cmd-tb !cmd-audit !cmd-log !cmd-hint !cmd-who> -> $m {
+for <cmd-explore cmd-perf cmd-tb cmd-audit cmd-log cmd-hint cmd-who> -> $m {
     my Str $sig = 'method ' ~ $m ~ '(';
     nok $sess-text.contains($sig), "$m 不在 Session（否则就是又长回去了）";
 }
 
 # 辅助方法同样搬走：它们是命令的实现体，留一个在 Session 就是把耦合留下
-for <perf-report !render-trace collect-traceback !source-line log-line
-     hint-text next-hint !sigil-rank !value-type !value-size> -> $m {
+for <perf-report render-trace collect-traceback !source-line log-line
+     hint-text next-hint !sigil-rank value-type value-size> -> $m {
     my Str $sig = 'method ' ~ $m ~ '(';
     nok $sess-text.contains($sig), "$m 不在 Session";
     ok $diag-text.contains($sig), "$m 在诊断层";

@@ -159,3 +159,23 @@ ADR-0081 + SPEC §3.114 + `t/112` 同时落地，`t/95` 的名单随之扩到九
 - 单行方法（`{ ... }` 整行）的 span 定位需单独处理；
 - `&!prompt()` 迁组件后须写 `$!session.prompt.()`（方法调用 vs Callable 调用）；
 - unit class 顶层 sub 无法经 `::` 访问（Issue 2），一律做成方法。
+
+## 11. 1.34.0 追加裁决：role 运行期按需组合（不拆 role、不改 12 个文件）
+
+- **日期**：2026-12-16
+- **动因**：M6 Tier 1 减重——Session 编译期 `does` 12 个 role 使 `-e` 启动
+  被迫加载全部 role 模块。
+- **裁决**：不新增/不删除 role 文件（仍为 12 个，§8 第 3 条不变）；Session 仅静态
+  `does` 带属性的 Commands / Config（`$.error-mode` / `$!last-error-kind` /
+  `$!last-error-loc` / `%.features`；Rakudo 不支持实例创建后补属性槽），其余 10 个
+  无属性 role 改运行期组合：`FALLBACK` 查 `METHOD-ROLE` 表 → `!compose-lazy-role`
+  静态字面量 `require` + `Rakuish::REPL::Session.^add_role(...)` + `^compose`。
+  非 minimal 会话在 TWEAK 一次性组合全部 10 个（与旧 `does` 语义等价）；`:minimal`
+  的 `-e` 只按实际调到的方法加载。
+- **实现约束**：metamodel（`^add_role`/`^compose`）必须对类类型对象调用，不能对
+  实例 `self.^add_role`（会让既有实例与类身份分裂，typed 参数绑定失败）。跨 role /
+  命令表动态派发的私有方法改公开名（`cmd-*` / `dispatch-bang` / `resolve-type` /
+  `render-trace` / `value-size` / `value-type` / `init-snapshot`），命令表分流改
+  `self."$m"()`。
+- **守卫**：`t/84`–`t/90` / `t/91` / `t/95` 同步为「2 静态 does + 10 懒组合 require」；
+  `t/95` 的 12 role 文件清单与行数区间不变。

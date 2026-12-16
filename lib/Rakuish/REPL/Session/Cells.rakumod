@@ -27,7 +27,7 @@ use JSON::Fast;        # --json 导出（to-json）
 #
 # 名字不叫 `export`：那是 Shell 薄层的环境变量导出（`export FOO=1`），
 # 抢过来等于把 shell 习惯拆掉半边（t/10 立刻会红）。
-method !cmd-cells(Str $raw --> Result) {
+method cmd-cells(Str $raw --> Result) {
     # 无论成功失败都不把自己记进格表（见 $.skip-cell 的注释）。
     LEAVE { $.skip-cell = True }
     my Str $usage = '用法: cells [--json|--text] [<文件|->]'

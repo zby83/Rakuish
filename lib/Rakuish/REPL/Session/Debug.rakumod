@@ -37,13 +37,13 @@ use Rakuish::Result;
 # 1.33.1 / Phase 2：调试子系统按需加载（方法内 require，全部走全限定名）——
 # `-e` / 普通 REPL 不再为 Debug::Protocol/Session/Frontend(Tui→Term::Screen/
 # Term::Width) 与 GrammarDebug 的子图买单。
-method !cmd-debug(Str $raw --> Result) {
+method cmd-debug(Str $raw --> Result) {
     my @argv = $.parse.split-argv($raw.trim).map(*.Str).List;
     @argv.shift if @argv.elems && @argv[0] eq 'debug';
 
     # 没有脚本参数：回放模式（与 1.15.0 的 debug 完全一致）。
     unless @argv.elems {
-        return self!cmd-tb('debug');
+        return self.cmd-tb('debug');
     }
 
     require Rakuish::Debug::Protocol;

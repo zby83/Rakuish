@@ -29,7 +29,7 @@ use JSON::Fast;           # 冻结数据（frozen 记录）用的是 JSON 文本
 # ── 会话快照（0.84.0 / ADR-0022）─────────────────────────────────────
 # 路径：RAKUISH_SNAPSHOT 显式指定 → $*HOME/.rakuish/session-<cwd指纹>.json
 # → 空（纯内存）。按 cwd 分文件是为了让不同项目的会话互不覆盖。
-method !init-snapshot(--> Nil) {
+method init-snapshot(--> Nil) {
     $.snapshot-on = !(%*ENV<RAKUISH_NO_SNAPSHOT> // '').Str.chars;
     my Str $p = (%*ENV<RAKUISH_SNAPSHOT> // '').Str;
     my IO::Path $dir;
@@ -134,7 +134,7 @@ method save-snapshot(:@names = (), Bool :$decls-changed = False,
 # T4：只读的 `snapshot` 会话命令。回答「启动后变量为什么少了一半」：
 # 快照开没开、底稿在哪、有没有未折叠增量、增量坏了几行、待折叠计数多少。
 # 硬约束：不折叠、不写盘、不改 $.snapshot-delta-count；坏行必须宽容跳过。
-method !cmd-snapshot(--> Result) {
+method cmd-snapshot(--> Result) {
     require Rakuish::Snapshot;
     my @lines;
     my Str $path = $.snapshot-path;
@@ -387,7 +387,7 @@ method thaw-pending(--> Int) {
 #
 # 名字解析（`$x` / `x` 都认）：IPython 没有 sigil，Raku 有。用户不带 sigil 时
 # 按 $ @ % & 找唯一匹配；两个都命中就报「名字不唯一」，而不是替他挑一个。
-method !cmd-store(Str $raw --> Result) {
+method cmd-store(Str $raw --> Result) {
     require Rakuish::Snapshot;
     require Rakuish::Store;
     my Str $usage = '用法: store [-r|-d|-l] [--clear] [-f 文件] [名字...]'

@@ -15,12 +15,12 @@ unit role Rakuish::REPL::Session::Diagnostics;
 
 use Rakuish::Result;
 # 1.33.2 / Phase 2 Batch 2：Data::Table / Data::Pager / Data / Hints 不在编译期
-# use —— 只有 !cmd-explore 与 hint 方法用它们，各自方法内 require + 全限定 /
+# use —— 只有 cmd-explore 与 hint 方法用它们，各自方法内 require + 全限定 /
 # ::("类名")。Chrome 在 Render 拆分后已无引用，删。
 # `-e`（不走 explore/hint）不再为这些子图买单。
 
 # ── !explore：把上一格结果或文件放进分页器 ─────────────────────────────
-method !cmd-explore(Str $raw --> Result) {
+method cmd-explore(Str $raw --> Result) {
     require Rakuish::Data;
     require Rakuish::Data::Table;
     require Rakuish::Data::Pager;
@@ -81,7 +81,7 @@ method perf-report(Int :$limit = 10 --> Str) {
     @lines.join("\n")
 }
 
-method !cmd-perf(Str $raw --> Result) {
+method cmd-perf(Str $raw --> Result) {
     my @args = $raw.trim.split(/\s+/).skip(1);
     if @args.grep({ .Str eq '--help' || .Str eq '-?' }).elems {
         return Result.new(:ok, :op<help>, :value('perf'),
@@ -98,7 +98,7 @@ method !cmd-perf(Str $raw --> Result) {
 # 只回放**上一格失败**的异常：异常族、消息、backtrace 帧与源码行。
 # 刻意不做帧内求值：Raku 的 EVAL 没有可持久化的调试帧，假装能 pdb-next
 # 才是撒谎。IPython 的 `%tb` 就是这个层次。
-method !cmd-tb(Str $raw --> Result) {
+method cmd-tb(Str $raw --> Result) {
     my Str $cmd = $raw.trim;
     my Str $usage = $.shell.usage($cmd);
     my Str $text;
@@ -109,19 +109,19 @@ method !cmd-tb(Str $raw --> Result) {
         $text = '还没有异常可回放：先让一格求值失败。';
     }
     else {
-        $text = self!render-trace;
+        $text = self.render-trace;
     }
     $text ~= "\n\n" ~ $usage if $cmd eq 'debug';
     Result.new(:ok, :op<tb>, :value($text), :out($text));
 }
 
-method !render-trace(--> Str) {
+method render-trace(--> Str) {
     my @lines = self.collect-traceback;
     @lines.join("\n");
 }
 
 # 0.132.0 / P2.5：返回帧列表（Jupyter error.traceback 要的形状）。
-# 与 !render-trace 共享同一套帧过滤/源码行逻辑，只是返回数组不 join。
+# 与 render-trace 共享同一套帧过滤/源码行逻辑，只是返回数组不 join。
 # Server 侧需要调它，所以是 public 方法。
 method collect-traceback(--> List) {
     my $ex = self.last-error();
@@ -193,7 +193,7 @@ method log-line(Str $line, Result $r, Str $rendered --> Nil) {
 
 # 0.112.0 / V-303：按来源分账。和 `log` 的区别是这里查结构化审计记录，
 # 不是给人看的会话抄本；账本可能跨进程，所以走 Audit.by-origin / origin-summary。
-method !cmd-audit(Str $raw --> Result) {
+method cmd-audit(Str $raw --> Result) {
     my @args = $raw.trim.split(/\s+/).skip(1);
     if @args.grep({ .Str eq '--help' || .Str eq '-?' }).elems {
         return Result.new(:ok, :op<help>, :value('audit'),
@@ -245,7 +245,7 @@ method !cmd-audit(Str $raw --> Result) {
     Result.new(:ok, :op<audit>, :value(@rows.List), :out(@lines.join("\n")));
 }
 
-method !cmd-log(Str $raw --> Result) {
+method cmd-log(Str $raw --> Result) {
     my @args = $raw.trim.split(/\s+/).skip(1);
     if @args.grep({ .Str eq '--help' || .Str eq '-?' }).elems {
         return Result.new(:ok, :op<help>, :value('log'),
@@ -335,7 +335,7 @@ method next-hint(Str $line, Result $r --> Str) {
     $ctx
 }
 
-method !cmd-hint(Str $raw --> Result) {
+method cmd-hint(Str $raw --> Result) {
     my @p = $raw.trim.split(/\s+/, 2);
     my Str $h = self.hint-text(@p[1] // '');
     Result.new(:ok, :op<hint>, :value($h),
@@ -356,14 +356,14 @@ method !sigil-rank(Str $name --> Int) {
     }
 }
 
-method !value-type($v --> Str) {
+method value-type($v --> Str) {
     # 类型对象本身 `.defined` 为假，但类型名仍是有效信息，不能丢。
     my $t = try { $v.WHAT.^name };
     my Str $name = ($t.defined ?? $t.Str !! 'Any');
     $v.defined ?? $name !! $name ~ '（未赋值）';
 }
 
-method !value-size($v --> Str) {
+method value-size($v --> Str) {
     return '—' unless $v.defined;
     # `elems` 不是所有类型都有；一个怪对象不该让 whos 整条崩掉。
     my $s = try {
@@ -375,7 +375,7 @@ method !value-size($v --> Str) {
     ($s.defined ?? $s.Str !! '—');
 }
 
-method !cmd-who(Str $raw --> Result) {
+method cmd-who(Str $raw --> Result) {
     my @p = $raw.trim.split(/\s+/, 2);
     my Str $flag = (@p[1] // '').trim;
     my Str $usage = '用法: who [-l]'
@@ -399,8 +399,8 @@ method !cmd-who(Str $raw --> Result) {
     my Int $w-name = 0;
     my Int $w-type = 0;
     for @names -> $name {
-        my Str $type = self!value-type(%.state{$name});
-        my Str $size = self!value-size(%.state{$name});
+        my Str $type = self.value-type(%.state{$name});
+        my Str $size = self.value-size(%.state{$name});
         $w-name = $name.chars if $name.chars > $w-name;
         $w-type = $type.chars if $type.chars > $w-type;
         @var-rows.push([$name, $type, $size]);
@@ -450,7 +450,7 @@ method !cmd-who(Str $raw --> Result) {
 #
 # 不自动清声明：被 `sub f { $x }` 引用的变量删掉后，声明重放会编译失败；
 # 这里只提示，让用户自己决定是保留变量还是清声明。
-method !cmd-forget(Str $raw --> Result) {
+method cmd-forget(Str $raw --> Result) {
     my Str $usage = '用法: forget [--all] 变量...'
         ~ "\n  删除跨格变量：\$x / \@a / \%h（带不带 sigil 都行）"
         ~ "\n  --all  清空全部变量（不动声明、Out、history、环境变量）";

@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.33.4）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.34.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
@@ -4368,6 +4368,17 @@ Session 1,806 行。**本版起停止继续拆分。**
 > - 求值核心（`!eval-raku` / `!eval-line-body`）因 EVAL 词法包约束（C1）仍留 Session。
 > 设计依据与实施记录见 `docs/design-session-composition.md`；
 > 守卫更新见 `t/90` / `t/91` / `t/95`（核心清单收窄、行数下界 1,700）。
+>
+> **1.34.0（M6 角色优化）**：12 个 role 中 10 个无属性 role 改为**运行期按需组合**——
+> Session 仅静态 `does` Commands / Config（带属性，Rakudo 不能在实例创建后补属性槽），
+> 其余首次调用经 `FALLBACK` → `!compose-lazy-role`（静态 require + `^add_role` +
+> `^compose`）加载；非 minimal 会话在 TWEAK 一次性组合全部 10 个（与旧 does 语义等价），
+> `:minimal(True)` 的 `-e` 只加载实际用到的方法（Persistence 的 no-op save-snapshot
+> 也先看 `$.snapshot-on`）。跨 role / 命令表动态派发的私有方法改公开名（`cmd-*` /
+> `dispatch-bang` / `resolve-type` / `render-trace` / `value-size` / `value-type` /
+> `init-snapshot`），命令表分流改 `self."$m"()`。Config / Search 两处动态 require 改
+> 静态字面量分支（Reku 可达集 confidence=certain）。守卫更新见 `t/84`–`t/91` /
+> `t/95` / `t/100`；ADR-0071 §11 记裁决。
 
 ### 3.91.2 再拆的四条判据（同时满足才动）
 

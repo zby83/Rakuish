@@ -27,15 +27,14 @@ is $pers-head, 'unit role Rakuish::REPL::Session::Persistence;',
 
 like $sess-text, /'does Rakuish::REPL::Session::Commands'/,
      'Session 仍声明 does ...Commands（第一步没被回退）';
-like $sess-text, /'does Rakuish::REPL::Session::Diagnostics'/,
-     'Session 仍声明 does ...Diagnostics（第二步没被回退）';
-like $sess-text, /'does Rakuish::REPL::Session::Persistence'/,
-     'Session 声明了 does ...Persistence';
-like $sess-text, /'use Rakuish::REPL::Session::Persistence;'/,
-     'Session 在 unit 之前 use 了 Persistence（否则 does 解析不到）';
+like $sess-text, /'require Rakuish::REPL::Session::Diagnostics;'/,
+     'Session 懒组合 Diagnostics（1.34.0 运行期 require）';
+# 1.34.0 / Phase 3 角色优化：Persistence 改为运行期按需组合（懒 require）。
+like $sess-text, /'require Rakuish::REPL::Session::Persistence;'/,
+     'Session 懒组合 Persistence（1.34.0 运行期 require）';
 
 # ── 反方向：快照 / store 不许留在 Session ────────────────────────────
-for <!init-snapshot save-snapshot restore-snapshot !cmd-store
+for <init-snapshot save-snapshot restore-snapshot cmd-store
      !store-candidates !store-decl-src> -> $m {
     my Str $sig = 'method ' ~ $m ~ '(';
     nok $sess-text.contains($sig), "$m 不在 Session（否则就是又长回去了）";

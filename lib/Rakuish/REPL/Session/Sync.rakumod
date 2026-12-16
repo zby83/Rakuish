@@ -10,7 +10,7 @@ unit role Rakuish::REPL::Session::Sync;
 use JSON::Fast;
 use Rakuish::Result;
 # 1.33.1 / Phase 2：同步子系统（Sync::Store/Journal/Merge/Snapshot/Relay + Clock）
-# 只在 sync 命令里用 —— 删顶层 use，入口 !cmd-sync 内 require。`-e` 不再为
+# 只在 sync 命令里用 —— 删顶层 use，入口 cmd-sync 内 require。`-e` 不再为
 # 这棵子树买单；X::Rakuish::Sync 在 Rakuish::Result 里（仍 use）。
 my constant USAGE =
     '用法: sync <子命令> [选项]' ~
@@ -23,7 +23,7 @@ my constant USAGE =
     "\n  选项: --db PATH · --relay URL · --from ORIGIN · --table T" ~
     "\n        --out FILE · --upto SEQ";
 
-method !cmd-sync(Str $raw --> Result) {
+method cmd-sync(Str $raw --> Result) {
     my @argv = $.parse.split-argv($raw.trim).map(*.Str).List;
     @argv.shift if @argv.elems && @argv[0] eq 'sync';
 

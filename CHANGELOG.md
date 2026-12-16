@@ -1,5 +1,38 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.34.0 — 2026-12-16
+
+### 性能
+
+- **M6 Tier 1 Phase 3 —— 角色优化：Session 10 个无属性 role 改运行期按需组合**：
+  - `Session` 不再在编译期 `use`/`does` Cells / Completion / Debug / Diagnostics /
+    Exec / GrammarDebug / Persistence / Replay / Search / Sync。Commands / Config
+    因带属性（`$.error-mode` / `$!last-error-kind` / `$!last-error-loc` / `%.features`）
+    保留静态组合 —— Rakudo 不支持在实例创建后补属性槽（P6opaque no such attribute）。
+  - 新增 `METHOD-ROLE` / `LAZY-ROLE-ORDER` 表、`FALLBACK` 与 `!compose-lazy-role`：
+    方法首次被调用时静态字面量 `require` + `Rakuish::REPL::Session.^add_role(...)`
+    + `^compose` 组合该 role。必须在类类型对象上调 metamodel（对实例调 `self.^add_role`
+    会让既有实例与类身份分裂，typed 参数绑定炸）。
+  - 非 minimal 会话（REPL / worker / 测试）在 TWEAK 里一次性组合全部 10 个 role，
+    语义与旧 `does` 等价（`^can` / 方法可用性不变）；`:minimal(True)` 的 `-e`
+    只按实际调到的方法加载（如 `save-snapshot` → Persistence）。
+  - 跨 role / 命令表动态派发需要公开名：12 个 role 的 `!cmd-*` 改公开 `cmd-*`，
+    跨边界私有方法同样公开（`dispatch-bang` / `resolve-type` / `render-trace` /
+    `value-size` / `value-type` / `init-snapshot`）；命令表分流从 `self!"$m"()`
+    改 `self."$m"()`（`!cmd-py` 也改公开 `cmd-py`）。
+  - 守卫适配：`t/84`–`t/90`（懒组合 `require` 断言 + 方法公开名）、`t/91`
+    （公开 `cmd-*` 派发）、`t/95`（2 静态 does + 10 懒组合 fallback require）、
+    `t/100`（`method cmd-py`）。
+  - `!eval-raku` 快照收尾加 `if $.snapshot-on` 守卫（`:minimal` 的 `-e` 不再为
+    no-op `save-snapshot` 懒加载 28KB 的 Persistence role）。
+  - M6 / Reku：`Config` 的 `cmd-enable` 与 `Search` 的 `backend-for` 两处动态
+    `require ::($mod)` 改静态字面量分支（`debug-tui` / rg·rak·builtin），Reku 可达集
+    `unresolved=0`、`confidence=certain`。
+  - 效果：静态 eager `use`/`need` 图 **29 → 19 模块**（累计 78 → 19）；
+    `-e '1+1'` 实际加载的 lib 模块 **23 → 22 个**；Reku `reach`（CLI 入口）95 可达 /
+    confidence=certain（旧：86 可达 / static-incomplete）。
+  - 全量 t/ **122 套 6393 断言全绿**。
+
 ## 1.33.4 — 2026-12-16
 
 ### 性能

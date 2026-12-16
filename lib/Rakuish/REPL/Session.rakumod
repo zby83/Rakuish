@@ -1,30 +1,19 @@
-use Rakuish::REPL::Session::Commands;   # 0.146.0：会话命令层（ADR-0060 / V-350）
-use Rakuish::REPL::Session::Config;     # 0.146.0：配置 / 别名 / 选项 / hook 层
-use Rakuish::REPL::Session::Diagnostics; # 0.147.0：诊断 / 渲染层（ADR-0061 / V-351）
-use Rakuish::REPL::Session::Persistence; # 0.148.0：快照 / store 层（ADR-0062 / V-352）
-use Rakuish::REPL::Session::Cells;       # 0.149.0：格记录查看 / 导出层（ADR-0063 / V-353）
-use Rakuish::REPL::Session::Replay;      # 0.150.0：recall / source / paste（ADR-0064 / V-354）
-use Rakuish::REPL::Session::Completion;  # 0.151.0：补全层（ADR-0065 / V-355）
-use Rakuish::REPL::Session::Exec;        # 0.152.0：`!` 命令行分发（ADR-0066 / V-356）
-use Rakuish::REPL::Session::Debug;       # 1.16.0：`debug <脚本>` 单步调试（ADR-0081）
-use Rakuish::REPL::Session::GrammarDebug; # 1.17.0：gprof / gdebug / rxdebug（ADR-0082）
-use Rakuish::REPL::Session::Search;      # 1.24.0：seek 精确搜索（ADR-0089）
-use Rakuish::REPL::Session::Sync;        # 1.23.0：sync 同步控制面（ADR-0088）
+# 1.34.0 / Phase 3 角色优化：12 个 Session role 中 10 个改为**运行期按需组合**
+# （不再编译期 use / does）。
+#   · 保留静态 does 的 2 个：Commands / Config —— 它们把属性并进 Session 布局
+#     （$.error-mode / $!last-error-kind / $!last-error-loc / %.features），
+#     Rakudo 不支持在实例创建后再补属性槽（实测 P6opaque no such attribute）。
+#   · 其余 10 个（Cells / Completion / Debug / Diagnostics / Exec / GrammarDebug /
+#     Persistence / Replay / Search / Sync）无属性，首次调用其方法时由 FALLBACK
+#     触发 require + ^add_role + ^compose；非 minimal 会话在 TWEAK 里一次性组合
+#     全部 10 个（语义与旧 does 等价），-e 的 :minimal(True) 只按实际用到的方法加载。
+use Rakuish::REPL::Session::Commands;   # 0.146.0：会话命令层（ADR-0060 / V-350）— 静态组合（带属性）
+use Rakuish::REPL::Session::Config;     # 0.146.0：配置 / 别名 / 选项 / hook 层 — 静态组合（带属性）
 
 use Rakuish::REPL::Parse;
 use Rakuish::REPL::Render;
 unit class Rakuish::REPL::Session does Rakuish::REPL::Session::Commands
-                                  does Rakuish::REPL::Session::Config
-                                  does Rakuish::REPL::Session::Diagnostics
-                                  does Rakuish::REPL::Session::Persistence
-                                  does Rakuish::REPL::Session::Cells
-                                  does Rakuish::REPL::Session::Replay
-                                  does Rakuish::REPL::Session::Completion
-                                  does Rakuish::REPL::Session::Exec
-                                  does Rakuish::REPL::Session::Debug
-                                  does Rakuish::REPL::Session::GrammarDebug
-                                  does Rakuish::REPL::Session::Search
-                                  does Rakuish::REPL::Session::Sync;
+                                  does Rakuish::REPL::Session::Config;
 
 # Rakuish::REPL::Session —— API v3 的会话与求值器（ADR-0001 §2.3 / 设计 §5）。
 #
@@ -75,6 +64,121 @@ use Rakuish::Audit;               # 0.84：快照路径用同一个 FNV 指纹
 use Rakuish::Startup;                # 启动阶段计时（RAKUISH_STARTUP_PROFILE=1）
 use Rakuish::REPL::Output; # 1.12.0：单格输出捕获上限（T5）
 use JSON::Fast;
+
+# 1.34.0 / Phase 3 角色优化 —— 懒组合表（10 个无属性 role）。
+# 方法名 → role 短名（FALLBACK 靠它决定该 require 哪个 role）。
+my constant METHOD-ROLE = %(
+    'cmd-cells'            => 'Cells',
+    'completions'          => 'Completion',
+    'resolve-type'         => 'Completion',
+    'cmd-debug'            => 'Debug',
+    'flush'                => 'Debug',
+    'print'                => 'Debug',
+    'say'                  => 'Debug',
+    'cmd-audit'            => 'Diagnostics',
+    'cmd-explore'          => 'Diagnostics',
+    'cmd-forget'           => 'Diagnostics',
+    'cmd-hint'             => 'Diagnostics',
+    'cmd-log'              => 'Diagnostics',
+    'cmd-perf'             => 'Diagnostics',
+    'cmd-tb'               => 'Diagnostics',
+    'cmd-who'              => 'Diagnostics',
+    'collect-traceback'    => 'Diagnostics',
+    'hint-text'            => 'Diagnostics',
+    'log-line'             => 'Diagnostics',
+    'next-hint'            => 'Diagnostics',
+    'perf-report'          => 'Diagnostics',
+    'render-trace'         => 'Diagnostics',
+    'value-size'           => 'Diagnostics',
+    'value-type'           => 'Diagnostics',
+    'dispatch-bang'        => 'Exec',
+    'cmd-gdebug'           => 'GrammarDebug',
+    'cmd-gprof'            => 'GrammarDebug',
+    'cmd-rxdebug'          => 'GrammarDebug',
+    'cmd-snapshot'         => 'Persistence',
+    'cmd-store'            => 'Persistence',
+    'init-snapshot'        => 'Persistence',
+    'restore-snapshot'     => 'Persistence',
+    'restored'             => 'Persistence',
+    'save-snapshot'        => 'Persistence',
+    'thaw-pending'         => 'Persistence',
+    'cmd-paste'            => 'Replay',
+    'cmd-recall'           => 'Replay',
+    'cmd-source'           => 'Replay',
+    'cmd-seek'             => 'Search',
+    'cmd-sync'             => 'Sync',
+);
+
+my constant LAZY-ROLE-ORDER = <
+    Cells Completion Debug Diagnostics Exec GrammarDebug Persistence Replay Search Sync
+>;
+
+my %LAZY-ROLE-COMPOSED;
+
+# 把一个懒 role 组合进 Session 类（幂等：调用方先查 %LAZY-ROLE-COMPOSED）。
+# 每个 require 都是静态字面量（Reku 静态分析可解析），retrieve 的 ::() 与
+# require 同块（Raku 运行期解析要求同词法作用域）。
+method !compose-lazy-role(Str $role --> Nil) {
+    given $role {
+        when 'Cells' {
+            require Rakuish::REPL::Session::Cells;
+            Rakuish::REPL::Session.^add_role(::("Rakuish::REPL::Session::Cells"));
+        }
+        when 'Completion' {
+            require Rakuish::REPL::Session::Completion;
+            Rakuish::REPL::Session.^add_role(::("Rakuish::REPL::Session::Completion"));
+        }
+        when 'Debug' {
+            require Rakuish::REPL::Session::Debug;
+            Rakuish::REPL::Session.^add_role(::("Rakuish::REPL::Session::Debug"));
+        }
+        when 'Diagnostics' {
+            require Rakuish::REPL::Session::Diagnostics;
+            Rakuish::REPL::Session.^add_role(::("Rakuish::REPL::Session::Diagnostics"));
+        }
+        when 'Exec' {
+            require Rakuish::REPL::Session::Exec;
+            Rakuish::REPL::Session.^add_role(::("Rakuish::REPL::Session::Exec"));
+        }
+        when 'GrammarDebug' {
+            require Rakuish::REPL::Session::GrammarDebug;
+            Rakuish::REPL::Session.^add_role(::("Rakuish::REPL::Session::GrammarDebug"));
+        }
+        when 'Persistence' {
+            require Rakuish::REPL::Session::Persistence;
+            Rakuish::REPL::Session.^add_role(::("Rakuish::REPL::Session::Persistence"));
+        }
+        when 'Replay' {
+            require Rakuish::REPL::Session::Replay;
+            Rakuish::REPL::Session.^add_role(::("Rakuish::REPL::Session::Replay"));
+        }
+        when 'Search' {
+            require Rakuish::REPL::Session::Search;
+            Rakuish::REPL::Session.^add_role(::("Rakuish::REPL::Session::Search"));
+        }
+        when 'Sync' {
+            require Rakuish::REPL::Session::Sync;
+            Rakuish::REPL::Session.^add_role(::("Rakuish::REPL::Session::Sync"));
+        }
+        default { return Nil; }
+    }
+    Rakuish::REPL::Session.^compose;
+    Nil
+}
+
+# 未知方法：若属于某个懒 role，先组合它再重派发（只发生一次，之后类方法表）；
+# 否则保持 Raku 原生 "No such method" 语义。
+method FALLBACK(Str $name, |c) {
+    my Str $role = (METHOD-ROLE{$name} // '').Str;
+    if $role.chars {
+        if !%LAZY-ROLE-COMPOSED{$role} {
+            %LAZY-ROLE-COMPOSED{$role} = True;
+            self!compose-lazy-role($role);
+        }
+        return self."$name"(|c) if self.^can($name);
+    }
+    die "No such method '{$name}' for invocant of type '{self.^name}'";
+}
 
 # 1.31.2：Py / Script / Plugins / Snapshot / Store 延迟加载（方法内 require + 全限定调用）。
 has Rakuish::REPL::Render $.render = Rakuish::REPL::Render.new(:session(self));
@@ -354,11 +458,17 @@ submethod TWEAK() {
         startup-mark('session.minimal');
     }
     else {
+        # 1.34.0 / Phase 3：非 minimal（REPL / 测试 / worker）一次性组合全部懒 role，
+        # 与原编译期 does 语义等价（^can / 方法可用性不变）。
+        for LAZY-ROLE-ORDER -> $role {
+            %LAZY-ROLE-COMPOSED{$role} = True;
+            self!compose-lazy-role($role);
+        }
         self!load-config;
         startup-mark('session.config');
         self!apply-features;
         startup-mark('session.features');
-        self!init-snapshot;
+        self.init-snapshot;
         startup-mark('session.snapshot');
     }
     bind-session($!sys);
@@ -396,7 +506,7 @@ submethod TWEAK() {
 
 
 # ── 会话快照：实现在 lib/Rakuish/REPL/Session/Persistence.rakumod ───────
-# 0.148.0 / ADR-0062 / V-352：!init-snapshot / save-snapshot /
+# 0.148.0 / ADR-0062 / V-352：init-snapshot / save-snapshot /
 # restore-snapshot / restored 都搬进 Persistence role；这里只留 !state-alias
 # （求值状态别名，不属于快照）。
 #
@@ -695,7 +805,7 @@ method !eval-raku(Str $src --> Result) {
                 $!last-error-text = '';
             }
             if $!trace || $!error-mode eq 'full' {
-                my Str $extra = (try { self!render-trace }) // '';
+                my Str $extra = (try { self.render-trace }) // '';
                 $err ~= "\n" ~ $extra if $extra.chars;
             }
         } }
@@ -775,16 +885,21 @@ method !eval-raku(Str $src --> Result) {
             }
             self.thaw-pending;
         }
-        my @snapshot-skips = self.save-snapshot(
-            :names(@touched),
-            :decls-changed(?(@uses.elems || %decl<key> || @mixed-decls.elems)),
-        );
-        if @snapshot-skips.elems {
-            my Str $skip-note = self!snapshot-skip-note(@snapshot-skips);
-            if $skip-note.chars {
-                $all ~= ($all.chars && !$all.ends-with("\n") ?? "\n" !! '')
-                      ~ $skip-note ~ "\n";
-                $!shown = $all.chars;
+        # 1.34.0 / Phase 3：minimal（-e）在 TWEAK 已把 snapshot-on 关掉；
+        # 这里先看 $.snapshot-on，避免为一次 no-op save-snapshot 懒加载
+        # Persistence role（28KB）。非 minimal 或用户手动打开时行为不变。
+        if $.snapshot-on {
+            my @snapshot-skips = self.save-snapshot(
+                :names(@touched),
+                :decls-changed(?(@uses.elems || %decl<key> || @mixed-decls.elems)),
+            );
+            if @snapshot-skips.elems {
+                my Str $skip-note = self!snapshot-skip-note(@snapshot-skips);
+                if $skip-note.chars {
+                    $all ~= ($all.chars && !$all.ends-with("\n") ?? "\n" !! '')
+                          ~ $skip-note ~ "\n";
+                    $!shown = $all.chars;
+                }
             }
         }
         # 耗时由入口 note-timing() 统一记录（覆盖 shell / ! / Raku 三类格），
@@ -1079,17 +1194,17 @@ method !dispatch-command(Str $t) {
 
         my Str $m = %c<m>;
         given %c<arg> {
-            when 'none'  { return self!"$m"() }
-            when 'trim'  { return self!"$m"($head) }
-            when 'const' { return self!"$m"(%c<const>) }
-            default      { return self!"$m"($t) }
+            when 'none'  { return self."$m"() }
+            when 'trim'  { return self."$m"($head) }
+            when 'const' { return self."$m"(%c<const>) }
+            default      { return self."$m"($t) }
         }
     }
     Nil
 }
 
 # 命令表项 history 的实现（0.153.0 从 !eval-line-body 搬出，行为不变）。
-method !cmd-history(--> Result) {
+method cmd-history(--> Result) {
     my Str $text = @!history.kv.map(-> $i, $v { "{$i + 1}  {$v}" }).join("\n");
     return Result.new(:ok, :op<history>, :value(@!history.List), :out($text));
 }
@@ -1097,7 +1212,7 @@ method !cmd-history(--> Result) {
 # 1.3.0：`run <脚本> [参数...]`（函数形态在 EVAL prelude 里注入，复用同一个
 # run-script）。显式 `run` 命令总是当脚本，不会把 `run git status` 误当外部命令。
 my constant RUN-COMMAND = 'run';
-method !cmd-run(Str $line --> Result) {
+method cmd-run(Str $line --> Result) {
     my @argv = $!parse.split-argv($line.trim).map(*.Str).List;
     @argv.shift if @argv.elems && @argv[0] eq RUN-COMMAND;
     unless @argv.elems {
@@ -1216,7 +1331,7 @@ method !eval-line-body(Str $line --> Result) {
     #    0.152.0 / ADR-0066 / V-356：分发细节（元选项 / 管道 / 透传 / --tty）
     #    搬进 Session/Exec.rakumod；返回 Nil 表示"不是 ! 命令"，继续往下分流。
     if $t.starts-with('!') {
-        my $bang = self!dispatch-bang($t);
+        my $bang = self.dispatch-bang($t);
         return $bang if $bang.defined;
     }
 
@@ -1369,7 +1484,7 @@ method vi-keys(--> Hash) {
     Rakuish::REPL::Keymap::vi-actions();
 }
 
-method !cmd-rerun(Str $raw --> Result) {
+method cmd-rerun(Str $raw --> Result) {
     my @p = $raw.trim.split(/\s+/, 2);
     my Str $arg = (@p[1] // '').trim;
     my Str $usage = '用法: rerun [n]'
@@ -1446,8 +1561,8 @@ method inspect-name(Str $name --> Hash) {
                  text => "没有这个变量: {$name}（用 whos 看现有变量）")
             unless %!state{$name}:exists;
         my $v = %!state{$name};
-        my Str $type = self!value-type($v);
-        my Str $size = self!value-size($v);
+        my Str $type = self.value-type($v);
+        my Str $size = self.value-size($v);
         my Str $text = "{$name} : {$type}";
         $text ~= "（{$size}）" if $size ne '—';
         if $v.defined {
@@ -1474,7 +1589,7 @@ method inspect-name(Str $name --> Hash) {
     @.out = @saved-out;
     if !$r.ok {
         # 本会话声明的 class/role/grammar：Introspect 在自己的编译单元里看不见，
-        # 但类型对象本身能通过「重放声明」取到（!resolve-type），够给一份摘要。
+        # 但类型对象本身能通过「重放声明」取到（resolve-type），够给一份摘要。
         my Str $kind = '';
         for @.decls -> $d {
             my Str $k = ($d<key> // '').Str;
@@ -1484,7 +1599,7 @@ method inspect-name(Str $name --> Hash) {
             last if $kind.chars;
         }
         if $kind.chars {
-            my $t = self!resolve-type($name);
+            my $t = self.resolve-type($name);
             # 类型对象本身 `.defined` 为假，不能拿它当「解析失败」的判据。
             if $t.WHAT.^name ne 'Any' {
                 # POPULATE 是 Rakudo 给新类自动挂上的元方法，不是用户的 API。
@@ -1539,7 +1654,7 @@ method inspect-name(Str $name --> Hash) {
 #   py --image <code>   明确要回一张图（走 Image.to-mime，notebook 里可见）
 #
 # 不做的事：不写 `py --` 之类的转发语法，也不做对象句柄（ADR-0073 §3.1）。
-method !cmd-py(Str $raw --> Result) {
+method cmd-py(Str $raw --> Result) {
     require Rakuish::Py;
     my Str $body = $raw.trim;
     $body = $body.substr(2).trim if $body.starts-with('py');
@@ -1682,7 +1797,7 @@ method !cmd-question(Str $name --> Result) {
            !! Result.new(:!ok, :code(1), :op<doc>, :err(%h<text>));
 }
 
-method !cmd-describe(Str $raw --> Result) {
+method cmd-describe(Str $raw --> Result) {
     my @p = $raw.trim.split(/\s+/, 2);
     my Str $arg = (@p[1] // '').trim;
     my Str $usage = '用法: describe [表名]'
@@ -1719,9 +1834,9 @@ method !cmd-describe(Str $raw --> Result) {
 
 # ── 补全：实现在 lib/Rakuish/REPL/Session/Completion.rakumod ────────────
 # 0.151.0 / ADR-0065 / V-355：completions（公开 API）+ !session-name-completions
-# / !method-completions / !completion-value / !resolve-type 都搬进 Completion role。
+# / !method-completions / !completion-value / resolve-type 都搬进 Completion role。
 # 类型缓存 %!type-cache 仍在 Session（!eval-raku 在新 use 时清空），
-# role 经 !type-cache 拿活容器；!resolve-type 的 EVAL 走 !eval-in-session。
+# role 经 !type-cache 拿活容器；resolve-type 的 EVAL 走 !eval-in-session。
 
 
 # ── 错误态标记（0.100.0 / ADR-0034 §2.4 / V-280）────────────────────────

@@ -25,23 +25,26 @@ my Str $comp-head = $comp-text.lines.first({ .trim && !.trim.starts-with('#') })
 is $comp-head, 'unit role Rakuish::REPL::Session::Completion;',
      '补全层是 unit role Rakuish::REPL::Session::Completion';
 
-for <Commands Config Diagnostics Persistence Cells Replay> -> $r {
+for <Commands Config> -> $r {
     like $sess-text, /"does Rakuish::REPL::Session::{$r}"/,
-         "Session 仍声明 does ...{$r}（前面的拆分没被回退）";
+         "Session 仍声明 does ...{$r}（静态组合，带属性）";
 }
-like $sess-text, /'does Rakuish::REPL::Session::Completion'/,
-     'Session 声明了 does ...Completion';
-like $sess-text, /'use Rakuish::REPL::Session::Completion;'/,
-     'Session 在 unit 之前 use 了 Completion（否则 does 解析不到）';
+# 1.34.0 / Phase 3 角色优化：其余 role（含 Completion）改为运行期按需组合。
+for <Diagnostics Persistence Cells Replay Completion> -> $r {
+    like $sess-text, /"require Rakuish::REPL::Session::{$r};"/,
+         "Session 懒组合 {$r}（1.34.0 运行期 require）";
+}
 
 # ── 反方向：补全管线不许留在 Session ─────────────────────────────────
-for <completions session-name-completions method-completions
-     completion-value resolve-type> -> $m {
-    my Str $sig = 'method ' ~ ($m.starts-with('!') ?? $m !! '!' ~ $m) ~ '(';
-    # 公开的 completions 没有 `!` 前缀，单独处理
-    my Str $sig2 = $m eq 'completions' ?? 'method completions(' !! $sig;
-    nok $sess-text.contains($sig2), "$m 不在 Session（否则就是又长回去了）";
-    ok $comp-text.contains($sig2), "$m 在补全层";
+for <completions resolve-type> -> $m {
+    my Str $sig = 'method ' ~ $m ~ '(';
+    nok $sess-text.contains($sig), "$m 不在 Session（否则就是又长回去了）";
+    ok $comp-text.contains($sig), "$m 在补全层";
+}
+for <!session-name-completions !method-completions !completion-value> -> $m {
+    my Str $sig = 'method ' ~ $m ~ '(';
+    nok $sess-text.contains($sig), "$m 不在 Session（否则就是又长回去了）";
+    ok $comp-text.contains($sig), "$m 在补全层";
 }
 
 # ── 错误态标红留在 Session：它跟补全只是都读 @.decls，不是同一条管线 ──

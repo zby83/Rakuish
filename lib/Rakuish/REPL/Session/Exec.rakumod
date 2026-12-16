@@ -166,7 +166,7 @@ method !split-redirect(Str $s --> Hash) {
     %res
 }
 
-method !dispatch-bang(Str $t --> Any) {
+method dispatch-bang(Str $t --> Any) {
     my Str $next = $t.chars > 1 ?? $t.substr(1, 1) !! '';
     if $next ne '=' && $next ne '~' {
         my Str $next = $t.chars > 1 ?? $t.substr(1, 1) !! '';

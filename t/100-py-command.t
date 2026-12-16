@@ -133,7 +133,7 @@ else {
 {
     my Str $sess = $*CWD.add('lib/Rakuish/REPL/Session.rakumod').slurp;
     ok $sess.contains(q{name => 'py'}), '命令表里有 py（数据驱动，加一条是一行）';
-    ok $sess.contains('method !cmd-py'), '!cmd-py 在 Session 里';
+    ok $sess.contains('method cmd-py'), 'cmd-py 在 Session 里（1.34.0 命令表公开派发）';
     ok $sess.contains('py-get-table-auto'), '表格走自适应 （大表 Arrow，小表列式）';
     nok $sess.contains('display-image'), '没有新增展示分支（图走 Image.to-mime）';
 }

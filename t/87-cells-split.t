@@ -28,17 +28,16 @@ is $cells-head, 'unit role Rakuish::REPL::Session::Cells;',
 
 like $sess-text, /'does Rakuish::REPL::Session::Commands'/,
      'Session 仍声明 does ...Commands（第一步没被回退）';
-like $sess-text, /'does Rakuish::REPL::Session::Diagnostics'/,
-     'Session 仍声明 does ...Diagnostics（第二步没被回退）';
-like $sess-text, /'does Rakuish::REPL::Session::Persistence'/,
-     'Session 仍声明 does ...Persistence（第三步没被回退）';
-like $sess-text, /'does Rakuish::REPL::Session::Cells'/,
-     'Session 声明了 does ...Cells';
-like $sess-text, /'use Rakuish::REPL::Session::Cells;'/,
-     'Session 在 unit 之前 use 了 Cells（否则 does 解析不到）';
+like $sess-text, /'require Rakuish::REPL::Session::Diagnostics;'/,
+     'Session 懒组合 Diagnostics（1.34.0 运行期 require）';
+like $sess-text, /'require Rakuish::REPL::Session::Persistence;'/,
+     'Session 懒组合 Persistence（1.34.0 运行期 require）';
+# 1.34.0 / Phase 3 角色优化：Cells 改为运行期按需组合（懒 require）。
+like $sess-text, /'require Rakuish::REPL::Session::Cells;'/,
+     'Session 懒组合 Cells（1.34.0 运行期 require）';
 
 # ── 反方向：cells 四件套不许留在 Session ─────────────────────────────
-for <!cmd-cells !render-cells-list !render-cells-text !render-cells-json> -> $m {
+for <cmd-cells !render-cells-list !render-cells-text !render-cells-json> -> $m {
     my Str $sig = 'method ' ~ $m ~ '(';
     nok $sess-text.contains($sig), "$m 不在 Session（否则就是又长回去了）";
     ok $cells-text.contains($sig), "$m 在格记录层";

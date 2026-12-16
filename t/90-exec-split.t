@@ -26,22 +26,23 @@ my Str $exec-head = $exec-text.lines.first({ .trim && !.trim.starts-with('#') })
 is $exec-head, 'unit role Rakuish::REPL::Session::Exec;',
      '`!` 分发层是 unit role Rakuish::REPL::Session::Exec';
 
-for <Commands Config Diagnostics Persistence Cells Replay Completion> -> $r {
+for <Commands Config> -> $r {
     like $sess-text, /"does Rakuish::REPL::Session::{$r}"/,
-         "Session 仍声明 does ...{$r}（前面的拆分没被回退）";
+         "Session 仍声明 does ...{$r}（静态组合，带属性）";
 }
-like $sess-text, /'does Rakuish::REPL::Session::Exec'/,
-     'Session 声明了 does ...Exec';
-like $sess-text, /'use Rakuish::REPL::Session::Exec;'/,
-     'Session 在 unit 之前 use 了 Exec（否则 does 解析不到）';
+# 1.34.0 / Phase 3 角色优化：其余 role（含 Exec）改为运行期按需组合。
+for <Diagnostics Persistence Cells Replay Completion Exec> -> $r {
+    like $sess-text, /"require Rakuish::REPL::Session::{$r};"/,
+         "Session 懒组合 {$r}（1.34.0 运行期 require）";
+}
 
 # ── 反方向：`!` 分发不许留在 Session ─────────────────────────────────
 nok $sess-text.contains('method !dispatch-bang('),
     '!dispatch-bang 不在 Session（否则就是又长回去了）';
-ok $exec-text.contains('method !dispatch-bang('),
-   '!dispatch-bang 在 `!` 分发层';
-ok $sess-text.contains('self!dispatch-bang('),
-   'Session 经 self!dispatch-bang 委派（role 组合后按名字解析）';
+ok $exec-text.contains('method dispatch-bang('),
+   'dispatch-bang 在 `!` 分发层（1.34.0 公开名，跨 role 派发）';
+ok $sess-text.contains('self.dispatch-bang('),
+   'Session 经 self.dispatch-bang 委派（懒组合后按名字解析）';
 
 # ── 留在 Session 的：补全记账 / 结果收敛 ─────────────────────────────
 # 0.2xx.0 组合式重构：分词（split-argv / split-pipeline / unclosed-quote）

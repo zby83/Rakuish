@@ -15,8 +15,8 @@
 unit role Rakuish::REPL::Session::Search;
 
 use Rakuish::Result;
-# 1.33.2 / Phase 2 Batch 2：Rakuish::Search 改 !cmd-seek 内 require + 全限定
-# （1.33.1 起 !cmd-seek 还未动；DEFAULT-MAX-BYTES 常量走 ::("全名")）。
+# 1.33.2 / Phase 2 Batch 2：Rakuish::Search 改 cmd-seek 内 require + 全限定
+# （1.33.1 起 cmd-seek 还未动；DEFAULT-MAX-BYTES 常量走 ::("全名")）。
 # Search 模块被 Search role 独占引用（DSL 已懒化），这里拆掉后 `-e` 不再加载它。
 
 my constant USAGE =
@@ -28,7 +28,7 @@ my constant USAGE =
     '--max-files N · --max-bytes N · -h' ~
     '  <path>: 默认当前目录；目录=搜其下所有文件，文件=搜这一个文件';
 
-method !cmd-seek(Str $raw --> Result) {
+method cmd-seek(Str $raw --> Result) {
     require Rakuish::Search;
     my @argv = $.parse.split-argv($raw.trim).map(*.Str).List;
     @argv.shift if @argv.elems && @argv[0] eq 'seek';
@@ -82,7 +82,7 @@ method !cmd-seek(Str $raw --> Result) {
     my Bool $same-root = ~$root eq ~$cwd;
     my &shown = -> %r {
         # 注意：块内禁止用 `return` —— Raku 里闭包内的 return 返回的是
-        # 最近的例程（即 !cmd-seek 本身），不是闭包。v1.31.0 流式重构引入
+        # 最近的例程（即 cmd-seek 本身），不是闭包。v1.31.0 流式重构引入
         # 了这个写法，导致终端流式路径（same-root）带着一行 Hash 提前退出
         # 方法，触发 `Type check failed for return value; expected Result
         # but got Hash`（Fedora 上稳定复现）。全部改用末表达式语义：

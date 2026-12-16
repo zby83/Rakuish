@@ -2,14 +2,14 @@
 #
 # 搬走的 5 个方法：
 #   completions（公开 API：CLI 的 get-completions 回调、LineEditor、t/10 / t/23 / t/25）
-#   !session-name-completions / !method-completions / !completion-value / !resolve-type
+#   !session-name-completions / !method-completions / !completion-value / resolve-type
 #
 # 状态归属（ADR-0060 §3.2 / ADR-0064 §3：公开与否看「外部是否该看见」）：
 #   @.out / @.history / @.decls / %.state / $.shell / $.engine 本来就是公开面；
 #   类型缓存仍是 Session 的私有属性 —— role 经 self!type-cache 拿活容器读写。
 #   缓存不能跟着搬：!eval-raku 出现新 use 时要整块作废，那句留在 Session。
 #
-# EVAL：!resolve-type 要重放会话声明再解析类型名，走 Session 的
+# EVAL：resolve-type 要重放会话声明再解析类型名，走 Session 的
 #   !eval-in-session（ADR-0062 §3：role 里 EVAL 会把用户声明落到 role 包名下）。
 #
 # 留在 Session：error-marks / !known-name / !path-names —— 错误态标红用，
@@ -284,7 +284,7 @@ method !method-completions(Str $line, Int $pos --> List) {
     @out.List;
 }
 
-# 目标值：跨格变量 / 结果引用走会话状态，类型名走 !resolve-type。
+# 目标值：跨格变量 / 结果引用走会话状态，类型名走 resolve-type。
 method !completion-value(Str $target --> Any) {
     return %.state{$target} if %.state{$target}:exists;
     return (@.out.elems ?? @.out[*-1] !! Any) if $target eq '_';
@@ -295,14 +295,14 @@ method !completion-value(Str $target --> Any) {
         my Int $n = +$0;
         return ($n >= 1 && $n <= @.out.elems) ?? @.out[$n - 1] !! Any;
     }
-    self!resolve-type($target);
+    self.resolve-type($target);
 }
 
 # 名字 → 类型对象。必须在 EVAL 里解析：`::("DB::DuckDB")` 是**相对包名**
 # 查找，方法自身的编译单元看不到 EVAL 里 use 进来的符号（实测返回 Nil）。
 # 所以把已有的 use 行连同名字一起 EVAL 一次；结果按名字缓存（约 4ms/次），
 # 新增 use 时整块清缓存。
-method !resolve-type(Str $name --> Any) {
+method resolve-type(Str $name --> Any) {
     my %cache := self!type-cache;   # Session 里那个私有缓存的活容器
     return %cache{$name} if %cache{$name}:exists;
     my $v = Any;
