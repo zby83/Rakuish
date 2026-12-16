@@ -21,7 +21,7 @@ unit role Rakuish::REPL::Session::Replay;
 
 use Rakuish::Result;
 use Rakuish::REPL::Highlight;   # set-continuation：脚本结束清续行高亮状态
-use Rakuish::Incomplete;        # is-incomplete：paste 拒绝半个块
+# 1.33.3 / Phase 3：Incomplete 移到 !cmd-paste 内 require（is-incomplete）。
 # ── 0.140.0 / P2.7 / V-344：recall [n] ───────────────────────────────
 # 契约 = 把第 n 条历史放进**下一次输入**的预填缓冲（`take-prefill`），
 # 同时把原文回显。不在这里重跑：recall 的用处是「改一个字再执行」，
@@ -225,6 +225,7 @@ method !cmd-source(Str $raw --> Result) {
 # 引擎 / notebook 模式下 stdin 是协议流，读它等于把协议帧当源码 —— 明确
 # 拒绝，而不是给出一个会吃掉协议帧的实现。
 method !cmd-paste(Str $raw --> Result) {
+    require Rakuish::Incomplete;
     my Str $usage = '用法: paste'
         ~ "\n  读 stdin 直到一行恰为 -- （或 Ctrl-D / EOF），把整段源码当一个格执行"
         ~ "\n  适合粘贴带空行 / 缩进块的 class、multi sub、for 循环";
@@ -261,7 +262,7 @@ method !cmd-paste(Str $raw --> Result) {
     }
     # 不完整的块宁可拒绝，也不让 EVAL 在半个 class 上报奇怪的语法错误；
     # 拒绝后会话仍可用（不碰续行缓冲，不占 Out[n]）。
-    if is-incomplete($src) {
+    if Rakuish::Incomplete::is-incomplete($src) {
         return Result.new(:!ok, :code(1), :op<paste>,
             :err('paste: 源码不完整（括号 / quote / heredoc 没闭合）'));
     }

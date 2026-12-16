@@ -13,8 +13,6 @@ use Rakuish::REPL::Chrome;
 use Rakuish::REPL::Output;
 use Rakuish::Result;
 use Rakuish::Command;
-use Rakuish::Display;
-use Rakuish::Sys;
 # 1.33.2 / Phase 2 Batch 2：Data::Table / Data::Stream / Data 不在编译期 use ——
 # 值的类型判定改 `$v.^name eq '…'`（零加载）；真要用到 Table 构造的方法才
 # `require Rakuish::Data::Table`（render-wide-table / render-table-value 的
@@ -215,7 +213,7 @@ method render(Result $r --> Str) {
             # 而 .dir 子项在 Windows 上会拼成 'cwd\child'，不归一会半 / 半 \）。
             @lines.push($v.Str.subst(:g, '\\', '/'));
         }
-        elsif $v ~~ Rakuish::Display::Shown {
+        elsif $v.^name eq 'Rakuish::Display::Shown' {
             # 0.124.0 / ADR-0048：display() 的哨兵。内容已在调用时写进 out，
             # 这里不再套 `Out[n] =`（否则一格会显示两遍）。
         }

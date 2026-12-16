@@ -54,7 +54,9 @@ is ensure-utf8-console(:interactive(False)), False, '重复调用仍返回 False
 is console-cp(), $cp-before, '重复调用也不改码页';
 
 # ── 3. 入口接线（静态）──────────────────────────────────────────
-ok $bin.contains('use Rakuish::Sys::Console'), '入口加载码页模块';
+# 1.33.3 / Phase 3：Sys::Console 改方法内 require（按需），use 或 require 都算「入口接线」。
+ok $bin.contains('use Rakuish::Sys::Console') || $bin.contains('require Rakuish::Sys::Console'),
+    '入口加载码页模块';
 ok $bin.contains('ensure-utf8-console(:interactive('), '入口按交互与否决定是否切换';
 
 my Int $i-ensure = $bin.index('ensure-utf8-console(:interactive(');

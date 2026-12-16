@@ -14,7 +14,9 @@ unit role Rakuish::REPL::Session::Config;
 use Rakuish::Result;
 use JSON::Fast;
 use Rakuish::REPL::Shell;
-use Rakuish::Feature;
+# 1.33.3 / Phase 3：Feature 不在编译期 use —— 只在 !apply-features / !cmd-features /
+# !cmd-enable / !cmd-disable 里 require + 全限定。`-e` minimal 不跑 apply-features，
+# 因而完全不加载 Feature/Feature 注册表。
 # 1.33.2 / Phase 2 Batch 2：Data::Table 只在 !cmd-features 里用 → 方法内 require。
 
 # ── 本组自有的状态 ────────────────────────────────────────────────────
@@ -58,7 +60,8 @@ method feature-on(Str $name --> Bool) {
 
 
 method !apply-features(--> Nil) {
-    %.features = resolve-features(
+    require Rakuish::Feature;
+    %.features = Rakuish::Feature::resolve-features(
         %.config,
         env => (%*ENV<RAKUISH_FEATURES> // '').Str,
     );
@@ -76,10 +79,11 @@ method !persist-feature(Str $name, Bool $on --> Nil) {
 
 
 method !cmd-features(--> Result) {
+    require Rakuish::Feature;
     require Rakuish::Data::Table;
     my @rows;
-    for feature-names() -> $n {
-        my %spec = feature-spec($n);
+    for Rakuish::Feature::feature-names() -> $n {
+        my %spec = Rakuish::Feature::feature-spec($n);
         my Bool $def = %spec<default>.Bool;
         my Bool $now = self.feature-on($n);
         @rows.push: %(
@@ -96,6 +100,7 @@ method !cmd-features(--> Result) {
 
 
 method !cmd-enable(Str $raw --> Result) {
+    require Rakuish::Feature;
     my @names = $raw.trim.subst(/^ 'enable' \s*/, '').split(/<[\s,]>+/).grep(*.chars).List;
     return Result.new(:!ok, :code(2), :op<enable>,
         :err('用法: enable NAME[,NAME...]（用 features 查看可用功能）')) unless @names;
@@ -103,15 +108,15 @@ method !cmd-enable(Str $raw --> Result) {
     my @out;
     my @err;
     for @names -> $n {
-        unless feature-spec($n).elems {
-            @err.push: "未知功能: {$n}（可用: {feature-names().join(', ')}）";
+        unless Rakuish::Feature::feature-spec($n).elems {
+            @err.push: "未知功能: {$n}（可用: {Rakuish::Feature::feature-names().join(', ')}）";
             next;
         }
         if self.feature-on($n) {
             @out.push: "{$n} 已是 on";
             next;
         }
-        my Str $mod = (feature-spec($n)<module> // '').Str;
+        my Str $mod = (Rakuish::Feature::feature-spec($n)<module> // '').Str;
         if $mod.chars {
             my Bool $ok = True;
             my Str $why = '';
@@ -142,6 +147,7 @@ method !cmd-enable(Str $raw --> Result) {
 
 
 method !cmd-disable(Str $raw --> Result) {
+    require Rakuish::Feature;
     my @names = $raw.trim.subst(/^ 'disable' \s*/, '').split(/<[\s,]>+/).grep(*.chars).List;
     return Result.new(:!ok, :code(2), :op<disable>,
         :err('用法: disable NAME[,NAME...]（用 features 查看可用功能）')) unless @names;
@@ -149,8 +155,8 @@ method !cmd-disable(Str $raw --> Result) {
     my @out;
     my @err;
     for @names -> $n {
-        unless feature-spec($n).elems {
-            @err.push: "未知功能: {$n}（可用: {feature-names().join(', ')}）";
+        unless Rakuish::Feature::feature-spec($n).elems {
+            @err.push: "未知功能: {$n}（可用: {Rakuish::Feature::feature-names().join(', ')}）";
             next;
         }
         unless self.feature-on($n) {

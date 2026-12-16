@@ -1,5 +1,33 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.33.3 — 2026-12-16
+
+### 性能
+
+- **M6 Tier 1 Phase 3 —— Sys 运行期组件懒构造 + Kernel/Result/CLI/Config 余边清理**：
+  - `Sys`：`Sys::FS`（52KB）/ `Sys::Proc`（54KB）/ `Sys::JobTable` 不再在 TWEAK
+    构造 —— 属性私有化（`has $!fs/$!proc/$!jobs-tty`）并新增 `fs`/`proc`/
+    `jobs-tty` 访问器，首次访问才 `require` + `::("类名").new`；内部 27 处
+    `$!fs`/`$!proc`/`$!jobs-tty` 改 `self.fs`/`self.proc`/`self.jobs-tty`。
+    `-e '1+1'` 不碰文件/进程 → 不再加载这两个大模块（顺带甩掉 `Sys::PosixSpawn`）。
+  - `Kernel`：Display 懒加载（`capabilities` / `bundle` 方法内 require + 全限定，
+    `bundle` 返回类型改 `Any`）。
+  - `Render` / `Session`：去掉 `use Rakuish::Display`，`Display::Shown` 类型判定
+    改 `$v.^name eq 'Rakuish::Display::Shown'`（零加载）。
+  - `Session` / `Replay` role：Incomplete 懒加载（`eval-script` / `!eval-line-body` /
+    `!cmd-paste` 内 require + `Rakuish::Incomplete::is-incomplete`）。
+  - `Result`：Result::Renderer 懒加载（`render` 方法内 require）。
+  - `CLI`：Sys::Console 改 `Rakuish::Sys::Console::…` + setup-console/END 里已有
+    require；Feature 改按首参条件 require（`feature-flag-argv` 只消费行首的
+    `--features`/`--enable=`/`--disable=`；其余调用原样返回）。
+  - `Config` role：Feature 懒化（`!apply-features` / `!cmd-features` /
+    `!cmd-enable` / `!cmd-disable` 内 require + 全限定）→ `-e` minimal 不跑
+    apply-features，完全不加载 Feature。
+  - 守卫适配：`t/36`（入口加载码页模块接受 require）、`t/88`（Replay 自带
+    use/require Incomplete）。
+  - 效果（静态 eager `use`/`need` 图）：**38 → 29 模块**（累计 78 → 29）。
+  - 全量 t/ **122 套 6398 断言全绿**。
+
 ## 1.33.2 — 2026-12-16
 
 ### 性能

@@ -71,7 +71,9 @@ nok $replay-text ~~ /<[$@%&]>\!<[A..Za..z]>/, '重放层没有任何类私有属
 ok $replay-text.contains('self.input-handler'), '重放层经 self.input-handler 读输入回调';
 ok $replay-text.contains('self.read-line'), '重放层经 self.read-line 读行';
 ok $replay-text.contains('use Rakuish::REPL::Highlight;'), '重放层自己 use 了 Highlight（set-continuation）';
-ok $replay-text.contains('use Rakuish::Incomplete;'), '重放层自己 use 了 Incomplete（is-incomplete）';
+# 1.33.3 / Phase 3：Incomplete 改为 !cmd-paste 内 require（懒加载口径）。
+ok $replay-text.contains('use Rakuish::Incomplete;') || $replay-text.contains('require Rakuish::Incomplete;'),
+    '重放层自己 use/require 了 Incomplete（is-incomplete）';
 
 # ── 规模上限：拆分后不该再长回去 ─────────────────────────────────────
 # 拆分前 3,093 行（0.149.0 实测）；切掉 243 行、补回 12 行（三个入口）后 2,856 行。

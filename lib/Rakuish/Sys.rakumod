@@ -8,10 +8,11 @@ unit class Rakuish::Sys;
 #   · 多个 Agent / REPL 会话各持一个 Sys，互不污染；
 #   · resolve 做词法归一化 + root 沙箱校验，所有 FS 操作都过它。
 
-use Rakuish::Sys::FS;
-use Rakuish::Sys::Proc;
-use Rakuish::Sys::JobTable;
 use Rakuish::Result;
+# 1.33.3 / Phase 3：Sys::FS (52KB) / Sys::Proc (54KB) / Sys::JobTable 改**懒构造**——
+# 属性不再用类型标注（否则仍要编译期加载），首次访问 self.fs / self.proc /
+# self.jobs-tty 时才 require + ::("类名").new。`-e '1+1'` 不碰文件/进程，
+# 因而不再加载这两个大模块（以及 Sys::Proc 的 PosixSpawn）。
 # 1.33.2 / Phase 2 Batch 2：Data::Table 只在 bg-jobs / jobs 返回表时用 →
 # 方法内 require + ::("类名")；Sys 是核心（-e 也会加载它），拆掉后 `-e`
 # 不再为 Data 子图买单。
@@ -63,12 +64,13 @@ has Int  $.max-entries = 100_000;
 # root 在 TWEAK 后就固定不变；逐条 ls/stat 时每个路径都要一次 root 的
 # canonicalize，纯属重复（审查 P2）。首次用到时算一次并缓存。
 has IO::Path $!canonical-root;
-has Rakuish::Sys::FS        $.fs;
-has Rakuish::Sys::Proc      $.proc;
+# 懒构造：首次访问 self.fs / self.proc / self.jobs-tty 时才 require + new。
+has $!fs;
+has $!proc;
 # 0.96.0 / ADR-0031：TTY 后台作业表。与下面的 %.jobs（捕获式 spawn 的
 # Handle/Promise 表）**是两套东西**：这张管真终端的进程组作业（fg / bg /
 # SIGCONT），那张管带输出的后台任务（wait 收 Result）。不要合并。
-has Rakuish::Sys::JobTable $.jobs-tty;
+has $!jobs-tty;
 
 # 0.96.0 / ADR-0031：引擎子进程里 DSL 的 bg-exec/fg/bg/bg-jobs 必须转给
 # 持有真终端的父进程（同 tty-exec 的道理）。注入后 DSL 一律走它；未注入
@@ -83,14 +85,39 @@ submethod TWEAK() {
     # root 本身也可能是符号链接；先 canonicalize，后续所有比较都以真实路径为准。
     my $real-root = try { $!root.resolve };
     $!root = $real-root if $real-root ~~ IO::Path;
-    my $self = self;
-    $!fs = Rakuish::Sys::FS.new(
-        :resolver(-> $p { $self.resolve($p) }),
-        :max-bytes($!max-bytes),
-        :max-entries($!max-entries),
-    );
-    $!proc = Rakuish::Sys::Proc.new(:max-bytes($!max-bytes));
-    $!jobs-tty = Rakuish::Sys::JobTable.new;
+}
+
+# ── 懒构造的运行期组件（首次访问才加载模块）─────────────────────────
+# 1.33.3 / Phase 3：原来的 TWEAK 里直接 `Rakuish::Sys::FS.new` / `Proc.new` /
+# `JobTable.new` —— 每次 Session.new 都强制加载 52KB + 54KB 两个大模块，
+# 即使 `-e '1+1'` 根本不碰文件/进程。改成访问器惰性初始化。
+method fs {
+    unless $!fs.defined {
+        require Rakuish::Sys::FS;
+        my $self = self;
+        $!fs = ::("Rakuish::Sys::FS").new(
+            :resolver(-> $p { $self.resolve($p) }),
+            :max-bytes($!max-bytes),
+            :max-entries($!max-entries),
+        );
+    }
+    $!fs;
+}
+
+method proc {
+    unless $!proc.defined {
+        require Rakuish::Sys::Proc;
+        $!proc = ::("Rakuish::Sys::Proc").new(:max-bytes($!max-bytes));
+    }
+    $!proc;
+}
+
+method jobs-tty {
+    unless $!jobs-tty.defined {
+        require Rakuish::Sys::JobTable;
+        $!jobs-tty = ::("Rakuish::Sys::JobTable").new;
+    }
+    $!jobs-tty;
 }
 
 # ── 路径解析 / 沙箱 ───────────────────────────────────────────────────
@@ -293,31 +320,31 @@ method try-op(Str $op, &body --> Result) {
 }
 
 # ── 委托给 Sys::FS ───────────────────────────────────────────────────
-method read(|c)   { $!fs.read(|c) }
+method read(|c)   { self.fs.read(|c) }
 
 # 0.97.0：head/tail 的流式按行读（不受 max-bytes 全文上限，只读 n 行）。
-method read-lines(|c) { $!fs.read-lines(|c) }
+method read-lines(|c) { self.fs.read-lines(|c) }
 # 1.0.2：wc 的流式计数（同样不受 max-bytes 全文上限）。
-method count-text(|c) { $!fs.count-text(|c) }
+method count-text(|c) { self.fs.count-text(|c) }
 # 1.6.2：grep 的流式逐行扫描（同上，只读一遍、不 slurp）。
-method each-line(|c) { $!fs.each-line(|c) }
+method each-line(|c) { self.fs.each-line(|c) }
 # 0.99.0：tail -f 的跟随循环（轮询 + 半行缓冲 + 截断/轮转处理）。
 # 交互层经 job-op('tail-follow') 把它放到持有真终端的父进程执行（引擎
 # 模式）；单进程模式 job-op 回落到本地（自装 SIGINT tap 当停止信号）。
 method tail-follow($p, Int $n = 10, :&should-stop, :&emit --> Result) {
-    $!fs.follow($p, :lines($n), :&should-stop, :&emit)
+    self.fs.follow($p, :lines($n), :&should-stop, :&emit)
 }
-method write(|c)  { $!fs.write(|c) }
-method append(|c) { $!fs.append(|c) }
+method write(|c)  { self.fs.write(|c) }
+method append(|c) { self.fs.append(|c) }
 # 0.105.0：文件锁（独立 .lock 伴生文件 + IO::Handle.lock）
-method with-lock(|c) { $!fs.with-lock(|c) }
-method ls(|c)     { $!fs.ls(|c) }
-method ls-table(|c) { $!fs.ls-table(|c) }
-method stat(|c)   { $!fs.stat(|c) }
-method cp(|c)     { $!fs.cp(|c) }
-method mv(|c)     { $!fs.mv(|c) }
-method mkdir(|c)  { $!fs.mkdir(|c) }
-method glob(|c)   { $!fs.glob(|c) }
+method with-lock(|c) { self.fs.with-lock(|c) }
+method ls(|c)     { self.fs.ls(|c) }
+method ls-table(|c) { self.fs.ls-table(|c) }
+method stat(|c)   { self.fs.stat(|c) }
+method cp(|c)     { self.fs.cp(|c) }
+method mv(|c)     { self.fs.mv(|c) }
+method mkdir(|c)  { self.fs.mkdir(|c) }
+method glob(|c)   { self.fs.glob(|c) }
 
 # ── 进程 API（Phase 2）───────────────────────────────────────────────
 # 把会话的 cwd / env 显式塞进 start() 的参数，不改进程全局状态。
@@ -332,14 +359,14 @@ method !proc-opts(%opts --> Hash) {
 
 method exec(Str $exe, *@args, :&on-out, :&on-err, *%opts --> Result) {
     my %o = self!proc-opts(%opts);
-    $!proc.exec($exe, |@args, |%o, :&on-out, :&on-err)
+    self.proc.exec($exe, |@args, |%o, :&on-out, :&on-err)
 }
 
 # 0.143.0 / V-347：引擎内管道（`! a | b | c`，ADR-0056）。
 # @stages = ((exe, @argv), …)，末段的 stdout 才回给调用方。
 method pipe-exec(@stages, :&on-out, :&on-err, *%opts --> Result) {
     my %o = self!proc-opts(%opts);
-    $!proc.spawn-pipeline(@stages, |%o, :&on-out, :&on-err)
+    self.proc.spawn-pipeline(@stages, |%o, :&on-out, :&on-err)
 }
 
 # 0.70 / ADR-0007：交互式子进程（嵌套 REPL / 编辑器）走 TTY 直通。
@@ -347,7 +374,7 @@ method pipe-exec(@stages, :&on-out, :&on-err, *%opts --> Result) {
 # timeout-ms / max-bytes 等捕获式参数在这里没有意义，由 Proc 侧吞掉。
 method tty-exec(Str $exe, *@args, *%opts --> Result) {
     my %o = self!proc-opts(%opts);
-    $!proc.tty-exec($exe, |@args, |%o)
+    self.proc.tty-exec($exe, |@args, |%o)
 }
 
 # 0.96.0 / ADR-0031：TTY 后台作业（fg / bg / jobs），POSIX-only。
@@ -358,20 +385,20 @@ method tty-exec(Str $exe, *@args, *%opts --> Result) {
 # 作业表在 Sys 上持有，引擎崩溃重启也不丢（父进程 Session 长生命周期）。
 method bg-exec(Str $exe, *@args, *%opts --> Result) {
     my %o = self!proc-opts(%opts);
-    $!proc.bg-exec($exe, |@args, |%o, :job-table($!jobs-tty))
+    self.proc.bg-exec($exe, |@args, |%o, :job-table(self.jobs-tty))
 }
 
 method fg(Int $id, *%opts --> Result) {
-    $!proc.fg($id, |%opts, :job-table($!jobs-tty))
+    self.proc.fg($id, |%opts, :job-table(self.jobs-tty))
 }
 
 method bg(Int $id, *%opts --> Result) {
-    $!proc.bg($id, |%opts, :job-table($!jobs-tty))
+    self.proc.bg($id, |%opts, :job-table(self.jobs-tty))
 }
 
 method bg-jobs(--> Any) {
     require Rakuish::Data::Table;
-    my @rows = $!jobs-tty.list.map(-> %j {
+    my @rows = self.jobs-tty.list.map(-> %j {
         %( id => %j<id>, state => %j<state>, exe => %j<exe>,
            cmd => %j<cmd>, pid => %j<pid>, pgid => %j<pgid>,
            exit => %j<exit>, since => %j<since> )
@@ -418,12 +445,12 @@ method job-op(Str $op, *@args, :&should-stop --> Any) {
 # PTY 捕获：子进程看到终端，父进程拿回 stdout；Agent 只在显式开关下使用。
 method pty-exec(Str $exe, *@args, *%opts --> Result) {
     my %o = self!proc-opts(%opts);
-    $!proc.pty-exec($exe, |@args, |%o)
+    self.proc.pty-exec($exe, |@args, |%o)
 }
 
 method spawn(Str $exe, *@args, *%opts) {
     my %o = self!proc-opts(%opts);
-    my $h = $!proc.spawn($exe, |@args, |%o);
+    my $h = self.proc.spawn($exe, |@args, |%o);
     $!job-seq = $!job-seq + 1;
     my Int $id = $!job-seq;
     %!jobs{$id} = {
@@ -437,13 +464,13 @@ method spawn(Str $exe, *@args, *%opts) {
 }
 
 method wait($handle, :&on-out, :&on-err --> Result) {
-    my $r = $!proc.wait($handle, :&on-out, :&on-err);
+    my $r = self.proc.wait($handle, :&on-out, :&on-err);
     self!drop-job($handle);
     $r
 }
 
 method cancel($handle --> Bool) {
-    my Bool $ok = $!proc.cancel($handle);
+    my Bool $ok = self.proc.cancel($handle);
     self!drop-job($handle);
     $ok
 }
@@ -481,5 +508,5 @@ method rm($p, *%opts --> Result) {
     my IO::Path $d = self.resolve($p);
     X::Rakuish::Bound.new(:detail("拒绝删除会话 root: {dp($d)}")).throw
         if self!norm($d.Str) eq self!norm($!root.Str);
-    $!fs.rm($p, |%opts)
+    self.fs.rm($p, |%opts)
 }

@@ -1,6 +1,6 @@
 unit module Rakuish::Result;
 
-use Rakuish::Result::Renderer;
+# 1.33.3 / Phase 3：Result::Renderer 不在编译期 use —— `render` 方法内 require。
 
 # Rakuish::Result —— API v3 的类型化结果（ADR-0001）。
 #
@@ -183,6 +183,7 @@ class Result is export {
     # X::Rakuish::Render（在 Rakuish::Result::Renderer 里定义）。
     # json 默认紧凑，:pretty 可展开；其余格式忽略额外选项。
     method render(Str $format = 'text', *%opts --> Str) {
+        require Rakuish::Result::Renderer;
         # 同时接受 `render('json')` 与 `render(:format<json>)`：Raku 的
         # 位置参数不会自动接住同名命名参数，这里显式合并一次。
         my Str $fmt = (%opts<format> // $format).Str;

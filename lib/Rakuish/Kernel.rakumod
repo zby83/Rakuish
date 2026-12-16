@@ -15,7 +15,6 @@
 #   3. 所有系统操作仍过 `Sys`（V-125 不变），本层不新增旁路。
 
 use Rakuish::Result;
-use Rakuish::Display;   # 0.78.0：内容级展示包（ADR-0016）
 use Rakuish::Audit;     # 0.80.0：统一审计账本
 
 # ── 异常族：策略拒绝不抛给前端，统一收敛成 Result ───────────────────
@@ -252,6 +251,7 @@ class Rakuish::Kernel is export {
 
     # 能力矩阵：**只列真的能用**的。前端据此决定怎么请求，别把计划写进来。
     method capabilities(--> Hash) {
+        require Rakuish::Display;
         my %c = Rakuish::Display::capabilities();
         %c<request-kinds> = <source script op>.List;
         %c<ops>           = <capabilities>.List;
@@ -264,8 +264,9 @@ class Rakuish::Kernel is export {
     # ── 展示包（0.78.0 / V-184）──────────────────────────────────────
     # 内容级：text 必有、markdown/json 可选。终端装饰（颜色 / Out[n] / 分页）
     # 不在这里 —— 那是前端 `Session.render` 的事。
-    method bundle(Result $r, Int :$max-rows = 200 --> Rakuish::Display::Bundle) {
-        bundle-from($r, :$max-rows);
+    method bundle(Result $r, Int :$max-rows = 200 --> Any) {
+        require Rakuish::Display;
+        Rakuish::Display::bundle-from($r, :$max-rows);
     }
 
     # 0.109.0：文档内省（notebook 的 Shift+Tab）。会话侧的实现在

@@ -47,7 +47,8 @@ use Rakuish::Sys;
 use Rakuish::Sys::Term;   # 0.98.2：stdout-is-console（Windows NUL 误判修正）
 use Rakuish::Result;
 use Rakuish::Command;
-use Rakuish::Display;          # 0.124.0：Bundle / Shown / bundle-of（ADR-0048）
+# 1.33.3 / Phase 3：Display 不在编译期 use —— 只在 !remember 里判 Shown 类型，
+# 改 `$r.value.^name eq 'Rakuish::Display::Shown'`（零加载）。
 use Rakuish::DSL;
 # 1.33.2 / Phase 2 Batch 2：Data::Table 必须留在 Session 词法域里 —— EVAL 语境下
 # 用户/测试会写 `Rakuish::Data::Table.from-rows(...)`；没有这条 use，类名会被解析成
@@ -67,8 +68,9 @@ use Rakuish::REPL::Shell;
 # 里调用（C5 不改该方法体）。`-e` 因而不再为 Terminal::LineEditor + Complete
 # + UnicodeInput 这条交互子图买单（实测 use Keymap 单项 ~0.42s）。
 use Rakuish::REPL::Highlight;     # 0.97：续行时把多行引号状态传给输入高亮器
-use Rakuish::Incomplete;          # 纯 Raku 多行续行，设计 §5.1 允许复用
 use Rakuish::Audit;               # 0.84：快照路径用同一个 FNV 指纹
+# 1.33.3 / Phase 3：Incomplete 不在编译期 use —— eval-script / !eval-line-body
+# 里 require + Rakuish::Incomplete::is-incomplete（其余调用点同理）。
 use Rakuish::Startup;                # 启动阶段计时（RAKUISH_STARTUP_PROFILE=1）
 use Rakuish::REPL::Output; # 1.12.0：单格输出捕获上限（T5）
 use JSON::Fast;
@@ -445,7 +447,7 @@ method !remember(Result $r --> Nil) {
     return if $r.op eq 'more' || $r.op eq 'exit' || $r.op eq 'skip';
     # 0.124.0 / ADR-0048：`display($v)` 返回哨兵 —— 它已经自己输出过内容，
     # 不能顶掉 `_`（与 V-321 内省同一条原则）。
-    return if $r.value ~~ Rakuish::Display::Shown;
+    return if $r.value.^name eq 'Rakuish::Display::Shown';
     @.out.push($r.value);
     @.out.shift while @.out.elems > 1000;
     Nil
@@ -861,9 +863,10 @@ my constant SCRIPT-MAIN-TRAILER = q<
 >;
 
 method eval-script(Str $src --> Result) {
+    require Rakuish::Incomplete;
     # 未闭合结构用与 eval-line 相同的判据先拦：脚本模式宁可拒绝执行，
     # 也不能把「少了个 }」的源码当完整程序跑（更不能用尾巴把它凑完整）。
-    if is-incomplete($src) {
+    if Rakuish::Incomplete::is-incomplete($src) {
         return Result.new(:ok, :op<more>, :value(1));
     }
     # 不经过 eval-line：脚本不是「一格」，不该进 history / perf，也不该被
@@ -1103,6 +1106,7 @@ method !cmd-run(Str $line --> Result) {
     self.run-script(@argv[0], |@argv.skip(1));
 }
 method !eval-line-body(Str $line --> Result) {
+    require Rakuish::Incomplete;
     # 预填缓冲只活到下一格（0.140.0 / V-344）：recall 把它放进去，前端在下一次
     # 提示符之前用 take-prefill 读走；用户真敲了别的行，它就是过期的了。
     $!prefill = '' if $line.trim.chars;
@@ -1248,7 +1252,7 @@ method !eval-line-body(Str $line --> Result) {
         return Result.new(:ok, :op<exit>, :value<exit>);
     }
 
-    if is-incomplete($src) {
+    if Rakuish::Incomplete::is-incomplete($src) {
         @!pending = @parts;
         # 0.97.0：把已提交的续行源码交给高亮器——它据此算出「本行开头是否
         # 还在上一行的引号里」，用户敲下一行时才能整行染对色（跨行字符串）。
