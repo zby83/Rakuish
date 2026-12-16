@@ -1,5 +1,15 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.32.1 — 2026-12-16
+
+### 修复
+
+- **t/30 真 PTY 契约的环境守卫**：`nested_ready=0`（`! --tty` 的子进程拿不到终端——
+  部分 WSL2 / 远端终端：/dev/tty 能打开、REPL 与首格求值都正常，但 tty-exec 的
+  终端交接失败）时整段 skip 而非失败，与既有 `first_eval` gate 同款。修复这类环境下
+  `zef install .` 被 PTY 契约测试误拦的问题；正常环境仍严格走 8 条断言，不掩盖回归。
+  `RAKUISH_PTY_STRICT=1` 可强制。
+
 ## 1.32.0 — 2026-12-16
 
 ### 功能
