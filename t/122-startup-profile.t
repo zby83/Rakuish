@@ -30,7 +30,10 @@ sub run-rakuish() {
 my ($code, $out, $err) = run-rakuish();
 is $code, 0, '带探针的 -e 正常退出';
 like $err, /'startup.cli.enter='/, '探针输出 cli.enter';
-like $err, /'startup.session.snapshot='/, '探针覆盖 Session 快照阶段';
+# 1.33.0 / Phase 1：`-e` 用 minimal 构造，快照阶段被显式跳过 —— 探针应
+# 覆盖「minimal」标记，且**不该**有 snapshot 标记（-e 保持无副作用）。
+like $err, /'startup.session.minimal='/, '探针覆盖 Session 最小模式阶段';
+unlike $err, /'startup.session.snapshot='/, 'minimal -e 不落快照阶段（无副作用）';
 like $err, /'startup.cli.e-execute='/, '探针覆盖求值阶段';
 unlike $out, /'startup\.'/, '探针只写 stderr，不污染 stdout';
 

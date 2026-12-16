@@ -74,8 +74,10 @@ method !init-snapshot(--> Nil) {
 # `:decls-changed` = 本格动了声明缓存，增量记录里要带上完整声明列表。
 method save-snapshot(:@names = (), Bool :$decls-changed = False,
                      Bool :$force = False --> List) {
-    require Rakuish::Snapshot;
+    # 1.33.0 / Phase 1：守卫提到 require 之前 —— minimal（-e）快照关闭时
+    # 连 Rakuish::Snapshot（编译期 ~164ms）都不加载。行为不变（同一返回值）。
     return ().List unless $.snapshot-on && $.snapshot-path.chars;
+    require Rakuish::Snapshot;
     my IO::Path $path = $.snapshot-path.IO;
 
     my Bool $base-exists = $path.e;

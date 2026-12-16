@@ -77,7 +77,7 @@ sub arm-linger-guard(--> Nil) {
     Nil
 }
 
-my constant FALLBACK_VERSION = '1.32.1';   # 与 META6.json 同步（t/51 守护）
+my constant FALLBACK_VERSION = '1.33.0';   # 与 META6.json 同步（t/51 守护）
 
 # 0.80.0：**默认开启**的统一审计。落盘路径按
 #   RAKUISH_AUDIT 环境变量 → $*HOME/.rakuish/audit.jsonl → 纯内存（都不可用时）
@@ -409,6 +409,7 @@ if @a.elems {
             require Rakuish::Kernel::Factory;
             startup-mark('cli.e-requires');
             my $sess = ::("Rakuish")::REPL::Session.new(
+                :minimal(True),   # 1.33.0 / Phase 1：不读用户 config / 不开快照
                 :snapshot-prune(False),
                 :color(color-mode('auto',
                     :tty(stdout-is-console()))));

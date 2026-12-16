@@ -281,6 +281,13 @@ has Bool $.snapshot-prune is rw = True;
 has Int  $.snapshot-delta-count is rw = 0;
 # T3：同一会话里，同一个变量「未持久化」只提示一次，避免每格刷屏。
 has      %.snapshot-warned;
+
+# ── 最小模式（1.33.0 / Phase 1：`-e` 轻量构造）────────────────────────
+# `-e` 一次性求值不需要：用户 config（可重复性要求，ADR-0025）、功能包
+# 开关、会话快照。设了它 TWEAK 跳过 load-config / apply-features /
+# init-snapshot，且快照关闭（save-snapshot 首道守卫直接返回，连
+# Rakuish::Snapshot 都不加载）。求值核心（C1）与命令分流不动。
+has Bool $.minimal is rw = False;
 has Str  $.store-path is rw = '';  # 空串 = 走 Rakuish::Store::store-path
 has      %.restored-info;        # 最近一次恢复的摘要（对外方法 restored 读它）
 has      @.restore-failed;      # 恢复失败的变量名
@@ -324,20 +331,32 @@ submethod TWEAK() {
     startup-mark('session.sys');
     $!commands = default-registry()  unless $!commands.defined;
     startup-mark('session.commands');
+    # Shell 构造**不**在 minimal 里跳过：`!eval-line-body` 的分流（1117 / 1219）
+    # 与 Render 的 shell-command-names（162）都直接访问 `$!shell` 且无守卫，
+    # 而 C5（RakuAST 2026.11 resolver bug）禁止在该方法体里加守卫。构造本身
+    # 仅 ~2ms（模块是 Session 编译期 `use`，无论构造与否都已加载）。
     $!shell = Rakuish::REPL::Shell.new(:sys($!sys), :color($!color), :tty($!tty))
         unless $!shell.defined;
     # 0.132.0 / §4.6：`help` 列表要能列出插件 / 用户注册的命令。
     $!shell.commands = $!commands;
     startup-mark('session.shell');
     startup-mark('session.plugins');
-    self!load-config;
-    startup-mark('session.config');
-    self!apply-features;
-    startup-mark('session.features');
+    # 1.33.0 / Phase 1：minimal 跳过用户 config（-e 要保持可重复，不读
+    # ~/.rakuish-config.json）、功能包开关与会话快照。
+    if $!minimal {
+        $.snapshot-on = False;
+        startup-mark('session.minimal');
+    }
+    else {
+        self!load-config;
+        startup-mark('session.config');
+        self!apply-features;
+        startup-mark('session.features');
+        self!init-snapshot;
+        startup-mark('session.snapshot');
+    }
     bind-session($!sys);
     startup-mark('session.bind');
-    self!init-snapshot;
-    startup-mark('session.snapshot');
 }
 
 # ── 配置 / alias / 选项 / hook 见

@@ -1,5 +1,26 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.33.0 — 2026-12-16
+
+### 功能
+
+- **`Session` 最小模式（`:minimal`）—— `-e` 一次性求值的轻量构造**（Phase 1 of
+  M6 Tier 1 / Precache 减重）：
+  - `-e` 不读用户 config（保持可重复，ADR-0025）、不应用功能包开关、不开会话
+    快照 —— `rakuish -e '1+1'` 不再写 `~/.rakuish/session-*.json`；
+  - `save-snapshot` 首道守卫提到 `require Rakuish::Snapshot` 之前 —— minimal 下
+    连快照模块（编译期 ~164ms）都不加载；
+  - 求值核心（C1）、命令分流、Shell 构造**不动**（`!eval-line-body` 直接访问
+    `$!shell` 无守卫，C5 禁加）—— 语义与默认 Session 完全一致，只是省掉启动杂项；
+  - CLI `-e` 分支改传 `:minimal(True)`；`t/122` 探针断言改为 `session.minimal` +
+    「无 snapshot 标记」；新增 `t/124-minimal-session.t` 14 条（快照关闭 /
+    config 不读 / 跨格求值 / save-snapshot 短路）。
+
+### 性能
+
+- `-e` 启动去掉 config 文件读 + features 解析 + 快照初始化/落盘（探针实测
+  config 31ms / snapshot 5.5ms + 每次 eval 后的快照写盘）。
+
 ## 1.32.1 — 2026-12-16
 
 ### 修复
