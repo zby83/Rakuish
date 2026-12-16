@@ -1223,7 +1223,7 @@ our sub rg-stream(IO::Path $root, %spec, &emit --> Any) is export {
 
 # ── 统一入口 ─────────────────────────────────────────────────────────
 
-multi sub search(IO::Path $root, %spec, Str :$engine = '' --> List) is export {
+our sub search(IO::Path $root, %spec, Str :$engine = '' --> List) is export {
     my %s = normalize-spec(%spec);
     %s<engine> = $engine if $engine.chars;
 

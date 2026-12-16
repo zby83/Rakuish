@@ -2,6 +2,9 @@ use Test;
 use Rakuish::Sys;
 use Rakuish::Result;
 use Rakuish::REPL::Session;
+# 1.33.2 / Phase 2 Batch 2：Session 不再编译期 load Data::Table（ls-table 懒 require），
+# 测试里要拿类型对象做 isa-ok 就得自己 use。
+use Rakuish::Data::Table;
 
 # Phase 3 · V3 REPL 会话（ADR-0001 §2.3）
 # 反向断言是重点：没有 magic 分流、没有 auto-shell 回退、没有反引号 shellq、

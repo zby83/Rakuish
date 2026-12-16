@@ -29,7 +29,7 @@ my constant SESSION-HINTS = %(
     'seek' => 'seek [过滤器…] [<path>]：t:文本 tr:正则 · f:名称 fr:正则 · e:扩展名 · p:路径 g:glob z:模糊；引擎自动降级（RAKUISH_SEEK_ENGINE 可强制）',
 );
 
-sub hint-for(Str $line, :$shell, :$registry --> Str) is export {
+our sub hint-for(Str $line, :$shell, :$registry --> Str) is export {
     my Str $t = $line.trim;
     return '' unless $t.chars;
 
@@ -74,7 +74,7 @@ sub hint-for(Str $line, :$shell, :$registry --> Str) is export {
     ''
 }
 
-sub result-hint(Result $r, Str $line --> Str) is export {
+our sub result-hint(Result $r, Str $line --> Str) is export {
     return '' if $r.ok;
     my Str $err = ($r.err // '').Str;
     my Str $t   = $line.trim;

@@ -12,7 +12,9 @@ use Rakuish::Sys::FS;
 use Rakuish::Sys::Proc;
 use Rakuish::Sys::JobTable;
 use Rakuish::Result;
-use Rakuish::Data::Table;
+# 1.33.2 / Phase 2 Batch 2：Data::Table 只在 bg-jobs / jobs 返回表时用 →
+# 方法内 require + ::("类名")；Sys 是核心（-e 也会加载它），拆掉后 `-e`
+# 不再为 Data 子图买单。
 
 # 面向用户的路径文本统一用 '/'（Windows 的 IO::Path.Str 是反斜杠）。
 # 只用于报错与展示，不改变 resolve / 磁盘访问用的真实路径。
@@ -367,13 +369,14 @@ method bg(Int $id, *%opts --> Result) {
     $!proc.bg($id, |%opts, :job-table($!jobs-tty))
 }
 
-method bg-jobs(--> Rakuish::Data::Table) {
+method bg-jobs(--> Any) {
+    require Rakuish::Data::Table;
     my @rows = $!jobs-tty.list.map(-> %j {
         %( id => %j<id>, state => %j<state>, exe => %j<exe>,
            cmd => %j<cmd>, pid => %j<pid>, pgid => %j<pgid>,
            exit => %j<exit>, since => %j<since> )
     });
-    Rakuish::Data::Table.from-rows(
+    ::("Rakuish::Data::Table").from-rows(
         @rows, :columns<id state exe cmd pid pgid exit since>);
 }
 
@@ -451,7 +454,8 @@ method !drop-job($handle --> Nil) {
     %!jobs{$id}:delete if $id.defined;
 }
 
-method jobs(--> Rakuish::Data::Table) {
+method jobs(--> Any) {
+    require Rakuish::Data::Table;
     my @rows;
     for %!jobs.keys.sort({ $_.Int }) -> $id {
         my %j = %!jobs{$id};
@@ -464,7 +468,7 @@ method jobs(--> Rakuish::Data::Table) {
             started => %j<started>.DateTime.Str,
         });
     }
-    Rakuish::Data::Table.from-rows(
+    ::("Rakuish::Data::Table").from-rows(
         @rows, :columns<id status exe argv started>);
 }
 

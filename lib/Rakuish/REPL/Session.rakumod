@@ -49,11 +49,14 @@ use Rakuish::Result;
 use Rakuish::Command;
 use Rakuish::Display;          # 0.124.0：Bundle / Shown / bundle-of（ADR-0048）
 use Rakuish::DSL;
+# 1.33.2 / Phase 2 Batch 2：Data::Table 必须留在 Session 词法域里 —— EVAL 语境下
+# 用户/测试会写 `Rakuish::Data::Table.from-rows(...)`；没有这条 use，类名会被解析成
+# Rakuish::REPL::Session::Rakuish::Data::Table 空壳（t/107 实测）。Data::Table 本身
+# 只 use JSON::Fast（轻）；其它 Data::*（Data / Data::Duck / Engine …）与 Search /
+# Chart 仍全部懒加载。
 use Rakuish::Data::Table;
-# 必须只加载、不导入：Rakuish::Data 也导出 open-data/save-data，但那是带
-# $sys 的底层签名。若用 use 会覆盖 DSL 的同名导出，使 EVAL 里文档示例的
-# open-data('x.csv') / save-data(...) 变成参数错误（0.69 修，V-165）。
-need Rakuish::Data;
+# Rakuish::Data 不导入（它导出 open-data/save-data 会覆盖 DSL 的同名导出）；
+# 需要时在方法内 require。
 use Rakuish::REPL::Shell;
 # 1.33.1 / Phase 2：交互前端模块不再在 Session 编译期 use ——
 #   · 删除（role 拆分后 Session 已不引它们的符号，各自 role 自带 use）：

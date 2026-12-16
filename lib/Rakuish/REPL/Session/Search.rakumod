@@ -15,7 +15,9 @@
 unit role Rakuish::REPL::Session::Search;
 
 use Rakuish::Result;
-use Rakuish::Search;
+# 1.33.2 / Phase 2 Batch 2：Rakuish::Search 改 !cmd-seek 内 require + 全限定
+# （1.33.1 起 !cmd-seek 还未动；DEFAULT-MAX-BYTES 常量走 ::("全名")）。
+# Search 模块被 Search role 独占引用（DSL 已懒化），这里拆掉后 `-e` 不再加载它。
 
 my constant USAGE =
     '用法: seek [过滤器…] [选项] [<path>]' ~
@@ -27,14 +29,15 @@ my constant USAGE =
     '  <path>: 默认当前目录；目录=搜其下所有文件，文件=搜这一个文件';
 
 method !cmd-seek(Str $raw --> Result) {
+    require Rakuish::Search;
     my @argv = $.parse.split-argv($raw.trim).map(*.Str).List;
     @argv.shift if @argv.elems && @argv[0] eq 'seek';
 
-    my %spec = parse-args(@argv);
+    my %spec = Rakuish::Search::parse-args(@argv);
     if %spec<help> {
         return Result.new(:ok, :op<seek>, :out(USAGE));
     }
-    my Str $err = spec-error(%spec);
+    my Str $err = Rakuish::Search::spec-error(%spec);
     if $err.chars {
         return Result.new(:!ok, :code(2), :op<seek>, :err("{$err}\n{USAGE}"));
     }
@@ -65,7 +68,7 @@ method !cmd-seek(Str $raw --> Result) {
         # 不适用；否则 21 MB 的 test.log 被 rg --max-filesize 1MiB 静默跳过
         # （`! rg TVB test.log` 显式文件参数能搜到、seek 0 结果）。
         my Int $sz = try { $scope.s.Int } // 0;
-        %search-spec<max-bytes> = $sz max (%search-spec<max-bytes> // DEFAULT-MAX-BYTES);
+        %search-spec<max-bytes> = $sz max (%search-spec<max-bytes> // ::("Rakuish::Search::DEFAULT-MAX-BYTES"));
     }
     elsif $scope.d {
         $root = $scope;
@@ -121,12 +124,12 @@ method !cmd-seek(Str $raw --> Result) {
         # 检查异常把整个会话带下去。正常路径行为不变。
         CATCH { default { $seek-err = $!.message; @rows = (); $out = '' } }
         if $live {
-            @rows = search-each($root, %search-spec, -> %r {
+            @rows = Rakuish::Search::search-each($root, %search-spec, -> %r {
                 self!emit-chunk('out', as-line(shown(%r)) ~ "\n");
             }).map({ shown($_) }).List;
         }
         else {
-            @rows = search($root, %search-spec);
+            @rows = Rakuish::Search::search($root, %search-spec);
             @rows = @rows.map({ shown($_) }).List unless $same-root;
         }
         self!mark-recorded;

@@ -15,17 +15,13 @@ unit module Rakuish::DSL;
 use Rakuish::Sys;
 use Rakuish::Result;
 use Rakuish::Command;
-use Rakuish::REPL::Shell;      # 0.132.0：help() 与文本 help 共用命令表
-use Rakuish::Display;          # 0.124.0：display() / 包装类型（ADR-0048）
-use Rakuish::Chart;             # 1.8.0：chart() 与 Shell `chart` 共用 chart-run
-need Rakuish::Search;           # 1.27.0：seek()/snippet 全限定调用（need 不导入，避免 &seek 重声明）
 use JSON::Fast;
-need Rakuish::Data;
-need Rakuish::Data::Net;
-need Rakuish::Data::Table;
-need Rakuish::Data::Stream;
-need Rakuish::Data::Engine::DuckDB;
-need Rakuish::Data::Engine::SQLite;
+# 1.33.2 / Phase 2 Batch 2：REPL::Shell / Display / Chart / Search / Data::* /
+# Data::Engine::* 不在编译期 use/need —— 只在对应导出 sub 的方法内 require
+# （同方法作用域）或 ::("类名") 动态查类。`-e` 的 EVAL prelude 只加载 DSL 本身，
+# 不再为 Chart×7 + Data×11 + Search 子图买单。
+# 注意：类型标注（返回值 / ~~ 判定里的类名）也随之下沉 —— 标注改 Any，
+# 类型判定改 ::("全名")（require 在同一方法内）。
 
 my $SESSION;
 my $REGISTRY;
@@ -58,8 +54,10 @@ our sub commands(--> CommandRegistry) is export {
 # 0.132.0 / §4.6：help() 与文本 `help` 共用 Shell 的 COMMAND-GROUPS ——
 # 以前 help() 只出注册表里的 13 条，文本 `help` 出 60+ 条，是两套影子 API。
 our sub help(Bool :$api = False --> List) is export {
+    require Rakuish::REPL::Shell;
+    my $shell-cls = ::("Rakuish::REPL::Shell");
     my $reg = commands();
-    my %groups = ::Rakuish::REPL::Shell.command-groups;
+    my %groups = $shell-cls.command-groups;
     my @names = $api
         ?? %groups<api>.List
         !! (|%groups<shell>, |%groups<session>, |%groups<api>).List;
@@ -75,7 +73,7 @@ our sub help(Bool :$api = False --> List) is export {
         }
         @specs.push(CommandSpec.new(
             :name($n),
-            :summary(::Rakuish::REPL::Shell.command-summary($n)),
+            :summary($shell-cls.command-summary($n)),
         ));
     }
     @specs.List;
@@ -92,6 +90,7 @@ our sub ls-table(|c) is export { session().ls-table(|c) }
 # 同时存在会让 `read('a.txt')` 分派歧义（实测 2026.12）；全部调用形态
 # 都由 Str / @paths / Result 三个具体分派覆盖。
 multi sub read(Str $s, *@rest, *%opts) is export {
+    require Rakuish::Search;
     my $loc = Rakuish::Search::split-loc(session(), $s);
     if $loc.elems {
         my ($fp, $from, $to, $cf, $ct) = $loc;
@@ -114,6 +113,7 @@ our sub echo(*@args) is export { @args.join(' ') }
 multi sub read(Rakuish::Result::Result $r,
                Int :$context = 5,
                Str :$enc = 'utf-8' --> Str) is export {
+    require Rakuish::Search;
     my Str $text = '';
     my Str $last-path = '';
     for $r.value.List -> %h {
@@ -161,6 +161,7 @@ multi sub read(@paths --> Str) is export {
 # 复刻命令版的路径语义：root 按会话 cwd 解析（`.`=会话目录），root≠cwd 时
 # 结果 path 重算为相对会话 cwd，read(Result) 才能按同一基准定位。
 our sub seek(IO::Path(Str) $root, %spec, Str :$engine = '' --> Rakuish::Result::Result) is export {
+    require Rakuish::Search;
     my $sys = session();
     # resolve 必须收 Str：IO::Path 对象已绑定进程 cwd（IO::Path(".").absolute
     # 基于 $*CWD），直接传会绕开会话 cwd。命令版就是这么收 Str 的。
@@ -206,6 +207,7 @@ our sub open-data($path, Bool :$raw = False,
                   :%headers = {},
                   Str :$net-tmp,
                   :%csv-options = {}) is export {
+    require Rakuish::Data;
     Rakuish::Data::open-data(session(), $path.Str, :$raw,
                              :$allow-external, :$allow-network,
                              :$max-bytes, :$timeout-ms, :%headers,
@@ -223,30 +225,33 @@ our sub stream($x, Str :$format = '', Regex :$pattern, :@names,
                Int :$max-bytes,
                Int :$timeout-ms,
                :%headers = {},
-               :%csv-options = {} --> Rakuish::Data::Stream) is export {
+               :%csv-options = {} --> Any) is export {
+    require Rakuish::Data::Net;
+    require Rakuish::Data::Stream;
     # 1.15.0：http(s) URL 先下载到 root 下的临时文件。Stream.from(IO::Path)
     # 是即时 slurp，所以这里 LEAVE 删除临时文件不影响已读入内存的记录。
     if $x ~~ Str && Rakuish::Data::Net::url-like($x) {
         my Str $tmp = Rakuish::Data::Net::fetch(session(), $x,
             :$allow-network, :$max-bytes, :$timeout-ms, :%headers);
         LEAVE { try { session().rm($tmp) } }
-        return Rakuish::Data::Stream.from($tmp.IO, :$format, :$pattern,
+        return ::("Rakuish::Data::Stream").from($tmp.IO, :$format, :$pattern,
                                           :@names, :%csv-options);
     }
     if $x ~~ Str | IO::Path {
-        return Rakuish::Data::Stream.from($x, :$format, :$pattern,
+        return ::("Rakuish::Data::Stream").from($x, :$format, :$pattern,
                                           :@names, :%csv-options);
     }
     # 1.14.0：Duckula::Frame 按 limit/offset 分批下推，不整表物化。
     require Rakuish::Data::Duck;
-    return Rakuish::Data::Stream.from-frame($x)
+    return ::("Rakuish::Data::Stream").from-frame($x)
         if Rakuish::Data::Duck::frame-value($x);
-    Rakuish::Data::Stream.from($x);
+    ::("Rakuish::Data::Stream").from($x);
 }
 our sub save-data($path, $value, Bool :$pretty = True,
                   Bool :$allow-external = False,
                   Int :$batch-size,
                   :%csv-options = {}) is export {
+    require Rakuish::Data;
     Rakuish::Data::save-data(session(), $path.Str, $value, :$pretty,
                              :$allow-external, :$batch-size, :%csv-options);
 }
@@ -260,7 +265,8 @@ our sub save-data($path, $value, Bool :$pretty = True,
 # 抢这个名字会把「少传一个参数」变成看不懂的错误。
 our sub sql($source, Str $query, Str :$name = 't') is export {
     require Rakuish::Data::Duck;
-    if $source ~~ Rakuish::Data::Table {
+    require Rakuish::Data::Table;
+    if $source ~~ ::("Rakuish::Data::Table") {
         return Rakuish::Data::Duck::table-sql($source, $query, :$name);
     }
     if $source ~~ Associative {
@@ -275,7 +281,8 @@ our sub sql($source, Str $query, Str :$name = 't') is export {
 # Engine 的元数据摘要；两者都返回 Table，可继续组合。脚本里没有 REPL 会话时
 # 表名形态明确报错，不静默返回空表。
 our sub describe($value, Int :$sample = 3) is export {
-    return $value.describe(:$sample) if $value ~~ Rakuish::Data::Table;
+    require Rakuish::Data::Table;
+    return $value.describe(:$sample) if $value ~~ ::("Rakuish::Data::Table");
     # 1.14.0：Duckula::Frame 走 SQL 聚合，不为大表逐值搬回 Raku。
     require Rakuish::Data::Duck;
     return Rakuish::Data::Duck::frame-describe($value, :$sample)
@@ -306,6 +313,7 @@ our sub chart($data, Str :$type = 'bar', Str :$x = '', Str :$y = '',
               Str :$title = '', Str :$out = '', Bool :$no-open = False,
               Int :$bins = 0, Int :$limit = 0, Bool :$text = False,
               Str :$to = 'auto', Str :$backend = 'auto' --> Str) is export {
+    require Rakuish::Chart;
     # 1.9.0 / V-402：:text 直接把 ASCII 图作为字符串返回，不落盘、不开浏览器。
     if $text {
         my %t = Rakuish::Chart::chart-text-run($data,
@@ -326,16 +334,18 @@ our sub chart($data, Str :$type = 'bar', Str :$x = '', Str :$y = '',
 
 our sub open-db($path = ':memory:', Str :$engine = 'duckdb',
                 Bool :$read-only = True, Bool :$safe = True) is export {
+    require Rakuish::Data::Engine::SQLite;
+    require Rakuish::Data::Engine::DuckDB;
     my Str $p = $path eq ':memory:'
         ?? ':memory:'
         !! session().resolve($path.Str).Str;
     my $e;
     given $engine.lc {
         when 'sqlite' {
-            $e = Rakuish::Data::Engine::SQLite.new(:path($p), :$read-only, :$safe);
+            $e = ::("Rakuish::Data::Engine::SQLite").new(:path($p), :$read-only, :$safe);
         }
         when 'duckdb' {
-            $e = Rakuish::Data::Engine::DuckDB.new(:path($p), :$read-only, :$safe);
+            $e = ::("Rakuish::Data::Engine::DuckDB").new(:path($p), :$read-only, :$safe);
         }
         default {
             X::Rakuish::Unsupported.new(
@@ -554,6 +564,7 @@ our class JS is export {
 # 前端分工：notebook 收集成 display_data；TTY / 管道直接写 stdout。
 # `:$id` 为 ADR-0048 P3 的 `update_display_data` 预留，P1 忽略。
 our sub display($value, Str :$id = '') is export {
+    require Rakuish::Display;
     my $b = Rakuish::Display::bundle-of(
         $value, :meta(%(source => 'display')));
     my $sess = try { $*RAKUISH-SESSION };
@@ -564,5 +575,5 @@ our sub display($value, Str :$id = '') is export {
         my Str $t = $b.text;
         $*OUT.say($t) if $t.chars;
     }
-    Rakuish::Display::Shown.new;
+    ::("Rakuish::Display::Shown").new;
 }

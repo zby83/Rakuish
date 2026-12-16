@@ -15,7 +15,7 @@ use Rakuish::Result;
 use JSON::Fast;
 use Rakuish::REPL::Shell;
 use Rakuish::Feature;
-use Rakuish::Data::Table;
+# 1.33.2 / Phase 2 Batch 2：Data::Table 只在 !cmd-features 里用 → 方法内 require。
 
 # ── 本组自有的状态 ────────────────────────────────────────────────────
 # `%.config` 在搬走前只被这一组方法引用（脚本统计：移内 18 次 / 移外 0 次），
@@ -76,6 +76,7 @@ method !persist-feature(Str $name, Bool $on --> Nil) {
 
 
 method !cmd-features(--> Result) {
+    require Rakuish::Data::Table;
     my @rows;
     for feature-names() -> $n {
         my %spec = feature-spec($n);
@@ -89,7 +90,7 @@ method !cmd-features(--> Result) {
             summary  => (%spec<summary> // '').Str,
         );
     }
-    my $t = Rakuish::Data::Table.from-rows(@rows);
+    my $t = ::("Rakuish::Data::Table").from-rows(@rows);
     Result.new(:ok, :op<features>, :value($t), :out($t.to-text));
 }
 

@@ -2,8 +2,9 @@ unit module Rakuish::Display;
 
 use JSON::Fast;
 use Rakuish::Result;
-use Rakuish::Data::Table;
-use Rakuish::Data::Stream;
+# 1.33.2 / Phase 2 Batch 2：Data::Table / Data::Stream 不在编译期 use ——
+# Display 是 Kernel 的依赖（-e 也加载），只在 bundle-from 的 Table/Stream 分支和
+# esc() 里用 → 方法内 require + ::("类名")。`-e '1+1'` 不再为 Data 子图买单。
 
 # Rakuish::Display —— 结果的**内容级**展示包（0.78.0 / SPEC V-184 / ADR-0016）。
 #
@@ -29,7 +30,10 @@ use Rakuish::Data::Stream;
 my constant FORMATS = < text markdown html json >;
 
 # 转义只有 Table 那一份实现（csv-cell 同一个模式：纯函数，可在类型对象上调用）。
-my sub esc($v --> Str) { Rakuish::Data::Table.html-escape($v) }
+my sub esc($v --> Str) {
+    require Rakuish::Data::Table;
+    ::("Rakuish::Data::Table").html-escape($v);
+}
 
 # 面向用户的路径文本统一用 '/'（Windows 的 IO::Path.Str 是反斜杠）。
 # 只对 IO::Path 值归一，普通字符串里的 '\' 原样保留。
@@ -230,6 +234,8 @@ my sub bundle-from-mime($v, %m, :%meta --> Bundle) {
 # ── 从 Result 构建 ───────────────────────────────────────────────────
 # `:$max-rows` 只影响表格类内容（与 Table 的约定一致）。
 our sub bundle-from(Result $r, Int :$max-rows = 200, :%seed --> Bundle) is export {
+    require Rakuish::Data::Table;
+    require Rakuish::Data::Stream;
     my %meta = %seed, ok => $r.ok, code => $r.code;
     %meta<op> = $r.op if $r.op.chars;
 
@@ -293,7 +299,7 @@ our sub bundle-from(Result $r, Int :$max-rows = 200, :%seed --> Bundle) is expor
 
     # ③-0 流（0.91.0）：先物化成 Table，再走同一条表格渲染 —— 展示层只有
     # 一套排版，不因为「管道」多出第二种表格。
-    $v = $v.table if $v ~~ Rakuish::Data::Stream;
+    $v = $v.table if $v ~~ ::("Rakuish::Data::Stream");
 
     # ③-0 1.14.0：Duckula::Frame 一等展示输入 —— 只取前 N 行（SQL LIMIT），
     # 再完全复用 Table 的三种格式，不为 Frame 写第二套排版。行数就是取到的
@@ -337,7 +343,7 @@ our sub bundle-from(Result $r, Int :$max-rows = 200, :%seed --> Bundle) is expor
     }
 
     # ③ 表格：三种格式都是原生支持的，直接借 Table 的实现。
-    if $v ~~ Rakuish::Data::Table {
+    if $v ~~ ::("Rakuish::Data::Table") {
         my Int $rows = $v.elems;
         my %m = %meta, kind => 'table', :$rows,
                 columns => $v.columns.List;
@@ -353,7 +359,7 @@ our sub bundle-from(Result $r, Int :$max-rows = 200, :%seed --> Bundle) is expor
 
     # ④ 记录集（Array of Hash）：先转成 Table 再借用它的排版，避免第二套对齐代码。
     if $v ~~ Positional && $v.elems && $v.all ~~ Hash {
-        my $t = Rakuish::Data::Table.from-rows($v.List);
+        my $t = ::("Rakuish::Data::Table").from-rows($v.List);
         my Int $rows = $v.elems;
         my %m = %meta, kind => 'records', :$rows, columns => $t.columns.List;
         %m<truncated> = True if $max-rows > 0 && $rows > $max-rows;
@@ -399,7 +405,7 @@ our sub bundle-from(Result $r, Int :$max-rows = 200, :%seed --> Bundle) is expor
         my Str $md = "| key | value |\n| --- | --- |\n"
                    ~ @keys.map({ "| {$_.Str} | {dval($v{$_})} |" }).join("\n");
         # 单条记录：转成两列的表再走 Table 的 HTML，别在这里手拼第三遍。
-        my $rt = Rakuish::Data::Table.new(
+        my $rt = ::("Rakuish::Data::Table").new(
             :columns<key value>,
             :rows(@keys.map({ %(key => $_.Str,
                                value => dval($v{$_})) })));

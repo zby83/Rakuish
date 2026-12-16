@@ -10,7 +10,7 @@ unit class Rakuish::Sys::FS;
 
 use nqp;
 use Rakuish::Result;
-use Rakuish::Data::Table;
+# 1.33.2 / Phase 2 Batch 2：Data::Table 只在 ls-table 里用 → 方法内 require。
 
 has Callable $.resolver = -> $p { $p ~~ IO::Path ?? $p !! $p.Str.IO };
 has Int $.max-bytes = 1024 * 1024;
@@ -666,7 +666,8 @@ method !walk(IO::Path $d, Int $depth, $limit, $counter,
 # 结构化目录列表：给 Table 消费者 / ls --json / 数据管道用。
 method ls-table($p = '.', Bool :$all = False, Bool :$recursive = False,
                 Int :$max-depth, Bool :$follow-symlinks = False
-                --> Rakuish::Data::Table) {
+                --> Any) {
+    require Rakuish::Data::Table;
     my @entries = self.ls($p, :$all, :$recursive, :$max-depth,
                           :$follow-symlinks);
     my @rows;
@@ -688,7 +689,7 @@ method ls-table($p = '.', Bool :$all = False, Bool :$recursive = False,
             path     => $e.Str.subst(:g, '\\', '/'),
         });
     }
-    Rakuish::Data::Table.from-rows(@rows, :columns<name type size modified path>);
+    ::("Rakuish::Data::Table").from-rows(@rows, :columns<name type size modified path>);
 }
 
 # ── mtime 兜底 ────────────────────────────────────────────────────────

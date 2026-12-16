@@ -10,16 +10,11 @@ unit class Rakuish::REPL::Shell;
 use Rakuish::Sys;
 use Rakuish::Result;
 use Rakuish::REPL::Chrome;   # 色表与 paint（0.74.0 / ADR-0011）
-use Rakuish::REPL::Complete; # 模糊回退 / 公共前缀（0.100.0 / ADR-0034 §2.5）
-use Rakuish::Data;
-use Rakuish::Data::Table;
-use Rakuish::Chart;              # 1.7.0 / V-400：自包含 SVG/HTML；1.8.0 chart-run
-use Rakuish::REPL::Introspect;   # 对象内省（0.75.0 / ADR-0012 §3）
-use Rakuish::REPL::Highlight;    # 整文件着色（0.161.0 / ADR-0077）
-use Rakuish::REPL::UnicodeInput; # `help unicode` 直接读符号表，不另抄一份
-use Rakuish::Search;         # 1.24.2：`文件:行号` 定位片段（snippet）
-use Rakuish::REPL::OptTable; # 1.32.0：PATH 命令参数结构表（先扫后补，见 OptTable.rakumod）
 use JSON::Fast;               # 0.142.0：PATH 可执行表的磁盘缓存
+# 1.33.2 / Phase 2 Batch 2：Complete / Data / Data::Table / Chart / Introspect /
+# Highlight / UnicodeInput / Search / OptTable 不在编译期 use —— 各自命令方法内
+# require（同方法作用域）+ 全限定 / ::("类名") 动态查类。
+# `-e` 只构造 Shell（不跑这些命令），不再为 Data×11 + Chart×7 + Search 等买单。
 
 has Rakuish::Sys $.sys is required;
 # 0.132.0 / §4.6：会话 CommandRegistry（插件 / 用户命令）。由 Session 注入，
@@ -351,6 +346,7 @@ method !ls-tree(@paths, Bool :$all, Bool :$classify, Bool :$long,
 }
 
 method !cmd-ls(@args --> Result) {
+    require Rakuish::Data::Table;
     my Bool $all = False;
     my Bool $long = False;
     my Bool $recursive = False;
@@ -446,7 +442,7 @@ method !cmd-ls(@args --> Result) {
                 path => $e.Str.subst(:g, '\\', '/'),
             });
         }
-        my $table = Rakuish::Data::Table.from-rows(@rows);
+        my $table = ::("Rakuish::Data::Table").from-rows(@rows);
         return self!ok('ls', $table, :out($table.to-json(:pretty)));
     }
     my Str $text = ($long || $classify || $reverse || $sort ne 'name')
@@ -515,9 +511,14 @@ my sub parse-size(Str $s --> Int) {
 # 1.24.2 / ADR-0089：`文件:行号` / `文件:起-止` 定位。
 # 1.29.0：逻辑提升为 Rakuish::Search::split-loc（公共函数），这里只转发，
 # 保证 REPL 命令层与 DSL 层同一套语法。
-method !split-loc(Str $arg --> List) { split-loc($!sys, $arg) }
+method !split-loc(Str $arg --> List) {
+    require Rakuish::Search;
+    Rakuish::Search::split-loc($!sys, $arg);
+}
 
 method !cmd-cat(@args --> Result) {
+    require Rakuish::REPL::Highlight;
+    require Rakuish::Search;
     # 0.161.0 / ADR-0077：--color 强制、--no-color 关闭；默认只在交互终端
     # 且会话开着颜色时，对 Raku 系扩展名着色（管道 / 重定向里绝不掺 ANSI）。
     my Bool $want-color = False;
@@ -546,7 +547,7 @@ method !cmd-cat(@args --> Result) {
                 my %o = :enc($enc // 'utf-8');
                 %o<col-from> = $cf if $cf > 0;
                 %o<col-to>   = $ct if $ct > 0;
-                my $snip = try { snippet($fp, $from, $to, |%o) };
+                my $snip = try { Rakuish::Search::snippet($fp, $from, $to, |%o) };
                 return self!err('cat', $!.message) unless $snip.defined;
                 $text ~= $snip ~ "\n";
                 next;
@@ -573,7 +574,7 @@ method !cmd-cat(@args --> Result) {
             my Str $ext = $p.IO.extension.lc;
             my Bool $rakuish = $ext eq 'raku' || $ext eq 'rakumod'
                             || $ext eq 'rakutest' || $ext eq 'rakupod';
-            $chunk = highlight-source($chunk, :pod($ext eq 'rakupod')) if $rakuish;
+            $chunk = Rakuish::REPL::Highlight::highlight-source($chunk, :pod($ext eq 'rakupod')) if $rakuish;
         }
         $text ~= $chunk;
     }
@@ -581,6 +582,7 @@ method !cmd-cat(@args --> Result) {
 }
 
 method !cmd-read(@args --> Result) {
+    require Rakuish::Search;
     return self!err('read', '用法: read [--max-bytes=N] [--enc=编码] 文件...')
         unless @args.elems;
     my ($cap, $enc, @files) = self!split-read-opts(@args);
@@ -596,7 +598,7 @@ method !cmd-read(@args --> Result) {
                 my %o = :enc($enc // 'utf-8');
                 %o<col-from> = $cf if $cf > 0;
                 %o<col-to>   = $ct if $ct > 0;
-                my $snip = try { snippet($fp, $from, $to, |%o) };
+                my $snip = try { Rakuish::Search::snippet($fp, $from, $to, |%o) };
                 return self!err('read', $!.message) unless $snip.defined;
                 $text ~= $snip ~ "\n";
                 next;
@@ -653,12 +655,13 @@ method !cmd-cd(@args --> Result) {
 
 # ── 0.75.0 / ADR-0012 §3：doc 内省 ─────────────────────────────────
 method !cmd-doc(@args --> Result) {
+    require Rakuish::REPL::Introspect;
     return self!err('doc', '用法: doc <命令名|Raku 名字>') unless @args.elems == 1;
     my Str $name = @args[0].Str;
     # 内置命令优先：usage() 是权威帮助，比元对象自省有用得多。
     my Str $usage = self.usage($name);
     return self!ok('doc', $name, :out($usage.trim-trailing)) if $usage.chars;
-    my %info = introspect($name);
+    my %info = Rakuish::REPL::Introspect::introspect($name);
     return self!err('doc', %info<reason>) unless %info<ok>;
     self!ok('doc', $name, :out(%info<text>));
 }
@@ -831,13 +834,15 @@ method !help-index(--> Str) {
 # 名字 / 字符从 Rakuish::REPL::UnicodeInput 取，分类顺序来自 SYMBOL-GROUPS，
 # 不在 help 里另抄一份，避免源码 / MANUAL / help 三处漂移。
 method !unicode-help(--> Str) {
+    require Rakuish::REPL::UnicodeInput;
     my Int $limit = $!width > 0 ?? (($!width - 2) max 40) !! 78;
     my @blocks;
-    for SYMBOL-GROUPS -> $g {
+    my $groups = ::("Rakuish::REPL::UnicodeInput::SYMBOL-GROUPS");
+    for $groups.list -> $g {
         my @lines;
         my Str $cur = '  ';
         for $g.value -> $n {
-            my Str $entry = "{$n} {%SYMBOLS{$n}}";
+            my Str $entry = "{$n} {%Rakuish::REPL::UnicodeInput::SYMBOLS{$n}}";
             if $cur.chars > 2 && $cur.chars + 3 + $entry.chars > $limit {
                 @lines.push($cur);
                 $cur = '  ' ~ $entry;
@@ -1353,6 +1358,9 @@ method !cmd-wc(@args --> Result) {
 }
 
 method !cmd-open(@args --> Result) {
+    require Rakuish::Data;
+    require Rakuish::Data::Net;
+    require Rakuish::Data::Table;
     my Bool $raw = False;
     my Bool $external = False;
     my Bool $net = False;                    # 1.15.0：URL 输入源
@@ -1409,7 +1417,7 @@ method !cmd-open(@args --> Result) {
     }
     return self!err('open', $err.message) if $err.defined;
     return self!err('open', "打不开: {@paths[0]}") unless $data.defined;
-    my Str $out = $data ~~ Rakuish::Data::Table
+    my Str $out = $data ~~ ::("Rakuish::Data::Table")
         ?? $data.to-text
         !! $data ~~ Str
             ?? $data
@@ -1417,7 +1425,7 @@ method !cmd-open(@args --> Result) {
     # 「只取了前 N 行」必须让用户看见 —— 限流是显式请求的，但截断本身
     # 不能只藏在数据里（Table 没有 truncated 载体）。
     $out ~= "\n（只取了前 {$limit} 行；全量请去掉 --limit）"
-        if $limit > 0 && $data ~~ Rakuish::Data::Table;
+        if $limit > 0 && $data ~~ ::("Rakuish::Data::Table");
     self!ok('open', $data, :out($out));
 }
 
@@ -1425,6 +1433,9 @@ method !cmd-open(@args --> Result) {
 # 选择自绘 SVG 而不是 JavaScript::D3 / Python：离线可用、零新增依赖、
 # 纯函数可单测；浏览器只负责显示，不参与渲染。
 method !cmd-chart(@args --> Result) {
+    require Rakuish::Data;
+    require Rakuish::Data::Table;
+    require Rakuish::Chart;
     my Str $type  = 'bar';
     my Str $xcol  = '';
     my Str $ycol  = '';
@@ -1520,11 +1531,11 @@ method !cmd-chart(@args --> Result) {
     return self!err('chart', $err.message) if $err.defined;
     return self!err('chart', "打不开: {@paths[0]}") unless $data.defined;
     return self!err('chart', "chart 只支持表格数据（.csv / 表格 .json）：{@paths[0]}")
-        unless $data ~~ Rakuish::Data::Table;
+        unless $data ~~ ::("Rakuish::Data::Table");
 
     # 1.9.0 / V-402：终端文本图走 chart-text-run（Text::Plot），不落盘、不开浏览器。
     if $text {
-        my %tr = chart-text-run($data, :type($type), :x($xcol), :y($ycol),
+        my %tr = Rakuish::Chart::chart-text-run($data, :type($type), :x($xcol), :y($ycol),
                                 :title($title), :limit($limit));
         return self!err('chart', %tr<error>) unless %tr<ok>;
         my Str $tmsg = %tr<text>;
@@ -1535,7 +1546,7 @@ method !cmd-chart(@args --> Result) {
 
     # 1.8.0 / V-401：列选择、归一化、渲染、落盘、打开浏览器统一走 chart-run，
     # 与 DSL 的 chart($t) 是同一套规则；这里只负责参数解析与结果消息。
-    my %r = chart-run($!sys, $data, :type($type), :x($xcol), :y($ycol),
+    my %r = Rakuish::Chart::chart-run($!sys, $data, :type($type), :x($xcol), :y($ycol),
                       :title($title), :out($out), :open($open),
                       :bins($bins), :limit($limit),
                       :to($to), :backend($backend));
@@ -1611,6 +1622,7 @@ method !cmd-version(--> Result) {
 }
 
 method !cmd-help(@args --> Result) {
+    require Rakuish::REPL::UnicodeInput;
     # 0.132.0 / §4.6：注册表里额外注册的命令（插件 / 用户命令）。
     my @extra = $!commands.defined
         ?? $!commands.names.grep({ !($_ (elem) COMMANDS) }).List
@@ -1661,7 +1673,7 @@ method !cmd-help(@args --> Result) {
     if $cmd eq 'unicode' || $cmd eq 'unicode-input' {
         my Str $q = @args.elems > 1 ?? @args[1].Str.trim !! '';
         if $q.chars {
-            my Str $char = symbol-char($q);
+            my Str $char = Rakuish::REPL::UnicodeInput::symbol-char($q);
             return self!ok('help', $q, :out(
                 $char.chars
                     ?? "  {$q} → {$char}"
@@ -1864,6 +1876,9 @@ our sub win-cmd-builtin-argv(Str $exe, @args --> List) is export {
 }
 
 method completions(Str $line, Int $pos --> List) {
+    require Rakuish::REPL::Complete;
+    require Rakuish::REPL::UnicodeInput;
+    require Rakuish::REPL::OptTable;
     my Int $at = $pos min $line.chars;
     my Str $prefix = $line.substr(0, $at);
 
@@ -1935,7 +1950,7 @@ method completions(Str $line, Int $pos --> List) {
         # 0.103.0：`!` 的首词还包括 PATH 里的外部程序（Grep / 去重后交给
         # fuzzy-words，零命中时的子序列回退同样生效）。
         @words = (|@words, |path-executables()).unique if $keep.chars;
-        my @hits = fuzzy-words($word, @words).map({ $keep ~ $_ ~ ' ' });
+        my @hits = Rakuish::REPL::Complete::fuzzy-words($word, @words).map({ $keep ~ $_ ~ ' ' });
         # 当前目录的文件名也进候选表（0.154.0 / V-358）：命令在前、
         # 文件在后，各限 50。只做「命令位零命中才回退」的话，`s<Tab>` 会被
         # `set`/`source`/`store` 吃掉，用户 cd 进项目再敲 `src/` 就永远出不来。
@@ -1953,7 +1968,7 @@ method completions(Str $line, Int $pos --> List) {
 
     if $cmd eq 'help' && $prefix ~~ /^ 'help' \s+ ('unicode' | 'unicode-input') \s+ (\S*)$/ {
         my Str $frag = ~$1;
-        return symbol-names().grep({ .starts-with($frag) }).sort
+        return Rakuish::REPL::UnicodeInput::symbol-names().grep({ .starts-with($frag) }).sort
             .map({ $keep ~ 'help unicode ' ~ $_ ~ ' ' }).List;
     }
     if $cmd eq 'help' && $prefix ~~ /^ 'help' \s+ (\S*)$/ {
@@ -1995,7 +2010,7 @@ method completions(Str $line, Int $pos --> List) {
     if $bang.chars && !$close.chars && $meta-word && $seen <= 1
        && !$frag.contains('/') && !$frag.contains('\\')
        && !$frag.starts-with('-') {
-        return fuzzy-words($frag, path-executables())
+        return Rakuish::REPL::Complete::fuzzy-words($frag, path-executables())
             .map({ $keep ~ $before ~ $_ ~ ' ' }).List;
     }
 

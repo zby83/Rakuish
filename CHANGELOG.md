@@ -1,5 +1,42 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.33.2 — 2026-12-16
+
+### 性能
+
+- **M6 Tier 1 Phase 2（Batch 2）—— DSL / Shell / Render / Diagnostics / Sys /
+  Display / Result::Renderer 重依赖全部懒加载**：
+  - `DSL`：`REPL::Shell` / `Display` / `Chart` / `Search` / `Data` / `Data::Net` /
+    `Data::Table` / `Data::Stream` / `Data::Engine::DuckDB|SQLite` 全部改为在对应
+    导出 sub 的方法内 require + 全限定 / `::("类名")`；返回类型标注改 `Any`。
+  - `Shell`（2368 行）：`Complete` / `Data` / `Data::Table` / `Chart` /
+    `Introspect` / `Highlight` / `UnicodeInput` / `Search` / `OptTable` 按命令
+    方法（`!cmd-ls/cat/read/doc/open/chart/help`、`!split-loc`、`!unicode-help`、
+    `completions`）内 require；`%SYMBOLS` 用 `%Rakuish::REPL::UnicodeInput::SYMBOLS`
+    限定写法、`SYMBOL-GROUPS` 用 `::("...")`。
+  - `Render`：`Data::Table` / `Data::Stream` / `Data` 去掉顶层 use —— 值类型判定
+    改 `$v.^name eq 'Rakuish::Data::Table'`（零加载），真构造 Table 的方法
+    （render-wide-table / render-table-value 的 Frame 分支）才 require。
+  - `Diagnostics` role：`Data::Table` / `Data::Pager` / `Data` / `Hints` 移到
+    `!cmd-explore` / `hint-text` / `next-hint` 内 require；删无引用的 `Chrome` use。
+  - `Sys`：`Data::Table` 移入 `bg-jobs` / `jobs`；`Sys::FS`：`ls-table`。
+  - `Display`：`Data::Table` / `Data::Stream` 移入 `bundle-from` / `esc`。
+  - `Result::Renderer`：`Data::Table` 移入 `json-value` / `text-value` 的 `when`
+    分支；`Search`：`multi sub search` 改 `our sub search`；Search role 的
+    `use Rakuish::Search` 改 `!cmd-seek` 内 require；`Config`：`Data::Table` 移入
+    `!cmd-features`。
+  - `Hints`：`hint-for` / `result-hint` 补 `our`（同 Keymap 的导出 sub 问题）。
+  - `Session`：`Data::Table` **保留**顶层 use（EVAL 语境下 `Rakuish::Data::Table`
+    需要 Session 词法域绑定，否则被解析成 `Rakuish::REPL::Session::Rakuish::…`
+    空壳，t/107 实测）；`Rakuish::Data` 不再 need（DSL 导出仍提供 open-data）。
+  - `Chart`：`need Rakuish::Data`（先于 Duck；`Rakuish::Data` 未加载时
+    `Rakuish::Data::Duck` 长名会被解析成 `Rakuish::Data::Table::Rakuish::Data::Duck`，
+    t/106 实测）+ `need Duck` 改 `use Duck`。
+  - 效果（静态 eager `use`/`need` 图）：**78 → 38 模块**（Chart×7、Data 系 11、
+    Search、Complete/Introspect/OptTable/UnicodeInput/… 全部退出 eager 图）。
+  - 测试适配：`t/05` 补 `use Rakuish::Data::Table;`（isa-ok 要类型对象）。
+  - 全量 t/ **122 套 6398 断言全绿**。
+
 ## 1.33.1 — 2026-12-16
 
 ### 性能

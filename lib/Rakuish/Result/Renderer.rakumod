@@ -1,6 +1,7 @@
 unit module Rakuish::Result::Renderer;
 
-use Rakuish::Data::Table;
+# 1.33.2 / Phase 2 Batch 2：Data::Table 不在编译期 use —— json-value / text-value
+# 的 when 分支改 ::("类名") + 方法内 require。
 
 # Rakuish::Result::Renderer —— Result 的多格式渲染层（text / json / markdown）。
 #
@@ -38,6 +39,7 @@ sub norm-path(Str $s --> Str) { $s.subst('\\', '/', :g) }
 # Result → to-hash（Result 的 value 再递归）；其余对象兜底成 Str。
 # 该函数导出给 Agent 等其他“需要纯 JSON 值”的边界复用。
 our sub json-value($v) is export {
+    require Rakuish::Data::Table;
     # ⚠ junction（`1|2`）不能在**函数内部**检测：Raku 会把 junction 参数
     # 逐分支喂进来，这里看到的已是 Int 之类的分支。调用方负责先转成
     # `.raku` 字符串（见 render-text / render-markdown / Result.to-hash）。
@@ -48,7 +50,7 @@ our sub json-value($v) is export {
         when IO::Path              { return norm-path($v.Str) }
         when Blob                  { return $v.list.List }
         when Pair                  { return { $v.key.Str => json-value($v.value) } }
-        when Rakuish::Data::Table  { return $v.rows.List }
+        when ::("Rakuish::Data::Table")  { return $v.rows.List }
         when Positional            { return $v.map({ json-value($_) }).List }
         when Hash {
             my %out;
@@ -95,6 +97,7 @@ our sub json-value($v) is export {
 
 # ── 结构化值 → 人读文本 ─────────────────────────────────────────────
 sub text-value($v, Int $indent = 0 --> Str) {
+    require Rakuish::Data::Table;
     # 同 json-value：junction 由调用点转字符串，函数内检测不到。
     return '' unless $v.defined;
     my Str $pad = ' ' x $indent;
@@ -104,7 +107,7 @@ sub text-value($v, Int $indent = 0 --> Str) {
         when IO::Path              { return norm-path($v.Str) }
         when Blob                  { return $v.list.join(' ') }
         when Pair                  { return $v.key.Str ~ ': ' ~ text-value($v.value, $indent + 2) }
-        when Rakuish::Data::Table  { return $v.to-text }
+        when ::("Rakuish::Data::Table")  { return $v.to-text }
         when Positional            {
             # ls / glob 这类 List[IO::Path] 的 text 展示用 basename，
             # 与 REPL 的 shell 风格一致；JSON 仍保留完整路径。

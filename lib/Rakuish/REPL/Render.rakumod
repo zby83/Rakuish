@@ -15,9 +15,10 @@ use Rakuish::Result;
 use Rakuish::Command;
 use Rakuish::Display;
 use Rakuish::Sys;
-use Rakuish::Data::Table;
-use Rakuish::Data::Stream;
-need Rakuish::Data;
+# 1.33.2 / Phase 2 Batch 2：Data::Table / Data::Stream / Data 不在编译期 use ——
+# 值的类型判定改 `$v.^name eq '…'`（零加载）；真要用到 Table 构造的方法才
+# `require Rakuish::Data::Table`（render-wide-table / render-table-value 的
+# Frame 分支）。`-e` 的 render 不再为 Data 子图买单。
 
 has $.session;
 has Bool $.want-display is rw = False;
@@ -171,10 +172,10 @@ method render(Result $r --> Str) {
         if $v ~~ Result {
             @lines.push($v.display);
         }
-        elsif $v ~~ Rakuish::Data::Table || $v.^name eq 'Duckula::Frame' {
+        elsif $v.^name eq 'Rakuish::Data::Table' || $v.^name eq 'Duckula::Frame' {
             @lines.push(self.render-table-value($v));
         }
-        elsif $v ~~ Rakuish::Data::Stream {
+        elsif $v.^name eq 'Rakuish::Data::Stream' {
             # 0.91.0：流的默认展示就是它自己的表格形态（与 Table 一致）。
             # 这里会真的消费一次；一次性来源（游标）被展示后再取会明确报错，
             # 所以 Out[n] 里存的是「已经渲染过的流」，不是可以反复读的东西。
@@ -290,6 +291,7 @@ method table-text($t, Int :$cap = 0, Int :$fit-width = 0 --> Str) {
 }
 
 method render-wide-table($t, Int :$total = 0, Bool :$trim = True --> Str) {
+    require Rakuish::Data::Table;
     my @names = $t.columns.map(*.Str);
     my Int $cols = @names.elems;
     my Int $rows = $total > 0 ?? $total !! $t.elems;
@@ -317,7 +319,7 @@ method render-wide-table($t, Int :$total = 0, Bool :$trim = True --> Str) {
         }).List;
         my %types = $t.types;
         %types{'...'} = 'str';
-        Rakuish::Data::Table.new(:columns(@keep), :rows(@rows), :types(%types));
+        ::("Rakuish::Data::Table").new(:columns(@keep), :rows(@rows), :types(%types));
     };
     # 宽度随保留列数单调递增，二分找「放得下的最多保留列数」。
     my Int $best = 0;
@@ -337,7 +339,7 @@ method render-wide-table($t, Int :$total = 0, Bool :$trim = True --> Str) {
 }
 
 method render-table-value($v --> Str) {
-    if $v ~~ Rakuish::Data::Table {
+    if $v.^name eq 'Rakuish::Data::Table' {
         my Str $full = self.table-text($v);
         return $full if self.fits-width($full);
         my Int $cols = $v.columns.elems;
@@ -372,9 +374,10 @@ method render-table-value($v --> Str) {
         Rakuish::Data::Duck::table-from-frame($v.tail(FRAME-TAIL-ROWS));
     };
     if $head.defined && $tail.defined {
+        require Rakuish::Data::Table;
         my @cols = $head.columns;
         my %ell = @cols.map({ $_.Str => '…' });
-        my $merged = Rakuish::Data::Table.new(
+        my $merged = ::("Rakuish::Data::Table").new(
             :columns(@cols),
             :rows((|$head.rows, %ell, |$tail.rows)),
             :types($head.types),

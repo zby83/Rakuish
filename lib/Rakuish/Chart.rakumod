@@ -31,7 +31,12 @@ use Rakuish::Chart::Plotext;
 use Rakuish::Chart::QuickCharts;   # 1.13.0：bar / hist 的终端柱状图（V-405）
 
 use Rakuish::Data::Table;
-need Rakuish::Data::Duck;   # 1.14.0：Frame 下推助手（纯 Raku，不引入 Duckula 编译依赖）
+# 1.33.2 / Phase 2 Batch 2：need Rakuish::Data 先于 Duck —— `Rakuish::Data` 模块
+# 未加载时，类 Rakuish::Data::Table 的包名会把长名 Rakuish::Data::Duck 解析成
+# Rakuish::Data::Table::Rakuish::Data::Duck（t/106 实测，之前靠 Session 编译期
+# need Data 掩盖）。Chart 已懒加载，加载 Data 无妨。
+need Rakuish::Data;
+use Rakuish::Data::Duck;   # 1.14.0：Frame 下推助手（纯 Raku，不引入 Duckula 编译依赖）
 
 my constant C-BAR      = '#4e79a7';
 my constant C-LINE     = '#2f6f9f';

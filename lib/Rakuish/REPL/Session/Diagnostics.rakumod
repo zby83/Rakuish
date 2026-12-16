@@ -14,14 +14,16 @@
 unit role Rakuish::REPL::Session::Diagnostics;
 
 use Rakuish::Result;
-use Rakuish::Data::Table;
-use Rakuish::Data::Pager;
-need Rakuish::Data;            # open-data / tableify：只加载不导入（同 Session）
-use Rakuish::REPL::Hints;      # hint-for / result-hint
-use Rakuish::REPL::Chrome;     # paint / %CLR / path-color（!render-path-list）
+# 1.33.2 / Phase 2 Batch 2：Data::Table / Data::Pager / Data / Hints 不在编译期
+# use —— 只有 !cmd-explore 与 hint 方法用它们，各自方法内 require + 全限定 /
+# ::("类名")。Chrome 在 Render 拆分后已无引用，删。
+# `-e`（不走 explore/hint）不再为这些子图买单。
 
 # ── !explore：把上一格结果或文件放进分页器 ─────────────────────────────
 method !cmd-explore(Str $raw --> Result) {
+    require Rakuish::Data;
+    require Rakuish::Data::Table;
+    require Rakuish::Data::Pager;
     my Str $arg = $raw.trim.substr(7).trim;
     my $value;
     if $arg.chars {
@@ -44,15 +46,15 @@ method !cmd-explore(Str $raw --> Result) {
     }
 
     $value = Rakuish::Data::tableify($value)
-        if $value ~~ Hash | Positional && $value !~~ Rakuish::Data::Table;
+        if $value ~~ Hash | Positional && $value !~~ ::("Rakuish::Data::Table");
     return Result.new(:!ok, :code(1), :op<explore>,
                       :err('explore 需要 Table / 可表格化的数据'))
-        unless $value ~~ Rakuish::Data::Table | Str;
+        unless $value ~~ ::("Rakuish::Data::Table") | Str;
 
     # 每页行数按终端高度算（留 2 行给提示符与 "-- more --"）。
     # 高度未知时退回 Pager 的默认 20 —— 这就是 height 的执行点，
     # 没有它 `height` 只是一个被存起来的数字（V-211 的同一把尺子）。
-    my $pager = Rakuish::Data::Pager.new(:page-size(self.pager-page-size));
+    my $pager = ::("Rakuish::Data::Pager").new(:page-size(self.pager-page-size));
     # 这里要的是 live-out 而不是 tty：分页要往**真 stdout** 写、再读**真 stdin**。
     my Bool $tty = $.live-out;
     $tty = False if (%*ENV<RAKUISH_PAGER> // '') eq 'never';
@@ -312,18 +314,20 @@ method !cmd-log(Str $raw --> Result) {
     }
 }
 method hint-text(Str $line = '' --> Str) {
+    require Rakuish::REPL::Hints;
     my Str $t = $line.chars ?? $line
               !! (@.history.elems ?? @.history[*-1] !! '');
-    hint-for($t, :shell($.shell), :registry($.commands))
+    Rakuish::REPL::Hints::hint-for($t, :shell($.shell), :registry($.commands))
 }
 
 # 入口每格调用：失败优先给下一步建议；成功时给一次性的命令用法提示。
 method next-hint(Str $line, Result $r --> Str) {
+    require Rakuish::REPL::Hints;
     unless $r.ok {
-        my Str $advice = result-hint($r, $line);
+        my Str $advice = Rakuish::REPL::Hints::result-hint($r, $line);
         return $advice if $advice.chars;
     }
-    my Str $ctx = hint-for($line, :shell($.shell), :registry($.commands));
+    my Str $ctx = Rakuish::REPL::Hints::hint-for($line, :shell($.shell), :registry($.commands));
     return '' unless $ctx.chars;
     my Str $key = $line.trim.words[0] // '';
     return '' if %.hinted{$key}:exists;

@@ -22,7 +22,7 @@ use Rakuish::Startup;
 # 首次调用（run() 的 -e 分支与 REPL 主循环各自 require 对应模块）。
 # 注意用静态限定名（Rakuish::REPL::Chrome::color-mode）而不是 ::('...')：前者
 # 未加载时可编译、require 后按全名解析；后者的字符串查表拿不到导出符号。
-# 1.33.1 / Phase 2：Keymap 同样改 stub 转发 —— REPL 主循环在 474 行已
+# 1.33.2 / Phase 2：Keymap 同样改 stub 转发 —— REPL 主循环在 474 行已
 # require 它；-e / --version 不再为 Terminal::LineEditor + Highlight + Complete
 # + UnicodeInput 整条交互子图买单（实测 use Keymap 单项 ~0.42s）。
 sub color-mode(**@a, *%o) { Rakuish::REPL::Chrome::color-mode(|@a, |%o) }
@@ -78,7 +78,7 @@ sub arm-linger-guard(--> Nil) {
     Nil
 }
 
-my constant FALLBACK_VERSION = '1.33.1';   # 与 META6.json 同步（t/51 守护）
+my constant FALLBACK_VERSION = '1.33.2';   # 与 META6.json 同步（t/51 守护）
 
 # 0.80.0：**默认开启**的统一审计。落盘路径按
 #   RAKUISH_AUDIT 环境变量 → $*HOME/.rakuish/audit.jsonl → 纯内存（都不可用时）
@@ -410,7 +410,7 @@ if @a.elems {
             require Rakuish::Kernel::Factory;
             startup-mark('cli.e-requires');
             my $sess = ::("Rakuish")::REPL::Session.new(
-                :minimal(True),   # 1.33.1 / Phase 1：不读用户 config / 不开快照
+                :minimal(True),   # 1.33.2 / Phase 1：不读用户 config / 不开快照
                 :snapshot-prune(False),
                 :color(color-mode('auto',
                     :tty(stdout-is-console()))));
