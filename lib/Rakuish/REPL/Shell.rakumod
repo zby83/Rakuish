@@ -18,6 +18,7 @@ use Rakuish::REPL::Introspect;   # 对象内省（0.75.0 / ADR-0012 §3）
 use Rakuish::REPL::Highlight;    # 整文件着色（0.161.0 / ADR-0077）
 use Rakuish::REPL::UnicodeInput; # `help unicode` 直接读符号表，不另抄一份
 use Rakuish::Search;         # 1.24.2：`文件:行号` 定位片段（snippet）
+use Rakuish::REPL::OptTable; # 1.32.0：PATH 命令参数结构表（先扫后补，见 OptTable.rakumod）
 use JSON::Fast;               # 0.142.0：PATH 可执行表的磁盘缓存
 
 has Rakuish::Sys $.sys is required;
@@ -43,6 +44,9 @@ has IO::Path $.prev-cwd;
 # 0.75.0 / ADR-0012 §4：目录栈与书签。和 cd 放一起，避免 Session/Shell 两处状态漂移。
 has @!dir-stack;
 has %!bookmarks;
+# 1.32.0：`!外部命令 -<Tab>` 的选项探测缓存（命令名 => 提取出的选项列表）。
+# 探测要起子进程，同一命令同一会话只探测一次；空结果也缓存，避免反复 spawn。
+has %!opt-cache;
 
 # 0.77.0 / ADR-0015 §2：命令名的**单一数据源**。
 #
@@ -1997,8 +2001,55 @@ method completions(Str $line, Int $pos --> List) {
 
     # 0.75.0 / ADR-0012 §2：`-` / `--` 前缀补该命令的选项，别拿去当文件名找。
     # 返回「完整替换行」，与路径补全的约定一致。
+    # 1.32.0：内置命令走静态 OPTIONS 表；`!` 模式里 PATH 的外部程序（git /
+    # python 之类）不在表里，改查参数结构表（OptTable，后台扫描铺满）→
+    # 未命中才 on-demand 探测 --help/-h//?。
     if $frag.starts-with('-') {
-        my @opts = (OPTIONS{$cmd} // []).list;
+        my Str $target = $cmd;
+        my Str $sub = '';
+        my @w = $prefix.split(/\s+/);
+        # `! -t prog -<Tab>`：`-t`/`--tty` 是元选项，真正要补的是第二词的
+        # 程序选项（1.13.2 的程序名补全只覆盖程序位本身）。
+        if $cmd eq '--tty' || $cmd eq '-t' {
+            $target = @w[1] if @w.elems > 1;
+            $sub = @w[2] if @w.elems > 2;
+        }
+        elsif @w.elems > 2 {
+            # `!git stash -`：第二个词是子命令，选项优先查表里的 opts-of
+            $sub = @w[1];
+        }
+        my @opts;
+        if OPTIONS{$target}:exists {
+            @opts = OPTIONS{$target}.list;
+        }
+        elsif $bang.chars {
+            # 1.32.0：表驱动 —— 子命令选项（git stash -）→ 命令选项 → on-demand
+            my %t = Rakuish::REPL::OptTable::lookup($target);
+            if %t.elems && $sub.chars && (%t<opts-of>:exists) && (%t<opts-of>{$sub}:exists) {
+                @opts = %t<opts-of>{$sub}.List;
+            }
+            elsif %t.elems && $sub.chars {
+                # 表里有该命令、用户在子命令位（git stash -）→ on-demand 探测并写回。
+                # 不查子命令名单：git --help 只列「常用命令」，stash 不在里面；
+                # 探测本身自验证（git stash -h 出 usage；假子命令快速失败无输出）。
+                # 空结果也写回（下次 Tab 不再重复探测）。
+                my $r = Rakuish::REPL::OptTable::resolve-executable($target);
+                if $r.defined {
+                    my ($t2, $timed) = Rakuish::REPL::OptTable::probe-subcommand(
+                        $r, $sub, :budget(0.7e0));
+                    @opts = Rakuish::REPL::OptTable::extract-opts($t2) unless $timed;
+                    %t<opts-of>{$sub} = @opts;
+                    Rakuish::REPL::OptTable::update($target, %t);
+                    Rakuish::REPL::OptTable::save;
+                }
+                @opts = self!probe-options($target) unless @opts.elems;
+            }
+            else {
+                @opts = self!probe-options($target);
+            }
+            # 首次 `!` 模式选项补全：后台启动扫描（每进程一轮），把整张表铺起来
+            Rakuish::REPL::OptTable::kick-scan;
+        }
         @opts.push('--help', '-?');
         return @opts.grep({ .Str.starts-with($frag) }).map(*.Str).sort.unique
                    .map({ $keep ~ $before ~ $_ ~ ' ' }).List;
@@ -2007,6 +2058,96 @@ method completions(Str $line, Int $pos --> List) {
     # 路径补全只剩一次调用：`. / ..`、`~/`、隐藏文件三条规则都在
     # !path-candidates 里（0.154.0 / V-358）。
     self!path-candidates($keep, $before, $frag, :$close).List;
+}
+
+# 1.32.0：PATH 外部命令的 `-` 选项。
+# 三级：会话缓存（%!opt-cache）→ 持久参数结构表（OptTable，指纹新鲜零 spawn）
+# → on-demand 探测（!probe-live）并把结果写回表（下次启动直接读）。
+method !probe-options(Str $cmd --> List) {
+    # 注意：哈希值读出来是 item（Scalar 包着 Array），直接赋给 @ 会变成
+    # 单元素嵌套（[ [ ... ] ]），必须 .flat 展开。
+    return %!opt-cache{$cmd}.flat.List if %!opt-cache{$cmd}:exists;
+    my @opts;
+    my %t = Rakuish::REPL::OptTable::lookup($cmd);
+    if %t.elems {
+        @opts = (%t<options> // ()).List;
+    }
+    else {
+        @opts = self!probe-live($cmd);
+        if @opts.elems {
+            Rakuish::REPL::OptTable::update($cmd, %( options => @opts ));
+            Rakuish::REPL::OptTable::save;
+        }
+    }
+    %!opt-cache{$cmd} = @opts;
+    @opts;
+}
+
+# 1.32.0：on-demand 探测（表未命中时的兜底）—— --help → -h → /? 级联。
+method !probe-live(Str $cmd --> List) {
+    my @opts;
+    # 先确认命令真能执行再 spawn —— Proc::Async 的 spawn 失败是异步裸抛
+    # （Rakudo 2026.11），对不存在的命令直接试会让 REPL 崩掉。
+    if self!executable($cmd) {
+        for <--help -h /?> -> $flag {
+            my Str $text = self!help-text($cmd, $flag);
+            if $text.chars {
+                @opts = self!extract-opts($text);
+                last;
+            }
+        }
+    }
+    @opts;
+}
+
+# 1.32.0：跑一个「帮助 flag」并限时返回输出文本。
+# 探测发生在 Tab 补全里，不能把 REPL 挂住：限时 1s，超时杀掉子进程。
+method !help-text(Str $cmd, Str $flag --> Str) {
+    my Str $text = '';
+    # :enc('latin1')：中文 Windows 上 java/pip 等帮助是 GBK，UTF-8 解码会抛异常（与
+    # OptTable.probe-args 同口径）；选项 token 都是 ASCII，latin1 无损。
+    my $pa = Proc::Async.new($cmd, $flag, :out, :err, :merge, :enc('latin1'));
+    $pa.stdout.tap(-> $d { $text ~= $d });
+    my $done = try { $pa.start } // Nil;
+    return '' unless $done.defined;
+    try { await Promise.anyof($done, Promise.in(1.0)) }
+    $pa.kill unless $done.status == Kept;
+    $text;
+}
+
+# 1.32.0：从帮助文本里提取选项 token：`--long` / `-x`。
+# `-x` 前不能是词字符，避免把 `file-foo` 的 `-f`、`--dry-run` 里的 `-r` 当候选；
+# `--help` 本身不收录（补全时统一补上）。
+method !extract-opts(Str $text --> List) {
+    my @found = $text.comb(
+        / '--' <[a..zA..Z]> <[a..zA..Z0..9-]>*
+        | <!after <[a..zA..Z0..9-]>> '-' <[a..zA..Z]> /
+    );
+    @found.map(*.Str).grep({ $_ ne '--help' }).sort.unique.List;
+}
+
+# 1.32.0：命令可执行性预检 —— 路径形态看文件存在，裸名在 PATH 里找
+# （Windows 加 .exe/.cmd/.bat/.com 后缀）。探测前必须过这道闸，
+# 否则对不存在命令 spawn 会异步裸抛炸掉 REPL。
+method !executable(Str $cmd --> Bool) {
+    if $cmd.contains('/') || $cmd.contains('\\') {
+        return $cmd.IO.e;
+    }
+    my Bool $win = $*DISTRO.is-win;
+    my @exts = $win ?? < .exe .cmd .bat .com > !! ();
+    # Windows 的环境变量名是 `Path`（大写 P），`%*ENV<PATH>` 取不到；
+    # 两个都试，Linux 侧自然落到 `PATH`。
+    my Str $path-env = (%*ENV<Path> // %*ENV<PATH> // '').Str;
+    for $path-env.split($win ?? ';' !! ':') -> $d {
+        next unless $d.chars;
+        my $base = $d.IO.add($cmd);
+        # 注意不能 .add($e)：那是按路径段拼（`git\.exe`），要拼后缀得连字符串。
+        return True if $base.e;
+        for @exts -> $e {
+            return True if ($base.Str ~ $e).IO.e;
+        }
+    }
+    False;
 }
 
 # 1.0.2：把 `!` 行光标前的部分按 shell 分隔符切段。

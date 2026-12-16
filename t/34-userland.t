@@ -5,6 +5,10 @@ use Rakuish::REPL::Session;
 use Rakuish::REPL::Shell;
 use Rakuish::REPL::Introspect;
 
+# 1.32.0：选项补全已接入 OptTable（参数结构表）——测试必须关掉表与后台扫描，
+# 否则会读/写真实的 ~/.rakuish/opt-table.json 并在测试进程里扫 PATH。
+%*ENV<RAKUISH_OPT_CACHE> = 'off';
+
 # 0.75.0 / ADR-0012：P0 一致性订正 + 四项低风险能力
 # （命令选项补全 / doc 内省 / 会话日志 / 目录栈与书签）。
 # 反向断言同样是重点：内省零 EVAL、日志纯文本、按键表只列真正绑定的键。
@@ -14,9 +18,22 @@ $dir.mkdir;
 my $log = $dir.add('session.log');
 for <sub-a sub-b> -> $n { $dir.add($n).mkdir }
 $dir.add('a.txt').spurt("hello\n");
+# 1.32.0：外部命令选项探测的夹具 —— Windows 用 .cmd、POSIX 用带 shebang 的
+# sh 脚本（探测要走 Proc::Async spawn，两端都要真能执行）。
+my $fake;
+if $*DISTRO.is-win {
+    $fake = $dir.add('rakopt.cmd');
+    $fake.spurt("@echo off\r\necho usage: rakopt [--verbose] [--dry-run] [-v] [-q]\r\n");
+}
+else {
+    $fake = $dir.add('rakopt.sh');
+    $fake.spurt("#!/bin/sh\necho 'usage: rakopt [--verbose] [--dry-run] [-v] [-q]'\n");
+    $fake.chmod(0o755);
+}
 LEAVE {
     try { $log.unlink };
     try { $dir.add('a.txt').unlink };
+    try { $fake.unlink };
     try { $dir.add('sub-a').rmdir };
     try { $dir.add('sub-b').rmdir };
     try { $dir.rmdir };
@@ -52,6 +69,30 @@ ok $sh.completions('cat ', 4).grep(* eq 'cat a.txt').elems == 1,
 is $sh.completions('nosuch -', 8).elems, 0, '未知命令不补选项';
 is $sh.completions('ls -', 4).grep({ .starts-with('ls -') }).elems > 3,
     True, '短横线给出多个候选';
+
+# ── 1.32.0：PATH 外部命令的 `-` 选项补全（! 模式探测 --help/-h//?）────
+my $fake-cmd = $fake.Str;
+my $fl1 = "!{$fake-cmd} -";
+my @ek1 = $sh.completions($fl1, $fl1.chars).List;
+ok @ek1.grep(* eq "!{$fake-cmd} --verbose ").elems == 1,
+    '!外部程序 - 探测出 --verbose';
+ok @ek1.grep(* eq "!{$fake-cmd} -v ").elems == 1, '!外部程序 - 探测出 -v';
+ok @ek1.grep(* eq "!{$fake-cmd} --dry-run ").elems == 1,
+    '!外部程序 - 探测出 --dry-run';
+# 第二次调用走缓存（%!opt-cache 的哈希值要 .flat 展开，否则嵌套成单元素）；
+# 前缀过滤同样生效。
+my $fl2 = "!{$fake-cmd} --d";
+my @ek2 = $sh.completions($fl2, $fl2.chars).List;
+is @ek2.elems, 1, '缓存后的二次调用只出一条';
+is @ek2[0], "!{$fake-cmd} --dry-run ", '按前缀过滤（--d → --dry-run）';
+# `! -t 程序 -`：`-t`/`--tty` 是元选项，补的应是程序的选项。
+my $fl3 = "! -t {$fake-cmd} -";
+my @ek3 = $sh.completions($fl3, $fl3.chars).List;
+ok @ek3.grep(* eq "! -t {$fake-cmd} --verbose ").elems == 1,
+    '! -t 程序 - 补程序选项而非 -t 的';
+# 不存在的命令不过 spawn 预检，只给通用 --help/-?。
+my $fl4 = "!nosuchcmdxyz123 -";
+is $sh.completions($fl4, $fl4.chars).elems, 2, '不存在的外部命令只给通用选项';
 
 # ── P1-2：doc 内省（纯函数 + 命令层）──────────────────────────────
 ok introspect-name-ok('Rakuish::Sys'), '合法限定名';

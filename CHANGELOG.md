@@ -1,5 +1,29 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.32.0 — 2026-12-16
+
+### 功能
+
+- **命令参数结构表（OptTable）：外部命令选项补全升级为「先扫后补」**：
+  - 新增 `Rakuish::REPL::OptTable` 模块与 `~/.rakuish/opt-table.json` 落盘。表结构
+    为 `schema`（每命令的 options / subcommands / opts-of 子树）+ 指纹（平台 +
+    PATH + PATHEXT），指纹变了整表重建，不会拿旧 PATH 的补全骗人；
+    `RAKUISH_OPT_CACHE=off` 可关闭。
+  - `!probe-options` 三级：会话缓存 → 参数表 → 未命中才现探测并写回表。
+    `-` 分支的子命令位（如 `git stash -`）查 `opts-of`，未命中再按需探测
+    （`-h` 优先），子命令级选项也能补。
+  - 首次 `!` 补全后触发后台 kick-scan：启动后闲时并发扫描 PATH 内的命令程序
+    并更新参数表，下次启动就有完整补全，不用每次现探测。
+
+### 性能
+
+- **后台扫描性能优化**：并发 8 / 总预算 1200 条 / 单次探测超时 0.7s /
+  泄漏进程上限 24，GUI 与系统目录整段过滤、已扫占位防重扫；
+  探测用 `run` 而非 `Proc::Async` —— 2026.11 的 `Proc::Async` spawn 失败会
+  异步裸抛直接崩进程，CATCH / UNHANDLED 都拦不住（t/123 有守卫）。
+- 新增 `t/123-opt-table.t` 13 条；`t/34` 加 `RAKUISH_OPT_CACHE=off` 隔离 +
+  7 条新守卫；provides 95 → 96。
+
 ## 1.31.6 — 2026-12-15
 
 ### 性能

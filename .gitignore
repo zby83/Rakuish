@@ -46,3 +46,8 @@ __pycache__/
 # 本地生成的 HTML 版手册（发布包也不带，见 .distignore）
 docs/MANUAL.html
 tmp-smoke/*.jsonl
+
+# 构建 / 运行残留：zef 构建清单、C 编译中间目录、Erlang 崩溃转储（1.32.0）
+MANIFEST
+inc/
+erl_crash.dump

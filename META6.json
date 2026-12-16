@@ -1,6 +1,6 @@
 {
   "name": "Rakuish",
-  "version": "1.31.6",
+  "version": "1.32.0",
   "api": "3",
   "raku": ">=2025.12",
   "auth": "zef:skyter10086",
@@ -75,6 +75,7 @@
     "Rakuish::REPL::Hints": "lib/Rakuish/REPL/Hints.rakumod",
     "Rakuish::REPL::Keymap": "lib/Rakuish/REPL/Keymap.rakumod",
     "Rakuish::REPL::Methods": "lib/Rakuish/REPL/Methods.rakumod",
+    "Rakuish::REPL::OptTable": "lib/Rakuish/REPL/OptTable.rakumod",
     "Rakuish::REPL::Output": "lib/Rakuish/REPL/Output.rakumod",
     "Rakuish::REPL::Parse": "lib/Rakuish/REPL/Parse.rakumod",
     "Rakuish::REPL::Plugins": "lib/Rakuish/REPL/Plugins.rakumod",
