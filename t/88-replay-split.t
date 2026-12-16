@@ -70,7 +70,10 @@ for <$.index $.exit-requested> -> $a {
 nok $replay-text ~~ /<[$@%&]>\!<[A..Za..z]>/, '重放层没有任何类私有属性引用（含 &! 可调用属性）';
 ok $replay-text.contains('self.input-handler'), '重放层经 self.input-handler 读输入回调';
 ok $replay-text.contains('self.read-line'), '重放层经 self.read-line 读行';
-ok $replay-text.contains('use Rakuish::REPL::Highlight;'), '重放层自己 use 了 Highlight（set-continuation）';
+# 1.33.4 / Phase 3：set-continuation 已剥到 Rakuish::REPL::Continuation（Highlight 仅着色时才加载）。
+ok $replay-text.contains('use Rakuish::REPL::Continuation;')
+    || $replay-text.contains('use Rakuish::REPL::Highlight;'),
+    '重放层自己 use 了 Continuation/Highlight（set-continuation）';
 # 1.33.3 / Phase 3：Incomplete 改为 !cmd-paste 内 require（懒加载口径）。
 ok $replay-text.contains('use Rakuish::Incomplete;') || $replay-text.contains('require Rakuish::Incomplete;'),
     '重放层自己 use/require 了 Incomplete（is-incomplete）';

@@ -20,7 +20,8 @@
 unit role Rakuish::REPL::Session::Replay;
 
 use Rakuish::Result;
-use Rakuish::REPL::Highlight;   # set-continuation：脚本结束清续行高亮状态
+# 1.33.4 / Phase 3：set-continuation 现在在 Rakuish::REPL::Continuation（小模块）。
+use Rakuish::REPL::Continuation;   # set-continuation：脚本结束清续行状态
 # 1.33.3 / Phase 3：Incomplete 移到 !cmd-paste 内 require（is-incomplete）。
 # ── 0.140.0 / P2.7 / V-344：recall [n] ───────────────────────────────
 # 契约 = 把第 n 条历史放进**下一次输入**的预填缓冲（`take-prefill`），

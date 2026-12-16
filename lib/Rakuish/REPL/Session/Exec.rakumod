@@ -25,7 +25,8 @@ unit role Rakuish::REPL::Session::Exec;
 
 use Rakuish::Result;
 use Rakuish::REPL::Shell;      # win-cmd-builtin-argv
-use Rakuish::REPL::Highlight;  # 与 Session 保持同一份高亮配置（仅为一致性）
+# 1.33.4 / Phase 3：删掉未使用的 use Rakuish::REPL::Highlight（Exec 不引用任何
+# Highlight 符号；set-continuation 已由 Rakuish::REPL::Continuation 提供）。
 
 # 0.162.0：把一段 `!` 命令里的重定向摘出来（顶层、引号外）。
 #

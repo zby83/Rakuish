@@ -24,6 +24,11 @@ unit module Rakuish::REPL::Highlight;
 # 「每次按键重算一行」的热路径上不值。把半截输入染错色比不染更烦人。
 # 边界写进 MANUAL。
 use Rakuish::REPL::Chrome;
+# 1.33.4 / Phase 3：续行状态改存 Rakuish::REPL::Continuation（Session/Replay 只
+# use 它，不再 eager 加载 32KB 的 Highlight）；Highlight 在 highlight-line /
+# highlight-source / error-marks 里按需读 continuation-source() 并算
+# closing-at-end（按源码缓存）。need 不导入，避免与下面的 set-continuation 重名。
+need Rakuish::REPL::Continuation;
 
 my constant S-RESET   = %CLR<reset>;
 my constant S-STRING  = %CLR<green>;
@@ -237,6 +242,21 @@ my Str $cont-close = '';
 my Str $cont-heredoc = '';
 my Int %cont-open;
 
+# 1.33.4 / Phase 3：状态不再由 set-continuation 立即推送计算 —— 改为按需从
+# Rakuish::REPL::Continuation 的「上次提交源码」重算，且按源码字符串缓存
+# （同一份源码的多次 highlight 调用不重算）。$refresh-src 的哨兵保证首次必算。
+my Str $refresh-src = "\x[1]";
+my sub refresh-cont(--> Nil) {
+    my Str $s = Rakuish::REPL::Continuation::continuation-source();
+    return if $s eq $refresh-src;
+    $refresh-src = $s;
+    my ($close, $net, $heredoc) = closing-at-end($s);
+    $cont-close   = $close;
+    %cont-open    = $net;
+    $cont-heredoc = $heredoc;
+    Nil
+}
+
 # 扫一段（可能多行的）源码，返回 (结尾未闭合记号, 开括号净数, heredoc 终止词)。
 # 认引号 / quote-like / 正则字面量的跨行与 heredoc 体，不认括号（括号跨行
 # 不该把下一行整行染成字符串）。规则与单行染色一致：`\` 跳下一字符；
@@ -322,11 +342,10 @@ my sub closing-at-end(Str $src --> List) {
 }
 
 # Session 在续行时把已提交源码传进来；提交完成/清空时传空串。
+# 1.33.4 / Phase 3：转发到 Rakuish::REPL::Continuation（Session/Replay 直接 use
+# 那个小模块）。保留这个导出给仍 `use Rakuish::REPL::Highlight` 的调用方（t/33）。
 our sub set-continuation(Str $src --> Nil) is export {
-    my ($close, $net, $heredoc) = closing-at-end($src);
-    $cont-close   = $close;
-    %cont-open    = $net;
-    $cont-heredoc = $heredoc;
+    Rakuish::REPL::Continuation::set-continuation($src);
 }
 
 # 单行着色。$color 为假时**逐字节原样返回**（不经过任何扫描）。
@@ -335,6 +354,7 @@ our sub set-continuation(Str $src --> Nil) is export {
 our sub highlight-line(Str $text, Bool :$color = True, :@marks = () --> Str) is export {
     return $text unless $color;
     return $text unless $text.chars;
+    refresh-cont();
 
     my @c = $text.comb;
     my Int $n = @c.elems;
@@ -555,6 +575,7 @@ my sub heredoc-term(Str $line --> Str) {
 }
 
 my sub paint-code(Str $line, Str $state-in --> Str) {
+    refresh-cont();
     my Str $saved = $cont-close;
     my Str $saved-hd = $cont-heredoc;
     $cont-close = $state-in;
@@ -574,6 +595,7 @@ my sub pod-words(Str $line --> List) {
 
 our sub highlight-source(Str $src, Bool :$pod = False --> Str) is export {
     return '' unless $src.chars;
+    refresh-cont();
     my Str $state   = '';
     my Str $heredoc = '';
     my Bool $in-pod  = $pod;
@@ -666,6 +688,7 @@ our sub highlight-source(Str $src, Bool :$pod = False --> Str) is export {
 # 残余误报（ADR-0034 §2.4 记账）：用户自定义的无括号 listop 形调用
 # 会被 command 误标；精确判定需要引擎侧名字可见性，列入后续。
 our sub error-marks(Str $text, :&known-command, :&path-exists --> List) is export {
+    refresh-cont();
     my &known = &known-command // sub (Str $w --> Bool) { True };
     my &exists = &path-exists  // sub (Str $w --> Bool) { True };
 

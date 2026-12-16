@@ -1,5 +1,21 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.33.4 — 2026-12-16
+
+### 性能
+
+- **M6 Tier 1 Phase 3 —— 续行状态剥出 `Rakuish::REPL::Continuation`，`-e` 不再加载 Highlight**：
+  - 新增极小的 `Rakuish::REPL::Continuation`（存「上次提交源码」，`set-continuation` / `continuation-source`），
+    替代原本住在 32KB `Rakuish::REPL::Highlight` 里的续行状态存储。
+  - `Session` / `Replay` role 改 `use Rakuish::REPL::Continuation;`（不再 use Highlight）；
+    `Highlight` 在 `highlight-line` / `highlight-source` / `error-marks` 里按需读
+    `continuation-source()` 并自行算 `closing-at-end`（按源码缓存，状态没变不重算），
+    仍保留 `set-continuation` 导出给旧调用方。
+  - `Exec` role 删除未使用的 `use Rakuish::REPL::Highlight;`。
+  - 守卫适配：`t/88`（Replay 自带 use Continuation/Highlight）。
+  - 效果：`-e` 不再加载 32KB 高亮器（静态 eager 图 29 模块，其中 Highlight 换成 Continuation）。
+  - 全量 t/ **122 套 6399 断言全绿**。
+
 ## 1.33.3 — 2026-12-16
 
 ### 性能

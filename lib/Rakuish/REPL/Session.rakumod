@@ -64,10 +64,11 @@ use Rakuish::REPL::Shell;
 #     Chrome / Hints / SqlComplete / Complete / Methods / Data::Pager / Data::Stream；
 #   · 懒化（Session 只在个别命令方法里用）：Keymap（vi / vi-keys）——
 #     方法内 require + 全限定调用。
-# Highlight 仍 top-level use：set-continuation 在求值核心 !eval-line-body
-# 里调用（C5 不改该方法体）。`-e` 因而不再为 Terminal::LineEditor + Complete
-# + UnicodeInput 这条交互子图买单（实测 use Keymap 单项 ~0.42s）。
-use Rakuish::REPL::Highlight;     # 0.97：续行时把多行引号状态传给输入高亮器
+# Highlight 不再 top-level use：set-continuation 在求值核心 !eval-line-body
+# 里调用（C5 不改该方法体）—— 1.33.4 起它只依赖极小的 Rakuish::REPL::Continuation
+# （存上次提交源码），Highlight 在真正要着色时才加载（error-marks 方法内 require /
+# REPL 前端）。`-e` 不再为 32KB 高亮器买单。
+use Rakuish::REPL::Continuation;  # 续行状态存储（原 Highlight.set-continuation 剥出）
 use Rakuish::Audit;               # 0.84：快照路径用同一个 FNV 指纹
 # 1.33.3 / Phase 3：Incomplete 不在编译期 use —— eval-script / !eval-line-body
 # 里 require + Rakuish::Incomplete::is-incomplete（其余调用点同理）。
