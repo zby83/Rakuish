@@ -754,6 +754,8 @@ our sub run(--> Nil) {
     # `cat` 大文件应该是「全给」，分页该是显式请求。
     sub page-result($r, Str $text, Bool :$tty, Int :$rows --> Bool) {
         return False unless $text.chars;
+        # wants-page 非 TTY 永远 False；先返回避免管道路径首次加载 Pager/Data。
+        return False unless $tty;
         require ::("Rakuish")::Data::Pager;
         my Str $mode = ::("Rakuish")::Data::Pager.mode(%*ENV<RAKUISH_PAGER> // '');
         my $pager = ::("Rakuish")::Data::Pager.new;

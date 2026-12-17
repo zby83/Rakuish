@@ -515,6 +515,70 @@ submethod TWEAK() {
 # `…::Persistence::Foo`（实测），所以 EVAL 留在本类，由 Persistence 调用。
 method !eval-in-session(Str $code) { EVAL $code }
 
+# 1.36.x：预热第一次 EVAL 的编译开销（EVAL 编译器/prelude/Incomplete/Hints）。
+# 不触碰会话计数/历史/Out/审计/快照。说明：实测在 Server ready 前调用总成本
+# 约 0.136s、首格只省约 0.057s（总延迟净增），因此不在运行时强制预热；保留给
+# 安装期 warmup-code（把懒 role/Hints 等预编译进 site/precomp）或按需调用。
+method warm-eval(--> Nil) {
+    # 首次 eval-line 会 require Rakuish::Incomplete（未闭合结构判断）；
+    # 不预热的话这笔加载会落在用户第一格。先加载并做一次轻量调用。
+    require Rakuish::Incomplete;
+    try { Rakuish::Incomplete::is-incomplete('1') };
+    my %STATE := %!state;
+    my @in-history = (Any, |@!history);
+    my \In       = @in-history;
+    my \sys      = $!sys;
+    my \repl     = self;
+    my \registry = $!commands;
+    my \_        = Any;
+    my @out = (Any, |@.out);
+    my \Out = @out;
+    my $*RAKUISH-SESSION = self;
+    my $*RAKUISH-SYS = $!sys;
+    my $*RAKUISH-COMMANDS = $!commands;
+    # 预热首格路径里的解析/分流辅助（首次正则/方法调用常占几十毫秒）。
+    try {
+        $!parse.prelude-tokens('1');
+        $!parse.terminate-decl-stmt('1');
+        $!parse.pure-decl('1');
+        $!shell.handle('1');
+    };
+    # Server 的每格 result-frame 会调 next-hint（首次才 require Hints）。
+    try {
+        require Rakuish::REPL::Hints;
+        Rakuish::REPL::Hints::hint-for('1', :shell($!shell), :registry($!commands));
+        Rakuish::REPL::Hints::result-hint(Result.new(:ok), '1');
+    };
+    # 与 !eval-raku 同形的 EVAL prelude（含 stdin/run 包装与词法绑定）：
+    # 只编译一次、代码体是常量 1，不写会话状态/历史/Out/审计/快照。
+    my Str $stdin-pre = do {
+        my Str $pre = '';
+        if self.input-handler.defined {
+            $pre ~= q:to/EIN/;
+            temp $*IN = _RakuishIn.new(
+                :h(-> Str $p = '' { repl.input-handler.($p) // '' })
+            );
+            my sub prompt(Str $msg = '') { $*IN.prompt($msg) };
+            EIN
+        }
+        $pre ~ q:to/EIN/;
+        my sub run(*@args, *%opts) {
+            my Bool $script = !%opts && @args.elems > 0
+                && @args[0] ~~ Str
+                && @args[0].IO.e
+                && so @args[0] ~~ /:i \.(raku|p6|pl|pm6|rakumod|t)$/;
+            $script ?? repl.run-script(@args[0].Str, |@args.skip(1))
+                    !! CORE::<&run>(|@args, |%opts);
+        };
+        EIN
+    }.trim;
+    my Str $ev = "no worries; do \{";
+    $ev ~= "\n" ~ $stdin-pre if $stdin-pre.chars;
+    $ev ~= "\n1\n}";
+    my $warm = EVAL $ev;
+    Nil;
+}
+
 # ── Completion role 的类型缓存入口（0.151.0 / ADR-0065 / V-355）──────────
 # 缓存仍归 Session：!eval-raku 出现新 use 时要整块作废（见 %!type-cache 的
 # 重置点）。role 拿活容器读写，不另开公开属性。

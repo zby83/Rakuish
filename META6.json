@@ -148,6 +148,30 @@
       ],
       "isolation": "auto",
       "warm": true,
+      "warmup": [
+        "Rakuish::Entry",
+        "Rakuish::CLI",
+        "Rakuish::Sys::Console",
+        "Rakuish::Sys::Term",
+        "Rakuish::Eval",
+        "Rakuish::Eval::Protocol",
+        "Rakuish::Eval::Proxy",
+        "Rakuish::Eval::Server",
+        "Rakuish::REPL::Session",
+        "Rakuish::REPL::Chrome",
+        "Rakuish::REPL::Shell",
+        "Rakuish::REPL::Keymap",
+        "Rakuish::REPL::Hints",
+        "Rakuish::Data::Pager",
+        "Rakuish::Kernel::Factory",
+        "Rakuish::Incomplete",
+        "Rakuish::Feature",
+        "Rakuish::Snapshot",
+        "Rakuish::Display",
+        "Rakuish::Tier1",
+        "Rakuish::Precache"
+      ],
+      "warmup-code": "use Rakuish::REPL::Session; my $s = Rakuish::REPL::Session.new(:color(False)); $s.warm-eval;",
       "profiles": {
         "tier1-eval": {
           "adapter": {

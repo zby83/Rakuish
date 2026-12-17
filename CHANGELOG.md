@@ -8,7 +8,9 @@
 - **CLI / 模块加载优化（Windows 收益明显）**：`bin/rakuish` 精简为薄启动器，调度逻辑迁入预编译模块 `Rakuish::Entry`（`--version`/`--features`/`mcp`/`doc`/脚本/Tier1/CLI 懒加载边界不变）；`Rakuish::Sys::Term` 不再在 `CLI` 顶层加载（仅 `-e`/REPL 分支按需 require）；TTY REPL 分支不再预加载 `REPL::Session`、`Kernel::Factory`、`Data::Pager`，`Kernel` 延迟到首格求值前。
 - **入口脚本不再编译期 `use lib`**：RakuPM 安装的 store 副本（包根带 `build.json`/`.files.json`）通过 launcher 的 `RAKULIB=inst#...` 命中预编译缓存；额外加 FileSystem 仓库会绕过缓存（Windows 上每次多付约 0.45 s 扫描/重编译）。源码/测试运行即使继承外部 `RAKULIB`（如 `raku-pm install .` 测试指向旧安装）也动态把本地 `lib` 插到仓库链首，避免加载旧版本或找不到 `Rakuish::Entry`。
 - **引擎子进程同样不加 store 的 `-I`**：store 副本下不再把 `store/.../lib` 作为 `-I` 传给 `Eval::Server`（避免绕过预编译缓存、首启重编译几十秒及并发预编译竞态）；同步就绪字段时对 config/plugin-names/index 做 VMNull 防御。
-- **进一步压前端启动**：TTY 分支先起引擎再 `setup-console` / require `Sys::Term`/`Proxy`/`Chrome`/`Keymap`（让引擎后台启动更早、首格等待更短）；去掉前端无用的 `REPL::Shell` require；`setup-console` 对非交互 stdin 直接跳过，不再加载 Windows NativeCall/Console。
+- **进一步压前端启动**：TTY 分支先起引擎再 `setup-console` / require `Sys::Term`/`Proxy`/`Chrome`/`Keymap`（让引擎后台启动更早、首格等待更短）；去掉前端无用的 `REPL::Shell` require；`setup-console` 对非交互 stdin 直接跳过，不再加载 Windows NativeCall/Console；`page-result` 非 TTY 提前返回，避免管道路径首次加载 Pager/Data。
+- **首次求值预热（试作，运行时未启用）**：新增 `Session.warm-eval`（加载 `Rakuish::Incomplete`/`Hints` + 解析辅助 + 同形 EVAL prelude，不写历史/Out/索引/快照）。实测在引擎 ready 前调用成本约 0.136 s、只为首格省约 0.057 s（总延迟净增 ~0.08 s），因此运行时保留为按需方法、不在 `Eval::Server` 强制调用；安装期 `warmup-code` 用它将懒 role/Hints 纳入预编译闭包。
+- **首次安装预编译闭包**：`META6.json` 的 `raku-pm.precache` 新增 `warmup`（Entry/CLI/Sys/Eval/Proxy/Server/REPL 前端/Session/Hints/Pager/Kernel/Incomplete/Feature/Snapshot/Display/Tier1/Precache）与 `warmup-code`（`Session.new` + `warm-eval` 触发懒 role 加载）；配合 RakuPM 1.16.0 安装期 `warmup-site` 在目标 `site/precomp` 预热，首装后第一次管道 REPL 约 1.0 s（之前首装后 5.6–14.8 s）。
 - 实测（Windows 安装后 launcher，热态多次）：`--version` 约 0.55 → **0.39–0.43 s**；`-e '1+1'` 直跑约 0.95 → **0.48–0.50 s**；管道 REPL 约 1.42 → **1.00 → 0.90 s**；交互式 REPL 提示符就绪 2.165 → 0.93 → **0.81 s**（0.805–0.841，5 次；首次安装后首跑可能一次性编译前端模块）。WSL pty 验证：乐观 prompt 约 0.56 s 出现、首格输出 `Out[1] = 2` 约 1.10 s；存在 `RAKUISH_RC` 时仍先出 `RC-BOOT` 再出 prompt。
 
 ## 1.35.3 — 2026-12-17
