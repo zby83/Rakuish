@@ -123,12 +123,12 @@ is %m<rc>, 3, 'MAIN 里的 exit 3 成为进程退出码';
 like %m<out>, /'hello 世界'/, 'MAIN 正常分派';
 
 # ── 4. bin 在 require CLI 之前分流（脚本模式不装载 Session）─────────
-my Str $bin-src = $BIN.slurp;
-my Int $i-script = $bin-src.index('require Rakuish::Script');
-my Int $i-cli    = $bin-src.index('require Rakuish::CLI');
+my Str $entry-src = $root.add('lib/Rakuish/Entry.rakumod').slurp;
+my Int $i-script = $entry-src.index('require Rakuish::Script');
+my Int $i-cli    = $entry-src.index('require Rakuish::CLI');
 ok $i-script.defined && $i-cli.defined && $i-script < $i-cli,
-   'bin 先分流脚本，再装载 CLI';
-ok $bin-src.contains("eq '-r'"), 'bin 认得 -r 别名（与 run 同路径）';
+   '入口调度（Rakuish::Entry）先分流脚本，再装载 CLI';
+ok $entry-src.contains("eq '-r'"), '入口调度认得 -r 别名（与 run 同路径）';
 
 # ── 5. REPL：run 命令 ──────────────────────────────────────────────
 my $s = Rakuish::REPL::Session.new;

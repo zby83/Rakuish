@@ -5,19 +5,22 @@
 # 预编译模块 Rakuish::Entry，本脚本只保留版本兜底并调用一次。完整 CLI 仍在
 # Rakuish::CLI（--version / -e / 脚本 / 文档 / MCP 仍按需加载）。
 #
-# 注意：不在编译期 `use lib`。RakuPM 安装的 launcher 已通过 RAKULIB=inst#
-# 提供模块仓库（命中预编译缓存，Windows 上加载 Entry 约 0.3s）；额外加
-# FileSystem 仓库会绕过缓存、每次重新扫/编译，慢约 0.5s。只有源码/测试
-# 运行（没有 inst# RAKULIB）才动态补本地 lib 兜底。
+# 注意：不在编译期 `use lib`。RakuPM 安装的 store 副本（包根带 build.json /
+# .files.json）由 launcher 的 RAKULIB=inst# 命中预编译缓存；额外加
+# FileSystem 仓库会绕过缓存、每次重新扫/编译，Windows 上慢约 0.5s。
+# 但源码/测试目录即使继承了外部 RAKULIB（例如 raku-pm 安装测试时指向旧
+# 安装的 ~/.raku-pm/site）也必须让本地 lib 优先——用动态仓库插到链首，
+# 否则会加载到旧版本或找不到新模块（t/07、105、127、128…）。
 
 my Str $v = '1.36.0';
 
-unless (%*ENV<RAKULIB> // '').contains('inst#') {
-    my $lib = $?FILE.IO.parent.parent.add('lib');
-    if $lib.d {
-        CompUnit::RepositoryRegistry.use-repository(
-            CompUnit::Repository::FileSystem.new(:prefix($lib.absolute.Str)));
-    }
+my $root = $?FILE.IO.parent.parent;
+my $lib  = $root.add('lib');
+my Bool $store-copy = (%*ENV<RAKULIB> // '').contains('inst#')
+    && ($root.add('build.json').e || $root.add('.files.json').e);
+if !$store-copy && $lib.d {
+    CompUnit::RepositoryRegistry.use-repository(
+        CompUnit::Repository::FileSystem.new(:prefix($lib.absolute.Str)));
 }
 
 require Rakuish::Entry;

@@ -637,7 +637,6 @@ our sub run(--> Nil) {
         require Rakuish::REPL::Chrome;
         require Rakuish::REPL::Shell;    # 0.105.0：`!` 的 PATH 补全预热
         require Rakuish::REPL::Keymap;
-        require Rakuish::Kernel::Factory;
         $tty-out = stdout-is-console();
         $sess = ::("Rakuish")::REPL::Session.new(
             :color(color-mode('auto', :tty($tty-out))));
@@ -645,10 +644,6 @@ our sub run(--> Nil) {
         startup-mark('repl.session');
     }
     my $kernel;
-    unless $tty {
-        $kernel = make-kernel($sess, shared-audit());
-        startup-mark('repl.kernel');
-    }
 
     # 等引擎 ready 并收尾一次性启动输出（hook 输出 + rc）。首次求值时若此前
     # 走了乐观 prompt，会在这里补等；返回 False 时调用方应退出 1。
