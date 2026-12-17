@@ -197,6 +197,10 @@ method cmd-snapshot(--> Result) {
 
     my Int $every = Rakuish::Snapshot::compact-every();
     @lines.push("  待折叠: {$.snapshot-delta-count} / {$every}");
+    my %contract = Rakuish::Snapshot::contract();
+    @lines.push("  契约: {%contract<schema>}（声明重放 + 纯值白名单解码；不执行快照文本）");
+    @lines.push("  可恢复类型: {(%contract<value-types> // []).join(' / ')} + freeze/thaw");
+    @lines.push("  不恢复: 闭包 / 资源句柄 / 超限值 / 未注册自定义对象（恢复为 Any 并记入 lost-reasons）");
 
     if $.snapshot-on && $read.e {
         my %loaded = Rakuish::Snapshot::load($p);
@@ -211,8 +215,107 @@ method cmd-snapshot(--> Result) {
     Result.new(:ok, :op<snapshot>, :out(@lines.join("\n")));
 }
 
+# 1.37.0 / P2：显式检查点。立刻把当前声明与纯值折叠写入快照（不等阈值/退出），
+# 可选同时导出可重放脚本（复用 cells --text）。用户/Agent 在关键节点主动调用，
+# 比每格全量重放便宜、也比崩溃后的自动恢复更可控。
+method cmd-checkpoint(Str $raw --> Result) {
+    LEAVE { $.skip-cell = True }
+    require Rakuish::Snapshot;
+    my Str $usage = '用法: checkpoint [--script <文件>] [--json]'
+        ~ "\n  立即把当前声明与纯值折叠写入快照（user-invoked checkpoint）"
+        ~ "\n  --script <文件>  同时导出可重放脚本（只含输入，可直接 rakuish 文件）"
+        ~ "\n  --json           输出结构化回执";
+
+    my Str $trimmed = $raw.trim;
+    my Str $body = $trimmed.chars > 10 ?? $trimmed.substr(10).trim !! '';
+    my @argv = $body.chars ?? $.parse.split-argv($body) !! ();
+    my Str $script = '';
+    my Bool $json = False;
+    my Bool $help = False;
+    my Str $bad = '';
+    my Int $i = 0;
+    while $i < @argv.elems {
+        my Str $a = @argv[$i].Str;
+        if $a eq '--help' || $a eq '-h' { $help = True }
+        elsif $a eq '--json' { $json = True }
+        elsif $a eq '--script' {
+            ++$i;
+            if $i < @argv.elems { $script = @argv[$i].Str }
+            else { $bad = 'checkpoint: --script 后面要给文件路径' }
+        }
+        elsif $a.starts-with('--script=') { $script = $a.substr(9) }
+        elsif $a.starts-with('-') { $bad = "checkpoint: 未知选项 {$a}" }
+        elsif !$script.chars { $script = $a }
+        else { $bad = "checkpoint: 多余的参数 {$a}" }
+        last if $bad.chars;
+        ++$i;
+    }
+    return Result.new(:ok, :op<checkpoint>, :out($usage)) if $help;
+    if $bad.chars {
+        return Result.new(:!ok, :code(2), :op<checkpoint>,
+                          :err($bad ~ "\n" ~ $usage));
+    }
+    unless $.snapshot-on && $.snapshot-path.chars {
+        return Result.new(:!ok, :code(1), :op<checkpoint>,
+            :err('checkpoint: 快照已关闭或没有快照路径（RAKUISH_NO_SNAPSHOT / RAKUISH_SNAPSHOT）'));
+    }
+
+    my @skips = self.save-snapshot(:force);
+    my IO::Path $spath = $.snapshot-path.IO;
+    unless $spath.e {
+        return Result.new(:!ok, :code(1), :op<checkpoint>,
+            :err("checkpoint: 快照写入失败（{$spath}）"));
+    }
+    my %loaded = Rakuish::Snapshot::load($spath);
+    my Int $nd = (%loaded<decls> // []).List.elems;
+    my %st = (%loaded<state> // %{}).Hash;
+    my Int $ninv = (%loaded<invalid> // []).List.elems;
+
+    my Str $script-path = '';
+    my Int $ncells = 0;
+    if $script.chars {
+        my Str $q = $script ~~ /\s/ ?? '"' ~ $script ~ '"' !! $script;
+        my $sr = self.cmd-cells('cells --text ' ~ $q);
+        unless $sr.ok {
+            return Result.new(:!ok, :code(($sr.code || 1).Int), :op<checkpoint>,
+                :err('checkpoint: 脚本导出失败：' ~ $sr.err));
+        }
+        $script-path = ($sr.value<path> // $script).Str;
+        $ncells = ($sr.value<cells> // 0).Int;
+    }
+
+    my %receipt = %(
+        schema   => Rakuish::Snapshot::schema-id(),
+        snapshot => $spath.Str.subst(:g, '\\', '/'),
+        decls    => $nd,
+        vars     => %st.elems,
+        invalid  => $ninv,
+        skipped  => @skips.List,
+    );
+    if $script-path.chars {
+        %receipt<script> = $script-path.subst(:g, '\\', '/');
+        %receipt<cells>  = $ncells;
+    }
+    my @lines;
+    @lines.push('检查点已保存（' ~ Rakuish::Snapshot::schema-id() ~ '）');
+    @lines.push("  快照: {$spath.Str.subst(:g, '\\', '/')}"
+        ~ "（{$nd} 条声明 / {%st.elems} 个变量 / {$ninv} 项未保存）");
+    if $script-path.chars {
+        @lines.push("  脚本: {$script-path.subst(:g, '\\', '/')}"
+            ~ "（{$ncells} 格；重放: rakuish 文件 或 source 文件）");
+    }
+    if @skips.elems {
+        @lines.push('  提示: ' ~ @skips.map({ .<name> ~ '（' ~ .<reason> ~ '）' }).join('、'));
+    }
+    if $json {
+        return Result.new(:ok, :op<checkpoint>,
+            :out(to-json(%receipt, :pretty)), :value(%receipt));
+    }
+    Result.new(:ok, :op<checkpoint>, :out(@lines.join("\n")), :value(%receipt));
+}
+
 # 从快照恢复。只做两件事：把声明填回缓存、把纯值灌回 %.state。
-# 返回摘要 %( decls, vars, failed, saved-at )。
+# 返回摘要 %( decls, vars, failed, lost-reasons, schema, saved-at )。
 #
 # 值必须**带着 prelude 一起 EVAL**：Raku 的 `EVAL` 定义的类型不会跨 EVAL
 # 存活（实测），所以 `Foo.new(...)` 单独求值只会得到「Undeclared routine」。
@@ -238,6 +341,7 @@ method restore-snapshot(%snap --> Hash) {
 
     my Int $ok-vars = 0;
     my @failed;
+    my %lost-reasons;
     my @data;    # (name, 编码数据：v3 是 Hash{'v'}，v2 是 JSON 字符串)
     my @frozen;  # (name, type, json)
     %.pending-thaw = %{};
@@ -250,8 +354,15 @@ method restore-snapshot(%snap --> Hash) {
             }
             # 旧版（1.5.3 及更早）把值存成 `.raku` 文本，恢复时靠 EVAL。
             # 那正是本次改掉的做法：不执行快照文本，如实记入失败列表。
-            when 'value' { %.state{$k} = Any; @failed.push($k) }
-            default      { %.state{$k} = Any; @failed.push($k) }
+            when 'value' {
+                %.state{$k} = Any; @failed.push($k);
+                %lost-reasons{$k} = 'legacy `.raku` 文本记录：按契约不执行快照文本';
+            }
+            default {
+                %.state{$k} = Any; @failed.push($k);
+                my Str $why = (%c<reason> // '').Str;
+                %lost-reasons{$k} = $why.chars ?? $why !! '无效记录（类型不在白名单或数据损坏）';
+            }
         }
     }
 
@@ -285,6 +396,7 @@ method restore-snapshot(%snap --> Hash) {
         else {
             %.state{$k} = Any;
             @failed.push($k);
+            %lost-reasons{$k} = '纯值解码失败（数据损坏或类型标签未知）';
         }
     }
 
@@ -311,6 +423,9 @@ method restore-snapshot(%snap --> Hash) {
             # 变量先占位成 Any：后面任何一格引用它都不至于 Undeclared。
             %.state{$k} = Any;
             @failed.push($k);
+            %lost-reasons{$k} = $type.chars
+                ?? "尚未注册 {$type} 的 thaw（rc 注册后可再试 thaw-pending）"
+                !! 'frozen 记录缺少类型名';
             %.pending-thaw{$k} = %( type => $type, data => $json );
         }
     }
@@ -328,6 +443,8 @@ method restore-snapshot(%snap --> Hash) {
         decls    => @srcs.elems,
         vars     => $ok-vars,
         failed   => @failed.List,
+        'lost-reasons' => %lost-reasons,
+        schema   => (%snap<schema> // Rakuish::Snapshot::schema-id()).Str,
         'saved-at' => (%snap{'saved-at'} // '').Str,
     );
     @.restore-failed = @failed.List;
@@ -370,6 +487,11 @@ method thaw-pending(--> Int) {
         my %done = @restored.map({ $_ => True });
         my @left = (%.restored-info<failed> // []).List.grep({ !%done{$_} });
         %.restored-info<failed> = @left.List;
+        if %.restored-info<lost-reasons> ~~ Hash {
+            my %lr = %.restored-info<lost-reasons>.Hash;
+            %lr{$_}:delete for @restored;
+            %.restored-info<lost-reasons> = %lr;
+        }
         @.restore-failed = @left.List;
     }
     $n;

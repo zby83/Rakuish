@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**1.36.0**（API v3）
+适用版本：**1.37.0**（API v3）
 
 本文是使用手册；按场景查具体写法见 [`COOKBOOK.md`](COOKBOOK.md)（每个配方都是
 「场景 → 代码 → 关键点 / 坑」），规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
@@ -587,6 +587,32 @@ REPL；NativeCall 乱指针 / 深递归的段错误会带走进程；`while 1 { 
 - 旧版（v1）底稿仍能读：恢复成功后立刻升级为 v2 底稿，之后照常追加增量。
   但旧版里的 `kind=value`（`.raku` 文本）记录**不会被执行**，对应变量
   置 `Any` 并列入「无法恢复」。
+- **契约与检查点（1.37）**：schema 标识 `rakuish-snapshot/3`
+  （`Rakuish::Snapshot::schema-id` / `contract()`）；底稿带 `schema` 字段；
+  `restore-snapshot` 回执新增 `lost-reasons`（每个失败变量的原因，`thaw-pending`
+  救回后移除）；`snapshot` 命令显示 schema / 白名单 / 不恢复项。
+  会话命令 `checkpoint [--script <文件>] [--json]` 立即把声明与纯值折叠写入
+  快照，并可选导出可重放脚本（复用 `cells --text`；只重放输入，不重放副作用格）。
+
+**常驻后端引擎池（1.37，opt-in，ADR-0093）**：`rakuish backend serve
+[--pool=2] [--session-ttl=300] [--max-sticky=16] [--token=...] [--runtime=...]`
+启动 loopback TCP broker，预热 N 个 headless `Eval::Server`（`serve-engine(:pool)`）。
+`rakuish --backend` / `RAKUISH_BACKEND=1`（或 `--no-backend` / `RAKUISH_BACKEND=0`
+关闭）后，交互 REPL 与 notebook 的 `Eval::Client` 走后端租约池；首次自动拉起
+脱离进程的 daemon（日志在 `$*HOME/.rakuish/backend.log` / `backend.err.log`），
+运行期发现文件默认 `$*HOME/.rakuish/backend.json`（`RAKUISH_BACKEND_RUNTIME` 可覆盖）。
+
+- **租约模型**：新租约 = 全新 worker + `lease-start(cwd)` + hook + ready；结束/崩溃
+  销毁并补货，绝不 reset 复用旧会话状态，所以并发会话天然隔离。
+- **传输**：客户端 ⇄ broker 用两条 loopback TCP 连接（上行只写、下行只读）；
+  broker ⇄ worker 沿用 stdin/stdout JSON 行协议；broker 只按行转发，不解析 eval。
+- **粘性会话**：ready 帧携带 `backend-session`；客户端断开后 worker 在 TTL 内保留
+  （空闲上限 `--max-sticky`），带 `RAKUISH_BACKEND_SESSION=<id>`（或
+  `Client.new(:backend-session)`）重连直接接回原引擎，零重放。`Eval::Client.detach`
+  做粘性断开；`shutdown` 发送 `release` 显式释放。
+- **有界**：预热点池 `--pool`；池空时按客户端现起 worker（不阻塞已有租约）并
+  异步补热池；过期/死亡租约由 reaper 回收。后端不可用或未开启时回退本地引擎。
+- **边界**：MCP 目前仍是进程内 Session，不走此池；默认无 daemon 的语义不变。
 
 **自定义 freeze / thaw**（ADR-0022 §11）：资源类默认标失效，但你可以告诉
 快照「怎么把它的身份写成数据、怎么从数据重建」—— 对应 Storable 的

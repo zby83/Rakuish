@@ -1,5 +1,18 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.37.0 — 2026-12-18
+
+### 新增
+
+- **常驻后端引擎池（backend resident mode）**：`rakuish backend serve [--pool=2] [--session-ttl=300] [--max-sticky=16]` 启动 loopback TCP broker，预热 headless `Eval::Server` worker；`rakuish --backend` 或 `RAKUISH_BACKEND=1` 时交互 REPL / notebook 引擎走池。每个租约独占一个 worker，客户端退出/崩溃由 broker 销毁或按粘性策略回收，**不复用旧会话状态**。客户端 ⇄ broker 用上下行双连接（上行只写、下行只读），broker 只按行转发协议帧，不解析 eval；ready 帧携带 `backend-session`，带同一 session id 重连（`RAKUISH_BACKEND_SESSION=<id>` / `Client.new(:backend-session)`）可接回 TTL 内的原引擎；`Eval::Client.detach` 做粘性断开，`shutdown` 显式释放。后端不可用 / 未开启时仍走本地引擎（失败自动回退）。`--backend` 首次会自动拉起脱离进程的 daemon（日志 `~/.rakuish/backend.log`）。
+- **快照契约显式化（P0）**：`Rakuish::Snapshot::schema-id` = `rakuish-snapshot/3`、`contract()` 列出声明重放 + 纯值白名单（Bool/Int/Num/Rat/Str/DateTime/Date/IO::Path/Version/Array/List/Hash + freeze/thaw）与不恢复项；快照底稿新增 `schema` 字段；`restore-snapshot` 回执新增 `lost-reasons`（每个失败变量的可读原因，`thaw-pending` 救回后会移除）；`snapshot` 命令显示 schema/白名单/不恢复项。
+- **检查点命令（P2）**：会话命令 `checkpoint [--script <文件>] [--json]` —— 立即折叠写入快照（标注 schema、声明/变量/未保存计数），可选同时导出可重放脚本（复用 `cells --text`）；失败/未保存项给出原因提示。
+
+### 文档 / 版本
+
+- 版本号升至 `1.37.0`（META6 / CLI / Entry / Notebook / MCP / bin / README / MANUAL / SPEC / HANDOFF / ADR-INDEX）；新增 ADR-0093（常驻后端引擎池与快照契约）；META6 `provides` 与 `warmup` 加入 `Rakuish::Backend`。
+- 新增 `t/130-backend.t`（broker 租约 / 并发隔离 / 粘性重连 / 释放）、`t/131-snapshot-contract.t`（契约、lost-reasons、checkpoint 回执与脚本导出）；同步 `t/91` 命令表（新增 checkpoint 共 36 项）。
+
 ## 1.36.0 — 2026-12-17
 
 ### 变更

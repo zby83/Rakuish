@@ -122,7 +122,7 @@ my sub result-frame($session, $r, Str $line, Str $text, Duration $dt,
     Rakuish::Eval::Protocol::EvalReply.new(|%fields).to-hash;
 }
 
-sub serve-engine(--> Nil) is export {
+sub serve-engine(Bool :$pool = False --> Nil) is export {
     # 当前请求的 seq：TTY 往返的闭包要比主循环更晚取值，所以用动态变量。
     # **必须**声明在本 sub 内 —— 模块顶层的 `my $*SEQ` 不在调用链上，
     # 子进程里访问会抛「Dynamic variable $*SEQ not found」。
@@ -252,6 +252,22 @@ sub serve-engine(--> Nil) is export {
             emit %( seq => $*SEQ, event => 'child',
                     pid => (@pids[0] // 0), pids => @pids.List );
         });
+    }
+
+    # 常驻后端池模式：Session/处理器已预热 → 先向 broker 报 pool-ready，
+    # 等 broker 递来 lease-start（带客户端 cwd）→ rebase cwd → 跑 hook → ready。
+    # 每个租约仍是一个全新引擎，用完后由 broker 销毁补货，不复用旧会话状态。
+    if $pool {
+        emit %( event => 'pool-ready', pid => $*PID );
+        my %lease = read-msg();
+        return unless %lease.elems;
+        unless (%lease<cmd> // '') eq 'lease-start' {
+            emit %( event => 'fatal',
+                    message => '后端池 worker 未收到 lease-start' );
+            return;
+        }
+        my Str $lease-cwd = (%lease<cwd> // '').Str;
+        $session.rebase-cwd($lease-cwd) if $lease-cwd.chars;
     }
 
     # 启动 hook 属于会话初始化，跑在引擎里（它可能要 `use` / 定义变量）。

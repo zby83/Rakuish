@@ -46,11 +46,11 @@ my Str @modes   = @chunks.map({ field($_, 'mode') });
 my Str @args    = @chunks.map({ field($_, 'arg') });
 my Str @methods = @chunks.map({ field($_, 'm') });
 
-is @chunks.elems, 35, '命令表有 35 项（1.24.6 加了 forget）';
+is @chunks.elems, 36, '命令表有 36 项（1.37.0 加了 checkpoint）';
 is @names.unique.elems, @names.elems, '命令表里没有重名（重名会让后一项永远不可达）';
 
 my Str @want = <history perf tb debug gprof gdebug rxdebug errors log audit hint plugin describe who whos forget rerun
-                recall source run paste store snapshot cells alias unalias config features enable disable
+                recall source run paste store snapshot cells checkpoint alias unalias config features enable disable
                 hook explore py seek sync>;
 is @names.join(' '), @want.join(' '), '表项的名字与顺序与旧 if 链完全一致（行为不变的前提）';
 
@@ -131,6 +131,7 @@ my %fresh = (
     store    => 'store -l',
     snapshot => 'snapshot',
     cells    => 'cells',
+    checkpoint => 'checkpoint --help',
     alias    => 'alias',
     unalias  => 'unalias nosuch',
     config   => 'config',
@@ -150,6 +151,7 @@ my %op-for = (
     errors => 'errors', log => 'log', audit => 'audit', hint => 'hint', plugin => 'plugin',
     describe => 'describe', who => 'who', whos => 'who', forget => 'forget', rerun => 'rerun', recall => 'recall',
     source => 'source', run => 'run', paste => 'paste', store => 'store', snapshot => 'snapshot', cells => 'cells',
+    checkpoint => 'checkpoint',
     alias => 'alias', unalias => 'unalias', config => 'config',
     features => 'features', enable => 'enable', disable => 'disable',
     hook => 'hook', explore => 'explore',

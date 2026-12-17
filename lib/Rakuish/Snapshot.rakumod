@@ -148,6 +148,25 @@ our sub thaw(Str $type, $data) {
 #     仍兼容读 v1 / v2（v2 的 `data` 是字符串，restore 时按 Str 分支解析）。
 our sub snapshot-version(--> Int) { 3 }
 
+# 1.37.0 / P0：把快照契约显式化（schema 标识 + 类型白名单 + 丢失规则）。
+# 这是“可重放会话子集”，不是 Rakudo 运行时堆镜像：声明源码重放，纯值按
+# 白名单解码（绝不 EVAL 快照文本），外部资源/闭包/自定义对象走 freeze/thaw
+# 或显式报告为 lost（恢复成 Any）。
+our sub schema-id(--> Str) { 'rakuish-snapshot/3' }
+
+our sub contract(--> Hash) {
+    %(
+        schema         => schema-id(),
+        version        => snapshot-version(),
+        'decls-policy' => '顶层声明源码重放（my/our/sub/class/use）',
+        'value-policy' => '白名单解码构造，不 EVAL 快照文本',
+        'value-types'  => <Nil Bool Int Num Rat Str DateTime Date IO::Path Version Array List Hash>.List,
+        'freeze-thaw'  => 'register(type, freeze => ..., thaw => ...)；临时未注册的进 pending，rc 后可 thaw-pending',
+        degraded       => '未注册自定义对象 / 闭包 / 资源句柄 / 超限值 → 恢复为 Any 并记入 lost-reasons',
+        'side-effects' => '恢复只重放声明与纯值；不自动重放用户格（避免重复副作用）；rc 由前端重新执行',
+    );
+}
+
 # 增量日志多久折叠回底稿一次。数字越小文件越干净、每格写盘越频繁；
 # 0 / 非法值回落到默认（与其它上限同一条「写错不能变成关掉保护」）。
 our constant DEFAULT-COMPACT-EVERY = 64;
@@ -456,6 +475,7 @@ our sub capture(%state, @decls,
     }
     %(
         'snapshot-version' => snapshot-version(),
+        schema             => schema-id(),
         'rakuish'          => $rakuish,
         session            => $session,
         cwd                => $cwd,

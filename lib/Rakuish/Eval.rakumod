@@ -57,6 +57,18 @@ class Client is export {
     # `ename/evalue/traceback` 三个 Jupyter 专用字段。
     has %.last-error-info is rw;
     has $.proc is rw;
+    # 1.37.0 / 常驻后端模式：true 时 start() 向 broker 申请租约（loopback TCP），
+    # 而不是本地 spawn Eval::Server；失败自动回退本地 spawn。
+    has Bool $.backend = False;
+    has Str $.backend-host = '127.0.0.1';
+    has Int $.backend-port = 0;
+    has Str $.backend-token = '';
+    # 请求粘性重连的 session id（空 = 新租约）；实际租约 id 见 $.lease-id。
+    has Str $.backend-session = '';
+    has Str $.lease-id is rw = '';
+    has $!sock;      # 上行（客户端 → broker），只写
+    has $!down;      # 下行（broker → 客户端），只读
+    has Bool $!backend-mode = False;
     has Channel $!ch;
     has Bool $.alive is rw = False;
     has Str  $.cwd is rw = '';
@@ -123,11 +135,71 @@ class Client is export {
     method job(--> Any) { $!job-active ?? $!job !! Nil }
     method job-active(--> Bool) { $!job-active }
 
-    method start(Bool :$restore = False --> Nil) {
-        $!ready = False;
-        self!arm-signal;
-        ++$!generation;
-        my Int $gen = $!generation;
+    # 1.37.0：向常驻后端 broker 申请租约。成功返回 True，socket/channel 已挂好；
+    # 失败返回 False（由 start() 回退本地引擎）。
+    method !start-backend(Int $gen --> Bool) {
+        my Bool $ok = False;
+        my $sock;
+        my $down;
+        try {
+            my @cs = |('a'..'z'), |(0..9);
+            my Str $stream-id = 'st-' ~ (^16).map({ @cs[(rand * @cs.elems).floor] }).join;
+            # 下行连接只读（broker → 客户端），先登记 stream。
+            $down = IO::Socket::INET.new(:host($!backend-host), :port($!backend-port));
+            $down.print(to-json(%(op => 'stream', token => $!backend-token,
+                id => $stream-id), :!pretty) ~ "\n");
+            # 上行连接只写（客户端 → broker），申请租约；ready 从下行来。
+            $sock = IO::Socket::INET.new(:host($!backend-host), :port($!backend-port));
+            my %req = op => 'lease', token => $!backend-token, cwd => $*CWD.Str,
+                stream => $stream-id;
+            %req<session> = $!backend-session if $!backend-session.chars;
+            $sock.print(to-json(%req, :!pretty) ~ "\n");
+            my $ch = Channel.new;
+            $!sock = $sock;
+            $!down = $down;
+            $!ch = $ch;
+            $!proc = Nil;
+            $!alive = True;
+            $!backend-mode = True;
+            $!lease-id = '';
+            my $d = $down;
+            Thread.start({
+                loop {
+                    my $line;
+                    my Bool $got = False;
+                    try {
+                        $line = $d.get;
+                        $got = True;
+                        CATCH { default { $got = False } }
+                    }
+                    last unless $got && $line.defined;
+                    try { $ch.send($line) };
+                }
+                $!alive = False if $gen == $!generation;
+                try { $ch.close };
+            });
+            $ok = True;
+        }
+        CATCH {
+            default {
+                my $err = $_;
+                if (%*ENV<RAKUISH_BACKEND_DEBUG> // '').chars {
+                    try { $*ERR.say('backend connect failed: ' ~ $err.message); $*ERR.flush };
+                }
+                try { $sock.close } if $sock.defined;
+                try { $down.close } if $down.defined;
+                $!alive = False;
+                $!backend-mode = False;
+                $!sock = Nil;
+                $!down = Nil;
+            }
+        }
+        $ok;
+    }
+
+    method !start-local(Int $gen --> Nil) {
+        $!backend-mode = False;
+        $!proc = Nil;
         my @cmd = ($!raku,);
         @cmd.push("-I{$!lib.absolute}") if $!lib.defined && $!lib.d;
         @cmd.push('-e', 'use Rakuish::Eval::Server; serve-engine()');
@@ -159,11 +231,6 @@ class Client is export {
         # scheduled on thread N"（0.83 开发中实测），tap 的 on-error 把它接住。
         # 旧进程退出不能把新进程标成 dead，所以要比对象身份。
         my &on-end = -> $p {
-            # 旧进程退出不能把新进程标成 dead —— 判据是**代际**，不是对象。
-            # 0.113.0 实测发现原来那行 `$!proc =:= $proc` 从 0.83 起就没生效：
-            # `=:=` 是「容器同一性」，两个变量各装一份引用永远为 False，
-            # 于是 `alive` 从来不会因为进程退出而翻假（崩溃全靠异常兜住）。
-            # 看门狗要读 `alive` 判空闲期死亡，这行必须真的对。
             $!alive = False if $gen == $!generation;
             try { $ch.close };
             Nil
@@ -171,8 +238,31 @@ class Client is export {
         # `then` 的回调无论 Promise 成败都会跑；回调自己不抛，
         # 新 Promise 就是 kept —— 于是「进程非零退出」不会被报成未处理异常。
         $done.then(&on-end);
+        Nil;
+    }
 
-        my %ready = self!receive;   # 启动就崩的话这里抛 Dead
+    method start(Bool :$restore = False --> Nil) {
+        $!ready = False;
+        self!arm-signal;
+        ++$!generation;
+        my Int $gen = $!generation;
+        my %ready;
+        my Bool $via-backend = False;
+        if $!backend && $!backend-port > 0 {
+            $via-backend = self!start-backend($gen);
+        }
+        if $via-backend {
+            %ready = self!receive;   # 启动就崩的话这里抛 Dead
+            if (%ready<event> // '') ne 'ready' {
+                # 例如 token 失效 / 会话冲突：清理后端连接并回退本地引擎。
+                self!shutdown;
+                $via-backend = False;
+            }
+        }
+        unless $via-backend {
+            self!start-local($gen);
+            %ready = self!receive;   # 启动就崩的话这里抛 Dead
+        }
         if (%ready<event> // '') ne 'ready' {
             self!shutdown;
             X::Rakuish::Eval::Dead.new(
@@ -191,6 +281,7 @@ class Client is export {
         $!index   = (%ready<index> // 0).Int;
         $!startup-out = (%ready<out> // '').Str;
         $!startup-err = (%ready<err> // '').Str;
+        $!lease-id = (%ready<backend-session> // '').Str;
         $!ready = True;
 
         # 恢复显式发起：只有崩溃重启的路径才要它。
@@ -361,6 +452,19 @@ class Client is export {
             try { Rakuish::Sys::WinJob::terminate($!job) };
             self!leave-job;
         }
+        if $!backend-mode {
+            if $!sock.defined {
+                try { $!sock.print(to-json(%(backend-control => 'release'), :!pretty) ~ "\n") };
+                try { $!sock.close };
+            }
+            # 下行由 broker 在收到 release/EOF 后关闭，读线程自然退出；
+            # 不在这里跨线程 close（会打断阻塞读并脏线程）。
+            $!sock = Nil;
+            $!down = Nil;
+            $!backend-mode = False;
+            $!alive = False;
+            return;
+        }
         try { $force ?? $!proc.kill(SIGKILL) !! $!proc.kill } if $!proc.defined;
         Nil;
     }
@@ -410,10 +514,21 @@ class Client is export {
             $!boot = Nil;
             $!boot-error = Nil;
         }
+        if $!backend-mode && $!sock.defined {
+            try { $!sock.print(to-json(%(backend-control => 'release'), :!pretty) ~ "\n") };
+            try { $!sock.close };
+            $!sock = Nil;
+            $!down = Nil;
+            $!backend-mode = False;
+        }
         if $!proc.defined {
             try { $!proc.close-stdin };
         }
-        self!kill-tree;
+        try { $!proc.kill } if $!proc.defined;
+        if $!job-active {
+            try { Rakuish::Sys::WinJob::terminate($!job) };
+            self!leave-job;
+        }
         try { $!ch.close } if $!ch.defined;
         Nil
     }
@@ -442,6 +557,19 @@ class Client is export {
     }
 
     method !send(%frame --> Nil) {
+        if $!backend-mode {
+            {
+                CATCH {
+                    default {
+                        $!alive = False;
+                        X::Rakuish::Eval::Dead.new(
+                            detail => '无法写入后端引擎（' ~ .message ~ '）').throw;
+                    }
+                }
+                $!sock.print(to-json(%frame, :!pretty) ~ "\n") if $!sock.defined;
+            }
+            return Nil;
+        }
         {
             CATCH {
                 default {
@@ -784,6 +912,22 @@ class Client is export {
     method history(--> List) {
         my %h = self.request(%( cmd => 'history' ));
         (%h<items> // []).List;
+    }
+
+    # 1.37.0：粘性断开（不释放 worker）。后端模式下关闭连接但让 broker 在
+    # TTL 内保留引擎；之后用同一个 :backend-session 重新 start() 可接回原会话。
+    method detach(--> Nil) {
+        $!alive = False;
+        $!ready = False;
+        if $!sock.defined {
+            try { $!sock.close };
+            $!sock = Nil;
+        }
+        # 只关上行；broker 见 EOF 后会关闭下行让读线程退出。
+        $!down = Nil;
+        $!backend-mode = False;
+        try { $!ch.close } if $!ch.defined;
+        Nil;
     }
 
     method shutdown(--> Nil) { self!shutdown }

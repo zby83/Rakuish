@@ -1,10 +1,10 @@
-# ADR 决策索引（1.36.0）
+# ADR 决策索引（1.37.0）
 
-> **本文件是仓库内 92 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
+> **本文件是仓库内 93 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
 > 逐条理由看各 ADR 原文。资料库另有一篇《Rakuish 0.80.0 状态与决策索引》，
 > 它是外部分析文档，**不作为仓库真值源**。
 >
-> 更新：2026-12-17 · 版本：1.36.0 · 条目数：92
+> 更新：2026-12-18 · 版本：1.37.0 · 条目数：93
 
 ## 1. 决策总表
 
@@ -104,6 +104,7 @@
 | [0090](ADR-0090-search-backend-role.md) | 搜索后端角色化 + `rak` 模块后端 | 1.25.0 | 已实施 | 把「rg / 内置二选一」改成 `role Rakuish::Search::Backend`（`name` / `available` / `supports` / `search`），门面 `search()` 只做选择与回落；三个实现 `Search::Builtin`（现有 `find-text` / `find-files`）、`Search::Ripgrep`（`rg-find`，只认内容搜索）、`Search::Rak`（zef:lizmat 的 `rak` 模块，纯 Raku）。后端模块一律运行时 `require`，门面不 `use`，装没装 rg / rak 都不影响加载。`rak` 后端不得编译期 `use rak`（会成为安装期硬依赖），用一次性 `EVAL 'use rak; …'` 取子程序并缓存；`:accept` 复用内置的文件 / 路径过滤规则，`:is-text` 跳二进制，`PairMatched` 的「行号 => 文本」直接映射 `path:line:text`；只承担内容搜索，纯文件名查询回落内置；无超时、hyper 下顺序不保证。`auto` 链改为 `rg > rak > builtin`，显式引擎失败静默回落。provides 90 → 94，`t/119` 165 → 203 条。 |
 | [0091](ADR-0091-term-primitives.md) | 两个终端小窗共用基元 | 1.25.1 | 已实施 | `seek` 小窗（`Search::Panel`）与 Debug TUI（`Debug::Frontend::Tui`）原先各写一份宽字符区间、备用屏序列与读行逻辑，收进 `Rakuish::Term::Width`（`char-width` / `clip-width`）与 `Rakuish::Term::Screen`（`screen-enter` / `screen-leave` / `at` / `erase-line` / `erase-down` / `read-line`）。只共享基元，不合并窗口类：Anolis 仍是 Tui 的可选依赖、Panel 保持零依赖，四栏网格 vs 单列表、`%view` vs 查询这两组模型各自保留。`Data::Table` / `REPL::Keymap` 的私有 `char-width` 本次不动。provides 94 → 96，新增 `t/121` 25 条；`t/119` / `t/112` 行为不变。 |
 | [0092](ADR-0092-mcp-entry.md) | MCP 接入口：本地可信 stdio 服务器 | 1.30.0 | 已实施 | ADR-0019 §5 恢复路径的窄化重开：`rakuish mcp`（JSON-RPC 2.0 / 协议 2025-06-18），调用方 = 本机用户自己启动的 MCP 客户端，与 REPL / `-e` 同一信任域，不做沙箱 / 白名单 / token；求值走 `Kernel.execute`，审计 origin=`x-mcp` 分账。7 工具（eval / repl / inspect / info / history / capabilities / snapshot）。与引擎协议不复用：独立进程、Session 直接构造。Windows 实测坑钉进 t/120：print 出 CRLF → emit 走 write(Blob)；`[ %(… ) ]` 摊成 Pair → content 必须 push 组装；帧顶层恰三键。 |
+| [0093](ADR-0093-resident-backend-engine-pool.md) | 常驻后端引擎池 + 快照契约显式化 | 1.37.0 | 已实施 | 引擎池 = warm engine lease pool（一次性独占租约，不复用旧会话状态）：broker（`rakuish backend serve`）维护预热 headless `Eval::Server`，客户端 ⇄ broker 用 loopback TCP 上下行双连接、broker 只转发协议帧；`--backend` / `RAKUISH_BACKEND=1` 时交互 REPL / notebook 走池，默认仍本地引擎。粘性会话带 `backend-session`，TTL 内重连零重放；显式释放/超时销毁补货；有界 `--pool` / `--session-ttl` / `--max-sticky`。快照契约显式化：`schema-id=rakuish-snapshot/3`、`contract()` 白名单、恢复回执 `lost-reasons`；新增 `checkpoint [--script]` 立即折叠 + 可重放脚本导出。`t/130-backend.t` / `t/131-snapshot-contract.t`，命令表 35 → 36。 |
 
 ## 2. 决策演变链
 

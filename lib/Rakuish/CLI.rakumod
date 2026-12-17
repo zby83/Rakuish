@@ -85,7 +85,7 @@ sub arm-linger-guard(--> Nil) {
     Nil
 }
 
-my constant FALLBACK_VERSION = '1.36.0';   # 与 META6.json 同步（t/51 守护）
+my constant FALLBACK_VERSION = '1.37.0';   # 与 META6.json 同步（t/51 守护）
 
 # 0.80.0：**默认开启**的统一审计。落盘路径按
 #   RAKUISH_AUDIT 环境变量 → $*HOME/.rakuish/audit.jsonl → 纯内存（都不可用时）
@@ -168,6 +168,9 @@ sub help-text(--> Str) {
       rakuish foo.raku [args...]    同上（run / -r 可省略）
       rakuish doc [主题]            命令行手册：DSL API / 命令 / 模块 / 类型
                                     （rakuish doc dsl | rakuish doc <名字> | rakuish doc --help）
+      rakuish --backend             使用常驻后端引擎池（= RAKUISH_BACKEND=1；首次自动拉起 daemon）
+      rakuish backend serve [--pool=2] [--session-ttl=300] [--max-sticky=16]
+                                    手动启动/管理常驻后端 broker（loopback TCP 租约池）
       rakuish --features            列出功能包与开关状态
       rakuish --enable=a,b          启动时启用功能包（可重复；REPL 里也能 enable a）
       rakuish --disable=c           启动时禁用功能包（REPL 里也能 disable c）
@@ -407,6 +410,16 @@ our sub run(--> Nil) {
             @a = @*ARGS.List;
         }
     }
+    # 1.37.0：`--backend` 开关（可放在最前）。开启后交互 REPL / notebook 的引擎
+    # 走常驻后端引擎池；等价于 RAKUISH_BACKEND=1。
+    while @a.elems && @a[0] eq '--backend' {
+        @a.shift;
+        %*ENV<RAKUISH_BACKEND> = '1';
+    }
+    while @a.elems && @a[0] eq '--no-backend' {
+        @a.shift;
+        %*ENV<RAKUISH_BACKEND> = '';
+    }
 
     if @a.elems {
         given @a[0] {
@@ -482,6 +495,11 @@ our sub run(--> Nil) {
                 require Rakuish::Doc;
                 exit(Rakuish::Doc::run-doc(@a.skip(1).List));
             }
+            when 'backend' {
+                # 1.37.0：常驻后端引擎池 broker。
+                require Rakuish::Backend;
+                exit(Rakuish::Backend::run-server(@a.skip(1).List));
+            }
             default {
                 if @a[0].starts-with('-') {
                     $*ERR.say: "rakuish: 未知选项 {@a[0]}（用 --help 查看用法）";
@@ -531,8 +549,13 @@ our sub run(--> Nil) {
         my Bool $from-store = (%*ENV<RAKULIB> // '').contains('inst#')
             && ($root.add('build.json').e || $root.add('.files.json').e);
         my %client-lib = $from-store ?? %() !! (lib => $root.add('lib'));
+        my %backend-args = %();
+        if (%*ENV<RAKUISH_BACKEND> // '').Str.chars {
+            require Rakuish::Backend;
+            %backend-args = Rakuish::Backend::client-args();
+        }
         $engine = ::("Rakuish")::Eval::Client.new(
-            |%client-lib,
+            |%client-lib, |%backend-args,
             # `! --tty` 必须由持有终端的父进程执行：引擎的 stdio 是协议管道。
             :tty-exec(-> Str $exe, @argv {
                 my $res;

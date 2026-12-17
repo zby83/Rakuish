@@ -18,7 +18,7 @@ sub entry-version(Str $fallback --> Str) {
     $fallback;
 }
 
-our sub main(@args, Str :$fallback-version = '1.36.0' --> Any) is export {
+our sub main(@args, Str :$fallback-version = '1.37.0' --> Any) is export {
     # `--version` 只读 META6.json，不必加载 CLI（0.106.1：1.2s → ~0.3s）。
     if @args.elems && (@args[0] eq '--version' || @args[0] eq '-V') {
         say 'rakuish ' ~ entry-version($fallback-version);
@@ -44,6 +44,13 @@ our sub main(@args, Str :$fallback-version = '1.36.0' --> Any) is export {
     if @args.elems && @args[0] eq 'doc' {
         require Rakuish::Doc;
         return Rakuish::Doc::run-doc(@args.skip(1).List);
+    }
+
+    # 1.37.0：常驻后端引擎池。`rakuish backend serve ...` 起 broker；
+    # 客户端用 `rakuish --backend` / RAKUISH_BACKEND=1 走池。
+    if @args.elems && @args[0] eq 'backend' {
+        require Rakuish::Backend;
+        return Rakuish::Backend::run-server(@args.skip(1).List);
     }
 
     # 1.3.0：脚本模式在 require CLI **之前**分流。普通脚本不需要 Session /

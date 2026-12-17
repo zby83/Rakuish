@@ -45,7 +45,7 @@ use Rakuish::Incomplete;
 use JSON::Fast;
 
 # 与 META6.json 同步（t/51 守护）；只用于 kernel_info 的自我介绍。
-my constant KERNEL-VERSION = '1.36.0';
+my constant KERNEL-VERSION = '1.37.0';
 
 # ── 一条请求 → 一条响应（纯映射，可单测）──────────────────────────
 class Frontend is export {
@@ -280,9 +280,14 @@ our sub serve(
         Nil
     };
 
+    my %backend-args = %();
+    if (%*ENV<RAKUISH_BACKEND> // '').Str.chars {
+        require Rakuish::Backend;
+        %backend-args = Rakuish::Backend::client-args();
+    }
     my $engine = $lib.defined
-        ?? Rakuish::Eval::Client.new(:lib($lib))
-        !! Rakuish::Eval::Client.new();
+        ?? Rakuish::Eval::Client.new(:lib($lib), |%backend-args)
+        !! Rakuish::Eval::Client.new(|%backend-args);
 
     # 0.132.0 / §4.9j：stdin 通道。引擎的 stdin 是协议管道，prompt 读不到
     # 用户键盘 —— 发 input_request 给 Jupyter，然后阻塞在 Channel 上等

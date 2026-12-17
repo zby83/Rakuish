@@ -21,7 +21,7 @@ Raku 源码直接求值，`!` 直接起进程——同一用户能做的事，Ra
 > CSV 方言 / describe / 补全增强见 [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md)，
 > 交互式子进程 TTY 直通见 [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)，
 > 输入中断与 SQL 补全形态见 [`docs/ADR-0008-input-interrupt-sql-forms.md`](docs/ADR-0008-input-interrupt-sql-forms.md)，
-> 92 份 ADR 的决策索引见 [`docs/ADR-INDEX.md`](docs/ADR-INDEX.md)，
+> 93 份 ADR 的决策索引见 [`docs/ADR-INDEX.md`](docs/ADR-INDEX.md)，
 全权限 shell 后的策略收敛见 [`docs/ADR-0020-policy-slim.md`](docs/ADR-0020-policy-slim.md)，
 求值引擎子进程见 [`docs/ADR-0021-eval-worker.md`](docs/ADR-0021-eval-worker.md)，
 会话快照见 [`docs/ADR-0022-session-snapshot.md`](docs/ADR-0022-session-snapshot.md)，
@@ -49,7 +49,7 @@ TTY 后台作业 API 见 [`docs/ADR-0031-job-control-api.md`](docs/ADR-0031-job-
 英文入口见 [`README.en.md`](README.en.md)（安装、快速开始、核心 API、MANUAL 英文目录）；
 逐版本的新增 / 变更 / 修复见 [`CHANGELOG.md`](CHANGELOG.md)。
 
-当前版本：**`1.36.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`1.37.0`**（以 `META6.json` 为准，`api = 3`）。
 本地复核：`bash tools/ci.sh`（套件 + 真终端两层，报告 `tmp/ci-report.txt`）；
 云端 CI 自动触发未启用，见 [`docs/CI.md`](docs/CI.md)。
 
@@ -536,6 +536,27 @@ REPL / `-e` / 脚本的 `root` 默认是文件系统根（Windows 为当前盘�
 
 **语句格不重放**：`write(...)` / `! rm` 这类副作用不会因为恢复再执行一次
 （恢复一次就多删一次文件，比丢状态更糟）。
+
+快照契约（1.37）显式化为 `rakuish-snapshot/3`：`snapshot` 命令显示 schema、可恢复类型白名单与不恢复项；恢复回执带 `lost-reasons` 逐变量说明原因。想主动保存一个可控检查点：
+
+```text
+checkpoint                        立即折叠写入快照（不等阈值/退出）
+checkpoint --script session.raku  同时导出可重放脚本（只含输入；rakuish session.raku 可重跑）
+```
+
+#### 常驻后端引擎池（1.37，opt-in）
+
+```bash
+rakuish backend serve --pool=2 --session-ttl=300   # 手动起 broker（loopback TCP，默认 127.0.0.1 随机端口）
+rakuish --backend                                   # 交互 REPL 走池；首次自动拉起后台 daemon
+RAKUISH_BACKEND=1 rakuish                           # 同上（notebook 客户端也识别）
+RAKUISH_BACKEND_SESSION=<id> rakuish --backend      # 带 session id 重连 TTL 内保留的原引擎
+```
+
+- 每个租约独占一个预热好的 headless `Eval::Server`；结束/崩溃即销毁补货，**不复用旧会话状态**，天然支持并发独立会话。
+- broker 只按行转发协议帧，不解析 eval；客户端 ⇄ broker 是上下行双 loopback 连接，ready 帧带 `backend-session`。
+- 断开默认保留粘性引擎直到 `--session-ttl`（上限 `--max-sticky`）；`exit`/`shutdown` 显式释放。`RAKUISH_BACKEND=0` 或 `--no-backend` 强制本地引擎；后端不可用时自动回退本地。
+- 默认（不开启）语义不变：本地起引擎。MCP 目前仍是进程内 Session，不在此模式内。
 
 单值上限：`RAKUISH_SNAPSHOT_MAX` 指定字符数（默认 `1000000`）；
 `0` / `off` / `none` / `unlimited` 表示不限制。写错值（负数、非数字）

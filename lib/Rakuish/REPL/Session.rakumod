@@ -472,6 +472,27 @@ submethod TWEAK() {
     startup-mark('session.bind');
 }
 
+# 1.36.x：常驻后端池租约交接时把已预热 Session 的 cwd 切到客户端目录。
+# 引擎池进程启动在 broker 的 cwd，客户端可能从任意目录连入；这里同步
+# 进程 cwd、会话 Sys.cwd 与默认快照路径（不改配置/历史/变量）。
+method rebase-cwd(Str $cwd --> Nil) {
+    my Str $abs = $cwd.IO.absolute.Str;
+    my $d = IO::Path.new($abs);
+    return unless $d.d;
+    try { chdir($abs) };
+    if $!sys.defined {
+        try { $!sys.cd($d) };
+    }
+    if $.snapshot-on && !(%*ENV<RAKUISH_SNAPSHOT> // '').Str.chars {
+        my $home = try { $*HOME };
+        if $home.defined {
+            my Str $key = Rakuish::Audit::fingerprint($.sys.cwd.Str).substr(0, 12);
+            $.snapshot-path = $home.add('.rakuish').add("session-{$key}.json").Str;
+        }
+    }
+    Nil;
+}
+
 # ── 配置 / alias / 选项 / hook 见
 #    lib/Rakuish/REPL/Session/Config.rakumod（0.146.0 / ADR-0060）────────
 # 那一组方法的 `!` 私有方法在这里照样可调用（role 已组合进本类），
@@ -1218,6 +1239,7 @@ my constant SESSION-COMMANDS = (
     %( name => 'store', mode => 'argv', arg => 'trim', m => 'cmd-store' ),
     %( name => 'snapshot', mode => 'exact', arg => 'none', m => 'cmd-snapshot' ),
     %( name => 'cells', mode => 'argv', arg => 'raw', m => 'cmd-cells' ),
+    %( name => 'checkpoint', mode => 'argv', arg => 'raw', m => 'cmd-checkpoint' ),
     %( name => 'alias', mode => 'argv', arg => 'raw', m => 'cmd-alias' ),
     %( name => 'unalias', mode => 'only-argv', arg => 'raw', m => 'cmd-unalias' ),
     %( name => 'config', mode => 'argv', arg => 'raw', m => 'cmd-config' ),

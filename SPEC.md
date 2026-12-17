@@ -1,8 +1,10 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.36.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.37.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
-> 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关、没有 daemon。
+> 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关。默认仍无 daemon；
+> 1.37.0 的显式 `backend` 常驻模式（`--backend` / `RAKUISH_BACKEND=1` / `rakuish backend serve`）
+> 是可选的引擎池，不改变默认本地启动语义。
 > 测试用例的标注必须能在这里找到对应条款（编号 `V-xxx`）。
 > 使用说明见 [`docs/MANUAL.md`](docs/MANUAL.md)。
 >
@@ -5868,3 +5870,42 @@ try-op / timed / help / recent`。
   五处口径一致、HTML/Markdown/JSON 包装与终端降级、`display()` 不产生 Out[n]
   且不改 `_`、notebook 一格多条 display 与 execute_result 分离。
 - 每个条款有对应断言；正向（必须含 Y）与反向（不得含 X）成对出现。
+
+## 3.133 常驻后端引擎池与快照契约（V-426…V-430 / 1.37.0 / ADR-0093）
+
+**V-426（后端开关与租约模型）**：`rakuish --backend` / `RAKUISH_BACKEND=1`（或
+`--no-backend` / `RAKUISH_BACKEND=0` 关闭）开启常驻后端引擎池；默认不开启，
+本地起引擎语义不变。`rakuish backend serve [--pool=N] [--session-ttl=S]
+[--max-sticky=K] [--token=...] [--runtime=...]` 启动 loopback TCP broker，预热
+N 个 headless `Eval::Server`（`serve-engine(:pool)`，先报 `pool-ready`，收到
+`lease-start(cwd)` 后 rebase-cwd/hook/ready）。每个租约独占一个**全新** worker；
+结束、崩溃或超时后销毁并补货，**绝不 reset 复用旧会话状态**。池空时可按客户端
+现起 worker（不阻塞已有租约）。后端不可用或 token/会话冲突时客户端回退本地引擎。
+
+**V-427（后端传输与会话粘性）**：客户端 ⇄ broker 用两条 loopback TCP 连接
+（上行客户端→broker 只写，下行 broker→客户端只读）；broker ⇄ worker 沿用
+stdin/stdout JSON 行协议，broker 只按行转发，不解析 eval。ready 帧携带
+`backend-session`（新租约新 id）。客户端断开后 broker 在 `--session-ttl` 内保留
+空闲 worker（上限 `--max-sticky`）；带 `RAKUISH_BACKEND_SESSION=<id>` 或
+`Client.new(:backend-session)` 重连可接回原引擎，零重放。`Eval::Client.detach`
+粘性断开；`shutdown` 发 `backend-control: release` 显式销毁租约（之后同 id 重连
+得到新租约）。默认不开启时 `Eval::Client` 不连接后端。
+
+**V-428（快照 schema 与契约）**：`Rakuish::Snapshot::schema-id` 恒为
+`rakuish-snapshot/3`；`contract()` 返回 schema、版本、声明重放策略、纯值白名单
+（Nil/Bool/Int/Num/Rat/Str/DateTime/Date/IO::Path/Version/Array/List/Hash）、
+freeze/thaw 说明、降级规则（Any）与副作用策略（不自动重放用户格）。capture 的
+底稿带 `schema` 字段，`snapshot-version` 仍为 3；恢复仍只按白名单解码，不 EVAL。
+
+**V-429（快照丢失原因）**：`restore-snapshot` 回执保留 `decls` / `vars` /
+`failed` / `saved-at`，新增 `lost-reasons`（Hash：变量名 → 可读原因）与 `schema`。
+闭包 / 资源 / 超限 / 未注册 thaw / 旧 `.raku` 文本等均须给出原因；
+`thaw-pending` 成功救回的变量从 `failed` 与 `lost-reasons` 一并移除。`snapshot`
+命令输出 schema、可恢复类型摘要与不恢复项。
+
+**V-430（检查点命令）**：会话命令 `checkpoint [--script <文件>] [--json]` 立即把
+当前声明与纯值折叠写入快照（不等增量阈值或退出），回执包含 schema、声明数、
+变量数、未保存数与 `skipped` 提示；`--script` 同时导出可重放脚本（复用
+`cells --text`：只含输入、每格补分号、保留失败格、带 `no worries`）。快照关闭
+时返回失败并说明原因。`--json` 输出可机读回执。
+
