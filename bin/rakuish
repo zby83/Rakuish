@@ -7,6 +7,7 @@
 #   raku bin/rakuish run foo.raku [args]  跑 Raku 脚本（预加载 DSL）
 #   raku bin/rakuish -r foo.raku [args]   同上（-r 是 run 的别名）
 #   raku bin/rakuish foo.raku [args]   同上（run / -r 可省略）
+#   raku bin/rakuish doc [主题]        命令行手册（DSL / 命令 / 模块 / 类型）
 #   raku bin/rakuish --help | --version
 #
 # 0.106.1：入口只做两件事 —— 加 lib 路径、调 Rakuish::CLI.run()。
@@ -41,6 +42,13 @@ if @*ARGS.elems && @*ARGS[0] eq '--features' {
 if @*ARGS.elems && @*ARGS[0] eq 'mcp' {
     require Rakuish::MCP;
     exit(Rakuish::MCP::serve());
+}
+
+# 1.36.0：`rakuish doc [主题]` 命令行手册（perldoc 风格）——在脚本分流之前拦截，
+# 否则 `doc` 会被当成一个名为 doc 的脚本路径。只加载 Rakuish::Doc。
+if @*ARGS.elems && @*ARGS[0] eq 'doc' {
+    require Rakuish::Doc;
+    exit(Rakuish::Doc::run-doc(@*ARGS.skip(1).List));
 }
 
 # 1.3.0：脚本模式在 require CLI **之前**分流。普通脚本不需要 Session /

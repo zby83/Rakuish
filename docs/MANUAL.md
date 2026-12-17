@@ -31,6 +31,7 @@
 12. [错误、限制与安全边界](#12-错误限制与安全边界)
 13. [故障排查](#13-故障排查)
 14. [API 速查](#14-api-速查)
+15. [DSL API 完整参考](#15-dsl-api-完整参考)
 
 ---
 
@@ -1563,9 +1564,17 @@ for ls('.', :recursive).grep(*.extension eq 'rakumod') -> $f {
 
 ### DSL 导出
 
-`ls / ls-table / read / cat / write / append / stat / rm / cp / mv / mkdir /
-glob / exec / cmd / cmd-result / cd / pwd / cwd / resolve / env / get-env /
-set-env / unset-env / echo / try-op / timed / peach / help / recent`
+`Rakuish::DSL` 共导出 **57** 个名字（50 个 sub + 7 个显示包装类）。
+完整签名、参数、返回与示例见 §15「DSL API 完整参考」；命令行也可查同一份目录：
+
+```bash
+rakuish doc dsl        # 按分类列出全部导出
+rakuish doc seek       # 单个函数/类的完整说明
+rakuish doc cmd read   # 同名 Shell 命令用法
+```
+
+分类速览：会话与内省（4）、文件与目录（15）、进程与作业（9）、
+会话状态与工具（10）、数据、SQL 与图表（8）、并行、计时与显示（11）。
 
 ### 事务 / 并行
 
@@ -2605,6 +2614,9 @@ stderr 会原样转发到终端，不会吞掉。
 
 ## 14. API 速查
 
+本节按子系统列常用入口；**DSL 全部 57 个导出名的完整签名见 §15**，
+或命令行 `rakuish doc dsl` / `rakuish doc <名字>`。
+
 ```raku
 # Sys
 $sys.read / write / append / ls / stat / rm / cp / mv / mkdir / glob
@@ -2665,5 +2677,1712 @@ Stream: where/select/drop/map/add-column/limit/skip（惰性）
 bg-exec(程序, 参数) → Result.value<job> / bg-jobs() → Table
 fg(job id) / bg(job id)   # 带回前台 / 后台继续（Ctrl-Z 停住时 fg 归还前台）
 ```
+
+<!-- DSL-API:BEGIN -->
+## 15. DSL API 完整参考
+
+本节与 `lib/Rakuish/Doc.rakumod` 的文档目录同源，覆盖 `Rakuish::DSL` 的**全部 57 个导出名**（50 个 sub + 7 个显示包装类）。命令行也可以查同一份目录：
+
+```bash
+rakuish doc dsl            # 全部导出按分类列总览
+rakuish doc dsl 文件       # 按分类/名字子串过滤总览
+rakuish doc seek           # 单个函数/类的签名、参数、返回、示例
+rakuish doc cmd read       # 同名 Shell 命令的用法
+```
+
+### 15.1 分类索引
+
+| 分类 | 导出 |
+|---|---|
+| 会话与内省 | `bind-session`、`session`、`commands`、`help` |
+| 文件与目录 | `ls`、`ls-table`、`read`、`cat`、`write`、`append`、`with-lock`、`stat`、`rm`、`cp`、`mv`、`mkdir`、`glob`、`seek`、`recent` |
+| 进程与作业 | `exec`、`tty-exec`、`pty-exec`、`bg-exec`、`fg`、`bg`、`bg-jobs`、`cmd-result`、`cmd` |
+| 会话状态与工具 | `cd`、`pwd`、`cwd`、`resolve`、`env`、`get-env`、`set-env`、`unset-env`、`try-op`、`echo` |
+| 数据、SQL 与图表 | `open-data`、`save-data`、`to-table`、`stream`、`sql`、`describe`、`chart`、`open-db` |
+| 并行、计时与显示 | `peach`、`timed`、`bench`、`display`、`HTML`、`Markdown`、`JSON`、`SVG`、`PNG`、`Latex`、`JS` |
+
+### 会话与内省
+
+#### `bind-session`
+
+```raku
+bind-session(Rakuish::Sys $s --> Rakuish::Sys)
+```
+
+绑定模块级后备会话 Sys；返回传入的 $s。
+
+**参数 / 选项**
+
+- $s — 要绑定的 Rakuish::Sys 实例。
+
+**返回**
+
+- Rakuish::Sys（原样返回传入的会话对象）。
+
+**说明 / 边界**
+
+- REPL 求值时优先使用动态变量 $*RAKUISH-SYS，会盖过这里的绑定；bind-session 主要给裸脚本 / 嵌入式宿主兜底。
+- 脚本未显式绑定时，首次调用 session() 会自动建一个以当前目录为 cwd/root 的默认 Sys。
+
+**示例**
+
+```raku
+bind-session(Rakuish::Sys.new(:root('/work'), :cwd('/work')));
+```
+
+相关：`session`
+
+#### `session`
+
+```raku
+session(--> Rakuish::Sys)
+```
+
+取当前 DSL 会话绑定的 Rakuish::Sys。
+
+**返回**
+
+- Rakuish::Sys：优先 $*RAKUISH-SYS，其次 bind-session 设置的对象，最后懒建一个默认会话。
+
+**说明 / 边界**
+
+- 所有 DSL 文件 / 进程短命令都通过它委托给会话级 Sys，root 校验与审计不会绕开。
+
+**示例**
+
+```raku
+session().cwd;
+```
+
+相关：`bind-session`
+
+#### `commands`
+
+```raku
+commands(--> CommandRegistry)
+```
+
+取当前会话的命令注册表（含插件注册的命令）。
+
+**返回**
+
+- Rakuish::Command::CommandRegistry：优先 $*RAKUISH-COMMANDS；脚本里回退到模块级默认注册表。
+
+**说明 / 边界**
+
+- 可用 ->names、->get($name).spec 等查看已注册命令。
+
+**示例**
+
+```raku
+commands().names;
+```
+
+相关：`help`
+
+#### `help`
+
+```raku
+help(Bool :$api = False --> List)
+```
+
+返回内置命令的 CommandSpec 列表（与 REPL 的 help 共用同一张命令表）。
+
+**参数 / 选项**
+
+- :api — 为 True 时只返回「仅 Raku API」分组（write / open-data / stream / sql / peach…）；默认返回 shell + session + api 三组。
+
+**返回**
+
+- List of CommandSpec；每项至少带 name，注册过的命令带完整 spec。
+
+**说明 / 边界**
+
+- 这是函数形态；逐条文本用法用 `rakuish doc cmd <命令名>` 或 REPL 的 `help <命令>`。
+
+**示例**
+
+```raku
+help().map(*.name).grep(*.contains('data'));
+```
+
+相关：`commands`
+
+### 文件与目录
+
+#### `ls`
+
+```raku
+ls($p = '.', Bool :$all = False, Bool :$recursive = False, Int :$max-depth, Bool :$follow-symlinks = False --> List)
+```
+
+列出目录条目，返回 IO::Path 列表。
+
+**参数 / 选项**
+
+- $p — 路径，默认 '.'；相对路径按会话 cwd 解析并过 root 校验。
+- :$all — 包含点开头的隐藏项，默认 False。
+- :$recursive — 递归，默认 False。
+- :$max-depth — 最大深度（默认递归时无限、非递归 1）。
+- :$follow-symlinks — 递归时是否跟随符号链接，默认 False。
+
+**返回**
+
+- List of IO::Path；路径是文件时返回只含该文件的单元素列表；不存在抛 X::Rakuish::NotFound。
+
+**说明 / 边界**
+
+- 条目数受 Sys 的 max-entries 上限约束，超限抛 X::Rakuish::Limit。
+
+**示例**
+
+```raku
+ls('docs', :recursive).grep(*.extension eq 'md');
+```
+
+相关：`ls-table`、`glob`
+
+#### `ls-table`
+
+```raku
+ls-table($p = '.', Bool :$all = False, Bool :$recursive = False, Int :$max-depth, Bool :$follow-symlinks = False --> Table)
+```
+
+结构化列目录，返回 Rakuish::Data::Table。
+
+**参数 / 选项**
+
+- 参数与 ls 相同（路径 / 隐藏项 / 递归 / 深度 / 符号链接）。
+
+**返回**
+
+- Table，固定列：name / type / size / modified / path；type 为 file / dir / symlink。
+
+**说明 / 边界**
+
+- modified 在时间源不可信时留空串，不编造时间。
+- path 统一用 / 分隔。
+
+**示例**
+
+```raku
+ls-table('.').where({ .<type> eq 'file' }).sort-by('size', :reverse);
+```
+
+相关：`ls`
+
+#### `read`
+
+```raku
+read(Str $s, *@rest, *%opts)
+read(Rakuish::Result::Result $r, Int :$context = 5, Str :$enc = 'utf-8' --> Str)
+read(@paths --> Str)
+```
+
+读文件文本（支持 path:line 定位片段）、展开 seek 结果、或拼接路径列表内容。
+
+**参数 / 选项**
+
+- read(Str) — 普通路径读全文；选项 :enc<'utf-8'>、:bin(False)、:max-bytes(默认 1 MiB)、:offset、:limit。
+- read(Str) 定位语法 — path:line、path:from-to、path:line:col、path:line:col1-col2；左侧必须是真实普通文件，命中时返回带行号的上下文片段（:context 默认 5，:enc 可指定），否则回退整份读。
+- read(Result) — 参数是 seek(...) 返回的 Result，把命中行展开成上下文片段（:context 默认 5）；配合 `seek(...) ==> read()`。
+- read(@paths) — 读路径列表（IO::Path / Str），逐文件拼接，文件之间用 `== 相对路径 ==` 分隔。
+
+**返回**
+
+- Str；带 :bin 的普通读返回 Blob。
+
+**说明 / 边界**
+
+- 定位片段按行号惰性读，不受 read() 的整文件 1 MiB 上限影响。
+- 文本读会把 CRLF 归一成 LF；要字节精确用 cat($p, :bin)。
+- 文件超限抛 X::Rakuish::Limit，解码失败抛 X::Rakuish::Encoding；报错会提示 :bin、换 :enc、read-lines 等出路。
+
+**示例**
+
+```raku
+my $text = read('README.md');
+my $snip = read('lib/Rakuish/DSL.rakumod:163-180');
+seek('.', %(text => 'Rakuish', e => 'md', limit => 5)) ==> read();
+```
+
+相关：`cat`、`seek`
+
+#### `cat`
+
+```raku
+cat($p, Str :$enc = 'utf-8', Bool :$bin = False, Int :$max-bytes, Int :$offset, Int :$limit)
+```
+
+整份读文件（与 read(Str) 的普通路径读同源，但不解析 path:line 定位语法）。
+
+**参数 / 选项**
+
+- $p — 文件路径；相对会话 cwd 并过 root 校验。
+- :enc — 文本编码，默认 'utf-8'；gbk / gb2312 / cp936 自动映射到 gb18030。
+- :$bin — 返回原始 Blob，默认 False。
+- :$max-bytes — 本次读取上限；默认继承 Sys 的 1 MiB。
+- :$offset / :$limit — 字符或字节（:bin）切片起点与长度。
+
+**返回**
+
+- Str；:bin 时返回 Blob。
+
+**说明 / 边界**
+
+- 超过上限抛 X::Rakuish::Limit，不静默截断；大文件按行处理用 read(:offset/:limit) 或 stream。
+
+**示例**
+
+```raku
+cat('a.txt'); cat('bin.dat', :bin);
+```
+
+相关：`read`
+
+#### `write`
+
+```raku
+write($p, $data, Bool :$append = False, Bool :$atomic = True, Bool :$mkdir = False, Bool :$backup = False, Bool :$bin = False, Str :$enc = 'utf-8', Int :$max-bytes, Int :$line = 0, Int :$col = 0, Bool :$before = False --> WriteResult)
+```
+
+写文件，默认原子替换；支持追加、备份、自动建父目录和单点定位插入。
+
+**参数 / 选项**
+
+- $data — Str 或 Blob（:bin）。
+- :$append — 追加写；与 :line 定位插入互斥，且追加不宣称原子。
+- :$atomic — 默认 True：同目录临时文件 + rename；Windows 无法覆盖时降级并如实标 atomic=False。
+- :$mkdir — 父目录不存在时自动创建，默认 False。
+- :$backup — 覆盖前备份为 `<path>.bak`（受 :max-bytes 限制）。
+- :$bin / :$enc — 字节写入或文本编码（gbk 自动归一 gb18030）。
+- :$max-bytes — 本次写入上限，默认继承 Sys 的 1 MiB。
+- :$line / :$col / :$before — 单点定位插入：行号/列号 1-based，:col(0) 为整行级插入；:before 为 False 时插到点位后，True 插到点位前。
+
+**返回**
+
+- Rakuish::Result::WriteResult：.path / .bytes / .atomic / .backup。
+
+**说明 / 边界**
+
+- 相对路径按会话 cwd 解析；路径越过 root 抛 X::Rakuish::Bound，超限抛 X::Rakuish::Limit。
+
+**示例**
+
+```raku
+write('out.txt', "hello\n");
+write('out.txt', "line\n", :line(2), :before(True));
+write('conf.txt', "x=1\n", :backup);
+```
+
+相关：`append`、`with-lock`
+
+#### `append`
+
+```raku
+append($p, $data, Bool :$mkdir = False, Str :$enc = 'utf-8', Int :$max-bytes --> WriteResult)
+```
+
+追加写入文件（等价 write(..., :append)）。
+
+**参数 / 选项**
+
+- $data — 要追加的文本或二进制。
+- :$mkdir — 父目录不存在时自动创建。
+- :$enc / :$max-bytes — 同 write。
+
+**返回**
+
+- WriteResult（atomic=False）。
+
+**说明 / 边界**
+
+- 追加与原子替换互斥；多进程并发「读-改-写」请用 with-lock 串行化。
+
+**示例**
+
+```raku
+append('log.txt', "one line\n");
+```
+
+相关：`write`、`with-lock`
+
+#### `with-lock`
+
+```raku
+with-lock($p, &block, Bool :$shared = False, Bool :$non-blocking = False)
+```
+
+对独立伴生锁文件 `<path>.lock` 加劝告锁，执行回调后自动释放。
+
+**参数 / 选项**
+
+- $p — 被保护的数据路径（锁文件是 $p ~ ".lock"，不锁数据文件本身）。
+- &block — 持锁期间执行的零参回调；返回值原样返回。
+- :$shared — True 用共享读锁，默认独占写锁。
+- :$non-blocking — 拿不到锁立即抛 X::Rakuish::LockConflict，默认阻塞等待。
+
+**返回**
+
+- block() 的返回值；异常也会在 LEAVE 中释放锁并继续抛出。
+
+**说明 / 边界**
+
+- 锁文件故意不删除，避免两个进程各锁不同 inode。
+- 这只是劝告锁：绕过 with-lock 直接读写文件的进程不受拦；无强制锁、超时参数或死锁检测。
+
+**示例**
+
+```raku
+with-lock('data.json', {
+    my %d = open-data('data.json') // {};
+    %d<count>++;
+    save-data('data.json', %d);
+});
+```
+
+相关：`write`、`append`
+
+#### `stat`
+
+```raku
+stat($p --> Stat)
+```
+
+读取文件/目录元信息，返回 Stat 对象。
+
+**参数 / 选项**
+
+- $p — 路径；相对会话 cwd 并过 root 校验。
+
+**返回**
+
+- Rakuish::Result::Stat：path / size / is-file / is-dir / is-symlink / readable / writable / executable / mode / modified；另有 .type（file/dir/symlink/other）与 .to-hash。
+
+**说明 / 边界**
+
+- 不存在抛 X::Rakuish::NotFound；modified 取不到时保持未定义，不编造 1970 时间。
+
+**示例**
+
+```raku
+my $st = stat('README.md');
+$st.size;
+$st.modified;
+```
+
+相关：`ls`、`ls-table`
+
+#### `rm`
+
+```raku
+rm($p, Bool :$recursive = False, Bool :$force = False, Bool :$dry-run = False --> Result)
+```
+
+删除文件或目录，返回 Result；不跟随符号链接。
+
+**参数 / 选项**
+
+- :$recursive — 删除目录必需；符号链接只删链接本身。
+- :$force — 目标不存在也返回 ok（no-op）。
+- :$dry-run — 只返回将要删除的项目列表，不实际删除。
+
+**返回**
+
+- Result：op=rm；.value 是删除项数（dry-run 时是计划路径列表）。
+
+**说明 / 边界**
+
+- 拒绝删除文件系统根与会话 root（X::Rakuish::Bound）。
+- 不存在且未给 :force 抛 X::Rakuish::NotFound；目录未给 :recursive 抛 X::Rakuish::Path。
+
+**示例**
+
+```raku
+rm('tmp/old.log');
+rm('tmp/cache', :recursive, :dry-run);
+```
+
+相关：`cp`、`mv`
+
+#### `cp`
+
+```raku
+cp($from, $to, Bool :$recursive = False, Int :$max-bytes, Bool :$overwrite = False --> Result)
+```
+
+复制文件或目录，目标存在时默认拒绝覆盖。
+
+**参数 / 选项**
+
+- :$recursive — 复制目录树；目录未给会抛 X::Rakuish::Path。
+- :$max-bytes — 单文件大小上限（默认继承 Sys 的 1 MiB）。
+- :$overwrite — 目标已存在时允许覆盖，默认 False。
+
+**返回**
+
+- Result：op=cp；.value 是复制的文件数。
+
+**说明 / 边界**
+
+- 不复制符号链接（抛 X::Rakuish::Unsupported）。
+- 目标是目录且已存在时默认抛 X::Rakuish::Exists。
+
+**示例**
+
+```raku
+cp('a.txt', 'b.txt');
+cp('src', 'dst', :recursive, :overwrite);
+```
+
+相关：`mv`、`rm`
+
+#### `mv`
+
+```raku
+mv($from, $to, Bool :$overwrite = False --> Result)
+```
+
+移动或重命名文件/目录，返回 Result。
+
+**参数 / 选项**
+
+- :$overwrite — 目标文件已存在时允许覆盖（不能覆盖目录）。
+
+**返回**
+
+- Result：op=mv；.value 是目标路径字符串。
+
+**说明 / 边界**
+
+- 跨设备 rename 失败时回退为 cp + rm；复制成功但删源失败会明确返回失败。
+
+**示例**
+
+```raku
+mv('old.txt', 'new.txt');
+```
+
+相关：`cp`、`rm`
+
+#### `mkdir`
+
+```raku
+mkdir($p, Bool :$parents = True --> Result)
+```
+
+创建目录（默认递归创建父目录）。
+
+**参数 / 选项**
+
+- :$parents — 自动创建缺失的父目录，默认 True。
+
+**返回**
+
+- Result：op=mkdir；目录已存在也返回 ok（out="已存在"）；.value 是目录路径。
+
+**示例**
+
+```raku
+mkdir('tmp/a/b');
+```
+
+相关：`rm`
+
+#### `glob`
+
+```raku
+glob(Str $pattern, $root = '.', Bool :$all = False --> List)
+```
+
+按 glob 模式在会话目录内查找路径，返回 IO::Path 列表。
+
+**参数 / 选项**
+
+- $pattern — 支持 *（不跨目录）、?、**/（任意深度）、[a-z]、{a,{b,c}} 嵌套 brace 与反斜杠转义。
+- $root — 起始目录，默认 '.'。
+- :$all — 包含点开头的隐藏项，默认 False。
+
+**返回**
+
+- List of IO::Path；大小写敏感（Windows 上也按真实大小写匹配）。
+
+**说明 / 边界**
+
+- Shell 薄层会把反斜杠当转义吃掉，需要字面反斜杠时用 Raku 的 glob(...)。
+
+**示例**
+
+```raku
+glob('lib/**/*.rakumod');
+glob('docs/*.md');
+```
+
+相关：`ls`、`find`
+
+#### `seek`
+
+```raku
+seek(IO::Path(Str) $root, %spec, Str :$engine = '' --> Result)
+```
+
+按过滤器组合搜索文件内容/文件名/路径/扩展名，返回 Result；内容模式每行命中带 path:line:text。
+
+**参数 / 选项**
+
+- $root — 搜索根（目录或单个文件）；相对会话 cwd 并过 root 校验；单文件会自动转为其父目录 + name 过滤，并把 max-bytes 抬到文件大小。
+- %spec — 过滤器 Hash（见下方「%spec 键」）；未知键忽略，内容与文件名等过滤器按 AND 组合。
+- :$engine — 覆盖 %spec<engine>：空串（默认）/ auto / rg / rak / builtin；auto 自动探测，后端不可用或失败时回落到内置引擎。
+
+**返回**
+
+- Result（ok=True，op=seek）：.value 是 List of Hash，每项固定含 path / line / text / engine / score。
+- 有内容过滤时 .out 每行是 `path:line:text`；只有文件名/路径等过滤时 line=0，.out 每行是 path。
+
+**说明 / 边界**
+
+- **%spec 键**：text（内容字面；写成 /正则/ 自动按正则）、text-regex（Bool）、name（文件名）、name-regex（Bool）、path（路径）、path-regex（Bool）、glob（路径 glob）、exts（扩展名列表，自动去点并小写）、fuzzy（路径模糊匹配，不能与 text 同时用）、ignore-case（Bool，默认 True）、word（整词，Bool）、hidden（含隐藏文件，Bool）、limit（默认 200）、max-files（默认 20000）、max-bytes（每文件字节上限，默认 1 MiB）、engine（auto/rg/rak/builtin）。
+- 单文件 root 且没给 name/glob 时会自动按文件名过滤；结果 path 相对会话 cwd。
+- `seek(...) ==> read()` 或 `read(seek(...))` 可把命中行展开为带行号的上下文片段（默认前后各 5 行）。
+- 只做固定目录/二进制/超大文件跳过；不做全文索引、不保证 rg 存在时的字节级顺序一致。
+
+**示例**
+
+```raku
+my $r = seek('lib', %(text => 'Rakuish', e => 'rakumod', limit => 20));
+$r.value.map(*.<path>).unique;
+seek('docs', %(name => '*.md', ignore-case => True)) ==> read();
+```
+
+相关：`read`、`glob`
+
+#### `recent`
+
+```raku
+recent(Int $days = 7, Str $ext = 'md', :$path = '.', --> List)
+```
+
+列出指定目录下最近 N 天内修改过的指定扩展名文件。
+
+**参数 / 选项**
+
+- $days — 天数窗口，默认 7。
+- $ext — 扩展名（不带点），默认 md。
+- $path — 扫描起点，默认 '.'；递归列出。
+
+**返回**
+
+- List of IO::Path。
+
+**说明 / 边界**
+
+- 修改时间源不可信（例如 Windows 上 IO::Path.modified 返回 1970 年附近）时降级返回全部匹配文件，不编造时间。
+
+**示例**
+
+```raku
+recent(7, 'md', :path('docs'));
+```
+
+相关：`ls`、`seek`
+
+### 进程与作业
+
+#### `exec`
+
+```raku
+exec(Str $exe, *@args, :&on-out, :&on-err, *%opts --> Result)
+```
+
+argv-only 同步执行外部程序，永不经过 shell，返回 Result。
+
+**参数 / 选项**
+
+- $exe, *@args — 程序与参数数组；$、|、>、*、&&、heredoc 都按字面参数传，不做 shell 解析。
+- :&on-out / :&on-err — 进程运行中逐块接收 stdout / stderr 字符串的回调。
+- :%opts — 透传 Sys::Proc：:cwd(IO::Path，过 root 校验)、:%env、:in(整份 stdin)、:&in-chunks(生成器式 stdin，带背压)、:stdin-file(从文件流式喂 stdin)、:timeout-ms(默认 30000，0=不限)、:max-bytes(默认 1 MiB)。
+
+**返回**
+
+- Result：ok / code / out / err / value / elapsed；启动失败 code=127，超时 124，取消 137。永不抛启动异常。
+
+**说明 / 边界**
+
+- 子进程 cwd / env 用会话值，但只传给子进程，不改宿主 $*CWD / %*ENV。
+- :in / :&in-chunks / :stdin-file 三者互斥，同时给多个会抛 X::Rakuish::Unsupported。
+
+**示例**
+
+```raku
+my $r = exec('git', 'status', '--short');
+$r.ok ?? $r.out !! $r.err;
+exec('find', '.', '-name', '*.raku', :on-out(-> $chunk { print $chunk }));
+```
+
+相关：`tty-exec`、`pty-exec`、`cmd`
+
+#### `tty-exec`
+
+```raku
+tty-exec(Str $exe, *@args, IO::Path :$cwd, :%env --> Result)
+```
+
+把当前 TTY 的三条标准流直通给交互式子进程（嵌套 REPL / 编辑器），无捕获、无超时。
+
+**参数 / 选项**
+
+- $exe, *@args — 程序与 argv。
+- :$cwd — 子进程 cwd（过 root 校验）；默认会话 cwd。
+- :%env — 子进程环境；默认会话 env。
+
+**返回**
+
+- Result：退出码 / 耗时 / exe / argv；POSIX 上还带 job-control / fg-restored / pgid 等字段。
+
+**说明 / 边界**
+
+- 要求 stdin 与 stdout 都是真实 TTY；管道 / 脚本里调用返回 code=127（或抛 Unsupported，按入口），请改用 exec。
+- 子进程输出直接进终端，不进 _ / Out[n]。POSIX 做前台进程组交接；Windows / 降级路径的 Ctrl-C 归属前台子进程且引擎保持存活。
+- 退出时恢复宿主 termios（Result.value<termios-restored>）。
+
+**示例**
+
+```raku
+tty-exec('raku');
+```
+
+相关：`exec`、`pty-exec`
+
+#### `pty-exec`
+
+```raku
+pty-exec(Str $exe, *@args, IO::Path :$cwd, :%env, Int :$timeout-ms = 30_000, Int :$max-bytes = 1_048_576, Int :$cols = 80, Int :$rows = 24, Bool :$strip-ansi = True --> Result)
+```
+
+在伪终端（PTY）里跑子进程并捕获输出，适合需要 TTY 行为的程序。
+
+**参数 / 选项**
+
+- $exe, *@args — 程序与 argv。
+- :$cwd / :%env — 同 exec（cwd 过 root 校验）。
+- :$timeout-ms — 默认 30000；到点 kill 并返回 code=124。
+- :$max-bytes — 捕获输出上限（剥离控制序列后的文本），默认 1 MiB。
+- :$cols / :$rows — PTY 尺寸，默认 80×24。
+- :$strip-ansi — 默认 True，剥离 CSI/OSC/非换行控制字符并保留文本与换行。
+
+**返回**
+
+- Result：.out 捕获输出（stderr 已按 PTY 语义合流）；.value 带 pty / tty / pty-capable / stderr-merged / stdin-unavailable 等标记。
+
+**说明 / 边界**
+
+- 需要 Rakudo ≥ 2025.12 且 Proc::Async 的 :pty 可用；不支持时返回 code=127（不静默退化成普通管道）。
+
+**示例**
+
+```raku
+my $r = pty-exec('python', '-c', 'print("hello")',
+                 :timeout-ms(5_000), :cols(100), :rows(30));
+$r.out; $r.code;
+```
+
+相关：`tty-exec`、`exec`
+
+#### `bg-exec`
+
+```raku
+bg-exec(Str $exe, *@args, :$cwd, :%env --> Result)
+```
+
+POSIX-only：在真终端后台启动作业（shell `cmd &` 语义），立即返回 job id。
+
+**参数 / 选项**
+
+- $exe, *@args — 程序与 argv。
+- :$cwd / :%env — 子进程 cwd（过 root 校验）与环境。
+
+**返回**
+
+- Result：.value<job> 是作业 id，另有 pid / pgid / cmd / state=running；Windows 返回 code=127。
+
+**说明 / 边界**
+
+- 作业表在持有终端的父进程 / Session；与捕获式后台 spawn()/jobs() 是两条线。
+- 子进程继承 fd 0/1/2，输出直接进终端，不进捕获。
+
+**示例**
+
+```raku
+my $r = bg-exec('tail', '-f', 'app.log');
+my $id = $r.value<job>;
+fg($id);
+```
+
+相关：`fg`、`bg`、`bg-jobs`
+
+#### `fg`
+
+```raku
+fg(Int $id, *%opts --> Result)
+```
+
+POSIX-only：把后台作业带回前台并等待；Ctrl-Z 停住时归还前台返回 state=stopped。
+
+**参数 / 选项**
+
+- $id — bg-exec 返回的作业 id（Result.value<job>）。
+
+**返回**
+
+- Result；作业不存在 / 已结束 / 非 POSIX 返回 !ok（code=127）。
+
+**说明 / 边界**
+
+- Windows 返回 code=127。
+
+**示例**
+
+```raku
+my $r = bg-exec('vim', 'notes.md');
+fg($r.value<job>);
+```
+
+相关：`bg`、`bg-exec`、`bg-jobs`
+
+#### `bg`
+
+```raku
+bg(Int $id, *%opts --> Result)
+```
+
+POSIX-only：让已挂起（stopped）的后台作业在后台继续（SIGCONT），不切前台。
+
+**参数 / 选项**
+
+- $id — 作业 id。
+
+**返回**
+
+- Result；作业不存在 / 已结束 / 非 POSIX 返回 !ok（code=127）。
+
+**示例**
+
+```raku
+bg($id);
+```
+
+相关：`fg`、`bg-exec`、`bg-jobs`
+
+#### `bg-jobs`
+
+```raku
+bg-jobs(--> Table)
+```
+
+列出当前真终端后台作业，返回 Table（会先收割已退出的作业）。
+
+**返回**
+
+- Table，列：id / state / exe / cmd / pid / pgid / exit / since。
+
+**说明 / 边界**
+
+- 与文本命令 jobs（sys.spawn 捕获式后台）不是同一个作业表；Windows 上 shell 作业表为空。
+
+**示例**
+
+```raku
+bg-jobs().to-text;
+```
+
+相关：`bg-exec`、`fg`、`bg`
+
+#### `cmd-result`
+
+```raku
+cmd-result(Str $line --> Result)
+```
+
+把一行 Shell/REPL 输入交给绑定会话求值，返回完整 Result（不抛命令失败）。
+
+**参数 / 选项**
+
+- $line — 一行输入，例如 `ls --json .`、`! git status`。
+
+**返回**
+
+- Result（原样返回该行的求值结果）。
+
+**说明 / 边界**
+
+- 需要绑定 REPL Session（$*RAKUISH-SESSION）；纯脚本 / 独立进程里调用抛 X::Rakuish::Unsupported。
+
+**示例**
+
+```raku
+my $r = cmd-result('ls --json .');
+$r.ok; $r.value;
+```
+
+相关：`cmd`
+
+#### `cmd`
+
+```raku
+cmd(Str $line)
+```
+
+把一行 Shell/REPL 输入交给绑定会话求值并返回其 value；失败抛异常。
+
+**参数 / 选项**
+
+- $line — 一行输入。
+
+**返回**
+
+- 该行结果的 .value（例如 Table / List / Str）。
+
+**说明 / 边界**
+
+- 失败抛 X::Rakuish::CommandFailed（带 :result）；需要不抛的完整 Result 用 cmd-result。
+- 同样只在绑定 REPL Session 的上下文可用（REPL / source 的会话脚本），纯脚本模式不可用。
+
+**示例**
+
+```raku
+my $t = cmd('ls --json .');
+$t.where({ .<type> eq 'file' }).elems;
+```
+
+相关：`cmd-result`
+
+### 会话状态与工具
+
+#### `cd`
+
+```raku
+cd($p --> IO::Path)
+```
+
+切换会话工作目录（只改会话 Sys 的 cwd，不调用进程 chdir）。
+
+**参数 / 选项**
+
+- $p — 目标目录；经 resolve 解析与会话 root 校验，不存在或不是目录抛异常。
+
+**返回**
+
+- IO::Path（新会话 cwd）。
+
+**说明 / 边界**
+
+- ~ / ~/x 会展开家目录；进程真实 cwd 不变，子进程 cwd 跟随会话值。
+
+**示例**
+
+```raku
+cd('docs');
+cd('..');
+```
+
+相关：`pwd`、`cwd`、`resolve`
+
+#### `pwd`
+
+```raku
+pwd(--> Str)
+```
+
+返回当前会话目录的字符串形式（统一用 / 分隔）。
+
+**返回**
+
+- Str。
+
+**示例**
+
+```raku
+pwd();
+```
+
+相关：`cwd`、`cd`
+
+#### `cwd`
+
+```raku
+cwd(--> IO::Path)
+```
+
+返回当前会话目录的 IO::Path 对象。
+
+**返回**
+
+- IO::Path。
+
+**示例**
+
+```raku
+cwd().add('docs');
+```
+
+相关：`pwd`、`cd`
+
+#### `resolve`
+
+```raku
+resolve($p --> IO::Path)
+```
+
+按会话 cwd 解析路径、规范化并做 root / 符号链接校验，返回绝对路径。
+
+**参数 / 选项**
+
+- $p — 相对或绝对路径；~ / ~/x 会展开家目录。
+
+**返回**
+
+- IO::Path（规范化后的路径；越界抛 X::Rakuish::Bound）。
+
+**说明 / 边界**
+
+- 校验包含每一级中间符号链接，不只是字符串前缀比较。
+
+**示例**
+
+```raku
+resolve('docs/MANUAL.md');
+```
+
+相关：`cd`、`stat`
+
+#### `env`
+
+```raku
+env(--> Hash)
+```
+
+返回会话环境变量表的副本（Hash）。
+
+**返回**
+
+- Hash（键值均为字符串；修改返回值不会改会话 env）。
+
+**说明 / 边界**
+
+- Windows 上变量名大小写不敏感，读写用同一口径。
+
+**示例**
+
+```raku
+env()<PATH>;
+```
+
+相关：`get-env`、`set-env`、`unset-env`
+
+#### `get-env`
+
+```raku
+get-env($k)
+```
+
+读取会话环境变量。
+
+**参数 / 选项**
+
+- $k — 变量名；Windows 下大小写不敏感。
+
+**返回**
+
+- 变量值（Str）；不存在时返回未定义值（Any/Nil）。
+
+**示例**
+
+```raku
+get-env('HOME');
+```
+
+相关：`set-env`、`unset-env`、`env`
+
+#### `set-env`
+
+```raku
+set-env($k, $v)
+```
+
+设置会话环境变量（只影响会话 env 与子进程，不改 %*ENV）。
+
+**参数 / 选项**
+
+- $k — 变量名。
+- $v — 值（按字符串使用）。
+
+**返回**
+
+- $v。
+
+**示例**
+
+```raku
+set-env('RAKUISH_DEBUG', '1');
+```
+
+相关：`get-env`、`unset-env`、`env`
+
+#### `unset-env`
+
+```raku
+unset-env($k)
+```
+
+删除会话环境变量。
+
+**参数 / 选项**
+
+- $k — 变量名。
+
+**返回**
+
+- 被删除的值（不存在时为未定义值）。
+
+**示例**
+
+```raku
+unset-env('RAKUISH_DEBUG');
+```
+
+相关：`get-env`、`set-env`、`env`
+
+#### `try-op`
+
+```raku
+try-op(Str $op, &body --> Result)
+```
+
+把可能抛异常的操作收敛成 Result（不向外抛）。
+
+**参数 / 选项**
+
+- $op — 结果里的操作名（Result.op）。
+- &body — 零参回调。
+
+**返回**
+
+- Result：成功 ok=True、value=回调返回值、code=0；失败 ok=False、code=1、err=异常消息；带 elapsed。
+
+**示例**
+
+```raku
+my $r = try-op('parse', { open-data('maybe-bad.json') });
+$r.ok ?? $r.value !! $r.err;
+```
+
+相关：`open-data`
+
+#### `echo`
+
+```raku
+echo(*@args --> Str)
+```
+
+把参数用单空格拼成一个字符串并返回（不打印、不展开 $NAME）。
+
+**参数 / 选项**
+
+- *@args — 任意数量的值，各自 .Str 后以空格连接。
+
+**返回**
+
+- Str。
+
+**说明 / 边界**
+
+- 与 Shell 命令 echo 不同：这里是纯函数，不做会话 env 展开，也不写 stdout。
+
+**示例**
+
+```raku
+my $s = echo('hello', 'world');
+```
+
+### 数据、SQL 与图表
+
+#### `open-data`
+
+```raku
+open-data($path, Bool :$raw = False, Bool :$allow-external = False, Bool :$allow-network = False, Int :$max-bytes, Int :$timeout-ms, :%headers = {}, Str :$net-tmp, :%csv-options = {})
+```
+
+按扩展名读取本地文件或 http(s) URL，返回 Str / Hash / Table。
+
+**参数 / 选项**
+
+- $path — 本地路径或 http(s) URL；路径经会话 resolve，URL 需 :allow-network 且主机在 ~/.rakuish-config.json 的 net.hosts 白名单。
+- :raw — 强制按文本返回，默认 False（.arrow 不支持 :raw）。
+- :allow-external — 允许受控 DuckDB 外部读写：.parquet/.pq 必需；.csv 加此开关才做 DuckDB 类型推断并支持 :csv-options。
+- :allow-network — 允许 URL 输入，默认 False。
+- :max-bytes / :timeout-ms — URL 下载或读取上限 / 超时。
+- :%headers — URL 请求头 Hash；Str :$net-tmp — URL 临时文件目录。
+- :%csv-options — CSV 方言（仅 .csv + :allow-external）：delimiter / quote / escape / nullstr / header / skip / all-varchar。
+
+**返回**
+
+- .json：对象数组 → Table，单对象 → Hash；.csv → Table（默认全 Str）；.arrow/.feather/.ipc → Table；.parquet/.pq → Table（需 :allow-external）；其它扩展名 → Str。
+
+**说明 / 边界**
+
+- 不加 :allow-external 时 .csv 走纯 Raku 解析器、不依赖 DuckDB。
+- DSL 版本未暴露 :max-rows（Shell 的 `open --limit N` 或 Rakuish::Data::open-data 可用）。
+- TSV 用 stream($path, :format<tsv>)。
+
+**示例**
+
+```raku
+my $t = open-data('sales.csv');
+my $typed = open-data('sales.csv', :allow-external);
+my $semi = open-data('semi.csv', :allow-external,
+                     :csv-options({ delimiter => ';', header => False }));
+open-data('run.parquet', :allow-external);
+```
+
+相关：`save-data`、`to-table`、`stream`
+
+#### `save-data`
+
+```raku
+save-data($path, $value, Bool :$pretty = True, Bool :$allow-external = False, Int :$batch-size, :%csv-options = {})
+```
+
+按扩展名把值写成 JSON / CSV / Parquet / Arrow 或纯文本。
+
+**参数 / 选项**
+
+- $path — 目标路径；经会话 resolve 与 root 校验。
+- $value — Table / Hash / 行列表 / Duckula::Frame / 标量。
+- :$pretty — JSON 缩进，默认 True。
+- :allow-external — .parquet/.pq 必需；.csv 加此开关才走 DuckDB COPY 并支持 :csv-options。
+- :$batch-size — .arrow/.feather/.ipc 每个 RecordBatch 的行数（多批写）。
+- :%csv-options — CSV 写出方言（仅 .csv + :allow-external）：delimiter / quote / escape / header / nullstr。
+
+**返回**
+
+- 常规文本路径返回 WriteResult；:allow-external 的 CSV/Parquet 与 Arrow 写出返回 True。
+
+**说明 / 边界**
+
+- Duckula::Frame 会先物化成 Table 再写盘。
+- 写 CSV 方言时 skip / all-varchar 会被明确拒绝。
+
+**示例**
+
+```raku
+save-data('out.json', $t);
+save-data('out.csv', $t);
+save-data('out.parquet', $t, :allow-external);
+save-data('big.arrow', $t, :batch-size(50_000));
+```
+
+相关：`open-data`、`to-table`
+
+#### `to-table`
+
+```raku
+to-table($x --> Rakuish::Data::Table)
+```
+
+把消费值统一转成 Table：Table 原样返回、Duckula::Frame 物化、其余按行构造。
+
+**参数 / 选项**
+
+- $x — Table / Duckula::Frame / Hash / 行列表（Positional of Hash/Pair/Associative）。
+
+**返回**
+
+- Rakuish::Data::Table。
+
+**说明 / 边界**
+
+- 需要手工从任意 Hash 列表造表时等价于 Rakuish::Data::Table.from-rows($x)。
+
+**示例**
+
+```raku
+my $t = to-table([{ a => 1 }, { a => 2 }]);
+my $df = to-table($frame);
+```
+
+相关：`open-data`、`sql`、`describe`
+
+#### `stream`
+
+```raku
+stream($x, Str :$format = '', Regex :$pattern, :@names, Bool :$allow-network = False, Int :$max-bytes, Int :$timeout-ms, :%headers = {}, :%csv-options = {} --> Stream)
+```
+
+结构化管道入口：把文本 / 文件 / Result / Table / Cursor / Hash / Frame 变成惰性记录流。
+
+**参数 / 选项**
+
+- $x — URL / Str / IO::Path（文本解析）、Result（需 ok，默认按行）、Table / Cursor / Frame / Hash / Positional。
+- :format — lines（默认）/ csv / tsv / json / jsonl / pattern；只对文本来源有意义。
+- :pattern / :@names / :%csv-options — pattern 正则与命名捕获列、CSV 方言。
+- URL 相关：:allow-network / :max-bytes / :timeout-ms / :%headers。
+
+**返回**
+
+- Rakuish::Data::Stream（惰性记录序列，每条记录是 Hash）。
+
+**说明 / 边界**
+
+- 惰性阶段：where / select / drop / map / add-column / limit / skip；物化阶段：sort-by / unique / count-by / group-by。
+- 出口：table / text / json / csv / lines / rows / column / count / sum / mean / min / max / each / first-row。
+- 组合：exec(程序, 参数, :format<lines|csv|tsv|json>) 边算边喂 stdin；zip / join / interleave / append / tee。
+- 一次性来源（Cursor / 子进程通道）二次消费会抛错，不静默给空。
+
+**示例**
+
+```raku
+stream('a,b' ~ "\n" ~ '1,2', :format<csv>).where({ .<a> eq '1' }).table;
+stream(cmd-result('! find . -name "*.raku"')).count;
+stream(ls-table('.')).where({ .<type> eq 'file' }).sort-by('size').table;
+```
+
+相关：`open-data`、`cmd-result`
+
+#### `sql`
+
+```raku
+sql($source, Str $query, Str :$name = 't')
+```
+
+用 DuckDB 对内存 Table 执行 SQL，返回 Table。
+
+**参数 / 选项**
+
+- $source — 单个 Table，或「表名 => Table」的 Hash（键即 SQL 里的表名）。
+- $query — SQL 查询字符串。
+- :name — 单个 Table 时在 SQL 里注册的表名，默认 't'。
+
+**返回**
+
+- Rakuish::Data::Table。
+
+**说明 / 边界**
+
+- 需要可选依赖 DB::DuckDB + Duckula；底层走 Table → 临时 Arrow IPC → Duckula → Table。
+- $source 既不是 Table 也不是 Associative 时抛 X::Rakuish::Data。
+
+**示例**
+
+```raku
+sql($t, 'select kind, count(*) c from t group by 1');
+sql({ a => $t1, b => $t2 }, 'select * from a join b using (k)');
+```
+
+相关：`open-db`、`describe`
+
+#### `describe`
+
+```raku
+describe($value, Int :$sample = 3 --> Table)
+```
+
+返回值的列摘要 Table（Table 走值摘要，Duckula::Frame 走 SQL 聚合，字符串表名走会话 Engine）。
+
+**参数 / 选项**
+
+- $value — Rakuish::Data::Table / Duckula::Frame / 已在会话 Engine 注册的表名（Str）。
+- :$sample — 样例值个数，默认 3（范围 0..20）。
+
+**返回**
+
+- Table，固定列：name / type / nullable / non_null / distinct / total / sample。
+
+**说明 / 边界**
+
+- 字符串表名需要先在 REPL 里 open-db(...) 注册 Engine，否则抛 X::Rakuish::Unsupported。
+- 聚合失败时对应列统计留空，不编造数字。
+
+**示例**
+
+```raku
+describe($t).where({ .<nullable> });
+describe('sales');   # 需先 open-db(...)
+```
+
+相关：`open-db`、`sql`
+
+#### `chart`
+
+```raku
+chart($data, Str :$type = 'bar', Str :$x = '', Str :$y = '', Str :$title = '', Str :$out = '', Bool :$no-open = False, Int :$bins = 0, Int :$limit = 0, Bool :$text = False, Str :$to = 'auto', Str :$backend = 'auto' --> Str)
+```
+
+把内存中的数据画成图表：默认生成自包含 HTML 并打开浏览器；:text 返回终端 ASCII 图字符串。
+
+**参数 / 选项**
+
+- $data — Table / 行数组 [{...}] / 列式 Hash { x => [..] } / 单层分类 Hash { a=>1 } / 纯数值数组；Duckula::Frame 也接受。
+- :type — bar（默认）/ line / scatter / hist。
+- :$x / :$y — 列名；省略时自动推断（y 取第一个数值列，x 取第一个非数值列或行号）。
+- :$title / :$out — 标题与输出路径。
+- :$no-open — 只生成文件，不拉起浏览器。
+- :$bins / :$limit — 直方图分箱数（0=默认）/ 读取行数上限。
+- :$text — True 时返回 ASCII 图 Str，不落盘、不开浏览器。
+- :to — 输出形态：auto（默认）/ html / svg / png / dumb / text。
+- :backend — auto / native / gnuplot / py / terminal / plotext / quickcharts；显式不可用或格式不支持时直接报错，不静默换后端。
+
+**返回**
+
+- Str：默认是生成的 HTML/图片文件路径；:text（或文本后端 / :to<text>）返回图文本本身。
+
+**说明 / 边界**
+
+- REPL 里内存值必须写 chart($t)；`chart $t` 无括号会被 Shell 当成文件名。
+- 失败抛 X::Rakuish::Data；浏览器启动失败只 warn，文件路径照常返回。
+- Text::Plot / gnuplot / matplotlib / plotext / Terminal::QuickCharts 都是运行期可选依赖。
+
+**示例**
+
+```raku
+chart($t);
+chart($t, :type<line>, :x<month>, :y<amount>, :no-open);
+chart($t, :text);
+chart([3, 5, 4], :text, :type<hist>);
+```
+
+相关：`describe`
+
+#### `open-db`
+
+```raku
+open-db($path = ':memory:', Str :$engine = 'duckdb', Bool :$read-only = True, Bool :$safe = True)
+```
+
+打开 DuckDB 或 SQLite 数据引擎，并注册为当前会话 Engine（供 describe / SQL 补全使用）。
+
+**参数 / 选项**
+
+- $path — 数据库路径，默认 ':memory:'；普通路径经会话 resolve 与 root 校验。
+- :engine — 'duckdb'（默认）或 'sqlite'；未知值抛 X::Rakuish::Unsupported。
+- :$read-only — 默认 True（只读）。
+- :$safe — 默认 True（受控引擎，禁外部文件）。
+
+**返回**
+
+- 引擎对象：支持 query / execute / cursor / cursor 分批 / tables / schema / describe / begin / commit / rollback / close 等。
+
+**说明 / 边界**
+
+- duckdb 需 zef install DB::DuckDB；sqlite 需 DB::SQLite。
+- 脚本 / 非 REPL 上下文没有 $*RAKUISH-SESSION，注册步骤安静跳过，但引擎对象仍正常返回。
+- 快照不保存连接；崩溃恢复后需重新 open-db(...)。
+
+**示例**
+
+```raku
+my $db = open-db(':memory:', :!read-only);
+$db.execute('create table t (x int)');
+$db.execute('insert into t values (?)', 1);
+$db.query('select * from t').to-text;
+$db.close;
+```
+
+相关：`sql`、`describe`
+
+### 并行、计时与显示
+
+#### `peach`
+
+```raku
+peach(@items, &code, Int :$degree = 4 --> List)
+```
+
+并行 map：按 degree 并发处理列表，保持输入顺序返回结果。
+
+**参数 / 选项**
+
+- @items — 输入列表。
+- &code — 对每个元素调用的回调。
+- :$degree — 并发度，默认 4（下限 1）。
+
+**返回**
+
+- List：按输入顺序排列的映射结果。
+
+**说明 / 边界**
+
+- 底层用 @items.hyper(:degree, :batch(1)).map(&code).List；回调抛异常会传给调用方。
+
+**示例**
+
+```raku
+my @sizes = peach(ls('docs'), { .s }, :degree(4));
+```
+
+相关：`timed`、`bench`
+
+#### `timed`
+
+```raku
+timed(&body, Int :$repeat = 1 --> Result)
+```
+
+计时执行回调（可重复 N 次），返回带 elapsed / value 的 Result。
+
+**参数 / 选项**
+
+- &body — 零参回调。
+- :$repeat — 重复次数，默认 1（下限 1）；只保留最后一次的返回值。
+
+**返回**
+
+- Result：ok=True、op=timed、value=最后一次返回值、elapsed=总耗时 Duration。
+
+**说明 / 边界**
+
+- 普通 sub 不是 magic；回调里的异常不会被吞，会照常抛出。
+
+**示例**
+
+```raku
+my $r = timed { ls('docs', :recursive) };
+$r.elapsed; $r.value.elems;
+```
+
+相关：`bench`
+
+#### `bench`
+
+```raku
+bench(&body, Int :$repeat = 5 --> Result)
+```
+
+重复计时取 min / mean / max / total，返回结构化 Result。
+
+**参数 / 选项**
+
+- &body — 零参回调。
+- :$repeat — 重复次数，默认 5（下限 1）。
+
+**返回**
+
+- Result：op=bench；.value 是 Hash（repeat / min / max / mean / total / value），.out 是格式化摘要，.elapsed 是总耗时。
+
+**示例**
+
+```raku
+my $r = bench({ open-data('big.csv') }, :repeat(3));
+$r.value<mean>;
+```
+
+相关：`timed`
+
+#### `display`
+
+```raku
+display($value, Str :$id = '')
+```
+
+在格内立即显示一个值（可多次调用）；不产生 Out[n]、不改 _。
+
+**参数 / 选项**
+
+- $value — 任意值；实现 to-mime(--> Hash) 的值按 MIME 渲染，否则走内置分派。
+- :$id — 为 update_display_data 预留，当前忽略。
+
+**返回**
+
+- Rakuish::Display::Shown 哨兵（Session 忽略它，不占结果编号）。
+
+**说明 / 边界**
+
+- notebook 会话里收集成 display_data 帧；TTY / 管道直接写 stdout 降级文本。
+- 配套包装类：HTML / Markdown / JSON / SVG / PNG / Latex / JS。
+
+**示例**
+
+```raku
+display(HTML.new('<b>重要</b>'));
+display(Markdown.new("# 标题\n正文"));
+display(JSON.new({ a => 1 }));
+```
+
+相关：`HTML`、`Markdown`、`JSON`、`SVG`、`PNG`、`Latex`、`JS`
+
+#### `HTML`
+
+```raku
+HTML.new(Str $text)
+```
+
+富文本 HTML 包装类；给 display() / notebook 输出 text/html，终端降级为去标签文本。
+
+**参数 / 选项**
+
+- $text — HTML 源文本。
+
+**返回**
+
+- HTML 实例：.text 原文；.Str / .gist 去标签、解实体、压空白的纯文本；.to-mime 给 text/html + text/plain。
+
+**示例**
+
+```raku
+display(HTML.new('<h1>Hi</h1>'));
+```
+
+相关：`display`、`Markdown`
+
+#### `Markdown`
+
+```raku
+Markdown.new(Str $text)
+```
+
+Markdown 包装类；给 notebook 输出 text/markdown，终端按原文显示。
+
+**参数 / 选项**
+
+- $text — Markdown 源文本。
+
+**返回**
+
+- Markdown 实例：.text / .Str 原文；.to-mime 给 text/markdown + text/plain。
+
+**示例**
+
+```raku
+display(Markdown.new("## 标题\n正文"));
+```
+
+相关：`display`、`HTML`
+
+#### `JSON`
+
+```raku
+JSON.new($value)
+```
+
+JSON 包装类；把任意可 JSON 化的值作为 application/json 显示。
+
+**参数 / 选项**
+
+- $value — 要序列化的值（Hash / List / 标量等）。
+
+**返回**
+
+- JSON 实例：.value 原值；.Str 是 pretty JSON 文本；.to-mime 给 application/json（紧凑）+ text/plain（pretty）。
+
+**示例**
+
+```raku
+display(JSON.new({ ok => True, n => 3 }));
+```
+
+相关：`display`、`HTML`
+
+#### `SVG`
+
+```raku
+SVG.new(Str $text)
+```
+
+SVG 薄包装类；给 notebook 输出 image/svg+xml，终端只显示摘要。
+
+**参数 / 选项**
+
+- $text — 完整 SVG 源文本。
+
+**返回**
+
+- SVG 实例：.text 原文；.Str 原文；.gist 摘要；.to-mime 给 image/svg+xml + text/plain。
+
+**说明 / 边界**
+
+- 可直接嵌入图表：display(HTML.new(chart-svg(...))) 或 SVG 包装。
+
+**示例**
+
+```raku
+display(SVG.new('<svg>…</svg>'));
+```
+
+相关：`display`、`PNG`、`HTML`
+
+#### `PNG`
+
+```raku
+PNG.new(Str $base64)
+```
+
+PNG 薄包装类；接收已编码的 base64 字符串，给 notebook 输出 image/png。
+
+**参数 / 选项**
+
+- $base64 — 已编码的 PNG base64 字符串（本类不引 Base64 依赖，需自行编码）。
+
+**返回**
+
+- PNG 实例：.base64 原文；.Str 摘要；.to-mime 给 image/png + text/plain。
+
+**示例**
+
+```raku
+display(PNG.new($base64));
+```
+
+相关：`display`、`SVG`、`HTML`
+
+#### `Latex`
+
+```raku
+Latex.new(Str $text)
+```
+
+LaTeX 薄包装类；给 notebook 输出 text/latex，终端显示原文。
+
+**参数 / 选项**
+
+- $text — LaTeX 源文本。
+
+**返回**
+
+- Latex 实例：.text / .Str 原文；.to-mime 给 text/latex + text/plain。
+
+**示例**
+
+```raku
+display(Latex.new('\frac{a}{b}'));
+```
+
+相关：`display`、`Markdown`
+
+#### `JS`
+
+```raku
+JS.new(Str $text)
+```
+
+JavaScript 薄包装类；给 notebook 输出 application/javascript，终端只显示摘要。
+
+**参数 / 选项**
+
+- $text — JavaScript 代码文本。
+
+**返回**
+
+- JS 实例：.text 原文；.Str / .gist 摘要；.to-mime 给 application/javascript + text/plain。
+
+**示例**
+
+```raku
+display(JS.new('console.log(1);'));
+```
+
+相关：`display`、`HTML`
+
+<!-- DSL-API:END -->
+
+---
 
 更完整的条款和测试对应关系见 [`SPEC.md`](../SPEC.md) 与 [`HANDOFF.md`](../HANDOFF.md)。

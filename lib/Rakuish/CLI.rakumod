@@ -162,6 +162,8 @@ sub help-text(--> Str) {
       rakuish run foo.raku [args...] 跑 Raku 脚本（已预加载 DSL；use v6 / =finish / MAIN 都可用）
       rakuish -r foo.raku [args...] 同上（-r 是 run 的别名）
       rakuish foo.raku [args...]    同上（run / -r 可省略）
+      rakuish doc [主题]            命令行手册：DSL API / 命令 / 模块 / 类型
+                                    （rakuish doc dsl | rakuish doc <名字> | rakuish doc --help）
       rakuish --features            列出功能包与开关状态
       rakuish --enable=a,b          启动时启用功能包（可重复；REPL 里也能 enable a）
       rakuish --disable=c           启动时禁用功能包（REPL 里也能 disable c）
@@ -466,6 +468,12 @@ our sub run(--> Nil) {
                 # 懒加载：REPL / -e / --version 不必装载 MCP 模块。
                 require Rakuish::MCP;
                 exit(Rakuish::MCP::serve());
+            }
+            when 'doc' {
+                # 1.36.0：命令行手册。bin/rakuish 已优先拦截；这里保留同义分支，
+                # 供进程内直接调 CLI.run 的调用方使用。
+                require Rakuish::Doc;
+                exit(Rakuish::Doc::run-doc(@a.skip(1).List));
             }
             default {
                 if @a[0].starts-with('-') {

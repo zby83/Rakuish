@@ -27,6 +27,7 @@
     "Rakuish::Command": "lib/Rakuish/Command.rakumod",
     "Rakuish::DSL": "lib/Rakuish/DSL.rakumod",
     "Rakuish::DSL::Script": "lib/Rakuish/DSL/Script.rakumod",
+    "Rakuish::Doc": "lib/Rakuish/Doc.rakumod",
     "Rakuish::Eval": "lib/Rakuish/Eval.rakumod",
     "Rakuish::Eval::Protocol": "lib/Rakuish/Eval/Protocol.rakumod",
     "Rakuish::Eval::Proxy": "lib/Rakuish/Eval/Proxy.rakumod",
