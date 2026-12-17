@@ -1,5 +1,29 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.35.0 — 2026-12-17
+
+### 性能
+
+- **M6 Tier 1 达标：`-e '<简单表达式>'` 快路径 `Rakuish::Tier1`（本地模块 22 → 3，≤12）**：
+  - `bin/rakuish` 在 `require Rakuish::CLI` 之前先试 `Rakuish::Tier1::run-e`：非交互
+    （stdout 非 tty）、单行无分号、非声明/`use` 开头的简单表达式走快路径，只加载
+    `Rakuish::Tier1` + `Rakuish::Audit` + `Rakuish::Startup` 三个本地模块。
+  - Tier1 自办：`$*OUT` 捕获、与 Render 同规则的输出（`Out[1] = 值`、Hash `k=v`、
+    Str 原样、Bool::True 只吐输出、Nil/类型对象、运行错误文案）、同字段审计记录
+    （t/40）、同启动探针阶段（t/122）。编译错误、含分号/换行、声明/`use`、交互终端、
+    `!`/shell/会话命令等返回 Nil，由 bin 落回完整 CLI/Session（行为原样保留，编译失败
+    无副作用可安全重试）。
+  - 守卫新增 `t/125-tier1.t`：静态闭包 3 模块 ≤12 + 行为 smoke + 回退语义。
+  - M6 指标：
+    - `rakuish -e '1+1'` 实际加载本地模块：**22 → 3**；
+    - Reku 可达集（`precache.json` 入口 `lib/Rakuish/Tier1.rakumod`）：
+      **3 可达 / 0 unresolved / confidence=certain**（原 95）；Precache::Preload
+      只预加载 3 个模块（Tier 1 ≤12 达标）；
+    - Precache 集成 warm 端到端 0.44–0.58 s，daemon 内 ~7 ms。
+  - 文档：`precache.json` 入口切到 `lib/Rakuish/Tier1.rakumod`；SPEC §3.91 /
+    design-session-composition §6.3 / ADR-0071 §12 记录。
+  - 全量 t/ **123 套 6416 断言全绿**（t/29 PTY 大输出长度阈值一次抖动，复跑通过）。
+
 ## 1.34.0 — 2026-12-16
 
 ### 性能

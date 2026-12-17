@@ -179,3 +179,16 @@ ADR-0081 + SPEC §3.114 + `t/112` 同时落地，`t/95` 的名单随之扩到九
   `self."$m"()`。
 - **守卫**：`t/84`–`t/90` / `t/91` / `t/95` 同步为「2 静态 does + 10 懒组合 require」；
   `t/95` 的 12 role 文件清单与行数区间不变。
+
+## 12. 1.35.0 追加裁决：M6 Tier 1 快路径 `Rakuish::Tier1`
+
+- **日期**：2026-12-17
+- **动因**：M6 验收线 Tier 1 模块数 ≤12。`-e '1+1'` 实际加载 22 个本地模块
+  （CLI/Session/Parse/Render/Shell/角色等），Reku 全闭包 95。
+- **裁决**：不拆 Session（冻结不变），新增 `Rakuish::Tier1`：`bin/rakuish` 在
+  `require CLI` 前先试 `run-e`，只处理非交互、单行、无分号、非声明/`use` 开头的
+  简单表达式，只加载 `Tier1` + `Audit` + `Startup` 3 个本地模块；编译错误（无副作用）
+  与复杂输入返回 Nil 落回完整 CLI/Session，行为与错误格式原样；输出渲染 / 审计 /
+  启动探针复刻旧路径规则。
+- **守卫**：`t/125-tier1.t`（静态闭包 ≤12 + 行为 + 回退）；`precache.json` 的 reach
+  入口改为 `lib/Rakuish/Tier1.rakumod`（Reku 3 可达 / confidence=certain）。

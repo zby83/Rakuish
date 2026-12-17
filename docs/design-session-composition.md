@@ -215,6 +215,23 @@ Diagnostics role，须随迁或注入）。`!emit-chunk` **留 Session**（t/90 
   实际加载 lib 模块 23 → 22 个；守卫 `t/84`–`t/91` / `t/95` / `t/100` 同步。
 - 文档：SPEC §3.91 追加 1.34.0 记录；ADR-0071 §11 追加裁决。
 
+### 6.3 第四步（2026-12-17，M6 Tier 1）：`-e` 快路径 `Rakuish::Tier1` ✅
+
+- 目标：M6 验收线「Tier 1 模块数 ≤12」。此前 `-e '1+1'` 实际加载 22 个本地模块
+  （CLI + Session + Parse/Render/Shell/角色等），Reku 全闭包 95。
+- 方案：新增 `lib/Rakuish/Tier1.rakumod`，`bin/rakuish` 在 `require CLI` 前先试
+  `Rakuish::Tier1::run-e`：
+  - 仅当 stdout 非 tty、单行、无分号、非声明/`use` 开头的简单表达式；
+  - 只加载 `Tier1` + `Audit`（审计记录）+ `Startup`（启动探针）3 个本地模块；
+  - 输出渲染复刻 Render 的常规值规则（`Out[1] = 值`、Hash `k=v`、Str 原样、
+    Bool::True 只吐输出、Nil/类型对象、运行错误文案），审计与启动探针字段一致；
+  - 编译错误（无副作用）与其余复杂输入返回 Nil 落回完整 CLI/Session，行为保持
+    原样：`ls` / `!` / `set` / 会话命令 / 声明格 / 错误格式都走旧路径。
+- 守卫：`t/125-tier1.t`（静态闭包 3 ≤12、行为 smoke、回退语义）。
+- 指标：实际加载本地模块 22 → **3**；Reku 可达集（`precache.json` 入口
+  `lib/Rakuish/Tier1.rakumod`）**3 可达 / 0 unresolved / confidence=certain**；
+  Precache 预加载 3 模块，warm 端到端 ~0.44–0.58 s（daemon 内 ~7 ms）。
+
 ## 7. 守卫测试与文档改造（每步同步）
 
 | 文件 | 现状 | 改造 |

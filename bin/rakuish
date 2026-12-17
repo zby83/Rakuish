@@ -19,7 +19,7 @@ use lib $?FILE.IO.parent.parent.add('lib');
 # `--version` 只读 META6.json，不必加载 CLI（0.106.1：1.2s → ~0.3s）。
 if @*ARGS.elems && (@*ARGS[0] eq '--version' || @*ARGS[0] eq '-V') {
     my $meta = $?FILE.IO.parent.parent.add('META6.json');
-    my Str $v = '1.34.0';
+    my Str $v = '1.35.0';
     if $meta.e {
         my $t = try { $meta.slurp };
         $v = $0.Str
@@ -72,6 +72,14 @@ if @*ARGS.elems {
         }
         exit Rakuish::Script::exec-inherit($file, |@rest.skip(1));
     }
+}
+
+# 1.35.0 / M6 Tier 1：简单 `-e '<表达式>'` 走只加载 3 个本地模块的快路径；
+# 非简单/交互/需要回退的情形 run-e 返回 Nil，落到下面完整 CLI 路径。
+if @*ARGS.elems >= 2 && @*ARGS[0] eq '-e' {
+    require Rakuish::Tier1;
+    my $tier1-rc = Rakuish::Tier1::run-e(@*ARGS[1].Str);
+    exit $tier1-rc.Int if $tier1-rc.defined;
 }
 
 require Rakuish::CLI;

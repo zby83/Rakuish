@@ -1,6 +1,6 @@
 {
   "reach": {
-    "entry": "lib/Rakuish/CLI.rakumod",
+    "entry": "lib/Rakuish/Tier1.rakumod",
     "mode": "eval"
   },
   "include": ["lib"]
