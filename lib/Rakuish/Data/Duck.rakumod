@@ -22,6 +22,13 @@ unit module Rakuish::Data::Duck;
 use JSON::Fast;
 use Rakuish::Result;
 use Rakuish::Data::Table;
+# Frame 互操作：Duck 作为 Frame 入口被脚本 `use` 后，调用方常直接写
+# `Rakuish::Data::to-table($df)`（不显式 `use Rakuish::Data`）。若等到运行时
+# 才由 DSL 的 chart 等 require Data，脚本编译期已把 `Rakuish::Data` 解析成
+# 无 `&to-table` 的包，运行期报 Could not find symbol。这里 compile-time
+# need 一次，保证 `use Rakuish::Data::Duck` 的脚本里限定名可用（Data 对
+# Duck 仅在函数体内运行时 require，无编译环）。
+need Rakuish::Data;
 
 # ── 依赖地板（0.155.0 / ADR-0069）────────────────────────────────────
 # 这几个数字以前散在 `Data.rakumod` 的报错文案里，而且互相矛盾（Duckula

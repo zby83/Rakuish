@@ -256,6 +256,13 @@ our sub save-data($path, $value, Bool :$pretty = True,
                              :$allow-external, :$batch-size, :%csv-options);
 }
 
+# 1.14.0 的统一「消费值 → Table」入口，DSL 侧同样按需 require Data，
+# 脚本/REPL 里可直接 `to-table($df)`，无需先手动加载 Rakuish::Data。
+our sub to-table($x) is export {
+    require Rakuish::Data;
+    Rakuish::Data::to-table($x);
+}
+
 # 0.120.0 / V-315：SQL 的短命令形态。
 #   sql($t, 'select ... from t')             单表（表名默认 t）
 #   sql({ a => $t1, b => $t2 }, 'select ...') 多表，键就是 SQL 里的表名

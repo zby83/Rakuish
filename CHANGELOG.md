@@ -1,5 +1,22 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.35.1 — 2026-12-17
+
+### 修复
+
+- **`use Rakuish::Data::Duck` 脚本里 `Rakuish::Data::to-table($df)` 报 `Could not find symbol '&to-table' in 'Rakuish::Data'`**：
+  脚本只在运行期经 DSL 的 `chart` 等才加载 `Rakuish::Data`，编译期 `Rakuish::Data`
+  已被解析成无 `&to-table` 的包；`Duck` 在编译期 `need Rakuish::Data`，加载 Duck
+  的脚本里限定名可用（Data 对 Duck 仅在函数体内运行时 require，无编译环）。
+- DSL 新增导出 `to-table($x)`（内部按需 `require Rakuish::Data`），脚本 / REPL
+  可直接 `to-table($df)`，与 `describe` / `chart` / `stream` / `save-data` 一致。
+
+### 验证
+
+- 新增 `t/126-to-table.t`（限定名 + DSL 导出 + Table 原样返回，6 条）。
+- `t/110-frame-interop.t`、`t/52-load-all-modules.t`、`t/95-split-freeze.t`、
+  `t/125-tier1.t`、`t/51-meta-provides.t` 通过；`rakuish df-rkish.raku` 跑通全篇。
+
 ## 1.35.0 — 2026-12-17
 
 ### 性能
