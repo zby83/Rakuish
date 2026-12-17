@@ -27,6 +27,10 @@ our sub exec-profile(%req --> Hash) is export {
     return %( fallback => True, reason => 'tty_fallback' )
         if (%req<client_tty> // False);
     my Str $code = (%req<binds><code> // '').Str;
+    # 进程级退出（exit/quit）在直跑里只结束那个短命进程；常驻 worker 里执行会杀死
+    # worker 进程，因此保守回退直跑（含字符串里出现该词的极端情况，正确优先）。
+    return %( fallback => True, reason => 'process_exit_fallback' )
+        if $code ~~ / <|w> [ exit | quit ] <|w> /;
     my $out = Capture.new;
     my $err = Capture.new;
     my $rc;

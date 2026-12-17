@@ -4,7 +4,7 @@
 
 ### 新增
 
-- **Precache 语义 profile 适配（Tier1 快路径）**：新增 `Rakuish::Precache::exec-profile` 适配层与 `META6.json` 的 `raku-pm.precache.profiles.tier1-eval`（声明式匹配 `-e <code>`、preload 3 模块、isolation=shared）。适配层自行捕获 `$*OUT/$*ERR` 并调用 `Rakuish::Tier1::run-e`，输出/错误/退出码与直跑一致；`Tier1` 不接的输入与 tty 客户端返回 fallback 交给 Precache 直跑。
+- **Precache 语义 profile 适配（Tier1 快路径）**：新增 `Rakuish::Precache::exec-profile` 适配层与 `META6.json` 的 `raku-pm.precache.profiles.tier1-eval`（声明式匹配 `-e <code>`、preload 3 模块、isolation=shared）。适配层自行捕获 `$*OUT/$*ERR` 并调用 `Rakuish::Tier1::run-e`，输出/错误/退出码与直跑一致；`Tier1` 不接的输入、tty 客户端以及含 `exit`/`quit` 的进程级退出源码返回 fallback 交给 Precache 直跑（避免杀死常驻 worker）。
 - 同步收录前序“完整 DSL API 手册（MANUAL §15）+ `rakuish doc` 命令行手册”提交（该提交未单独升版号）。
 
 ## 1.35.2 — 2026-12-17

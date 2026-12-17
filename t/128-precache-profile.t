@@ -45,6 +45,11 @@ for ('say 6*7', '1/0') -> $code {
         ok %r<fallback>, "{$code} Tier1 不接 → fallback";
         is %r<reason>, 'tier1_unsupported', "{$code} fallback reason=tier1_unsupported";
     }
+    for ('exit 42', 'quit 3', 'say "exit"') -> $code {
+        my %r = adapter($code);
+        ok %r<fallback>, "{$code} 进程级退出 → fallback（不杀常驻 worker）";
+        is %r<reason>, 'process_exit_fallback', "{$code} fallback reason=process_exit_fallback";
+    }
 }
 
 {
