@@ -112,8 +112,8 @@ is $e.types<b>, 'str', '空表仍按 format 标类型';
 # 注意 `try` 在失败时返回 Nil、异常落在 `$!`，别写成 `my $e = try {...}`
 # 然后断言 `$e.defined` —— 那条永远假。
 my $cerr = (try {
-    Rakuish::Data::Arrow::read-ipc-file($*CWD.add('t/fixtures/arrow/compressed.arrow').Str)
-} // $!);
+        Rakuish::Data::Arrow::read-ipc-file($*CWD.add('t/fixtures/arrow/compressed.arrow').Str)
+    } // $!);
 ok $cerr ~~ Exception, '纯 Raku 读入器仍拒绝压缩批';
 like $cerr.message, /'BodyCompression'/, '错误里点名 BodyCompression';
 

@@ -54,17 +54,17 @@ say "rss_before_kb=$rss0 rss_after_new_kb={rss-kb()}";
 
 # ── ① 值 ABI 类型覆盖 ────────────────────────────────────────────
 my @cases =
-    ('int',    '42'),
-    ('num',    '3.14'),
-    ('rat',    '1/3'),
-    ('str',    '"中文"'),
-    ('bool',   'True'),
-    ('array',  '[1,2,3]'),
-    ('hash',   '{a => 1, b => 2}'),
-    ('nil',    'Nil'),
-    ('any',    'Any'),
-    ('date',   'Date.new("2026-11-16")'),
-    ('buf',    'Buf.new(1,2,3)'),
+    ('int', '42'),
+    ('num', '3.14'),
+    ('rat', '1/3'),
+    ('str', '"中文"'),
+    ('bool', 'True'),
+    ('array', '[1,2,3]'),
+    ('hash', '{a => 1, b => 2}'),
+    ('nil', 'Nil'),
+    ('any', 'Any'),
+    ('date', 'Date.new("2026-11-16")'),
+    ('buf', 'Buf.new(1,2,3)'),
     ('bigint', '123456789012345678901234567890');
 
 for @cases -> ($label, $src) {

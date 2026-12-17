@@ -46,7 +46,7 @@ my @samples =
     q{0x1F + 1_000 + 3.14e-2},
     q{a # b " c},
     q{"a" # "b"},
-    ;
+;
 
 for @samples.kv -> $i, $s {
     is strip-ansi(highlight-line($s)), $s,

@@ -52,11 +52,11 @@ my sub pre-block(Str $text, Str :$class = '' --> Str) {
 }
 
 class Bundle is export {
-    has Str $.text is required;     # 必有，零 ANSI
-    has Str $.markdown = '';        # '' 表示不提供
-    has Str $.html = '';            # 0.110.0：text/html（同样 '' = 不提供）
-    has     @.json;                 # 空表示不提供（结构化内容，不是 Result 外壳）
-    has     %.meta;                 # kind / ok / code / op / rows / truncated
+    has Str $.text is required;  # 必有，零 ANSI
+    has Str $.markdown = '';     # '' 表示不提供
+    has Str $.html = '';         # 0.110.0：text/html（同样 '' = 不提供）
+    has     @.json;              # 空表示不提供（结构化内容，不是 Result 外壳）
+    has     %.meta;              # kind / ok / code / op / rows / truncated
     # 0.124.0 / ADR-0048 P1：对象 `to-mime` 带来的**额外** MIME 档（svg /
     # latex / png …）。P1 只定义透传与终端降级，渲染交给前端。
     has     %.extra-mime;
@@ -233,7 +233,12 @@ my sub bundle-from-mime($v, %m, :%meta --> Bundle) {
 
 # ── 从 Result 构建 ───────────────────────────────────────────────────
 # `:$max-rows` 只影响表格类内容（与 Table 的约定一致）。
-our sub bundle-from(Result $r, Int :$max-rows = 200, :%seed --> Bundle) is export {
+our sub bundle-from(
+    Result $r,
+    Int :$max-rows = 200,
+    :%seed,
+    --> Bundle
+) is export {
     require Rakuish::Data::Table;
     require Rakuish::Data::Stream;
     my %meta = %seed, ok => $r.ok, code => $r.code;

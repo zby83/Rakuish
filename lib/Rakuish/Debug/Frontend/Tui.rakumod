@@ -17,8 +17,8 @@
 
 use Rakuish::Debug::Frontend;
 use Rakuish::Sys::Term;
-use Rakuish::Term::Width;      # char-width（1.25.1 / ADR-0091）
-use Rakuish::Term::Screen;     # 备用屏与读行原语
+use Rakuish::Term::Width;   # char-width（1.25.1 / ADR-0091）
+use Rakuish::Term::Screen;  # 备用屏与读行原语
 
 unit class Rakuish::Debug::Frontend::Tui does Rakuish::Debug::Frontend;
 
@@ -96,7 +96,14 @@ method !blank(--> Mu) {
     $!cell-type.new(:char(' '), :sgr(''));
 }
 
-method !put(Str $text, Int $x, Int $y, Int $w, Str :$sgr = '', Bool :$rev = False) {
+method !put(
+    Str $text,
+    Int $x,
+    Int $y,
+    Int $w,
+    Str :$sgr = '',
+    Bool :$rev = False,
+) {
     return if $w <= 0 || $y < 0 || $y >= $!rows || $x < 0 || $x >= $!cols;
     my Str $style = $rev ?? ($sgr.chars ?? "{$sgr};7" !! '7') !! $sgr;
     my Str $t = $text.subst("\t", '    ', :g);
@@ -124,7 +131,15 @@ method !hsep(Int $y, Str :$sgr = '90') {
     self!put('─' x $!cols, 0, $y, $!cols, :$sgr);
 }
 
-method !section(Str $title, @lines, Int $x, Int $y, Int $w, Int $h, Str :$empty = '（无）') {
+method !section(
+    Str $title,
+    @lines,
+    Int $x,
+    Int $y,
+    Int $w,
+    Int $h,
+    Str :$empty = '（无）',
+) {
     return if $h <= 0 || $w <= 0;
     self!put($title, $x, $y, $w, sgr => '1');
     my Int $row  = $y + 1;

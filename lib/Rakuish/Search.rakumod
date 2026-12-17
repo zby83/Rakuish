@@ -331,13 +331,23 @@ sub regex-escape(Str $s --> Str) is export {
 }
 
 # ── walk-files 门面：根据 RACE-ENABLED 选择并行或串行遍历 ──────────────
-our sub walk-files(IO::Path $root, Int :$max = DEFAULT-MAX-FILES, Bool :$hidden = False --> List) is export {
+our sub walk-files(
+    IO::Path $root,
+    Int :$max = DEFAULT-MAX-FILES,
+    Bool :$hidden = False,
+    --> List
+) is export {
     return walk-files-parallel($root, :$max, :$hidden) if RACE-ENABLED;
     walk-files-serial($root, :$max, :$hidden);
 }
 
 # 并行遍历：BFS + 层内 hyper（自适应阈值：本层目录 ≥ 16 才启用 hyper）
-sub walk-files-parallel(IO::Path $root, Int :$max = DEFAULT-MAX-FILES, Bool :$hidden = False --> List) {
+sub walk-files-parallel(
+    IO::Path $root,
+    Int :$max = DEFAULT-MAX-FILES,
+    Bool :$hidden = False,
+    --> List
+) {
     my @out;
     my @queue = ($root,);
     while @queue.elems && @out.elems < $max {
@@ -376,7 +386,12 @@ sub walk-one-dir(IO::Path $dir, Bool $hidden --> List) {
 
 # 串行遍历：深度优先、跳过 SKIP-DIRS 与符号链接目录；默认不遍历隐藏项。
 # 数量到上限即停（不保证全序，调用方需要时自行排序）。
-sub walk-files-serial(IO::Path $root, Int :$max = DEFAULT-MAX-FILES, Bool :$hidden = False --> List) {
+sub walk-files-serial(
+    IO::Path $root,
+    Int :$max = DEFAULT-MAX-FILES,
+    Bool :$hidden = False,
+    --> List
+) {
     my @out;
     my @stack = ($root,);
     while @stack.elems && @out.elems < $max {
@@ -554,7 +569,12 @@ sub expand-braces(Str $pat --> List) {
     @out.unique.List;
 }
 
-our sub glob-match(Str $s is copy, Str $pat is copy, Bool :$ignore-case = True --> Bool) is export {
+our sub glob-match(
+    Str $s is copy,
+    Str $pat is copy,
+    Bool :$ignore-case = True,
+    --> Bool
+) is export {
     $s = $s.subst('\\', '/', :g);
     $pat = $pat.subst('\\', '/', :g);
     if $ignore-case {
@@ -705,7 +725,15 @@ sub read-text(IO::Path $p, Int $max-bytes --> Hash) {
 }
 
 # per-file worker for find-text：返回该文件的命中行 List（空 List = 不匹配）。
-sub process-text-file(IO::Path $p, IO::Path $root, %s, $rx, $rx-name, $rx-path --> List) {
+sub process-text-file(
+    IO::Path $p,
+    IO::Path $root,
+    %s,
+    $rx,
+    $rx-name,
+    $rx-path,
+    --> List
+) {
     my ($ok, Str $rel) = file-match($p, $root, %s, $rx-name, $rx-path);
     return ().List unless $ok;
     my %read = read-text($p, %s<max-bytes>);
@@ -1082,14 +1110,14 @@ our sub rg-find(IO::Path $root, %spec --> Any) is export {
     my $drained = Promise.new;
     $proc.stdout(:bin).tap(
         -> $chunk {
-            if !$full && $buf.elems + $chunk.elems <= RG-MAX-BUF {
-                $buf.append($chunk);
-            }
-            else {
-                $full = True;
-                try { $proc.kill };
-            }
-        },
+        if !$full && $buf.elems + $chunk.elems <= RG-MAX-BUF {
+            $buf.append($chunk);
+        }
+        else {
+            $full = True;
+            try { $proc.kill };
+        }
+    },
         done => { $drained.keep },
         quit => { $drained.keep },
     );
@@ -1277,7 +1305,13 @@ our sub search(IO::Path $root, %spec, Str :$engine = '' --> List) is export {
 # 交给 `&emit`（终端逐行显示）。返回完整行记录（与 search 结果一致），
 # 调用方拿它构造 Result.value。非内容查询无法边排队边排序，仍等全量后
 # 逐条 emit。
-our sub search-each(IO::Path $root, %spec, &emit, Str :$engine = '' --> List) is export {
+our sub search-each(
+    IO::Path $root,
+    %spec,
+    &emit,
+    Str :$engine = '',
+    --> List
+) is export {
     my %s = normalize-spec(%spec);
     %s<engine> = $engine if $engine.chars;
 
@@ -1340,7 +1374,12 @@ sub normalize-rows(@raw, Str $engine --> List) {
 # Result 类不依赖 Search（循环已破），所以这里顶层 use 安全。
 # $root 用 IO::Path(Str) 收窄：REPL 里 `seek(".", %(...))` 直接可用。
 use Rakuish::Result;
-our sub seek(IO::Path(Str) $root, %spec, Str :$engine = '' --> Rakuish::Result::Result) is export {
+our sub seek(
+    IO::Path(Str) $root,
+    %spec,
+    Str :$engine = '',
+    --> Rakuish::Result::Result
+) is export {
     my @rows = search($root, %spec, :engine($engine));
     Rakuish::Result::Result.new(:ok, :op<seek>, :value(@rows.List));
 }
@@ -1387,7 +1426,7 @@ our sub snippet(IO::Path $file, Int $from, Int $to = 0, Int :$context = 5,
                 Str :$enc = 'utf-8',
                 Int :$col-from = 1, Int :$col-to = 0 --> Str) is export {
     my Int $a = $from < 1 ?? 1 !! $from;
-    my Int $b = $to  < 1 ?? $a !! $to;
+    my Int $b = $to < 1 ?? $a !! $to;
     my Int $lo = max(1, min($a, $b) - $context);
     my Int $hi = max($a, $b) + $context;
     my Int $cf = $col-from < 1 ?? 1 !! $col-from;
@@ -1422,5 +1461,3 @@ our sub snippet(IO::Path $file, Int $from, Int $to = 0, Int :$context = 5,
     }
     @out.join("\n");
 }
-
-

@@ -9,8 +9,8 @@ use JSON::Fast;
 use Rakuish::Sys;
 use Rakuish::Result;
 use Rakuish::Data::Table;
-use Rakuish::Data::Net;               # 1.15.0：http(s) URL 输入源
-need Rakuish::Data::Engine::DuckDB;   # 只加载适配器；DB::DuckDB 仍由 TWEAK 运行时 require
+use Rakuish::Data::Net;              # 1.15.0：http(s) URL 输入源
+need Rakuish::Data::Engine::DuckDB;  # 只加载适配器；DB::DuckDB 仍由 TWEAK 运行时 require
 
 # ── Parquet 支撑（0.64）─────────────────────────────────────────────
 # DuckDB 的 read_parquet / COPY 属于「外部文件访问」：默认 :safe 引擎是关掉的。
@@ -58,9 +58,9 @@ sub export-table($db, Rakuish::Data::Table $table, Str $abs, Str $format,
     ).throw unless @cols.elems;
     my Str $ddl = 'create table __rakuish_export ('
         ~ @cols.map({
-            '"' ~ .subst('"', '""', :g) ~ '" '
-                ~ sql-type($table.column-type($_))
-          }).join(', ')
+        '"' ~ .subst('"', '""', :g) ~ '" '
+            ~ sql-type($table.column-type($_))
+    }).join(', ')
         ~ ')';
     $db.execute($ddl);
     my Str $ins = 'insert into __rakuish_export values ('
@@ -254,11 +254,11 @@ our sub to-csv-data(Rakuish::Data::Table $table --> Str) is export {
 # Rakuish::Data::Arrow —— 那边 Arrow::IPC 要的是 Arrow C Data 视图，
 # Table 喂不进去，改造成本更高（ADR-0038 / V-313）。
 my constant %ARROW-TYPE-OF-TAG = (
-    1  => 'any',        2  => 'int',      3  => 'num',     4  => 'str',
-    5  => 'str',        6  => 'bool',     7  => 'num',     8  => 'datetime',
-    9  => 'num',        10 => 'datetime', 11 => 'num',     12 => 'list',
-    13 => 'map',        15 => 'str',      17 => 'map',     18 => 'num',
-    19 => 'str',        20 => 'str',      21 => 'list',
+    1  => 'any', 2  => 'int', 3  => 'num', 4  => 'str',
+    5  => 'str', 6  => 'bool', 7 => 'num', 8 => 'datetime',
+    9  => 'num', 10 => 'datetime', 11 => 'num', 12 => 'list',
+    13 => 'map', 15 => 'str', 17 => 'map', 18 => 'num',
+    19 => 'str', 20 => 'str', 21 => 'list',
 );
 
 # `Arrow::IPC` 把「时刻」解码成格式化字符串（"2020-01-01 12:00:00"），
@@ -478,7 +478,7 @@ our sub open-data(Rakuish::Sys $sys, Str $path is copy, Bool :$raw = False,
                 # 而 `VMNull.defined` 会再抛）。下表要的是"没读到就回落"，所以用 CATCH 折成 Nil。
                 my $fast = Nil;
                 { CATCH { default { $fast = Nil } };
-                  $fast = Rakuish::Data::Duck::read-arrow-native($abs) }
+                    $fast = Rakuish::Data::Duck::read-arrow-native($abs) }
                 return $fast if $fast.defined;
             }
         }

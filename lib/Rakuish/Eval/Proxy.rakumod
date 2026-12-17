@@ -15,8 +15,8 @@ use Rakuish::Result;
 
 has $.client is required;
 has Bool $.color is rw = False;
-has Bool $.tty   is rw = False;   # 0.87.0：真实终端是不是 TTY（引擎据此决定 clear/彩色）
-has Int  $.width  is rw = 0;      # 0.88.0：真实终端列数（0 = 未知，排版回落 80）
+has Bool $.tty   is rw = False;  # 0.87.0：真实终端是不是 TTY（引擎据此决定 clear/彩色）
+has Int  $.width  is rw = 0;     # 0.88.0：真实终端列数（0 = 未知，排版回落 80）
 has Int  $.height is rw = 0;
 # 0.90.0 / ADR-0024：`!` 要不要边跑边出。判据是父进程的 stdout 是不是终端；
 # 引擎自己的 `live-out` 恒 False（stdout 是协议管道），不能拿来判。

@@ -55,11 +55,11 @@ our sub tools(--> List) is export {
         {
             name        => 'eval',
             description => '在 Rakuish 会话里求值一行输入。与本地 REPL 完全同语义：'
-                           ~ 'Raku 表达式直接求值；以 `!` 开头则按 argv 运行外部命令'
-                           ~ '（`!ls`、`!git status`）。跨调用持久：变量、声明、'
-                           ~ 'cd 之后的 cwd 都保留在会话里。注意：会话**不加载**'
-                           ~ '.rakuishrc（与 -e 一致），也没有终端 —— 需要 TTY 的'
-                           ~ '`! --tty` 会失败。',
+            ~ 'Raku 表达式直接求值；以 `!` 开头则按 argv 运行外部命令'
+            ~ '（`!ls`、`!git status`）。跨调用持久：变量、声明、'
+            ~ 'cd 之后的 cwd 都保留在会话里。注意：会话**不加载**'
+            ~ '.rakuishrc（与 -e 一致），也没有终端 —— 需要 TTY 的'
+            ~ '`! --tty` 会失败。',
             inputSchema => {
                 type       => 'object',
                 properties => {
@@ -72,7 +72,7 @@ our sub tools(--> List) is export {
         {
             name        => 'repl',
             description => '以 REPL 格渲染上一次求值的结果（含 Out[n] 标签、颜色关闭）。'
-                           ~ '只读格记录、**不重跑**求值（重跑会把副作用执行第二遍）。',
+            ~ '只读格记录、**不重跑**求值（重跑会把副作用执行第二遍）。',
             inputSchema => {
                 type       => 'object',
                 properties => {},
@@ -109,7 +109,7 @@ our sub tools(--> List) is export {
         {
             name        => 'capabilities',
             description => 'Rakuish 能力矩阵（Kernel.capabilities）：request-kinds、'
-                           ~ 'ops、展示格式、policy 字段。',
+            ~ 'ops、展示格式、policy 字段。',
             inputSchema => {
                 type       => 'object',
                 properties => {},
@@ -137,8 +137,8 @@ class X::Rakuish::MCP is Exception {
 
 # 一次 JSON-RPC 调用跑完后的两样东西：响应 id 与（通知为 Nil）。
 class Call is export {
-    has $.id;                     # Str / Int / Nil（id:null 的请求也是 Nil）
-    has Hash $.result;            # 永不 Nil —— 出错也是 JSON-RPC error 对象
+    has $.id;           # Str / Int / Nil（id:null 的请求也是 Nil）
+    has Hash $.result;  # 永不 Nil —— 出错也是 JSON-RPC error 对象
     # 🟡-5（审查 2026-12-12）：区分「通知（无 id 键，不回帧）」与「请求
     # （有 id 键，值可为 null，**必须**回帧）」。$c.id 为 Nil 两种情况都有，
     # 光看 id 分不出 —— 由 !handle 按 %msg<id>:exists 决定后落在这里。
@@ -257,12 +257,12 @@ class Server is export {
                     result => %(
                         protocolVersion => PROTOCOL-VERSION,
                         capabilities    => {
-                            tools => { listChanged => False },
-                        },
+                        tools => { listChanged => False },
+                    },
                         serverInfo => {
-                            name    => 'rakuish',
-                            version => SERVER-VERSION,
-                        },
+                        name    => 'rakuish',
+                        version => SERVER-VERSION,
+                    },
                     ),
                 )));
             }
@@ -321,13 +321,13 @@ class Server is export {
             my Str $msg = ($!.defined ?? ($!.message // $!.^name) !! '未知异常');
             # 序列化兜底（V-324 同一原则的 MCP 版）。
             my %r = try { %(
-                result  => %(
+                result => %(
                     content  => do { my @c; @c.push(%( type => 'text', text => "工具 $name 失败: $msg" )); @c },
                     isError  => True,
                 ),
             ) };
             return %r // %(
-                result  => %( content => do { my @c; @c.push(%( type => 'text',
+                result => %( content => do { my @c; @c.push(%( type => 'text',
                     text => "工具 $name 失败（错误信息本身不可序列化）" )); @c },
                     isError => True ),
             );
@@ -381,7 +381,7 @@ class Server is export {
         my @content;
         @content.push(%content);
         %(
-            result  => %(
+            result => %(
                 content => @content,
                 isError => $is-error,
             ),

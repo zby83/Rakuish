@@ -103,7 +103,15 @@ my sub prev-word(@c, Int $i --> Str) {
 
 # 从 $i 开始扫一个定界体：$opener 已消费，返回闭合记号**之后**的下标；
 # 扫到结尾仍未闭合返回 -1。$nested 时同种开记号可嵌套（q[...] / rx{...}）。
-my sub scan-delim(@c, Int $i is copy, Int $n, Str $opener, Str $closer, Bool $nested --> Int) {
+my sub scan-delim(
+    @c,
+    Int $i is copy,
+    Int $n,
+    Str $opener,
+    Str $closer,
+    Bool $nested,
+    --> Int
+) {
     my Int $depth = 0;
     while $i < $n {
         my Str $ch = @c[$i];
@@ -351,7 +359,12 @@ our sub set-continuation(Str $src --> Nil) is export {
 # 单行着色。$color 为假时**逐字节原样返回**（不经过任何扫描）。
 # :@marks 是 error-marks 给出的 (start, end, kind) 区间列表——与区间相交的
 # **段**改用错误色（V-280）。标记只换色、不增删可见字符，宽度不变式不变。
-our sub highlight-line(Str $text, Bool :$color = True, :@marks = () --> Str) is export {
+our sub highlight-line(
+    Str $text,
+    Bool :$color = True,
+    :@marks = (),
+    --> Str
+) is export {
     return $text unless $color;
     return $text unless $text.chars;
     refresh-cont();
@@ -687,7 +700,12 @@ our sub highlight-source(Str $src, Bool :$pod = False --> Str) is export {
 #
 # 残余误报（ADR-0034 §2.4 记账）：用户自定义的无括号 listop 形调用
 # 会被 command 误标；精确判定需要引擎侧名字可见性，列入后续。
-our sub error-marks(Str $text, :&known-command, :&path-exists --> List) is export {
+our sub error-marks(
+    Str $text,
+    :&known-command,
+    :&path-exists,
+    --> List
+) is export {
     refresh-cont();
     my &known = &known-command // sub (Str $w --> Bool) { True };
     my &exists = &path-exists  // sub (Str $w --> Bool) { True };

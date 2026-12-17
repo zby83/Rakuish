@@ -151,13 +151,13 @@ class Fb {
 
 # ── 类型描述 ─────────────────────────────────────────────────────────
 my constant %TYPE-NAME =
-    1  => 'null',        2  => 'int',          3  => 'float',
-    4  => 'binary',      5  => 'utf8',         6  => 'bool',
-    7  => 'decimal',     8  => 'date',         9  => 'time',
-    10 => 'timestamp',   11 => 'interval',     12 => 'list',
-    13 => 'struct',      14 => 'union',        15 => 'fixed-size-binary',
-    16 => 'fixed-size-list', 17 => 'map',      18 => 'duration',
-    19 => 'large-binary', 20 => 'large-utf8',  21 => 'large-list',
+    1  => 'null', 2 => 'int', 3 => 'float',
+    4  => 'binary', 5  => 'utf8', 6 => 'bool',
+    7  => 'decimal', 8 => 'date', 9 => 'time',
+    10 => 'timestamp', 11 => 'interval', 12 => 'list',
+    13 => 'struct', 14 => 'union', 15 => 'fixed-size-binary',
+    16 => 'fixed-size-list', 17 => 'map', 18 => 'duration',
+    19 => 'large-binary', 20 => 'large-utf8', 21 => 'large-list',
     22 => 'run-end-encoded';
 
 my constant %UNIT = 0 => 's', 1 => 'ms', 2 => 'us', 3 => 'ns';
@@ -667,21 +667,21 @@ our sub ipc-column-kinds-file(Str $path --> List) is export {
         && $tail.subbuf(4, 6).list eqv (0x41, 0x52, 0x52, 0x4F, 0x57, 0x31);
 
     my @out = (try {
-        if $file-form {
-            my Int $flen = Reader.new(:buf($tail), :pos(0)).u32;
-            my Buf $footer = $flen > 0 ?? range($size - 10 - $flen, $flen) !! Buf.new;
-            $footer.elems == $flen && $flen > 0
-                ?? kind-summary(fields-from-footer($footer))
-                !! ();
-        }
-        else {
-            # 流格式：第一条消息就是 schema。给 64KB，超出的列多到这种程度
-            # 也就别指望走快路了。
-            my Int $want = 64 * 1024;
-            $want = $size if $size < $want;
-            ipc-column-kinds(range(0, $want));
-        }
-    }) // ();
+            if $file-form {
+                my Int $flen = Reader.new(:buf($tail), :pos(0)).u32;
+                my Buf $footer = $flen > 0 ?? range($size - 10 - $flen, $flen) !! Buf.new;
+                $footer.elems == $flen && $flen > 0
+                    ?? kind-summary(fields-from-footer($footer))
+                    !! ();
+            }
+            else {
+                # 流格式：第一条消息就是 schema。给 64KB，超出的列多到这种程度
+                # 也就别指望走快路了。
+                my Int $want = 64 * 1024;
+                $want = $size if $size < $want;
+                ipc-column-kinds(range(0, $want));
+            }
+        }) // ();
     @out.List;
 }
 
@@ -1022,7 +1022,13 @@ sub build-schema-table(Builder $b, @fields --> Int) {
 
 # Message.bodyLength 必须和 Block.bodyLength 一致，否则 pyarrow 会拒收
 # （报 "Mismatching body length for IPC message"）。
-sub build-message-meta(Builder $b, Int $header-type, Int $header, Int $body-len = 0 --> Buf) {
+sub build-message-meta(
+    Builder $b,
+    Int $header-type,
+    Int $header,
+    Int $body-len = 0,
+    --> Buf
+) {
     $b.start-table(5);
     $b.add-i16(0, V5, 0);
     $b.add-u8(1, $header-type, 0);
@@ -1308,7 +1314,13 @@ class IpWriter {
     }
 }
 
-my sub feed-batches(IpWriter $w, Rakuish::Data::Table $t, @schema, @fields, Int $batch-size) {
+my sub feed-batches(
+    IpWriter $w,
+    Rakuish::Data::Table $t,
+    @schema,
+    @fields,
+    Int $batch-size,
+) {
     if $batch-size.defined && $batch-size < $t.rows.elems {
         for $t.batches(:size($batch-size)) -> $chunk {
             $w.add-batch(fields-with-values(@schema, $chunk.rows));

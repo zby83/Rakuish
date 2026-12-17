@@ -138,7 +138,10 @@ sub req(Str $method, *%params) {
     to-json(%( jsonrpc => '2.0', id => ++$call-seq, method => $method,
                params => %params ), :!pretty)
 }
-sub tool-req(Str $name, %args) { req('tools/call', name => $name, arguments => %args) }
+sub tool-req(
+    Str $name,
+    %args,
+) { req('tools/call', name => $name, arguments => %args) }
 
 # 🔴-3：say 的输出必须回到客户端，不许渲染 value(True)。
 my %r7 = run-server([
@@ -146,7 +149,7 @@ my %r7 = run-server([
     tool-req('eval', %(code => 'say 1')),
 ]);
 my $t7 = %r7<frames>[1]<result><content>[0]<text>;
-ok $t7 ~~ /'1'/,     'say 1 带回打印输出';
+ok $t7 ~~ /'1'/, 'say 1 带回打印输出';
 ok $t7 !~~ /'True'/, 'say 1 不渲染 value（🔴-3）';
 
 # 🔴-1：repl 只渲染上一格，绝不重跑（write 副作用只落一次盘）。
@@ -195,7 +198,7 @@ my %r10 = run-server([
 ]);
 my $t10 = %r10<frames>[1]<result><content>[0]<text>;
 ok $t10 ~~ /'ONLY-STDERR'/, '!cmd stderr 带回客户端（🔴-3）';
-ok $t10 !~~ /'argv='/ ,   '!cmd 不泄漏审计 Hash（🔴-3）';
+ok $t10 !~~ /'argv='/, '!cmd 不泄漏审计 Hash（🔴-3）';
 
 # 🟡-5：id:null 的请求必须回帧（id 键存在、值为 null）。
 my %r11 = run-server([

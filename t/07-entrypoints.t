@@ -82,17 +82,17 @@ my $main-src = $BIN.slurp;
 ok $main-src.contains('Rakuish::CLI')
    && $root.add('lib/Rakuish/CLI.rakumod').slurp.contains('REPL::Session'),
    '入口装载 Raku 原生会话';
-nok $main-src.contains('Rakuish::Loop'),          '入口不再装载 v2 Loop';
-nok $main-src.contains('daemon'),                 '入口不再有 daemon 概念';
-nok $main-src.contains("'--v2'"),                 '入口不再提供 --v2 开关';
-nok $main-src.contains('rakuish-v2'),             '入口不再转发到 v2';
+nok $main-src.contains('Rakuish::Loop'), '入口不再装载 v2 Loop';
+nok $main-src.contains('daemon'), '入口不再有 daemon 概念';
+nok $main-src.contains("'--v2'"), '入口不再提供 --v2 开关';
+nok $main-src.contains('rakuish-v2'), '入口不再转发到 v2';
 
-nok $root.add('lib/Rakuish/Loop.rakumod').e,     'v2 的 Loop 模块已删除';
-nok $root.add('lib/Rakuish/Parser.rakumod').e,   'v2 的 Parser 已删除';
-nok $root.add('lib/Rakuish/Shell').e,            'v2 的 Shell::* 已删除';
-nok $root.add('lib/Rakuish/Engine').e,           'v2 的 Engine::* 已删除';
-nok $root.add('lib/Rakuish/V3').e,               '不再有 V3 命名空间（已提升为顶层）';
-ok $root.add('lib/Rakuish/Sys.rakumod').e,       'Rakuish::Sys 已是顶层模块';
+nok $root.add('lib/Rakuish/Loop.rakumod').e, 'v2 的 Loop 模块已删除';
+nok $root.add('lib/Rakuish/Parser.rakumod').e, 'v2 的 Parser 已删除';
+nok $root.add('lib/Rakuish/Shell').e, 'v2 的 Shell::* 已删除';
+nok $root.add('lib/Rakuish/Engine').e, 'v2 的 Engine::* 已删除';
+nok $root.add('lib/Rakuish/V3').e, '不再有 V3 命名空间（已提升为顶层）';
+ok $root.add('lib/Rakuish/Sys.rakumod').e, 'Rakuish::Sys 已是顶层模块';
 
 # ── ③ 版本与 api ─────────────────────────────────────────────────
 is %meta<api>.Str, '3', 'META6.api = 3（v2 已下线，宣称与实际一致）';
@@ -104,17 +104,17 @@ is %v-main<rc>, 0, '--version 正常退出';
 
 # ── ④ help 只描述一套语义 ────────────────────────────────────────
 my %help = invoke($BIN, '--help');
-nok %help<out>.contains('--agent'),  'help 不再提 Agent 转发（ADR-0019）';
+nok %help<out>.contains('--agent'), 'help 不再提 Agent 转发（ADR-0019）';
 ok %help<out>.contains('Raku 原生'), 'help 标明 Raku 原生环境';
 ok %help<out>.contains('没有 %magic'), 'help 明确无 magic 分流';
-nok %help<out>.contains('--v2'),      'help 不再提 --v2';
-nok %help<out>.contains('%magic /'),  'help 不再有 magic 用法段落';
+nok %help<out>.contains('--v2'), 'help 不再提 --v2';
+nok %help<out>.contains('%magic /'), 'help 不再有 magic 用法段落';
 # 0.157.0：一页 quickstart 在最前面（ADR-0071 同批）。判据是「前 15 行里就有」，
 # 不是「全文有」—— 藏到手册中段的速查不算上手页。
 my @help-head = %help<out>.lines.head(15);
 ok @help-head.grep(*.contains('五分钟上手')).elems == 1, 'help 前 15 行里有「五分钟上手」小节';
-ok @help-head.grep(*.contains('! git status')).elems == 1,   '上手页讲清了 ! 是外部命令';
-ok @help-head.grep(*.contains('Tab 补全')).elems == 1,       '上手页点名了 Tab 补全';
+ok @help-head.grep(*.contains('! git status')).elems == 1, '上手页讲清了 ! 是外部命令';
+ok @help-head.grep(*.contains('Tab 补全')).elems == 1, '上手页点名了 Tab 补全';
 
 # ── ⑤ -e：一个 REPL 格 ──────────────────────────────────────────
 my %e1 = invoke($BIN, '-e', '1 + 1');
@@ -122,8 +122,8 @@ is %e1<out>.trim, 'Out[1] = 2', '-e 求值 Raku 表达式';
 is %e1<rc>, 0, '-e 正常退出';
 
 my %e2 = invoke($BIN, '-e', 'my %h = a => 7; %h<a>');
-ok %e2<out>.contains('7'),       '% 开头按 Raku 哈希求值，不是魔法命令';
-nok %e2<err>.contains('magic'),  '没有触发任何 magic 分流';
+ok %e2<out>.contains('7'), '% 开头按 Raku 哈希求值，不是魔法命令';
+nok %e2<err>.contains('magic'), '没有触发任何 magic 分流';
 
 my %e3 = invoke($BIN, '-e', 'git status');
 isnt %e3<rc>, 0, '裸打 git status 失败（无 auto-shell 回退）';
@@ -152,11 +152,11 @@ my $script = tmp-file('prog.raku', q:to/SRC/);
     say read('made.txt');
     SRC
 my %run = invoke($BIN, $script.Str, 'a', 'b', :cwd($tmp.Str));
-is %run<rc>, 0,              '脚本正常退出';
+is %run<rc>, 0, '脚本正常退出';
 ok %run<out>.contains('中文 script-a,b'), '脚本能拿到 @*ARGS 且中文正常';
-ok %run<out>.contains('DSL-ok'),         '脚本里 DSL 短 sub 直接可用（无需 use）';
-nok %run<out>.contains('Out['),          '脚本模式不打印 REPL 的 Out[n] 标签';
-ok $tmp.add('made.txt').e,               '相对路径跟随调用者 cwd（会话级 Sys，不改进程全局）';
+ok %run<out>.contains('DSL-ok'), '脚本里 DSL 短 sub 直接可用（无需 use）';
+nok %run<out>.contains('Out['), '脚本模式不打印 REPL 的 Out[n] 标签';
+ok $tmp.add('made.txt').e, '相对路径跟随调用者 cwd（会话级 Sys，不改进程全局）';
 
 my $unclosed = tmp-file('broken.raku', "my @a = (\n");
 my %unclosed-r = invoke($BIN, $unclosed.Str);
@@ -167,18 +167,18 @@ my $stdin = q{my %h = a => 7;
 %h<a>
 } ~ '! ' ~ $exe ~ q{ -e "say @*ARGS.raku" "a|b" "x y"} ~ "\nexit\n";
 my %pipe = invoke($BIN, :stdin($stdin));
-is %pipe<rc>, 0,                        '管道 REPL 正常退出';
-ok %pipe<out>.contains('Out[2] = 7'),   '%h<a> 按 Raku 求值为 7，不是 magic';
-ok %pipe<out>.contains('"a|b"'),        '引号内的 | 原样当 argv，不切管道';
-ok %pipe<out>.contains('"x y"'),        '! 的引号分词保留空格参数';
-nok %pipe<out>.contains('rakuish>'),    '管道下不打印交互提示符';
-nok %pipe<out>.contains('Out[4]'),      'exit 不会被渲染成假的表达式结果';
+is %pipe<rc>, 0, '管道 REPL 正常退出';
+ok %pipe<out>.contains('Out[2] = 7'), '%h<a> 按 Raku 求值为 7，不是 magic';
+ok %pipe<out>.contains('"a|b"'), '引号内的 | 原样当 argv，不切管道';
+ok %pipe<out>.contains('"x y"'), '! 的引号分词保留空格参数';
+nok %pipe<out>.contains('rakuish>'), '管道下不打印交互提示符';
+nok %pipe<out>.contains('Out[4]'), 'exit 不会被渲染成假的表达式结果';
 
 # 把启动参数当 REPL 命令敲（用户实际踩过）：不为此开魔法分支，
 # 但要给出「这是启动参数、请在 shell 里用」的提示。
 my %flag-in-repl = invoke($BIN, :stdin("--help\n1 + 1\n"));
-ok %flag-in-repl<out>.contains('提示:'),      '提示符里敲 --help 会给出提示';
-ok %flag-in-repl<out>.contains('启动参数'),   '提示明确说明 --help 是启动参数';
+ok %flag-in-repl<out>.contains('提示:'), '提示符里敲 --help 会给出提示';
+ok %flag-in-repl<out>.contains('启动参数'), '提示明确说明 --help 是启动参数';
 ok %flag-in-repl<out>.contains('Out[1] = 2'), '提示之后 REPL 继续正常工作（失败格不占 Out 编号）';
 nok %flag-in-repl<out>.contains('rakuish> --help'), '没有把它偷偷当成 REPL 命令分发';
 

@@ -29,19 +29,19 @@ my $t = Rakuish::Data::Table.new(
     :columns(<a b>),
     :rows([{ a => 1, b => 1 }, { a => 2, b => Any }, { a => 3, b => 3 }]),
 );
-cmp-ok $t.sum('a'),  '==', 6, '非空列 sum 不变';
+cmp-ok $t.sum('a'), '==', 6, '非空列 sum 不变';
 cmp-ok $t.mean('a'), '==', 2, '非空列 mean 不变';
-cmp-ok $t.min('b'),  '==', 1, 'NULL 单元格被跳过：min 取有值的那个';
-cmp-ok $t.max('b'),  '==', 3, 'NULL 单元格被跳过：max 取有值的那个';
+cmp-ok $t.min('b'), '==', 1, 'NULL 单元格被跳过：min 取有值的那个';
+cmp-ok $t.max('b'), '==', 3, 'NULL 单元格被跳过：max 取有值的那个';
 
 my $nulls = Rakuish::Data::Table.new(
     :columns(<x>), :rows([{ x => Any }, { x => Any }]),
     :types({ x => 'num' }),
 );
-nok $nulls.sum('x').defined,  '整空列 sum 是 NULL（0.155.0 之前是 0e0）';
+nok $nulls.sum('x').defined, '整空列 sum 是 NULL（0.155.0 之前是 0e0）';
 nok $nulls.mean('x').defined, '整空列 mean 是 NULL（0.155.0 之前是 0e0）';
-nok $nulls.min('x').defined,  '整空列 min 是 NULL（与 sum/mean 统一，之前是 Nil）';
-nok $nulls.max('x').defined,  '整空列 max 是 NULL（同上）';
+nok $nulls.min('x').defined, '整空列 min 是 NULL（与 sum/mean 统一，之前是 Nil）';
+nok $nulls.max('x').defined, '整空列 max 是 NULL（同上）';
 
 my $zero-rows = Rakuish::Data::Table.new(:columns(<e>), :rows());
 nok $zero-rows.sum('e').defined, '零行表的 sum 也是 NULL（不是 0）';

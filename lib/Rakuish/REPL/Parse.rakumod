@@ -637,4 +637,3 @@ method collect-uses(Str $code --> List) {
     }
     @found.List;
 }
-

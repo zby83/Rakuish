@@ -106,14 +106,14 @@ our sub run-e(Str $src --> Any) {
     my $value;
     {
         CATCH { default {
-            $ok = False;
-            my $ex = $_;
-            $is-compile = error-kind($ex) eq '编译错误';
-            my Str $m = '';
-            try { $m = ~($ex.message // '') };
-            $m = (try { ~$ex.gist }) // $ex.^name unless $m.chars;
-            $emsg = $m;
-        } }
+                $ok = False;
+                my $ex = $_;
+                $is-compile = error-kind($ex) eq '编译错误';
+                my Str $m = '';
+                try { $m = ~($ex.message // '') };
+                $m = (try { ~$ex.gist }) // $ex.^name unless $m.chars;
+                $emsg = $m;
+            } }
         temp $*OUT = $cap;
         $value = EVAL $src;
     }

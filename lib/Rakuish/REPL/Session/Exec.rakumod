@@ -213,8 +213,8 @@ method dispatch-bang(Str $t --> Any) {
             #   --stdin F   首段 stdin 从文件流式接入
             my Bool $pipe-mode  = False;
             my Bool $pipefail   = False;
-            my Str  $stdin-file = '';          # 已按会话 cwd / root 解析成绝对路径
-            my Int  $timeout-ms = -1;          # -1 = 用 Sys 的默认（30s）
+            my Str  $stdin-file = '';  # 已按会话 cwd / root 解析成绝对路径
+            my Int  $timeout-ms = -1;  # -1 = 用 Sys 的默认（30s）
             while @argv.elems {
                 my Str $head = @argv[0].Str;
                 if $head eq '--' { @argv.shift; last }

@@ -74,9 +74,9 @@ class Sink {
         :should-stop(-> {
             $tick++;
             given $tick {
-                when 1 { $f.spurt("c\npar", :append) }    # 整行 + 半行
-                when 2 { }                                 # 半行应仍在缓冲
-                when 3 { $f.spurt("tial\n", :append) }    # 补齐 → 吐 partial
+                when 1 { $f.spurt("c\npar", :append) }           # 整行 + 半行
+                when 2 { }                                       # 半行应仍在缓冲
+                when 3 { $f.spurt("tial\n", :append) }           # 补齐 → 吐 partial
                 when 4 { $f.spurt(Buf.new(228, 184), :append) }  # 「中」前两字节
                 when 5 { $f.spurt(Buf.new(173, 10), :append) }   # 第三字节 + \n
             }

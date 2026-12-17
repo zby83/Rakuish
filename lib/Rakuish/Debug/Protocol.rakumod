@@ -33,10 +33,10 @@ class X::Timeout is X::Error {
 has Str  $.script  is required;
 has      @.args;
 has Str  $.cwd;
-has Real $.timeout         = 3;    # 单请求超时
-has Real $.connect-timeout = 5;    # 连接调试服务器超时
-has Real $.suspend-timeout = 10;   # 等待首次暂停（预留；入口不依赖事件）
-has      &.on-output is rw;        # debuggee 的 stdout/stderr 回调
+has Real $.timeout         = 3;   # 单请求超时
+has Real $.connect-timeout = 5;   # 连接调试服务器超时
+has Real $.suspend-timeout = 10;  # 等待首次暂停（预留；入口不依赖事件）
+has      &.on-output is rw;       # debuggee 的 stdout/stderr 回调
 
 has Int  $.port is rw;
 has Int  $.pid  is rw;
@@ -51,10 +51,10 @@ has $!exit-code;
 has Bool $!started = False;
 
 has Lock $!lock .= new;
-has @!queue;                       # 已归一化、尚未被取走的事件
-has $!waiter;                      # Promise::Vow，waiting 时非空
-has %!bp;                          # breakpoint id => %(file, line, tap)
-has @!taps;                        # $remote.events 的 tap
+has @!queue;   # 已归一化、尚未被取走的事件
+has $!waiter;  # Promise::Vow，waiting 时非空
+has %!bp;      # breakpoint id => %(file, line, tap)
+has @!taps;    # $remote.events 的 tap
 
 # ── 启动 / 停止 ───────────────────────────────────────────────────────
 

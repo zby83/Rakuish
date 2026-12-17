@@ -40,9 +40,9 @@ is $local.describe.contains('profile=local'), True, 'Policy.describe 可读';
 # 断言用 ^can（方法是否真的不存在），而不是「值为 False」——
 # 后者会让字段被重新加回来时测试仍然通过。
 nok $local.^can('allow-exec'), 'allow-exec 已拆（无执行点）';
-nok $local.^can('read-only'),  'read-only 已拆（无执行点）';
-nok $local.^can('allow-ops'),  'allow-ops 已拆（op 通道只剩 capabilities）';
-nok $local.^can('limits'),     'limits 已拆（无读取者）';
+nok $local.^can('read-only'), 'read-only 已拆（无执行点）';
+nok $local.^can('allow-ops'), 'allow-ops 已拆（op 通道只剩 capabilities）';
+nok $local.^can('limits'), 'limits 已拆（无读取者）';
 
 # ── 2. source 通道：与 eval-line 逐字段对账 ───────────────────────
 # 两边各自一个 Session（同一份代码、同一 cwd），避免 index/Out 互相干扰。
@@ -68,7 +68,7 @@ for @lines -> $line {
     my $b = $kernel.execute(Request.new(:kind<source>, :payload($line), :origin<human>));
     # 只比契约字段：elapsed 之类的计时不属于语义。
     my @diff;
-    @diff.push('ok')  if $a.ok  != $b.ok;
+    @diff.push('ok')  if $a.ok != $b.ok;
     @diff.push('code') if $a.code != $b.code;
     @diff.push('op')   if $a.op   ne $b.op;
     @diff.push('out')  if $a.out  ne $b.out;

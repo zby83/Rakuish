@@ -34,6 +34,7 @@ if $posix-ok && $py eq 'ok' {
 
     $probe.spurt(q:to/PROBE/);
         use Rakuish::Sys;
+        use Rakuish::Sys::PosixSpawn;
 
         my $sys = Rakuish::Sys.new(:root($*TMPDIR), :cwd($*CWD));
 

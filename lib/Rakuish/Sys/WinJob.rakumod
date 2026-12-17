@@ -60,13 +60,24 @@ class ExtendedLimitInformation is repr('CStruct') {
 
 our sub CreateJobObjectW(Pointer $attributes, Pointer $name --> Pointer)
     is native('kernel32') is symbol('CreateJobObjectW') { * }
-our sub SetInformationJobObject(Pointer $job, int32 $class, Pointer $info, uint32 $len --> int32)
+our sub SetInformationJobObject(
+    Pointer $job,
+    int32 $class,
+    Pointer $info,
+    uint32 $len,
+    --> int32
+)
     is native('kernel32') is symbol('SetInformationJobObject') { * }
 our sub AssignProcessToJobObject(Pointer $job, Pointer $proc --> int32)
     is native('kernel32') is symbol('AssignProcessToJobObject') { * }
 our sub TerminateJobObject(Pointer $job, uint32 $code --> int32)
     is native('kernel32') is symbol('TerminateJobObject') { * }
-our sub IsProcessInJob(Pointer $proc, Pointer $job, CArray[int32] $result --> int32)
+our sub IsProcessInJob(
+    Pointer $proc,
+    Pointer $job,
+    CArray[int32] $result,
+    --> int32
+)
     is native('kernel32') is symbol('IsProcessInJob') { * }
 our sub OpenProcess(uint32 $access, int32 $inherit, uint32 $pid --> Pointer)
     is native('kernel32') is symbol('OpenProcess') { * }

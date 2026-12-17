@@ -53,6 +53,7 @@ bash tools/ci.sh          # Linux / WSL / Windows(Git Bash) 通用
 ```bash
 zef install Terminal::API        --force-test --force-install
 zef install Terminal::LineEditor --force-install
+zef install --/test Reku
 zef install .                    --force-install
 ```
 
@@ -236,12 +237,15 @@ prelude 重放同样补，混合格的顶层 `use` 也收进 prelude；新增 t/
 与 CSV 收口（V-295）——CSV 行级切分、`where` 告警抑制、已知行数不重扫；
 0.105.0 是文件锁 `with-lock`（V-294）。）
 
-## 3. 失败判据（四条独立，任一即 FAIL）
+## 3. 失败判据（六条独立，任一即 FAIL）
 
 1. **runner 退出码非 0** —— 含 `127`（`prove6` 不存在）、`2`（`env.sh` 找不到 raku）。
 2. **输出里有** `not ok` / `# Failed test` / `Result: FAIL` / `[FAIL]`。
 3. **防空跑**：`files` 或 `assertions` 为 0 直接 FAIL。
 4. **真终端层失败**：探针退出码非 0 且非 2。
+5. **`reku check .` 失败**（含找不到 `reku`）：报告 `reku_check` 非 `pass`。
+6. **`reku types . --no-reveal --no-cache` 失败**（含找不到 `reku`）：
+   报告 `reku_types` 非 `pass`。
 
 真终端层的 `2` 是「环境不具备」（没有控制台且找不到 winpty，或没有
 python），记 `console=skip`、**不算失败也不算出绿**——报告里能看见，
@@ -256,7 +260,8 @@ python），记 `console=skip`、**不算失败也不算出绿**——报告里�
 
 - Rakudo ≥ 2025.12（`:pty` 相关用例），`raku` 可被 `tools/env.sh` 找到；
   优先级 `$RAKU` > `~/.rakubrew/versions/moar-2026.09` > 其它 rakubrew 版本 > PATH。
-- zef 依赖：`JSON::Fast`、`Terminal::LineEditor`、`Terminal::API`；
+- zef 依赖：`JSON::Fast`、`Terminal::LineEditor`、`Terminal::API`、
+  `Arrow::IPC`、`Reku`（静态门禁层 `reku check .` / `reku types .`）；
   数据栈的可选依赖（`DB::DuckDB` / `DB::SQLite`）缺失时相关用例按既有语义跳过。
 - 不需要 root、不需要网络、（Windows 侧）不需要管理员权限。
 
@@ -290,6 +295,7 @@ raku -v                                  # Welcome to Rakudo™ v2026.11.
 zef install --force-install JSON::Fast
 zef install --force-test --force-install Terminal::API
 zef install --force-install Terminal::LineEditor
+zef install --/test Reku
 
 # ③ 入口：与本地完全相同
 bash tools/ci.sh

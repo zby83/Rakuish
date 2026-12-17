@@ -16,10 +16,10 @@ unit module Rakuish::REPL::Keymap;
 # 行为，HANDOFF §10 如实记录）。
 
 use Terminal::LineEditor;
-use Rakuish::REPL::Highlight;   # 输入行着色（0.74.0 / ADR-0011 §4）
-use Rakuish::REPL::Chrome;      # %CLR 色表（建议串灰字）
-use Rakuish::REPL::Complete;    # suggest-suffix 等纯函数（0.100.0 / ADR-0034）
-use Rakuish::REPL::UnicodeInput; # 符号表（1.2.0 / ADR-0079）
+use Rakuish::REPL::Highlight;     # 输入行着色（0.74.0 / ADR-0011 §4）
+use Rakuish::REPL::Chrome;        # %CLR 色表（建议串灰字）
+use Rakuish::REPL::Complete;      # suggest-suffix 等纯函数（0.100.0 / ADR-0034）
+use Rakuish::REPL::UnicodeInput;  # 符号表（1.2.0 / ADR-0079）
 
 # 高亮开关：入口按颜色能力每格刷新。默认开，但非 TTY 时入口会关掉。
 my Bool $HL-ON = True;
@@ -29,18 +29,18 @@ use Terminal::LineEditor::RawTerminalInput;
 # ── provider 槽位（0.100.0 / ADR-0034 §2.7）────────────────────────────
 # 行编辑器字段层不直接认识 Session：make-cli 捕获闭包放进这里，HlField
 # 只读槽位。缺省空实现——不接线时建议 / 标记 / 菜单自然静默，单测注入桩。
-my &GET-COMPLETIONS = -> $line, $pos { () };   # (行, 光标) → 完整替换行列表
-my &GET-MARKS       = -> $line { () };         # 行 → (start,end,kind) 区间
-my &GET-HISTORY     = -> { () };               # → 历史条目（旧 → 新）
-my Str $PROMPT      = '';                      # 最近一次 prompt 文本（菜单重画用）
-my Str $SUGGEST     = '';                      # 当前灰字建议（render 刷新 / accept 消费）
+my &GET-COMPLETIONS = -> $line, $pos { () };  # (行, 光标) → 完整替换行列表
+my &GET-MARKS       = -> $line { () };        # 行 → (start,end,kind) 区间
+my &GET-HISTORY     = -> { () };              # → 历史条目（旧 → 新）
+my Str $PROMPT      = '';                     # 最近一次 prompt 文本（菜单重画用）
+my Str $SUGGEST     = '';                     # 当前灰字建议（render 刷新 / accept 消费）
 # 建议来源缓存（V-284）：(buf, pos) → 补全候选列表。补全 provider 可能扫盘 /
 # 引擎往返，同一行重绘反复调用代价大；内容一变就失效。
 my Str $SUG-CACHE-KEY = '';
 my List $SUG-CACHE-VAL = ().List;
-my Bool $SEARCH-ACTIVE = False;                # Ctrl-R 检索态（V-281）
-my Str $SEARCH-QUERY = '';                     # 检索查询串（首按存入，可为空）
-my Int  $SEARCH-DEPTH = 0;                     # 第几条匹配（1 = 最近）
+my Bool $SEARCH-ACTIVE = False;  # Ctrl-R 检索态（V-281）
+my Str $SEARCH-QUERY = '';       # 检索查询串（首按存入，可为空）
+my Int  $SEARCH-DEPTH = 0;       # 第几条匹配（1 = 最近）
 # 符号输入模式（1.2.0 / ADR-0079）：Ctrl-X 进入，把当前行暂存、换成 `\`，
 # 输入名字后 Enter/Tab 插入字符，Esc/Ctrl-C/Ctrl-X 取消。状态是模块级单例，
 # 与行编辑器一致；prompt / make-cli 开头重置，避免跨行残留。
@@ -51,8 +51,8 @@ my Int  $UNI-SAVED-POS = 0;
 # MENU-DRAWN 记录屏幕上已画的菜单行数，关闭/重画时靠它把光标移回菜单顶部。
 my Bool $MENU-OPEN   = False;
 my Int  $MENU-DRAWN  = 0;
-my List $MENU-ITEMS  = ().List;    # 原始候选（插入用）
-my List $MENU-LABELS = ().List;    # 显示文本（去尾随空白、去控制字符）
+my List $MENU-ITEMS  = ().List;  # 原始候选（插入用）
+my List $MENU-LABELS = ().List;  # 显示文本（去尾随空白、去控制字符）
 my Int  $MENU-IDX    = 0;
 my Int  $MENU-OFF    = 0;
 my constant MENU-WIN = 8;          # 窗口最多 8 个候选项（另有 1 行计数）
@@ -63,8 +63,8 @@ our sub set-history-provider(&f --> Nil)     is export { &GET-HISTORY = &f }
 
 # ── 会话级模态状态（单例；一个 REPL 进程只有一个行编辑器）─────────────
 class ViState is export {
-    has Str  $.mode       is rw = 'insert';   # insert / normal / select
-    has Str  $.start-mode is rw = 'insert';   # 每行起始模式
+    has Str  $.mode       is rw = 'insert';  # insert / normal / select
+    has Str  $.start-mode is rw = 'insert';  # 每行起始模式
     has Str  $.buffer     is rw = '';
     has Int  $.cursor     is rw = 0;
     has Bool $.pending-d  is rw = False;
@@ -1007,8 +1007,8 @@ our sub bind-interaction-keys($cli --> Int) is export {
 # 构造行编辑器：vi/helix 用子类；任何异常都回退到原生 CLIInput。
 our sub make-cli(Str :$style = 'emacs', Str :$start-mode = 'insert',
              :&get-completions, :&get-marks --> Any) is export {
-    $UNI-MODE = False;   # 新建编辑器时清掉上一条残留（1.2.0 / ADR-0079）
-    $MENU-OPEN = False; $MENU-DRAWN = 0;   # 菜单态同样不跨编辑器（1.4.0）
+    $UNI-MODE = False;                    # 新建编辑器时清掉上一条残留（1.2.0 / ADR-0079）
+    $MENU-OPEN = False; $MENU-DRAWN = 0;  # 菜单态同样不跨编辑器（1.4.0）
     $MENU-ITEMS = ().List; $MENU-LABELS = ().List;
     $MENU-IDX = 0; $MENU-OFF = 0;
     vi-state().start-mode = $start-mode.lc eq 'normal' ?? 'normal' !! 'insert';
@@ -1018,15 +1018,15 @@ our sub make-cli(Str :$style = 'emacs', Str :$start-mode = 'insert',
     &GET-COMPLETIONS = &get-completions if &get-completions.defined;
     &GET-MARKS       = &get-marks       if &get-marks.defined;
 
-# 0.158.0 / V-366：三级回落链（vi → 中断子类 → 原生 CLIInput）每一步都可能因为
-# 依赖升级而构造失败。不能写 `$cli = try { X.new }` 再 `if $cli.defined` ——
-# try 的失败值不保证是 Nil（实测拿到过 VMNull，`.defined` 会再抛），那样
-# "回落"就变成"整个 REPL 起不来"。用 CATCH 折成 Nil，回落链才是链。
-sub attempt-new(&code) {
-    my $out = Nil;
-    { CATCH { default { $out = Nil } }; $out = code() }
-    $out;
-}
+    # 0.158.0 / V-366：三级回落链（vi → 中断子类 → 原生 CLIInput）每一步都可能因为
+    # 依赖升级而构造失败。不能写 `$cli = try { X.new }` 再 `if $cli.defined` ——
+    # try 的失败值不保证是 Nil（实测拿到过 VMNull，`.defined` 会再抛），那样
+    # "回落"就变成"整个 REPL 起不来"。用 CATCH 折成 Nil，回落链才是链。
+    sub attempt-new(&code) {
+        my $out = Nil;
+        { CATCH { default { $out = Nil } }; $out = code() }
+        $out;
+    }
     my $cli;
     if $style.lc eq 'vi' || $style.lc eq 'helix' {
         $cli = attempt-new { ViCLIInput.new(:&get-completions) };

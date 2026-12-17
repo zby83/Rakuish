@@ -90,8 +90,8 @@ for <basic kinds datetime decimal stream temporal nested empty> -> $name {
     my $fast = op("$name.arrow", :mode<native>);
     my $slow = op("$name.arrow", :mode<raku>);
     is-deeply $fast.columns.List, $slow.columns.List, "$name：列名一致";
-    is-deeply $fast.types.Hash,   $slow.types.Hash,   "$name：列类型一致";
-    is-deeply $fast.rows.List,    $slow.rows.List,    "$name：逐行值一致";
+    is-deeply $fast.types.Hash, $slow.types.Hash, "$name：列类型一致";
+    is-deeply $fast.rows.List, $slow.rows.List, "$name：逐行值一致";
 }
 
 # ---------- 快路带来的能力变化 ----------

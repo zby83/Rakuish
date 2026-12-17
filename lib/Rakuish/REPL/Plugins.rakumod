@@ -52,10 +52,10 @@ class PluginManager is export {
     method list(--> Rakuish::Data::Table) {
         Rakuish::Data::Table.from-rows(
             self.names.map(-> $n {
-                my $p = %!loaded{$n};
-                { name => $n, commands => ($p<commands> // []).join(', '),
-                  path => $p<path>, loaded => $p<at> }
-            }).List
+            my $p = %!loaded{$n};
+            { name => $n, commands => ($p<commands> // []).join(', '),
+                path => $p<path>, loaded => $p<at> }
+        }).List
         )
     }
 

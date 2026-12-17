@@ -18,8 +18,8 @@
 unit role Rakuish::REPL::Session::Persistence;
 
 use Rakuish::Result;
-use Rakuish::Audit;       # 快照路径用同一个 FNV 指纹（ADR-0022）
-use JSON::Fast;           # 冻结数据（frozen 记录）用的是 JSON 文本
+use Rakuish::Audit;  # 快照路径用同一个 FNV 指纹（ADR-0022）
+use JSON::Fast;      # 冻结数据（frozen 记录）用的是 JSON 文本
 # Rakuish::Snapshot / Rakuish::Store 从 1.31.2 起延迟加载（方法内 require）：
 # 这两个模块合计 ~220ms 编译期加载，而大多数会话从不用 store、快照也只在
 # 第一次保存前需要 —— 移到方法里后，`-e` / 普通启动省掉这笔开销。
@@ -238,8 +238,8 @@ method restore-snapshot(%snap --> Hash) {
 
     my Int $ok-vars = 0;
     my @failed;
-    my @data;           # (name, 编码数据：v3 是 Hash{'v'}，v2 是 JSON 字符串)
-    my @frozen;         # (name, type, json)
+    my @data;    # (name, 编码数据：v3 是 Hash{'v'}，v2 是 JSON 字符串)
+    my @frozen;  # (name, type, json)
     %.pending-thaw = %{};
     for %values.kv -> $k, %c {
         given (%c<kind> // '').Str {

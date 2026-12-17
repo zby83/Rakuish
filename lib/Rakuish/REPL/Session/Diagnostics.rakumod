@@ -545,5 +545,3 @@ method cmd-forget(Str $raw --> Result) {
 # 一格把屏幕刷爆，cells 记录也存不住。
 
 # 预览多少个字节。16 足够看出格式，又不至于把提示符挤走。
-
-

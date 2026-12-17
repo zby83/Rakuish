@@ -53,9 +53,9 @@ class X::Rakuish::Origin is Exception is export {
 # 后四个留着就是「牌子」—— 声明禁止、实际放行，正是 ADR-0019 拒绝的东西。
 # 拆掉它们比留着更诚实：能力清单只写真的能执行的判定。
 class Policy is export {
-    has Str  $.profile    = 'local';   # 标签：local / analyst，只影响日志
-    has Bool $.allow-source = True;    # 唯一被执行判定的字段
-    has      $.root;                   # 可收窄的执行根（Any = 不限制）
+    has Str  $.profile = 'local';    # 标签：local / analyst，只影响日志
+    has Bool $.allow-source = True;  # 唯一被执行判定的字段
+    has      $.root;                 # 可收窄的执行根（Any = 不限制）
 
     method describe(--> Str) {
         my Str $r = $!root.defined ?? $!root.Str !! '(不限制)';
@@ -109,10 +109,10 @@ sub within(IO::Path $inner, IO::Path $outer --> Bool) {
 # 前端不该自己判断「这是命令还是表达式」——那是 Session 的活。
 class Request is export {
     has Str  $.kind is required;
-    has      $.payload;            # source → Str；op → Hash
-    has Str  $.origin = 'human';   # human / agent / notebook / script（+ x- 自定义）
-    has      $.policy;             # Policy | Any（不传 = 不收窄）
-    has Str  $.id = '';            # 可选，审计用
+    has      $.payload;           # source → Str；op → Hash
+    has Str  $.origin = 'human';  # human / agent / notebook / script（+ x- 自定义）
+    has      $.policy;            # Policy | Any（不传 = 不收窄）
+    has Str  $.id = '';           # 可选，审计用
 
     submethod TWEAK() {
         die X::Rakuish::Origin.new(
@@ -279,7 +279,12 @@ class Rakuish::Kernel is export {
     }
 
     # 线上表示：只带实际选中的那一种格式（`format` 字段说明降级与否）。
-    method present(Result $r, Str :$format = 'text', Int :$max-rows = 200 --> Hash) {
+    method present(
+        Result $r,
+        Str :$format = 'text',
+        Int :$max-rows = 200,
+        --> Hash
+    ) {
         self.bundle($r, :$max-rows).to-hash(:$format);
     }
 

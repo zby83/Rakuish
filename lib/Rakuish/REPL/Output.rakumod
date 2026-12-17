@@ -10,10 +10,10 @@ unit module Rakuish::REPL::Output;
 
 our class CapturingOut is export {
     has @.buf is rw;
-    has Int $.max = 0;          # 单格输出上限（字符）；0 = 不限制
-    has Int $.total = 0;        # 写进来的总字符数（含被丢弃的）
-    has Int $.dropped = 0;      # 因超限被丢弃的字符数
-    has Int $!chars = 0;        # 当前缓冲的字符数（避免每格 join 计数）
+    has Int $.max = 0;      # 单格输出上限（字符）；0 = 不限制
+    has Int $.total = 0;    # 写进来的总字符数（含被丢弃的）
+    has Int $.dropped = 0;  # 因超限被丢弃的字符数
+    has Int $!chars = 0;    # 当前缓冲的字符数（避免每格 join 计数）
 
     method !add(Str $s --> Nil) {
         $!total += $s.chars;

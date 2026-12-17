@@ -49,10 +49,10 @@ if !$have {
 my $t = Rakuish::Data::Table.new(
     :columns(<kind n score>),
     :rows([
-        %(kind => 'red',   n => 3, score => 1.5),
+        %(kind => 'red', n => 3, score => 1.5),
         %(kind => 'green', n => 1, score => 2.25),
-        %(kind => 'red',   n => 2, score => Any),
-        %(kind => 'blue',  n => 4, score => 4.0),
+        %(kind => 'red', n => 2, score => Any),
+        %(kind => 'blue', n => 4, score => 4.0),
     ]),
     :types({ kind => 'str', n => 'int', score => 'num' }),
 );
@@ -163,7 +163,7 @@ is @before.elems, 0, '基线本身没有残留的临时文件';
         :columns('group', 'select', 'weird name', 'has"quote'),
         :rows([{ 'group' => 1, 'select' => 'a', 'weird name' => 'w', 'has"quote' => 2 }]),
         :types({ 'group' => 'int', 'select' => 'str', 'weird name' => 'str',
-                 'has"quote' => 'int' }),
+            'has"quote' => 'int' }),
     );
     my $got = caught { $kw.sql('select "group", "select", "weird name", "has""quote" from t') };
     ok !$got.defined, '关键字/引号/空格列名能进 DDL（标识符已转义）';

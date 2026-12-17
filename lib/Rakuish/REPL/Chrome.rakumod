@@ -136,7 +136,7 @@ our sub format-elapsed($d --> Str) is export {
     my $s = (try { $d.Num }) // 0e0;
     return '<1ms'                    if $s < 0.001;
     return sprintf('%.1fms', $s * 1000) if $s < 1;
-    return sprintf('%.2fs',  $s)        if $s < 60;
+    return sprintf('%.2fs', $s)        if $s < 60;
     sprintf('%.1fm', $s / 60)
 }
 

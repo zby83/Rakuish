@@ -21,6 +21,7 @@ _probe_*
 # 外部工具产物
 .aider*
 raku-pm.lock
+.reku-cache.json
 
 # 本地助手工作日志 / 会话数据，不入库
 .workbuddy/

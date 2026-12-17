@@ -29,8 +29,11 @@ for <tty-exec pipe-exec job-dispatch input-handler> -> Str $hook {
     next if $start < 0;
 
     my Int $end = -1;
+    my Str $indent = @lines[$start].match(/^ (\s*) /)[0].Str;
+    my Str $close = $indent ~ '}),';
     for $start ^..^ @lines.elems -> $i {
-        if @lines[$i] ~~ /^ '        ' '}),' \s* $/ {
+        if @lines[$i].starts-with($close) &&
+           @lines[$i].substr($close.chars).trim eq '' {
             $end = $i;
             last;
         }

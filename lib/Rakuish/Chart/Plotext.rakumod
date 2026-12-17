@@ -125,7 +125,7 @@ class Backend::Plotext does Backend {
         my $w1; my $w2; my $werr;
         try {
             $w1 = $sys.write($json, to-json(%payload), :mkdir);
-            $w2 = $sys.write($py,  $PLOTEXT-TEMPLATE, :mkdir);
+            $w2 = $sys.write($py, $PLOTEXT-TEMPLATE, :mkdir);
             CATCH { default { $werr = $_ } }
         }
         return %(ok => False, backend => 'plotext', error => $werr.message)

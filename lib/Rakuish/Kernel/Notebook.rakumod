@@ -440,7 +440,7 @@ our sub serve(
             if $ds ~~ Positional {
                 for $ds.List -> $d {
                     next unless $d ~~ Hash;
-                    my %d  = $d.Hash;
+                    my %d = $d.Hash;
                     my %mime = %d<mime> ~~ Hash ?? %d<mime>.Hash !! %();
                     %mime{'text/plain'} = (%d<content> // '').Str unless %mime.elems;
                     emit %( event => 'display_data', op => 'execute', |%extra,

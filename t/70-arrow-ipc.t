@@ -86,9 +86,9 @@ throws-like { read-ipc-file(DIR.add('nope.arrow').Str) },
 my $t = Rakuish::Data::Table.new(
     :columns(<i s v flag when>),
     :rows([
-        %(i => 1, s => 'a',  v => 1.5, flag => True,  when => DateTime.new('2021-06-01T10:00:00Z')),
-        %(i => 2, s => Any,  v => -2.5e0, flag => False, when => DateTime.new('1970-01-01T00:00:00Z')),
-        %(i => 3, s => '中文', v => 0e0,  flag => True,  when => Any),
+        %(i => 1, s => 'a', v => 1.5, flag => True, when => DateTime.new('2021-06-01T10:00:00Z')),
+        %(i => 2, s => Any, v => -2.5e0, flag => False, when => DateTime.new('1970-01-01T00:00:00Z')),
+        %(i => 3, s => '中文', v => 0e0, flag => True, when => Any),
     ]),
     :types({ i => 'int', s => 'str', v => 'num', flag => 'bool', when => 'datetime' }),
 );

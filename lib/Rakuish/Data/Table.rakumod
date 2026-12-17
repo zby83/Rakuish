@@ -134,7 +134,12 @@ method !display-rows(:$max-rows --> List) {
     @!rows.head($n).List
 }
 
-method !truncation-note(:$max-rows, Int :$tail-rows, Bool :$shape = False --> Str) {
+method !truncation-note(
+    :$max-rows,
+    Int :$tail-rows,
+    Bool :$shape = False,
+    --> Str
+) {
     my $n = self!row-limit($max-rows);
     return '' unless $n.defined && @!rows.elems > $n;
     my Int $t = ($tail-rows.defined && $tail-rows > 0) ?? $tail-rows.Int !! 0;

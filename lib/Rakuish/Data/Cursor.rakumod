@@ -72,12 +72,12 @@ method !empty(--> Rakuish::Data::Table) {
 # 拉下一批。返回空 Table 表示结束；结束或达到上限时自动 close。
 method next-batch(Int :$size --> Rakuish::Data::Table) {
     CATCH { default {
-        self.close;
-        .throw if $_ ~~ X::Rakuish::V3;   # 只读 / 沙箱 / 超时原样抛
-        X::Rakuish::Data.new(
-            :detail('游标读取失败: ' ~ .message.chomp)
-        ).throw;
-    } }
+            self.close;
+            .throw if $_ ~~ X::Rakuish::V3;   # 只读 / 沙箱 / 超时原样抛
+            X::Rakuish::Data.new(
+                :detail('游标读取失败: ' ~ .message.chomp)
+            ).throw;
+        } }
 
     return self!empty if $!closed;
     $!before-batch.() if $!before-batch.defined;   # SQLite 超时检查挂这里

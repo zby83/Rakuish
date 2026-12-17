@@ -90,11 +90,11 @@ method !read-query(Str $sql --> Bool) {
 
 method query(Str $sql, *@params, Int :$max-rows --> Rakuish::Data::Table) {
     CATCH { default {
-        .throw if $_ ~~ X::Rakuish::V3;   # 自己的异常族原样抛（只读 / 沙箱 / 限制）
-        X::Rakuish::Data.new(
-            :detail('DuckDB query 失败: ' ~ .message.chomp)
-        ).throw;
-    } }
+            .throw if $_ ~~ X::Rakuish::V3;   # 自己的异常族原样抛（只读 / 沙箱 / 限制）
+            X::Rakuish::Data.new(
+                :detail('DuckDB query 失败: ' ~ .message.chomp)
+            ).throw;
+        } }
     X::Rakuish::Unsupported.new(
         :detail('只读 DuckDB 引擎只允许 SELECT/SHOW/DESCRIBE/EXPLAIN')
     ).throw if $!read-only && !self!read-query($sql);
@@ -135,11 +135,11 @@ method cursor(Str $sql, *@params, Int :$batch-size = 1000,
     my $res;
     {
         CATCH { default {
-            .throw if $_ ~~ X::Rakuish::V3;
-            X::Rakuish::Data.new(
-                :detail('DuckDB cursor 失败: ' ~ .message.chomp)
-            ).throw;
-        } }
+                .throw if $_ ~~ X::Rakuish::V3;
+                X::Rakuish::Data.new(
+                    :detail('DuckDB cursor 失败: ' ~ .message.chomp)
+                ).throw;
+            } }
         $res = $!db.query($stmt, |@args, :stream);
     }
     my @columns = $res.keys.List;
@@ -150,11 +150,11 @@ method cursor(Str $sql, *@params, Int :$batch-size = 1000,
     my @pending;
     my &fetch = -> {
         CATCH { default {
-            .throw if $_ ~~ X::Rakuish::V3;
-            X::Rakuish::Data.new(
-                :detail('DuckDB 游标读取失败: ' ~ .message.chomp)
-            ).throw;
-        } }
+                .throw if $_ ~~ X::Rakuish::V3;
+                X::Rakuish::Data.new(
+                    :detail('DuckDB 游标读取失败: ' ~ .message.chomp)
+                ).throw;
+            } }
         unless @pending.elems {
             my $chunk = $chunks.pull-one;
             # IterationEnd 是 Mu 实例（defined=True），且被 Scalar 容器包裹时
@@ -181,11 +181,11 @@ method cursor(Str $sql, *@params, Int :$batch-size = 1000,
 
 method execute(Str $sql, *@params --> Int) {
     CATCH { default {
-        .throw if $_ ~~ X::Rakuish::V3;
-        X::Rakuish::Data.new(
-            :detail('DuckDB execute 失败: ' ~ .message.chomp)
-        ).throw;
-    } }
+            .throw if $_ ~~ X::Rakuish::V3;
+            X::Rakuish::Data.new(
+                :detail('DuckDB execute 失败: ' ~ .message.chomp)
+            ).throw;
+        } }
     X::Rakuish::Unsupported.new(
         :detail('只读 DuckDB 引擎不允许 execute；请用 :!read-only 新建引擎')
     ).throw if $!read-only;
@@ -236,9 +236,9 @@ method close(--> Nil) {
 method read-csv(Str $path, :%csv-options = {},
                 Int :$max-rows --> Rakuish::Data::Table) {
     CATCH { default {
-        .throw if $_ ~~ X::Rakuish::V3;
-        X::Rakuish::Data.new(:detail('CSV 读取失败: ' ~ .message.chomp)).throw;
-    } }
+            .throw if $_ ~~ X::Rakuish::V3;
+            X::Rakuish::Data.new(:detail('CSV 读取失败: ' ~ .message.chomp)).throw;
+        } }
     X::Rakuish::Unsupported.new(
         :detail('CSV 读取需要显式允许外部访问（:!safe / open-data :allow-external）')
     ).throw if $!safe;
@@ -252,9 +252,9 @@ method read-csv(Str $path, :%csv-options = {},
 
 method write-csv(Str $path, Str $sql, :%csv-options = {} --> Int) {
     CATCH { default {
-        .throw if $_ ~~ X::Rakuish::V3;
-        X::Rakuish::Data.new(:detail('CSV 导出失败: ' ~ .message.chomp)).throw;
-    } }
+            .throw if $_ ~~ X::Rakuish::V3;
+            X::Rakuish::Data.new(:detail('CSV 导出失败: ' ~ .message.chomp)).throw;
+        } }
     X::Rakuish::Unsupported.new(
         :detail('CSV 写入需要显式允许外部访问（:!safe）')
     ).throw if $!safe;
@@ -275,9 +275,9 @@ method write-csv(Str $path, Str $sql, :%csv-options = {} --> Int) {
 # 校验过的绝对路径（引擎自身不碰 Sys，也不替 Agent 开放外部访问）。
 method read-parquet(Str $path, Int :$max-rows --> Rakuish::Data::Table) {
     CATCH { default {
-        .throw if $_ ~~ X::Rakuish::V3;
-        X::Rakuish::Data.new(:detail('Parquet 读取失败: ' ~ .message.chomp)).throw;
-    } }
+            .throw if $_ ~~ X::Rakuish::V3;
+            X::Rakuish::Data.new(:detail('Parquet 读取失败: ' ~ .message.chomp)).throw;
+        } }
     X::Rakuish::Unsupported.new(
         :detail('Parquet 读取需要显式允许外部访问（:!safe / open-data :allow-external）')
     ).throw if $!safe;
@@ -289,9 +289,9 @@ method read-parquet(Str $path, Int :$max-rows --> Rakuish::Data::Table) {
 
 method write-parquet(Str $path, Str $sql --> Int) {
     CATCH { default {
-        .throw if $_ ~~ X::Rakuish::V3;
-        X::Rakuish::Data.new(:detail('Parquet 导出失败: ' ~ .message.chomp)).throw;
-    } }
+            .throw if $_ ~~ X::Rakuish::V3;
+            X::Rakuish::Data.new(:detail('Parquet 导出失败: ' ~ .message.chomp)).throw;
+        } }
     X::Rakuish::Unsupported.new(
         :detail('Parquet 写入需要显式允许外部访问（:!safe）')
     ).throw if $!safe;

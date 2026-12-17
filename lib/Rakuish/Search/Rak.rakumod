@@ -23,10 +23,10 @@ sub rak-fn(--> Mu) {
     unless $TRIED {
         $TRIED = True;
         $RAK-FN = (try {
-            quietly {
-                EVAL 'use rak; sub (&pattern, *%args) { rak(&pattern, |%args) }';
-            }
-        }) // Nil;
+                quietly {
+                    EVAL 'use rak; sub (&pattern, *%args) { rak(&pattern, |%args) }';
+                }
+            }) // Nil;
     }
     $RAK-FN;
 }

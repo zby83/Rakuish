@@ -62,7 +62,11 @@ class CONSOLE-SCREEN-BUFFER-INFO is repr('CStruct') {
 }
 
 sub GetStdHandle(int32 --> Pointer) is native('kernel32') { * }
-sub GetConsoleScreenBufferInfo(Pointer $h, CONSOLE-SCREEN-BUFFER-INFO $info --> int32)
+sub GetConsoleScreenBufferInfo(
+    Pointer $h,
+    CONSOLE-SCREEN-BUFFER-INFO $info,
+    --> int32
+)
     is native('kernel32') { * }
 
 my constant STD-OUTPUT-HANDLE = -11;

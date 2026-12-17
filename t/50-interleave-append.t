@@ -122,12 +122,12 @@ my $R = s("k,w\nA,X\nB,Y");
 # ── ③ 来源 / 一次性 / 错误 ─────────────────────────────────────────
 {
     ok $L.interleave($R).repeatable, 'interleave：两侧可重读 → 可重读';
-    ok $L.append($R).repeatable,     'append：两侧可重读 → 可重读';
+    ok $L.append($R).repeatable, 'append：两侧可重读 → 可重读';
 
     my $once = Rakuish::Data::Stream.new(
         :make(-> { (%( k => 'Z', w => 9 ),).Seq }), :repeatable(False));
     nok $L.interleave($once).repeatable, 'interleave：右一次性 → 结果一次性';
-    nok $L.append($once).repeatable,     'append：右一次性 → 结果一次性';
+    nok $L.append($once).repeatable, 'append：右一次性 → 结果一次性';
 
     my $half = $L.append($once);
     is $half.count, 4, 'append：一次性右流首次消费正常';

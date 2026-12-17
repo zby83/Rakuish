@@ -87,10 +87,10 @@ sub private-v4(Str $ip --> Bool) {
     return False unless @p.all ~~ /^ \d+ $/;
     my @o = @p.map(*.Int);
     return False unless @o.all ~~ 0..255;
-    return True if @o[0] == 0;                       # 0.0.0.0/8
-    return True if @o[0] == 10;                      # 10/8
-    return True if @o[0] == 127;                     # 回环
-    return True if @o[0] == 169 && @o[1] == 254;     # link-local / 云元数据
+    return True if @o[0] == 0;                    # 0.0.0.0/8
+    return True if @o[0] == 10;                   # 10/8
+    return True if @o[0] == 127;                  # 回环
+    return True if @o[0] == 169 && @o[1] == 254;  # link-local / 云元数据
     return True if @o[0] == 172 && 16 <= @o[1] <= 31;
     return True if @o[0] == 192 && @o[1] == 168;
     return True if @o[0] == 100 && 64 <= @o[1] <= 127;   # CGNAT
@@ -100,7 +100,7 @@ sub private-v4(Str $ip --> Bool) {
 sub private-ip6(Str $ip --> Bool) {
     my Str $s = $ip.lc;
     return True if $s eq '::' || $s eq '::1';
-    return True if $s ~~ /^ 'fc' | ^ 'fd' /;         # ULA
+    return True if $s ~~ /^ 'fc' | ^ 'fd' /;                        # ULA
     return True if $s ~~ /^ 'fe8' | ^ 'fe9' | ^ 'fea' | ^ 'feb' /;  # link-local
     False;
 }

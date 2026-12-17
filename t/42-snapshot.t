@@ -87,7 +87,7 @@ sub cleanup() {
     # 不读环境（谁读环境谁就不该被单测依赖）。
     my %m = Rakuish::Snapshot::capture(
         %( '$ok' => 'x' x 5, '$big' => 'x' x 20 ), []);
-    is %m<state>{'$ok'}<kind>,  'data',    '小于上限的值仍可存';
+    is %m<state>{'$ok'}<kind>, 'data', '小于上限的值仍可存';
     is %m<state>{'$big'}<kind>, 'invalid', '大于上限的值判失效';
     like %m<state>{'$big'}<reason>, /'10'/, '失效原因带上实际上限（不是写死的 1e6）';
     is %m<invalid>.List, ('$big',), 'invalid 只列出超限的那个';
@@ -461,9 +461,9 @@ sub cleanup() {
     my $num = rt(1.5e0);
     isa-ok $num, Num, 'Num 往返仍是 Num（不被 JSON 解析成 Rat）';
     is $num, 1.5e0, 'Num 值不变';
-    my $rat = rt(3/4);
+    my $rat = rt(3 / 4);
     isa-ok $rat, Rat, 'Rat 往返仍是 Rat';
-    is $rat, 3/4, 'Rat 值不变';
+    is $rat, 3 / 4, 'Rat 值不变';
 
     my $dt = rt(DateTime.new('2020-01-01T12:00:00Z'));
     isa-ok $dt, DateTime, 'DateTime 往返';
@@ -653,9 +653,9 @@ sub cleanup() {
     }
     my $aaa = put-snap('session-aaa.json');
     my $bbb = put-snap('session-bbb.json');
-    my $ccc = put-snap('session-ccc.json');       # 当前会话
-    my $ddd = put-snap('session-ddd.json');       # 带增量
-    my $eee = put-snap('session-eee.json');       # 带增量
+    my $ccc = put-snap('session-ccc.json');  # 当前会话
+    my $ddd = put-snap('session-ddd.json');  # 带增量
+    my $eee = put-snap('session-eee.json');  # 带增量
     $pdir.add('session-ddd.json.jsonl').spurt('{"state":{}}' ~ "\n");
     $pdir.add('session-eee.json.jsonl').spurt('{"state":{}}' ~ "\n");
     my $store = $pdir.add('store.json');

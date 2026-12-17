@@ -87,8 +87,8 @@ else {
     my $mb = Rakuish::Sync::Merge.new(:store($sb));
     my $nb = Rakuish::Sync::Snapshot.new(:store($sb), :merge($mb));
 
-    my %cursor-a;    # A 对各远端 origin 的拉取游标
-    my %cursor-b;    # B 对各远端 origin 的拉取游标
+    my %cursor-a;  # A 对各远端 origin 的拉取游标
+    my %cursor-b;  # B 对各远端 origin 的拉取游标
 
     sub push-pending($journal --> Int) {
         my @p = $journal.pending;

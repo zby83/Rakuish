@@ -40,8 +40,14 @@ class FakeProto {
     }
     method step(Int $t, Str $k) { @!steps.push($k); 1 }
     method resume-all() { }
-    method set-breakpoint(Str $f, Int $l) { @!bps.push(%(:$f, :$l)); @!bps.elems }
-    method clear-breakpoints(Str $f, Int $l) { @!bps = @!bps.grep({ !($_<f> eq $f && $_<l> == $l) }) }
+    method set-breakpoint(
+        Str $f,
+        Int $l,
+    ) { @!bps.push(%(:$f, :$l)); @!bps.elems }
+    method clear-breakpoints(
+        Str $f,
+        Int $l,
+    ) { @!bps = @!bps.grep({ !($_<f> eq $f && $_<l> == $l) }) }
     method lexicals(Int $t, Int $frame = 0) { %!lex }
     method frames(Int $t) { @!frame-list }
     method threads() {
@@ -161,10 +167,10 @@ class FakeProto {
             reason => 'breakpoint', file => 'x.raku', line => 3, thread => 1,
             bp-id => 1, script => 'x.raku',
             source => (
-                %(:n(1), :text('my $x = 1;'), :current(False)),
-                %(:n(2), :text('say $x;'), :current(False)),
-                %(:n(3), :text('done;'), :current(True)),
-            ),
+            %(:n(1), :text('my $x = 1;'), :current(False)),
+            %(:n(2), :text('say $x;'), :current(False)),
+            %(:n(3), :text('done;'), :current(True)),
+        ),
             breakpoints    => ('1. x.raku:3',),
             frames         => ('#0 main x.raku:3',),
             locals         => ('$x = 1'),
@@ -206,12 +212,12 @@ class FakeProto {
             my $tmp = $*TMPDIR.add("rakuish-debug-smoke-{$*PID}.raku");
             $tmp.spurt("say 'hi';\n");
             my $ok = (try {
-                my $pr = Rakuish::Debug::Protocol.new(:script($tmp.absolute.Str));
-                $pr.start;
-                my Bool $good = $pr.port >= 47000 && $pr.port <= 47999 && $pr.pid > 0;
-                $pr.stop;
-                $good;
-            }) // False;
+                    my $pr = Rakuish::Debug::Protocol.new(:script($tmp.absolute.Str));
+                    $pr.start;
+                    my Bool $good = $pr.port >= 47000 && $pr.port <= 47999 && $pr.pid > 0;
+                    $pr.stop;
+                    $good;
+                }) // False;
             $tmp.unlink if $tmp.e;
             ok $ok, 'live：Protocol 能启动 debuggee 并取得端口 / pid';
         }

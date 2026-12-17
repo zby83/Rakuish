@@ -16,13 +16,13 @@ use Rakuish::Result;
 # 固定顺序保证生成的 SQL 稳定可测；kind 决定校验规则。
 my @ORDER = <delimiter quote escape nullstr header skip all-varchar>;
 my %SPEC = (
-    'delimiter'   => { sql => 'delim',        kind => 'char',  write => True  },
-    'quote'       => { sql => 'quote',        kind => 'char',  write => True  },
-    'escape'      => { sql => 'escape',       kind => 'char',  write => True  },
-    'nullstr'     => { sql => 'nullstr',      kind => 'text',  write => True  },
-    'header'      => { sql => 'header',       kind => 'bool',  write => True  },
-    'skip'        => { sql => 'skip',         kind => 'int',   write => False },
-    'all-varchar' => { sql => 'all_varchar',  kind => 'bool',  write => False },
+    'delimiter'   => { sql => 'delim', kind => 'char', write => True  },
+    'quote'       => { sql => 'quote', kind => 'char', write => True  },
+    'escape'      => { sql => 'escape', kind => 'char', write => True  },
+    'nullstr'     => { sql => 'nullstr', kind => 'text', write => True  },
+    'header'      => { sql => 'header', kind => 'bool', write => True  },
+    'skip'        => { sql => 'skip', kind => 'int', write => False },
+    'all-varchar' => { sql => 'all_varchar', kind => 'bool', write => False },
 );
 
 our sub csv-option-names(--> List) is export { @ORDER.List }

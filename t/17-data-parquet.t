@@ -27,9 +27,9 @@ else {
     my $abs  = $dir.add($file).Str;
 
     my $table = Rakuish::Data::Table.from-rows([
-        { id => 1, name => 'alpha', ok => True,  score => 1.5 },
-        { id => 2, name => 'beta',  ok => False, score => 2.5 },
-        { id => 3, name => 'gamma', ok => True,  score => 3.5 },
+        { id => 1, name => 'alpha', ok => True, score => 1.5 },
+        { id => 2, name => 'beta', ok => False, score => 2.5 },
+        { id => 3, name => 'gamma', ok => True, score => 3.5 },
     ]);
 
     # ── 写入 / 读回 ─────────────────────────────────────────────────

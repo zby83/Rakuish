@@ -151,7 +151,7 @@ class Backend::Gnuplot does Backend {
         my $werr;
         try {
             $wr-d = $sys.write($dat, $body, :mkdir);
-            $wr-g = $sys.write($gp,  $script, :mkdir);
+            $wr-g = $sys.write($gp, $script, :mkdir);
             CATCH { default { $werr = $_ } }
         }
         return %(ok => False, error => $werr.message, backend => 'gnuplot')

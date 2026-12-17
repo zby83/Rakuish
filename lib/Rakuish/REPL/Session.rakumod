@@ -7,8 +7,8 @@
 #     Persistence / Replay / Search / Sync）无属性，首次调用其方法时由 FALLBACK
 #     触发 require + ^add_role + ^compose；非 minimal 会话在 TWEAK 里一次性组合
 #     全部 10 个（语义与旧 does 等价），-e 的 :minimal(True) 只按实际用到的方法加载。
-use Rakuish::REPL::Session::Commands;   # 0.146.0：会话命令层（ADR-0060 / V-350）— 静态组合（带属性）
-use Rakuish::REPL::Session::Config;     # 0.146.0：配置 / 别名 / 选项 / hook 层 — 静态组合（带属性）
+use Rakuish::REPL::Session::Commands;  # 0.146.0：会话命令层（ADR-0060 / V-350）— 静态组合（带属性）
+use Rakuish::REPL::Session::Config;    # 0.146.0：配置 / 别名 / 选项 / hook 层 — 静态组合（带属性）
 
 use Rakuish::REPL::Parse;
 use Rakuish::REPL::Render;
@@ -61,8 +61,8 @@ use Rakuish::REPL::Continuation;  # 续行状态存储（原 Highlight.set-conti
 use Rakuish::Audit;               # 0.84：快照路径用同一个 FNV 指纹
 # 1.33.3 / Phase 3：Incomplete 不在编译期 use —— eval-script / !eval-line-body
 # 里 require + Rakuish::Incomplete::is-incomplete（其余调用点同理）。
-use Rakuish::Startup;                # 启动阶段计时（RAKUISH_STARTUP_PROFILE=1）
-use Rakuish::REPL::Output; # 1.12.0：单格输出捕获上限（T5）
+use Rakuish::Startup;       # 启动阶段计时（RAKUISH_STARTUP_PROFILE=1）
+use Rakuish::REPL::Output;  # 1.12.0：单格输出捕获上限（T5）
 use JSON::Fast;
 
 # 1.34.0 / Phase 3 角色优化 —— 懒组合表（10 个无属性 role）。
@@ -186,8 +186,8 @@ has Rakuish::REPL::Parse $.parse = Rakuish::REPL::Parse.new;
 has Rakuish::Sys $.sys;
 has CommandRegistry $.commands;
 has Rakuish::REPL::Shell $.shell;
-has $!plugins;                     # 懒加载：plugin 命令 / ready 帧才 require（1.31.6）
-has $.engine is rw;               # 当前会话数据引擎（open-db 注册，SQL 补全用）
+has $!plugins;       # 懒加载：plugin 命令 / ready 帧才 require（1.31.6）
+has $.engine is rw;  # 当前会话数据引擎（open-db 注册，SQL 补全用）
 
 # 0.83.0 / ADR-0021：引擎子进程模式下，`! --tty` 必须由**持有终端的父进程**
 # 执行 —— worker 的 stdin/stdout 是管道，`Sys.tty-exec` 在里面只会报「无 TTY」。
@@ -365,11 +365,11 @@ has Bool $.want-display is rw = False;
 
 
 # ── 求值器内部状态 ───────────────────────────────────────────────────
-has Str $.accum is rw = '';      # 兼容旧字段；不再用于整份重 EVAL
-has Int $.shown is rw = 0;       # 已展示过的 stdout 长度（当前格）
-has %.state;                    # 跨格持久化的顶层 my/our/state 变量
-has @.decls is rw;                    # 跨格持久化的纯 sub/class/use 声明
-has %!type-cache;               # 0.107.0：补全时按名字解析出的类型对象
+has Str $.accum is rw = '';  # 兼容旧字段；不再用于整份重 EVAL
+has Int $.shown is rw = 0;   # 已展示过的 stdout 长度（当前格）
+has %.state;                 # 跨格持久化的顶层 my/our/state 变量
+has @.decls is rw;           # 跨格持久化的纯 sub/class/use 声明
+has %!type-cache;            # 0.107.0：补全时按名字解析出的类型对象
 # 0.131.0 / §4.9l：上一格实际生成了多少条 `my $x := %STATE<...>` 别名。
 # 只为「本格真的可能用到」的会话变量生成（见 !eval-raku）——长会话里
 # 每格重放全部别名曾是大头：40 个变量后每格多 ~50 ms（实测）。
@@ -399,13 +399,13 @@ has      %.snapshot-warned;
 # Rakuish::Snapshot 都不加载）。求值核心（C1）与命令分流不动。
 has Bool $.minimal is rw = False;
 has Str  $.store-path is rw = '';  # 空串 = 走 Rakuish::Store::store-path
-has      %.restored-info;        # 最近一次恢复的摘要（对外方法 restored 读它）
-has      @.restore-failed;      # 恢复失败的变量名
+has      %.restored-info;          # 最近一次恢复的摘要（对外方法 restored 读它）
+has      @.restore-failed;         # 恢复失败的变量名
 # 恢复了「有数据但当前还没注册 thaw」的变量（ADR-0022 §11）：等 rc / `use`
 # 把 thaw 注册进来之后由 thaw-pending 重试，成功就从失败列表里摘掉。
 has      %.pending-thaw;
-has @!pending;                  # 多行续行缓冲
-has @.out is rw;                      # 成功结果历史；Out[1] 是第一个成功格
+has @!pending;    # 多行续行缓冲
+has @.out is rw;  # 成功结果历史；Out[1] 是第一个成功格
 # 0.115.0 / V-307：格记录（cell record）。与 @.out / @!history 的区别是
 # **一格一条**，带输入、渲染文本、成败与耗时 —— 导出时才有东西可写。
 has @.cells is rw;
@@ -647,8 +647,8 @@ method !eval-raku(Str $src --> Result) {
     # 旧对象的方法跨 EVAL 仍可调用（方法在编译期已绑定，实测），所以值不需要
     # 靠「重放它的类」才能用；只有源码里点了类型名才需要重放。
     my constant ALWAYS-REPLAY = ('use', 'enum');
-    my %name-idx;                       # 声明名 => @.decls 序号
-    my %keep;                           # 序号 => 无条件重放
+    my %name-idx;  # 声明名 => @.decls 序号
+    my %keep;      # 序号 => 无条件重放
     for @.decls.kv -> $i, %d {
         my Str $key  = (%d<key> // '').Str;
         my Str $kind = $key.split(':')[0];
@@ -776,39 +776,39 @@ method !eval-raku(Str $src --> Result) {
         # quietly 只包住「构造异常文本」这一小块，抑制驱动自身的警告；
         # 结果仍显式收敛成 Str，最后用异常类名兜底，$err 绝不接收 Any。
         CATCH { default {
-            $ok = False;
-            my $ex = $_;
-            my Str $text = (quietly {
-                my $m = try { $ex.message };
-                my Str $s = $m.defined ?? (try { ~$m } // '') !! '';
-                $s.chars ?? $s !! (try { ~$ex.gist } // '')
-            }) // '';
-            my Str $shown = $text.chars ?? $text !! $ex.^name;
-            # 0.140.0 / V-344：先分类再拼头一行。`full` 也要记录异常 ——
-            # 否则 bt=False 的会话里 full 只能打出「编译错误: xxx」而没有帧。
-            my Str $kind = $!parse.error-kind($ex);
-            my Str $loc  = $!parse.error-loc($ex,
-                :prelude-lines(@prelude.elems + $pre-extra),
-                :cell($!cell-seq + 1));
-            $!last-error-kind = $kind;
-            $!last-error-loc  = $loc;
-            $err = "{$kind}: {$shown}";
-            $err ~= "（{$loc}）" if $loc.chars;
-            # 0.132.0 / §4.9i：记住失败格，供 tb / debug 回放；trace 打开
-            # 时直接把 backtrace 追加到错误文本（IPython 的 %xmode verbose）。
-            if $!bt || $!error-mode eq 'full' {
-                $!last-error = $ex;
-                $!last-error-text = $shown;
-            }
-            else {
-                $!last-error = Any;
-                $!last-error-text = '';
-            }
-            if $!trace || $!error-mode eq 'full' {
-                my Str $extra = (try { self.render-trace }) // '';
-                $err ~= "\n" ~ $extra if $extra.chars;
-            }
-        } }
+                $ok = False;
+                my $ex = $_;
+                my Str $text = (quietly {
+                        my $m = try { $ex.message };
+                        my Str $s = $m.defined ?? (try { ~$m } // '') !! '';
+                        $s.chars ?? $s !! (try { ~$ex.gist } // '')
+                    }) // '';
+                my Str $shown = $text.chars ?? $text !! $ex.^name;
+                # 0.140.0 / V-344：先分类再拼头一行。`full` 也要记录异常 ——
+                # 否则 bt=False 的会话里 full 只能打出「编译错误: xxx」而没有帧。
+                my Str $kind = $!parse.error-kind($ex);
+                my Str $loc  = $!parse.error-loc($ex,
+                    :prelude-lines(@prelude.elems + $pre-extra),
+                    :cell($!cell-seq + 1));
+                $!last-error-kind = $kind;
+                $!last-error-loc  = $loc;
+                $err = "{$kind}: {$shown}";
+                $err ~= "（{$loc}）" if $loc.chars;
+                # 0.132.0 / §4.9i：记住失败格，供 tb / debug 回放；trace 打开
+                # 时直接把 backtrace 追加到错误文本（IPython 的 %xmode verbose）。
+                if $!bt || $!error-mode eq 'full' {
+                    $!last-error = $ex;
+                    $!last-error-text = $shown;
+                }
+                else {
+                    $!last-error = Any;
+                    $!last-error-text = '';
+                }
+                if $!trace || $!error-mode eq 'full' {
+                    my Str $extra = (try { self.render-trace }) // '';
+                    $err ~= "\n" ~ $extra if $extra.chars;
+                }
+            } }
         # 无 sigil 词法绑定：EVAL 里可直接写 sys.read(...) / repl.history /
         # registry.names（实测 MoarVM 上 EVAL 能看到调用处的词法绑定）。
         my \sys      = $!sys;
@@ -1128,46 +1128,46 @@ method !finish(Str $line, Result $r --> Nil) {
 #
 # 顺序无关（名字互不为前缀）；保持与旧 if 链同序只是为了 diff 好读。
 my constant SESSION-COMMANDS = (
-    %( name => 'history',  mode => 'exact',     arg => 'none',  m => 'cmd-history' ),
-    %( name => 'perf',     mode => 'argv',      arg => 'raw',   m => 'cmd-perf' ),
-    %( name => 'tb',       mode => 'exact',     arg => 'raw',   m => 'cmd-tb',
+    %( name => 'history', mode => 'exact', arg => 'none', m => 'cmd-history' ),
+    %( name => 'perf', mode => 'argv', arg => 'raw', m => 'cmd-perf' ),
+    %( name => 'tb', mode => 'exact', arg => 'raw', m => 'cmd-tb',
        alias => <backtrace> ),
-    %( name => 'debug',    mode => 'argv',      arg => 'raw',   m => 'cmd-debug' ),
-    %( name => 'gprof',    mode => 'argv',      arg => 'raw',   m => 'cmd-gprof',
+    %( name => 'debug', mode => 'argv', arg => 'raw', m => 'cmd-debug' ),
+    %( name => 'gprof', mode => 'argv', arg => 'raw', m => 'cmd-gprof',
        feature => 'grammar-debug' ),
-    %( name => 'gdebug',   mode => 'argv',      arg => 'raw',   m => 'cmd-gdebug',
+    %( name => 'gdebug', mode => 'argv', arg => 'raw', m => 'cmd-gdebug',
        feature => 'grammar-debug' ),
-    %( name => 'rxdebug',  mode => 'argv',      arg => 'raw',   m => 'cmd-rxdebug',
+    %( name => 'rxdebug', mode => 'argv', arg => 'raw', m => 'cmd-rxdebug',
        feature => 'grammar-debug' ),
-    %( name => 'errors',   mode => 'argv',      arg => 'trim',  m => 'cmd-errors' ),
-    %( name => 'log',      mode => 'argv',      arg => 'raw',   m => 'cmd-log' ),
-    %( name => 'audit',    mode => 'argv',      arg => 'raw',   m => 'cmd-audit' ),
-    %( name => 'hint',     mode => 'argv',      arg => 'raw',   m => 'cmd-hint' ),
-    %( name => 'plugin',   mode => 'argv',      arg => 'raw',   m => 'cmd-plugin' ),
-    %( name => 'describe', mode => 'argv',      arg => 'raw',   m => 'cmd-describe' ),
-    %( name => 'who',      mode => 'argv',      arg => 'raw',   m => 'cmd-who' ),
-    %( name => 'whos',     mode => 'exact',     arg => 'const', m => 'cmd-who',
+    %( name => 'errors', mode => 'argv', arg => 'trim', m => 'cmd-errors' ),
+    %( name => 'log', mode => 'argv', arg => 'raw', m => 'cmd-log' ),
+    %( name => 'audit', mode => 'argv', arg => 'raw', m => 'cmd-audit' ),
+    %( name => 'hint', mode => 'argv', arg => 'raw', m => 'cmd-hint' ),
+    %( name => 'plugin', mode => 'argv', arg => 'raw', m => 'cmd-plugin' ),
+    %( name => 'describe', mode => 'argv', arg => 'raw', m => 'cmd-describe' ),
+    %( name => 'who', mode => 'argv', arg => 'raw', m => 'cmd-who' ),
+    %( name => 'whos', mode => 'exact', arg => 'const', m => 'cmd-who',
        const => 'who -l' ),
-    %( name => 'forget',   mode => 'argv',      arg => 'raw',   m => 'cmd-forget' ),
-    %( name => 'rerun',    mode => 'argv',      arg => 'raw',   m => 'cmd-rerun' ),
-    %( name => 'recall',   mode => 'argv',      arg => 'trim',  m => 'cmd-recall' ),
-    %( name => 'source',   mode => 'argv',      arg => 'raw',   m => 'cmd-source' ),
-    %( name => 'run',      mode => 'argv',      arg => 'raw',   m => 'cmd-run' ),
-    %( name => 'paste',    mode => 'argv',      arg => 'trim',  m => 'cmd-paste' ),
-    %( name => 'store',    mode => 'argv',      arg => 'trim',  m => 'cmd-store' ),
-    %( name => 'snapshot', mode => 'exact',     arg => 'none',  m => 'cmd-snapshot' ),
-    %( name => 'cells',    mode => 'argv',      arg => 'raw',   m => 'cmd-cells' ),
-    %( name => 'alias',    mode => 'argv',      arg => 'raw',   m => 'cmd-alias' ),
-    %( name => 'unalias',  mode => 'only-argv', arg => 'raw',   m => 'cmd-unalias' ),
-    %( name => 'config',   mode => 'argv',      arg => 'raw',   m => 'cmd-config' ),
-    %( name => 'features', mode => 'exact',     arg => 'none',  m => 'cmd-features' ),
-    %( name => 'enable',   mode => 'argv',      arg => 'raw',   m => 'cmd-enable' ),
-    %( name => 'disable',  mode => 'argv',      arg => 'raw',   m => 'cmd-disable' ),
-    %( name => 'hook',     mode => 'argv',      arg => 'raw',   m => 'cmd-hook' ),
-    %( name => 'explore',  mode => 'argv',      arg => 'raw',   m => 'cmd-explore' ),
-    %( name => 'py',       mode => 'argv',      arg => 'trim',  m => 'cmd-py' ),
-    %( name => 'seek',     mode => 'argv',      arg => 'raw',   m => 'cmd-seek', feature => 'seek' ),
-    %( name => 'sync',     mode => 'argv',      arg => 'raw',   m => 'cmd-sync', feature => 'sync' ),
+    %( name => 'forget', mode => 'argv', arg => 'raw', m => 'cmd-forget' ),
+    %( name => 'rerun', mode => 'argv', arg => 'raw', m => 'cmd-rerun' ),
+    %( name => 'recall', mode => 'argv', arg => 'trim', m => 'cmd-recall' ),
+    %( name => 'source', mode => 'argv', arg => 'raw', m => 'cmd-source' ),
+    %( name => 'run', mode => 'argv', arg => 'raw', m => 'cmd-run' ),
+    %( name => 'paste', mode => 'argv', arg => 'trim', m => 'cmd-paste' ),
+    %( name => 'store', mode => 'argv', arg => 'trim', m => 'cmd-store' ),
+    %( name => 'snapshot', mode => 'exact', arg => 'none', m => 'cmd-snapshot' ),
+    %( name => 'cells', mode => 'argv', arg => 'raw', m => 'cmd-cells' ),
+    %( name => 'alias', mode => 'argv', arg => 'raw', m => 'cmd-alias' ),
+    %( name => 'unalias', mode => 'only-argv', arg => 'raw', m => 'cmd-unalias' ),
+    %( name => 'config', mode => 'argv', arg => 'raw', m => 'cmd-config' ),
+    %( name => 'features', mode => 'exact', arg => 'none', m => 'cmd-features' ),
+    %( name => 'enable', mode => 'argv', arg => 'raw', m => 'cmd-enable' ),
+    %( name => 'disable', mode => 'argv', arg => 'raw', m => 'cmd-disable' ),
+    %( name => 'hook', mode => 'argv', arg => 'raw', m => 'cmd-hook' ),
+    %( name => 'explore', mode => 'argv', arg => 'raw', m => 'cmd-explore' ),
+    %( name => 'py', mode => 'argv', arg => 'trim', m => 'cmd-py' ),
+    %( name => 'seek', mode => 'argv', arg => 'raw', m => 'cmd-seek', feature => 'seek' ),
+    %( name => 'sync', mode => 'argv', arg => 'raw', m => 'cmd-sync', feature => 'sync' ),
 );
 
 # 表的分流器：命中返回 Result，未命中返回 Nil（调用方用 .defined 判断后继续往下）。
@@ -1435,7 +1435,11 @@ method set-display(Bool $on --> Nil) { $!render.set-display($on); Nil }
 method add-display(%bundle --> Nil) { $!render.add-display(%bundle); Nil }
 method take-displays(--> List) { $!render.take-displays }
 method pager-page-size(--> Int) { $!render.pager-page-size }
-method set-size(Int :$width = 0, Int :$height = 0 --> Nil) { $!render.set-size(:$width, :$height); Nil }
+method set-size(
+    Int :$width = 0,
+    Int :$height = 0,
+    --> Nil
+) { $!render.set-size(:$width, :$height); Nil }
 method want-display(--> Bool) { $!render.want-display }
 
 
@@ -1569,7 +1573,7 @@ method inspect-name(Str $name --> Hash) {
             # 只给一行摘要：`$x?` 是「看一眼」，不是 dump。
             my $g = try { $v.gist };
             my Str $one = $g.defined ?? $g.Str !! '';
-            $one = $one.subst(:g, /<[\r\n]>/ , ' ');
+            $one = $one.subst(:g, /<[\r\n]>/, ' ');
             $one = $one.substr(0, 160) ~ '…' if $one.chars > 160;
             $text ~= "\n  = {$one}" if $one.chars;
         }
@@ -1886,20 +1890,20 @@ method error-marks(Str $line --> List) {
     require Rakuish::REPL::Highlight;
     Rakuish::REPL::Highlight::error-marks($line,
         known-command => sub (Str $w --> Bool) {
-            return True if $!shell.defined && $!shell.usage($w).chars;
-            return True if $!commands.defined && $!commands.has($w);
-            return True if self!known-name($w);
-            so self!path-names(){$w.lc}:exists;
-        },
+        return True if $!shell.defined && $!shell.usage($w).chars;
+        return True if $!commands.defined && $!commands.has($w);
+        return True if self!known-name($w);
+        so self!path-names(){$w.lc}:exists;
+    },
         path-exists => sub (Str $w --> Bool) {
-            my Str $p = $w;
-            if $p.starts-with('~') && $*HOME.defined {
-                $p = $*HOME.Str ~ $p.substr(1);
-            }
-            my $v = try { $p.IO.e };
-            return False unless $v.defined;
-            so $v;
-        });
+        my Str $p = $w;
+        if $p.starts-with('~') && $*HOME.defined {
+            $p = $*HOME.Str ~ $p.substr(1);
+        }
+        my $v = try { $p.IO.e };
+        return False unless $v.defined;
+        so $v;
+    });
 }
 
 # ── 快捷键：纯交互动作不占文本命令 ────────────────────────────────────

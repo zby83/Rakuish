@@ -74,7 +74,12 @@ our sub backend-summary(--> Str) is export {
 # ── 选路 ──────────────────────────────────────────────────────────────
 # $want = 'auto' 时按能力位过滤 + 优先级排序，取第一个可用的；
 # $want 为具体后端名时必须显式支持，否则失败并给出可用清单。
-our sub pick-backend(%spec, Str :$to!, Str :$want = 'auto' --> Backend) is export {
+our sub pick-backend(
+    %spec,
+    Str :$to!,
+    Str :$want = 'auto',
+    --> Backend
+) is export {
     my Str $t = (%spec<type> // 'bar').Str;
 
     if $want ne 'auto' {

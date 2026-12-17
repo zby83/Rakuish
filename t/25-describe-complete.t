@@ -23,8 +23,8 @@ my $sys = Rakuish::Sys.new(:root($dir), :cwd($dir));
 # ── 1. Table.describe 是值，不是文本报告 ───────────────────────────
 my $t = Rakuish::Data::Table.from-rows([
     { id => 1, name => 'alpha', score => 1.5 },
-    { id => 2, name => 'beta',  score => 2.5 },
-    { id => 3, name => Nil,     score => 3.5 },
+    { id => 2, name => 'beta', score => 2.5 },
+    { id => 3, name => Nil, score => 3.5 },
 ]);
 my $d = $t.describe;
 isa-ok $d, Rakuish::Data::Table, 'Table.describe 返回 Table';
@@ -65,7 +65,7 @@ class FakeEngine does Rakuish::Data::Engine {
     }
     method schema(Str $name --> Rakuish::Data::Table) {
         Rakuish::Data::Table.from-rows([
-            { column_name => 'id',   column_type => 'INTEGER', null => 'YES' },
+            { column_name => 'id', column_type => 'INTEGER', null => 'YES' },
             { column_name => 'name', column_type => 'VARCHAR', null => 'NO'  },
         ])
     }

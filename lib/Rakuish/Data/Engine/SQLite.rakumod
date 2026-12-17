@@ -85,11 +85,11 @@ method !read-query(Str $sql --> Bool) {
 
 method query(Str $sql, *@params, Int :$max-rows --> Rakuish::Data::Table) {
     CATCH { default {
-        .throw if $_ ~~ X::Rakuish::V3;
-        X::Rakuish::Data.new(
-            :detail('SQLite query 失败: ' ~ .message.chomp)
-        ).throw;
-    } }
+            .throw if $_ ~~ X::Rakuish::V3;
+            X::Rakuish::Data.new(
+                :detail('SQLite query 失败: ' ~ .message.chomp)
+            ).throw;
+        } }
     X::Rakuish::Unsupported.new(
         :detail('只读 SQLite 引擎只允许 SELECT/WITH/EXPLAIN')
     ).throw if $!read-only && !self!read-query($sql);
@@ -162,11 +162,11 @@ method cursor(Str $sql, *@params, Int :$batch-size = 1000,
     my $res;
     {
         CATCH { default {
-            .throw if $_ ~~ X::Rakuish::V3;
-            X::Rakuish::Data.new(
-                :detail('SQLite cursor 失败: ' ~ .message.chomp)
-            ).throw;
-        } }
+                .throw if $_ ~~ X::Rakuish::V3;
+                X::Rakuish::Data.new(
+                    :detail('SQLite cursor 失败: ' ~ .message.chomp)
+                ).throw;
+            } }
         $res = @args.elems
             ?? $!conn.prepare($stmt).execute(|@args)
             !! $!conn.query($stmt);
@@ -186,11 +186,11 @@ method cursor(Str $sql, *@params, Int :$batch-size = 1000,
 
     my &fetch = -> {
         CATCH { default {
-            .throw if $_ ~~ X::Rakuish::V3;
-            X::Rakuish::Data.new(
-                :detail('SQLite 游标读取失败: ' ~ .message.chomp)
-            ).throw;
-        } }
+                .throw if $_ ~~ X::Rakuish::V3;
+                X::Rakuish::Data.new(
+                    :detail('SQLite 游标读取失败: ' ~ .message.chomp)
+                ).throw;
+            } }
         my $h = $res.hash;
         # pointy block 不是 Routine，不能用 return；用三元表达式收尾。
         ($h ~~ IterationEnd || !$h.defined || !$h.elems)
@@ -207,11 +207,11 @@ method cursor(Str $sql, *@params, Int :$batch-size = 1000,
 
 method execute(Str $sql, *@params --> Int) {
     CATCH { default {
-        .throw if $_ ~~ X::Rakuish::V3;
-        X::Rakuish::Data.new(
-            :detail('SQLite execute 失败: ' ~ .message.chomp)
-        ).throw;
-    } }
+            .throw if $_ ~~ X::Rakuish::V3;
+            X::Rakuish::Data.new(
+                :detail('SQLite execute 失败: ' ~ .message.chomp)
+            ).throw;
+        } }
     X::Rakuish::Unsupported.new(
         :detail('只读 SQLite 引擎不允许 execute；请用 :!read-only 新建引擎')
     ).throw if $!read-only;

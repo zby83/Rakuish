@@ -80,9 +80,9 @@ sub fresh-field(:$mask --> Any) {
     $f.do-edit('history-search');
     is $f.buffer.contents, 'say "three"', '首按 → 最近的匹配';
     $f.do-edit('history-search');
-    is $f.buffer.contents, 'say "two"',   '连按 → 更旧的匹配';
+    is $f.buffer.contents, 'say "two"', '连按 → 更旧的匹配';
     $f.do-edit('history-search');
-    is $f.buffer.contents, 'say "one"',   '再按 → 更旧';
+    is $f.buffer.contents, 'say "one"', '再按 → 更旧';
     $f.do-edit('history-search');
     is $f.buffer.contents, 'say "hello world"', '继续走向更旧';
     $f.do-edit('history-search');
@@ -109,7 +109,7 @@ sub fresh-field(:$mask --> Any) {
     my $menu = $f.do-edit('complete-list');
     ok $menu.contains("\r\n"), '菜单与输入区之间换行';
     ok $menu.contains('open-data'), '菜单含候选 open-data';
-    ok $menu.contains('open-db'),   '菜单含候选 open-db';
+    ok $menu.contains('open-db'), '菜单含候选 open-db';
     my $plain = strip-ansi($menu);
     ok $plain.contains('1/3'), '底部有 n/total 计数';
     ok $plain ~~ / '❯ ' .* 'open' /, '首项高亮';
@@ -223,7 +223,7 @@ sub fresh-field(:$mask --> Any) {
 
     # 菜单打开时按键重映射
     is $c.decode-keyname("\r"), 'menu-accept', 'Enter → menu-accept';
-    is $c.decode-keyname("\t"), 'menu-next',   'Tab → menu-next';
+    is $c.decode-keyname("\t"), 'menu-next', 'Tab → menu-next';
     is $c.decode-keyname("\e"), 'menu-cancel', 'Esc → menu-cancel';
     is $c.decode-keyname("\x03"), 'menu-cancel', 'Ctrl-C → menu-cancel';
     nok $c.decode-keyname('a').defined, '可打印字符交给插入';

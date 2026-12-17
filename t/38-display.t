@@ -30,15 +30,15 @@ my $table = Rakuish::Data::Table.from-rows(
 
 # ── 一、各类内容的 kind 与格式可用性 ─────────────────────────────────
 my %cases = (
-    table   => (R(:value($table)),                              'table'),
-    records => (R(:value([{ a => 1 }, { a => 2 }])),            'records'),
-    paths   => (R(:value(<x.txt y.txt>.map({ $_.IO }).List)),   'paths'),
-    rows    => (R(:value(<x y>.List)),                          'rows'),
-    record  => (R(:value({ K => 'v' })),                        'record'),
-    scalar  => (R(:value(42)),                                  'scalar'),
-    text    => (R(:out("line1\nline2\n")),                      'text'),
-    error   => (R(:!ok, :code(1), :err('boom')),                'error'),
-    empty   => (R(),                                            'empty'),
+    table   => (R(:value($table)), 'table'),
+    records => (R(:value([{ a => 1 }, { a => 2 }])), 'records'),
+    paths   => (R(:value(<x.txt y.txt>.map({ $_.IO }).List)), 'paths'),
+    rows    => (R(:value(<x y>.List)), 'rows'),
+    record  => (R(:value({ K => 'v' })), 'record'),
+    scalar  => (R(:value(42)), 'scalar'),
+    text    => (R(:out("line1\nline2\n")), 'text'),
+    error   => (R(:!ok, :code(1), :err('boom')), 'error'),
+    empty   => (R(), 'empty'),
 );
 
 for %cases.keys.sort -> $k {

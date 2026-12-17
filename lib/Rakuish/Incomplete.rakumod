@@ -83,8 +83,8 @@ sub scan-frames(Str $src --> Hash) {
 
             # ── 引号内：只认闭合记号 / 转义 / 内插起点 ──
             if $top.defined and $top.kind eq 'quote' {
-                if $c eq $BS { $i += 2; next }          # 转义：连下一个字符一起跳过
-                if $top.interp and $c eq '{' {          # `"a-{$x}"`：内插表达式按代码配对
+                if $c eq $BS { $i += 2; next }  # 转义：连下一个字符一起跳过
+                if $top.interp and $c eq '{' {  # `"a-{$x}"`：内插表达式按代码配对
                     @stack.push: Frame.new(:kind('code'), :want('}'));
                     $i++; next;
                 }
@@ -179,7 +179,7 @@ sub _removed-heredoc-tag-at-end(Str $line --> Str) {
 
     # 找最后一个 '<<'（排除 '<<<'）
     my Int $start = -1;
-    my Int $i    = 0;
+    my Int $i = 0;
     while $i < $l.chars - 1 {
         if $l.substr($i, 2) eq '<<' {
             $start = $i if $i == 0 or $l.substr($i - 1, 1) ne '<';

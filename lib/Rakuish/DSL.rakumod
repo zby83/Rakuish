@@ -160,7 +160,12 @@ multi sub read(@paths --> Str) is export {
 # 转发 `seek`（1.27.0）：`seek(path, %过滤器)` 返回 Result，是 ==> read 链的入口。
 # 复刻命令版的路径语义：root 按会话 cwd 解析（`.`=会话目录），root≠cwd 时
 # 结果 path 重算为相对会话 cwd，read(Result) 才能按同一基准定位。
-our sub seek(IO::Path(Str) $root, %spec, Str :$engine = '' --> Rakuish::Result::Result) is export {
+our sub seek(
+    IO::Path(Str) $root,
+    %spec,
+    Str :$engine = '',
+    --> Rakuish::Result::Result
+) is export {
     require Rakuish::Search;
     my $sys = session();
     # resolve 必须收 Str：IO::Path 对象已绑定进程 cwd（IO::Path(".").absolute
@@ -465,7 +470,12 @@ our sub bench(&body, Int :$repeat = 5 --> Result) is export {
 # 这正是「内建 / magic 更方便」的正确形态：一个普通 sub，返回 List[IO::Path]，
 # 可被 .map / .grep / 赋值 / 写进脚本，无需注册到任何命令表。
 # modified 取不到时如实跳过（Windows 上可能不可靠，不编造 1970 假时间）。
-our sub recent(Int $days = 7, Str $ext = 'md', :$path = '.' --> List) is export {
+our sub recent(
+    Int $days = 7,
+    Str $ext = 'md',
+    :$path = '.',
+    --> List
+) is export {
     my $sys = session();
     my @files = $sys.ls($path, :recursive).grep({ .f && .extension eq $ext });
 
@@ -491,7 +501,7 @@ our sub recent(Int $days = 7, Str $ext = 'md', :$path = '.' --> List) is export 
 my sub strip-html-tags(Str $s --> Str) {
     my Str $t = $s;
     $t = $t.subst(:g, /'<script' .*? '<\/script>'/, ' ', :i);
-    $t = $t.subst(:g, /'<style'  .*? '<\/style>'/,  ' ', :i);
+    $t = $t.subst(:g, /'<style'  .*? '<\/style>'/, ' ', :i);
     $t = $t.subst(:g, /'<' <-[>]>* '>'/, ' ');
     $t = $t.subst(:g, /'&nbsp;'/, ' ');
     $t = $t.subst(:g, /'&lt;'/, '<');

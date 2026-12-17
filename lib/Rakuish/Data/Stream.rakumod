@@ -32,9 +32,9 @@ use Rakuish::Data::Table;
 use Rakuish::Data::Cursor;
 need Rakuish::Data;      # 只为复用 from-csv-data 的引号状态机，不导出它的 open-data
 
-has Callable $!make;                 # --> Seq of Hash
-has Str  $.source     = '';          # 诊断用：来源与阶段链
-has Bool $.repeatable = True;        # False = 只能消费一次（游标 / 进程通道）
+has Callable $!make;           # --> Seq of Hash
+has Str  $.source     = '';    # 诊断用：来源与阶段链
+has Bool $.repeatable = True;  # False = 只能消费一次（游标 / 进程通道）
 has      $!taken      = False;
 has      @!columns;
 # 0.106.0 性能：已知行数（-1 = 未知），以及「来源行已经是 Hash」标志。
@@ -157,7 +157,14 @@ multi method from(Str $text, Str :$format = 'lines',
              :rows-known(@rows.elems), :hash-rows);
 }
 
-method !parse-text(Str $text, Str $fmt, $pattern, @names, %csv-options --> Hash) {
+method !parse-text(
+    Str $text,
+    Str $fmt,
+    $pattern,
+    @names,
+    %csv-options,
+    --> Hash
+) {
     given $fmt {
         when 'lines' {
             return %(
@@ -326,12 +333,12 @@ method select(*@cols --> Rakuish::Data::Stream) {
     my @keep = @cols.map(*.Str).List;
     self!derive(
         -> $s {
-            $s.map(-> $r {
-                my %h;
-                for @keep -> $c { %h{$c} = $r{$c} if $r{$c}:exists }
-                %h;
-            })
-        },
+        $s.map(-> $r {
+            my %h;
+            for @keep -> $c { %h{$c} = $r{$c} if $r{$c}:exists }
+            %h;
+        })
+    },
         "select({@keep.join(',')})", :columns(@keep), :hash-rows);
 }
 
@@ -341,12 +348,12 @@ method drop(*@cols --> Rakuish::Data::Stream) {
     # 列未知（文本行之类）时按每行实际键过滤，不假装知道 schema。
     self!derive(
         -> $s {
-            $s.map(-> $r {
-                my %h;
-                for $r.keys -> $k { %h{$k.Str} = $r{$k} unless $k.Str (elem) @gone }
-                %h;
-            })
-        },
+        $s.map(-> $r {
+            my %h;
+            for $r.keys -> $k { %h{$k.Str} = $r{$k} unless $k.Str (elem) @gone }
+            %h;
+        })
+    },
         "drop({@gone.join(',')})", :columns(@keep), :hash-rows);
 }
 
@@ -355,22 +362,22 @@ method drop(*@cols --> Rakuish::Data::Stream) {
 method map(&f --> Rakuish::Data::Stream) {
     self!derive(
         -> $s {
-            $s.map(-> $r {
-                my $v = f($r);
-                $v ~~ Associative ?? $v.Hash !! %( value => $v );
-            })
-        }, 'map', :columns(()), :hash-rows);
+        $s.map(-> $r {
+            my $v = f($r);
+            $v ~~ Associative ?? $v.Hash !! %( value => $v );
+        })
+    }, 'map', :columns(()), :hash-rows);
 }
 
 method add-column(Str $name, &f --> Rakuish::Data::Stream) {
     self!derive(
         -> $s {
-            $s.map(-> $r {
-                my %h = $r.Hash;
-                %h{$name} = f($r);
-                %h;
-            })
-        }, "add-column({$name})", :columns((@!columns.List, $name).flat.List),
+        $s.map(-> $r {
+            my %h = $r.Hash;
+            %h{$name} = f($r);
+            %h;
+        })
+    }, "add-column({$name})", :columns((@!columns.List, $name).flat.List),
         :hash-rows);
 }
 
@@ -394,66 +401,66 @@ method sort-by(*@cols, Bool :$reverse = False --> Rakuish::Data::Stream) {
     my @keys = @cols.map(*.Str);
     self!derive(
         -> $s {
-            my @rows = $s.List.sort(-> $a, $b {
-                my Order $c = Order::Same;
-                for @keys -> $col {
-                    my $av = $a{$col};
-                    my $bv = $b{$col};
-                    my $av-d = $av.defined ?? $av !! '';
-                    my $bv-d = $bv.defined ?? $bv !! '';
-                    $c = $reverse ?? ($bv-d cmp $av-d) !! ($av-d cmp $bv-d);
-                    last unless $c == Order::Same;
-                }
-                $c;
-            });
-            @rows.Seq;
-        }, "sort-by(" ~ @keys.join(', ') ~ ($reverse ?? ', reverse)' !! ')'));
+        my @rows = $s.List.sort(-> $a, $b {
+            my Order $c = Order::Same;
+            for @keys -> $col {
+                my $av = $a{$col};
+                my $bv = $b{$col};
+                my $av-d = $av.defined ?? $av !! '';
+                my $bv-d = $bv.defined ?? $bv !! '';
+                $c = $reverse ?? ($bv-d cmp $av-d) !! ($av-d cmp $bv-d);
+                last unless $c == Order::Same;
+            }
+            $c;
+        });
+        @rows.Seq;
+    }, "sort-by(" ~ @keys.join(', ') ~ ($reverse ?? ', reverse)' !! ')'));
 }
 
 method unique(*@cols --> Rakuish::Data::Stream) {
     my @keep = @cols.map(*.Str);
     self!derive(
         -> $s {
-            my %seen;
-            my @out;
-            for $s.List -> $r {
-                my @keys = @keep.elems ?? @keep !! $r.keys.sort.List;
-                my Str $k = @keys.map({ ($r{$_} // '') ~ "\x[1F]" }).join('');
-                next if %seen{$k};
-                %seen{$k} = True;
-                @out.push($r);
-            }
-            @out.Seq;
-        }, 'unique');
+        my %seen;
+        my @out;
+        for $s.List -> $r {
+            my @keys = @keep.elems ?? @keep !! $r.keys.sort.List;
+            my Str $k = @keys.map({ ($r{$_} // '') ~ "\x[1F]" }).join('');
+            next if %seen{$k};
+            %seen{$k} = True;
+            @out.push($r);
+        }
+        @out.Seq;
+    }, 'unique');
 }
 
 # 分组只给**计数**：想要完整的行组用 .group-by。
 method count-by(Str $col --> Rakuish::Data::Stream) {
     self!derive(
         -> $s {
-            my @order;
-            my %n;
-            for $s.List -> $r {
-                my Str $k = ($r{$col} // '').Str;
-                @order.push($k) unless %n{$k}:exists;
-                %n{$k}++;
-            }
-            @order.map(-> $k { %( $col => $k, count => %n{$k} ) }).Seq;
-        }, "count-by({$col})", :columns(($col, 'count')), :hash-rows);
+        my @order;
+        my %n;
+        for $s.List -> $r {
+            my Str $k = ($r{$col} // '').Str;
+            @order.push($k) unless %n{$k}:exists;
+            %n{$k}++;
+        }
+        @order.map(-> $k { %( $col => $k, count => %n{$k} ) }).Seq;
+    }, "count-by({$col})", :columns(($col, 'count')), :hash-rows);
 }
 
 method group-by(Str $col --> Rakuish::Data::Stream) {
     self!derive(
         -> $s {
-            my @order;
-            my %g;
-            for $s.List -> $r {
-                my Str $k = ($r{$col} // '').Str;
-                @order.push($k) unless %g{$k}:exists;
-                %g{$k}.push($r);
-            }
-            @order.map(-> $k { %( $col => $k, rows => %g{$k}.List ) }).Seq;
-        }, "group-by({$col})", :columns(($col, 'rows')), :hash-rows);
+        my @order;
+        my %g;
+        for $s.List -> $r {
+            my Str $k = ($r{$col} // '').Str;
+            @order.push($k) unless %g{$k}:exists;
+            %g{$k}.push($r);
+        }
+        @order.map(-> $k { %( $col => $k, rows => %g{$k}.List ) }).Seq;
+    }, "group-by({$col})", :columns(($col, 'rows')), :hash-rows);
 }
 
 # ── 出口 ─────────────────────────────────────────────────────────────

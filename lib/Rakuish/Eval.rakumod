@@ -38,8 +38,8 @@ class X::Rakuish::Eval::Interrupted is Exception is export {
 
 class Client is export {
     has Str $.raku = $*EXECUTABLE.Str;
-    has IO::Path $.lib;              # 开发环境的 -I 路径；已安装时不必给
-    has &.tty-exec;                  # (Str $exe, @argv --> Result)，父进程执行
+    has IO::Path $.lib;  # 开发环境的 -I 路径；已安装时不必给
+    has &.tty-exec;      # (Str $exe, @argv --> Result)，父进程执行
     # 0.144.0 / V-348 / ADR-0057：`! --tty a | b` 的整条管道也在父进程执行
     # （只有它的 stdin 是真终端）。签名 (@stages --> Result)。
     has &.pipe-exec;
@@ -72,8 +72,8 @@ class Client is export {
     has Str  $.startup-err is rw = '';
     has %.restored is rw;          # 0.84：重启时的恢复摘要（空 = 没恢复）
     has Int  $!seq = 0;
-    has Int  $!generation = 0;     # 0.113.0：进程代际（判「这是不是当前那个」）
-    has Bool $!in-request  = False;   # 正在等响应（只有这时才接管 SIGINT）
+    has Int  $!generation = 0;       # 0.113.0：进程代际（判「这是不是当前那个」）
+    has Bool $!in-request  = False;  # 正在等响应（只有这时才接管 SIGINT）
     has Bool $!interrupted = False;
     has Bool $.signal-armed is rw = False;
     # 0.99.0 / tail -f：父侧长操作（job 帧的 tail-follow）期间 Ctrl-C 的

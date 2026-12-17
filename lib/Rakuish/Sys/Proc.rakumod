@@ -36,10 +36,10 @@ method termios-snapshot($fd) {
 method termios-restore($saved, $fd --> Bool) {
     return False unless $saved.defined;
     so (try {
-        Terminal::API::restore-config($saved, $fd,
-                                      :when(Terminal::API::DRAIN));
-        True
-    })
+            Terminal::API::restore-config($saved, $fd,
+                                          :when(Terminal::API::DRAIN));
+            True
+        })
 }
 
 # 去掉 PTY 输出里的终端控制序列；保留换行/Tab。ConPTY 会额外塞入
@@ -190,9 +190,9 @@ class Handle is export {
         #   异常，脚本会直接终止；必须把 try 的结果赋值给变量，强制非 sink 上下文。
         if $!timeout-ms > 0 {
             my $any = (try {
-                await Promise.anyof($!promise, Promise.in($!timeout-ms / 1000));
-                True
-            }) // False;
+                    await Promise.anyof($!promise, Promise.in($!timeout-ms / 1000));
+                    True
+                }) // False;
             # 只有仍 Planned 才算超时：Kept 是正常结束，Broken 是启动/执行失败。
             # 把 Broken 误判成超时会报出 code=124 且 err 为空（实测踩过）。
             if $!promise.status ~~ Planned {
@@ -208,9 +208,9 @@ class Handle is export {
         # 进程结束后 channel 会关闭；给 5s 护栏，防止某个平台异常收尾挂死。
         my $drain = start { await Promise.allof($out-task, $err-task); True };
         my $drained = (try {
-            await Promise.anyof($drain, Promise.in(5));
-            True
-        }) // False;
+                await Promise.anyof($drain, Promise.in(5));
+                True
+            }) // False;
         my Bool $drain-timeout = !($drain.status ~~ Kept);
         $truncated = True if $drain-timeout;
 
@@ -635,7 +635,7 @@ method spawn-pipeline(@stages,
     Result.new(
         :ok(!$timed-out && $code == 0), :$code, :$out, :$err, :op<exec>,
         :value({ pipeline => True, stages => @stage-info.List,
-                 truncated => $truncated, 'start-failed' => ($broken.chars > 0) }),
+            truncated => $truncated, 'start-failed' => ($broken.chars > 0) }),
         :elapsed(now - $started));
 }
 
@@ -815,10 +815,10 @@ method tty-exec(Str $exe, *@args,
             return Result.new(:!ok, :code(127), :op($op),
                               :err('TTY 绑定失败: ' ~ $bind-err),
                               :value({ exe => $exe, argv => @args.List, tty => False,
-                                       termios-restored => $term-restored,
-                                       job-control => False,
-                                       'job-control-reason' => $jc-reason,
-                                       'fg-restored' => False, pgid => 0 }));
+                    termios-restored => $term-restored,
+                    job-control => False,
+                    'job-control-reason' => $jc-reason,
+                    'fg-restored' => False, pgid => 0 }));
         }
 
         # 等待期间吞掉父进程的 SIGINT：Ctrl-C 属于前台子进程，不能把宿主
@@ -928,7 +928,7 @@ method bg-exec(Str $exe, *@args, :$job-table, IO::Path :$cwd,
     Result.new(:ok, :code(0), :op($op),
                :out("[$id] {$pid} {$exe}\n"),
                :value({ job => $id, pid => $pid, pgid => $pgid,
-                        cmd => $cmd, state => 'running' }))
+            cmd => $cmd, state => 'running' }))
 }
 
 # 把作业带回前台并等待。Ctrl-Z（SIGTSTP）停住时**不卡死**：收回前台、
@@ -981,7 +981,7 @@ method fg(Int $id, :$job-table, Str :$op = 'fg', *%_ --> Result) {
                 last;
             }
             when 'exited' | 'signaled' {
-                $final  = %w<state>;
+                $final = %w<state>;
                 $exit-code = %w<exit>;
                 $sig = %w<sig>;
                 $job-table.set-state($id, 'done');
@@ -1008,8 +1008,8 @@ method fg(Int $id, :$job-table, Str :$op = 'fg', *%_ --> Result) {
     # 后者在 code 字段里，由调用方判断。作业 exit 7 时 fg 依然成功。
     Result.new(:ok, :$code, :op($op),
                :$out, :value({ job => $id, state => $final,
-                               exit => $exit-code, signal => $sig,
-                               'fg-restored' => True }))
+            exit => $exit-code, signal => $sig,
+            'fg-restored' => True }))
 }
 
 # 让挂起的作业在后台继续跑，不动前台。
@@ -1137,15 +1137,15 @@ method pty-exec(Str $exe, *@args,
     my $stdout-done = Promise.new;
     my $tap = $p.stdout.tap(
         -> $chunk {
-            my Str $piece = $chunk.Str;
-            $raw-bytes += $piece.encode('utf-8').elems;
-            if $max-bytes > 0 && $raw-bytes > $hard-cap {
-                $overflow = True;
-            }
-            else {
-                @chunks.push($piece);
-            }
-        },
+        my Str $piece = $chunk.Str;
+        $raw-bytes += $piece.encode('utf-8').elems;
+        if $max-bytes > 0 && $raw-bytes > $hard-cap {
+            $overflow = True;
+        }
+        else {
+            @chunks.push($piece);
+        }
+    },
         done => { try { $stdout-done.keep(True) } },
         quit => -> $ex { try { $stdout-done.keep(True) } },
     );
@@ -1216,5 +1216,10 @@ method pty-exec(Str $exe, *@args,
     );
 }
 
-method wait(Handle $h, :&on-out, :&on-err --> Result) { $h.wait(:&on-out, :&on-err) }
+method wait(
+    Handle $h,
+    :&on-out,
+    :&on-err,
+    --> Result
+) { $h.wait(:&on-out, :&on-err) }
 method cancel(Handle $h --> Bool) { $h.cancel }

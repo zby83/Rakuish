@@ -22,7 +22,7 @@ class ParamSpec is export {
 
     method to-hash(--> Hash) {
         { name => $!name, type => $!type, required => $!required,
-          default => $!default }
+            default => $!default }
     }
 }
 
@@ -34,7 +34,7 @@ class CommandSpec is export {
 
     method to-hash(--> Hash) {
         { name => $!name, summary => $!summary,
-          params => @!params.map(*.to-hash).List, returns => $!returns }
+            params => @!params.map(*.to-hash).List, returns => $!returns }
     }
 
     # Phase 4 的 Agent 边界直接消费这个结构；本轮先落好，不做网络层。
@@ -56,7 +56,7 @@ class CommandSpec is export {
             @required.push($p.name) if $p.required;
         }
         { type => 'object', title => $!name, description => $!summary,
-          properties => %props, required => @required.List }
+            properties => %props, required => @required.List }
     }
 }
 
@@ -85,7 +85,7 @@ class ExternalCommand does Command is export {
 # 内建命令：handler 只调 Sys，异常由 try-op 收敛成 Result。
 class BuiltinCommand does Command is export {
     has Str      $.cmd-name is required;
-    has Str      $.summary  = '';
+    has Str      $.summary = '';
     has @.params;
     has Callable $.handler is required;
 
@@ -164,33 +164,33 @@ sub default-registry(--> CommandRegistry) is export {
         Nil
     }
 
-    reg-builtin('read',   '读取文件',
+    reg-builtin('read', '读取文件',
         ParamSpec.new(:name<path>, :type<path>, :required));
-    reg-builtin('write',  '写入文件',
+    reg-builtin('write', '写入文件',
         ParamSpec.new(:name<path>, :type<path>, :required),
-        ParamSpec.new(:name<data>, :type<any>,  :required));
+        ParamSpec.new(:name<data>, :type<any>, :required));
     reg-builtin('append', '追加写入',
         ParamSpec.new(:name<path>, :type<path>, :required),
-        ParamSpec.new(:name<data>, :type<any>,  :required));
-    reg-builtin('ls',     '列出目录',
+        ParamSpec.new(:name<data>, :type<any>, :required));
+    reg-builtin('ls', '列出目录',
         ParamSpec.new(:name<path>, :type<path>));
-    reg-builtin('stat',   '文件信息',
+    reg-builtin('stat', '文件信息',
         ParamSpec.new(:name<path>, :type<path>, :required));
-    reg-builtin('rm',     '删除',
+    reg-builtin('rm', '删除',
         ParamSpec.new(:name<path>, :type<path>, :required));
-    reg-builtin('cp',     '复制',
+    reg-builtin('cp', '复制',
         ParamSpec.new(:name<from>, :type<path>, :required),
-        ParamSpec.new(:name<to>,   :type<path>, :required));
-    reg-builtin('mv',     '移动',
+        ParamSpec.new(:name<to>, :type<path>, :required));
+    reg-builtin('mv', '移动',
         ParamSpec.new(:name<from>, :type<path>, :required),
-        ParamSpec.new(:name<to>,   :type<path>, :required));
-    reg-builtin('mkdir',  '创建目录',
+        ParamSpec.new(:name<to>, :type<path>, :required));
+    reg-builtin('mkdir', '创建目录',
         ParamSpec.new(:name<path>, :type<path>, :required));
-    reg-builtin('glob',   '通配查找',
+    reg-builtin('glob', '通配查找',
         ParamSpec.new(:name<pattern>, :type<string>, :required));
-    reg-builtin('cd',     '切换会话目录',
+    reg-builtin('cd', '切换会话目录',
         ParamSpec.new(:name<path>, :type<path>, :required));
-    reg-builtin('env',    '会话环境');
+    reg-builtin('env', '会话环境');
 
     # exec 单独注册：第一个参数是 exe，其余是 argv。
     $r.register(BuiltinCommand.new(

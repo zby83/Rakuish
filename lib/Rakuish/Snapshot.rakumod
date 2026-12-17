@@ -23,8 +23,8 @@ unit module Rakuish::Snapshot;
 # 本模块**不碰 REPL 状态**：只吃 Hash / List，产出 Hash。副作用只有落盘。
 
 use JSON::Fast;
-use NativeCall;      # T2：Windows 原子替换（MoveFileExW），非 Windows 分支永不调用
-use Rakuish::Sys::FS;   # mtime-instant：Windows 上 .modified 的伪 Instant 兜底
+use NativeCall;        # T2：Windows 原子替换（MoveFileExW），非 Windows 分支永不调用
+use Rakuish::Sys::FS;  # mtime-instant：Windows 上 .modified 的伪 Instant 兜底
 
 # 资源类类型名的前缀。用类型名而不是 `~~ 类型` 逐个列举，是因为
 # 可选依赖（DB::SQLite / DuckDB）在没装时不能出现在 `~~` 里，
@@ -199,9 +199,9 @@ my sub encode-value($v, Int $depth, %seen) {
     return $v.Str if $v ~~ Str;
 
     if $v ~~ DateTime { return %( '@t' => 'DateTime', '@v' => $v.Str ) }
-    if $v ~~ Date     { return %( '@t' => 'Date',     '@v' => $v.Str ) }
+    if $v ~~ Date     { return %( '@t' => 'Date', '@v' => $v.Str ) }
     if $v ~~ IO::Path { return %( '@t' => 'IO::Path', '@v' => $v.Str ) }
-    if $v ~~ Version  { return %( '@t' => 'Version',  '@v' => $v.Str ) }
+    if $v ~~ Version  { return %( '@t' => 'Version', '@v' => $v.Str ) }
 
     my Str $type = $v.WHAT.^name;
     my Bool $container = ($v ~~ Array) || ($v ~~ List) || ($v ~~ Hash);
@@ -232,8 +232,8 @@ my sub encode-value($v, Int $depth, %seen) {
             # 键里出现 `@t` 会和标签撞名，改用显式对偶列表。
             $out = %( '@t' => 'Hash',
                       '@v' => [ @keys.sort.map({
-                          [ $_, encode-value($v{$_}, $depth + 1, %seen) ]
-                      }).List ] );
+                    [ $_, encode-value($v{$_}, $depth + 1, %seen) ]
+                }).List ] );
         }
     }
     else {
@@ -336,9 +336,9 @@ our sub classify($v, Int :$max = DEFAULT-MAX-VALUE-CHARS,
         my %f;
         {
             CATCH { default {
-                %f = %( kind => 'invalid', raku => '', type => $type,
-                        reason => "freeze 失败：{.message}" );
-            } }
+                    %f = %( kind => 'invalid', raku => '', type => $type,
+                            reason => "freeze 失败：{.message}" );
+                } }
             my Str $json = to-json(%FREEZE{$type}($v), :!pretty);
             if $max > 0 && $json.chars > $max {
                 %f = %( kind => 'invalid', raku => '', type => $type,
@@ -377,9 +377,9 @@ our sub classify($v, Int :$max = DEFAULT-MAX-VALUE-CHARS,
     my %d;
     {
         CATCH { default {
-            %d = %( kind => 'invalid', raku => '', type => $type,
-                    reason => "不可还原：{.message}" );
-        } }
+                %d = %( kind => 'invalid', raku => '', type => $type,
+                        reason => "不可还原：{.message}" );
+            } }
         # v3：`data` 直接放编码结果，恢复时不必再 `from-json` 一次。
         # 外面包一层 `{'v':…}` 是必须的：顶层是 Str 值时编码结果本身就是
         # 一个裸 Str，无法和 v2 的「JSON 字符串」区分。
@@ -461,11 +461,11 @@ our sub capture(%state, @decls,
         cwd                => $cwd,
         'saved-at'         => DateTime.now.Str,
         decls              => @decls.map({
-            %( key     => (.<key>  // '').Str,
-               src     => (.<src>  // '').Str,
-               name    => (.<name> // '').Str,
-               'is-type' => ?(.<is-type>) )
-        }).List,
+        %( key     => (.<key>  // '').Str,
+           src     => (.<src>  // '').Str,
+           name    => (.<name> // '').Str,
+           'is-type' => ?(.<is-type>) )
+    }).List,
         state   => %values,
         invalid => @invalid.List,
     );

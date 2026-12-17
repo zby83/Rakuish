@@ -101,7 +101,7 @@ my $R = s("k,w\na,X\nc,Y\nc,Z");
     throws-like { $L.join($R, :on<k>, :how<nonsense>) }, X::Rakuish::Unsupported,
         message => /'只支持 inner / left / right / outer'/, 'join：未知 :how 报错';
     throws-like { $L.join($R) }, X::Rakuish::Unsupported,
-        message => /':on'/ , 'join：缺 :on 报错';
+        message => /':on'/, 'join：缺 :on 报错';
 
     # Table.join 与 Stream.join 用同一套规则
     my $ta = Rakuish::Data::Table.from-rows([{ k => 'a', v => 1 }, { k => 'b', v => 2 }]);

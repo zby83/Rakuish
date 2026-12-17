@@ -281,8 +281,8 @@ if kill-pid($epid) {
     }
     ok wait-for(@f2, -> $raw { reply-of($raw, 'r1') }), '重启后那一格的响应回来了';
     my %failed = (attempt {
-        from-json(@f2.first(-> $raw { reply-of($raw, 'r1') }))
-    }) // %();
+            from-json(@f2.first(-> $raw { reply-of($raw, 'r1') }))
+        }) // %();
     is %failed<id>, 'r1', '重启后那一格的响应仍然对得上 id';
     nok %failed<ok>, '那一格本身失败（引擎当时是死的）';
     like %failed<err>, /引擎/, '失败原因说清楚是引擎问题';

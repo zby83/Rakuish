@@ -11,7 +11,12 @@ unit role Rakuish::Data::Engine;
 # 避免 `select *` 一次性把全部行读进内存。不传时行为与旧版完全一致。
 # 0.67 的 cursor() 则是真正的惰性执行：只在被拉取时向驱动要下一批行。
 
-method query(Str $sql, *@params, Int :$max-rows --> Rakuish::Data::Table) { ... }
+method query(
+    Str $sql,
+    *@params,
+    Int :$max-rows,
+    --> Rakuish::Data::Table
+) { ... }
 method execute(Str $sql, *@params --> Int) { ... }
 method begin() { ... }
 method commit() { ... }
@@ -111,7 +116,12 @@ method write-parquet(Str $path, Str $sql --> Int) {
     ).throw
 }
 
-method read-csv(Str $path, :%csv-options = {}, Int :$max-rows --> Rakuish::Data::Table) {
+method read-csv(
+    Str $path,
+    :%csv-options = {},
+    Int :$max-rows,
+    --> Rakuish::Data::Table
+) {
     X::Rakuish::Unsupported.new(
         :detail('当前引擎不支持 CSV 外部读取；请用 DuckDB 引擎')
     ).throw

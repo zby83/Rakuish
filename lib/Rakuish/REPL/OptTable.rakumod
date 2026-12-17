@@ -31,17 +31,17 @@ unit module Rakuish::REPL::OptTable;
 # 指纹跳过已完成的、续扫未完成的）。
 
 use JSON::Fast;
-use Rakuish::Sys;            # env-var（PATH / PATHEXT 大小写兼容）
-use Rakuish::Sys::FS;        # mtime-instant（2026.11 的 IO::Path.modified 有伪值 bug）
-use Rakuish::REPL::Chrome;   # is-executable
+use Rakuish::Sys;           # env-var（PATH / PATHEXT 大小写兼容）
+use Rakuish::Sys::FS;       # mtime-instant（2026.11 的 IO::Path.modified 有伪值 bug）
+use Rakuish::REPL::Chrome;  # is-executable
 
 my constant OPT-TABLE-VERSION = 1;
 my constant OPT-BUDGET-SECS   = 0.7e0;  # 单次探测限时（秒）。java/ruby/perl 这类冷启动
                                          # 要 0.4-0.7s，预算太紧会把它们误判成「挂起」，
                                          # 泄漏计数提前触顶、后面的命令轮不到。
-my constant SCAN-CONCURRENCY  = 8;      # 并发探测路数
-my constant SCAN-PROBE-BUDGET = 1200;   # 每会话探测次数上限（命令级 + 子命令级）
-my constant SCAN-LEAK-CAP     = 24;     # 挂起命令占住的线程上限。实测 MoarVM 线程池
+my constant SCAN-CONCURRENCY  = 8;     # 并发探测路数
+my constant SCAN-PROBE-BUDGET = 1200;  # 每会话探测次数上限（命令级 + 子命令级）
+my constant SCAN-LEAK-CAP     = 24;    # 挂起命令占住的线程上限。实测 MoarVM 线程池
                                          # 上限约 52（本机），泄漏 48 + 扫描自身线程就
                                          # 超了，进程退出会等队列排空而挂死；24 留足余量。
 my constant OPT-EMPTY-TTL     = 604_800; # 空条目（无 help）的重扫间隔：7 天
@@ -206,7 +206,12 @@ our sub fingerprint(IO::Path $f --> List) {
 # 跑 `exe args...` 并限时返回 (输出文本, 是否超时)。超时返回 ('', True)。
 # 超时的子进程线程继续阻塞在 run 上——只能放弃（线程泄漏由 SCAN-LEAK-CAP 兜底，
 # 挂起命令的占位条目保证下次会话不会重试）。
-our sub probe-args(IO::Path $exe, @args, Num :$budget = OPT-BUDGET-SECS --> List) {
+our sub probe-args(
+    IO::Path $exe,
+    @args,
+    Num :$budget = OPT-BUDGET-SECS,
+    --> List
+) {
     my $fut = start {
         try {
             # :enc('latin1')：中文 Windows 上 java/pip 等的帮助是 GBK 编码，
@@ -229,7 +234,12 @@ our sub probe-args(IO::Path $exe, @args, Num :$budget = OPT-BUDGET-SECS --> List
 # 探测子命令的选项：`-h` 优先、`--help` 兜底。
 # 关键：git 这类工具的 `子命令 --help` 会走 man 分页器直接挂住（`git stash --help`
 # 实测超时），而 `-h` 是直接打 usage。`-h` 超时/无输出才退到 --help。
-our sub probe-subcommand(IO::Path $exe, Str $sub, Num :$budget = OPT-BUDGET-SECS --> List) {
+our sub probe-subcommand(
+    IO::Path $exe,
+    Str $sub,
+    Num :$budget = OPT-BUDGET-SECS,
+    --> List
+) {
     my ($t, $timed) = probe-args($exe, [$sub, '-h'], :$budget);
     if $timed || !$t.chars {
         ($t, $timed) = probe-args($exe, [$sub, '--help'], :$budget);
@@ -279,7 +289,7 @@ our sub extract-subcommands(Str $text --> List) {
             next;
         }
         if $in {
-            next if $line.trim eq '';                      # git 段内空行很多，跳过不终止
+            next if $line.trim eq '';                             # git 段内空行很多，跳过不终止
             last if $line.lc ~~ /^ \s* ( 'see ' | 'git help' )/;  # git 收尾句
             if $line ~~ /^ \s* \S+ ( ',' \s* \S+ )+ ','? \s* $/ {
                 # cargo 风格：整行纯逗号分隔的词表（git 的组标题如
@@ -329,8 +339,8 @@ our sub is-gui-exe(IO::Path $f --> Bool) {
         my Int $pe-off = $pe-buf[0] + $pe-buf[1] * 0x100
                       + $pe-buf[2] * 0x10000 + $pe-buf[3] * 0x1000000;
         $fh.seek($pe-off);
-        return False unless $fh.read(4).decode('latin1').starts-with('PE');   # 签名是 "PE\0\0"，不能 eq 'PE'
-        $fh.seek($pe-off + 24 + 68);   # 可选头里 Subsystem 在偏移 68（PE32/PE32+ 一致）
+        return False unless $fh.read(4).decode('latin1').starts-with('PE');  # 签名是 "PE\0\0"，不能 eq 'PE'
+        $fh.seek($pe-off + 24 + 68);                                         # 可选头里 Subsystem 在偏移 68（PE32/PE32+ 一致）
         my $sub-buf = $fh.read(2);
         return False unless $sub-buf.elems == 2;
         my Int $sub = $sub-buf[0] + $sub-buf[1] * 0x100;
@@ -441,9 +451,9 @@ our sub scan(Int :$budget = SCAN-PROBE-BUDGET, Int :$concurrency = SCAN-CONCURRE
             my @batch = @subs.splice(0, min($concurrency, @subs.elems));
             $left -= @batch.elems;
             my @res = await @batch.map(-> $s { start {
-                my ($t, $timed) = probe-subcommand($r, $s, :budget($probe-budget));
-                $timed ?? %() !! %( $s => extract-opts($t) );
-            } });
+                    my ($t, $timed) = probe-subcommand($r, $s, :budget($probe-budget));
+                    $timed ?? %() !! %( $s => extract-opts($t) );
+                } });
             for @res -> %x {
                 %of = %of, |%x if %x.elems;
             }
@@ -457,7 +467,11 @@ our sub scan(Int :$budget = SCAN-PROBE-BUDGET, Int :$concurrency = SCAN-CONCURRE
 }
 
 # REPL 第一次 `!` 补全时调用：每进程只启动一轮后台扫描。
-our sub kick-scan(Int :$budget = SCAN-PROBE-BUDGET, Int :$concurrency = SCAN-CONCURRENCY --> Nil) {
+our sub kick-scan(
+    Int :$budget = SCAN-PROBE-BUDGET,
+    Int :$concurrency = SCAN-CONCURRENCY,
+    --> Nil
+) {
     return if opt-cache-disabled;
     return if $SCAN-KICKED;
     $SCAN-KICKED = True;

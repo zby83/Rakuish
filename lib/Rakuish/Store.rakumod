@@ -59,7 +59,7 @@ our sub save(%data, IO::Path $path --> Bool) {
         'store-version' => STORE-VERSION,
         'saved-at'      => DateTime.now.Str,
         vars            => (%data<vars> // %{}).Hash,
-        ;
+    ;
     Rakuish::Snapshot::save(%out, $path);
 }
 
@@ -73,10 +73,10 @@ our sub entry(%c, Str $cwd, @decls --> Hash) {
         'saved-at' => DateTime.now.Str,
         cwd       => $cwd,
         decls     => @decls.map({
-            %( key      => (.<key> // '').Str,
-               src      => (.<src> // '').Str,
-               name     => (.<name> // '').Str,
-               'is-type' => ?(.<is-type> // False) )
-        }).List,
+        %( key      => (.<key> // '').Str,
+           src      => (.<src> // '').Str,
+           name     => (.<name> // '').Str,
+           'is-type' => ?(.<is-type> // False) )
+    }).List,
     );
 }

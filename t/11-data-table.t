@@ -9,7 +9,7 @@ use Rakuish::Data::Table;
 my $t = Rakuish::Data::Table.from-rows([
     { name => 'b.txt', type => 'file', size => 2 },
     { name => 'a.txt', type => 'file', size => 1 },
-    { name => 'sub',   type => 'dir',  size => 0 },
+    { name => 'sub', type => 'dir', size => 0 },
 ]);
 
 is $t.elems, 3, 'Table 行数';

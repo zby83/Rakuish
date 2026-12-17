@@ -9,8 +9,8 @@ unit class Rakuish::REPL::Shell;
 
 use Rakuish::Sys;
 use Rakuish::Result;
-use Rakuish::REPL::Chrome;   # 色表与 paint（0.74.0 / ADR-0011）
-use JSON::Fast;               # 0.142.0：PATH 可执行表的磁盘缓存
+use Rakuish::REPL::Chrome;  # 色表与 paint（0.74.0 / ADR-0011）
+use JSON::Fast;             # 0.142.0：PATH 可执行表的磁盘缓存
 # 1.33.2 / Phase 2 Batch 2：Complete / Data / Data::Table / Chart / Introspect /
 # Highlight / UnicodeInput / Search / OptTable 不在编译期 use —— 各自命令方法内
 # require（同方法作用域）+ 全限定 / ::("类名") 动态查类。
@@ -218,7 +218,13 @@ method !err(Str $op, Str $msg, Int $code = 1 --> Result) {
     Result.new(:!ok, :$code, :$op, :err($msg));
 }
 
-method !ok(Str $op, $value, Str :$out = '', Bool :$no-newline = False --> Result) {
+method !ok(
+    Str $op,
+    $value,
+    Str :$out = '',
+    Bool :$no-newline = False,
+    --> Result
+) {
     Result.new(:ok, :$op, :$value, :$out, :$no-newline);
 }
 
@@ -1283,8 +1289,8 @@ method !cmd-grep(@args --> Result) {
 
     my @files = self!expand-globs(@rest);
     my $rx = $fixed ?? Nil !! (try {
-        $ignore ?? rx:i/ <$pat> / !! rx/ <$pat> /
-    });
+            $ignore ?? rx:i/ <$pat> / !! rx/ <$pat> /
+        });
     return self!err('grep', "无效正则: {$pat}") if !$fixed && !$rx.defined;
     # 1.6.2：逐行流式扫描 —— 只读一遍、不 slurp 全文，**不受 read 的 1 MiB
     # 上限**（同 head/tail/wc 的豁免）。匹配结果仍累积进 Result.out。
@@ -1363,8 +1369,8 @@ method !cmd-open(@args --> Result) {
     require Rakuish::Data::Table;
     my Bool $raw = False;
     my Bool $external = False;
-    my Bool $net = False;                    # 1.15.0：URL 输入源
-    my Int $limit = -1;                      # -1 = 未指定
+    my Bool $net = False;  # 1.15.0：URL 输入源
+    my Int $limit = -1;    # -1 = 未指定
     my @paths;
     my @a = @args.List;
     while @a.elems {
@@ -1442,9 +1448,9 @@ method !cmd-chart(@args --> Result) {
     my Str $title = '';
     my Str $out   = '';
     my Bool $open = True;
-    my Bool $text = False;                   # 1.9.0：Text::Plot 终端出图
-    my Str $to    = '';                      # 1.10.0：html|svg|png|dumb|text
-    my Str $backend = 'auto';                # 1.13.0：auto|native|gnuplot|py|terminal|plotext|quickcharts
+    my Bool $text = False;     # 1.9.0：Text::Plot 终端出图
+    my Str $to    = '';        # 1.10.0：html|svg|png|dumb|text
+    my Str $backend = 'auto';  # 1.13.0：auto|native|gnuplot|py|terminal|plotext|quickcharts
     my Int $bins  = 0;
     my Int $limit = -1;                      # -1 = 未指定
     my @paths;
@@ -1887,8 +1893,8 @@ method completions(Str $line, Int $pos --> List) {
     # 现在剥掉感叹号（连同其后的空白，原样记在 $bang 里），走同一套
     # argv 补全；返回值是「完整替换行」，所以每处结果都要把 $bang 加回。
     my Str $bang = '';
-    my Str $keep = '';             # 完整行前缀：! + 前面各段 + 分隔符 + 空白
-    my Bool $path-only = False;    # 当前段在重定向目标位，只可能是路径
+    my Str $keep = '';           # 完整行前缀：! + 前面各段 + 分隔符 + 空白
+    my Bool $path-only = False;  # 当前段在重定向目标位，只可能是路径
     if $prefix.starts-with('!') {
         my Str $rest = $prefix.substr(1);
         my Str $lead = $rest ~~ /^(\s+)/ ?? ~$0 !! '';

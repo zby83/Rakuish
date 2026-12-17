@@ -50,7 +50,7 @@ my sub normalize-enc(Str $enc --> Str) {
         'gbk-18030'  => 'gb18030',
         gb2312       => 'gb2312',   # Rakudo 原生支持，显式列出便于对照
         cp936        => 'gb18030',
-        'windows-936'=> 'gb18030',
+        'windows-936' => 'gb18030',
         ms936        => 'gb18030',
     );
     my Str $key = $enc.lc.trim;
@@ -258,9 +258,9 @@ method count-text($p, Str :$enc = 'utf-8' --> Hash) {
     my Int $lines = 0;
     my Int $words = 0;
     my Int $chars = 0;
-    my Str $carry = '';             # 上一块末尾的「可能不完整」字素
-    my Str $last  = '';             # 全文最后一个字素
-    my Bool $prev-non = False;      # 上一块末尾是否非空白（跨块词判定）
+    my Str $carry = '';         # 上一块末尾的「可能不完整」字素
+    my Str $last  = '';         # 全文最后一个字素
+    my Bool $prev-non = False;  # 上一块末尾是否非空白（跨块词判定）
 
     {
         CATCH {
@@ -837,7 +837,13 @@ method !count-entries(IO::Path $dir, Int $cap = 0 --> Int) {
     $n;
 }
 
-method !copy-one(IO::Path $a, IO::Path $b, Bool :$recursive, Int :$cap --> Int) {
+method !copy-one(
+    IO::Path $a,
+    IO::Path $b,
+    Bool :$recursive,
+    Int :$cap,
+    --> Int
+) {
     X::Rakuish::Unsupported.new(
         :detail("不复制符号链接（避免跟随到 root 外）: {dp($a)}")
     ).throw if $a.l;
@@ -1124,8 +1130,8 @@ method !glob-abs-split(Str $pat --> List) {
     if $p eq '~' || $p.starts-with('~/') {
         my Str $home = (try { $*HOME.Str }) // '';
         return ($home, $p.substr(2)) if $home.chars && $p.starts-with('~/');
-        return ($home, '') if $home.chars;      # 纯 ~ → home 目录本身
-        return ('', $p);                        # 拿不到 HOME：按相对处理
+        return ($home, '') if $home.chars;  # 纯 ~ → home 目录本身
+        return ('', $p);                    # 拿不到 HOME：按相对处理
     }
     my Bool $abs = $p.starts-with('/')
         || ($p.chars >= 3 && $p.substr(1, 1) eq ':'

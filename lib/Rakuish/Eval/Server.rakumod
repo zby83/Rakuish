@@ -269,7 +269,7 @@ sub serve-engine(--> Nil) is export {
     }
 
     emit %(
-        event   => 'ready',
+        event => 'ready',
         # 0.133.0 / ADR-0051：协议版本必须是 ready 的第一手信息 —— 前端据此
         # 判断「对面是不是同一代」。升级后残留的旧引擎进程会在这里被拦下。
         protocol => Rakuish::Eval::Protocol::PROTOCOL-VERSION,

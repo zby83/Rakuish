@@ -11,11 +11,7 @@
 # threads ：验证头文件「one interpreter, one thread」在实测中是什么表现。
 use NativeCall;
 
-my constant LIB = do {
-    my Str $e = (%*ENV<RAKUPP_LIB> // '').Str;
-    if $e.chars && $e.IO.e { $e }
-    else { die "请设 RAKUPP_LIB=/abs/path/to/librakupp.so.X.Y.Z" }
-};
+my constant LIB = (%*ENV<RAKUPP_LIB> // '').Str;
 
 sub rk_new(Pointer --> Pointer)                      is native(LIB) { * }
 sub rk_free(Pointer)                                 is native(LIB) { * }
@@ -25,6 +21,9 @@ sub rk_last_error(Pointer --> Str)                   is native(LIB) { * }
 # call"）。C 侧回调是 void，这里用 int32 + 恒返回 0 兼容调用约定。
 sub rk_set_output(Pointer, &fn (Pointer, Str, uint64, int32 --> int32), Pointer)
                                                      is native(LIB) { * }
+
+die "请设 RAKUPP_LIB=/abs/path/to/librakupp.so.X.Y.Z"
+    unless LIB.chars && LIB.IO.e;
 
 my $mode = @*ARGS[0] // 'callback';
 my $rk = rk_new(Pointer);

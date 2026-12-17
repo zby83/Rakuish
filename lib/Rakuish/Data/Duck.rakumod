@@ -256,7 +256,11 @@ my sub first-per-column(@cols, @rows --> Hash) {
 # 解回来，且不假装 DuckDB 能直接取结构体字段。
 # `:%sample` 允许调用方把「每列首个非空值」传进来，省掉重复扫描
 # （1.13.6：query 里 duck-ready 与 table-to-ddl 以前各扫一遍）。
-our sub duck-ready(Rakuish::Data::Table $t, :%sample --> Rakuish::Data::Table) is export {
+our sub duck-ready(
+    Rakuish::Data::Table $t,
+    :%sample,
+    --> Rakuish::Data::Table
+) is export {
     my @cols = $t.columns.map(*.Str);
     my %nested;
     my %probe = %sample.elems ?? %sample !! first-per-column(@cols, $t.rows);
@@ -452,7 +456,11 @@ our sub frame-head($df, Int :$limit = 0, Int :$offset = 0,
 # （name/type/nullable/non_null/distinct/total/sample），但计数与去重都在
 # DuckDB 里做 —— 300k 行不必逐值搬回 Raku。sample 取前 N 个去重值。
 # 嵌套列（list/map）先 cast 成 varchar 再 distinct / 取样，避免类型比较。
-our sub frame-describe($df, Int :$sample = 3 --> Rakuish::Data::Table) is export {
+our sub frame-describe(
+    $df,
+    Int :$sample = 3,
+    --> Rakuish::Data::Table
+) is export {
     my Int $n = ($sample max 0) min 20;
     my %kinds = frame-kinds($df);
     my @names = $df.names.List.map(*.Str).List;

@@ -50,11 +50,11 @@ sub ev(Str $label, Str $src) {
     }
 }
 
-ev('eval1_my41',    'my $x = 41');
-ev('eval2_x_plus',  '$x + 1');
-ev('eval3_assign',  '$x = 100; $x');
-ev('eval4_reread',  '$x');
-ev('eval5_bad',     'this is !!! not valid raku');
+ev('eval1_my41', 'my $x = 41');
+ev('eval2_x_plus', '$x + 1');
+ev('eval3_assign', '$x = 100; $x');
+ev('eval4_reread', '$x');
+ev('eval5_bad', 'this is !!! not valid raku');
 ev('eval6_recover', '$x + 1');
 
 my $second = rk_new(Pointer);

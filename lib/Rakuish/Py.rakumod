@@ -96,8 +96,8 @@ our sub py-available(--> Bool) is export {
 
 #| Python 侧回传的一幅图。`to-mime` 让它直接参与 Display 协议（ADR-0048 P1）。
 class Image is export {
-    has Str $.mime is required;     # image/png | image/jpeg | image/gif | image/svg+xml
-    has Str $.data is required;     # base64（Jupyter 对 image/* 的线格式）
+    has Str $.mime is required;  # image/png | image/jpeg | image/gif | image/svg+xml
+    has Str $.data is required;  # base64（Jupyter 对 image/* 的线格式）
     has Int $.bytes = 0;
 
     method Str(--> Str) {
@@ -153,8 +153,8 @@ our constant PY-ARROW-ROWS is export = 20_000;
 #| 都能给出这个：plotly 给 text/html、matplotlib 给 image/png、altair 给
 #| application/vnd.vega-lite+json……桥只负责搬，不解释内容。
 class MimeBundle is export {
-    has %.data;                 # mime => 文本（image/* 是 base64，其余是原文）
-    has @.dropped;              # 超过上限被丢掉的 mime（带原长度，便于诊断）
+    has %.data;     # mime => 文本（image/* 是 base64，其余是原文）
+    has @.dropped;  # 超过上限被丢掉的 mime（带原长度，便于诊断）
 
     method to-mime(--> Hash) { %!data.Hash }
 
@@ -284,7 +284,11 @@ class Worker is export {    has Proc $.proc is rw;
     #| 自适应取表：**让 Python 侧按行数自己选**列式还是 Arrow。
     #| 只有它知道结果多大；Raku 侧先问一次再决定就多一次往返，
     #| 还会出现「问的时候小、回来变大」的假象。
-    method get-table-auto(Str $code, Int :$threshold = PY-ARROW-ROWS --> Rakuish::Data::Table) {
+    method get-table-auto(
+        Str $code,
+        Int :$threshold = PY-ARROW-ROWS,
+        --> Rakuish::Data::Table
+    ) {
         my $tmp = py-temp-file('auto');
         LEAVE { $tmp.unlink if $tmp.e }
         my %resp = self!op(%(op => 'table-out-auto', :$code,
@@ -358,7 +362,12 @@ our sub py-exec(Str $code --> Result) is export { py-worker().exec($code) }
 
 #| 表格直传：`py-put-table('df', $t)` 之后 Python 侧就有 `df`（pandas DataFrame）。
 #| 行数 ≥ `PY-ARROW-ROWS` 时自动改走 Arrow（两侧都有 pyarrow 的话）。
-our sub py-put-table(Str $name, $table is copy, Bool :$arrow? --> Result) is export {
+our sub py-put-table(
+    Str $name,
+    $table is copy,
+    Bool :$arrow?,
+    --> Result
+) is export {
     # 1.14.0：Duckula::Frame 是一等输入。要序列化给 Python，这里全量兜底
     # （Arrow 直传留待后续；先把「能传」打通）。
     if $table.defined && $table.WHAT.^name eq 'Duckula::Frame' {
@@ -375,12 +384,20 @@ our sub py-put-table(Str $name, $table is copy, Bool :$arrow? --> Result) is exp
 #| 表格回传：`py-get-table('df[df.a > 1]')` → Rakuish Table（失败返回 Nil）。
 #| 注意：行数在**取回之前**还不可知，所以这里只能显式 `:arrow`，
 #| 或者由调用方按 `py-arrow-rows` 自己判断。
-our sub py-get-table(Str $code, Bool :$arrow? --> Rakuish::Data::Table) is export {
+our sub py-get-table(
+    Str $code,
+    Bool :$arrow?,
+    --> Rakuish::Data::Table
+) is export {
     py-worker().get-table($code, :arrow($arrow.defined ?? $arrow !! False));
 }
 
 #| 自适应取表：行数 ≥ PY-ARROW-ROWS 时由 Python 侧自己写 Arrow（它知道结果多大）。
-our sub py-get-table-auto(Str $code, Int :$threshold = PY-ARROW-ROWS --> Rakuish::Data::Table) is export {
+our sub py-get-table-auto(
+    Str $code,
+    Int :$threshold = PY-ARROW-ROWS,
+    --> Rakuish::Data::Table
+) is export {
     py-worker().get-table-auto($code, :$threshold);
 }
 

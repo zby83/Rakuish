@@ -136,7 +136,7 @@ class Backend::Py does Backend {
         my $w1; my $w2; my $werr;
         try {
             $w1 = $sys.write($json, to-json(%payload), :mkdir);
-            $w2 = $sys.write($py,  $PY-TEMPLATE, :mkdir);
+            $w2 = $sys.write($py, $PY-TEMPLATE, :mkdir);
             CATCH { default { $werr = $_ } }
         }
         return %(ok => False, error => $werr.message, backend => 'py')

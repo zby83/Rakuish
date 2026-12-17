@@ -10,8 +10,8 @@ unit module Rakuish::Debug::Grammar::Chdir;
 # 用 mainline 而不是 BEGIN：模块被预编译后，BEGIN 只在预编译时跑过一次，
 # 加载时不会重放（实测子进程 cwd 没变）；mainline 则在每次加载时执行。
 {
-    my $dir = %*ENV<RAKUISH_DEBUG_CWD>;
-    if $dir.defined && $dir ne '' && $dir.IO.d {
-        try { chdir($dir) };
-    }
+        my $dir = %*ENV<RAKUISH_DEBUG_CWD>;
+        if $dir.defined && $dir ne '' && $dir.IO.d {
+            try { chdir($dir) };
+        }
 }

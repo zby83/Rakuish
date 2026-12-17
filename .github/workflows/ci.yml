@@ -34,7 +34,7 @@ jobs:
     name: Linux / self-hosted Rakudo
     # 需要在云主机上注册的 runner 带这些标签（docs/CI.md §8）。
     runs-on: [self-hosted, linux, raku]
-    timeout-minutes: 120
+    timeout-minutes: 180
     env:
       # runner 服务默认没有 TERM（或为 dumb），PTY 渲染类测试会直接失败。
       # 1.25.9：没有这一行时 t/30、t/56、t/59 各挂几条。
@@ -76,6 +76,9 @@ jobs:
           zef install Terminal::LineEditor
           # Arrow::IPC 是 META6 硬依赖，1.25.2 之前的 workflow 漏了它。
           zef install 'Arrow::IPC:ver<0.1.0+>'
+          # Reku 静态门禁（tools/ci.sh 里跑 reku check / reku types）。
+          zef install --/test Reku
+          reku --version
 
       - name: 跑套件（tools/ci.sh）
         run: bash tools/ci.sh

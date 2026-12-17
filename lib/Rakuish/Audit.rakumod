@@ -138,5 +138,5 @@ method origin-summary(--> Hash) {
 
 method summary(--> Hash) {
     { enabled => $!enabled, path => $!path, entries => @!entries.elems,
-      'max-entries' => $!max-entries, 'max-bytes' => $!max-bytes }
+        'max-entries' => $!max-entries, 'max-bytes' => $!max-bytes }
 }

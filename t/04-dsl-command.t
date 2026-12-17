@@ -61,9 +61,9 @@ sub assert-text($r, Str $label) {
     is $r.render('text'), $r.rendered, "{$label}: render(text) 命中缓存";
     is $r.gist, $r.rendered, "{$label}: gist 走 text";
 }
-assert-text($w,  'write');
+assert-text($w, 'write');
 assert-text($rd, 'read');
-assert-text($e,  'exec');
+assert-text($e, 'exec');
 
 my $ls = $reg.run('ls', $sys, '.');
 my $st = $reg.run('stat', $sys, 'a.txt');

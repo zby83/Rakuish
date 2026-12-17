@@ -47,10 +47,23 @@ sub posix_spawn_file_actions_addchdir_np(Pointer[void] $fa, Str $path --> int32)
 
 sub posix_spawnattr_init(Pointer[void] $attr --> int32) is native { * }
 sub posix_spawnattr_destroy(Pointer[void] $attr --> int32) is native { * }
-sub posix_spawnattr_setpgroup(Pointer[void] $attr, int32 $pgroup --> int32) is native { * }
-sub posix_spawnattr_setflags(Pointer[void] $attr, int16 $flags --> int32) is native { * }
+sub posix_spawnattr_setpgroup(
+    Pointer[void] $attr,
+    int32 $pgroup,
+    --> int32
+) is native { * }
+sub posix_spawnattr_setflags(
+    Pointer[void] $attr,
+    int16 $flags,
+    --> int32
+) is native { * }
 
-sub waitpid(int32 $pid, Pointer[int32] $status, int32 $options --> int32) is native { * }
+sub waitpid(
+    int32 $pid,
+    Pointer[int32] $status,
+    int32 $options,
+    --> int32
+) is native { * }
 sub tcsetpgrp(int32 $fd, int32 $pgrp --> int32) is native { * }
 sub tcgetpgrp(int32 $fd --> int32) is native { * }
 sub getpgid(int32 $pid --> int32) is native { * }
@@ -74,7 +87,14 @@ sub errno(--> Int) {
 #   rc     posix_spawnp 的返回码（0 成功；否则是 errno 值，ENOENT=2）
 #   pid    子进程 pid（失败时 0）
 #   stage  失败发生在哪一步（诊断用）
-our sub spawn-in-group(Str $exe, @args, %env, Str $cwd, Bool $need-chdir --> Hash) {
+our sub spawn-in-group(
+    Str $exe,
+    @args,
+    %env,
+    Str $cwd,
+    Bool $need-chdir,
+    --> Hash
+) {
 
     my $argv = CArray[Str].new;
     $argv[0] = $exe;
@@ -162,8 +182,8 @@ our sub wait-exit(Int $pid --> Hash) {
         $rc = waitpid($pid, nativecast(Pointer[int32], $status), 0);
         last if $rc >= 0;
         my Int $e = errno();
-        last if $e == ECHILD;          # 已被别人回收，再等也没用
-        last if $tries >= 200;         # ≈2s 上限
+        last if $e == ECHILD;   # 已被别人回收，再等也没用
+        last if $tries >= 200;  # ≈2s 上限
         $tries++;
         sleep 0.01;
     }

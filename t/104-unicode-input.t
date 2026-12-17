@@ -20,16 +20,16 @@ sub strip-ansi(Str $s --> Str) {
 }
 
 # ── 1. 符号表 ─────────────────────────────────────────────────────
-is symbol-char('in'),       '∈',  'in → ∈';
-is symbol-char('notin'),    '∉',  'notin → ∉';
-is symbol-char('subseteq'), '⊆',  'subseteq → ⊆';
-is symbol-char('smile'),    '😄', 'smile → 😄';
-is symbol-char('\in'),      '∈',  '允许前导反斜杠';
-is symbol-char('  in  '),   '∈',  '允许首尾空白';
-is symbol-char('Gamma'),    'Γ',  '精确名优先（大写 Γ）';
-is symbol-char('gamma'),    'γ',  '小写名（γ）';
-is symbol-char('GAMMA'),    'γ',  '精确失败后小写回退';
-is symbol-char('nope'),     '',   '未知名字返回空串';
+is symbol-char('in'), '∈', 'in → ∈';
+is symbol-char('notin'), '∉', 'notin → ∉';
+is symbol-char('subseteq'), '⊆', 'subseteq → ⊆';
+is symbol-char('smile'), '😄', 'smile → 😄';
+is symbol-char('\in'), '∈', '允许前导反斜杠';
+is symbol-char('  in  '), '∈', '允许首尾空白';
+is symbol-char('Gamma'), 'Γ', '精确名优先（大写 Γ）';
+is symbol-char('gamma'), 'γ', '小写名（γ）';
+is symbol-char('GAMMA'), 'γ', '精确失败后小写回退';
+is symbol-char('nope'), '', '未知名字返回空串';
 ok symbol-names.elems > 100, '符号表有一百条以上';
 ok set(<in notin union smile alpha Gamma>) ⊆ symbol-names.Set,
     '名字清单包含各类代表项';

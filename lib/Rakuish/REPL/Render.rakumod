@@ -465,9 +465,9 @@ method render-path-list(@paths --> Str) {
     my @items = @paths.map(-> $p {
         my Str $plain = $multi
             ?? do {
-                my Str $rel = $p.relative($!session.sys.cwd).Str.subst(:g, '\\', '/');
-                $rel.starts-with('..') ?? $p.Str.subst(:g, '\\', '/') !! $rel;
-            }
+            my Str $rel = $p.relative($!session.sys.cwd).Str.subst(:g, '\\', '/');
+            $rel.starts-with('..') ?? $p.Str.subst(:g, '\\', '/') !! $rel;
+        }
             !! $p.basename;
         %( plain => $plain, path => $p );
     }).sort({ .<plain>.lc });
@@ -504,4 +504,3 @@ method render-path-list(@paths --> Str) {
     }
     @lines.join("\n");
 }
-

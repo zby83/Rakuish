@@ -63,7 +63,7 @@ our sub fuzzy-words(Str $frag, @cands, Int :$limit = 50 --> List) is export {
     # rank => 词 两段稳定排序：先字典序、再按 rank——等价 (rank, name) 多键排序。
     my %seen;
     @cands.map({ my $r = subsequence-rank($frag, .Str);
-                 $r.defined ?? ($r => .Str) !! Empty })
+        $r.defined ?? ($r => .Str) !! Empty })
           .grep({ !%seen{.value}++ })
           .sort(*.value).sort(*.key)
           .map(*.value)

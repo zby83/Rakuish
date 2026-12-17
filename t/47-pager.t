@@ -13,20 +13,20 @@ use Rakuish::Data::Pager;
 my $pager = Rakuish::Data::Pager.new;
 
 # ── ① 环境取值归一 ──────────────────────────────────────────────────
-is $pager.mode(''),        'auto',   '空值 → auto';
-is $pager.mode('auto'),    'auto',   'auto';
-is $pager.mode('never'),   'never',  'never';
-is $pager.mode('OFF'),     'never',  'OFF 大小写不敏感';
-is $pager.mode('0'),       'never',  '0 → never';
-is $pager.mode('always'),  'always', 'always';
-is $pager.mode('on'),      'always', 'on → always';
-is $pager.mode('yes'),     'always', 'yes → always';
-is $pager.mode('what'),    'auto',   '未知值回落 auto（不静默变 always）';
+is $pager.mode(''), 'auto', '空值 → auto';
+is $pager.mode('auto'), 'auto', 'auto';
+is $pager.mode('never'), 'never', 'never';
+is $pager.mode('OFF'), 'never', 'OFF 大小写不敏感';
+is $pager.mode('0'), 'never', '0 → never';
+is $pager.mode('always'), 'always', 'always';
+is $pager.mode('on'), 'always', 'on → always';
+is $pager.mode('yes'), 'always', 'yes → always';
+is $pager.mode('what'), 'auto', '未知值回落 auto（不静默变 always）';
 
 # ── ② 每页行数 ──────────────────────────────────────────────────────
 is $pager.size-for-height(24), 22, '高度 24 → 每页 22 行（留两行）';
-is $pager.size-for-height(0),  20, '高度未知 → 默认 20';
-is $pager.size-for-height(1),  20, '高度太小 → 默认 20';
+is $pager.size-for-height(0), 20, '高度未知 → 默认 20';
+is $pager.size-for-height(1), 20, '高度太小 → 默认 20';
 
 # ── ③ 该不该分页 ────────────────────────────────────────────────────
 nok $pager.wants-page(:op<explore>, :lines(100), :height(24), :mode<auto>,

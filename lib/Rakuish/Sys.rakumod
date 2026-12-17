@@ -77,8 +77,8 @@ has $!jobs-tty;
 # （单进程 -e / 脚本 / 直接调用）时回落到本地方法。签名 (Str $op, *@args)。
 has &.job-dispatch is rw;
 has Int  $.job-seq = 0;
-has %.jobs;                 # job-id => { handle, exe, argv, started }
-has %.job-of;               # Handle.WHICH => job-id
+has %.jobs;    # job-id => { handle, exe, argv, started }
+has %.job-of;  # Handle.WHICH => job-id
 
 submethod TWEAK() {
     $!root = $!cwd unless $!root.defined;

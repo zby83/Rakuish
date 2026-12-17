@@ -551,7 +551,14 @@ my constant FRAME-SERIES-CAP = 50_000;
 
 my sub kind-numeric(Str $k --> Bool) { $k eq 'int' || $k eq 'num' }
 
-my sub series-from-frame($df, Str $type, Str $xin, Str $yin, Int $cap --> Hash) {
+my sub series-from-frame(
+    $df,
+    Str $type,
+    Str $xin,
+    Str $yin,
+    Int $cap,
+    --> Hash
+) {
     my %kinds = Rakuish::Data::Duck::frame-kinds($df);
     my @cols = $df.names.List.map(*.Str).List;
     return series-fail('空表：没有列') unless @cols.elems;
@@ -666,7 +673,7 @@ class Backend::Native does Rakuish::Chart::Backend::Backend {
                          :title(%spec<title> // ''),
                          :x-label(%spec<x-label> // ''),
                          :y-label(%spec<y-label> // ''),
-                         :width((%spec<width>  // 900).Int),
+                         :width((%spec<width> // 900).Int),
                          :height((%spec<height> // 520).Int),
                          :bins((%spec<bins> // 0).Int),
                          :numeric-x(so %spec<numeric-x>))
@@ -675,7 +682,7 @@ class Backend::Native does Rakuish::Chart::Backend::Backend {
                           :title(%spec<title> // ''),
                           :x-label(%spec<x-label> // ''),
                           :y-label(%spec<y-label> // ''),
-                          :width((%spec<width>  // 900).Int),
+                          :width((%spec<width> // 900).Int),
                           :height((%spec<height> // 520).Int),
                           :bins((%spec<bins> // 0).Int),
                           :numeric-x(so %spec<numeric-x>));

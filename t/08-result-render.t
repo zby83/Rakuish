@@ -107,8 +107,8 @@ my %pj = from-json($path-result.render('json'));
 is %pj<value>, $*CWD.Str.subst('\\', '/', :g), 'IO::Path 序列化为 / 分隔字符串';
 
 my $list-result = Result.new(:ok, :value([
-    $*CWD.add('README.md'), $*CWD.add('META6.json'),
-]));
+        $*CWD.add('README.md'), $*CWD.add('META6.json'),
+    ]));
 my Str $list-text = $list-result.render('text');
 like $list-text, /'README.md'/, 'List[IO::Path] 的 text 用 basename';
 nok $list-text.contains('IO::Path'), 'List[IO::Path] 的 text 不显示对象结构';

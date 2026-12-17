@@ -8,18 +8,22 @@
 # 产出 tmp/ci-report.txt（key=value，机器可读）与 tmp/ci-runner.log；
 # 退出码 0 才代表 PASS，CI 直接看退出码。
 #
-# 两层验收，前一层失败不影响后一层跑完（都要看到结果）：
+# 三层验收，前一层失败不影响后一层跑完（都要看到结果）：
 #   ① 单元/契约套件（prove6 或 run-all.sh）
 #   ② 真终端层：tools/ctrl-c-{posix,win}.py —— 在真 PTY / 真 ConPTY 里
 #      敲 `loop { }` 再按 Ctrl-C，验归因、REPL 存活、快照恢复。
 #      这一层**测不了**套件里能测的东西（信号投递依赖真终端），所以单列。
 #      退出码 2 = 环境不具备（无控制台且无 winpty），记 skip 不算失败。
+#   ③ 静态门禁层：reku check .（fmt + lint parse-error）与
+#      reku types .（类型诊断），只读、不改工作区。
 #
-# 四条**独立**失败判据（任一即 FAIL）：
+# 六条**独立**失败判据（任一即 FAIL）：
 #   ① runner 退出码非 0（含 127 = prove6 不存在、2 = 找不到 raku）
 #   ② 输出里出现 not ok / Failed test / Result: FAIL
 #   ③ 防空跑：文件数或断言数为 0 —— 不能让「什么都没跑」冒充通过
 #   ④ 真终端层失败（探针退出码既非 0 也非 2）
+#   ⑤ reku check 失败（或找不到 reku）
+#   ⑥ reku types 失败（或找不到 reku）
 # 只数 not ok 是不够的：测试崩在中途时 not ok 计数可能是 0 而退出码非 0
 # （tools/run-all.sh 头部注释记过这个坑）。
 #
@@ -108,6 +112,29 @@ elif [ "$console_skip" -gt 0 ]; then
     console=skip
 fi
 
+# ── 静态门禁层：Reku（fmt + lint parse-error + types）────────────
+# 找不到 reku 如实记 fail：云端依赖步骤会装，装不上就该红。
+reku_log=tmp/reku.log
+: > "$reku_log"
+reku_check=missing
+reku_types=missing
+if command -v reku >/dev/null 2>&1; then
+    if reku check . >> "$reku_log" 2>&1; then
+        reku_check=pass
+    else
+        reku_check=fail
+    fi
+    if reku types . --no-reveal --no-cache >> "$reku_log" 2>&1; then
+        reku_types=pass
+    else
+        reku_types=fail
+    fi
+else
+    echo "SKIP: 找不到 reku，静态门禁层未跑" >> "$reku_log"
+    reku_check=fail
+    reku_types=fail
+fi
+
 not_ok="$(grep -cE '^not ok|^# Failed test|Result: FAIL|\[FAIL\]' "$runner_log" 2>/dev/null || true)"
 [ -n "$not_ok" ] || not_ok=0
 
@@ -136,6 +163,8 @@ result=PASS
 [ "$files" -eq 0 ]       && result=FAIL
 [ "$assertions" -eq 0 ]  && result=FAIL
 [ "$console" = fail ]    && result=FAIL
+[ "$reku_check" != pass ] && result=FAIL
+[ "$reku_types" != pass ] && result=FAIL
 
 {
     echo "ci_entry=tools/ci.sh"
@@ -148,16 +177,19 @@ result=PASS
     echo "assertions=$assertions"
     echo "not_ok=$not_ok"
     echo "console=$console"
+    echo "reku_check=$reku_check"
+    echo "reku_types=$reku_types"
     echo "result=$result"
 } >> "$report"
 
 cat "$report"
 echo "-----------------------------------------"
 if [ "$result" != PASS ]; then
-    echo "CI FAIL：套件见 $runner_log 末尾，真终端层见 $console_log" >&2
+    echo "CI FAIL：套件见 $runner_log 末尾，真终端层见 $console_log，静态门禁见 $reku_log" >&2
     [ "$console" = fail ] && tail -25 "$console_log" >&2
+    [ "$reku_check" = fail ] || [ "$reku_types" = fail ] && tail -25 "$reku_log" >&2
     tail -20 "$runner_log" >&2
     exit 1
 fi
-echo "CI PASS：报告 $report / 套件 $runner_log / 真终端 $console_log（console=$console）"
+echo "CI PASS：报告 $report / 套件 $runner_log / 真终端 $console_log（console=$console）/ 静态门禁 $reku_log"
 exit 0

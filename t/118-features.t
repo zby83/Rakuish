@@ -20,11 +20,11 @@ is feature-names().join(','), 'chart,debug-tui,grammar-debug,seek,sync',
    '功能包名单稳定';
 
 my %def = feature-defaults();
-ok %def<chart>,          'chart 默认开';
-ok %def<debug-tui>,      'debug-tui 默认开';
-ok %def<grammar-debug>,  'grammar-debug 默认开';
-nok %def<sync>,          'sync 默认关';
-ok %def<seek>,          'seek 默认开（无必装依赖）';
+ok %def<chart>, 'chart 默认开';
+ok %def<debug-tui>, 'debug-tui 默认开';
+ok %def<grammar-debug>, 'grammar-debug 默认开';
+nok %def<sync>, 'sync 默认关';
+ok %def<seek>, 'seek 默认开（无必装依赖）';
 
 is feature-spec('sync')<deps>.List.join(','), 'DB::SQLite', 'sync 声明可选依赖';
 is feature-spec('seek')<commands>.List.join(','), 'seek', 'seek 声明命令';
@@ -54,7 +54,7 @@ ok %show<show>, '--features 置 show';
 is %show<rest>.elems, 0, '--features 不残留参数';
 
 ok feature-report().contains('sync'), '报告列出 sync';
-ok feature-report().contains('off'),  '报告标出 off';
+ok feature-report().contains('off'), '报告标出 off';
 
 # ── §4 会话：配置关闭 → 命令被拦截 → enable 恢复 ─────────────────────
 my $cfg-a = $dir.add('a.json');

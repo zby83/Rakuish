@@ -66,32 +66,32 @@ if $posix {
 
     $c.shutdown;
 
-# ── ③ 中断 + 快照：恢复得比崩溃更好 ─────────────────────────────
-{
-    my $snap = $*TMPDIR.add("int-snap-{$*PID}.json");
-    $snap.unlink if $snap.e;
-    %*ENV<RAKUISH_NO_SNAPSHOT> = '';
-    %*ENV<RAKUISH_SNAPSHOT> = $snap.Str;
+    # ── ③ 中断 + 快照：恢复得比崩溃更好 ─────────────────────────────
+    {
+        my $snap = $*TMPDIR.add("int-snap-{$*PID}.json");
+        $snap.unlink if $snap.e;
+        %*ENV<RAKUISH_NO_SNAPSHOT> = '';
+        %*ENV<RAKUISH_SNAPSHOT> = $snap.Str;
 
-    my $c = Rakuish::Eval::Client.new(:lib($libdir));
-    $c.start;
-    my $p = Rakuish::Eval::Proxy.new(:client($c));
-    $p.eval-line('my $keep = "still-here"');
+        my $c = Rakuish::Eval::Client.new(:lib($libdir));
+        $c.start;
+        my $p = Rakuish::Eval::Proxy.new(:client($c));
+        $p.eval-line('my $keep = "still-here"');
 
-    start {
-        sleep 1;
-        shell("kill -INT {$*PID}");
+        start {
+            sleep 1;
+            shell("kill -INT {$*PID}");
+        }
+        my $r = $p.eval-line('loop { }');
+
+        like $p.render($r), /'已从快照恢复'/, '中断后从快照恢复（不是白丢状态）';
+        is $p.eval-line('say $keep').out.trim, 'still-here', '中断前的变量跨重启存活';
+
+        $c.shutdown;
+        $snap.unlink if $snap.e;
+        %*ENV<RAKUISH_NO_SNAPSHOT> = '1';
+        %*ENV<RAKUISH_SNAPSHOT> = '';
     }
-    my $r = $p.eval-line('loop { }');
-
-    like $p.render($r), /'已从快照恢复'/, '中断后从快照恢复（不是白丢状态）';
-    is $p.eval-line('say $keep').out.trim, 'still-here', '中断前的变量跨重启存活';
-
-    $c.shutdown;
-    $snap.unlink if $snap.e;
-    %*ENV<RAKUISH_NO_SNAPSHOT> = '1';
-    %*ENV<RAKUISH_SNAPSHOT> = '';
-}
 }
 else {
     skip 'Windows：本测试用 POSIX kill 投递信号；真控制台行为见 tools/ctrl-c-win.py', 12;

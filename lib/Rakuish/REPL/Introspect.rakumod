@@ -54,7 +54,7 @@ our sub introspect(Str $raw --> Hash) is export {
     my Str $name = $raw.trim;
     unless valid-name($name) {
         return { :!ok, :name($name), :reason('非法名字：只允许标识符或 &例程名'),
-                 :text('') };
+            :text('') };
     }
 
     # 查符号这一步踩过两个坑，都跟「异常对象有没有被消费」有关：

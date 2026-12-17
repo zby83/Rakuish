@@ -36,6 +36,7 @@ if $posix-ok && $py eq 'ok' {
 
     $probe.spurt(q:to/PROBE/);
         use Rakuish::Sys;
+        use Rakuish::Sys::PosixSpawn;
 
         my $sys = Rakuish::Sys.new(:root($*CWD), :cwd($*CWD));
         my $my-pgid = Rakuish::Sys::PosixSpawn::group-of(0);

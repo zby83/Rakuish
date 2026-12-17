@@ -117,7 +117,7 @@ else {
     my $nohead = Rakuish::Data::open-data(
         $sys, 'semi.csv', :allow-external,
         :csv-options({ delimiter => ';', header => False,
-                       skip => 1, 'all-varchar' => True }));
+            skip => 1, 'all-varchar' => True }));
     is $nohead.elems, 3, 'header=false + skip=1 得到 3 条数据行';
     is $nohead.columns[0], 'column0', '无表头时 DuckDB 生成 column0';
     is $nohead.column-type('column0'), 'str', 'all-varchar 让列保持 str';

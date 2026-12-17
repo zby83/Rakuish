@@ -167,7 +167,7 @@ ok $e ~~ X::Rakuish::Net && $e.kind eq 'denied', '默认拒绝回环地址';
 
 # 12. 主机白名单
 write-config({ hosts => ['example.com'], schemes => ['http'],
-               'allow-private' => True });
+    'allow-private' => True });
 $e = thrown({ Rakuish::Data::open-data($sys, "{$base-url}/data.csv", :allow-network) });
 ok $e ~~ X::Rakuish::Net && $e.kind eq 'denied', '主机不在 net.hosts 时拒绝';
 
@@ -186,7 +186,7 @@ is $lt.get('v').List, (7,), '本地 CSV 类型不变';
 
 # 15. stream(url) 复用同一套下载与解析
 write-config({ hosts => ['127.0.0.1'], schemes => ['http'],
-               'allow-private' => True });
+    'allow-private' => True });
 Rakuish::DSL::bind-session($sys);
 my $st = Rakuish::DSL::stream("{$base-url}/data.csv",
                               :format<csv>, :allow-network);

@@ -22,10 +22,10 @@ LEAVE {
 
 # ── 颜色能力 ────────────────────────────────────────────────────────
 nok color-mode('auto', :tty(False)), '非 TTY 自动关闭颜色';
-ok  color-mode('auto', :tty(True)),  'TTY 下 auto 开启颜色';
-nok color-mode('off',  :tty(True)),  '配置 off 覆盖 TTY';
-ok  color-mode('on',   :tty(True)),  '配置 on 在 TTY 下开启';
-nok color-mode('on',   :tty(False)), '非 TTY 时 on 也不输出颜色';
+ok  color-mode('auto', :tty(True)), 'TTY 下 auto 开启颜色';
+nok color-mode('off', :tty(True)), '配置 off 覆盖 TTY';
+ok  color-mode('on', :tty(True)), '配置 on 在 TTY 下开启';
+nok color-mode('on', :tty(False)), '非 TTY 时 on 也不输出颜色';
 
 {
     temp %*ENV<NO_COLOR> = '1';
@@ -41,9 +41,9 @@ my Str $plain-banner = banner-text(:version<9.9.9>, :cwd('C:/work/rakuish'));
 my Str $color-banner = banner-text(:version<9.9.9>, :cwd('C:/work/rakuish'),
                                    :color);
 like $plain-banner, /' ____       _'/, 'banner 是 figlet 字符画字标（1.29.1）';
-like $plain-banner, /'Raku'/,        '字符画含 Raku 字样';
-like $plain-banner, /'9.9.9'/,      'banner 带版本';
-like $plain-banner, /'─'/,          'banner 带细分割线';
+like $plain-banner, /'Raku'/, '字符画含 Raku 字样';
+like $plain-banner, /'9.9.9'/, 'banner 带版本';
+like $plain-banner, /'─'/, 'banner 带细分割线';
 like $plain-banner, /\d**4 '-' \d**2 '-' \d**2/, 'banner 带日期';
 nok $plain-banner.contains("\e["), '纯文本 banner 无 ANSI';
 ok  $color-banner.contains("\e["), '彩色 banner 有 ANSI';
@@ -54,30 +54,30 @@ my Str $p = prompt-text(:cwd('C:/Users/Admin/rakuish'), :index(3),
                         :elapsed(Duration.new(0.012)), :branch<main>,
                         :color(False), :clock, :timing);
 like $p, /\d**2 ':' \d**2 ':' \d**2/, 'prompt 显示 HH:MM:SS';
-ok  $p.contains('rakuish'),            'prompt 显示 cwd';
-ok  $p.contains('git:main'),           'prompt 显示 git 分支';
-ok  $p.contains('[3]'),                'prompt 显示格号';
-ok  $p.contains('12.0ms'),             'prompt 显示上格耗时';
-ok  $p.ends-with('> '),                '纯文本箭头';
-nok $p.contains("\e["),                '纯文本 prompt 无 ANSI';
+ok  $p.contains('rakuish'), 'prompt 显示 cwd';
+ok  $p.contains('git:main'), 'prompt 显示 git 分支';
+ok  $p.contains('[3]'), 'prompt 显示格号';
+ok  $p.contains('12.0ms'), 'prompt 显示上格耗时';
+ok  $p.ends-with('> '), '纯文本箭头';
+nok $p.contains("\e["), '纯文本 prompt 无 ANSI';
 
 my Str $no-clock = prompt-text(:cwd('/x'), :clock(False), :timing(False));
 nok $no-clock ~~ /\d**2 ':' \d**2 ':' \d**2/, 'clock off 不显示时间';
-nok $no-clock.contains('ms'),                  'timing off 不显示耗时';
+nok $no-clock.contains('ms'), 'timing off 不显示耗时';
 
 my Str $colored = prompt-text(:cwd('/x'), :color, :index(2),
                               :elapsed(Duration.new(0.5)));
 ok  $colored.contains("\e["), '彩色 prompt 有 ANSI';
-ok  $colored.contains('❯'),   '彩色 prompt 用 ❯ 箭头';
+ok  $colored.contains('❯'), '彩色 prompt 用 ❯ 箭头';
 
 my Str $plain-style = prompt-text(:cwd('/x'), :color, :style<plain>);
 nok $plain-style.contains("\e["), 'prompt-style=plain 关闭颜色';
-nok $plain-style.contains('❯'),   'prompt-style=plain 用 ASCII 箭头';
+nok $plain-style.contains('❯'), 'prompt-style=plain 用 ASCII 箭头';
 
 my Str $compact = prompt-text(:cwd('/x'), :style<compact>, :clock,
                              :timing, :elapsed(Duration.new(0.01)));
 nok $compact ~~ /\d**2 ':' \d**2 ':' \d**2/, 'compact 省略时间';
-nok $compact.contains('ms'),                  'compact 省略耗时';
+nok $compact.contains('ms'), 'compact 省略耗时';
 
 my Str $more = prompt-text(:cwd('/x'), :continuing);
 ok $more.contains('···'), '续行提示符';
@@ -90,7 +90,7 @@ ok shorten-path('/a/b/c/d/e/f').contains('.../'), '长路径折叠尾部三段';
 is shorten-path('/a/b'), '/a/b', '短路径不折叠';
 is format-elapsed(Duration.new(0.0004)), '<1ms', '亚毫秒不显示成 0ms';
 is format-elapsed(Duration.new(0.012)), '12.0ms', '毫秒格式';
-is format-elapsed(Duration.new(1.5)),   '1.50s',  '秒格式';
+is format-elapsed(Duration.new(1.5)), '1.50s', '秒格式';
 
 # ── git 分支只读 .git/HEAD，且经 Sys ────────────────────────────────
 {
@@ -129,8 +129,8 @@ $s.note-timing(Duration.new(0.025), '2 + 2', True);
 my $perf = $s.eval-line('perf 5');
 ok $perf.ok, 'perf 命令成功';
 like $perf.out, /'共 2 格'/, 'perf 汇总格数';
-like $perf.out, /'平均'/,    'perf 汇总平均值';
-like $perf.out, /'25 ms'/,   'perf 列出逐格耗时';
+like $perf.out, /'平均'/, 'perf 汇总平均值';
+like $perf.out, /'25 ms'/, 'perf 列出逐格耗时';
 like $s.eval-line('perf --help').out, /'用法: perf'/, 'perf --help 给出用法';
 
 done-testing;

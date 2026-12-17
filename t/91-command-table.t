@@ -69,7 +69,7 @@ for @methods.kv -> $i, $m {
 }
 
 # ── 3. 别名与固定实参这两处特例没被表压平 ───────────────────────────
-my Str $tb-chunk  = @chunks[@names.first('tb', :k)];
+my Str $tb-chunk = @chunks[@names.first('tb', :k)];
 my Str $whos-chunk = @chunks[@names.first('whos', :k)];
 like $tb-chunk, /'alias' \s* '=>' \s* '<backtrace>'/, 'tb 只保留 backtrace 一个精确别名（debug 已升格为独立命令）';
 like $whos-chunk, /'const' \s* '=>' \s* \x27 'who -l' \x27/, 'whos 保留「就是 who -l」的固定实参';

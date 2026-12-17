@@ -90,7 +90,7 @@ my class Sink {
 
     my $bad = $s.eval-line('! --timeout-ms nope echo hi');
     is $bad.code, 127, '非数字的超时被拒绝';
-    like $bad.err, /'需要'/ , '拒绝时给明确说明';
+    like $bad.err, /'需要'/, '拒绝时给明确说明';
 
     my $missing = $s.eval-line('! --timeout-ms');
     is $missing.code, 127, '缺少超时参数也被拒绝';
