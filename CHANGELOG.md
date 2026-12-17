@@ -1,5 +1,11 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.35.2 — 2026-12-17
+
+### 变更
+
+- **META6.json 新增作者可选扩展 `raku-pm.precache`**：声明 `entry=lib/Rakuish/Tier1.rakumod`、`mode=eval`、`preload=[Rakuish::Audit, Rakuish::Startup, Rakuish::Tier1]`、`isolation=auto`、`warm=true`，供 RakuPM 安装时按启动闭包预编译 3 个模块（不再退化为全量 provides），并作为 Precache manifest 的 preload 来源。zef/Rakudo 忽略未知键。
+
 ## 1.35.1 — 2026-12-17
 
 ### 修复

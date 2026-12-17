@@ -1,4 +1,5 @@
 use Test;
+use JSON::Fast;
 
 my $cwd   = $*CWD;
 my @lines = 'META6.json'.IO.lines;
@@ -21,10 +22,10 @@ sub walk(IO::Path:D $d) {
 walk($cwd.add('lib'));
 @files = @files.sort;
 
-# META6 provides 里登记的路径
-my @parts  = @lines.map({ .split('"')[3] });
-my @listed = @parts.grep({ .defined && .ends-with('.rakumod') });
-@listed = @listed.sort;
+# META6 provides 里登记的路径（按 JSON provides 对象取，避免误统计 raku-pm.precache.entry
+# 等其它合法出现的 .rakumod 字符串）
+my %meta-json = from-json('META6.json'.IO.slurp);
+my @listed = %meta-json<provides>.values.map(*.Str).grep({ .ends-with('.rakumod') }).sort.List;
 
 is @files.elems, @listed.elems,
     "META6 provides 条目数({@listed.elems}) 应等于 lib 下模块文件数({@files.elems})";
