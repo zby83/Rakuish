@@ -12,6 +12,7 @@ unit class Rakuish::Eval::Proxy is export;
 use Rakuish::Eval;
 use Rakuish::Sys;
 use Rakuish::Result;
+use JSON::Fast;
 
 has $.client is required;
 has Bool $.color is rw = False;
@@ -40,12 +41,55 @@ has Str $!last-hint = '';
 has @!plugin-names;
 has $!sys;
 has Int $!revived = 0;
+# 1.36.0 / P0：异步启动时，就绪前先用本地配置文件撑起 banner/prompt 展示；
+# 首次求值前 ensure-ready 会等引擎 ready 并同步 config/cwd/plugins/index。
+has Bool $!ready = False;
 
-submethod TWEAK() {
+method !boot-config(--> Hash) {
+    my Str $env = (%*ENV<RAKUISH_CONFIG> // '').Str;
+    my IO::Path $path;
+    if $env.chars {
+        $path = IO::Path.new($env);
+    }
+    else {
+        my $home = try { $*HOME };
+        return %() unless $home.defined;
+        $path = $home.add('.rakuish-config.json');
+    }
+    return %() unless $path.e;
+    my $data = try { from-json($path.slurp) };
+    $data ~~ Hash ?? $data.Hash !! %();
+}
+
+method !sync-from-client(--> Nil) {
     %!config = $!client.config;
     $!index  = $!client.index;
     @!plugin-names = $!client.plugin-names.List;
     $!sys = self!make-sys;
+    $!ready = True;
+    Nil
+}
+
+# 公开给 CLI：首次真正需要引擎前调用；已就绪时无开销。
+method ensure-ready(--> Nil) {
+    unless $!ready {
+        $!client.await-ready;
+        self!sync-from-client;
+    }
+    Nil
+}
+
+submethod TWEAK() {
+    if $!client.ready {
+        self!sync-from-client;
+    }
+    else {
+        %!config = self!boot-config;
+        $!index  = 0;
+        @!plugin-names = ();
+        $!sys = self!make-sys;
+        $!ready = False;
+    }
 }
 
 # `Sys` 的 cwd 是只读属性，所以 cwd 一变就重建一个 —— 而不是给 Sys 开
@@ -66,6 +110,7 @@ method plugin-names(--> List) { @!plugin-names.List }
 # 0.132.0 / §4.9j：真实历史在引擎；引擎不可用时退回空表（notebook 的
 # history_request 宁可空，也不该把前端打挂）。
 method history(--> List) {
+    return ().List unless $!ready;
     my $h = try { $!client.history };
     $h.defined && $h ~~ Positional ?? $h.List !! ().List;
 }
@@ -99,6 +144,7 @@ method next-hint(Str $line, Result $r --> Str) { $!last-hint }
 
 # Kernel 的 source 通道唯一入口。
 method eval-line(Str $line --> Result) {
+    self.ensure-ready;
     %!last-error-info = %{};
     my %h;
     {
@@ -257,6 +303,7 @@ method render(Result $r --> Str) {
 }
 
 method completions(Str $line, Int $pos --> List) {
+    return ().List unless $!ready;
     my $items = try { $!client.complete($line, $pos) };
     $items.defined ?? $items.List !! ().List;
 }
@@ -266,10 +313,12 @@ method completions(Str $line, Int $pos --> List) {
 # 让渲染抛异常（0.100.0-RC 曾因这里缺方法把整个行编辑器打回 .get）。
 # 0.109.0：文档内省（notebook 的 Shift+Tab），返回 %(ok, text)。
 method inspect-name(Str $name --> Hash) {
+    return %( ok => False, text => '' ) unless $!ready;
     $!client.inspect($name);
 }
 
 method error-marks(Str $line --> List) {
+    return ().List unless $!ready;
     my $items = try { $!client.error-marks($line) };
     $items.defined ?? $items.List !! ().List;
 }
@@ -278,6 +327,7 @@ method error-marks(Str $line --> List) {
 # 引擎死了 / 计算抛异常时退回空串，让入口用默认样式 —— 不能让 prompt
 # 把整个 REPL 卡住。
 method prompt-text(--> Str) {
+    return '' unless $!ready;
     my $t = try { $!client.prompt-text };
     $t.defined && $t ~~ Str ?? $t !! '';
 }
@@ -285,6 +335,7 @@ method prompt-text(--> Str) {
 # 0.90.0 / ADR-0025：rc 会改 alias / config / cwd，三个都必须回收到父侧，
 # 否则下一格把旧 config 推下去就会**把 rc 里的 alias 冲掉**（0.90 实测）。
 method run-rc(Str $path --> Hash) {
+    self.ensure-ready;
     my %h = $!client.run-rc($path);
     %!config = %h<config>.Hash if %h<config>.defined;
     $!client.cwd = (%h<cwd> // $!client.cwd).Str if %h<cwd>.defined;
@@ -294,6 +345,7 @@ method run-rc(Str $path --> Hash) {
 }
 
 method handle-key(Str $key, Str :$query = '', Int :$at --> Result) {
+    return Result.new(:ok, :op<key>, :value(''), :code(0)) unless $!ready;
     my %h = $!client.key($key);
     Result.new(:ok(?%h<ok>), :op((%h<op> // 'key').Str),
                :value((%h<value> // '').Str), :code(0));

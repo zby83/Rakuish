@@ -10,7 +10,6 @@ unit module Rakuish::CLI;
 # 一次（模块本身走预编译缓存），否则运行期 require 后再写全名会变成
 # `Rakuish::CLI::Rakuish::...`（实测）。
 use Rakuish::Result;
-use Rakuish::Sys::Term;
 use Rakuish::Audit;
 # 1.35.0 / Phase 3：Feature 改按需 —— 只有行首参数是 --features/--enable=/--disable=
 # 时才 require（feature-flag-argv 只消费行首这些；其余调用原样返回）。`-e` 不再加载它。
@@ -25,6 +24,11 @@ use Rakuish::Startup;
 # 1.35.0 / Phase 2：Keymap 同样改 stub 转发 —— REPL 主循环在 474 行已
 # require 它；-e / --version 不再为 Terminal::LineEditor + Highlight + Complete
 # + UnicodeInput 整条交互子图买单（实测 use Keymap 单项 ~0.42s）。
+# 1.36.0：Sys::Term 也要 NativeCall（Windows 上 syscall 绑定加载约 0.1s）。
+# 不再顶层 use —— 只有 -e / REPL 分支动态 require；--help 等路径不必付这笔成本。
+sub stdout-is-console(--> Bool) { Rakuish::Sys::Term::stdout-is-console() }
+sub term-size(--> Hash)        { Rakuish::Sys::Term::term-size() }
+
 sub color-mode(**@a, *%o) { Rakuish::REPL::Chrome::color-mode(|@a, |%o) }
 sub banner-text(**@a, *%o) { Rakuish::REPL::Chrome::banner-text(|@a, |%o) }
 sub git-branch(**@a, *%o)  { Rakuish::REPL::Chrome::git-branch(|@a, |%o) }
@@ -81,7 +85,7 @@ sub arm-linger-guard(--> Nil) {
     Nil
 }
 
-my constant FALLBACK_VERSION = '1.35.3';   # 与 META6.json 同步（t/51 守护）
+my constant FALLBACK_VERSION = '1.36.0';   # 与 META6.json 同步（t/51 守护）
 
 # 0.80.0：**默认开启**的统一审计。落盘路径按
 #   RAKUISH_AUDIT 环境变量 → $*HOME/.rakuish/audit.jsonl → 纯内存（都不可用时）
@@ -487,23 +491,13 @@ our sub run(--> Nil) {
     }
 
     # ── 交互式 REPL ─────────────────────────────────────────────────────
-    # 只有走到这里才装前端：行编辑器、补全、分页、引擎客户端。
+    # 1.36.0 / P0：TTY 下尽早异步起引擎（与前端模块加载并行），就绪前用本地
+    # 配置先显示 banner/prompt；首次求值前才等 ready。rc 文件存在时仍等 ready
+    # 后再显示，保证 rc 定制 prompt/banner 的语义不变。
     setup-console();
-    require Rakuish::Sys::Term;
-    require ::("Rakuish")::REPL::Session;
-    require Rakuish::REPL::Chrome;
-    require Rakuish::REPL::Shell;    # 0.105.0：`!` 的 PATH 补全预热
-    require Rakuish::REPL::Keymap;
-    require Rakuish::Kernel::Factory;
-    require Rakuish::Eval;               # 0.83：引擎子进程客户端（ADR-0021）
-    require ::("Rakuish")::Eval::Proxy;  # 0.83：引擎的 Session 形状门面
-    require Rakuish::Result;             # Proxy 的 TTY 回传需要真正的 Result
-    require ::("Rakuish")::Data::Pager;  # 0.92：前端分页（ADR-0027）
-    require ::("Rakuish")::Audit;        # 0.80：每次操作一条的统一审计
-
     # 管道下不打印 banner / prompt，保证 stdout 只有求值结果（SPEC V-116）。
     my Bool $tty     = so try { $*IN.t };
-    my Bool $tty-out = stdout-is-console();
+    my Bool $tty-out = False;
 
     # 0.83.0 / ADR-0021：交互式 REPL 的**求值引擎跑在子进程**里。
     #
@@ -521,7 +515,13 @@ our sub run(--> Nil) {
     # 补全 / 语义标记若在这期间再向引擎发请求，就成了「引擎等父进程的回复、
     # 父进程等引擎的回复」的死锁。置位期间这两个回调一律返回空。
     my Bool $ask-input = False;
+    my Str  $rc = '';
+    my Bool $engine-booted = True;
+    my Bool $optimistic = False;
     if $tty {
+        require Rakuish::Sys::Term;
+        require Rakuish::Eval;               # 0.83：引擎子进程客户端（ADR-0021）
+        my Str $rc-early = rc-path();
         $engine = ::("Rakuish")::Eval::Client.new(
             :lib(project-root().add('lib')),
             # `! --tty` 必须由持有终端的父进程执行：引擎的 stdio 是协议管道。
@@ -617,36 +617,73 @@ our sub run(--> Nil) {
                 $line.defined ?? $line.Str !! '';
             }),
         );
-        $engine.start;
-        # 0.90.0：rc 路径要在建 Proxy 之前算好 —— 崩溃重启时 Proxy 会重新执行它。
-        my Str $rc = rc-path();
-        $sess = ::("Rakuish")::Eval::Proxy.new(:client($engine), :rc-path($rc));
-        # 启动 hook 跑在引擎里，输出随 ready 帧回来。
-        print $engine.startup-out if $engine.startup-out.chars;
-        $*ERR.print($engine.startup-err) if $engine.startup-err.chars;
-        # 0.90.0 / ADR-0025：启动文件在 hook 之后执行，所以 rc 能覆盖 hook 里的
-        # 设置与别名。rc 的输出照常显示，但**不占格号**（Session.run-rc 会清零）。
-        if $rc.chars && $rc.IO.e {
-            my $rc-out = try { $sess.run-rc($rc) };
-            if $rc-out.defined {
-                print $rc-out<out> if ($rc-out<out> // '').Str.chars;
-                $*ERR.print($rc-out<err>) if ($rc-out<err> // '').Str.chars;
-            }
-            else {
-                $*ERR.say: "rakuish: 启动文件执行失败（{$rc}）";
-            }
-        }
         END { $engine.shutdown if $engine.defined }
-        startup-mark('repl.engine');
+        $engine.start-async;
+        $rc = $rc-early;
+        # 其余前端模块在引擎后台启动期间加载（Windows 上模块加载更明显）。
+        require ::("Rakuish")::Eval::Proxy;  # 0.83：引擎的 Session 形状门面
+        require Rakuish::REPL::Chrome;
+        require Rakuish::REPL::Shell;    # 0.105.0：`!` 的 PATH 补全预热
+        require Rakuish::REPL::Keymap;
+        $tty-out = stdout-is-console();
+        $sess = ::("Rakuish")::Eval::Proxy.new(:client($engine), :rc-path($rc));
+        $engine-booted = False;
+        # rc 可能定制 prompt / banner / config；存在时保持旧的「先等引擎再显示」。
+        $optimistic = !($rc.chars && $rc.IO.e);
     }
     else {
+        require Rakuish::Sys::Term;
+        require ::("Rakuish")::REPL::Session;
+        require Rakuish::REPL::Chrome;
+        require Rakuish::REPL::Shell;    # 0.105.0：`!` 的 PATH 补全预热
+        require Rakuish::REPL::Keymap;
+        require Rakuish::Kernel::Factory;
+        $tty-out = stdout-is-console();
         $sess = ::("Rakuish")::REPL::Session.new(
             :color(color-mode('auto', :tty($tty-out))));
         run-start-hooks($sess);
         startup-mark('repl.session');
     }
-    my $kernel = make-kernel($sess, shared-audit());
-    startup-mark('repl.kernel');
+    my $kernel;
+    unless $tty {
+        $kernel = make-kernel($sess, shared-audit());
+        startup-mark('repl.kernel');
+    }
+
+    # 等引擎 ready 并收尾一次性启动输出（hook 输出 + rc）。首次求值时若此前
+    # 走了乐观 prompt，会在这里补等；返回 False 时调用方应退出 1。
+    my sub finalize-engine(--> Bool) {
+        return True unless $tty;
+        return True if $engine-booted;
+        {
+            $sess.ensure-ready;
+            # 启动 hook 跑在引擎里，输出随 ready 帧回来。
+            print $engine.startup-out if $engine.startup-out.chars;
+            $*ERR.print($engine.startup-err) if $engine.startup-err.chars;
+            # 0.90.0 / ADR-0025：启动文件在 hook 之后执行，所以 rc 能覆盖 hook 里的
+            # 设置与别名。rc 的输出照常显示，但**不占格号**（Session.run-rc 会清零）。
+            if $rc.chars && $rc.IO.e {
+                my $rc-out = try { $sess.run-rc($rc) };
+                if $rc-out.defined {
+                    print $rc-out<out> if ($rc-out<out> // '').Str.chars;
+                    $*ERR.print($rc-out<err>) if ($rc-out<err> // '').Str.chars;
+                }
+                else {
+                    $*ERR.say: "rakuish: 启动文件执行失败（{$rc}）";
+                }
+            }
+            $engine-booted = True;
+            startup-mark('repl.engine');
+            return True;
+            CATCH { default {
+                $*ERR.say: 'rakuish: 引擎启动失败：' ~ .message;
+                return False;
+            } }
+        }
+    }
+    unless $optimistic {
+        finalize-engine() || exit 1;
+    }
 
     # 交互式行编辑：上下翻历史、Ctrl-R 循环检索、光标编辑、历史落盘。
     # 管道/脚本仍走 $*IN.get，避免把控制序列混进 stdout。
@@ -833,6 +870,16 @@ our sub run(--> Nil) {
         }
         $cli.add-history($line) if $cli.defined && $line.trim.chars;
 
+        # P0：乐观 prompt 下，第一格输入前才等引擎 ready；Kernel 也在首次
+        # 求值前才加载（省掉提示符前的 Kernel::Factory/Kernel 加载）。
+        unless finalize-engine() {
+            exit 1;
+        }
+        unless $kernel.defined {
+            require Rakuish::Kernel::Factory;
+            $kernel = make-kernel($sess, shared-audit());
+            startup-mark('repl.kernel');
+        }
         my Instant $t0 = now;
         my $r = $kernel.execute(
             make-request($line, :origin<human>));

@@ -1,6 +1,6 @@
 {
   "name": "Rakuish",
-  "version": "1.35.3",
+  "version": "1.36.0",
   "api": "3",
   "raku": ">=2025.12",
   "auth": "zef:skyter10086",
@@ -28,6 +28,7 @@
     "Rakuish::DSL": "lib/Rakuish/DSL.rakumod",
     "Rakuish::DSL::Script": "lib/Rakuish/DSL/Script.rakumod",
     "Rakuish::Doc": "lib/Rakuish/Doc.rakumod",
+    "Rakuish::Entry": "lib/Rakuish/Entry.rakumod",
     "Rakuish::Eval": "lib/Rakuish/Eval.rakumod",
     "Rakuish::Eval::Protocol": "lib/Rakuish/Eval/Protocol.rakumod",
     "Rakuish::Eval::Proxy": "lib/Rakuish/Eval/Proxy.rakumod",

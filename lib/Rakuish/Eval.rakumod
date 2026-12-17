@@ -70,6 +70,11 @@ class Client is export {
     has Int  $.restarts is rw = 0;
     has Str  $.startup-out is rw = '';
     has Str  $.startup-err is rw = '';
+    # 1.36.0 / P0：异步启动状态。start-async 在后台线程走 start()，
+    # await-ready 等待 ready 帧并重抛启动异常；Proxy 在就绪前用本地配置先显示 prompt。
+    has Bool $.ready is rw = False;
+    has Promise $!boot;
+    has $!boot-error;
     has %.restored is rw;          # 0.84：重启时的恢复摘要（空 = 没恢复）
     has Int  $!seq = 0;
     has Int  $!generation = 0;       # 0.113.0：进程代际（判「这是不是当前那个」）
@@ -119,6 +124,7 @@ class Client is export {
     method job-active(--> Bool) { $!job-active }
 
     method start(Bool :$restore = False --> Nil) {
+        $!ready = False;
         self!arm-signal;
         ++$!generation;
         my Int $gen = $!generation;
@@ -183,6 +189,7 @@ class Client is export {
         $!index   = (%ready<index> // 0).Int;
         $!startup-out = (%ready<out> // '').Str;
         $!startup-err = (%ready<err> // '').Str;
+        $!ready = True;
 
         # 恢复显式发起：只有崩溃重启的路径才要它。
         if $restore {
@@ -192,6 +199,36 @@ class Client is export {
             %!restored = ((%r<decls>:exists) || (%r<vars>:exists)) ?? %r !! %();
             $!index = (%r<index> // 0).Int;
         }
+        Nil
+    }
+
+    # 1.36.0 / P0：异步启动——立即返回，后台线程完成 spawn + ready 握手；
+    # 前端先渲染 banner/prompt，首次需要引擎时再 await-ready。
+    method start-async(--> Nil) {
+        $!ready = False;
+        $!boot-error = Nil;
+        $!boot = start {
+            try {
+                self.start;
+                CATCH { default { $!boot-error = $_; Nil } }
+            }
+            Nil
+        };
+        Nil
+    }
+
+    # 等待异步启动完成；启动失败时重抛原异常（与同步 start 失败一致）。
+    method await-ready(--> Nil) {
+        my $b = $!boot;
+        if $b.defined {
+            await $b;
+            my $err = $!boot-error;
+            $!boot = Nil;
+            $!boot-error = Nil;
+            $err.throw if $err.defined;
+        }
+        X::Rakuish::Eval::Dead.new(detail => '引擎未启动或已退出').throw
+            unless $!ready;
         Nil
     }
 
@@ -364,6 +401,13 @@ class Client is export {
 
     method !shutdown(--> Nil) {
         $!alive = False;
+        $!ready = False;
+        if $!boot.defined {
+            my $b = $!boot;
+            try { await $b }
+            $!boot = Nil;
+            $!boot-error = Nil;
+        }
         if $!proc.defined {
             try { $!proc.close-stdin };
         }

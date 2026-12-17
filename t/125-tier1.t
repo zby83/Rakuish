@@ -11,10 +11,15 @@ my IO::Path $tier = $root.add('lib/Rakuish/Tier1.rakumod');
 ok $bin.e, 'bin/rakuish 存在';
 ok $tier.e, 'Rakuish::Tier1 模块存在';
 
+my IO::Path $entry = $root.add('lib/Rakuish/Entry.rakumod');
+ok $entry.e, 'Rakuish::Entry 入口调度模块存在';
 my Str $bin-text = $bin.slurp;
 my Str $tier-text = $tier.slurp;
-ok $bin-text.contains('Rakuish::Tier1'), 'bin 里有 Tier 1 快路径接线';
-ok $bin-text.contains('Rakuish::CLI'), 'bin 仍保留完整 CLI 入口（回退）';
+my Str $entry-text = $entry.slurp;
+ok $bin-text.contains('Rakuish::Entry') && $entry-text.contains('Rakuish::Tier1'),
+    '入口（bin → Rakuish::Entry）保留 Tier 1 快路径接线';
+ok $bin-text.contains('Rakuish::Entry') && $entry-text.contains('Rakuish::CLI'),
+    '入口仍保留完整 CLI 入口（回退）';
 ok $tier-text.contains('unit module Rakuish::Tier1;'), 'Tier1 是独立 unit module';
 
 my @top-use = $tier-text.lines.grep({ .trim.starts-with('use Rakuish::') });
