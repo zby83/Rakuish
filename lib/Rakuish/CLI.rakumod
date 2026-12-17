@@ -346,8 +346,11 @@ sub run-start-hooks($sess --> Nil) {
 
 my Bool $console-fixed = False;
 sub setup-console() {
+    # 非交互 stdin（管道 REPL / 测试）下 ensure-utf8-console 本来就 no-op；
+    # 不加载 NativeCall/Console 模块，省 Windows 上约 0.1s。
+    return unless so try { $*IN.t };
     require Rakuish::Sys::Console;
-    $console-fixed = Rakuish::Sys::Console::ensure-utf8-console(:interactive(so $*IN.t));
+    $console-fixed = Rakuish::Sys::Console::ensure-utf8-console(:interactive(True));
 }
 END {
     if $console-fixed {
@@ -494,7 +497,6 @@ our sub run(--> Nil) {
     # 1.36.0 / P0：TTY 下尽早异步起引擎（与前端模块加载并行），就绪前用本地
     # 配置先显示 banner/prompt；首次求值前才等 ready。rc 文件存在时仍等 ready
     # 后再显示，保证 rc 定制 prompt/banner 的语义不变。
-    setup-console();
     # 管道下不打印 banner / prompt，保证 stdout 只有求值结果（SPEC V-116）。
     my Bool $tty     = so try { $*IN.t };
     my Bool $tty-out = False;
@@ -519,7 +521,6 @@ our sub run(--> Nil) {
     my Bool $engine-booted = True;
     my Bool $optimistic = False;
     if $tty {
-        require Rakuish::Sys::Term;
         require Rakuish::Eval;               # 0.83：引擎子进程客户端（ADR-0021）
         my Str $rc-early = rc-path();
         # RakuPM store 副本由 launcher 的 RAKULIB=inst# 命中预编译缓存；
@@ -628,10 +629,12 @@ our sub run(--> Nil) {
         END { $engine.shutdown if $engine.defined }
         $engine.start-async;
         $rc = $rc-early;
-        # 其余前端模块在引擎后台启动期间加载（Windows 上模块加载更明显）。
+        # 其余前端模块/控制台初始化都在引擎后台启动期间完成（Windows 上
+        # Console(NativeCall)/Sys::Term/Keymap 加载约占 0.2s，先起引擎能缩短首格等待）。
+        setup-console();
+        require Rakuish::Sys::Term;
         require ::("Rakuish")::Eval::Proxy;  # 0.83：引擎的 Session 形状门面
         require Rakuish::REPL::Chrome;
-        require Rakuish::REPL::Shell;    # 0.105.0：`!` 的 PATH 补全预热
         require Rakuish::REPL::Keymap;
         $tty-out = stdout-is-console();
         $sess = ::("Rakuish")::Eval::Proxy.new(:client($engine), :rc-path($rc));
@@ -643,7 +646,6 @@ our sub run(--> Nil) {
         require Rakuish::Sys::Term;
         require ::("Rakuish")::REPL::Session;
         require Rakuish::REPL::Chrome;
-        require Rakuish::REPL::Shell;    # 0.105.0：`!` 的 PATH 补全预热
         require Rakuish::REPL::Keymap;
         $tty-out = stdout-is-console();
         $sess = ::("Rakuish")::REPL::Session.new(
