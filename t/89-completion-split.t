@@ -90,7 +90,10 @@ ok $meta.contains('"Rakuish::REPL::Session::Completion": "lib/Rakuish/REPL/Sessi
 use Rakuish::REPL::Session;
 my $s = Rakuish::REPL::Session.new(:snapshot-on(False));
 
-ok $s.^can('completions').elems > 0, 'Session 实例上有 completions（role 组合生效）';
+# 1.36.x：懒 role 真正按需——Completion 首次调用 completions 时才组合。
+nok $s.^can('completions').elems > 0, 'Completion 未使用前保持懒加载（^can=False）';
+$s.completions('', 0);
+ok $s.^can('completions').elems > 0, 'Session 实例上有 completions（role 按需组合生效）';
 
 # 内置例程补全（!session-name-completions 的上下文 3）
 is $s.completions('pri', 3).List.grep(* eq 'print').elems, 1,

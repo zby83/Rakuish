@@ -458,12 +458,9 @@ submethod TWEAK() {
         startup-mark('session.minimal');
     }
     else {
-        # 1.34.0 / Phase 3：非 minimal（REPL / 测试 / worker）一次性组合全部懒 role，
-        # 与原编译期 does 语义等价（^can / 方法可用性不变）。
-        for LAZY-ROLE-ORDER -> $role {
-            %LAZY-ROLE-COMPOSED{$role} = True;
-            self!compose-lazy-role($role);
-        }
+        # 1.36.x：懒 role 真正按需组合——公开方法首次调用经 FALLBACK 组合对应
+        # role；不在 TWEAK 里一次性 require 全部 10 个 role。init-snapshot 等
+        # 初始化期方法仍会自然触发所需 role（例如 Persistence）。
         self!load-config;
         startup-mark('session.config');
         self!apply-features;

@@ -68,7 +68,10 @@ ok $meta.contains('"Rakuish::REPL::Session::Diagnostics": "lib/Rakuish/REPL/Sess
 use Rakuish::REPL::Session;
 my $s = Rakuish::REPL::Session.new(:snapshot-on(False));
 
-ok $s.^can('perf-report'), 'Session 实例上有 perf-report（role 组合生效）';
+# 1.36.x：懒 role 真正按需——Diagnostics 未调用前不组合；首次调用触发 FALLBACK 组合。
+nok $s.^can('perf-report'), 'Diagnostics 未使用前保持懒加载（^can=False）';
+is $s.collect-traceback.elems, 0, '按需组合 Diagnostics 后 collect-traceback 返回空';
+ok $s.^can('perf-report'), 'Session 实例上有 perf-report（role 按需组合生效）';
 ok $s.^can('collect-traceback'), 'Session 实例上有 collect-traceback';
 ok $s.^can('log-line'), 'Session 实例上有 log-line';
 
