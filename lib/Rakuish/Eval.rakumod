@@ -183,9 +183,11 @@ class Client is export {
         Rakuish::Eval::Protocol::check-ready(%ready);
         $!protocol = Rakuish::Eval::Protocol::PROTOCOL-VERSION;
         $!cwd     = (%ready<cwd> // '').Str;
-        %!config  = (%ready<config> // %{}).Hash;
+        my $cfg = %ready<config>;
+        %!config  = ($cfg ~~ Hash) ?? $cfg.Hash !! %{};
         $!plugins = (%ready<plugins> // 0).Int;
-        @!plugin-names = (%ready<plugin-names> // []).List;
+        my $pn = %ready<plugin-names>;
+        @!plugin-names = ($pn ~~ Positional) ?? $pn.List !! ();
         $!index   = (%ready<index> // 0).Int;
         $!startup-out = (%ready<out> // '').Str;
         $!startup-err = (%ready<err> // '').Str;

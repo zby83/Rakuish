@@ -62,9 +62,12 @@ method !boot-config(--> Hash) {
 }
 
 method !sync-from-client(--> Nil) {
-    %!config = $!client.config;
-    $!index  = $!client.index;
-    @!plugin-names = $!client.plugin-names.List;
+    my $cfg = $!client.config;
+    %!config = ($cfg ~~ Hash) ?? $cfg.Hash !! %{};
+    my $idx = $!client.index;
+    $!index  = ($idx.defined) ?? $idx.Int !! 0;
+    my $pn = $!client.plugin-names;
+    @!plugin-names = ($pn.defined) ?? $pn.List !! ();
     $!sys = self!make-sys;
     $!ready = True;
     Nil

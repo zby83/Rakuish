@@ -522,8 +522,16 @@ our sub run(--> Nil) {
         require Rakuish::Sys::Term;
         require Rakuish::Eval;               # 0.83：引擎子进程客户端（ADR-0021）
         my Str $rc-early = rc-path();
+        # RakuPM store 副本由 launcher 的 RAKULIB=inst# 命中预编译缓存；
+        # 别再给引擎子进程加 -I store/lib（FileSystem 仓库会绕过缓存重编译，
+        # Windows 上首启很慢，且会和父进程并发写预编译缓存）。源码/测试目录
+        # 没有 build.json/.files.json，仍传本地 lib 让引擎加载新代码。
+        my $root = project-root();
+        my Bool $from-store = (%*ENV<RAKULIB> // '').contains('inst#')
+            && ($root.add('build.json').e || $root.add('.files.json').e);
+        my %client-lib = $from-store ?? %() !! (lib => $root.add('lib'));
         $engine = ::("Rakuish")::Eval::Client.new(
-            :lib(project-root().add('lib')),
+            |%client-lib,
             # `! --tty` 必须由持有终端的父进程执行：引擎的 stdio 是协议管道。
             :tty-exec(-> Str $exe, @argv {
                 my $res;

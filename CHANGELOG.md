@@ -7,6 +7,7 @@
 - **P0：交互式 REPL 乐观 prompt + 引擎异步启动**：TTY 下先启动 `Eval::Client` 后台线程（`start-async`/`await-ready`），同时加载前端模块；`Eval::Proxy` 就绪前用本地 config/cwd 撑起 banner/prompt，首次求值前才 `ensure-ready` 同步配置并运行 rc。存在 `~/.rakuish/rc.raku` 时仍保持先等 ready 再显示，rc 定制 prompt/banner 语义不变。
 - **CLI / 模块加载优化（Windows 收益明显）**：`bin/rakuish` 精简为薄启动器，调度逻辑迁入预编译模块 `Rakuish::Entry`（`--version`/`--features`/`mcp`/`doc`/脚本/Tier1/CLI 懒加载边界不变）；`Rakuish::Sys::Term` 不再在 `CLI` 顶层加载（仅 `-e`/REPL 分支按需 require）；TTY REPL 分支不再预加载 `REPL::Session`、`Kernel::Factory`、`Data::Pager`，`Kernel` 延迟到首格求值前。
 - **入口脚本不再编译期 `use lib`**：RakuPM 安装的 store 副本（包根带 `build.json`/`.files.json`）通过 launcher 的 `RAKULIB=inst#...` 命中预编译缓存；额外加 FileSystem 仓库会绕过缓存（Windows 上每次多付约 0.45 s 扫描/重编译）。源码/测试运行即使继承外部 `RAKULIB`（如 `raku-pm install .` 测试指向旧安装）也动态把本地 `lib` 插到仓库链首，避免加载旧版本或找不到 `Rakuish::Entry`。
+- **引擎子进程同样不加 store 的 `-I`**：store 副本下不再把 `store/.../lib` 作为 `-I` 传给 `Eval::Server`（避免绕过预编译缓存、首启重编译几十秒及并发预编译竞态）；同步就绪字段时对 config/plugin-names/index 做 VMNull 防御。
 - 实测（Windows 安装后 launcher，热态多次）：`--version` 约 0.55 → **0.39 s**；`-e '1+1'` 直跑约 0.95 → **0.47 s**；管道 REPL 约 1.42 → **1.00 s**；交互式 REPL 提示符就绪 2.165 → **0.93 s**（4 次 0.872–1.030，首次安装后首跑可能一次性编译前端模块）。WSL pty 验证：乐观 prompt 约 0.56 s 出现、首格输出 `Out[1] = 2` 约 1.10 s；存在 `RAKUISH_RC` 时仍先出 `RC-BOOT` 再出 prompt。
 
 ## 1.35.3 — 2026-12-17
