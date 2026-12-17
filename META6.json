@@ -104,6 +104,7 @@
     "Rakuish::MCP": "lib/Rakuish/MCP.rakumod",
     "Rakuish::REPL::Introspect": "lib/Rakuish/REPL/Introspect.rakumod",
     "Rakuish::CLI": "lib/Rakuish/CLI.rakumod",
+    "Rakuish::Precache": "lib/Rakuish/Precache.rakumod",
     "Rakuish::Kernel": "lib/Rakuish/Kernel.rakumod",
     "Rakuish::Kernel::Factory": "lib/Rakuish/Kernel/Factory.rakumod",
     "Rakuish::Kernel::Notebook": "lib/Rakuish/Kernel/Notebook.rakumod",
@@ -145,7 +146,25 @@
         "Rakuish::Tier1"
       ],
       "isolation": "auto",
-      "warm": true
+      "warm": true,
+      "profiles": {
+        "tier1-eval": {
+          "adapter": {
+            "module": "Rakuish::Precache",
+            "handler": "exec-profile"
+          },
+          "protocol": 1,
+          "match": {
+            "argv": [
+              "-e",
+              { "bind": "code" }
+            ],
+            "exact": true
+          },
+          "isolation": "shared",
+          "warm": true
+        }
+      }
     }
   }
 }
