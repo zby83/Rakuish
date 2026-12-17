@@ -599,7 +599,7 @@ REPL；NativeCall 乱指针 / 深递归的段错误会带走进程；`while 1 { 
 启动 loopback TCP broker，预热 N 个 headless `Eval::Server`（`serve-engine(:pool)`）。
 `rakuish --backend` / `RAKUISH_BACKEND=1`（或 `--no-backend` / `RAKUISH_BACKEND=0`
 关闭）后，交互 REPL 与 notebook 的 `Eval::Client` 走后端租约池；首次自动拉起
-脱离进程的 daemon（日志在 `$*HOME/.rakuish/backend.log` / `backend.err.log`），
+脱离进程的 daemon（Windows 隐藏窗口 + quiet；POSIX 日志在 `$*HOME/.rakuish/backend.log`），
 运行期发现文件默认 `$*HOME/.rakuish/backend.json`（`RAKUISH_BACKEND_RUNTIME` 可覆盖）。
 
 - **租约模型**：新租约 = 全新 worker + `lease-start(cwd)` + hook + ready；结束/崩溃
