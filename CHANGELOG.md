@@ -1,5 +1,15 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.37.1 — 2026-12-18
+
+### 修复
+
+- **异步启动并发崩溃（`elems requires a concrete object` / `Cannot find method 'protect' on object of type NQPMu`）**：`Eval::Client.start-async` 的本地 spawn（`Proc::Async.new` / `.start`）改为在调用线程同步完成，后台线程只等 ready 握手；避免 Rakudo 2026.11 上主线程 `require` 编译前端模块与后台线程首次进入 `Proc::Async.start` 并发导致首次输入时报「rakuish: 引擎启动失败」。后端模式（含坏 token 回退本地）在调用线程完成连接/就绪；前端 `banner/prompt` 与引擎预热的并行仍保留。回归断言补入 `t/41-eval-worker.t`。
+
+### 文档 / 版本
+
+- 补丁版本号升至 `1.37.1`（META6 / CLI / Entry / Notebook / MCP / bin / README / MANUAL / SPEC / HANDOFF / ADR-INDEX 同步）。
+
 ## 1.37.0 — 2026-12-18
 
 ### 新增

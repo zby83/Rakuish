@@ -404,4 +404,24 @@ nok $client.cwd.contains("\n"), 'ready 的 cwd 是单行（协议按行切帧）
 }
 
 $client.shutdown;
+
+# ── start-async：spawn 必须在调用线程同步完成（1.37.1 回归）───────────────────
+# 背景：Rakudo 2026.11 上「主线程 require 编译前端模块」与「后台线程首次进入
+# Proc::Async.start」并发，会偶发 `elems requires a concrete object (got a VMNull
+# ...)` / `Cannot find method 'protect' on object of type NQPMu`，表现为首次输入
+# 时「rakuish: 引擎启动失败」。修复后 start-async 返回时子进程已由调用线程创建，
+# 后台线程只负责等 ready 握手。
+{
+    my $async = Rakuish::Eval::Client.new(:lib($libdir));
+    $async.start-async;
+    ok $async.proc.defined, 'start-async 返回时子进程已创建（spawn 在调用线程完成）';
+    ok $async.alive, 'start-async 返回时 alive 已置位';
+    lives-ok { $async.await-ready }, 'start-async 的 ready 握手可在后台完成';
+    ok $async.ready, 'await-ready 后 ready=True';
+    is $async.eval('6 * 7', :config(%()))<text>, 'Out[1] = 42',
+        'start-async 启动的引擎可正常求值';
+    $async.shutdown;
+    nok $async.ready, 'shutdown 后 ready=False';
+}
+
 done-testing;

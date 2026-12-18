@@ -241,28 +241,8 @@ class Client is export {
         Nil;
     }
 
-    method start(Bool :$restore = False --> Nil) {
-        $!ready = False;
-        self!arm-signal;
-        ++$!generation;
-        my Int $gen = $!generation;
-        my %ready;
-        my Bool $via-backend = False;
-        if $!backend && $!backend-port > 0 {
-            $via-backend = self!start-backend($gen);
-        }
-        if $via-backend {
-            %ready = self!receive;   # 启动就崩的话这里抛 Dead
-            if (%ready<event> // '') ne 'ready' {
-                # 例如 token 失效 / 会话冲突：清理后端连接并回退本地引擎。
-                self!shutdown;
-                $via-backend = False;
-            }
-        }
-        unless $via-backend {
-            self!start-local($gen);
-            %ready = self!receive;   # 启动就崩的话这里抛 Dead
-        }
+    # 把已经收到的 ready 帧落成客户端状态（同步 start 与异步启动共用）。
+    method !finish-ready(%ready, Bool :$restore = False --> Nil) {
         if (%ready<event> // '') ne 'ready' {
             self!shutdown;
             X::Rakuish::Eval::Dead.new(
@@ -295,14 +275,76 @@ class Client is export {
         Nil
     }
 
-    # 1.36.0 / P0：异步启动——立即返回，后台线程完成 spawn + ready 握手；
+    method start(Bool :$restore = False --> Nil) {
+        $!ready = False;
+        self!arm-signal;
+        ++$!generation;
+        my Int $gen = $!generation;
+        my %ready;
+        my Bool $via-backend = False;
+        if $!backend && $!backend-port > 0 {
+            $via-backend = self!start-backend($gen);
+        }
+        if $via-backend {
+            %ready = self!receive;   # 启动就崩的话这里抛 Dead
+            if (%ready<event> // '') ne 'ready' {
+                # 例如 token 失效 / 会话冲突：清理后端连接并回退本地引擎。
+                self!shutdown;
+                $via-backend = False;
+            }
+        }
+        unless $via-backend {
+            self!start-local($gen);
+            %ready = self!receive;   # 启动就崩的话这里抛 Dead
+        }
+        self!finish-ready(%ready, :$restore);
+        Nil
+    }
+
+    # 1.36.0 / P0：异步启动——立即返回，后台线程完成 ready 握手；
     # 前端先渲染 banner/prompt，首次需要引擎时再 await-ready。
+    #
+    # 1.37.1 修复：本地引擎的 spawn（Proc::Async.new / .start）必须在**调用线程**
+    # 同步完成，不能在后台线程里做。Rakudo 2026.11 上「主线程 require 编译模块」
+    # 与「后台线程首次进入 Proc::Async.start」并发时，后台线程会偶发拿到未初始化
+    # 的 VMNull/NQPMu（实测 `elems requires a concrete object` /
+    # `Cannot find method 'protect' on object of type NQPMu`），整个 REPL 报
+    # 「引擎启动失败」。spawn 本身只创建进程、毫秒级；耗时的子进程启动/ready 握手
+    # 仍留在后台线程，所以 banner/prompt 与前端 require 仍可与引擎预热并行。
     method start-async(--> Nil) {
         $!ready = False;
         $!boot-error = Nil;
+        # 后端模式要接收 broker 帧并在坏 token 时回退本地 spawn，整段留在调用线程
+        # 更安全（租约池通常已预热，等待很短）。
+        if $!backend && $!backend-port > 0 {
+            {
+                CATCH { default { $!boot-error = $_ } }
+                self.start;
+            }
+            my $p = Promise.new;
+            $p.keep(Nil);
+            $!boot = $p;
+            return Nil;
+        }
+        my Int $gen = 0;
+        my Bool $prepared = True;
+        {
+            CATCH { default { $!boot-error = $_; $prepared = False } }
+            self!arm-signal;
+            ++$!generation;
+            $gen = $!generation;
+            self!start-local($gen);
+        }
+        unless $prepared {
+            my $p = Promise.new;
+            $p.keep(Nil);
+            $!boot = $p;
+            return Nil;
+        }
         $!boot = start {
             try {
-                self.start;
+                my %ready = self!receive;
+                self!finish-ready(%ready);
                 CATCH { default { $!boot-error = $_; Nil } }
             }
             Nil
