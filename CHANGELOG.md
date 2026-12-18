@@ -1,5 +1,16 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.38.0 — 2026-12-19
+
+### 新增
+
+- **后端池结构化 stats / 并发观测**：
+  - broker control op `stats`（需 token）：返回 `event=stats` + `pid` / `backend_version` / `raku_version` / `started_at` / `uptime_s` / `pool` / `session_ttl` / `max_sticky` / `ready` / `idle` / `busy` / `spawning` / `failed` / `sessions[]` / `leases[]`（`{session, busy, cwd, idle_s}`）；`Broker.stats` 同步补齐 `max_sticky` / `leases` / 运行时长，leases 按 session 排序稳定输出。
+  - `Rakuish::Backend::query-stats(%rt)`：客户端查询结构化 stats（3s 超时；失败返回 `ok=false` + `error`）；`rakuish backend stats [--json] [--runtime=FILE]` CLI（`dispatch` 分发；`backend serve` 兼容不变），`--json` schema `rakuish-backend-stats` v1（含 `schema`/`schema_version`/`tool`/`ok`/`kind`/`error` 与池字段，无 daemon 时 exit 1、`ok=false`、`error=no_runtime`；未知参数 exit 2、`kind=error`）。
+  - runtime.json 追加 `backend_version` / `raku_version`（保留既有 `version`/`port`/`token`/`pid`/`pool`/`session_ttl`/`max_sticky`/`started_at`）。
+  - 示例/测试：`t/130-backend.t` 覆盖 stats 初始快照、c1 占用时 busy/leases、已释放后无残留、2 客户端并发时 `busy>=2` 与各自 lease、CLI `--json` / 文本 / 未知参数 / 无 daemon（64 断言）。
+- **版本同步**：META6.json / bin/rakuish / Entry / CLI / Notebook / MCP / README / MANUAL / SPEC / HANDOFF / ADR-INDEX → 1.38.0。
+
 ## 1.37.1 — 2026-12-18
 
 ### 修复

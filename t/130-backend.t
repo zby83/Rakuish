@@ -39,6 +39,68 @@ loop {
 ok %rth.elems > 0 && (%rth<port> // 0).Int > 0, 'broker 启动并写出 runtime 文件';
 ok Rakuish::Backend::ping-runtime(%rth), 'broker 响应 ping';
 
+# ── 结构化池统计（stats op / query-stats / CLI backend stats --json）────────
+# 等待至少 1 个预热点 worker ready，避免后续测试被启动竞态干扰
+my %st0;
+my $st-deadline = now + 15;
+loop {
+    %st0 = Rakuish::Backend::query-stats(%rth);
+    last if %st0<ok> && (%st0<ready> // 0) >= 1;
+    last if now >= $st-deadline;
+    sleep 0.1;
+}
+ok %st0<ok>, 'query-stats ok';
+is %st0<event>, 'stats', 'query-stats event=stats';
+is %st0<pid>, %rth<pid>, 'query-stats pid = runtime pid';
+ok %st0<uptime_s> >= 0, 'query-stats uptime_s >= 0';
+is %st0<pool>, 2, 'query-stats pool=2';
+is %st0<session_ttl>, 30, 'query-stats session_ttl=30';
+is %st0<max_sticky>, 16, 'query-stats max_sticky=16';
+ok %st0<sessions> ~~ List, 'query-stats sessions 为列表';
+ok %st0<leases> ~~ List, 'query-stats leases 为列表';
+ok %st0<ready> >= 0 && %st0<idle> >= 0 && %st0<busy> >= 0, 'query-stats 计数器为数值';
+ok (%st0<backend_version> // 0) == 1, 'query-stats backend_version=1';
+ok (%st0<raku_version> // '').chars > 0, 'query-stats 带 raku_version';
+{
+    my $p = run $*EXECUTABLE, '-Ilib', 'bin/rakuish', 'backend', 'stats', '--json', :out, :err;
+    my Str $cout = $p.out.slurp(:close); $p.err.slurp(:close);
+    is $p.exitcode, 0, 'CLI backend stats --json exit 0';
+    my $cj = try { from-json($cout) };
+    ok $cj ~~ Hash, 'CLI backend stats --json 输出 JSON';
+    is $cj<schema>, 'rakuish-backend-stats', 'CLI backend stats schema';
+    is $cj<schema_version>, 1, 'CLI backend stats schema_version=1';
+    is $cj<tool><name>, 'Rakuish', 'CLI backend stats tool.name';
+    ok $cj<ok>, 'CLI backend stats ok=true';
+    is $cj<kind>, 'stats', 'CLI backend stats kind=stats';
+    is $cj<pid>, %rth<pid>, 'CLI backend stats pid';
+    is $cj<pool>, 2, 'CLI backend stats pool=2';
+    ok $cj<leases> ~~ List, 'CLI backend stats leases 列表';
+}
+{
+    my $p = run $*EXECUTABLE, '-Ilib', 'bin/rakuish', 'backend', 'stats', :out, :err;
+    my Str $cout = $p.out.slurp(:close); $p.err.slurp(:close);
+    is $p.exitcode, 0, 'CLI backend stats 文本 exit 0';
+    ok $cout.contains('rakuish backend stats: running'), 'CLI backend stats 文本含 running';
+}
+{
+    my $p = run $*EXECUTABLE, '-Ilib', 'bin/rakuish', 'backend', 'stats', '--json', '--bogus', :out, :err;
+    my Str $cout = $p.out.slurp(:close); $p.err.slurp(:close);
+    is $p.exitcode, 2, 'CLI backend stats 未知参数 exit 2';
+    my $cj = try { from-json($cout) };
+    ok $cj ~~ Hash && !$cj<ok> && $cj<kind> eq 'error', 'CLI backend stats 未知参数 JSON';
+}
+{
+    my Str $empty-rt = $*TMPDIR.add("rakuish-backend-empty-{$*PID}.json").Str;
+    my %env = %*ENV;
+    %env<RAKUISH_BACKEND_RUNTIME> = $empty-rt;
+    my $p = run $*EXECUTABLE, '-Ilib', 'bin/rakuish', 'backend', 'stats', '--json', :out, :err, :env(%env);
+    my Str $cout = $p.out.slurp(:close); $p.err.slurp(:close);
+    is $p.exitcode, 1, 'CLI backend stats 无 daemon exit 1';
+    my $cj = try { from-json($cout) };
+    ok $cj ~~ Hash && !$cj<ok>, 'CLI backend stats 无 daemon ok=false';
+    is $cj<error>, 'no_runtime', 'CLI backend stats 无 daemon error=no_runtime';
+}
+
 sub mkclient(Str :$session = '', Str :$token = '') {
     Rakuish::Eval::Client.new(:lib('lib'.IO),
         backend => True, backend-host => '127.0.0.1',
@@ -56,6 +118,13 @@ like $c1.lease-id, /^ 's-' /, 'ready 帧带 backend-session（租约 id）';
 is $c1.eval('1 + 1', :config(%()))<text>, 'Out[1] = 2', '后端引擎求值 1+1';
 is $c1.eval('my $x = 41', :config(%()))<text>, 'Out[2] = 41', '后端引擎保存会话状态';
 my Str $sid = $c1.lease-id;
+{
+    my %st1 = Rakuish::Backend::query-stats(%rth);
+    ok %st1<ok>, 'query-stats c1 连接期间 ok';
+    ok %st1<busy> >= 1, 'query-stats c1 连接期间 busy>=1';
+    ok %st1<leases>.first({ (.<session> // '') eq $sid && .<busy> }).defined,
+        'query-stats 列出 c1 的 busy lease';
+}
 $c1.detach;
 sleep 0.5;
 
@@ -102,6 +171,28 @@ for @rows -> %r {
 }
 is @rows.map(*<id>).unique.elems, 4, '并发租约 id 互不相同（不共享引擎）';
 ok $sid3 ne '' && $sid3 ne $sid, '释放后的新租约 id 也不同于旧租约';
+
+# ── 并发 2 客户端：结构化 stats 同时看到 2 个 busy lease ───────────────────
+{
+    my $p1 = mkclient();
+    my $p2 = mkclient();
+    $p1.start;
+    $p2.start;
+    ok $p1.ready && $p2.ready, '并发 2 客户端 ready';
+    my %stc = Rakuish::Backend::query-stats(%rth);
+    ok %stc<ok>, '并发期间 query-stats ok';
+    ok %stc<busy> >= 2, '并发期间 query-stats busy>=2';
+    ok @(%stc<leases>).elems >= 2, '并发期间 query-stats leases>=2';
+    ok %stc<leases>.first({ (.<session> // '') eq $p1.lease-id && .<busy> }).defined,
+        '并发 stats 含 p1 busy lease';
+    ok %stc<leases>.first({ (.<session> // '') eq $p2.lease-id && .<busy> }).defined,
+        '并发 stats 含 p2 busy lease';
+    is $p1.eval('6 * 7', :config(%()))<text>, 'Out[1] = 42', '并发 p1 eval 42';
+    is $p2.eval('20 + 22', :config(%()))<text>, 'Out[1] = 42', '并发 p2 eval 42';
+    $p1.shutdown;
+    $p2.shutdown;
+    sleep 0.3;
+}
 
 # ── 坏 token：回退本地引擎（不把 REPL 打挂）────────────────────────────────
 my $c-local = mkclient(:token('definitely-wrong-token'));

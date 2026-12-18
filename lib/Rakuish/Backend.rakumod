@@ -161,6 +161,8 @@ my class Broker {
     has Int $.max-sticky = 16;
     has @.inc-args;
     has IO::Path $.base-cwd;
+    has Str $.started-at = DateTime.now.Str;
+    has Instant $.started-instant = now;
 
     has Lock $!lock = Lock.new;
     has @!ready;
@@ -356,6 +358,17 @@ my class Broker {
             }
             unless $token eq $!token {
                 try { wire($conn, to-json(%(event => 'error', error => 'unauthorized'), :!pretty)) };
+                try { $conn.close };
+                return;
+            }
+            if $op eq 'stats' {
+                my %st = self.stats;
+                %st<event> = 'stats';
+                %st<pid> = $*PID;
+                %st<backend_version> = BACKEND-VERSION;
+                %st<raku_version> = $*RAKU.compiler.version.Str;
+                %st<runtime_file> = runtime-file().Str;
+                try { wire($conn, to-json(%st, :!pretty)) };
                 try { $conn.close };
                 return;
             }
@@ -567,17 +580,33 @@ my class Broker {
         my Int $ready = 0;
         my Int $idle = 0;
         my Int $busy = 0;
+        my @leases;
+        my Instant $now = now;
+        my @sessions;
         $!lock.protect({
             $ready = @!ready.elems;
             for %!leases.values -> $l {
                 $l.busy ?? ++$busy !! ++$idle;
+                @leases.push(%(
+                    session => $l.session,
+                    busy    => ?$l.busy,
+                    cwd     => $l.cwd,
+                    idle_s  => $l.busy ?? 0.0
+                               !! (($now - $l.idle-since).Num).round(0.001),
+                ));
             }
+            @sessions = %!leases.keys.sort.List;
         });
+        @leases = @leases.sort({ (.<session> // '').Str }).List;
         %(
             ready => $ready, idle => $idle, busy => $busy,
             spawning => $!spawning, failed => $!failed,
             pool => $!pool-size, ttl => $!session-ttl,
-            sessions => %!leases.keys.List,
+            session_ttl => $!session-ttl, max_sticky => $!max-sticky,
+            sessions => @sessions.List,
+            leases => @leases.List,
+            started_at => $!started-at,
+            uptime_s => (($now - $!started-instant).Num).round(0.001),
         );
     }
 
@@ -647,7 +676,9 @@ our sub run-server(@args --> Int) is export {
     $rt.spurt(to-json(%(
         port => $actual-port, token => $token, pid => $*PID,
         pool => $pool, session_ttl => $ttl, max_sticky => $max-sticky,
-        version => BACKEND-VERSION, started_at => DateTime.now.Str,
+        version => BACKEND-VERSION, backend_version => BACKEND-VERSION,
+        raku_version => $*RAKU.compiler.version.Str,
+        started_at => DateTime.now.Str,
         runtime => $rt.Str,
     ), :pretty), :enc('utf-8'));
     $broker.start-pool();
@@ -714,6 +745,127 @@ our sub ping-runtime(%rt --> Bool) {
     }
     try { $sock.close } if $sock.defined;
     $ok;
+}
+
+#| 查询 broker 实时结构化 stats（control 行 op=stats；需 token）。失败返回 %(ok=>False, error=>...)。
+our sub query-stats(%rt --> Hash) {
+    return %( ok => False, error => 'no_runtime' )
+        unless (%rt<port> // 0).Int > 0;
+    my $sock;
+    my %res = %( ok => False, error => 'connect_failed' );
+    try {
+        $sock = IO::Socket::INET.new(:host<127.0.0.1>, :port((%rt<port>).Int));
+        $sock.print(to-json(%(op => 'stats', token => (%rt<token> // '').Str), :!pretty) ~ "\n");
+        my Str $line = read-line-timeout($sock, 3);
+        my $h = $line.chars ?? (try { from-json($line) }) !! Nil;
+        if $h ~~ Hash {
+            if ($h<event> // '') eq 'stats' {
+                %res = %$h;
+                %res<ok> = True;
+            }
+            else {
+                %res<error> = ($h<error> // 'protocol_error').Str;
+            }
+        }
+        else {
+            %res<error> = $line.chars ?? 'protocol_error' !! 'timeout';
+        }
+        CATCH { default { %res<error> = .message.Str; } }
+    }
+    try { $sock.close } if $sock.defined;
+    %res;
+}
+
+sub backend-tool-version(--> Str) {
+    my IO::Path $meta = $?FILE.IO.parent.parent.parent.add('META6.json');
+    if $meta.e {
+        my $m = try { from-json($meta.slurp(:enc('utf-8'))) };
+        return $m<version>.Str if $m ~~ Hash && $m<version>.defined;
+    }
+    'unknown';
+}
+
+#| `rakuish backend stats [--json] [--runtime=FILE]`：输出 broker 实时池统计。
+our sub run-stats(@args --> Int) is export {
+    my Bool $as-json = ?@args.grep({ $_.Str eq '--json' });
+    my Str $rt-override = '';
+    my @bad;
+    for @args -> $a {
+        my Str $s = $a.Str;
+        next if $s eq '--json';
+        if $s eq '--help' || $s eq '-h' {
+            say 'rakuish backend stats [--json] [--runtime=FILE]';
+            return 0;
+        }
+        if $s ~~ /^ '--runtime=' (.+) $/ {
+            $rt-override = ~$0;
+            next;
+        }
+        @bad.push($s);
+    }
+    if @bad.elems {
+        if $as-json {
+            say to-json(%(
+                schema => 'rakuish-backend-stats', schema_version => 1,
+                kind => 'error', ok => False,
+                tool => %( name => 'Rakuish', version => backend-tool-version() ),
+                error => "未知参数：{@bad[0]}",
+            ), :sorted-keys);
+        }
+        else {
+            $*ERR.say("rakuish backend stats 未知参数：{@bad[0]}");
+        }
+        return 2;
+    }
+    my IO::Path $rtf = $rt-override.chars ?? $rt-override.IO.absolute.IO !! runtime-file();
+    my %rt = %();
+    if $rtf.e {
+        my $h = try { from-json($rtf.slurp(:enc('utf-8'))) };
+        %rt = $h.Hash if $h ~~ Hash;
+    }
+    my %st = %rt.elems ?? query-stats(%rt) !! %( ok => False, error => 'no_runtime' );
+    my Bool $ok = ?(%st<ok> // False);
+    my Str $err = $ok ?? '' !! ((%st<error> // 'backend not running').Str);
+    my %out = %(
+        schema => 'rakuish-backend-stats',
+        schema_version => 1,
+        kind => 'stats',
+        ok => $ok,
+        tool => %( name => 'Rakuish', version => backend-tool-version() ),
+        error => $err,
+        port => (%rt<port> // %st<port> // 0).Int,
+    );
+    if $ok {
+        for <pid started_at uptime_s backend_version raku_version pool ttl session_ttl
+             max_sticky ready idle busy spawning failed sessions leases> -> $k {
+            %out{$k} = %st{$k} if (%st{$k}:exists);
+        }
+        %out<runtime_file> = $rtf.Str;
+    }
+    if $as-json {
+        say to-json(%out, :sorted-keys);
+    }
+    elsif $ok {
+        say "rakuish backend stats: running（pid {%out<pid> // '?'}，pool {%out<pool> // 0}，"
+          ~ "ready {%out<ready> // 0}，idle {%out<idle> // 0}，busy {%out<busy> // 0}，"
+          ~ "sessions {%out<sessions>.elems}）";
+        say "  uptime {%out<uptime_s> // 0}s / spawning {%out<spawning> // 0} / failed {%out<failed> // 0}";
+        for @(%out<leases> // ()) -> %l {
+            say "  lease {%l<session>} busy={%l<busy> ?? 'yes' !! 'no'} idle_s={%l<idle_s> // 0} cwd={%l<cwd> // ''}";
+        }
+    }
+    else {
+        say "rakuish backend stats: backend 未运行（{$err}）";
+    }
+    $ok ?? 0 !! 1;
+}
+
+#| `rakuish backend <sub>` 分发：stats 查询；其它（serve/...）交给 run-server。
+our sub dispatch(@args --> Int) is export {
+    if @args.elems && @args[0].Str eq 'stats' {
+        return run-stats(@args.skip(1).List);
+    }
+    run-server(@args);
 }
 
 our sub ensure-daemon(--> Hash) {

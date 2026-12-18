@@ -85,7 +85,7 @@ sub arm-linger-guard(--> Nil) {
     Nil
 }
 
-my constant FALLBACK_VERSION = '1.37.1';   # 与 META6.json 同步（t/51 守护）
+my constant FALLBACK_VERSION = '1.38.0';   # 与 META6.json 同步（t/51 守护）
 
 # 0.80.0：**默认开启**的统一审计。落盘路径按
 #   RAKUISH_AUDIT 环境变量 → $*HOME/.rakuish/audit.jsonl → 纯内存（都不可用时）
@@ -170,6 +170,7 @@ sub help-text(--> Str) {
                                     （rakuish doc dsl | rakuish doc <名字> | rakuish doc --help）
       rakuish --backend             使用常驻后端引擎池（= RAKUISH_BACKEND=1；首次自动拉起 daemon）
       rakuish backend serve [--pool=2] [--session-ttl=300] [--max-sticky=16]
+    rakuish backend stats [--json] [--runtime=FILE]
                                     手动启动/管理常驻后端 broker（loopback TCP 租约池）
       rakuish --features            列出功能包与开关状态
       rakuish --enable=a,b          启动时启用功能包（可重复；REPL 里也能 enable a）
@@ -496,9 +497,9 @@ our sub run(--> Nil) {
                 exit(Rakuish::Doc::run-doc(@a.skip(1).List));
             }
             when 'backend' {
-                # 1.37.0：常驻后端引擎池 broker。
+                # 1.37.0：常驻后端引擎池 broker；1.38.0 起 backend stats 查询实时池统计。
                 require Rakuish::Backend;
-                exit(Rakuish::Backend::run-server(@a.skip(1).List));
+                exit(Rakuish::Backend::dispatch(@a.skip(1).List));
             }
             default {
                 if @a[0].starts-with('-') {
