@@ -270,10 +270,23 @@ my class Broker {
         my $worker;
         my Bool $fresh = False;
         my $lease;
+        my @to-kill;
         $!lock.protect({
             if $sid.chars && (%!leases{$sid}:exists) {
                 my $l = %!leases{$sid};
-                if $l.busy || $l.worker.eof {
+                # 1.38.1 / R3：TTL 也在 acquire 判一次。reap 每 1s 才跑一轮，之前
+                # 过期空闲租约会被重连接回（最长 1s 的 TTL 越界窗口）；这里按同
+                # 一条时间基准判定，过期即销毁并当作未命中，重连拿新引擎。
+                my Bool $expired = False;
+                if !$l.busy && $!session-ttl > 0 {
+                    $expired = (now - $l.idle-since).Num >= $!session-ttl;
+                }
+                if $l.busy {
+                    $lease = Nil;
+                }
+                elsif $expired || $l.worker.eof {
+                    @to-kill.push($l.worker);
+                    %!leases{$sid}:delete;
                     $lease = Nil;
                 }
                 else {
@@ -289,6 +302,7 @@ my class Broker {
                 }
             }
         });
+        for @to-kill -> $w { try { $w.kill } }
         if !$worker.defined && $sid.chars && !$fresh {
             # 检查是「忙」还是「不存在」：忙时拒绝，避免两个客户端共用同一引擎。
             my Bool $busy = False;
