@@ -1,5 +1,22 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.38.1 — 2026-12-22
+
+### 文档
+
+- **会话驱动契约固化（R1，Datum D6 输入）**：新增 [`docs/SESSION-DRIVER-CONTRACT.md`](docs/SESSION-DRIVER-CONTRACT.md)，把四条最小可脚本化会话路径写成可照做的线协议与启动契约——`rakuish mcp`（JSON-RPC 行帧：initialize/ping/tools/list/tools/call、id/通知语义、错误码、eval 文本不带 `Out[n]` 标签、无 stdin/无取消）、`rakuish-notebook`（ready 首帧、op 表、execute 的 busy→execute_input→reply→[display_data]→idle 帧序、`prompt()`/`input_reply` 往返、shutdown 后需关 stdin）、PTY 启动/首格（`RAKUISH_CONFIG` 关 banner/颜色/时钟后的 prompt 判据、**Enter 必须发 CR**、剥 ANSI、乐观 prompt 与首格超时、Ctrl-D 需重发）、`Rakuish::Eval::Client` 后端序列（stream+lease→ready 帧带 `backend-session`、detach 粘性、shutdown release、busy 回退本地引擎）。
+- **可运行 fixture**：新增 `tools/session-driver.raku <mcp|notebook|pty|backend>`（四模式最小驱动参考，stdout 单行 JSON 汇总）与 `t/133-session-driver-contract.t`（端到端验收 + R2 边界，30 断言）；不改既有 CLI 语义。
+- **R2 结论**：`rakuish mcp` 不参与 `RAKUISH_BACKEND=1` 后端池（现状明确忽略；`t/133` 钉住「不拉起 daemon、不写 runtime、行为不变」），并在契约文档 §5 列出后续接入的 6 个阻塞点（Proxy 缺格记录/render、snapshot、plugins 形状、prompt 拒绝语义、审计双写、租约生命周期）与接入顺序；`t/120-mcp.t` 未改动。
+
+### 修复
+
+- **后端租约 TTL 边界（R3）**：`Broker.acquire` 在命中已有空闲租约时当场判 TTL（`session-ttl > 0 && !busy && now - idle-since >= ttl` → 删租约、杀 worker、建新会话），不再依赖 1 s 的 reap 周期，消除「TTL 已过但 reap 未跑到，重连复活过期租约」的窗口。
+- **租约专项测试**：新增 `t/132-backend-lease.t`（4 个并行 broker，52 断言）覆盖 TTL 内重连保状态 / 过期拿新会话、`max_sticky` 空闲淘汰（保留最新、淘汰最老）、`ttl=0` 与 `max_sticky=0` 断开即销毁、`release`（含未知 sid 幂等）与释放后立即重连、忙租约 `session-busy` 回退不抢占持有者、死 worker 边界。同步在契约文档 §4.4 写成语义表。
+
+### 版本
+
+- 补丁版本号升至 `1.38.1`（META6 / CLI / Entry / Notebook / MCP / bin / README / MANUAL / SPEC / HANDOFF / ADR-INDEX 同步）。
+
 ## 1.38.0 — 2026-12-19
 
 ### 新增

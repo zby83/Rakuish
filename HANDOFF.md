@@ -1,7 +1,7 @@
 # Rakuish 交接文档
 
-- **版本**：`1.38.0`（API v3）
-- **日期**：2026-12-18
+- **版本**：`1.38.1`（API v3）
+- **日期**：2026-12-22
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → ~~ADR-0002（Agent 服务，**已撤销**）~~ → [`docs/ADR-0019-local-full-privilege-shell.md`](docs/ADR-0019-local-full-privilege-shell.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
 
@@ -12,6 +12,15 @@
 > **Arrow 数据通路另有一份交接**：[`docs/HANDOFF-2026-11-24-arrow.md`](docs/HANDOFF-2026-11-24-arrow.md)
 > —— 跨 Rakuish / DB::DuckDB / Duckula 三仓库的分层、当前版本（1.2.2 / 1.4.3 / 0.54.0）、
 > 以及唯一遗留的「C data 逐层读」旁路（含改法、验收标准、坑）。接了 Arrow 相关任务先读它。
+>
+> **1.38.1 / Wave 1（R1/R2/R3）交接**：会话驱动契约已固化在
+> [`docs/SESSION-DRIVER-CONTRACT.md`](docs/SESSION-DRIVER-CONTRACT.md)（mcp JSON-RPC 行帧 /
+> notebook stdin JSON 帧 / PTY 启动与首格 / `Eval::Client` 后端序列；Datum D6 直接照做）。
+> 可运行参考实现 `tools/session-driver.raku <mcp|notebook|pty|backend>`，契约验收
+> `t/133-session-driver-contract.t`；后端租约 TTL / `max_sticky` / 释放 / 忙边界见
+> `t/132-backend-lease.t`（并修了 `Broker.acquire` 的 TTL 当场判定）。
+> R2 结论：`rakuish mcp` 在 `RAKUISH_BACKEND=1` 下**不复用**后端池（明确忽略、不拉 daemon，
+> 已测）；接入阻塞点与后续顺序写在契约文档 §5。`t/120` 未改动。
 
 ---
 
