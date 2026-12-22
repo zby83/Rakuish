@@ -496,6 +496,7 @@ $c.shutdown;         # backend 模式发 {"backend-control":"release"}：杀 wor
 | `docs/ADR-0092-mcp-entry.md` | MCP 入口设计 |
 | `docs/ADR-0093-resident-backend-engine-pool.md` | 后端引擎池与粘性租约设计 |
 | `docs/ADR-0037-notebook-frontend.md` | notebook 前端协议 |
+| `docs/DATUM-D6-SMOKE.md` | Datum D6（0.12.0）跨项目最小 smoke 命令与实测记录（R4） |
 
 本地验证命令（Windows git-bash，仓库根）：
 
