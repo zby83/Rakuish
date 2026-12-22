@@ -16,6 +16,8 @@ work for other Raku implementations, no "dual backend" claims
 > English entry point; the detailed specification is [`SPEC.md`](SPEC.md), the full
 > manual is [`docs/MANUAL.md`](docs/MANUAL.md), and the primary README is
 > [`README.md`](README.md). Per-release history is in [`CHANGELOG.md`](CHANGELOG.md).
+> The cross-repo toolchain manual (maintained in the Datum repo) is
+> [`docs/TOOLCHAIN-MANUAL.md`](https://gitee.com/skyter10086/datum/blob/main/docs/TOOLCHAIN-MANUAL.md).
 
 The version of record is `META6.json` (`api = 3`); `rakuish --version` prints it.
 
@@ -32,7 +34,8 @@ rakuish --version
 
 Runtime dependencies: `JSON::Fast`, `Terminal::LineEditor` (line editing / history),
 `Terminal::API` (host termios snapshot since 0.72.4), `Arrow::IPC` (Arrow IPC I/O;
-optional at runtime — `Data` degrades with a clear install hint when it is missing).
+hard dependency, installed automatically by `zef install .` — nested / dictionary-encoded
+`.arrow` reads degrade with a clear install hint when it is missing).
 Tests use `Test`, which ships with Rakudo.
 
 ## Quick start

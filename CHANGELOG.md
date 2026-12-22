@@ -1,5 +1,16 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.38.2 — 2026-12-22
+
+### 文档
+
+- **README 加入工具链手册入口**：README「文档入口」与 HANDOFF 顶部新增跨 7 仓《Raku 工具链使用手册》（Datum 仓库维护）链接 `https://gitee.com/skyter10086/datum/blob/main/docs/TOOLCHAIN-MANUAL.md`（附本地副本路径）；README.en.md 同步一句入口，并订正 `Arrow::IPC` 为硬依赖（与 META6 / 中文 README 一致）。
+- **过时事实清理**：HANDOFF 基线命令的 `rakuish --version` 示例 1.32.1 → 1.38.2；tag 列表移除并不存在的 `v1.31.4…v1.32.1`、补上实际存在的 `v1.35.1 / v1.37.1 / v1.38.1`；「最新 tag」改为 `v1.38.1`；MANUAL 核心依赖补 `Arrow::IPC`。
+
+### 版本
+
+- 补丁版本号升至 `1.38.2`（META6 / CLI / Entry / Notebook / MCP / bin / README / MANUAL / SPEC / HANDOFF / ADR-INDEX 同步）。
+
 ## 1.38.1 — 2026-12-22
 
 ### 文档
