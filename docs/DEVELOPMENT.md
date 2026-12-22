@@ -218,6 +218,10 @@ bin/rakuish → Rakuish::CLI
 - 引擎侧任何用户输出不得直接写 stdout，只能 `emit`。
 - 新增中间帧：先改 `Protocol`，再改 `Server`（发）与 `Client`（收），最后补 `t/41`（协议）与功能测试。
 - 不承诺向后兼容旧协议；同版本内只做增量。
+- 会话驱动契约（对 Datum D6 等外部驱动的**对外**线协议与启动行为：`rakuish mcp` /
+  `rakuish-notebook` / PTY 首格 / `Eval::Client` 后端序列）见
+  [`SESSION-DRIVER-CONTRACT.md`](SESSION-DRIVER-CONTRACT.md)；reference 驱动
+  `tools/session-driver.raku`，验收 `t/133-session-driver-contract.t`。
 
 ## 4. 求值内核
 

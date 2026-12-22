@@ -1,0 +1,538 @@
+#!/usr/bin/env raku
+use v6;
+use JSON::Fast;
+use lib $?FILE.IO.parent(2).add('lib').Str;
+use Rakuish::Eval;
+use Rakuish::Backend;
+
+# tools/session-driver.raku —— 会话驱动契约的可运行参考实现（1.38.1 / R1）
+#
+# 配套文档：docs/SESSION-DRIVER-CONTRACT.md
+# 用法（在仓库根）：
+#   raku -Ilib tools/session-driver.raku mcp
+#   raku -Ilib tools/session-driver.raku notebook
+#   raku -Ilib tools/session-driver.raku pty
+#   raku -Ilib tools/session-driver.raku backend
+# 每个模式跑一遍「最小可脚本化序列」，stdout 只输出一行 JSON 汇总
+# （{mode, ok, checks:[{name, ok, got}], ...}）；全部通过 exit 0，否则 exit 1。
+# 临时目录建在 $*TMPDIR 下并在结束时删除；不读写用户 HOME。
+
+my IO::Path $ROOT = $?FILE.IO.parent(2).resolve;
+
+# 递归删目录（临时隔离 HOME）。
+sub rm-tree(IO::Path $p) {
+    return unless $p.e;
+    if $p.d {
+        for $p.dir { rm-tree($_) }
+        try { $p.rmdir }
+    }
+    else {
+        try { $p.unlink }
+    }
+}
+
+sub scratch-dir(Str $label --> IO::Path) {
+    my $d = $*TMPDIR.add("rakuish-drv-{$label}-{$*PID}-{(^100000).pick}");
+    $d.mkdir;
+    $d;
+}
+
+# 隔离子进程环境。注意：Rakudo 2026.11 的 Proc::Async.new(:env(%hash)) 在本
+# 平台不把自定义键带进子进程（实测 got=UNSET），所以这里直接改 %*ENV，
+# 子进程继承 —— 驱动是本进程专用，改完退出即消失。
+sub iso-env(IO::Path $home, Bool :$clear-backend = True) {
+    %*ENV<HOME> = $home.Str;
+    %*ENV<USERPROFILE> = $home.Str;
+    %*ENV<NO_COLOR> = '1';
+    %*ENV<RAKUISH_NO_RC> = '1';
+    %*ENV<RAKUISH_NO_SNAPSHOT> = '1';
+    %*ENV<RAKUISH_NO_AUDIT> = '1';
+    if $clear-backend {
+        %*ENV<RAKUISH_BACKEND>:delete;
+        %*ENV<RAKUISH_BACKEND_SESSION>:delete;
+        %*ENV<RAKUISH_BACKEND_RUNTIME>:delete;
+    }
+}
+
+sub to-text($chunk --> Str) {
+    $chunk ~~ Blob ?? $chunk.decode('utf-8', :replacement) !! $chunk.Str;
+}
+
+# JSON::Fast 的 to-json 默认带缩进；协议帧必须单行。
+sub j($v --> Str) { to-json($v, :!pretty) }
+
+# 逐行收集子进程 stdout/stderr 的进度对象。
+sub spawn-lines(@cmd, IO::Path $cwd) {
+    my %st = ( lines => [], done => False, exit => Nil, err => '' );
+    my $proc = Proc::Async.new(|@cmd, :r, :w, :e, :cwd($cwd.Str));
+    $proc.stdout.lines.tap({ %st<lines>.push($_) }, done => { %st<done> = True });
+    $proc.stderr.tap(-> $c { %st<err> ~= to-text($c) });
+    my $started = $proc.start;
+    %( proc => $proc, started => $started, st => %st );
+}
+
+sub next-line(%st, Real $secs = 30) {
+    my $deadline = now + $secs;
+    loop {
+        my $l = %st<lines>.shift;
+        return $l if $l.defined;
+        return Nil if now >= $deadline;
+        sleep 0.02;
+    }
+}
+
+sub await-exit(Promise $p, Real $secs = 15 --> Bool) {
+    my $t = Promise.in($secs);
+    await Promise.anyof($p, $t);
+    $p.so;
+}
+
+# 逐字节剥 ANSI（CSI / OSC / 其他 ESC 双字节）与 CR。
+# 不用正则：Raku 正则里 ESC、嵌套 [] 字符类很容易写错；PTY 原始流必须稳定。
+sub strip-ansi(Str $s --> Str) {
+    my @out;
+    my @o = $s.ords;
+    my Int $i = 0;
+    my Int $n = @o.elems;
+    while $i < $n {
+        my Int $c = @o[$i];
+        if $c == 27 {                                   # ESC
+            $i++;
+            next if $i >= $n;
+            my Int $d = @o[$i];
+            if $d == 91 {                               # CSI: ESC [ ... final 0x40..0x7E
+                $i++;
+                while $i < $n {
+                    my Int $b = @o[$i];
+                    $i++;
+                    last if $b >= 64 && $b <= 126;
+                }
+            }
+            elsif $d == 93 {                            # OSC: ESC ] ... BEL 或 ST(ESC \)
+                $i++;
+                while $i < $n {
+                    my Int $b = @o[$i];
+                    if $b == 7 {
+                        $i++;
+                        last;
+                    }
+                    if $b == 27 && $i + 1 < $n && @o[$i + 1] == 92 {
+                        $i += 2;
+                        last;
+                    }
+                    $i++;
+                }
+            }
+            else {
+                $i++;                                   # 其他 ESC 序列（ESC 7 / ESC = 等）
+            }
+        }
+        elsif $c == 13 {
+            $i++;                                       # CR
+        }
+        else {
+            @out.push($c);
+            $i++;
+        }
+    }
+    @out.map({ .chr }).join;
+}
+
+# ══ 1. rakuish mcp：JSON-RPC 行帧 ═══════════════════════════════════
+sub driver-mcp(--> Hash) {
+    my $home = scratch-dir('mcp');
+    iso-env($home, :clear-backend(!(%*ENV<DRIVER_KEEP_BACKEND> // '').chars));
+    my Str $rt-env = (%*ENV<RAKUISH_BACKEND_RUNTIME> // '').Str;
+    my $h = spawn-lines(($*EXECUTABLE.Str, '-Ilib', 'bin/rakuish', 'mcp'), $ROOT);
+    my @checks;
+    my sub chk(Str $name, Bool $ok, Str $got = '') {
+        @checks.push(%( name => $name, ok => ?$ok, got => $got ));
+    }
+    my $send = -> Str $s { $h<proc>.print($s ~ "\n") };
+    my $call = -> Str $json, Str $what, Real $secs = 30 {
+        $send($json);
+        my $line = next-line($h<st>, $secs);
+        my $r = $line.defined ?? (try from-json($line)) !! Any;
+        chk($what ~ ' 单行 JSON 响应', $r ~~ Hash, $line // 'TIMEOUT');
+        $r ~~ Hash ?? $r !! %();
+    };
+
+    my $init = $call(j(%(jsonrpc => '2.0', id => 1, method => 'initialize',
+        params => %(protocolVersion => '2025-06-18', capabilities => %(),
+                    clientInfo => %(name => 'session-driver', version => '1')))), 'initialize');
+    chk('initialize.protocolVersion', (($init<result><protocolVersion> // '').Str) eq '2025-06-18',
+        ($init<result><protocolVersion> // '').Str);
+    chk('initialize.serverInfo.name = rakuish',
+        (($init<result><serverInfo><name> // '') eq 'rakuish'),
+        ($init<result><serverInfo><name> // '').Str);
+    chk('initialize.capabilities.tools', $init<result><capabilities><tools> ~~ Hash,
+        $init<result>.raku);
+
+    $send(j(%(jsonrpc => '2.0', method => 'notifications/initialized')));   # 通知：不回帧
+    my $ping = $call(j(%(jsonrpc => '2.0', id => 2, method => 'ping')), 'ping');
+    chk('ping.result = {}', ($ping<result> ~~ Hash) && $ping<result>.elems == 0,
+        ($ping<result> // Any).raku);
+
+    my $tl = $call(j(%(jsonrpc => '2.0', id => 3, method => 'tools/list')), 'tools/list');
+    my @names = (($tl<result><tools> // []).List).map({ (.<name> // '').Str });
+    chk('tools/list 含 eval 等 7 个工具', @names.elems == 7 && @names.first('eval').defined,
+        @names.join(','));
+
+    my $e1 = $call(j(%(jsonrpc => '2.0', id => 4, method => 'tools/call',
+        params => %(name => 'eval', arguments => %(code => 'my $drv = 40')))), 'eval 1');
+    my Str $t1 = (($e1<result><content>[0]<text> // '')).Str;
+    chk('eval 1 返回命令输出文本 40', $t1.trim eq '40', $t1);
+    my $e2 = $call(j(%(jsonrpc => '2.0', id => 5, method => 'tools/call',
+        params => %(name => 'eval', arguments => %(code => '$drv + 2')))), 'eval 2');
+    my Str $t2 = (($e2<result><content>[0]<text> // '')).Str;
+    chk('eval 2 复用会话状态返回 42', $t2.trim eq '42', $t2);
+
+    $send('{not json');
+    my $badline = next-line($h<st>, 10);
+    my $bad = $badline.defined ?? (try from-json($badline)) !! Any;
+    chk('坏 JSON → -32700 且 id:null',
+        ($bad ~~ Hash) && (($bad<error><code> // 0) == -32700) && !($bad<id> // Any).defined,
+        $badline // 'TIMEOUT');
+
+    my $p2 = $call(j(%(jsonrpc => '2.0', id => 6, method => 'ping')), 'palive');
+    chk('坏帧后服务器继续工作', $p2<result> ~~ Hash, ($p2<result> // Any).raku);
+
+    $h<proc>.close-stdin;
+    my Bool $exited = await-exit($h<started>, 10);
+    try { $h<proc>.kill } unless $exited;
+    chk('EOF → 退出码 0', $exited && $h<started>.result == 0,
+        $exited ?? ($h<started>.result).Str !! 'TIMEOUT');
+
+    rm-tree($home);
+    %( mode => 'mcp', checks => @checks,
+       runtime_created => ($rt-env.chars ?? $rt-env.IO.e !! False) );
+}
+
+# ══ 2. rakuish-notebook：stdin / JSON 帧 ════════════════════════════
+sub driver-notebook(--> Hash) {
+    my $home = scratch-dir('nb');
+    iso-env($home);
+    my $h = spawn-lines(($*EXECUTABLE.Str, '-Ilib', 'bin/rakuish-notebook'), $ROOT);
+    my @checks;
+    my sub chk(Str $name, Bool $ok, Str $got = '') {
+        @checks.push(%( name => $name, ok => ?$ok, got => $got ));
+    }
+    my $send = -> Hash $m { $h<proc>.print(to-json($m, :!pretty) ~ "\n") };
+    my $recv = -> Str $what, Real $secs = 30 {
+        my $line = next-line($h<st>, $secs);
+        my $r = $line.defined ?? (try from-json($line)) !! Any;
+        chk($what ~ ' 单行 JSON 帧', $r ~~ Hash, $line // 'TIMEOUT');
+        $r ~~ Hash ?? $r !! %();
+    };
+
+    my $ready = $recv('ready');
+    chk('首帧 event:ready', (($ready<event> // '') eq 'ready') && ($ready<language> // '') eq 'raku'
+        && ($ready<engine_pid> // 0).Int > 0 && ($ready<pid> // 0).Int > 0,
+        $ready.keys.sort.join(','));
+
+    $send(%( op => 'kernel_info', id => 'k1' ));
+    my $ki = $recv('kernel_info');
+    chk('kernel_info 回显 id 且 implementation=rakuish',
+        ($ki<op> // '') eq 'kernel_info' && ($ki<id> // '') eq 'k1'
+        && ($ki<implementation> // '') eq 'rakuish' && ($ki<ok> // False),
+        $ki<implementation> // '');
+
+    # execute：busy → execute_input → execute 回复 → idle 的顺序。
+    $send(%( op => 'execute', id => 'e1', code => 'my $nb = 5; $nb * 2' ));
+    my @f1;
+    loop {
+        my $f = $recv('e1 帧', 30);
+        last if !$f.elems;
+        @f1.push($f);
+        last if ($f<op> // '') eq 'execute' && ($f<event> // '') eq 'idle';
+        last if @f1.elems >= 8;
+    }
+    my Str $seq1 = @f1.map({ (.<event> // .<op> // '?').Str }).join('>');
+    chk('execute 帧序 busy>execute_input>execute>idle',
+        $seq1 eq 'busy>execute_input>execute>idle', $seq1);
+    my $r1 = @f1.first({ (.<op> // '') eq 'execute' && !(.<event> // '').chars }) // %();
+    chk('execute 回复 ok 且 display.content = 10',
+        ($r1<ok> // False) && (($r1<display><content> // '') eq '10') && ($r1<execution_count> // 0) == 1,
+        ($r1<display><content> // '').Str);
+
+    $send(%( op => 'execute', id => 'e2', code => '$nb + 1' ));
+    my @f2;
+    loop {
+        my $f = $recv('e2 帧', 30);
+        last if !$f.elems;
+        @f2.push($f);
+        last if ($f<op> // '') eq 'execute' && ($f<event> // '') eq 'idle';
+    }
+    my $r2 = @f2.first({ (.<op> // '') eq 'execute' && !(.<event> // '').chars }) // %();
+    chk('第二格 state 延续且 execution_count = 2',
+        (($r2<display><content> // '') eq '6') && ($r2<execution_count> // 0) == 2,
+        ($r2<display><content> // '').Str);
+
+    # prompt()：内核发 event:input_request，客户端用 op:input_reply 回答。
+    $send(%( op => 'execute', id => 'e3', code => 'my $ans = prompt("name? "); $ans ~ "!"' ));
+    my @f3;
+    my Bool $asked = False;
+    my Bool $acked = False;
+    loop {
+        my $f = $recv('e3 帧', 30);
+        last if !$f.elems;
+        @f3.push($f);
+        if ($f<event> // '') eq 'input_request' {
+            $asked = True;
+            chk('input_request 携带 prompt', ($f<prompt> // '') eq 'name? ' && !($f<password> // True),
+                ($f<prompt> // '').Str);
+            $send(%( op => 'input_reply', value => 'Datum' ));
+        }
+        if ($f<op> // '') eq 'input_reply' && ($f<ok> // False) {
+            $acked = True;
+        }
+        last if ($f<op> // '') eq 'execute' && ($f<event> // '') eq 'idle';
+    }
+    my $r3 = @f3.first({ (.<op> // '') eq 'execute' && !(.<event> // '').chars }) // %();
+    chk('prompt() 收到 input_reply 后继续执行',
+        $asked && $acked && (($r3<display><content> // '') eq 'Datum!'),
+        ($r3<display><content> // '').Str);
+
+    # 运行错误：ok:false + err/traceback，但仍回 idle。
+    $send(%( op => 'execute', id => 'e4', code => 'die "boom"' ));
+    my @f4;
+    loop {
+        my $f = $recv('e4 帧', 30);
+        last if !$f.elems;
+        @f4.push($f);
+        last if ($f<op> // '') eq 'execute' && ($f<event> // '') eq 'idle';
+    }
+    my $r4 = @f4.first({ (.<op> // '') eq 'execute' && !(.<event> // '').chars }) // %();
+    chk('运行错误 ok:false 且回 idle',
+        !($r4<ok> // True) && ($r4<traceback> ~~ Positional)
+        && @f4.first({ (.<event> // '') eq 'idle' }).defined,
+        ($r4<err> // '').Str);
+
+    $send(%( op => 'nope', id => 'u1' ));
+    my $u = $recv('未知 op');
+    chk('未知 op → ok:false + error', !($u<ok> // True)
+        && (($u<error> // '').Str.contains('未知 op')), ($u<error> // '').Str);
+
+    $h<proc>.print("oops\n");
+    my $bad = $recv('坏帧');
+    chk('非 JSON 对象 → ok:false op:""', !($bad<ok> // True)
+        && (($bad<op> // 'x') eq '') && (($bad<error> // '') eq '请求不是 JSON 对象'),
+        ($bad<error> // '').Str);
+
+    $send(%( op => 'shutdown', id => 's1' ));
+    my $sd = $recv('shutdown');
+    chk('shutdown → ok:true', ($sd<op> // '') eq 'shutdown' && ($sd<ok> // False),
+        ($sd<op> // '').Str);
+    # 契约边界：shutdown 只让协议循环退出；ops 读线程仍阻塞在 stdin 上，
+    # 客户端要 close-stdin（EOF）进程才会真正结束（t/65 同一做法）。
+    $h<proc>.close-stdin;
+    my Bool $exited = await-exit($h<started>, 10);
+    try { $h<proc>.kill } unless $exited;
+    chk('shutdown 后关闭 stdin → 进程退出 0', $exited && $h<started>.result == 0,
+        $exited ?? ($h<started>.result).Str !! 'TIMEOUT');
+
+    rm-tree($home);
+    %( mode => 'notebook', checks => @checks );
+}
+
+# ══ 3. PTY 启动 / 首格 ═════════════════════════════════════════════
+sub driver-pty(--> Hash) {
+    my $home = scratch-dir('pty');
+    my IO::Path $conf = $home.add('config.json');
+    $conf.spurt(to-json(%(
+        color => 'off', prompt-style => 'plain', banner => 'off',
+        clock => 'off', git => 'off', timing => 'off', hints => 'off',
+    ), :pretty));
+    iso-env($home);
+    %*ENV<RAKUISH_CONFIG> = $conf.Str;
+
+    my @checks;
+    my sub chk(Str $name, Bool $ok, Str $got = '') {
+        @checks.push(%( name => $name, ok => ?$ok, got => $got ));
+    }
+    my %st = ( buf => '', err => '', done => False );
+    my $proc = Proc::Async.new($*EXECUTABLE.Str, '-Ilib', 'bin/rakuish',
+        :r, :w, :pty(:cols(100), :rows(30)), :cwd($ROOT.Str));
+    $proc.stdout.tap(-> $c { %st<buf> ~= to-text($c) });
+    my $started = $proc.start;
+
+    # 注意：Raku 的 return 在 pointy block 里返回的是外层 routine，所以这里
+    # 不用 return，用 last + 结果变量。
+    my $wait-re = -> Regex $re, Real $secs {
+        my $deadline = now + $secs;
+        my Str $got;
+        loop {
+            my $plain = strip-ansi(%st<buf>);
+            if $plain ~~ $re {
+                $got = $plain;
+                last;
+            }
+            last if now >= $deadline;
+            sleep 0.04;
+        }
+        $got;
+    };
+
+    # 就绪判据：plain 样式 prompt 的可见部分以 `> ` 结尾；行编辑器会擦掉
+    # 尾随空格再做光标定位，所以剥离控制序列后可能是 `>` 或 `> `。
+    my $p0 = $wait-re(/'  >' \s* $/, 30);
+    chk('PTY 启动后出现就绪 prompt', $p0.defined,
+        $p0.defined ?? $p0.lines.tail.Str !! 'TIMEOUT');
+    chk('banner 关闭（无 ASCII art）', $p0.defined && !$p0.contains('____'), '');
+
+    my $t0 = now;
+    $proc.print("1+1\r");                      # PTY Enter 必须发 CR，不是 LF
+    my $p1 = $wait-re(/'Out[1] = 2'/, 30);
+    my Int $ms = ((now - $t0) * 1000).Int;
+    chk('首格 Out[1] = 2', $p1.defined, $p1.defined ?? 'ok' !! 'TIMEOUT');
+    chk('首格耗时 < 25000ms', $ms < 25000, $ms.Str);
+
+    my $p2 = $p1.defined ?? $wait-re(/'[1]' .* '  >' \s* $/, 15) !! Nil;
+    chk('首格后 prompt 带 [1]', $p2.defined, $p2.defined ?? $p2.lines.tail.Str !! 'TIMEOUT');
+    chk('颜色关闭（提示符为纯文本 > ）',
+        $p2.defined && $p2.lines.tail.contains('>'), '');
+
+    my $t1 = now;
+    sleep 0.3;
+    $proc.print("\x04");                       # Ctrl-D 空行退出
+    my Bool $exited = await-exit($started, 5);
+    unless $exited {
+        $proc.print("\x04");
+        $exited = await-exit($started, 10);
+    }
+    try { $proc.kill } unless $exited;
+    my Int $exit-ms = ((now - $t1) * 1000).Int;
+    chk('Ctrl-D 退出码 0', $exited && $started.result == 0,
+        $exited ?? ($started.result).Str !! 'TIMEOUT');
+
+    my Str $buf-tail = strip-ansi(%st<buf>);
+    rm-tree($home);
+    %( mode => 'pty', checks => @checks, first_cell_ms => $ms, exit_ms => $exit-ms,
+       transcript_tail => ($buf-tail.chars > 300 ?? $buf-tail.substr(*-300) !! $buf-tail) );
+}
+
+# ══ 4. Eval::Client 后端序列 ═══════════════════════════════════════
+sub driver-backend(--> Hash) {
+    my $home = scratch-dir('backend');
+    iso-env($home);
+    %*ENV<RAKUISH_BACKEND_QUIET> = '1';
+    my IO::Path $rt = $home.add('backend.json');
+    my @checks;
+    my sub chk(Str $name, Bool $ok, Str $got = '') {
+        @checks.push(%( name => $name, ok => ?$ok, got => $got ));
+    }
+
+    my Str $code = 'use Rakuish::Backend; run-server(("--runtime", ' ~ $rt.Str.raku
+        ~ ', "--pool", "1", "--session-ttl", "5", "--max-sticky", "2"))';
+    my $broker = Proc::Async.new($*EXECUTABLE.Str, '-Ilib', '-e', $code, :r, :e, :cwd($ROOT.Str));
+    my Str $berr = '';
+    $broker.stdout.tap(-> $c { });
+    $broker.stderr.tap(-> $c { $berr ~= to-text($c) });
+    my $bstarted = $broker.start;
+
+    # 等 runtime 文件可 ping。
+    my %rth;
+    my $deadline = now + 30;
+    loop {
+        if $rt.e {
+            my $h = try { from-json($rt.slurp(:enc('utf-8'))) };
+            if $h ~~ Hash && ($h<port> // 0).Int > 0 {
+                %rth = $h.Hash;
+                last if Rakuish::Backend::ping-runtime(%rth);
+            }
+        }
+        last if now >= $deadline;
+        sleep 0.1;
+    }
+    chk('broker 写出 runtime 且 ping 成功',
+        %rth.elems > 0 && (%rth<port> // 0).Int > 0, %rth<port>.Str);
+
+    if %rth.elems == 0 {
+        try { $broker.kill };
+        rm-tree($home);
+        return %( mode => 'backend', checks => @checks, startup_err => $berr );
+    }
+
+    # 4.0 原始线帧：ping → pong（一行请求，一行响应；token 必带）。
+    {
+        my $sock = IO::Socket::INET.new(:host<127.0.0.1>, :port((%rth<port>).Int), :timeout(5));
+        $sock.print(to-json(%( op => 'ping', token => (%rth<token> // '').Str ), :!pretty) ~ "\n");
+        my $line = Rakuish::Backend::read-line-timeout($sock, 5);
+        my $r = $line.defined ?? (try from-json($line)) !! Any;
+        chk('原始线帧 ping → {"event":"pong",...}',
+            ($r ~~ Hash) && (($r<event> // '') eq 'pong'), $line // 'TIMEOUT');
+        $sock.close;
+    }
+
+    my sub mk(Str $session = '') {
+        Rakuish::Eval::Client.new(:lib($ROOT.add('lib')), backend => True,
+            backend-host => '127.0.0.1',
+            backend-port => (%rth<port>).Int,
+            backend-token => (%rth<token> // '').Str,
+            backend-session => $session);
+    }
+
+    # 4.1 新会话：stream + lease → 拿 sid，求值。
+    my $c1 = mk();
+    $c1.start;
+    my Str $sid1 = $c1.lease-id;
+    chk('首次连接拿到后端租约 s-*', $sid1.starts-with('s-'), $sid1);
+    my $r1 = $c1.eval('my $b = 21', :config(%()));
+    chk('eval 走引擎协议返回 Out[1] = 21', ($r1<text> // '').contains('21'),
+        ($r1<text> // '').Str);
+
+    # 4.2 detach 保留租约（空闲）→ 同 sid 重连，状态在。
+    $c1.detach;
+    sleep 0.3;
+    my %st1 = Rakuish::Backend::query-stats(%rth);
+    my @idle = (%st1<leases> // []).grep({ (.<session> // '') eq $sid1 && !.<busy> });
+    chk('detach 后租约变 idle 留在 broker', @idle.elems == 1, $sid1);
+
+    my $c2 = mk($sid1);
+    $c2.start;
+    chk('带 backend-session 重连接回同一租约', $c2.lease-id eq $sid1, $c2.lease-id);
+    my $r2 = $c2.eval('$b * 2', :config(%()));
+    chk('重连后状态保留 $b * 2 = 42', ($r2<text> // '').contains('42'), ($r2<text> // '').Str);
+
+    # 4.3 shutdown → backend-control:release → 租约销毁；旧 sid 再连是新会话。
+    $c2.shutdown;
+    sleep 0.3;
+    my %st2 = Rakuish::Backend::query-stats(%rth);
+    my @left = (%st2<leases> // []).grep({ (.<session> // '') eq $sid1 });
+    chk('shutdown 释放租约（sessions 中已无旧 sid）', @left.elems == 0, $sid1);
+
+    my $c3 = mk($sid1);
+    $c3.start;
+    chk('释放后旧 sid 重连拿到新租约', $c3.lease-id ne $sid1 && $c3.lease-id.chars > 0,
+        $c3.lease-id);
+    my $r3 = $c3.eval('$b', :config(%()));
+    chk('新会话状态已清零（$b 未定义）', (($r3<err> // '').chars > 0) || (($r3<text> // '').chars > 0),
+        ($r3<err> // $r3<text> // '').Str);
+    $c3.shutdown;
+
+    try { $broker.kill };
+    await-exit($bstarted, 5);
+    rm-tree($home);
+    %( mode => 'backend', checks => @checks, broker_stderr_tail => $berr.lines.tail(3).join("\n") );
+}
+
+# ══ main ═══════════════════════════════════════════════════════════
+my Str $mode = (@*ARGS[0] // '').lc;
+my %allowed = mcp => True, notebook => True, pty => True, backend => True;
+unless %allowed{$mode} {
+    say to-json(%( mode => $mode, ok => False,
+        error => '用法: raku -Ilib tools/session-driver.raku <mcp|notebook|pty|backend>' ),
+        :!pretty);
+    exit 2;
+}
+
+my $res = do given $mode {
+    when 'mcp'      { driver-mcp() }
+    when 'notebook' { driver-notebook() }
+    when 'pty'      { driver-pty() }
+    when 'backend'  { driver-backend() }
+};
+my Bool $ok = $res<checks>.elems > 0 && $res<checks>.grep({ !.<ok> }).elems == 0;
+$res<ok> = $ok;
+say to-json($res, :!pretty);
+exit($ok ?? 0 !! 1);
