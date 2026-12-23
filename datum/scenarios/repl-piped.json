@@ -1,0 +1,28 @@
+{
+  "schema": "datum/scenario",
+  "schema_version": 1,
+  "id": "repl-piped",
+  "title": "管道 stdin 的 REPL：批量输入到 EOF，Out 绑定与跨格变量",
+  "kind": "session",
+  "argv": ["${raku}", "-Ilib", "bin/rakuish"],
+  "timeout_s": 90,
+  "session": {
+    "driver": "stdin",
+    "timeout_s": 60,
+    "steps": [
+      { "do": "send", "text": "1 + 1" },
+      { "do": "send", "text": "say 6 * 7" },
+      { "do": "send", "text": "my $x = 5" },
+      { "do": "send", "text": "say $x * 9" },
+      { "do": "close_stdin" },
+      { "do": "wait_exit", "code": 0, "timeout_s": 30 }
+    ],
+    "assertions": [
+      { "type": "exit_code", "equals": 0 },
+      { "type": "transcript_contains", "value": "Out[1] = 2" },
+      { "type": "transcript_contains", "value": "Out[3] = 5" },
+      { "type": "transcript_contains", "value": "45" },
+      { "type": "transcript_not_contains", "value": "错误" }
+    ]
+  }
+}

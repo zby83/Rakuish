@@ -1,0 +1,14 @@
+{
+  "schema": "datum/scenario",
+  "schema_version": 1,
+  "id": "cli-eval-say",
+  "title": "rakuish -e 求值并输出 say 结果",
+  "kind": "command",
+  "argv": ["${raku}", "-Ilib", "bin/rakuish", "-e", "say 6 * 7"],
+  "timeout_s": 60,
+  "assertions": {
+    "exit": 0,
+    "stdout_contains": ["42"],
+    "stderr_not_contains": "Error"
+  }
+}

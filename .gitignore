@@ -34,6 +34,9 @@ t/tmp-userconfig-*/
 # chart 命令的默认输出目录（1.7.0 起），属于运行残留
 .rakuish-charts/
 
+# Datum 测试套件的运行输出（datum run 产物，不入库）
+datum-runs/
+
 # 数据 / chart 命令的通用输出目录，属于运行残留（1.25.2）
 output/
 

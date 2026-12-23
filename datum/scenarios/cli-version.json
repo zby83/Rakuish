@@ -1,0 +1,14 @@
+{
+  "schema": "datum/scenario",
+  "schema_version": 1,
+  "id": "cli-version",
+  "title": "rakuish --version 输出版本号",
+  "kind": "command",
+  "argv": ["${raku}", "-Ilib", "bin/rakuish", "--version"],
+  "timeout_s": 60,
+  "assertions": {
+    "exit": 0,
+    "stdout_contains": ["rakuish 1."],
+    "stderr_not_contains": "Error"
+  }
+}

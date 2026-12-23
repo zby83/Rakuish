@@ -1,0 +1,27 @@
+{
+  "schema": "datum/scenario",
+  "schema_version": 1,
+  "id": "notebook-session",
+  "title": "rakuish-notebook 行协议：两格执行、跨格变量、优雅 shutdown",
+  "kind": "session",
+  "argv": ["${raku}", "-Ilib", "bin/rakuish-notebook"],
+  "timeout_s": 120,
+  "session": {
+    "driver": "notebook",
+    "timeout_s": 90,
+    "steps": [
+      { "do": "nb", "request": { "op": "execute", "code": "my $x = 21; $x * 2" } },
+      { "do": "nb", "request": { "op": "execute", "code": "$x + 1" } },
+      { "do": "nb_shutdown" }
+    ],
+    "assertions": [
+      { "type": "exit_code", "equals": 0 },
+      { "type": "frames_count", "equals": 10 },
+      { "type": "frame_field", "index": 0, "path": "event", "equals": "ready" },
+      { "type": "frame_field", "index": 3, "path": "display.content", "equals": "42" },
+      { "type": "frame_field", "index": 7, "path": "display.content", "equals": "22" },
+      { "type": "transcript_contains", "value": "my $x = 21" },
+      { "type": "transcript_not_contains", "value": "\"ok\":false" }
+    ]
+  }
+}

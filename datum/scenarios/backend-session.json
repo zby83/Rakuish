@@ -1,0 +1,47 @@
+{
+  "schema": "datum/scenario",
+  "schema_version": 1,
+  "id": "backend-session",
+  "title": "Rakuish 后端引擎池：Eval::Client 租约/粘性/重连（driver=backend）",
+  "kind": "session",
+  "argv": ["${raku}", "-I", "${project_root}/lib", "datum/fixtures/backend-client.raku"],
+  "timeout_s": 240,
+  "session": {
+    "driver": "backend",
+    "timeout_s": 180,
+    "env": {
+      "RAKUISH_LIB": "${project_root}/lib",
+      "SESSION_BACKEND_HOME": "${workspace}/backend"
+    },
+    "steps": [
+      { "do": "send_json", "frame": { "cmd": "start" } },
+      { "do": "wait_json", "match": { "cmd": "start", "ok": true } },
+      { "do": "send_json", "frame": { "cmd": "connect" } },
+      { "do": "wait_json", "match": { "cmd": "connect", "ok": true } },
+      { "do": "send_json", "frame": { "cmd": "eval", "code": "my $b = 21" } },
+      { "do": "wait_json", "match": { "cmd": "eval", "ok": true, "text": "Out[1] = 21" } },
+      { "do": "send_json", "frame": { "cmd": "eval", "code": "$b * 2" } },
+      { "do": "wait_json", "match": { "cmd": "eval", "ok": true, "text": "Out[2] = 42" } },
+      { "do": "send_json", "frame": { "cmd": "detach" } },
+      { "do": "wait_json", "match": { "cmd": "detach", "ok": true } },
+      { "do": "send_json", "frame": { "cmd": "stats" } },
+      { "do": "wait_json", "match": { "cmd": "stats", "ok": true } },
+      { "do": "send_json", "frame": { "cmd": "reconnect" } },
+      { "do": "wait_json", "match": { "cmd": "reconnect", "ok": true, "same": true } },
+      { "do": "send_json", "frame": { "cmd": "eval", "code": "$b * 2" } },
+      { "do": "wait_json", "match": { "cmd": "eval", "ok": true, "text": "Out[3] = 42" } },
+      { "do": "send_json", "frame": { "cmd": "shutdown" } },
+      { "do": "wait_json", "match": { "cmd": "shutdown", "ok": true } },
+      { "do": "send_json", "frame": { "cmd": "stop" } },
+      { "do": "wait_json", "match": { "cmd": "stop", "ok": true } },
+      { "do": "wait_exit", "code": 0, "timeout_s": 30 }
+    ],
+    "assertions": [
+      { "type": "exit_code", "equals": 0 },
+      { "type": "transcript_contains", "value": "Out[1] = 21" },
+      { "type": "transcript_contains", "value": "Out[2] = 42" },
+      { "type": "transcript_contains", "value": "\"same\":true" },
+      { "type": "transcript_contains", "value": "Out[3] = 42" }
+    ]
+  }
+}

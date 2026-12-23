@@ -1,0 +1,27 @@
+{
+  "schema": "datum/scenario",
+  "schema_version": 1,
+  "id": "repl-pty",
+  "title": "PTY 交互 REPL：提示符就绪、Out 绑定、等提示符回来再 exit",
+  "kind": "session",
+  "argv": ["${raku}", "-Ilib", "bin/rakuish"],
+  "timeout_s": 180,
+  "session": {
+    "driver": "pty",
+    "timeout_s": 150,
+    "steps": [
+      { "do": "pty_ready", "timeout_s": 90 },
+      { "do": "send", "text": "my $x = 21; say $x * 2" },
+      { "do": "wait", "contains": "42", "timeout_s": 45 },
+      { "do": "wait", "contains": "[1]  ", "timeout_s": 20 },
+      { "do": "send", "text": "exit" },
+      { "do": "wait_exit", "code": 0, "timeout_s": 30 }
+    ],
+    "assertions": [
+      { "type": "exit_code", "equals": 0 },
+      { "type": "transcript_contains", "value": "Out[1] = True" },
+      { "type": "transcript_contains", "value": "42" },
+      { "type": "transcript_not_contains", "value": "错误" }
+    ]
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "schema": "datum/scenario",
+  "schema_version": 1,
+  "id": "cli-die",
+  "title": "rakuish -e 里 die 返回退出码 1 并打印错误",
+  "kind": "command",
+  "argv": ["${raku}", "-Ilib", "bin/rakuish", "-e", "die 'datum-boom'"],
+  "timeout_s": 60,
+  "assertions": {
+    "exit": 1,
+    "stdout_contains": ["错误", "datum-boom"],
+    "stdout_not_contains": ["Out[1]"]
+  }
+}

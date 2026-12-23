@@ -1,0 +1,98 @@
+{
+  "schema": "datum/suite",
+  "schema_version": 1,
+  "project": {
+    "name": "rakuish",
+    "root": ".."
+  },
+  "tools": {
+    "raku": "auto",
+    "rakuish": ["raku", "-Ilib", "bin/rakuish"]
+  },
+  "scenarios": [
+    "scenarios/cli-version.json",
+    "scenarios/cli-help.json",
+    "scenarios/cli-eval-say.json",
+    "scenarios/cli-eval-binding.json",
+    "scenarios/cli-run-script.json",
+    "scenarios/cli-die.json",
+    "scenarios/cli-unknown-flag.json",
+    "scenarios/repl-piped.json",
+    "scenarios/notebook-session.json",
+    "scenarios/mcp-session.json",
+    "scenarios/backend-session.json"
+  ],
+  "environments": [
+    {
+      "id": "isolated",
+      "vars": {
+        "HOME": "${workspace}",
+        "USERPROFILE": "${workspace}",
+        "RAKUISH_NO_RC": "1",
+        "RAKUISH_NO_SNAPSHOT": "1",
+        "RAKUISH_NO_AUDIT": "1",
+        "RAKUISH_CONFIG": "${workspace}/.rakuish/config.json",
+        "NO_COLOR": "1"
+      },
+      "rakuish": {
+        "mode": "local"
+      }
+    },
+    {
+      "id": "backend-pool",
+      "vars": {
+        "HOME": "${workspace}",
+        "USERPROFILE": "${workspace}",
+        "RAKUISH_NO_RC": "1",
+        "RAKUISH_NO_SNAPSHOT": "1",
+        "RAKUISH_NO_AUDIT": "1",
+        "RAKUISH_CONFIG": "${workspace}/.rakuish/config.json",
+        "NO_COLOR": "1"
+      },
+      "rakuish": {
+        "mode": "backend-pool",
+        "pool": 2,
+        "session_ttl": 60,
+        "ops": [
+          { "op": "version" },
+          { "op": "backend-runtime" },
+          { "op": "backend-stats" }
+        ]
+      }
+    }
+  ],
+  "observe": {
+    "rakuish": {
+      "ops": [
+        { "op": "version" }
+      ]
+    }
+  },
+  "matrix": {
+    "include": [
+      {
+        "scenario": [
+          "cli-version",
+          "cli-help",
+          "cli-eval-say",
+          "cli-eval-binding",
+          "cli-run-script",
+          "cli-die",
+          "cli-unknown-flag",
+          "repl-piped",
+          "notebook-session",
+          "mcp-session",
+          "backend-session"
+        ],
+        "env": "isolated"
+      },
+      {
+        "scenario": ["cli-eval-say", "cli-eval-binding"],
+        "env": "backend-pool"
+      }
+    ]
+  },
+  "parallel": {
+    "jobs": 1
+  }
+}

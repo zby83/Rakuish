@@ -1,0 +1,14 @@
+{
+  "schema": "datum/scenario",
+  "schema_version": 1,
+  "id": "cli-help",
+  "title": "rakuish --help 打印用法手册",
+  "kind": "command",
+  "argv": ["${raku}", "-Ilib", "bin/rakuish", "--help"],
+  "timeout_s": 60,
+  "assertions": {
+    "exit": 0,
+    "stdout_contains": ["用法", "--version", "--backend"],
+    "stderr_not_contains": "Error"
+  }
+}

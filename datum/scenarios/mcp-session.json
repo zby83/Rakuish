@@ -1,0 +1,32 @@
+{
+  "schema": "datum/scenario",
+  "schema_version": 1,
+  "id": "mcp-session",
+  "title": "rakuish mcp JSON-RPC：initialize、tools/list、两次 tools/call 会话持久",
+  "kind": "session",
+  "argv": ["${raku}", "-Ilib", "bin/rakuish", "mcp"],
+  "timeout_s": 120,
+  "session": {
+    "driver": "mcp",
+    "timeout_s": 90,
+    "steps": [
+      { "do": "mcp", "method": "initialize" },
+      { "do": "mcp", "method": "notifications/initialized" },
+      { "do": "mcp", "method": "tools/list" },
+      { "do": "mcp", "method": "tools/call", "params": { "name": "eval", "arguments": { "code": "my $x = 21; $x * 2" } } },
+      { "do": "mcp", "method": "tools/call", "params": { "name": "eval", "arguments": { "code": "$x + 1" } } },
+      { "do": "shutdown", "timeout_s": 20 }
+    ],
+    "assertions": [
+      { "type": "exit_code", "equals": 0 },
+      { "type": "frames_count", "equals": 4 },
+      { "type": "frame_field", "index": 0, "path": "result.serverInfo.name", "equals": "rakuish" },
+      { "type": "frame_field", "index": 0, "path": "result.protocolVersion", "equals": "2025-06-18" },
+      { "type": "frame_field", "index": 1, "path": "result.tools.0.name", "equals": "eval" },
+      { "type": "frame_field", "index": 2, "path": "result.content.0.text", "equals": "42" },
+      { "type": "frame_field", "index": 2, "path": "result.isError", "equals": false },
+      { "type": "frame_field", "index": 3, "path": "result.content.0.text", "equals": "22" },
+      { "type": "transcript_not_contains", "value": "\"error\"" }
+    ]
+  }
+}

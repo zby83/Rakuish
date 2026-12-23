@@ -1,0 +1,14 @@
+{
+  "schema": "datum/scenario",
+  "schema_version": 1,
+  "id": "cli-run-script",
+  "title": "rakuish run 执行脚本并把参数交给 @*ARGS",
+  "kind": "command",
+  "argv": ["${raku}", "-Ilib", "bin/rakuish", "run", "datum/fixtures/greet.raku", "datum"],
+  "timeout_s": 90,
+  "assertions": {
+    "exit": 0,
+    "stdout_contains": ["hello, datum", "answer=42"],
+    "stderr_not_contains": "Error"
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "schema": "datum/scenario",
+  "schema_version": 1,
+  "id": "cli-eval-binding",
+  "title": "rakuish -e 把值绑定到 Out[1] 并附带启动分阶段剖析",
+  "kind": "command",
+  "argv": ["${raku}", "-Ilib", "bin/rakuish", "-e", "1 + 1"],
+  "timeout_s": 60,
+  "observe": {
+    "rakuish": {
+      "ops": [
+        { "op": "version" },
+        { "op": "startup", "args": ["-e", "1+1"] }
+      ]
+    }
+  },
+  "assertions": {
+    "exit": 0,
+    "stdout_contains": ["Out[1] = 2"],
+    "stderr_not_contains": "Error"
+  }
+}

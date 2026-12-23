@@ -1,0 +1,14 @@
+{
+  "schema": "datum/scenario",
+  "schema_version": 1,
+  "id": "cli-unknown-flag",
+  "title": "未知选项走用法错误：退出码 2 + stderr 提示",
+  "kind": "command",
+  "argv": ["${raku}", "-Ilib", "bin/rakuish", "--datum-no-such-flag"],
+  "timeout_s": 60,
+  "assertions": {
+    "exit": 2,
+    "stderr_contains": ["未知选项", "--datum-no-such-flag"],
+    "stdout_not_contains": ["用法"]
+  }
+}
