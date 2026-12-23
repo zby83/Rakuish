@@ -6,22 +6,26 @@ notebook 行协议、MCP JSON-RPC、后端引擎池（租约/粘性/重连）。
 ## 运行
 
 ```sh
-# 在 rakuish 仓库根目录（本文件位于 datum/ 下）：
+# 先 cd 到 rakuish 仓库根目录（本文件位于 datum/ 下）：
+cd C:/Users/Administrator/rakuish
 
 # 校验配置
-raku -IC:/Users/Administrator/Datum/lib C:/Users/Administrator/Datum/bin/datum validate datum/datum.json
+datum validate datum/datum.json
 
 # 全量运行（默认矩阵：11 场景 × isolated + 2 场景 × backend-pool = 13 cells）
-raku -IC:/Users/Administrator/Datum/lib C:/Users/Administrator/Datum/bin/datum run datum/datum.json
+datum run datum/datum.json
 
 # 只跑一类
-raku -IC:/Users/Administrator/Datum/lib C:/Users/Administrator/Datum/bin/datum run datum/datum.json --scenario='notebook-*'
+datum run datum/datum.json --scenario='notebook-*'
 
 # 输出目录可指定；报告在 <out>/report.json / report.md
-raku -IC:/Users/Administrator/Datum/lib C:/Users/Administrator/Datum/bin/datum run datum/datum.json --out=datum-runs/latest
+datum run datum/datum.json --out=datum-runs/latest
 ```
 
-> 若已 `zef install Datum`，可直接用 `datum validate datum/datum.json` 等，省掉 `-I`。
+> 需要 Datum 0.12+（session 驱动 D6 自 0.12.0 起）。本机已用
+> `raku-pm install C:/Users/Administrator/Datum` 装 0.12.2 进 PATH；
+> 旧版 0.10.0 会报 `scenario …… kind 非法: session`，先 `datum --version` 确认。
+> 未装进 PATH 时用源码树：`raku -IC:/Users/Administrator/Datum/lib C:/Users/Administrator/Datum/bin/datum run datum/datum.json`。
 
 ## 覆盖矩阵
 
@@ -60,7 +64,7 @@ backend-stats 三件套）；CLI 场景在该环境下验证引擎池可用。
 默认纳入会把套件变得 flaky。需要交互 REPL 覆盖时可手动：
 
 ```sh
-raku -IC:/Users/Administrator/Datum/lib C:/Users/Administrator/Datum/bin/datum run datum/datum.json --scenario='repl-pty' --out=datum-runs/pty
+datum run datum/datum.json --scenario='repl-pty' --out=datum-runs/pty
 ```
 
 若未来 Datum 支持 `retries` 或重复 Ctrl-D 收尾，可把它移回默认矩阵。
