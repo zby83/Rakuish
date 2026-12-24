@@ -19,6 +19,35 @@ use Rakuish::Backend;
 
 my IO::Path $ROOT = $?FILE.IO.parent(2).resolve;
 
+# 冷启动预算（秒）：首次跑时 lib 的预编译缓存可能是空的，`rakuish mcp` /
+# `rakuish-notebook` / 后端 broker 各自都是一条新 raku 进程，要先编译 Rakuish
+# 的全部模块。Windows 冷 .precomp 实测 initialize 就 38s（热缓存 1s）——
+# 旧值 30s 会把「慢」当成「挂」。
+my constant BOOT = 180;
+
+# 收到响应但 id 不匹配时暂存，便于失败时打印（而不是让链悄悄错位）。
+# 错位的危害：一条超时的响应仍留在队列里，下一次读把它当成本次响应，
+# 之后每条断言都拿到上一条的结果 —— 一次超时炸掉整段 check。
+# 兜底：stdout 已按 id 匹配取用，%st<stale> 只在超时时作为 got 文本出现。
+sub next-json(%st, Str $id, Real $secs = 30) {
+    my $deadline = now + $secs;
+    loop {
+        my $l = %st<lines>.shift;
+        if $l.defined {
+            my $o = try from-json($l);
+            if $o ~~ Hash && (($o<id> // Any).defined && ($o<id>.Str eq $id)) {
+                return %( line => $l, json => $o );
+            }
+            %st<stale>.push($l);
+            next;
+        }
+        last if now >= $deadline;
+        sleep 0.02;
+    }
+    %( line => Nil, json => Nil,
+       stale => (%st<stale>.elems ?? %st<stale>[0].substr(0, 160) !! '') );
+}
+
 # 递归删目录（临时隔离 HOME）。
 sub rm-tree(IO::Path $p) {
     return unless $p.e;
@@ -63,7 +92,7 @@ sub j($v --> Str) { to-json($v, :!pretty) }
 
 # 逐行收集子进程 stdout/stderr 的进度对象。
 sub spawn-lines(@cmd, IO::Path $cwd) {
-    my %st = ( lines => [], done => False, exit => Nil, err => '' );
+    my %st = ( lines => [], stale => [], done => False, exit => Nil, err => '' );
     my $proc = Proc::Async.new(|@cmd, :r, :w, :e, :cwd($cwd.Str));
     $proc.stdout.lines.tap({ %st<lines>.push($_) }, done => { %st<done> = True });
     $proc.stderr.tap(-> $c { %st<err> ~= to-text($c) });
@@ -149,17 +178,20 @@ sub driver-mcp(--> Hash) {
         @checks.push(%( name => $name, ok => ?$ok, got => $got ));
     }
     my $send = -> Str $s { $h<proc>.print($s ~ "\n") };
+    # 按 id 取响应（id 从发出去的 JSON 里现取，调用点不用多传参数）。
     my $call = -> Str $json, Str $what, Real $secs = 30 {
+        my Str $want = ((try from-json($json))<id> // Any).Str;
         $send($json);
-        my $line = next-line($h<st>, $secs);
-        my $r = $line.defined ?? (try from-json($line)) !! Any;
-        chk($what ~ ' 单行 JSON 响应', $r ~~ Hash, $line // 'TIMEOUT');
+        my %ln = next-json($h<st>, $want, $secs);
+        my $r = %ln<json>;
+        chk($what ~ ' 单行 JSON 响应', %ln<line>.defined,
+            %ln<line> // ('TIMEOUT' ~ (%ln<stale> ?? "（收到了 id 不匹配的帧: %ln<stale>）" !! '')));
         $r ~~ Hash ?? $r !! %();
     };
 
     my $init = $call(j(%(jsonrpc => '2.0', id => 1, method => 'initialize',
         params => %(protocolVersion => '2025-06-18', capabilities => %(),
-                    clientInfo => %(name => 'session-driver', version => '1')))), 'initialize');
+                    clientInfo => %(name => 'session-driver', version => '1')))), 'initialize', BOOT);
     chk('initialize.protocolVersion', (($init<result><protocolVersion> // '').Str) eq '2025-06-18',
         ($init<result><protocolVersion> // '').Str);
     chk('initialize.serverInfo.name = rakuish',
@@ -225,7 +257,7 @@ sub driver-notebook(--> Hash) {
         $r ~~ Hash ?? $r !! %();
     };
 
-    my $ready = $recv('ready');
+    my $ready = $recv('ready', BOOT);
     chk('首帧 event:ready', (($ready<event> // '') eq 'ready') && ($ready<language> // '') eq 'raku'
         && ($ready<engine_pid> // 0).Int > 0 && ($ready<pid> // 0).Int > 0,
         $ready.keys.sort.join(','));
@@ -375,17 +407,19 @@ sub driver-pty(--> Hash) {
 
     # 就绪判据：plain 样式 prompt 的可见部分以 `> ` 结尾；行编辑器会擦掉
     # 尾随空格再做光标定位，所以剥离控制序列后可能是 `>` 或 `> `。
-    my $p0 = $wait-re(/'  >' \s* $/, 30);
+    my $p0 = $wait-re(/'  >' \s* $/, BOOT);
     chk('PTY 启动后出现就绪 prompt', $p0.defined,
         $p0.defined ?? $p0.lines.tail.Str !! 'TIMEOUT');
     chk('banner 关闭（无 ASCII art）', $p0.defined && !$p0.contains('____'), '');
 
     my $t0 = now;
     $proc.print("1+1\r");                      # PTY Enter 必须发 CR，不是 LF
-    my $p1 = $wait-re(/'Out[1] = 2'/, 30);
+    my $p1 = $wait-re(/'Out[1] = 2'/, BOOT);
     my Int $ms = ((now - $t0) * 1000).Int;
     chk('首格 Out[1] = 2', $p1.defined, $p1.defined ?? 'ok' !! 'TIMEOUT');
-    chk('首格耗时 < 25000ms', $ms < 25000, $ms.Str);
+    # 首格要起一个引擎子进程（同样是冷 .precomp 时最慢的一步），慢机器上
+    # 25s 会误判；这里只保证「不是挂死」级别，性能回归由 CI/基准另测。
+    chk('首格耗时 < 60000ms', $ms < 60000, $ms.Str);
 
     my $p2 = $p1.defined ?? $wait-re(/'[1]' .* '  >' \s* $/, 15) !! Nil;
     chk('首格后 prompt 带 [1]', $p2.defined, $p2.defined ?? $p2.lines.tail.Str !! 'TIMEOUT');
@@ -423,16 +457,16 @@ sub driver-backend(--> Hash) {
     }
 
     my Str $code = 'use Rakuish::Backend; run-server(("--runtime", ' ~ $rt.Str.raku
-        ~ ', "--pool", "1", "--session-ttl", "5", "--max-sticky", "2"))';
+        ~ ', "--pool", "1", "--session-ttl", "60", "--max-sticky", "2"))';
     my $broker = Proc::Async.new($*EXECUTABLE.Str, '-Ilib', '-e', $code, :r, :e, :cwd($ROOT.Str));
     my Str $berr = '';
     $broker.stdout.tap(-> $c { });
     $broker.stderr.tap(-> $c { $berr ~= to-text($c) });
     my $bstarted = $broker.start;
 
-    # 等 runtime 文件可 ping。
+    # 等 runtime 文件可 ping。broker 也是一条新 raku 进程（冷 .precomp 最慢），给 BOOT。
     my %rth;
-    my $deadline = now + 30;
+    my $deadline = now + BOOT;
     loop {
         if $rt.e {
             my $h = try { from-json($rt.slurp(:enc('utf-8'))) };

@@ -24,7 +24,12 @@ sub run-driver(Str $mode, %extra = {}) {
     my $p = run($*EXECUTABLE, '-I', $root.add('lib').Str,
                 $root.add('tools/session-driver.raku').Str, $mode,
                 :out($fho), :err($fhe), :env(%env));
-    my Int $rc = $p.exitcode;
+    # 驱动本身没有总超时：它挂死时这里会无限阻塞，raku-pm / CI 只看得到
+    # 一条挂着的用例（前台只剩输出第一行）。给它一个总预算，超时杀掉并
+    # 记成可诊断的失败（rc=999）。
+    my $done = start { $p.exitcode };
+    await Promise.anyof($done, Promise.in(900));
+    my Int $rc = $done.so ?? $done.result.Int !! do { try { $p.kill }; 999 };
     $fho.close; $fhe.close;
     my Str $out = $o.e ?? $o.slurp(:enc('utf-8')) !! '';
     my Str $err = $e.e ?? $e.slurp(:enc('utf-8')) !! '';

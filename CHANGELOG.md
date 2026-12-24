@@ -1,5 +1,28 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.38.4 — 2026-12-24
+
+### 修复
+
+- **`t/133` 会话驱动契约测试在冷预编译机器上误挂**：`tools/session-driver.raku` 的
+  30s 超时低于冷 `.precomp` 的启动耗时（Windows 实测 `rakuish mcp` 的 `initialize`
+  冷启动 38.3s / 热缓存 1s），且一条超时的响应仍留在读取队列里，下一次 `next-line`
+  把它当成本次响应 —— 一次超时让后续每条 check 都拿到上一条的结果，整套 133 连锁失败。
+  - MCP 模式改为**按 JSON-RPC `id` 取响应**（`next-json`），id 不匹配的帧进 `stale`
+    并在超时时打出首帧，不再错位；
+  - 冷启动预算 `BOOT = 180s`：mcp initialize、notebook 首帧 `ready`、PTY 就绪 prompt、
+    后端 broker 写 runtime 四处等待都从 30s 提到 `BOOT`；
+  - PTY 首格性能断言 `25s` → `60s`（首格要起引擎子进程，冷预编译时最慢）；
+  - 后端驱动 `--session-ttl` 5s → 60s（慢机器上租约会在 detach→重连之间过期）；
+  - `t/133` 的 `run-driver` 加 900s 总预算（原来 `$p.exitcode` 无限阻塞，挂死时前台
+    只剩输出第一行，看不出是哪个模式）。
+- 验证：热缓存 `t/133` 30/30 绿（2m16s）；捏造冷 `.precomp` 后 `session-driver.raku mcp`
+  由失败转为 66s 全绿（rc=0，`ok:true`）。
+
+### 版本
+
+- 补丁版本号升至 `1.38.4`（META6 / CLI / Entry / Notebook / MCP / bin / README / MANUAL / SPEC / HANDOFF / ADR-INDEX 同步）。
+
 ## 1.38.3 — 2026-12-24
 
 ### 修复
