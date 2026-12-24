@@ -18,7 +18,7 @@ sub entry-version(Str $fallback --> Str) {
     $fallback;
 }
 
-our sub main(@args, Str :$fallback-version = '1.38.4' --> Any) is export {
+our sub main(@args, Str :$fallback-version = '1.38.5' --> Any) is export {
     # `--version` 只读 META6.json，不必加载 CLI（0.106.1：1.2s → ~0.3s）。
     if @args.elems && (@args[0] eq '--version' || @args[0] eq '-V') {
         say 'rakuish ' ~ entry-version($fallback-version);

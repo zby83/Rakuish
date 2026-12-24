@@ -1,5 +1,25 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.38.5 — 2026-12-24
+
+### 修复
+
+- **`t/133` 契约测试按模式拆成四个文件，不再顶单文件 300s 看门狗**：原
+  `t/133-session-driver-contract.t` 四模式 + R2 串在一个文件里，本机热缓存
+  `mcp 21s + notebook 34s + pty 30s + backend 22s + R2 21s ≈ 136s`；raku-pm 的单文件
+  测试超时默认 300s（`Tester.rakumod` / `RAKUPM_TEST_TIMEOUT`），慢机器或冷
+  `.precomp` 下会被 kill —— 前台只剩已刷出的第一行 `ok 1 - mcp：驱动退出码 0`，
+  看上去像 mcp 断言失败，实际是整份用例超时被杀。
+  - 新文件：`t/133-driver-mcp.t`（10 断言，含 R2 边界）/ `t/133-driver-notebook.t`
+    （7）/ `t/133-driver-pty.t`（6）/ `t/133-driver-backend.t`（7），断言总数仍 30；
+  - 本机耗时：47s / 28s / 26s / 20s —— 每个文件对 300s 看门狗都有 ≥6 倍余量；
+  - 文档同步：`docs/SESSION-DRIVER-CONTRACT.md`、`docs/DEVELOPMENT.md`、
+    `docs/DATUM-D6-SMOKE.md`、`HANDOFF.md`。
+
+### 版本
+
+- 补丁版本号升至 `1.38.5`（META6 / CLI / Entry / Notebook / MCP / bin / README / MANUAL / SPEC / HANDOFF / ADR-INDEX 同步）。
+
 ## 1.38.4 — 2026-12-24
 
 ### 修复

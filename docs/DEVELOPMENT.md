@@ -221,7 +221,7 @@ bin/rakuish → Rakuish::CLI
 - 会话驱动契约（对 Datum D6 等外部驱动的**对外**线协议与启动行为：`rakuish mcp` /
   `rakuish-notebook` / PTY 首格 / `Eval::Client` 后端序列）见
   [`SESSION-DRIVER-CONTRACT.md`](SESSION-DRIVER-CONTRACT.md)；reference 驱动
-  `tools/session-driver.raku`，验收 `t/133-session-driver-contract.t`。
+  `tools/session-driver.raku`，验收 `t/133-driver-{mcp,notebook,pty,backend}.t`。
 
 ## 4. 求值内核
 

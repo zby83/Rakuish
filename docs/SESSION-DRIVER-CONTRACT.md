@@ -6,7 +6,7 @@
 - 参考驱动：`tools/session-driver.raku <mcp|notebook|pty|backend>`
   （stdout 只输出一行 JSON 汇总 `{mode, ok, checks:[{name, ok, got}], ...}`；
   全部检查通过 exit 0，否则 exit 1；临时目录在 `$*TMPDIR` 下并自清理）。
-- 契约验收：`t/133-session-driver-contract.t`（四模式端到端 + R2 边界）。
+- 契约验收：`t/133-driver-mcp.t t/133-driver-notebook.t t/133-driver-pty.t t/133-driver-backend.t`（四模式端到端 + R2 边界）。
 - 后端租约专项：`t/132-backend-lease.t`（TTL / max_sticky / release / busy 边界）。
 
 读者：Datum（D6 会话驱动）、AI-Integration、以及以后改这四条路径的人。
@@ -487,7 +487,7 @@ $c.shutdown;         # backend 模式发 {"backend-control":"release"}：杀 wor
 | 文件 | 作用 |
 |---|---|
 | `tools/session-driver.raku` | 四模式最小驱动参考（mcp / notebook / pty / backend），输出单行 JSON 汇总 |
-| `t/133-session-driver-contract.t` | 契约端到端验收（调用上面的驱动 + 抽查关键项 + R2 边界） |
+| `t/133-driver-mcp.t t/133-driver-notebook.t t/133-driver-pty.t t/133-driver-backend.t` | 契约端到端验收（调用上面的驱动 + 抽查关键项 + R2 边界） |
 | `t/132-backend-lease.t` | 租约 TTL、`max_sticky` 淘汰、release、busy、ttl=0/max_sticky=0 边界（52 断言） |
 | `t/120-mcp.t` | MCP 既有契约测试（本次未改） |
 | `t/65-notebook-frontend.t` | notebook 既有协议测试 |
@@ -501,7 +501,7 @@ $c.shutdown;         # backend 模式发 {"backend-control":"release"}：杀 wor
 本地验证命令（Windows git-bash，仓库根）：
 
 ```sh
-prove6 -Ilib t/132-backend-lease.t t/133-session-driver-contract.t
+prove6 -Ilib t/132-backend-lease.t t/133-driver-mcp.t t/133-driver-notebook.t t/133-driver-pty.t t/133-driver-backend.t
 # 或单独看驱动输出：
 raku -Ilib tools/session-driver.raku mcp
 raku -Ilib tools/session-driver.raku notebook

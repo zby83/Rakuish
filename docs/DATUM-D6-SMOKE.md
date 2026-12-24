@@ -17,7 +17,7 @@
 
 ```sh
 cd /c/Users/Administrator/Datum && raku -Ilib t/23-session-kind.t
-cd /c/Users/Administrator/rakuish && raku -Ilib t/133-session-driver-contract.t
+cd /c/Users/Administrator/rakuish && for f in mcp notebook pty backend; do raku -Ilib t/133-driver-$f.t; done
 ```
 
 两条都退出码 0 即通过。要直接看驱动输出，再跑 §2 的四模式。
@@ -26,7 +26,7 @@ cd /c/Users/Administrator/rakuish && raku -Ilib t/133-session-driver-contract.t
 
 ```sh
 cd /c/Users/Administrator/rakuish
-raku -Ilib t/133-session-driver-contract.t
+for f in mcp notebook pty backend; do raku -Ilib t/133-driver-$f.t; done
 for m in mcp notebook pty backend; do raku -Ilib tools/session-driver.raku "$m"; echo "EXIT=$?"; done
 ```
 
@@ -50,7 +50,7 @@ cd /c/Users/Administrator/Datum && raku -Ilib t/23-session-kind.t
 ### 2.2 Rakuish 契约验收（t/133）
 
 ```sh
-cd /c/Users/Administrator/rakuish && raku -Ilib t/133-session-driver-contract.t
+cd /c/Users/Administrator/rakuish && for f in mcp notebook pty backend; do raku -Ilib t/133-driver-$f.t; done
 ```
 
 实测：`1..30` 全 ok，**退出码 0**，耗时约 36 s。
@@ -114,7 +114,7 @@ raku -Ilib tools/session-driver.raku backend;  echo "EXIT=$?"
 
 ## 4. 清理与验收标准
 
-- 验收：`t/23-session-kind.t` 退出 0（80 断言）；`t/133-session-driver-contract.t` 退出 0（30 断言）；
+- 验收：`t/23-session-kind.t` 退出 0（80 断言）；`t/133-driver-{mcp,notebook,pty,backend}.t` 退出 0（30 断言）；
   四模式驱动各自退出 0 且汇总 JSON `ok:true`。
 - 两个测试与驱动均在 `$*TMPDIR` 下建临时目录并自清理；不读写用户 HOME；
   不装包、不 push、不打 tag。
