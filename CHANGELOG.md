@@ -1,5 +1,15 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.38.3 — 2026-12-24
+
+### 修复
+
+- **OptTable 扫描 WindowsApps 断链 symlink 别名桩不再刷屏**：`is-gui-exe` 第一行 `$f.s` 在断链 symlink（WindowsApps 的 7z.exe/bash.exe 等别名桩目标被更新后）抛 Failure，且 `try` 内 `return` 不消费 Failure，泄漏到 DESTROY 时裸报一屏 warning（`!! v` 后可见）。改为先走 `$f.e` 存在性检查，不读 size；新增 `t/124-opt-table-gui.t` 回归（断链 symlink / 0 字节 exe / 正常 exe 判非 GUI）。
+
+### 版本
+
+- 补丁版本号升至 `1.38.3`（META6 / CLI / Entry / Notebook / MCP / bin / README / MANUAL / SPEC / HANDOFF / ADR-INDEX 同步）。
+
 ## 1.38.2 — 2026-12-22
 
 ### 文档
