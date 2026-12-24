@@ -328,7 +328,10 @@ our sub is-gui-exe(IO::Path $f --> Bool) {
     my $fh;
     LEAVE { try { $fh.close // Nil } }
     my $r = try {
-        return False if $f.s == 0;   # 0 字节 = WindowsApps 别名桩；断链桩的 .s 抛 Failure 也会被 try 兜住
+        # 断链 symlink（WindowsApps 别名桩在目标被更新后会断链）的 .s / .e
+        # 抛 Failure，try 兜不住 return 前的求值（return 不消费 Failure）。
+        # 统一先走存在性检查，不实际读 size。
+        return False unless $f.e;
         $fh = $f.open(:r, :bin);
         my $magic = $fh.read(2).decode('latin1');
         return False unless $magic eq 'MZ';
