@@ -300,6 +300,21 @@ sub serve-engine(Bool :$pool = False --> Nil) is export {
         %( restored => %restored ),
     );
 
+    # 1.40.0 / ADR-0095：补全 / 错误标记这串模块在引擎启动时先 Load 一次。
+    # 以前它们是「第一次按 Tab / 敲第一键」才 require：预编译缓存冷时（新装、
+    # 升级后）要在按键上同步编译 Doc / DslComplete / Highlight …，实测一次
+    # 12 s 假死；缓存热时也要 120–160 ms。ready 帧已经发出（父进程立刻画
+    # 提示符），用户还在看 banner / 输入第一行 —— 这 ~150 ms（冷时更长）放在
+    # 这里最便宜：交互时不再有编译。`RAKUISH_NO_COMPLETE_PREWARM=1` 可关闭。
+    my sub prewarm-completion() {
+        return if (%*ENV<RAKUISH_NO_COMPLETE_PREWARM> // '').chars;
+        try { $session.completions('s', 1); }        # Complete / SqlComplete / DslComplete(→Doc) / OptTable
+        try { $session.completions('$x.', 3); }      # Methods
+        try { $session.error-marks('say (1'); }      # Highlight
+        try { Rakuish::REPL::Shell::path-executables-cached(); }  # PATH 名表：盘缓存命中即读，冷则后台铺
+    }
+    prewarm-completion();
+
     # 1.13.6：Duckula / libduckdb 的首次装载约 0.7 s（Windows 上 DLL 首次
     # 加载 + 杀软扫描可到十几秒）。不无条件预热 —— 那会让不用 SQL 的会话
     # 也背一份常驻内存。改为「某格刚产出一张 Table」时预热：用户的下一格

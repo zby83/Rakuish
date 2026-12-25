@@ -39,8 +39,14 @@ my constant OPT-TABLE-VERSION = 1;
 my constant OPT-BUDGET-SECS   = 0.7e0;  # 单次探测限时（秒）。java/ruby/perl 这类冷启动
                                          # 要 0.4-0.7s，预算太紧会把它们误判成「挂起」，
                                          # 泄漏计数提前触顶、后面的命令轮不到。
-my constant SCAN-CONCURRENCY  = 8;     # 并发探测路数
-my constant SCAN-PROBE-BUDGET = 1200;  # 每会话探测次数上限（命令级 + 子命令级）
+# 1.40.0 / ADR-0095：并发 8 → 2、预算 1200 → 300，并且每批探测前先等用户
+# 停手（SCAN-IDLE-GAP）。实测 8 路并发跑 1200 个 --help 探测时，用户正在敲
+# 的每一键都要和 8 个子进程抢 CPU → 输入发涩。工具表是慢慢铺的资产，不该
+# 用交互手感换；现在它在后台「看用户空档再挪一步」，一次最多 2 个进程。
+my constant SCAN-CONCURRENCY  = 2;     # 并发探测路数
+my constant SCAN-PROBE-BUDGET = 300;   # 每会话探测次数上限（命令级 + 子命令级）
+my constant SCAN-IDLE-GAP     = 0.8e0; # 距最近一次交互补全至少这么久才开下一批
+my constant SCAN-WAIT-CAP     = 6.0e0; # 每批最多等这么久（用户一直在敲也往前走）
 my constant SCAN-LEAK-CAP     = 24;    # 挂起命令占住的线程上限。实测 MoarVM 线程池
                                          # 上限约 52（本机），泄漏 48 + 扫描自身线程就
                                          # 超了，进程退出会等队列排空而挂死；24 留足余量。
@@ -77,6 +83,21 @@ my %OPT-TABLE;
 my $OPT-KEY;                  # 当前 key；Nil = 还没加载过
 my Lock $OPT-LOCK .= new;
 my Bool $SCAN-KICKED = False;
+
+# 交互活动时钟（1.40.0 / ADR-0095）：Shell 每受理一次交互补全就戳一下，
+# 后台扫描据此让路（见 wait-idle）。初值 0 = 「很久没动过」，直接放行。
+my $LAST-ACTIVITY = 0;
+our sub note-activity(--> Nil) { $LAST-ACTIVITY = now }
+our sub secs-since-activity(--> Num) { (now - $LAST-ACTIVITY).Num }
+
+# 等用户停手：最近 SCAN-IDLE-GAP 秒内有过补全请求就先睡（每批前调用一次）。
+sub wait-idle(--> Nil) {
+    my $t0 = now;
+    while (now - $LAST-ACTIVITY) < SCAN-IDLE-GAP
+          && (now - $t0) < SCAN-WAIT-CAP {
+        sleep 0.15;
+    }
+}
 
 our sub load(--> Nil) {
     return if opt-cache-disabled;
@@ -401,7 +422,7 @@ our sub path-names(--> List) {
 # 防泄漏三件套：探测前先占位（挂起也不下次重试）、空条目按 TTL 才重扫、
 # 挂起线程数超 SCAN-LEAK-CAP 就停止本轮（run 无法 kill 挂起的子进程）。
 our sub scan(Int :$budget = SCAN-PROBE-BUDGET, Int :$concurrency = SCAN-CONCURRENCY,
-             Num :$probe-budget = OPT-BUDGET-SECS --> Nil) {
+             Num :$probe-budget = OPT-BUDGET-SECS, Bool :$yield = False --> Nil) {
     return if opt-cache-disabled;
     load;
     my @names = path-names();
@@ -410,6 +431,7 @@ our sub scan(Int :$budget = SCAN-PROBE-BUDGET, Int :$concurrency = SCAN-CONCURRE
 
     # 阶段一：命令级选项
     while @names.elems && $left > 0 && $ABANDONED-PROBES < SCAN-LEAK-CAP {
+        wait-idle() if $yield;
         my @batch = @names.splice(0, min($concurrency, @names.elems));
         my @todo;
         for @batch -> $n {
@@ -451,6 +473,7 @@ our sub scan(Int :$budget = SCAN-PROBE-BUDGET, Int :$concurrency = SCAN-CONCURRE
         next unless @subs.elems;
         my %of;
         while @subs.elems && $left > 0 && $ABANDONED-PROBES < SCAN-LEAK-CAP {
+            wait-idle() if $yield;
             my @batch = @subs.splice(0, min($concurrency, @subs.elems));
             $left -= @batch.elems;
             my @res = await @batch.map(-> $s { start {
@@ -478,6 +501,6 @@ our sub kick-scan(
     return if opt-cache-disabled;
     return if $SCAN-KICKED;
     $SCAN-KICKED = True;
-    start { try { scan(:$budget, :$concurrency) } }
+    start { try { scan(:$budget, :$concurrency, :yield) } }
     Nil;
 }

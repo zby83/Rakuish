@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.39.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.40.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关。默认仍无 daemon；
 > 1.37.0 的显式 `backend` 常驻模式（`--backend` / `RAKUISH_BACKEND=1` / `rakuish backend serve`）
@@ -5932,3 +5932,32 @@ DSL 调用括号里接管：空段/空白段给下一个位置参数占位（第
 `get-completions` / `get-marks` 两个回调）。验收 `t/134-dsl-complete.t`（59 条）；
 `META6.json` provides 加入 `Rakuish::REPL::DslComplete`。
 
+## 3.135 交互手感治理（V-433…V-436 / 1.40.0 / ADR-0095）
+
+**V-433（按键路径零扫描）**：error-marks 的 known-command 判定
+（`Session.!path-names`）与首词补全的 PATH 表**一律不在按键路径上现扫**。
+`Rakuish::REPL::Shell::path-executables-cached()` 是非阻塞快路径：进程内缓存
+→ 磁盘缓存（`~/.rakuish/path-executables.json`）命中即答；两者皆冷则后台
+`start` 扫一轮（先让开当前这波键）、本次返回空表——空表**不落进程内缓存**，
+下一键在缓存铺好后自动恢复「PATH 里的命令不标红」。`path-scan` 按 4 个目录
+一批 await（削 CPU/IO 峰值，不再 25 线程一波开）。`RAKUISH_PATH_CACHE=off`
+语义不变（不读不写盘缓存）。验收 `t/135-repl-smoothness.t`。
+
+**V-434（后台扫描让路）**：OptTable 的 `--help` 后台扫描只在用户停手的空档
+推进——Shell 每受理一次交互补全调 `note-activity`；`kick-scan` 启动的那轮
+`scan` 带 `:yield`，每批探测前 `wait-idle`（距最近活动 < 0.8 s 先睡，每批封顶
+6 s）。并发 8 → 2、每会话探测预算 1200 → 300（表跨会话续铺，指纹新鲜即跳过）。
+显式调用 `scan`（测试/`opt-table` 命令）默认 `:yield False`，行为不变。
+
+**V-435（引擎侧编译预热）**：`Eval::Server` 在 ready 帧发出后跑
+`prewarm-completion()`：各调一次 `completions` / `error-marks` 与
+`path-executables-cached()`，把 Complete / SqlComplete / DslComplete（→Doc）/
+Methods / OptTable / Highlight 的 require 与 PATH 表加载全部挪出按键路径
+（必须引擎主线程——`require` 与 EVAL 抢编译锁，见 Duckula 预热教训）。
+`RAKUISH_NO_COMPLETE_PREWARM=1` 关闭。冷 `.precomp` 下「第一次 Tab」从实测
+~12 s 假死变为无感。
+
+**V-436（补全目录短缓存）**：路径候选列目录走 Shell 内部 1.5 s TTL 短缓存
+（key = cwd + 目录 + 含隐藏标志）；任何 Shell 命令执行（`handle` 入口）整表
+作废——`cd` / `mkdir` / `rm` 之后 Tab 立刻反映新状态，Raku 代码写的文件最多
+晚 1.5 s 出现。不用目录 mtime 判旧（Windows 上 stat 成本与 ls 同量级）。

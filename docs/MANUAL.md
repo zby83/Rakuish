@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**1.39.0**（API v3）
+适用版本：**1.40.0**（API v3）
 
 本文是使用手册；按场景查具体写法见 [`COOKBOOK.md`](COOKBOOK.md)（每个配方都是
 「场景 → 代码 → 关键点 / 坑」），规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
@@ -516,6 +516,13 @@ say symbol-names.elems;      # 128
   不再误标无括号 listop 形调用（0.101 / V-286，引擎侧判定）。
 - **模糊补全**：命令名 / SQL 表列名的 Tab 补全在前缀零命中时做子序列
   回退（`opdt` → `open-data`）；选项与路径保持前缀匹配。
+- **按键路径零扫描**（1.40.0 / ADR-0095）：补全 / 错误标红 / 灰字建议不再
+  被后台工作拖住——PATH 程序表冷时由后台扫一轮、本次先给空结果（命令标红
+  在表到位后自动停止误标）；`--help` 参数表扫描降到 2 路并发、且只在敲键
+  空档（≥0.8 s 无补全请求）推进；引擎启动后立刻预热补全模块与目录/PATH
+  缓存。实测逐键 complete+marks ≤ 50 ms（改前 `git <Tab>` 首词最长卡 1.7 s，
+  冷 `.precomp` 的第一次 Tab 可达十几秒）。`RAKUISH_NO_COMPLETE_PREWARM=1`
+  可关预热。
 
 Ctrl-C 分两个阶段，归属不同（0.85 / ADR-0023）：
 
@@ -2687,9 +2694,11 @@ RAKUISH_SNAPSHOT / RAKUISH_NO_SNAPSHOT / RAKUISH_SNAPSHOT_MAX
 # 分页（0.92）
 RAKUISH_PAGER=auto|always|never      # explore 默认分页；always 覆盖所有超一页输出
 
-# 补全表缓存（0.142）
+# 补全表缓存（0.142；按键路径零扫描口径见 1.40 / ADR-0095）
 RAKUISH_PATH_CACHE=<路径>            # `! <Tab>` 的 PATH 可执行表缓存（默认 ~/.rakuish/path-executables.json）
-RAKUISH_PATH_CACHE=off|none|0        # 关闭缓存：既不读也不写，每次按 Tab 都真扫（本机 ~1.2 s）
+RAKUISH_PATH_CACHE=off|none|0        # 关闭缓存：既不读也不写，每次真扫（本机 ~1.2 s）
+RAKUISH_OPT_CACHE=<路径>|off         # `--help` 参数结构表（后台低优先扫描，只在敲键空档推进）
+RAKUISH_NO_COMPLETE_PREWARM=1        # 关闭引擎启动时的补全模块预热（1.40）
 
 # 流式与启动层（0.90）
 ! --capture cmd / ! --timeout-ms N cmd / ! --no-timeout cmd

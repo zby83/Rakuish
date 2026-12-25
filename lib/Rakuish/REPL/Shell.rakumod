@@ -1743,6 +1743,9 @@ my constant PATH-CACHE-VERSION = 1;
 my constant PATH-CACHE-TTL     = 86_400;   # 一天
 my %PATH-EXE-CACHE;
 my %PATH-REFRESHING;
+my %PATH-COLD;          # PATH 字符串 → True 表示「已在后台扫，别再读盘/重试」
+my %comp-dir-cache;     # 补全专用目录清单短缓存（1.40.0 / ADR-0095）
+my constant COMP-DIR-TTL = 1.5e0;
 
 # `RAKUISH_PATH_CACHE=off`（或 none / 0）关掉磁盘缓存：测试与诊断用，
 # 也留给「PATH 刚变了、我想立刻看到」的场景。
@@ -1795,29 +1798,33 @@ sub path-cache-save(IO::Path $file, Str $key, @names --> Nil) {
 }
 
 # 真扫描：每个 PATH 目录一个线程；失败/不存在的目录跳过。
+# 1.40.0 / ADR-0095：按 4 个目录一批 await —— 以前 25 个目录同时开线程，
+# 6000 个 stat 一波砸下来正好撞在用户键入上；仍然远快于串行 1.1 s，
+# 但 CPU 峰值小得多。
 sub path-scan(Str $path --> List) {
     my Str $sep = $*DISTRO.is-win ?? ';' !! ':';
     my Bool $is-win = $*DISTRO.is-win;
-    # 目录之间有天然并行性：串行遍历本机 25 个 PATH 目录约 1.1 s，
-    # 并行后仍在百毫秒量级（瓶颈是目录里 6000 个条目的 stat，不是线程数）。
-    # 每个目录独立收集，顺序由 PATH 决定（去重取先出现的那个）。
-    my @lists = await $path.split($sep).grep(*.chars).map(-> $dir {
-        start {
-            my @n;
-            for (try { $dir.IO.dir } // ()) -> $e {
-                next unless is-executable($e);
-                my Str $n = $e.basename;
-                if $is-win {
-                    # Windows 下 `! raku` 就能跑（CreateProcess 会补 .exe），
-                    # 所以候选去掉后缀、避免 `raku` / `raku.exe` 两条噪声。
-                    my Str $ext = $e.extension;
-                    $n = $n.substr(0, $n.chars - $ext.chars - 1) if $ext.chars;
+    my @lists;
+    my @dirs = $path.split($sep).grep(*.chars).List;
+    for @dirs.rotor(4, :partial) -> @chunk {
+        @lists.append(await @chunk.map(-> $dir {
+            start {
+                my @n;
+                for (try { $dir.IO.dir } // ()) -> $e {
+                    next unless is-executable($e);
+                    my Str $n = $e.basename;
+                    if $is-win {
+                        # Windows 下 `! raku` 就能跑（CreateProcess 会补 .exe），
+                        # 所以候选去掉后缀、避免 `raku` / `raku.exe` 两条噪声。
+                        my Str $ext = $e.extension;
+                        $n = $n.substr(0, $n.chars - $ext.chars - 1) if $ext.chars;
+                    }
+                    @n.push($n) if $n.chars;
                 }
-                @n.push($n) if $n.chars;
+                @n.List
             }
-            @n.List
-        }
-    });
+        }));
+    }
     my %seen;
     my @names;
     for @lists -> @dir-names {
@@ -1834,6 +1841,7 @@ sub path-scan(Str $path --> List) {
 our sub forget-path-cache(--> Nil) is export {
     %PATH-EXE-CACHE = %();
     %PATH-REFRESHING = %();
+    %PATH-COLD = %();
 }
 
 our sub path-executables(--> List) is export {
@@ -1865,6 +1873,47 @@ our sub path-executables(--> List) is export {
     %PATH-EXE-CACHE{$path} = @sorted.List;
     path-cache-save($cf, $key, @sorted);
     @sorted.List;
+}
+
+# 1.40.0 / ADR-0095：非阻塞快路径。只读内存/磁盘缓存，**绝不现扫**。
+# 错误标记（Highlight.error-marks → Session.!known-name → Session.!path-names）
+# 每按一键都要问「这个命令名存在吗」；以前那里自己扫 25 个 PATH 目录、6000 个
+# 条目，实测 1.7–1.8 s **同步**卡在按键上（假死）。现在：缓存命中即答；
+# 缓存冷则后台扫一轮、本次返回空表，调用方立刻走。
+our sub path-executables-cached(--> List) is export {
+    my Str $path = env-var('PATH');
+    return %PATH-EXE-CACHE{$path}.List if %PATH-EXE-CACHE{$path}:exists;
+    return ().List if %PATH-COLD{$path};          # 后台已在扫：别再读盘
+    my Str $key = path-cache-key($path);
+    my IO::Path $cf = path-cache-path();
+    my %hit = path-cache-load($cf, $key);
+    if %hit<names> {
+        my @names = %hit<names>.List;
+        %PATH-EXE-CACHE{$path} = @names.List;
+        if (now.Int - (%hit<saved-at> // 0)) > PATH-CACHE-TTL && !%PATH-REFRESHING{$path} {
+            %PATH-REFRESHING{$path} = True;
+            start {
+                try {
+                    my @fresh = path-scan($path);
+                    %PATH-EXE-CACHE{$path} = @fresh.List;
+                    path-cache-save($cf, $key, @fresh);
+                }
+                %PATH-REFRESHING{$path}:delete;
+            }
+        }
+        return @names;
+    }
+    %PATH-COLD{$path} = True;
+    start {
+        sleep 0.4;               # 让开刚按下的这一波键（冷缓存通常发生在第一键）
+        try {
+            my @fresh = path-scan($path);
+            %PATH-EXE-CACHE{$path} = @fresh.List;
+            path-cache-save($cf, $key, @fresh);
+        }
+        %PATH-COLD{$path}:delete;
+    }
+    ().List;
 }
 
 # 0.130.0 / ADR-0049：Windows 的 `cmd.exe` 内建（echo / dir / type / …）**没有
@@ -1922,6 +1971,8 @@ method completions(Str $line, Int $pos --> List) {
     require Rakuish::REPL::Complete;
     require Rakuish::REPL::UnicodeInput;
     require Rakuish::REPL::OptTable;
+    # 1.40.0 / ADR-0095：后台 --help 扫描只在用户停手的空档推进（见 OptTable.wait-idle）
+    Rakuish::REPL::OptTable::note-activity();
     my Int $at = $pos min $line.chars;
     my Str $prefix = $line.substr(0, $at);
 
@@ -2268,6 +2319,26 @@ method path-completions(Str $frag, Str :$before = '' --> List) {
 # :word 表示命令位（零命令命中时）：文件候选取尾随空格、目录仍取 '/'。
 # :close 是用户已经敲下的开引号（`"` / `'`）：命中文件时把收尾引号补回去，
 # 否则替换整行后引号不配对（`! cat "a.t` → `! cat "a.txt"`）。目录仍只补 '/'。
+# 1.40.0 / ADR-0095：补全专用的目录清单短缓存。`$!sys.ls` 会对每个条目
+# stat 一遍，本机 28 条目的仓库根实测 ~20 ms/次 —— 正好卡在每一键的补全
+# RPC 上。连续敲键 1.5 s 内只列一次目录；Shell 命令一执行（handle 入口）
+# 整表清空，所以 cd / mkdir / rm 之后立刻看到新状态。
+method !completion-entries(Str $scan, Bool $all --> List) {
+    my Str $key = $!sys.cwd.Str ~ "\x1f" ~ $scan ~ "\x1f" ~ ($all ?? 'a' !! 'n');
+    my $now = now;
+    # 只用短 TTL（不 stat 判旧：Windows 上 `$!sys.stat` 一次 6 ms，比省下的还多）。
+    # 目录真被 Shell 命令改过时 handle 入口已经整表清空；Raku 代码里 spurt 的文件
+    # 最多晚 COMP-DIR-TTL 出现 —— 用户敲完 `cat x<Tab>` 通常早过这个窗口。
+    if %comp-dir-cache{$key}:exists {
+        my %hit = %comp-dir-cache{$key};
+        return %hit<entries>.List if ($now - %hit<at>) < COMP-DIR-TTL;
+    }
+    my @entries = (try { $!sys.ls($scan, :all($all)) }) // ();
+    my @cand = @entries.map({ [ $_.basename, $_.d ] }).List;
+    %comp-dir-cache{$key} = %( at => $now, entries => @cand.List );
+    @cand.List;
+}
+
 method !path-candidates(Str $bang, Str $before, Str $frag,
                         Bool :$word = False, Str :$close = '' --> List) {
     my Str $dir = '';
@@ -2294,11 +2365,8 @@ method !path-candidates(Str $bang, Str $before, Str $frag,
     my Bool $in-home = $scan eq ($*HOME.defined ?? $*HOME.Str !! '');
 
     my @cand;
-    my @entries = try {
-        $!sys.ls($scan, :all($in-home || $base.starts-with('.')))
-    } // ();
-    for @entries -> $e {
-        @cand.push([$e.basename, $e.d]);
+    for self!completion-entries($scan, $in-home || $base.starts-with('.')) -> $e {
+        @cand.push([$e[0], $e[1]]);
     }
     if $base.chars && $base.starts-with('.') {
         @cand.push(['.', True], ['..', True]);
@@ -2345,6 +2413,7 @@ method !has-unquoted-meta(Str $s, Bool :$braces = False --> Bool) {
 method handle(Str $line --> Result) {
     my Str $trim = $line.trim;
     return Nil unless $trim.chars;
+    %comp-dir-cache = %();           # 1.40.0：真有命令在跑 → 补全目录缓存作废
     my @args = self!split($trim);
     return Nil unless @args.elems;
 

@@ -1,5 +1,44 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.40.0 — 2026-12-25
+
+### 修复（交互手感，ADR-0095）
+
+用户反馈「启动后常用功能加载与自动补全的后台扫描仍影响使用，功能没加载完就
+用会长时间假死」。逐键 bench 定位到三条真凶，全部拆在按键路径之外：
+
+- **首词/标红假死（最严重）**：`Session.!path-names` 是 error-marks 每按一键
+  必经的「这个命令名存在吗」判定，此前自己遍历 25 个 PATH 目录 / 6000 条目，
+  实测 **1.7–1.8 s 同步**卡在键上。新增 `Shell.path-executables-cached()`
+  非阻塞快路径（进程内 → 磁盘缓存命中即答；冷则后台扫一轮、本次立刻返回，
+  空表不落缓存）；`path-scan` 改 4 目录一批 await 削 CPU 峰值。
+- **后台 --help 扫描抢 CPU**：`kick-scan` 的并发 8 → 2、每会话预算 1200 → 300，
+  并加活动时钟（`note-activity` / `wait-idle`）——每批探测前等用户停手 ≥0.8 s
+  （每批封顶 6 s）。工具表是跨会话慢慢铺的资产，不再用交互手感换。
+- **首次按键编译**：DslComplete / Doc / Methods / Highlight / OptTable 此前
+  「第一次 Tab 才 require」，冷 `.precomp` 一次 **12 s** 假死、热时也要
+  120–160 ms。`Eval::Server` 在 ready 帧后跑 `prewarm-completion()` 把这串
+  加载 + PATH 表读入挪到启动空档（引擎主线程，同 Duckula 预热教训；
+  `RAKUISH_NO_COMPLETE_PREWARM=1` 可关）。
+- **目录候选每键现列**：路径补全的列目录加 1.5 s 短缓存（`!completion-entries`），
+  任何 Shell 命令执行（`handle` 入口）整表作废——cd / mkdir / rm 后 Tab 立刻
+  反映新状态。不用目录 mtime 判旧（Windows 上 stat 与 ls 同量级，反而更慢）。
+- 明确**不引入独立 LSP 进程**：补全要的状态（@.decls / %.state / @.out /
+  会话 Engine / DSL 目录）全在引擎会话内存里，LSP 化 = 复制到第二进程再同步，
+  是「未加载完假死」的翻版。真正的跨语言服务留给 Reku 的 Raku LSP。
+
+### 验收
+
+- `t/135-repl-smoothness.t` 16 条（冷 PATH 快路径不阻塞且后台补齐、error-marks
+  冷表不卡且语义不变、目录短缓存一致性、活动时钟与 `scan(:budget(0))` 立返）。
+- bench 逐键（真实引擎 RPC）：`git status` 等首词不再卡 1.7 s，complete+marks
+  每键 ≤ 50 ms；既有补全/Shell/启动测试全绿（`t/10` / `t/57` / `t/60` /
+  `t/89` / `t/92` / `t/45` / `t/19` / `t/134` / `t/23` / `t/25` / `t/63` /
+  `t/34` / `t/127` / `t/42` / `t/65` / `t/07` / `t/122` / `t/124`）。
+- 版本号升至 `1.40.0`（META6 / CLI / Entry / Notebook / MCP / bin / README /
+  MANUAL / SPEC / HANDOFF / ADR-INDEX 同步）；ADR 94 → 95
+  （`docs/ADR-0095-interaction-smoothness.md`）；SPEC 新增 §3.135（V-433…V-436）。
+
 ## 1.39.0 — 2026-12-25
 
 ### 新增

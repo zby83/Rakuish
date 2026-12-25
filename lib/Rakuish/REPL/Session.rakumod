@@ -1935,27 +1935,14 @@ method !path-names(--> Set) {
     # 0.129.1：走 env-var（Windows 上键是 `Path`，直接 `%*ENV<PATH>` 取不到）。
     my Str $path = env-var('PATH');
     return %path-names-cache{$path} if %path-names-cache{$path}:exists;
-    my Str $sep = $*DISTRO.is-win ?? ';' !! ':';
-    my @exts = $*DISTRO.is-win
-        ?? (env-var('PATHEXT') || '.COM;.EXE;.BAT;.CMD').split(';')
-                .map(*.lc).grep(*.chars).List
-        !! ();
-    my %names;
-    for $path.split($sep) -> $dir {
-        next unless $dir.chars;
-        my @entries = try { $dir.IO.dir } // ();
-        for @entries -> $e {
-            my Str $n = $e.basename.lc;
-            %names{$n} = True;
-            for @exts -> $x {
-                if $n.chars > $x.chars && $n.ends-with($x) {
-                    %names{$n.substr(0, $n.chars - $x.chars)} = True;
-                    last;
-                }
-            }
-        }
-    }
-    %path-names-cache{$path} = set %names.keys;
+    # 1.40.0 / ADR-0095：这里以前自己串行扫 PATH（25 个目录 / 6000 条目，
+    # 实测 1.7–1.8 s）——而它是每按一键 error-marks 的同步调用链上的一环，
+    # 于是「敲第一个不像内置命令的词」= 整个 REPL 假死两秒。现在只问 Shell
+    # 的缓存快路径：命中即答；冷则由它后台扫一轮、本次拿空表不阻塞。
+    my @names = (try { Rakuish::REPL::Shell::path-executables-cached() }) // ();
+    # 空表不落缓存：不然缓存铺好后这个进程永远记着「PATH 里啥都没有」。
+    return set() unless @names.elems;
+    %path-names-cache{$path} = set @names.map(*.lc);
 }
 
 # 引擎侧名字可见性（V-286）：跨格 sub/class/use 声明（@.decls 的 <name>）

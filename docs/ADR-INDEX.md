@@ -1,10 +1,10 @@
-# ADR 决策索引（1.39.0）
+# ADR 决策索引（1.40.0）
 
-> **本文件是仓库内 94 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
+> **本文件是仓库内 95 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
 > 逐条理由看各 ADR 原文。资料库另有一篇《Rakuish 0.80.0 状态与决策索引》，
 > 它是外部分析文档，**不作为仓库真值源**。
 >
-> 更新：2026-12-25 · 版本：1.39.0 · 条目数：94
+> 更新：2026-12-25 · 版本：1.40.0 · 条目数：95
 
 ## 1. 决策总表
 
@@ -106,6 +106,7 @@
 | [0092](ADR-0092-mcp-entry.md) | MCP 接入口：本地可信 stdio 服务器 | 1.30.0 | 已实施 | ADR-0019 §5 恢复路径的窄化重开：`rakuish mcp`（JSON-RPC 2.0 / 协议 2025-06-18），调用方 = 本机用户自己启动的 MCP 客户端，与 REPL / `-e` 同一信任域，不做沙箱 / 白名单 / token；求值走 `Kernel.execute`，审计 origin=`x-mcp` 分账。7 工具（eval / repl / inspect / info / history / capabilities / snapshot）。与引擎协议不复用：独立进程、Session 直接构造。Windows 实测坑钉进 t/120：print 出 CRLF → emit 走 write(Blob)；`[ %(… ) ]` 摊成 Pair → content 必须 push 组装；帧顶层恰三键。 |
 | [0093](ADR-0093-resident-backend-engine-pool.md) | 常驻后端引擎池 + 快照契约显式化 | 1.37.0 | 已实施 | 引擎池 = warm engine lease pool（一次性独占租约，不复用旧会话状态）：broker（`rakuish backend serve`）维护预热 headless `Eval::Server`，客户端 ⇄ broker 用 loopback TCP 上下行双连接、broker 只转发协议帧；`--backend` / `RAKUISH_BACKEND=1` 时交互 REPL / notebook 走池，默认仍本地引擎。粘性会话带 `backend-session`，TTL 内重连零重放；显式释放/超时销毁补货；有界 `--pool` / `--session-ttl` / `--max-sticky`。快照契约显式化：`schema-id=rakuish-snapshot/3`、`contract()` 白名单、恢复回执 `lost-reasons`；新增 `checkpoint [--script]` 立即折叠 + 可重放脚本导出。`t/130-backend.t` / `t/131-snapshot-contract.t`，命令表 35 → 36。 |
 | [0094](ADR-0094-dsl-completion.md) | DSL 函数补全（名字 / 参数 / 枚举值 / 表名） | 1.39.0 | 已实施 | 新增纯函数模块 `Rakuish::REPL::DslComplete`（按需 `require`，零 EVAL）：参数表从 `Rakuish::Doc::dsl-catalog()` 的签名解析（与 `doc dsl` 同源，多签名并集，slurpy 不补），进程内缓存一次。50 个 DSL sub 名进会话名字补全（与 Shell 命令同名者仍走命令过滤，命令位保持 `ls `）。`ls(` / `:re` 补参数名（位置槽只给当前 arg 序号的占位，已写具名参数排除，具名值括号 `:type(` 沿栈上弹到真正的调用括号）；`:type<` / `:type('` / `type => '` / `:type(` 补有限枚举值（白名单：chart `type`/`to`/`backend`、open-db `engine`、seek `engine`、stream `format`，`:type(` 自动补单引号）；`describe('表名` 取会话 Engine 表名（复用 `SqlComplete::table-names`，排在字符串路径补全之前）。字符串/嵌套/`!` 行/非 DSL 调用一律不接管。不做实时签名 hint（编辑器回调面不够）。`t/134-dsl-complete.t` 59 条；既有补全测试全绿；provides 加入 `Rakuish::REPL::DslComplete`。 |
+| [0095](ADR-0095-interaction-smoothness.md) | 交互手感治理（按键路径零扫描 / 后台让路 / 编译预热） | 1.40.0 | 已实施 | 三条假死真凶逐一定位并拆掉：① `Session.!path-names`（error-marks 每键必经）同步扫 PATH 实测 1.7–1.8 s → 新增 `Shell.path-executables-cached()` 非阻塞快路径（内存→盘缓存命中即答，冷则后台扫一轮、本次空表即返；`path-scan` 4 目录一批削峰）；② OptTable 后台 --help 扫描 8 并发/1200 预算抢 CPU → 2 并发/300 预算 + 活动时钟 `note-activity`/`wait-idle`（每批前等用户停手 0.8 s，封顶 6 s）；③ DslComplete/Methods/Highlight 等「第一次 Tab 才 require」冷缓存一次 12 s → `Eval::Server` ready 帧后 `prewarm-completion()`（本线程，`RAKUISH_NO_COMPLETE_PREWARM=1` 可关）。补全目录候选加 1.5 s 短缓存（Shell 命令执行即整表作废；不用 mtime 判旧——Windows stat 6 ms 比省下的还贵）。不引入独立 LSP 进程（状态全在引擎会话内存，复制即第二种假死）；语言服务留 Reku LSP 经 `Rakuish::Lsp` 挂载。`t/135-repl-smoothness.t` 16 条；bench 逐键 ≤50 ms。 |
 
 ## 2. 决策演变链
 
