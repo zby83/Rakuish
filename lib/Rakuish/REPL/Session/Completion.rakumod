@@ -46,9 +46,23 @@ method completions(Str $line, Int $pos --> List) {
     my @meth = self!method-completions($line, $pos);
     return @meth.List if @meth.elems;
 
+    # 1.39.0 / ADR-0094 / V-431：DSL 调用里的参数名与枚举值（`ls(` → `:all` …、
+    # `:type<` → `bar`）。命中就接管；不在 DSL 调用里、或在字符串/嵌套结构
+    # 内返回空，下面的 SQL / 路径 / 会话名字照常工作。与 `doc dsl` 同源
+    # （Rakuish::Doc 的 DSL 目录），首次用到才加载该模块（进程内缓存一次）。
+    require Rakuish::REPL::DslComplete;
+    my @dsl = Rakuish::REPL::DslComplete::dsl-completions($line, $pos);
+    return @dsl.List if @dsl.elems;
+
     # SQL 字符串上下文优先（纯函数、engine 缺失/异常时返回空）。
     my @sql = Rakuish::REPL::SqlComplete::sql-completions($line, $pos, :engine($.engine));
     return @sql.List if @sql.elems;
+
+    # 1.39.0 / ADR-0094：`describe('表名` → 会话 Engine 的表名（与 SQL 补全的
+    # 表名取值同源）。必须排在字符串路径补全之前 —— 否则同名文件会抢走候选。
+    my @tbl = Rakuish::REPL::DslComplete::dsl-table-completions($line, $pos,
+                                                               :engine($.engine));
+    return @tbl.List if @tbl.elems;
 
     # 0.156.0 / V-364：字符串字面量里的路径（`open-data('tmp/`）。
     # Shell 对含引号的前缀返回空，这里把引号之后的部分当路径补，并把引号
@@ -227,6 +241,12 @@ method !session-name-completions(Str $line, Int $pos --> List) {
                         Array Hash List Seq Range Bag Set
                         IO Path Cwd Env>;
         push @builtin, |@builtins;
+        # 1.39.0 / ADR-0094：DSL 导出的 sub 名（`bind-ses<Tab>` → `bind-session`）。
+        # 与 Shell 命令同名的（`ls` / `read` / `write` …）照样走下面的命令过滤：
+        # 命令位补的是带空格的 `ls `，写函数调用时用户会敲 `(`，那时由
+        # DslComplete 的参数补全接管。
+        require Rakuish::REPL::DslComplete;
+        push @builtin, |Rakuish::REPL::DslComplete::dsl-sub-names();
         # 1.3.1：与 Rakuish 命令同名的内置名（`run` / `open`）交给 Shell ——
         # 它补的是带尾随空格的命令形态（`run `），会话名这里抢先会得到不带
         # 空格的 `run`，`ru<Tab>` 的首位就不再是命令。

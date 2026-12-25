@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**1.38.8**（API v3）
+适用版本：**1.39.0**（API v3）
 
 本文是使用手册；按场景查具体写法见 [`COOKBOOK.md`](COOKBOOK.md)（每个配方都是
 「场景 → 代码 → 关键点 / 坑」），规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
@@ -490,6 +490,16 @@ say symbol-names.elems;      # 128
   （`new` 这类 submethod 不在 `^methods` 里），`!` 开头的私有方法不出现。
   还没赋值的变量、未知类型、`1.5` 这种小数都不补。边界：**链式调用不补**
   （`$x.foo.` 要在补全路径上真求值一次，代价和风险都不值）。
+- **DSL 函数补全**（1.39.0 / ADR-0094）：与 `doc dsl` 同源（`Rakuish::Doc` 的 DSL
+  目录，零 EVAL）。名字：`bind-ses<Tab>` → `bind-session`（50 个 DSL sub 名进
+  会话名字补全；与 Shell 命令同名的仍在命令位保持 `ls `，写函数时敲 `(`）。
+  参数：`ls(` → `$p` / `:all` / `:recursive` …，`ls(:re<Tab>` 按前缀过滤，
+  已写的具名参数不再重复，第二段起不给位置占位。值：`:type<l` →
+  `:type<line>`、`:type('l` → `:type('line')`、`type => 'li` → `type => 'line'`、
+  `:type(` 自动补单引号（`chart` 的 `type`/`to`/`backend`、`open-db` / `seek`
+  的 `engine`、`stream` 的 `format`）。表名：`describe('sa<Tab>` 用会话 Engine
+  的表名。字符串 / 嵌套结构 / `$变量` 片段 / `!` 行 / 非 DSL 调用不接管，
+  SQL / 路径 / 会话名字照旧。
 - **候选菜单**（1.4.0 / V-279）：ShiftTab 在输入行位置打开竖排菜单，
   `❯` 标出当前项，底部显示 `n/total`；最多 8 个候选，超出时随高亮滚动。
   `↑`/`↓`/`Tab`/`ShiftTab` 移动高亮（循环），Enter 插入高亮项并关闭，

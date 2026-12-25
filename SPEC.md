@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.38.8）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.39.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关。默认仍无 daemon；
 > 1.37.0 的显式 `backend` 常驻模式（`--backend` / `RAKUISH_BACKEND=1` / `rakuish backend serve`）
@@ -5908,4 +5908,27 @@ freeze/thaw 说明、降级规则（Any）与副作用策略（不自动重放�
 变量数、未保存数与 `skipped` 提示；`--script` 同时导出可重放脚本（复用
 `cells --text`：只含输入、每格补分号、保留失败格、带 `no worries`）。快照关闭
 时返回失败并说明原因。`--json` 输出可机读回执。
+
+## 3.134 DSL 函数补全（V-431…V-432 / 1.39.0 / ADR-0094）
+
+**V-431（DSL 名字与参数补全）**：`Rakuish::REPL::DslComplete` 从
+`Rakuish::Doc::dsl-catalog()` 的签名解析参数表（与 `doc dsl` 同源，零 EVAL；
+多签名取并集，`*@args` / `*%opts` slurpy 不补，`:@names` 归一成 `:names`）；
+`dsl-sub-names` 的 50 个 DSL sub 名进会话名字补全（`bind-ses<Tab>` →
+`bind-session`），与 Shell 命令同名者仍走命令过滤（命令位保持带空格的
+`ls `；包装类名不进名字补全）。`dsl-completions($line, $pos)` 只在未闭合的
+DSL 调用括号里接管：空段/空白段给下一个位置参数占位（第二段起不给）与具名
+参数；`:` 前缀只列具名并按前缀过滤；前面段已写的具名参数排除；具名值括号
+`:type(` 沿括号栈上弹到真正的调用括号（被调名是 `chart` 不是 `type`）；引号 /
+嵌套结构 / 变量片段（`ls($d`）/ `!` 行 / 非 DSL 调用一律返回空，SQL、路径、
+会话名字补全照常。
+
+**V-432（DSL 枚举值与表名补全）**：有限字符串枚举按白名单补值（`chart` 的
+`type`/`to`/`backend`、`open-db` 的 `engine`、`seek` 的 `engine`、`stream` 的
+`format`），三种写法都认：`:type<l` → `:type<line>`、`:type('l` →
+`:type('line')`、`type => 'li` → `type => 'line'`；`:type(` 自动补单引号。
+`describe('表名` 从会话 Engine 取表名（复用 `SqlComplete::table-names`），必须
+排在字符串路径补全之前；无 Engine 时零候选。不做实时签名 hint（行编辑器只有
+`get-completions` / `get-marks` 两个回调）。验收 `t/134-dsl-complete.t`（59 条）；
+`META6.json` provides 加入 `Rakuish::REPL::DslComplete`。
 

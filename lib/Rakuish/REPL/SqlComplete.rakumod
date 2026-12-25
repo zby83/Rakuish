@@ -173,7 +173,8 @@ our sub sql-context(Str $line, Int $pos --> Hash) is export {
        :quote-style($style), tail => $line.substr($at) )
 }
 
-sub table-names($engine --> List) {
+# 1.39.0：`describe('表名` 的候选复用这里（DslComplete 全限定调用）。
+our sub table-names($engine --> List) {
     my $t = try { $engine.tables() };
     return () unless $t.defined;
     my @rows = try { $t.rows.List } // ();

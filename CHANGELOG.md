@@ -1,5 +1,32 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.39.0 — 2026-12-25
+
+### 新增
+
+- **DSL 函数补全**（ADR-0094 / V-431、V-432）：新增纯函数模块
+  `Rakuish::REPL::DslComplete`（按需加载、零 EVAL），参数表直接解析
+  `Rakuish::Doc` 的 DSL 目录签名 —— 与 `doc dsl` 同源。
+  - **名字**：50 个 DSL sub 名进会话名字补全，`bind-ses<Tab>` → `bind-session`；
+    与 Shell 命令同名者仍走命令过滤（命令位保持 `ls `，写函数时敲 `(`）。
+  - **参数**：`ls(` → `$p` / `:all` / `:recursive` / `:max-depth` / `:follow-symlinks`；
+    `ls(:re<Tab>` 按前缀过滤；已写过的具名参数不重复；第二段起不给位置占位；
+    多签名（`read`）取并集，`*@args` / `*%opts` 不补；`:@names` 归一成 `:names`。
+  - **枚举值**：`:type<l` → `:type<line>`、`:type('l` → `:type('line')`、
+    `type => 'li` → `type => 'line'`、`:type(` 自动补单引号 —— 白名单：
+    `chart` 的 `type`/`to`/`backend`、`open-db` / `seek` 的 `engine`、
+    `stream` 的 `format`。
+  - **表名**：`describe('sa<Tab>` 用会话 Engine 的表名（复用
+    `SqlComplete::table-names`，排在字符串路径补全之前）。
+  - 字符串 / 嵌套结构 / `$变量` 片段 / `!` 行 / 非 DSL 调用不接管，SQL / 路径 /
+    会话名字补全照旧。
+  - 明确不做：实时签名提示（行编辑器只有 `get-completions` / `get-marks`
+    两个回调；查签名用 `doc` / `doc dsl`）。
+- 版本号升至 `1.39.0`（META6 / CLI / Entry / Notebook / MCP / bin / README /
+  MANUAL / SPEC / HANDOFF / ADR-INDEX 同步）；`META6.json` provides 加入
+  `Rakuish::REPL::DslComplete`；ADR 93 → 94（`docs/ADR-0094-dsl-completion.md`）；
+  SPEC 新增 §3.134（V-431…V-432）；`t/134-dsl-complete.t` 59 条。
+
 ## 1.38.8 — 2026-12-25
 
 ### 修复

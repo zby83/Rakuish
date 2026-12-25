@@ -1,6 +1,6 @@
 {
   "name": "Rakuish",
-  "version": "1.38.8",
+  "version": "1.39.0",
   "api": "3",
   "raku": ">=2025.12",
   "auth": "zef:skyter10086",
@@ -77,6 +77,7 @@
     "Rakuish::Incomplete": "lib/Rakuish/Incomplete.rakumod",
     "Rakuish::REPL::Chrome": "lib/Rakuish/REPL/Chrome.rakumod",
     "Rakuish::REPL::Continuation": "lib/Rakuish/REPL/Continuation.rakumod",
+    "Rakuish::REPL::DslComplete": "lib/Rakuish/REPL/DslComplete.rakumod",
     "Rakuish::REPL::Hints": "lib/Rakuish/REPL/Hints.rakumod",
     "Rakuish::REPL::Keymap": "lib/Rakuish/REPL/Keymap.rakumod",
     "Rakuish::REPL::Methods": "lib/Rakuish/REPL/Methods.rakumod",
