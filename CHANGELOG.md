@@ -1,5 +1,31 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.38.7 — 2026-12-25
+
+### 修复
+
+- **`tools/session-driver.raku` 的 PTY 模式在 POSIX 裸 pty 上必挂（Linux t/133-driver-pty）**：
+  `Terminal::LineEditor` 进 raw 模式后要问终端两件事，都是 DSR：
+  `\e[6n` 查光标位置、`\e7\e[9999;9999H` + 再 `\e[6n` 靠「移右下角被钳制」探终端尺寸，
+  然后 `await` 应答。真实终端由终端模拟器应答；裸 pty 没人答 → `await detect-cursor-pos`
+  永远不返回，行编辑器卡在检测阶段，之后发什么输入都不处理（现象：transcript 里
+  只有 prompt，首格 180s 超时）。Windows 的 ConPTY 自带应答，所以只在 POSIX 复现。
+  - 驱动在 POSIX 上自带一个最小终端应答器：跟踪 `\e[6n` 与「右下角探测」并回
+    `\e[<row>;<col>R`（尺寸探测回 `30;100`，普通查询回 `1;20`）；转义序列跨
+    chunk 切分用 `$pend` 续接，`\e[6` 在块尾截断时先回一次（rakudo 的 handle
+    flush 在这条 pty 上会把末尾字节切到下一块甚至不发）。
+  - 输入前多一条就绪判据：prompt 文本出现**且**输出静止（连续两次采样无新字节）。
+    行编辑器在打印 prompt 后还要 await 两轮 DSR 才进 read-input，提早写进去的
+    字节在 POSIX 上会被 TCSAFLUSH 吞掉 / 当成提前事件回放（表现为「1+1 能跑，
+    但 Ctrl-D 不退出」）。
+  - 验证：Windows `t/133-driver-pty.t` 6/6 绿；WSL Fedora（Rakudo 2026.11）单次
+    `session-driver.raku pty` 全绿（`ok:true`、首格 333ms、总耗时 14s）。连续
+    多次跑仍有不稳定（runner 循环里 3 连跑超时 120s 未复现全绿），后续继续跟。
+
+### 版本
+
+- 补丁版本号升至 `1.38.7`（META6 / CLI / Entry / Notebook / MCP / bin / README / MANUAL / SPEC / HANDOFF / ADR-INDEX 同步）。
+
 ## 1.38.6 — 2026-12-24
 
 ### 修复

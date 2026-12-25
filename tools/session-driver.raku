@@ -385,7 +385,81 @@ sub driver-pty(--> Hash) {
     my %st = ( buf => '', err => '', done => False );
     my $proc = Proc::Async.new($*EXECUTABLE.Str, '-Ilib', 'bin/rakuish',
         :r, :w, :pty(:cols(100), :rows(30)), :cwd($ROOT.Str));
-    $proc.stdout.tap(-> $c { %st<buf> ~= to-text($c) });
+
+    # ── 终端应答器（POSIX 裸 pty 必须自己扮终端）────────────────────
+    # Terminal::LineEditor 0.0.23 进 raw 模式后要问终端两件事，都是 DSR：
+    #   ① `\e[6n`                  → 回 `\e[<row>;<col>R`（当前光标位置）
+    #   ② `\e7\e[9999;9999H` 再 `\e[6n`（靠「移右下角被钳制」探测尺寸，随后 `\e8`）
+    # 真实终端由终端模拟器应答；裸 pty 没人答 → `await detect-cursor-pos`
+    # 永远不返回，行编辑器卡在检测阶段，之后任何输入都不处理（Linux 上本
+    # 驱动 180s 超时 / transcript 里只有一个 prompt 的根因）。Windows 的
+    # ConPTY 自带应答，所以只在 POSIX 复现，也只在 POSIX 启用下面的应答器
+    # （否则会和 ConPTY 的应答撞成两条）。
+    # 只做「够用的事件应答」，不建完整光标模型（建了也会在块边界处漂）：
+    #   · 行编辑器发 `\e[9999;9999H` 后再 `\e[6n` 是在探测终端尺寸
+    #     （靠「移到右下角被钳制」）→ 回 `\e[30;100R`（我们给的 pty 就是 100×30）；
+    #   · 其余 `\e[6n` 是查光标位置（用来算 display-width = cols - col）→
+    #     回 `\e[1;20R`（提示符约 20 列，够用即可）。
+    # 没有这一步，裸 pty 上 `await detect-cursor-pos` 永远不返回，行编辑器卡死
+    # 在检测阶段、之后输入一概不处理（Linux 上 pty 驱动 180s 超时的根因）。
+    my Bool $size-probe = False;
+    my Int $probes-answered = 0;      # 每个 prompt 周期有一次尺寸探测，用它判定「编辑器已就绪」
+    my Str $pend = '';                        # 块边界被切开的半个转义序列
+    my sub dsr-reply() {
+        if $size-probe {
+            $proc.print("\e[30;100R");
+            $size-probe = False;
+            $probes-answered++;
+        }
+        else { $proc.print("\e[1;20R") }
+    }
+    my $term-answer = -> Str $text {
+        my Str $s = $pend ~ $text;
+        $pend = '';
+        my @o = $s.ords;
+        my Int $i = 0;
+        my Int $n = @o.elems;
+        while $i < $n {
+            if @o[$i] == 27 {                            # ESC
+                if $i + 1 >= $n { $pend = $s.substr($i); last }   # 只有 ESC：留到下一块
+                my Int $d = @o[$i + 1];
+                if $d == 91 {                            # CSI
+                    my Int $j = $i + 2;
+                    my Str $pars = '';
+                    while $j < $n && @o[$j] >= 48 && @o[$j] <= 63 {
+                        $pars ~= @o[$j].chr;
+                        $j++;
+                    }
+                    if $j >= $n {
+                        # 参数在块末尾截断、还没见到 final 字节。DSR `\e[6n` 的
+                        # `n` 在这条 pty 上常被切到下一块甚至一直不来（rakudo
+                        # flush 的怪癖），所以见到 "\e[6" 就按当前意图先回一次。
+                        if $pars eq '6' { dsr-reply() }
+                        else { $pend = $s.substr($i) }
+                        last;
+                    }
+                    my Str $fin = @o[$j].chr;
+                    $i = $j + 1;
+                    if $fin eq 'H' || $fin eq 'f' {
+                        my @p = $pars.split(';');
+                        $size-probe = True
+                            if (@p[0] // '').Int >= 500 || (@p[1] // '').Int >= 500;
+                    }
+                    elsif $fin eq 'n' && $pars eq '6' {   # DSR 6n
+                        dsr-reply();
+                    }
+                }
+                else { $i += 2; }                        # ESC 7 / ESC 8 / 其他
+            }
+            else { $i++; }
+        }
+    };
+    my Bool $emulate-term = !$*DISTRO.is-win;
+    $proc.stdout.tap(-> $c {
+        my Str $t = to-text($c);
+        %st<buf> ~= $t;
+        $term-answer($t) if $emulate-term;
+    });
     my $started = $proc.start;
 
     # 注意：Raku 的 return 在 pointy block 里返回的是外层 routine，所以这里
@@ -405,9 +479,38 @@ sub driver-pty(--> Hash) {
         $got;
     };
 
-    # 就绪判据：plain 样式 prompt 的可见部分以 `> ` 结尾；行编辑器会擦掉
-    # 尾随空格再做光标定位，所以剥离控制序列后可能是 `>` 或 `> `。
-    my $p0 = $wait-re(/'  >' \s* $/, BOOT);
+    # 就绪判据：plain 样式 prompt 的可见部分以 `> ` 结尾，**并且**输出已经静止
+    # 下来（连续两次采样没有新字节）。LineEditor 在打印 prompt 之后还要 await
+    # 两轮终端探测（DSR），之后才真正进 read-input；提早写进去的字节在 POSIX
+    # 上会撞上 TCSAFLUSH 或当成提前事件回放（实测表现为「1+1 能跑，但 Ctrl-D
+    # 不退出」）。探测由本进程当场应答，所以「输出静止」≈「await 都结束了」。
+    my $wait-ready = -> Regex $re, Real $secs, Bool :$quiet = True {
+        my $deadline = now + $secs;
+        my Str $got;
+        loop {
+            my $plain = strip-ansi(%st<buf>);
+            if $plain ~~ $re {
+                $got = $plain;
+                last;
+            }
+            last if now >= $deadline;
+            sleep 0.04;
+        }
+        if $got.defined && $quiet {
+            my Int $seen = %st<buf>.chars;
+            my Int $stable = 0;
+            my $until = now + 2;
+            while $stable < 2 && now < $until {
+                sleep 0.08;
+                my Int $now-n = %st<buf>.chars;
+                $stable = $now-n == $seen ?? $stable + 1 !! 0;
+                $seen = $now-n;
+            }
+        }
+        $got;
+    };
+    # 行编辑器会擦掉尾随空格再做光标定位，所以剥离控制序列后可能是 `>` 或 `> `。
+    my $p0 = $wait-ready(/'  >' \s* $/, BOOT);
     chk('PTY 启动后出现就绪 prompt', $p0.defined,
         $p0.defined ?? $p0.lines.tail.Str !! 'TIMEOUT');
     chk('banner 关闭（无 ASCII art）', $p0.defined && !$p0.contains('____'), '');
@@ -421,7 +524,7 @@ sub driver-pty(--> Hash) {
     # 25s 会误判；这里只保证「不是挂死」级别，性能回归由 CI/基准另测。
     chk('首格耗时 < 60000ms', $ms < 60000, $ms.Str);
 
-    my $p2 = $p1.defined ?? $wait-re(/'[1]' .* '  >' \s* $/, 15) !! Nil;
+    my $p2 = $p1.defined ?? $wait-ready(/'[1]' .* '  >' \s* $/, 15) !! Nil;
     chk('首格后 prompt 带 [1]', $p2.defined, $p2.defined ?? $p2.lines.tail.Str !! 'TIMEOUT');
     chk('颜色关闭（提示符为纯文本 > ）',
         $p2.defined && $p2.lines.tail.contains('>'), '');
