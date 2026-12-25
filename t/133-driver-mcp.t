@@ -45,12 +45,17 @@ for <mcp> -> $mode {
     %drv{$mode} = %r;
     my @checks = (%r<json><checks> // []).List;
     my @bad = @checks.grep({ !.<ok> });
-    is %r<rc>, 0, "$mode：驱动退出码 0"
+    # 失败详情并入【第一条】断言：raku-pm 对失败用例前台只印输出第一行，
+    # 详情放第 4 条等于看不见（1.38.4/1.38.5 就是这样白跑一轮）；stderr 为空
+    # 时更要靠这一行。
+    my Str $bad-detail = @bad.elems
+        ?? '（失败: ' ~ @bad.map({ "<{.<name>} => {.<got>}>" }).join('; ') ~ '）'
+        !! '';
+    is %r<rc>, 0, "$mode：驱动退出码 0$bad-detail"
         ~ (%r<rc> != 0 ?? "（stderr: {%r<err>.lines.tail(3).join(' | ')}）" !! '');
     ok (%r<json><ok> // False), "$mode：汇总 ok=true";
     ok @checks.elems >= 4, "$mode：至少跑了 4 条检查（实际 {@checks.elems}）";
-    is @bad.elems, 0, "$mode：全部检查通过"
-        ~ (@bad.elems ?? "（失败: " ~ @bad.map({ "<{.<name>} => {.<got>}>" }).join('; ') ~ "）" !! '');
+    is @bad.elems, 0, "$mode：全部检查通过$bad-detail";
 }
 
 # ── 契约要点抽查（防止驱动被宽松改写后仍绿）────────────────────────

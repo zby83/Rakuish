@@ -12,7 +12,7 @@
 # 安装的 ~/.raku-pm/site）也必须让本地 lib 优先——用动态仓库插到链首，
 # 否则会加载到旧版本或找不到新模块（t/07、105、127、128…）。
 
-my Str $v = '1.38.5';
+my Str $v = '1.38.6';
 
 my $root = $?FILE.IO.parent.parent;
 my $lib  = $root.add('lib');
