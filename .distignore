@@ -17,3 +17,11 @@ output/
 
 # 本地生成的 HTML 版手册（发布包不带，.gitignore 里也有一条）
 docs/MANUAL.html
+
+# Datum 测试套件（datum run）的运行输出：实测 553 个文件，dist 不读 .gitignore
+# 会把整棵树打进 tar 的参数里 → 命令行 55K 字符超 Windows 32767 上限（run() 返回 -16）。
+datum-runs/
+
+# 构建 / 打包残留（.gitignore 1.32.0 有同名条目，dist 侧也要列）
+inc/
+MANIFEST
