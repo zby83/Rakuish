@@ -1,5 +1,32 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.38.8 — 2026-12-25
+
+### 修复
+
+- **REPL 的 `doc` 命令查不到 DSL 函数用法**：`doc <名字>` 原来只走「Shell 命令 usage()
+  → 元对象内省」两条路，而 `rakuish doc` 命令行手册早已有 `Rakuish::Doc` 的 DSL 目录；
+  两边不同源，导致：
+  - `doc ls` / `doc read` / `doc seek` / `doc write` 等同名项只显示内置命令的 usage，
+    看不到 DSL 函数的签名、参数、返回、示例；
+  - `doc bind-session` 这类带连字符的 DSL 名字被 Introspect 的标识符闸门直接拒
+    （「非法名字：只允许标识符或 &例程名」）；
+  - `doc dsl` 报「未找到该名字: dsl」。
+  现在 Shell 的 `!cmd-doc` 接入 `Rakuish::Doc`（与 `rakuish doc` 同一份目录）：
+  - `doc dsl [过滤]` — DSL 导出总览 / 分类或名字子串过滤 / 单个条目；
+  - `doc <名字>` — DSL 条目优先（签名、参数、返回、说明、示例、相关）；若同名 Shell
+    命令存在，再附一段 `── 同名 Shell 命令用法（doc cmd <名字>）──`；
+  - `doc cmd <命令名>` — 只看 Shell / 会话命令的 usage()；
+  - 无同名 DSL 时保持原行为（usage → 元对象内省），`doc who` / `doc Str` 等不变；
+  - 无参数 `doc` 打印用法。
+  `docs/MANUAL.md` 的 `doc` 行、`usage('doc')` 文案与 `rakuish doc --help` 说明同步。
+  回归：`t/127-doc.t` 新增 ④ 段 10 条断言（REPL 侧 `doc dsl` / `doc ls` /
+  `doc bind-session` / `doc cmd ls` / `doc who` / 未知名字失败）。
+
+### 版本
+
+- 补丁版本号升至 `1.38.8`（META6 / CLI / Entry / Notebook / MCP / bin / README / MANUAL / SPEC / HANDOFF / ADR-INDEX 同步）。
+
 ## 1.38.7 — 2026-12-25
 
 ### 修复

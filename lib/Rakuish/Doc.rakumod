@@ -1581,7 +1581,7 @@ our sub doc-help(--> Str) {
       · 同名项既有 DSL 函数又有 Shell 命令时，`rakuish doc read` 显示 DSL 详情；
         要看 Shell 用法写 `rakuish doc cmd read`。
       · 等价手册文档：docs/MANUAL.md §15「DSL API 完整参考」。
-      · REPL 内的 `doc <名字>` 仍按原行为优先显示命令用法 / 元对象内省。
+      · REPL 内的 `doc` 已接入同一份目录（`doc dsl [过滤]` / `doc <名字>` / `doc cmd <命令>`）：同名项先给 DSL 条目，再附 Shell 命令 usage。
     HELP
 }
 

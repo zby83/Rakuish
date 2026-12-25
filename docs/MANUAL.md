@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**1.38.7**（API v3）
+适用版本：**1.38.8**（API v3）
 
 本文是使用手册；按场景查具体写法见 [`COOKBOOK.md`](COOKBOOK.md)（每个配方都是
 「场景 → 代码 → 关键点 / 坑」），规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
@@ -921,7 +921,7 @@ Windows 同样可用。
 | `export KEY=VALUE...` | 写会话 env |
 | `unset KEY...` | 删会话 env |
 | `help [cmd]` / `help --find TEXT` | 帮助 / 搜索 usage |
-| `doc <命令名\|Raku 名字>` | 命令用法，或类型/例程内省（`WHY` / 签名 / 方法）；零 EVAL |
+| `doc <名字>` / `doc dsl [过滤]` / `doc cmd <命令>` | DSL 函数/类用法（签名/参数/返回/示例）→ Shell 命令 usage → 类型/例程内省（`WHY` / 签名 / 方法）；零 EVAL |
 | `log [start [路径]\|stop\|show]` | 会话日志：逐格记录输入与结果，纯文本 |
 | `jobs` | 后台任务表 |
 | `open [--raw] [--external] 文件` | JSON/CSV/Arrow → Table；Parquet 需 `--external` |

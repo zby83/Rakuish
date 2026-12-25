@@ -660,13 +660,50 @@ method !cmd-cd(@args --> Result) {
 }
 
 # ── 0.75.0 / ADR-0012 §3：doc 内省 ─────────────────────────────────
+# 1.38.8：接入 Rakuish::Doc 的 DSL 目录——REPL 的 doc 也能查 DSL 函数/类用法：
+#   doc dsl [过滤]    DSL 总览（同 rakuish doc dsl）
+#   doc dsl <名字>    单个 DSL 函数/类的签名、参数、返回、示例
+#   doc cmd <命令名>  只看 Shell / 会话命令的 usage()
+#   doc <名字>        DSL 条目（若有）→ Shell 命令 usage → 元对象内省
 method !cmd-doc(@args --> Result) {
     require Rakuish::REPL::Introspect;
-    return self!err('doc', '用法: doc <命令名|Raku 名字>') unless @args.elems == 1;
-    my Str $name = @args[0].Str;
-    # 内置命令优先：usage() 是权威帮助，比元对象自省有用得多。
-    my Str $usage = self.usage($name);
-    return self!ok('doc', $name, :out($usage.trim-trailing)) if $usage.chars;
+    require Rakuish::Doc;
+    return self!ok('doc', 'doc', :out(self.usage('doc'))) unless @args.elems;
+    my Str $first = @args[0].Str;
+
+    if $first eq 'dsl' {
+        if @args.elems >= 2 {
+            my Str $arg = @args[1].Str;
+            my $e = Rakuish::Doc::dsl-entry($arg);
+            if $e.defined {
+                return self!ok('doc', $arg, :out(Rakuish::Doc::render-dsl-entry($e)));
+            }
+            my Str $idx = Rakuish::Doc::render-dsl-index($arg);
+            return self!ok('doc', $arg, :out($idx)) if $idx.chars;
+            return self!err('doc', "未找到匹配的 DSL 导出或分类: {$arg}（用 `doc dsl` 看总览）");
+        }
+        return self!ok('doc', 'dsl', :out(Rakuish::Doc::render-dsl-index()));
+    }
+    if $first eq 'cmd' || $first eq 'command' {
+        return self!err('doc', '用法: doc cmd <命令名>') if @args.elems != 2;
+        my Str $n = @args[1].Str;
+        my Str $u = self.usage($n);
+        return self!ok('doc', $n, :out($u.trim-trailing)) if $u.chars;
+        return self!err('doc', "未找到命令用法: {$n}");
+    }
+    return self!err('doc', '用法: doc <名字|dsl [过滤]|cmd <命令名>>') if @args.elems != 1;
+    my Str $name = $first;
+
+    my $de = Rakuish::Doc::dsl-entry($name);
+    my Str $usage = self.usage($name).trim-trailing;
+    if $de.defined {
+        my Str $text = Rakuish::Doc::render-dsl-entry($de);
+        if $usage.chars {
+            $text ~= "\n\n── 同名 Shell 命令用法（`doc cmd {$name}`）──\n" ~ $usage;
+        }
+        return self!ok('doc', $name, :out($text));
+    }
+    return self!ok('doc', $name, :out($usage)) if $usage.chars;
     my %info = Rakuish::REPL::Introspect::introspect($name);
     return self!err('doc', %info<reason>) unless %info<ok>;
     self!ok('doc', $name, :out(%info<text>));
@@ -1029,7 +1066,7 @@ method usage(Str $cmd --> Str) {
         when 'gdebug' { "用法: gdebug <脚本> [参数…]\n  独立子进程里用 Grammar::Debugger 交互调试 grammar 规则（回车单步，q 退出）\n  需 zef install Grammar::Debugger" }
         when 'rxdebug' { "用法: rxdebug <正则> <文本>\n  用 Grammar::Tracer 打印单条正则的匹配过程，最后给出 MATCH / NO MATCH\n  整段匹配（等价于 ^...\$）；需 zef install Grammar::Tracer" }
         when 'help' { "用法: help [命令|unicode [名字]]\n  不带参数列出全部内置命令；带命令显示该命令帮助\n  help unicode 按分类列出 Ctrl-X 符号码表；help unicode <名字> 查单个符号" }
-        when 'doc' { "用法: doc <命令名|Raku 名字>（也可直接写 `名字?`）\n  命令名显示 usage()；Raku 名字显示类型/WHY/签名/方法（零 EVAL，看不到跨格 my/our）\n  `\$x?` 显示该变量的类型与值摘要" }
+        when 'doc' { "用法: doc <名字> | doc dsl [过滤] | doc cmd <命令名>（也可直接写 `名字?`）\n  DSL 函数/类：签名、参数、返回、示例（Rakuish::DSL 全部导出，同 rakuish doc）\n  内置命令：先给 DSL 条目（若同名），再附 Shell 命令 usage()\n  Raku 名字显示类型/WHY/签名/方法（零 EVAL，看不到跨格 my/our）\n  `\$x?` 显示该变量的类型与值摘要" }
         when 'pushd' { "用法: pushd 目录\n  把当前目录压栈后切换；popd 返回" }
         when 'popd' { "用法: popd\n  弹栈顶并切回；栈空时报错" }
         when 'dirs' { "用法: dirs\n  列出目录栈与当前目录" }

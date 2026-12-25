@@ -145,4 +145,30 @@ my %bad-filter = invoke('dsl', 'definitely-no-such-category');
 is %bad-filter<rc>, 1, 'doc dsl 过滤无匹配 rc=1';
 like %bad-filter<err>, /'未找到匹配'/, '无匹配给出明确错误';
 
+# ── ④ REPL 内的 doc 也接入 DSL 目录（1.38.8）────────────────────────
+require Rakuish::Sys;
+require Rakuish::REPL::Shell;
+my $sh = ::('Rakuish::REPL::Shell').new(:sys(::('Rakuish::Sys').new()));
+
+my $r-dsl = $sh.handle('doc dsl');
+ok $r-dsl.ok, 'REPL doc dsl 成功';
+like $r-dsl.out, /'DSL 导出总览（57 项'/, 'REPL doc dsl 输出总览';
+
+my $r-ls = $sh.handle('doc ls');
+like $r-ls.out, /'名称: ls'/, 'REPL doc ls 显示 DSL 条目（不再只剩命令用法）';
+like $r-ls.out, /'用法: ls'/, 'REPL doc ls 仍保留同名 Shell 命令用法';
+
+my $r-bs = $sh.handle('doc bind-session');
+like $r-bs.out, /'签名: bind-session'/, 'REPL doc 支持带连字符的 DSL 名字';
+
+my $r-cmd = $sh.handle('doc cmd ls');
+like $r-cmd.out, /'用法: ls'/, 'REPL doc cmd ls 只给 Shell 用法';
+nok $r-cmd.out.contains('名称: ls'), 'REPL doc cmd 不带 DSL 条目';
+
+my $r-who = $sh.handle('doc who');
+like $r-who.out, /'who [-l]'/, 'REPL doc 无同名 DSL 时仍走 usage()';
+
+nok $sh.handle('doc dsl no-such-xyz-qq').ok, 'REPL doc dsl 无匹配失败';
+nok $sh.handle('doc bind-session-no-such').ok, 'REPL doc 未知名字失败';
+
 done-testing;
