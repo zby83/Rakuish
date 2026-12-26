@@ -85,7 +85,7 @@ sub arm-linger-guard(--> Nil) {
     Nil
 }
 
-my constant FALLBACK_VERSION = '1.41.0';   # 与 META6.json 同步（t/51 守护）
+my constant FALLBACK_VERSION = '1.42.0';   # 与 META6.json 同步（t/51 守护）
 
 # 0.80.0：**默认开启**的统一审计。落盘路径按
 #   RAKUISH_AUDIT 环境变量 → $*HOME/.rakuish/audit.jsonl → 纯内存（都不可用时）
@@ -692,6 +692,9 @@ our sub run(--> Nil) {
         }
         return unless $ok;
         my $items = ($snap<items> // ()).List;
+        # 1.42.0 / ADR-0097（V-444）：服务端在符号未变化（或 Proxy 未就绪/异常兜底）
+        # 时返回空 items，此时保留父侧已有副本不动；首次与新引擎握手必回非空全量。
+        return unless $items.elems;
         Rakuish::REPL::Keymap::set-symbol-table($items);
         Nil
     }

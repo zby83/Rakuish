@@ -213,12 +213,35 @@ method scan-cell(Str $src --> Hash) {
                         next;
                     }
                     if $ch eq '#' {
+                        if self.use-continues-after($src, $i) {
+                            while $i < $n && @ch[$i] ne "\n" {
+                                $out ~= @ch[$i];
+                                $i++;
+                            }
+                            if $i < $n { $out ~= "\n"; $i++ }
+                            next;
+                        }
                         $hash = $out.chars;
                         last;
                     }
-                    last if $ch eq "\n";
-                    $depth++ if $ch eq '(' || $ch eq '[' || $ch eq '{';
-                    $depth-- if $ch eq ')' || $ch eq ']' || $ch eq '}';
+                    if $ch eq ';' && $depth == 0 {
+                        $out ~= $ch;
+                        $i++;
+                        last;
+                    }
+                    if $ch eq "\n" && $depth == 0 {
+                        # 1.42.0 / ADR-0097：第一行括号虽闭合，但后续有效行以 `:`（形容词
+                        # 参数行）或 `,` 开头时仍是同一条多行 use，不能提前补 `;` 截断。
+                        if self.use-continues-after($src, $i) {
+                            $out ~= "\n";
+                            $i++;
+                            next;
+                        }
+                        last;
+                    }
+                    $depth++ if $ch eq '(' || $ch eq '[' || $ch eq '{' || $ch eq '<';
+                    $depth-- if $ch eq ')' || $ch eq ']' || $ch eq '}' || $ch eq '>';
+                    $depth = 0 if $depth < 0;
                     $out ~= $ch;
                     $i++;
                 }
@@ -361,7 +384,7 @@ method pure-decl(Str $src --> Hash) {
     # 0.106.2：扫描阶段会给 `use` 补分号，这里按「第一条语句」切，
     # 允许后面只跟注释；旧快照里没分号的写法也一并收编。
     if $t ~~ /^ use \s+ \S+ / {
-        my Int $semi = $t.index(';') // -1;
+        my Int $semi = self.use-semi-pos($t);
         my Str $one  = $semi >= 0 ?? $t.substr(0, $semi + 1) !! $t;
         my Str $tail = $semi >= 0 ?? $t.substr($semi + 1) !! '';
         return Nil unless $tail.trim ~~ /^ ['#' .*]? $/;
@@ -657,15 +680,68 @@ method decls-in-cell(Str $src --> List) {
     @out.List;
 }
 
+# 1.42.0 / ADR-0097：在顶层分号处切开的多行 use 也能完整识别（含换行），
+# 且用 use-semi-pos 避开引号/注释/<> 词引用内部的 `;`。
 method collect-uses(Str $code --> List) {
     my @found;
-    for $code.lines -> $ln {
-        next unless $ln ~~ /^ use \s+ \S+ /;
-        my Str $t = $ln.trim;
-        my Int $semi = $t.index(';') // -1;
+    for self.top-statements($code) -> Str $st {
+        my Str $t = $st.trim;
+        next unless $t ~~ /^ use \s+ \S+ /;
+        my Int $semi = self.use-semi-pos($t);
         next if $semi < 0;
-        my Str $one = $t.substr(0, $semi + 1);
+        my Str $one = $t.substr(0, $semi + 1).trim;
+        next unless $one.chars;
         @found.push(%( key => "use:$one", src => $one ));
     }
     @found.List;
+}
+
+# 从换行位置向后跳过空白与注释行，看下一个有效字符是否是 `:` 或 `,`
+#（use 参数延续行的标志）；注释起始位置调用时先看注释之后的行。
+method use-continues-after(Str $src, Int $pos --> Bool) {
+    my @ch = $src.comb;
+    my Int $n = @ch.elems;
+    my Int $i = $pos;
+    while $i < $n && @ch[$i] ne "\n" { $i++ }
+    while $i < $n {
+        my Str $c = @ch[$i];
+        if $c eq ' ' || $c eq "\t" || $c eq "\r" || $c eq "\n" { $i++; next }
+        if $c eq '#' {
+            while $i < $n && @ch[$i] ne "\n" { $i++ }
+            next;
+        }
+        return True if $c eq ':' || $c eq ',';
+        return False;
+    }
+    return False;
+}
+
+# 找单条 `use` 语句的顶层分号：跳过引号（含转义）、注释、() / [] / {} 以及
+# <...> 词引用（如 :tags<;>）内部的分号。找不到返回 -1。
+method use-semi-pos(Str $src --> Int) {
+    my @ch = $src.comb;
+    my Int $n = @ch.elems;
+    my Str $quote = '';
+    my Bool $esc = False;
+    my Int $depth = 0;
+    my Int $i = 0;
+    while $i < $n {
+        my Str $c = @ch[$i];
+        if $quote ne '' {
+            if $quote eq '"' && $esc { $esc = False }
+            elsif $quote eq '"' && $c eq '\\' { $esc = True }
+            elsif $c eq $quote { $quote = '' }
+            $i++; next;
+        }
+        if $c eq q{'} || $c eq q{"} { $quote = $c; $i++; next }
+        if $c eq '#' {
+            while $i < $n && @ch[$i] ne "\n" { $i++ }
+            next;
+        }
+        if $c eq '(' || $c eq '[' || $c eq '{' || $c eq '<' { $depth++ }
+        elsif $c eq ')' || $c eq ']' || $c eq '}' || $c eq '>' { $depth-- if $depth > 0 }
+        elsif $c eq ';' && $depth == 0 { return $i }
+        $i++;
+    }
+    return -1;
 }

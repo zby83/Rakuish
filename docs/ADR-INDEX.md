@@ -1,10 +1,10 @@
-# ADR 决策索引（1.41.0）
+# ADR 决策索引（1.42.0）
 
-> **本文件是仓库内 96 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
+> **本文件是仓库内 97 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
 > 逐条理由看各 ADR 原文。资料库另有一篇《Rakuish 0.80.0 状态与决策索引》，
 > 它是外部分析文档，**不作为仓库真值源**。
 >
-> 更新：2026-12-26 · 版本：1.41.0 · 条目数：96
+> 更新：2026-12-26 · 版本：1.42.0 · 条目数：97
 
 ## 1. 决策总表
 
@@ -108,6 +108,7 @@
 | [0094](ADR-0094-dsl-completion.md) | DSL 函数补全（名字 / 参数 / 枚举值 / 表名） | 1.39.0 | 已实施 | 新增纯函数模块 `Rakuish::REPL::DslComplete`（按需 `require`，零 EVAL）：参数表从 `Rakuish::Doc::dsl-catalog()` 的签名解析（与 `doc dsl` 同源，多签名并集，slurpy 不补），进程内缓存一次。50 个 DSL sub 名进会话名字补全（与 Shell 命令同名者仍走命令过滤，命令位保持 `ls `）。`ls(` / `:re` 补参数名（位置槽只给当前 arg 序号的占位，已写具名参数排除，具名值括号 `:type(` 沿栈上弹到真正的调用括号）；`:type<` / `:type('` / `type => '` / `:type(` 补有限枚举值（白名单：chart `type`/`to`/`backend`、open-db `engine`、seek `engine`、stream `format`，`:type(` 自动补单引号）；`describe('表名` 取会话 Engine 表名（复用 `SqlComplete::table-names`，排在字符串路径补全之前）。字符串/嵌套/`!` 行/非 DSL 调用一律不接管。不做实时签名 hint（编辑器回调面不够）。`t/134-dsl-complete.t` 59 条；既有补全测试全绿；provides 加入 `Rakuish::REPL::DslComplete`。 |
 | [0095](ADR-0095-interaction-smoothness.md) | 交互手感治理（按键路径零扫描 / 后台让路 / 编译预热） | 1.40.0 | 已实施 | 三条假死真凶逐一定位并拆掉：① `Session.!path-names`（error-marks 每键必经）同步扫 PATH 实测 1.7–1.8 s → 新增 `Shell.path-executables-cached()` 非阻塞快路径（内存→盘缓存命中即答，冷则后台扫一轮、本次空表即返；`path-scan` 4 目录一批削峰）；② OptTable 后台 --help 扫描 8 并发/1200 预算抢 CPU → 2 并发/300 预算 + 活动时钟 `note-activity`/`wait-idle`（每批前等用户停手 0.8 s，封顶 6 s）；③ DslComplete/Methods/Highlight 等「第一次 Tab 才 require」冷缓存一次 12 s → `Eval::Server` ready 帧后 `prewarm-completion()`（本线程，`RAKUISH_NO_COMPLETE_PREWARM=1` 可关）。补全目录候选加 1.5 s 短缓存（Shell 命令执行即整表作废；不用 mtime 判旧——Windows stat 6 ms 比省下的还贵）。不引入独立 LSP 进程（状态全在引擎会话内存，复制即第二种假死）；语言服务留 Reku LSP 经 `Rakuish::Lsp` 挂载。`t/135-repl-smoothness.t` 16 条；bench 逐键 ≤50 ms。 |
 | [0096](ADR-0096-symbol-snapshot-highlight.md) | 符号快照补全与函数/类型高亮（不接独立 LSP） | 1.41.0 | 已实施 | 不引入 LSP 进程，把 bpython 式「内存查表」落到双进程架构：① P0 止血——声明名按首冒号后取全名修连字符/`::` 补全（顺带修 `Parse.pure-decl` 用 `$t.index('{')` 把签名默认值 `'{a, b}'` 当体起点、截断 `<src>` 导致后续每格 prelude 编译失败的存量 bug，改 `find-body-open` 跳过引号/括号嵌套）；Keymap marks 按 `(buffer, 续行源码)` 缓存，纯光标移动零 provider 调用；`path-exists` 加 1.5 s TTL（key 含 cwd、上限 512）。② P1 快照——101 个 `CORE-SUB-NAMES` 单一真值直接进补全，签名摘要进程内一次批量内省（读 `.candidates`）；单行 `use` 在成功格声明插回后于主线程 `do` 内枚举 `MY::.keys` 收导出 sub（按 src 成败各记一次），进补全与 `!known-name`；用户 `sub` 签名从 `<src>` 零 EVAL 词法截取。③ 协议与 UI——新增 `symbols` 终帧（`gen/items`，协议仍 v2），TTY 在引擎就绪与每格后安全点同步到父侧 `%SYM-KINDS`；`highlight-line` 加 `:sym-kinds`（`sub`→`b-cyan`、`type`→`b-green`，关键字优先、错误 `@cover` 最高、`strip-ansi`/宽度不变式），按键路径零 EVAL。`t/136` 62 条、`t/41` 111 条、真 PTY 13/13。 |
+| [0097](ADR-0097-use-integrity-and-prefix-marks.md) | P1.5 手感收尾与 `use` 声明完整性 | 1.42.0 | 已实施 | ① 行尾未敲全的首词若是已知名字严格前缀（CORE/use/会话声明/Shell 命令内存池）暂不标 command 红，敲出空格即恢复原标红；纯函数 `error-marks` 加可选 `prefix-of-known` 默认 False 不动 V-280。② 修两个存量会话级 bug：EVAL 前把 `collect-uses` push 进 `@.decls` 且混合格失败不回滚导致 `use No::Such; say 42` 失败后下一格 `1+1` 也编译失败（改为仅 `$ok` 时 `!put-decl`）；`scan-cell` 把 `use Foo\n :tag;` 在第一行后强插 `;`、`index(';')` 把 `:tags<;>` 截成残句（改 `use-semi-pos` 与 `use-continues-after`），`collect-uses` 按语句收完整多行 `use`，`!collect-use-syms` 放开换行限制。③ `symbols` 在 `gen` 未变时 Server 回 `items: []`（协议仍 v2，`Session.symbol-snapshot` 公开方法仍返全量），`CLI` 只收非空 `items`，Server `$last-sym-gen` 随进程重置保证重启后必回全量。④ 父侧缓存 `%SYM-SIGS` 与 `symbol-sig($name)`（指纹含 kind+sig），备后续菜单签名与提示。`t/137` 46 条、`t/41` 112 条、`t/136` 62 条。 |
 
 ## 2. 决策演变链
 

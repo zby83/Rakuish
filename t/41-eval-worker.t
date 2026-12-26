@@ -426,6 +426,7 @@ nok $client.cwd.contains("\n"), 'ready 的 cwd 是单行（协议按行切帧）
 
     my %s3 = $client.symbol-snapshot;
     is (%s3<gen> // 0).Int, (%s2<gen> // 0).Int, '符号表未变时重复请求 gen 不变';
+    is %s3<items>.List.elems, 0, '符号表未变时 symbols 帧回空 items（1.42.0 / V-444 增量语义）';
 
     # 协议 schema：symbols 终帧必填 items 与 gen，缺字段抛 X::Rakuish::Protocol。
     throws-like {

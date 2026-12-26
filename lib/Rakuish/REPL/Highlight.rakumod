@@ -721,11 +721,15 @@ our sub error-marks(
     Str $text,
     :&known-command,
     :&path-exists,
+    :&prefix-of-known,
     --> List
 ) is export {
     refresh-cont();
     my &known = &known-command // sub (Str $w --> Bool) { True };
     my &exists = &path-exists  // sub (Str $w --> Bool) { True };
+    # 1.42.0 / ADR-0097：可选「已知名字严格前缀」回调。默认恒 False，保持
+    # 纯函数直接调用方（如 t/57 V-280）的旧行为逐字节不变。
+    my &preof = &prefix-of-known // sub (Str $w --> Bool) { False };
 
     my @marks;
     my @c = $text.comb;
@@ -826,8 +830,15 @@ our sub error-marks(
                               kind => 'path')) unless $e;
             }
             elsif $w0.chars && !KEYWORDS{$w0} && !&known($w0) {
+                # 光标正敲在行尾最后一词、且是某个已知符号/命令的严格前缀时，
+                # 先不标红；一旦后面敲出空格变成 `my-fo arg` 立即按原口径标红。
+                my Bool $is-prefix = False;
+                if ($ws0 + $w0.chars) == $n {
+                    { CATCH { default { $is-prefix = False } };
+                      $is-prefix = so &preof($w0) }
+                }
                 @marks.push(%(start => $ws0, end => $ws0 + $w0.chars,
-                              kind => 'command'));
+                              kind => 'command')) unless $is-prefix;
             }
             # 其余位置的路径形参数
             for @words.skip(1) -> %w {

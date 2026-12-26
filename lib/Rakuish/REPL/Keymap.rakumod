@@ -77,18 +77,31 @@ our sub set-history-provider(&f --> Nil)     is export { &GET-HISTORY = &f }
 
 # 写入引擎同步过来的符号快照（仅 items 内容变化时替换哈希表）。颜色消费方
 # 每次重绘只读 %SYM-KINDS，不发 RPC、不做 EVAL。
+# 1.42.0 / ADR-0097（V-445）：父侧同时缓存 name → sig 摘要，供后续菜单签名标签
+# 与显式签名提示零 RPC 查询；kind 与 sig 一起纳入指纹，未变不重建两个表。
+my %SYM-SIGS;
+
+our sub symbol-sig(Str $name --> Str) is export {
+    %SYM-SIGS{$name} // ''
+}
+
 our sub set-symbol-table($items --> Nil) is export {
     my %next;
+    my %next-sig;
     for $items.List -> $it {
         next unless $it ~~ Map;
         my Str $n = ($it<name> // '').Str;
         my Str $k = ($it<kind> // '').Str;
         next unless $n.chars && ($k eq 'sub' || $k eq 'type');
         %next{$n} = $k;
+        %next-sig{$n} = ($it<sig> // '').Str;
     }
-    my Str $sig = %next.keys.sort.map({ $_ ~ ':' ~ %next{$_} }).join("\n");
+    my Str $sig = %next.keys.sort.map({
+        $_ ~ ':' ~ %next{$_} ~ ':' ~ %next-sig{$_}
+    }).join("\n");
     if $sig ne $SYM-SIG {
         %SYM-KINDS = %next;
+        %SYM-SIGS = %next-sig;
         $SYM-SIG = $sig;
     }
     Nil

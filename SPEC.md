@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.41.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.42.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关。默认仍无 daemon；
 > 1.37.0 的显式 `backend` 常驻模式（`--backend` / `RAKUISH_BACKEND=1` / `rakuish backend serve`）
@@ -6015,3 +6015,46 @@ sub：在 `!eval-raku` 成功分支且 `%decl` / `@mixed-decls` 插回 `@.decls`
 不变式：`strip-ansi(highlight-line(...))` 逐字符等于原文，可见宽度等于 `display-width`，
 `:!color` 原样返回；`sym-kinds` 为空时与默认行为逐字节一致；`set-symbol-table` 传空表后
 函数/类型色全部消失不残留。验收 `t/136-symbol-snapshot.t` 与真 PTY 探针。
+
+（演进交叉引用，不改本条款号：V-439 的「单行 `use`」收集自 1.42.0 起扩展为多行完整 `use` 且失败格
+零污染，见 V-443；V-440 的 `symbols` 应答在 `gen` 未变时允许 `items` 为空数组，见 V-444。）
+
+## 3.137 前缀标红豁免与 use 声明完整性（V-442…V-445 / 1.42.0 / ADR-0097）
+
+**V-442（行尾未封闭已知前缀的 command 标红豁免）**：`Highlight.error-marks` 新增可选回调参数
+`:&prefix-of-known`（默认 `sub { False }`，不传时纯函数行为与旧版逐字节一致）。仅当首词满足
+「无未引号元字符、非路径形、不在 `KEYWORDS` 且 `!known-command($w)`」**并且** `($ws0 + $w0.chars) == $text.chars`
+（紧贴行尾、后面尚未敲空格）时，才调用 `prefix-of-known`（CATCH 兜底 False）；返回真则不产
+`kind => 'command'` 标记。`Session.error-marks` 的 `prefix-of-known` 实现（`Session.!prefix-of-known`）
+只查四份内存池——`CORE-SUB-NAMES`、`%!use-sym-sig` keys、`@.decls` 的 `<name>`、`$!shell.command-names`——
+判 `$n.chars > $w.chars && $n.starts-with($w)` 严格前缀，**零 EVAL、零 IO、零内省**（不使 `symbol-generation`
+变化）。词后敲出空格（`my-fo arg`）、非已知前缀的行尾陌生词（`nosuchcmdzz999`）仍按原口径标红，
+V-280 / V-286 对已分隔未知命令的判定不变。验收 `t/137-use-and-prefix-polish.t`。
+
+**V-443（`use` 语句完整截取、多行补分号与失败零污染）**：
+① `Parse` 新增 `use-semi-pos`（跳过引号及转义、注释与 `()[]{}` / `<>` 嵌套深度，取顶层第一个 `;`），
+`pure-decl` 的 `use` 分支与 `collect-uses` 共用它，禁止用裸 `index(';')` 截断 `:tags<;>` 等语句；
+`collect-uses` 基于 `top-statements` 逐条语句提取，允许 `src` 含换行（须为单条完整 `use` 语句，分号后仅
+空白或注释）。② `scan-cell` 的 `use` 补分号：遇顶层 `;` 原样收尾；遇换行/注释行用 `use-continues-after`
+判断后续首个有效字符是否为 `:` 或 `,`，是则保留换行继续扫参数，不提前插 `;`；`<>` 词引用计入深度。
+③ `Session.!eval-raku` **不得在 EVAL 前**把 `collect-uses` 的结果写入 `@.decls`；`@uses` 只在 `$ok` 为真时
+经 `!put-decl` 在 `@mixed-decls` 之后、`!collect-use-syms()` 之前写入（同 key 原位替换不重复）。失败格不得
+改变先前已成功的 `@.decls`，当前格执行依靠本格源码内已补全分号的 `use` 语句（修掉 `use No::Such; say 42`
+失败后下一格 `1+1` 亦编译失败的污染 bug）。④ `!collect-use-syms` 不得因 `src` 含换行而跳过；多行/带标签
+`use` 导入的 sub 同样进补全池、`%!use-sym-sig` 与 `!known-name`，每个 `src` 仍成败各记一次不重试。
+验收 `t/137-use-and-prefix-polish.t`。
+
+**V-444（`symbols` 未变化空 `items` 增量与跨重启安全）**：`Session.symbol-snapshot` 公开方法始终返回
+完整快照。`Eval::Server` 在请求循环外维护进程级 `$last-sym-gen`（初始 `-1`）：处理 `symbols` 请求时若
+本次 `gen` 与 `$last-sym-gen` 相同，终帧发 `gen => $g, items => []`；否则发全量 `items` 并更新
+`$last-sym-gen`。`gen` 与 `items` 仍为 `FRAME-FIELDS` 必填键，`PROTOCOL-VERSION` 保持 **2**。父侧
+`CLI.sync-symbols` 仅在收到 `items` **非空**时调用 `Keymap::set-symbol-table`，空 `items`（或未就绪/异常
+兜底）保留父侧已有副本不动；由于新引擎进程 `$last-sym-gen` 必为 `-1`，重启后第一次请求必回非空全量，
+不存在跨进程 `gen` 数字相等串台。`Keymap::set-symbol-table` 收到显式空表仍执行清空（父侧内部 API 契约不变）。
+验收 `t/41-eval-worker.t` 与 `t/137-use-and-prefix-polish.t`。
+
+**V-445（父侧 `sig` 只读缓存与 CORE 白名单自检）**：`Keymap` 新增内部 `%SYM-SIGS`（`name => sig`）与
+导出函数 `symbol-sig(Str $name --> Str)`（未收录或已清空返回 `''`）。`set-symbol-table` 只收录 kind 为
+`sub|type` 的有效条目，`sig` 与 `kind` 一并纳入指纹 `$SYM-SIG`，指纹变化时原子替换 `%SYM-KINDS` 与
+`%SYM-SIGS`，未变不重建；显式传空表时 `%SYM-KINDS` 与 `%SYM-SIGS` 同时清空。`CORE-SUB-NAMES` 由测试
+从源文件解析核对恰为 101 个无重复名字且在当前 Rakudo 下全部解析为 `Callable`。验收 `t/137-use-and-prefix-polish.t`。

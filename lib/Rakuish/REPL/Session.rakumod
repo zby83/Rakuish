@@ -729,11 +729,10 @@ method !eval-raku(Str $src --> Result) {
     my @saved-decls = @.decls.List;
     # 0.106.2：混着其它语句的 cell（`use X; say 1`）不算纯声明格，
     # 但里面的顶层 `use` 必须留下 —— 它只是加载 + 导入，重放无副作用。
+    # 1.42.0 / ADR-0097（V-443）：不在 EVAL 前写进 @.decls，等成功格收尾再写；
+    # 否则 `use No::Such; say 1` 失败时残留的 `use` 会让后续每一格 prelude 都编译失败。
+    # 当前格的执行不依赖 prelude 里这份 `use`（本格源码里已带完整 `use ...;`）。
     my @uses = $!parse.collect-uses($cell-code);
-    for @uses -> $u {
-        next if @.decls.first({ .<key> eq $u<key> });
-        @.decls.push($u);
-    }
     if %decl<key> {
         $slot = @.decls.first({ .<key> eq %decl<key> }, :k) // -1;
         if $is-type {
@@ -994,8 +993,9 @@ method !eval-raku(Str $src --> Result) {
                 @.decls.push(%decl);
             }
         }
-        # 混合格里的声明：只在成功时记。失败格不必回滚 —— 这些根本没进去过。
+        # 混合格里的声明与 `use`：只在成功时记。失败格不回滚 —— 这些根本没进去过。
         for @mixed-decls -> %d { self!put-decl(%d) }
+        for @uses -> $u { self!put-decl($u) }
         # 1.41.0 / ADR-0096：声明已全部插回 @.decls 后，趁成功格收尾在主线程
         # 把尚未收集的 `use` 导出 sub 收进内存表一次（纯 use 格经 %decl 进表）。
         # 内部按 %!use-sym-done 过滤，无新 use 时零 EVAL、微秒级返回。
@@ -2063,7 +2063,9 @@ method !collect-use-syms(--> Bool) {
         my Str $k = ($d<key> // '').Str;
         next unless $k.starts-with('use:');
         my Str $src = ($d<src> // '').Str.trim;
-        next unless $src.chars && $src !~~ /\n/;
+        # 1.42.0 / ADR-0097（V-443）：src 已由 Parse 保证是单条完整 use 语句，
+        # 允许多行（含换行）；内层 do 块直接拼接原样 EVAL 即可。
+        next unless $src.chars;
         next if %!use-sym-done{$src};
         next if %seen-src{$src}++;
         @pending.push($src);
@@ -2212,6 +2214,30 @@ method symbol-snapshot(--> Hash) {
     %( gen => $!sym-gen, items => @items );
 }
 
+# 1.42.0 / ADR-0097 / V-442：行尾未敲完的标识符是否是某已知名字的严格前缀。
+# 只读内存名字池（CORE 静态名单 + 已收集 use 导出 + @.decls 声明 + Shell 命令名），
+# 零 EVAL、零 IO、不触发内省；一百余个名字比 starts-with 为微秒级。
+method !prefix-of-known(Str $w --> Bool) {
+    return False unless $w.chars;
+    my Str $c0 = $w.substr(0, 1);
+    for CORE-SUB-NAMES -> $n {
+        return True if $n.substr(0, 1) eq $c0 && $n.chars > $w.chars && $n.starts-with($w);
+    }
+    for %!use-sym-sig.keys -> $n {
+        return True if $n.substr(0, 1) eq $c0 && $n.chars > $w.chars && $n.starts-with($w);
+    }
+    for @.decls -> $d {
+        my Str $n = ($d<name> // '').Str;
+        return True if $n.chars > $w.chars && $n.starts-with($w);
+    }
+    if $!shell.defined {
+        for $!shell.command-names.List -> $s {
+            return True if $s.substr(0, 1) eq $c0 && $s.chars > $w.chars && $s.starts-with($w);
+        }
+    }
+    False
+}
+
 method error-marks(Str $line --> List) {
     require Rakuish::REPL::Highlight;
     Rakuish::REPL::Highlight::error-marks($line,
@@ -2221,6 +2247,7 @@ method error-marks(Str $line --> List) {
         return True if self!known-name($w);
         so self!path-names(){$w.lc}:exists;
     },
+        prefix-of-known => sub (Str $w --> Bool) { self!prefix-of-known($w) },
         path-exists => sub (Str $w --> Bool) {
         my Str $p = $w;
         if $p.starts-with('~') && $*HOME.defined {

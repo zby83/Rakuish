@@ -1,6 +1,6 @@
 # Rakuish 交接文档
 
-- **版本**：`1.41.0`（API v3）
+- **版本**：`1.42.0`（API v3）
 - **日期**：2026-12-22
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → ~~ADR-0002（Agent 服务，**已撤销**）~~ → [`docs/ADR-0019-local-full-privilege-shell.md`](docs/ADR-0019-local-full-privilege-shell.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
@@ -33,6 +33,17 @@
 > （关键字与错误 `@cover` 优先）。P0 顺带修了 `Parse.pure-decl` 把签名默认值里的 `'{'` 当
 > sub 体起点导致跨格 prelude 炸掉的存量 bug（改 `find-body-open`）；Keymap marks 按
 > `(buffer, 续行源码)` 缓存。新增守卫 `t/136-symbol-snapshot.t`（62 条）与 `t/41` symbols 段。
+>
+> **1.42.0（ADR-0097）P1.5 手感收尾与 `use` 完整性（V-442…V-445）**：① 行尾紧贴光标、属于已知名字
+> 严格前缀的首词豁免 command 红（`Highlight.error-marks` 加可选 `prefix-of-known` 默认 False；
+> `Session.!prefix-of-known` 只读内存四池，零 IO 零内省）。② 修掉两个存量会话 bug：`@uses` 原先在 EVAL
+> 前 push 进 `@.decls` 且混合格失败不回滚（`use No::Such; say 1` 失败后下一格 `1+1` 也炸），现只在 `if $ok`
+> 里 `!put-decl`；`Parse` 新增 `use-semi-pos` 与 `use-continues-after` 修多行 `use` 被提前插分号、`:tags<;>`
+> 被 `index(';')` 截残句，`collect-uses` 收多行完整 `use`，`!collect-use-syms` 支持含换行 `src`。
+> ③ `symbols` 增量在 Server 层用进程级 `$last-sym-gen`（初始 -1），`gen` 未变回 `items: []`；`CLI` 只在
+> `items` 非空时更新父侧，`Session.symbol-snapshot` 公开方法仍返全量，跨重启无 gen 串台。④ `Keymap`
+> 缓存 `%SYM-SIGS` 并提供导出 `symbol-sig($name)`（备 P2 菜单签名/提示）。守卫 `t/137-use-and-prefix-polish.t`
+> （46 条）、`t/41`（112 条）；`t/136` 未改保持 62 条。
 
 ---
 
@@ -60,7 +71,7 @@ raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # Linux / WSL 全套（首选入口）
 bash tools/ci.sh             # 平台无关 CI 入口 → tmp/ci-report.txt
 zef install . --force-install
-rakuish --version            # 1.41.0
+rakuish --version            # 1.42.0
 git tag --list 'v*'          # v0.80.0 … v0.163.0 / v1.3.0 / … / v1.22.0 / v1.23.0 / v1.23.1 / v1.23.2 / v1.23.3 / v1.23.4 / v1.23.5 / v1.24.0 / v1.24.1 / v1.24.2 / v1.24.3 / v1.24.4 / v1.24.5 / v1.24.6 / v1.24.7 / v1.24.8 / v1.24.9 / v1.24.10 / v1.25.0 / v1.25.1 / v1.25.2 / v1.25.3 / v1.25.4 / v1.25.5 / v1.25.6 / v1.25.7 / v1.25.8 / v1.25.9 / v1.25.10 / v1.25.11 / v1.25.12 / v1.26.0 / … / v1.31.0 / v1.31.1 / v1.31.2 / v1.31.3 / v1.35.1 / v1.37.1 / v1.38.1
 ```
 

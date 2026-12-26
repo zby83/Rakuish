@@ -340,6 +340,10 @@ sub serve-engine(Bool :$pool = False --> Nil) is export {
         }
     }
 
+    # 1.42.0 / ADR-0097（V-444）：本进程上次应答的符号 gen（-1 = 尚未发过全量）。
+    # 进程级局部变量随引擎重启归零为 -1，因此跨引擎重启第一次请求必回全量。
+    my Int $last-sym-gen = -1;
+
     loop {
         my %msg = read-msg();
         last unless %msg.elems;          # EOF：父进程退出
@@ -427,9 +431,13 @@ sub serve-engine(Bool :$pool = False --> Nil) is export {
             # 内省与签名解析在 Session 内只对该新符号做一次，不在按键热路径）。
             when 'symbols' {
                 my %snap = $session.symbol-snapshot;
+                my Int $g = (%snap<gen> // 0).Int;
+                # gen 未变回空 items 表示「未变化」，gen/items 仍满足必填字段；
+                # 协议仍 v2。Session.symbol-snapshot 本身始终返回完整列表。
+                my $items = ($g == $last-sym-gen) ?? ().List !! %snap<items>.List;
+                $last-sym-gen = $g;
                 emit %( seq => $*SEQ, event => 'symbols',
-                        gen => (%snap<gen> // 0).Int,
-                        items => %snap<items>.List );
+                        gen => $g, items => $items );
             }
             when 'key' {
                 my $r = $session.handle-key((%msg<key> // '').Str);
