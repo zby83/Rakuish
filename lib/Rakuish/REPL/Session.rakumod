@@ -84,20 +84,24 @@ my constant CORE-SUB-NAMES = <
 
 # EVAL 内自省签名的小助手（外层词法声明，内层 do 块收集时 MY:: 不会把它列进来）。
 # 签名优先取具体 candidate 的 gist，过滤 proto 的 `($, |)` / `(\x)` 空壳；
-# 全程 CATCH 兜底，单个符号不可读不影响整批。
+# 1.44.0 / ADR-0099：__rakuish-sig-list 返回全部有效候选签名（折叠空白、截断 120、去重），
+# __rakuish-sig 取首元素，保证单签名 sig 与 1.43.0 逐字节一致；全程 CATCH 兜底。
 my constant SYM-SIG-HELPER = q:to/SIG/;
-sub __rakuish-sig($o --> Str) {
+sub __rakuish-sig-list($o --> List) {
     my @s;
     { CATCH { default { @s = () } }; @s = $o.candidates.map({ .signature.gist.Str }) }
     @s = @s.grep({ $_.chars && $_ ne '($, |)' && $_ ne '(\x)' && $_ ne '(|)' });
     if !@s.elems {
         { CATCH { default { @s = () } }; my $g = $o.signature.gist.Str; if $g.defined { @s = ($g) } }
     }
-    my $t = '';
-    if @s.elems { $t = @s[0] }
-    $t = $t.subst(/\s+/, ' ', :g);
-    if $t.chars > 120 { $t = $t.substr(0, 120) }
-    $t
+    @s.map({
+        my $t = $_.subst(/\s+/, ' ', :g);
+        $t.chars > 120 ?? $t.substr(0, 120) !! $t
+    }).grep(*.chars).unique.List
+}
+sub __rakuish-sig($o --> Str) {
+    my @l = __rakuish-sig-list($o);
+    @l.elems ?? @l[0].Str !! ''
 }
 SIG
 
@@ -408,8 +412,10 @@ has %!type-cache;            # 0.107.0：补全时按名字解析出的类型对
 # 只在引擎主线程安全点（预热、use 成功收尾、symbols 请求）重建/补齐；补全与
 # error-marks 按键路径只读哈希，不做 EVAL。
 has %!sym-core-sig;
+has %!sym-core-sigs;         # 1.44.0：CORE sub 裸名 → 全部候选签名列表（仅内存参数补全用）
 has Bool $!sym-core-tried = False;
 has %!use-sym-sig;           # `use` 导出 sub 裸名 → 签名摘要
+has %!use-sym-sigs;          # 1.44.0：`use` 导出 sub 裸名 → 全部候选签名列表（仅内存参数补全用）
 has %!use-sym-done;          # use 源码串 → True（成败均记账，避免每次重试 EVAL）
 has Int $!sym-gen = 0;
 has Str $!sym-fp = '';
@@ -670,6 +676,38 @@ method !sub-sig-for(Str $name --> Str) {
     }
     return (%!sym-core-sig{$name} // '').Str if %!sym-core-sig{$name}:exists;
     ''
+}
+
+# 1.44.0 / ADR-0099（V-450）：多重载参数补全的候选签名列表查找。只读内存，零 EVAL / 零内省 /
+# 零 IO，也不触发预热收集。遮蔽与穿透顺序与 !sub-sig-for 完全一致（会话 sub > use > CORE）：
+# 会话 sub 在 @.decls 里按 `sub:<name>` 键覆盖（跨格 multi sub 只重放最后一条），故只给单签名列表，
+# 不伪造 overload；CORE / use 表有候选列表则给全量列表，否则回退单签名或空表。
+method !sub-sigs-for(Str $name --> List) {
+    return ().List unless $name.chars;
+    for @.decls.reverse -> $d {
+        my Str $k = ($d<key> // '').Str;
+        next unless $k.starts-with('sub:');
+        my Int $ci = $k.index(':');
+        next if $ci < 0;
+        if $k.substr($ci + 1) eq $name {
+            my Str $sg = self!decl-sub-sig(($d<src> // '').Str);
+            return $sg.chars ?? ($sg,).List !! ().List;
+        }
+    }
+    if %!use-sym-sig{$name}:exists {
+        my Str $us = (%!use-sym-sig{$name} // '').Str;
+        if $us.chars {
+            my @ls = (%!use-sym-sigs{$name} // []).List.grep({ $_.defined && $_.Str.chars }).map(*.Str).List;
+            return @ls.elems ?? @ls.List !! ($us,).List;
+        }
+    }
+    if %!sym-core-sig{$name}:exists {
+        my Str $cs = (%!sym-core-sig{$name} // '').Str;
+        return ().List unless $cs.chars;
+        my @ls = (%!sym-core-sigs{$name} // []).List.grep({ $_.defined && $_.Str.chars }).map(*.Str).List;
+        return @ls.elems ?? @ls.List !! ($cs,).List;
+    }
+    ().List
 }
 
 method !state-alias(Str $name --> Str) {
@@ -2052,7 +2090,7 @@ do {
         my $o;
         { CATCH { default { $o = Nil } }; $o = ::('&' ~ $n) }
         if $o.defined && $o ~~ Callable {
-            @__r.push($n ~ "\t" ~ __rakuish-sig($o));
+            @__r.push($n ~ "\t" ~ __rakuish-sig($o) ~ "\t" ~ __rakuish-sig-list($o).join("\x1e"));
         }
     }
 }
@@ -2069,9 +2107,16 @@ M
     }
     return False unless $ok;
     for $txt.lines -> $ln {
-        my @p = $ln.split("\t", 2);
-        next unless @p.elems == 2 && @p[0].chars;
+        my @p = $ln.split("\t", 3);
+        next unless @p.elems >= 2 && @p[0].chars;
         %!sym-core-sig{@p[0]} = @p[1].Str;
+        my @sl;
+        if @p.elems >= 3 {
+            @sl = @p[2].split("\x1e").grep(*.chars).List;
+        } elsif @p[1].chars {
+            @sl = (@p[1].Str,);
+        }
+        %!sym-core-sigs{@p[0]} = @sl.List;
     }
     True
 }
@@ -2103,7 +2148,7 @@ for MY::.keys.grep({ .starts-with('&') }).sort -> $__k {
     my $__o;
     { CATCH { default { $__o = Nil } }; $__o = ::($__k) }
     if $__o.defined && $__o ~~ Callable {
-        @__u.push($__k.substr(1) ~ "\t" ~ __rakuish-sig($__o));
+        @__u.push($__k.substr(1) ~ "\t" ~ __rakuish-sig($__o) ~ "\t" ~ __rakuish-sig-list($__o).join("\x1e"));
     }
 }
 B
@@ -2123,9 +2168,16 @@ B
         next unless $ok;
         my Int $added = 0;
         for $txt.lines -> $ln {
-            my @p = $ln.split("\t", 2);
-            next unless @p.elems == 2 && @p[0].chars;
+            my @p = $ln.split("\t", 3);
+            next unless @p.elems >= 2 && @p[0].chars;
             %!use-sym-sig{@p[0]} = @p[1].Str;
+            my @sl;
+            if @p.elems >= 3 {
+                @sl = @p[2].split("\x1e").grep(*.chars).List;
+            } elsif @p[1].chars {
+                @sl = (@p[1].Str,);
+            }
+            %!use-sym-sigs{@p[0]} = @sl.List;
             $added++;
         }
         $any = True if $added;

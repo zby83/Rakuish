@@ -1,10 +1,10 @@
-# ADR 决策索引（1.43.0）
+# ADR 决策索引（1.44.0）
 
-> **本文件是仓库内 98 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
+> **本文件是仓库内 99 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
 > 逐条理由看各 ADR 原文。资料库另有一篇《Rakuish 0.80.0 状态与决策索引》，
 > 它是外部分析文档，**不作为仓库真值源**。
 >
-> 更新：2026-12-26 · 版本：1.43.0 · 条目数：98
+> 更新：2026-12-27 · 版本：1.44.0 · 条目数：99
 
 ## 1. 决策总表
 
@@ -110,6 +110,7 @@
 | [0096](ADR-0096-symbol-snapshot-highlight.md) | 符号快照补全与函数/类型高亮（不接独立 LSP） | 1.41.0 | 已实施 | 不引入 LSP 进程，把 bpython 式「内存查表」落到双进程架构：① P0 止血——声明名按首冒号后取全名修连字符/`::` 补全（顺带修 `Parse.pure-decl` 用 `$t.index('{')` 把签名默认值 `'{a, b}'` 当体起点、截断 `<src>` 导致后续每格 prelude 编译失败的存量 bug，改 `find-body-open` 跳过引号/括号嵌套）；Keymap marks 按 `(buffer, 续行源码)` 缓存，纯光标移动零 provider 调用；`path-exists` 加 1.5 s TTL（key 含 cwd、上限 512）。② P1 快照——101 个 `CORE-SUB-NAMES` 单一真值直接进补全，签名摘要进程内一次批量内省（读 `.candidates`）；单行 `use` 在成功格声明插回后于主线程 `do` 内枚举 `MY::.keys` 收导出 sub（按 src 成败各记一次），进补全与 `!known-name`；用户 `sub` 签名从 `<src>` 零 EVAL 词法截取。③ 协议与 UI——新增 `symbols` 终帧（`gen/items`，协议仍 v2），TTY 在引擎就绪与每格后安全点同步到父侧 `%SYM-KINDS`；`highlight-line` 加 `:sym-kinds`（`sub`→`b-cyan`、`type`→`b-green`，关键字优先、错误 `@cover` 最高、`strip-ansi`/宽度不变式），按键路径零 EVAL。`t/136` 62 条、`t/41` 111 条、真 PTY 13/13。 |
 | [0097](ADR-0097-use-integrity-and-prefix-marks.md) | P1.5 手感收尾与 `use` 声明完整性 | 1.42.0 | 已实施 | ① 行尾未敲全的首词若是已知名字严格前缀（CORE/use/会话声明/Shell 命令内存池）暂不标 command 红，敲出空格即恢复原标红；纯函数 `error-marks` 加可选 `prefix-of-known` 默认 False 不动 V-280。② 修两个存量会话级 bug：EVAL 前把 `collect-uses` push 进 `@.decls` 且混合格失败不回滚导致 `use No::Such; say 42` 失败后下一格 `1+1` 也编译失败（改为仅 `$ok` 时 `!put-decl`）；`scan-cell` 把 `use Foo\n :tag;` 在第一行后强插 `;`、`index(';')` 把 `:tags<;>` 截成残句（改 `use-semi-pos` 与 `use-continues-after`），`collect-uses` 按语句收完整多行 `use`，`!collect-use-syms` 放开换行限制。③ `symbols` 在 `gen` 未变时 Server 回 `items: []`（协议仍 v2，`Session.symbol-snapshot` 公开方法仍返全量），`CLI` 只收非空 `items`，Server `$last-sym-gen` 随进程重置保证重启后必回全量。④ 父侧缓存 `%SYM-SIGS` 与 `symbol-sig($name)`（指纹含 kind+sig），备后续菜单签名与提示。`t/137` 46 条、`t/41` 112 条、`t/136` 62 条。 |
 | [0098](ADR-0098-func-args-and-signature-help.md) | 普通函数参数补全、菜单签名标签与显式签名提示 | 1.43.0 | 已实施 | P2 第 5–7 项，不接 LSP、不加协议 op：① 纯模块 `ArgComplete`（零 EVAL/IO/内省）解析参数与调用栈，引擎 `!sub-sig-for` 只读内存按会话 sub > `use` > CORE 预热表给签名，`completions` 在 `DslComplete` 后接管 `foo(` 位置占位与未写具名（`$var`/引号/嵌套括号不抢变量与路径补全）；② 父侧菜单按 `candidate-sig` 给 sub 名候选画右侧灰色签名列，插入仍纯候选名、行宽 ≤ 终端宽；③ `Ctrl-G` / `Alt-?` 显式按键读父侧 `%SYM-SIGS` 画单行提示条（不自动弹浮窗），画在原输入行上方、与菜单互斥、同位置开关收起、下一键先收再编辑；明确不绑 `Alt-/`（上游 ANSIParser 把 `0x2F` 当中间字节导致 `ESC+/` 挂起粘连），演进 ADR-0094「不做实时签名提示」的取舍而不改旧 ADR 原文。 |
+| [0099](ADR-0099-multi-overload-arg-complete.md) | 多重载函数参数补全候选签名池（只做 A） | 1.44.0 | 已实施 | P2 5–7 边界打磨用户只选 A（多重载参数补全），B（提示条高亮当前参数）/C（snapshot `sigs`、菜单 `(+N)`、Ctrl-G 循环重载）/D（候选显示类型/默认值）均不做。① `SYM-SIG-HELPER` 拆 `__rakuish-sig-list`（过滤 proto 空壳、折叠空白、≤120 字符、去重），`__rakuish-sig` 取首元素保持 `sig` 逐字节不变；收集行追加第 3 列 `\x1e` 分隔签名列表进 `%!sym-core-sigs` / `%!use-sym-sigs`（仅内存、不暴露协议）。② `Session.!sub-sigs-for` 只读内存按同 `!sub-sig-for` 顺序给列表（会话 sub 因 `@.decls` 按 `sub:<name>` 覆盖只给单签名列表，不伪造 overload）。③ `arg-completions` 加可选 `:&sigs-of`（空/异常回退 `&sig-of`）：位置占位取第一个覆盖第 `arg-index` 位的候选，具名跨签名按首现顺序合并去重再滤已写；不传 `sigs-of` 或单签名时与 1.43.0 完全一致。菜单签名列与 Ctrl-G 提示条仍读首候选 `sig`；`symbol-snapshot` item 键不变、协议仍 v2。演进 ADR-0098 中「参数补全只取首 candidate」一处，不改旧 ADR 原文。 |
 
 ## 2. 决策演变链
 

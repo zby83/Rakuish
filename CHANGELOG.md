@@ -1,5 +1,44 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.44.0 — 2026-12-27
+
+### 新增与改进（P2 边界打磨只做 A：多重载函数参数补全，ADR-0099 / V-449、V-450）
+
+- **多重载参数补全（V-449）**：`ArgComplete.arg-completions` 新增可选参数 `:&sigs-of`（签名
+  `(Str $name --> List)`，注入该函数的全部候选签名文本；纯函数保持零 EVAL/内省/IO/RPC）。
+  有非空有效列表时：位置参数占位取**第一个拥有当前位置序号参数**的候选签名（跳过 `("-", |c)`
+  这类无位置参数的候选或参数较少的重载）；具名参数按候选签名首次出现顺序跨签名合并去重，
+  再排除已写过的具名（`:name` / `:!name` / `name =>`）。`sigs-of` 未传、返回空表/垃圾或抛异常时
+  自动回退原 `&sig-of` 单签名；单签名时输出与 1.43.0 逐字节一致。`parse-sig-params`、`call-context`、
+  `sig-target-name` 与字符串/嵌套括号/`$var` 不接管边界均不变。
+- **引擎多签名内存池与接线（V-450）**：`SYM-SIG-HELPER` 拆出 `__rakuish-sig-list`（全部非 proto 空壳
+  候选 gist 折叠空白、≤120 字符、去重），`__rakuish-sig` 取首元素保证单签名 `sig` 与 1.43.0 逐字节一致；
+  CORE 与 `use` 收集在既有安全点把 `\x1e` 分隔的签名列表写进私有内存表 `%!sym-core-sigs` / `%!use-sym-sigs`
+  （不暴露给协议）。新增 `Session.!sub-sigs-for` 只读内存查表（零 EVAL、零内省、不改 `symbol-generation`），
+  遮蔽顺序与 `!sub-sig-for` 相同（会话 `sub` > `use` > CORE）；会话 `sub`（含跨格 `multi sub` 在 `@.decls`
+  只存最后一条的现实）只返回它自己的单签名列表，不伪造 overload。`Completion.completions` 在原位置
+  同时注入 `!sub-sig-for` 与 `!sub-sigs-for`。
+- **明确不做（用户选定只做 A）**：`Ctrl-G` 提示条不高亮当前参数、不循环切换重载；`symbol-snapshot`
+  item 仍只有 `kind,name,sig,source` 且 `sig` 仍是首候选签名（菜单签名列同样仍显示首候选签名）；参数候选
+  不附带类型/默认值、不按实参类型推断重载。未新增模块（`META6 provides` 不变）、协议仍为 v2、无新 RPC op。
+
+### 验收
+
+- 新增 `t/139-multi-sig-arg-complete.t`（平铺断言、`done-testing`）：**67 条全绿**（`rc=0`）。
+- 既有基线回归：**35 个 `.t` 文件、共 2450 条断言全绿**（`0` 条 `not ok`、进程 `rc` 均为 `0`），
+  与 ADR-0098 基线 2450 条逐文件一致（含 `t/51` 32、`t/52` 109、`t/95` 77、`t/138` 91）；
+  连同 `t/139` 后 **36 个目标文件共 2517 条断言全绿**。
+- `t/51` 版本 / ADR 数守卫：版本 `1.44.0`、ADR `99` 份全部一致（32 条全绿）。
+- `Session.rakumod` 行数 **2397**（低于 `2680` 冻结线，`t/90` / `t/91` 预算不破）。
+- 真 PTY 端到端（Python `pty.fork` 拉起 `bin/rakuish` 引擎双进程，`FORCE_COLOR=1`、`prompt-style: plain`、
+  隔离 `HOME` / `RAKUISH_CONFIG`，内置 VT 屏幕网格与 DSR `\e[6n` 应答器）**15/15 场景全过**（`exit` 码 `0`）：
+  首 prompt 就绪、`6 * 7` 得 `Out[1] = 42`；`substr(` Tab 插入 `substr($s`、`substr("abc", ` 跨签名插入
+  `substr("abc", $f`、`substr("abc", 1, ` 跨签名插入 `substr("abc", 1, $c`、`open(` 跳过纯字面量首候选插入
+  `open($path`；`substr("abcdef", 1, 2)` 执行得 `bc`、`substr("abcdef", 1)` 得 `bcdef`；会话声明 `pgreet`
+  零报错、ShiftTab 菜单显示名称与首候选签名列、Ctrl-C 收菜单与菜单接受均无签名污染、Ctrl-G 提示条开关
+  行位与光标列精确复原。导出前另在干净 worktree 应用本版 full 补丁与「1.43.0 full + 1.44.0 增量」两条路径
+  做逐字节一致性比对并复跑 `t/51` / `t/52` / `t/138` / `t/139` / `t/95` 全绿。
+
 ## 1.43.0 — 2026-12-26
 
 ### 新增与改进（P2 参数补全、菜单签名标签与显式签名提示，ADR-0098 / V-446…V-448）

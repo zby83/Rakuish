@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.43.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.44.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关。默认仍无 daemon；
 > 1.37.0 的显式 `backend` 常驻模式（`--backend` / `RAKUISH_BACKEND=1` / `rakuish backend serve`）
@@ -6122,3 +6122,49 @@ Enter（`finish`）/ Ctrl-C（`abort-input`）退出 `read-input` 时换行在 R
 scrollback 不叠影；`history-prev` 等经 `replace-input-field` 的路径先由旧字段 `clear-string` 抹掉 R+1 输入，
 再由新字段首次 `do-edit` 凭模块级 `$SIG-HINT-DRAWN` 用 `\e[1A\r\e[J` 回到 R 重画。`prompt` 与 `make-cli`
 均重置 `$SIG-HINT` / `$SIG-HINT-DRAWN`，提示状态不跨行、不跨新编辑器。验收 `t/138-arg-complete-and-sig-help.t`。
+
+## 3.139 多重载函数的参数补全候选签名池（V-449、V-450 / 1.44.0 / ADR-0099）
+
+本节只扩展 ADR-0098 的**参数补全**一处（P2 边界打磨只做 A）：`parse-sig-params`、`call-context`、
+`sig-target-name` 契约不变；`symbol-snapshot` 的 item 字段（`kind,name,sig,source`）与各 item 的 `sig`
+仍取首候选签名（与 1.43.0 逐字节一致）；候选菜单签名列（V-447）与 `Ctrl-G`/`Alt-?` 提示条（V-448）
+仍只展示该首候选 `sig`，不做提示条当前参数高亮、不做 `(+N)` 角标或重载循环键、不在候选上拼类型/默认值。
+协议版本仍为 v2，不新增 RPC op。
+
+**V-449（`ArgComplete.arg-completions` 多签名纯函数契约）**：`arg-completions` 签名为
+`our sub arg-completions(Str $line, Int $pos, &sig-of, :&sigs-of --> List) is export`（`:&sigs-of` 为可选
+代码参数，签名 `Str $name --> List`）。① 若传入 `sigs-of`（`?&sigs-of` 为真），调用一次 `&sigs-of(callee)`
+（用 `try` 兜底异常，结果未定义按空表处理），`.List` 后过滤「已定义、非空且含 `(`」的字符串、映射为 `Str`
+并 `.unique` 得 `@sigs`；若 `@sigs` 为空（未传 `sigs-of`、返回空表、全为垃圾项或抛异常），回退调用一次
+`&sig-of(callee)`，仅当其结果非空且含 `(` 时以 `($sig,)` 作为 `@sigs`，否则返回 `()`。`sigs-of` 给出
+非空有效列表时**不调用** `&sig-of`，每次 `arg-completions` 调用最多调一次 `sigs-of`。② 调用上下文仍用
+`call-context`，`$seg` 含引号或 `()[]{}` 定界符时照旧早退返回 `()`（在查签名后、解析参数前执行，与
+1.43.0 一致），非空非 `:` 段照旧返回 `()`。③ `@parsed` 为 `@sigs` 逐个 `parse-sig-params` 的列表；
+具名参数列表 `@named-all` 按 `@sigs` 顺序跨签名遍历各签名的 `named`，按 `<name>` 首次出现去重（保留
+首次出现项的 `<cand>` 写法），再过滤 `%ctx<used>` 得 `@named`。④ `:`（含 `:!`）分支对 `@named` 沿用
+1.43.0 的 `:<bare>` / `:!` 映射、`.starts-with($seg)` 过滤与 `.unique.sort`；空参数位分支的位置占位取
+**`@parsed` 中第一个满足 `@pos.elems > $idx` 的候选的 `@pos[$idx]`**（最多 1 个位置占位；所有候选都没有
+第 `$idx+1` 个位置参数时不放位置占位），后接 `@named.map(*<cand>)`，`.unique.head(60)` 后每项拼 `$head`。
+不传 `sigs-of` 或 `sigs-of` 仅返回一条有效签名时，返回值必须与 1.43.0 三参调用逐字节一致。本模块保持
+零 EVAL、零内省、零 IO、零 RPC。验收 `t/139-multi-sig-arg-complete.t`。
+
+**V-450（引擎多签名内存池、`!sub-sigs-for` 与接线契约）**：① `Session` 内 `SYM-SIG-HELPER` 拆出
+`sub __rakuish-sig-list($o --> List)`：候选 gist 过滤（非空且非 `'($, |)'`/`'(\x)'`/`'(|)'`）为空时回退
+`$o.signature.gist.Str`（带 CATCH），再对每条做 `\s+`→单空格、超过 120 字符截断到 120、去空与 `.unique`，
+返回 `.List`；`__rakuish-sig($o --> Str)` 改为返回该列表首元素（空表返回 `''`），保证 `%!sym-core-sig`、
+`%!use-sym-sig` 与 `symbol-snapshot` 的 `sig` 值与 1.43.0 逐字节一致。② `Session` 新增私有属性
+`%!sym-core-sigs` 与 `%!use-sym-sigs`（**仅内存**，不进 `symbol-snapshot` item、不新增协议字段）；
+`!collect-core-syms` 与 `!collect-use-syms` 仍只在既有安全点运行，内层 EVAL 每行追加第 3 列
+`"\t" ~ __rakuish-sig-list(...).join("\x1e")`（签名内已不含 `\t`/`\n`），外层改 `split("\t", 3)`、
+以 `@p.elems >= 2 && @p[0].chars` 判有效，照旧写 `sig` 单串表并按 `\x1e` 拆分第 3 列（缺第 3 列时回退单签名）
+写对应 `sigs` 表；`!collect-use-syms` 的 `$added` 计数口径不变。③ `Session.!sub-sigs-for(Str $name --> List)`
+只读内存（零 EVAL、零内省、零 IO，**绝不**调 `!collect-*`、不改 `$!sym-gen`），遮蔽与空串穿透顺序与
+`!sub-sig-for` 完全一致：`@.decls.reverse` 首个 `sub:` 冒号后等于 `$name` 者立即返回 `!decl-sub-sig` 的
+非空单元素列表（`''` 则返回空 `List`，不穿透到 use/CORE——会话 `@.decls` 以 `sub:<name>` 为键覆盖，跨格
+`multi sub` 只重放最后一条声明，故只给该单签名列表、不伪造 overload）；否则 `%!use-sym-sig{$name}` 非空时
+返回 `%!use-sym-sigs{$name}`（滤空，空则回退该单签名），`%!use-sym-sig` 为空串穿透到 CORE；
+`%!sym-core-sig{$name}:exists` 时非空返回 `%!sym-core-sigs{$name}`（回退同上）、`''` 返回 `().List`；
+未命中返回 `().List`。④ `Session::Completion.completions` 在原位置（`DslComplete` 之后、SQL/路径/名字之前）
+调 `arg-completions($line, $pos, -> Str $n { self!sub-sig-for($n) }, :sigs-of(-> Str $n { self!sub-sigs-for($n) }))`，
+以方法调用读取内存表、不读私有属性；`symbol-snapshot` 与 `!sub-sig-for` 实现保持不改。验收
+`t/139-multi-sig-arg-complete.t`。

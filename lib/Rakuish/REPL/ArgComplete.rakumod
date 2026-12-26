@@ -1,6 +1,6 @@
 unit module Rakuish::REPL::ArgComplete;
 
-# Rakuish::REPL::ArgComplete —— 普通函数参数补全与签名目标定位（1.43.0 / ADR-0098）
+# Rakuish::REPL::ArgComplete —— 普通函数参数补全与签名目标定位（1.43.0 / ADR-0098；1.44.0 / ADR-0099 多重载）
 #
 # 纯函数模块：不做 EVAL、不内省、不读文件、不发 RPC；签名文本由调用方注入。
 #   · 引擎 Session：参数补全传 `&sig-of`（只读 `%!sym-core-sig` / `%!use-sym-sig` / `@.decls`）；
@@ -295,16 +295,30 @@ our sub call-context(Str $pre --> Hash) is export {
        seg => $seg, head => $head, used => %used )
 }
 
-# 普通函数参数补全：&sig-of(Str $name --> Str) 由调用方注入（只读内存签名源）。
-our sub arg-completions(Str $line, Int $pos, &sig-of --> List) is export {
+# 普通函数参数补全：&sig-of(Str $name --> Str) 由调用方注入（只读内存签名源）；
+# 可选 :&sigs-of(Str $name --> List) 注入同一被调名的全部候选签名（1.44.0 / ADR-0099）。
+# 有非空 :&sigs-of 列表时：位置占位取第一个覆盖第 idx 位的候选签名，具名参数跨签名按
+# 首次出现顺序合并；列表为空或不可用时回退 &sig-of 单签名，行为与 1.43.0 完全一致。
+our sub arg-completions(Str $line, Int $pos, &sig-of, :&sigs-of --> List) is export {
     my Int $at = ($pos max 0) min $line.chars;
     return () if $at <= 0 || $line.starts-with('!');
     my Str $pre = $line.substr(0, $at);
     my %ctx = call-context($pre);
     return () unless %ctx<callee>:exists;
 
-    my Str $sig = (&sig-of(%ctx<callee>) // '').Str;
-    return () unless $sig.chars && $sig.contains('(');
+    my Str $callee = %ctx<callee>.Str;
+    my @sigs;
+    if ?&sigs-of {
+        my $got = try { &sigs-of($callee) };
+        @sigs = ($got // ()).List
+            .grep({ $_.defined && $_.Str.chars && $_.Str.contains('(') })
+            .map(*.Str).unique.List;
+    }
+    unless @sigs.elems {
+        my Str $sig = (&sig-of($callee) // '').Str;
+        @sigs = ($sig,).List if $sig.chars && $sig.contains('(');
+    }
+    return () unless @sigs.elems;
 
     my Str $seg = %ctx<seg>;
     my Str $head = %ctx<head>;
@@ -314,9 +328,16 @@ our sub arg-completions(Str $line, Int $pos, &sig-of --> List) is export {
         || $seg.contains('[') || $seg.contains(']')
         || $seg.contains('{') || $seg.contains('}');
 
-    my %p = parse-sig-params($sig);
-    my @pos = %p<pos>.List;
-    my @named-all = %p<named>.List;
+    my @parsed = @sigs.map({ parse-sig-params($_) }).List;
+    my @named-all;
+    my %seen-named;
+    for @parsed -> %p {
+        for %p<named>.List -> %np {
+            my Str $nm = %np<name>.Str;
+            next if %seen-named{$nm}++;
+            @named-all.push(%np);
+        }
+    }
     my %used = %ctx<used>.Hash;
     my @named = @named-all.grep({ !%used{.<name>} });
 
@@ -341,8 +362,16 @@ our sub arg-completions(Str $line, Int $pos, &sig-of --> List) is export {
     # ② 空参数位：下一个位置参数占位 + 未写过的具名参数（签名顺序，去重）
     if $seg.chars == 0 {
         my Int $idx = %ctx<arg-index>.Int;
+        my Str $next-pos = '';
+        for @parsed -> %p {
+            my @pos = %p<pos>.List;
+            if $idx < @pos.elems {
+                $next-pos = @pos[$idx].Str;
+                last;
+            }
+        }
         my @cand;
-        @cand.push(@pos[$idx]) if $idx < @pos.elems;
+        @cand.push($next-pos) if $next-pos.chars;
         @cand.push(|@named.map(*<cand>));
         my @uniq = @cand.unique;
         return @uniq.head(60).map({ $head ~ $_ }).List if @uniq.elems;

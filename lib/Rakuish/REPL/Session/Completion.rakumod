@@ -59,11 +59,13 @@ method completions(Str $line, Int $pos --> List) {
     my @dsl = Rakuish::REPL::DslComplete::dsl-completions($line, $pos);
     return @dsl.List if @dsl.elems;
 
-    # 1.43.0 / ADR-0098 / V-446：普通函数参数补全（会话 sub / use 导入 sub / CORE 预热表）。
-    # 排在 DslComplete 之后，不抢 DSL 的枚举值与目录签名；只读引擎内存签名表（!sub-sig-for），
-    # 零 EVAL、零内省。命中即返回完整替换前缀，与 DslComplete 同一口径。
+    # 1.43.0 / ADR-0098 / V-446（1.44.0 / ADR-0099 扩展多重载候选列表）：普通函数参数补全
+    # （会话 sub / use 导入 sub / CORE 预热表）。排在 DslComplete 之后，不抢 DSL 的枚举值与
+    # 目录签名；只读引擎内存签名表（!sub-sig-for / !sub-sigs-for），零 EVAL、零内省。
+    # 命中即返回完整替换前缀，与 DslComplete 同一口径。
     my @arg = Rakuish::REPL::ArgComplete::arg-completions(
-        $line, $pos, -> Str $n { self!sub-sig-for($n) });
+        $line, $pos, -> Str $n { self!sub-sig-for($n) },
+        :sigs-of(-> Str $n { self!sub-sigs-for($n) }));
     return @arg.List if @arg.elems;
 
     # SQL 字符串上下文优先（纯函数、engine 缺失/异常时返回空）。

@@ -1,6 +1,6 @@
 # Rakuish 交接文档
 
-- **版本**：`1.43.0`（API v3）
+- **版本**：`1.44.0`（API v3）
 - **日期**：2026-12-22
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → ~~ADR-0002（Agent 服务，**已撤销**）~~ → [`docs/ADR-0019-local-full-privilege-shell.md`](docs/ADR-0019-local-full-privilege-shell.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
@@ -55,6 +55,18 @@
 > 与菜单互斥、不跨行、开关收起；**不绑 `Alt-/`**——上游 ANSIParser 把 `0x2F` 当 ESC 中间字节，`ESC+/`
 > 不立即产事件而挂起粘连后续按键（`Alt-?` 的 `?` 立即终止 `SimpleEscape`，真 PTY 实测通过）。
 > 守卫 `t/138-arg-complete-and-sig-help.t`（91 条）。
+>
+> **1.44.0（ADR-0099）多重载函数参数补全（P2 边界打磨只做 A：V-449…V-450）**：
+> ① `Session` 的 `SYM-SIG-HELPER` 拆出 `__rakuish-sig-list`（收集全部非 proto 空壳候选 gist，折叠空白、
+> ≤120 字符、去重），`__rakuish-sig` 取首元素保证 `sig` 与 1.43.0 逐字节一致；`!collect-core-syms` /
+> `!collect-use-syms` 内层行追加第 3 列 `\x1e` 分隔的签名列表，写入新增内存表 `%!sym-core-sigs` /
+> `%!use-sym-sigs`（不新增模块、不动 `META6 provides`、`symbol-snapshot` item 仍只有 `kind,name,sig,source`）。
+> ② 新增 `Session.!sub-sigs-for`（只读内存、零 EVAL/内省/IO、不触发收集、`$!sym-gen` 不变），遮蔽与空串穿透
+> 顺序同 `!sub-sig-for`（会话 `sub` 只给 `!decl-sub-sig` 单签名列表——`@.decls` 按 `sub:<name>` 键覆盖，跨格
+> `multi sub` 本来就只重放最后一条，不伪造 overload）。③ `ArgComplete.arg-completions` 加可选 `:&sigs-of`
+> （空/异常/无有效签名回退 `&sig-of`）：位置占位取第一个覆盖第 `arg-index` 位的候选签名，具名按跨签名首现
+> 顺序合并去重再滤已写；`:&sigs-of` 省略或单签名时与 1.43.0 逐字节一致。菜单签名列与 `Ctrl-G` 提示条仍只
+> 展示首候选 `sig`（B/C/D 未做）。协议仍 v2、无新 RPC op。守卫 `t/139-multi-sig-arg-complete.t`（67 条；35 基线回归 2450 + 67 = 2517 条全绿，真 PTY 15/15）。
 
 ---
 
@@ -82,7 +94,7 @@ raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # Linux / WSL 全套（首选入口）
 bash tools/ci.sh             # 平台无关 CI 入口 → tmp/ci-report.txt
 zef install . --force-install
-rakuish --version            # 1.43.0
+rakuish --version            # 1.44.0
 git tag --list 'v*'          # v0.80.0 … v0.163.0 / v1.3.0 / … / v1.22.0 / v1.23.0 / v1.23.1 / v1.23.2 / v1.23.3 / v1.23.4 / v1.23.5 / v1.24.0 / v1.24.1 / v1.24.2 / v1.24.3 / v1.24.4 / v1.24.5 / v1.24.6 / v1.24.7 / v1.24.8 / v1.24.9 / v1.24.10 / v1.25.0 / v1.25.1 / v1.25.2 / v1.25.3 / v1.25.4 / v1.25.5 / v1.25.6 / v1.25.7 / v1.25.8 / v1.25.9 / v1.25.10 / v1.25.11 / v1.25.12 / v1.26.0 / … / v1.31.0 / v1.31.1 / v1.31.2 / v1.31.3 / v1.35.1 / v1.37.1 / v1.38.1
 ```
 
