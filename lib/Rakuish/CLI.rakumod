@@ -85,7 +85,7 @@ sub arm-linger-guard(--> Nil) {
     Nil
 }
 
-my constant FALLBACK_VERSION = '1.42.0';   # 与 META6.json 同步（t/51 守护）
+my constant FALLBACK_VERSION = '1.43.0';   # 与 META6.json 同步（t/51 守护）
 
 # 0.80.0：**默认开启**的统一审计。落盘路径按
 #   RAKUISH_AUDIT 环境变量 → $*HOME/.rakuish/audit.jsonl → 纯内存（都不可用时）
@@ -243,7 +243,7 @@ sub help-text(--> Str) {
 
     快捷键（TTY 宿主）
       Up / Down 历史 · Ctrl-R 循环历史检索 · Ctrl-C 中断输入（不退出） · Ctrl-D 退出
-      Tab 补全命令名 / 路径 / 命令选项 · ShiftTab 列出候选 · → 接受灰字建议
+      Tab 补全命令名 / 路径 / 命令选项 / 函数参数 · ShiftTab 列出候选 · → 接受灰字建议 · Ctrl-G / Alt-? 签名提示
 
     界面与计时（0.62）
       banner / prompt 显示时间、cwd、git 分支、格号与上格耗时

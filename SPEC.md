@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.42.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.43.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关。默认仍无 daemon；
 > 1.37.0 的显式 `backend` 常驻模式（`--backend` / `RAKUISH_BACKEND=1` / `rakuish backend serve`）
@@ -6058,3 +6058,67 @@ V-280 / V-286 对已分隔未知命令的判定不变。验收 `t/137-use-and-pr
 `sub|type` 的有效条目，`sig` 与 `kind` 一并纳入指纹 `$SYM-SIG`，指纹变化时原子替换 `%SYM-KINDS` 与
 `%SYM-SIGS`，未变不重建；显式传空表时 `%SYM-KINDS` 与 `%SYM-SIGS` 同时清空。`CORE-SUB-NAMES` 由测试
 从源文件解析核对恰为 101 个无重复名字且在当前 Rakudo 下全部解析为 `Callable`。验收 `t/137-use-and-prefix-polish.t`。
+
+## 3.138 普通函数参数补全、菜单签名列与显式签名提示（V-446…V-448 / 1.43.0 / ADR-0098）
+
+**V-446（普通函数位置与具名参数补全，纯词法、零 EVAL、DSL 优先）**：新增零依赖纯函数模块
+`Rakuish::REPL::ArgComplete`（已登记 `META6.json` `provides`），模块内**禁止 EVAL、内省、IO 与 RPC**，
+签名文本一律由调用方注入。① `parse-sig-params(Str $sig --> Hash)`：截取 `(...)` 内文本并剥掉顶层
+`-->` 返回类型（跳过引号/转义与 `()[]{}` 嵌套），按顶层逗号切段；具名 `:$name` / `Bool :$name` / `:%opts`
+归一为候选 `:name` / `:opts`，`&` sigil 具名保留 `:&cb`；`*:%opts` 吞名参数不产具名候选；位置参数
+`$x` / `@xs` / `%opts` / `&code` 保留 sigil 作占位候选，`\what` gist 标记归一为 `$what`；`*@rest` 吞参、
+`|c` capture、`+vals` 无 sigil 吞参一律跳过。结果按 `$sig` 字符串记忆化（缓存 >256 条时清空重建）。
+② `call-context(Str $pre --> Hash)`：扫光标前文本（忽略 `'...'` / `"..."` 及 `\` 转义、`#` 到换行注释）
+维护未闭合 `(` 栈；自内向外弹出，仅当 `(` 紧贴合法标识符（`/^ \w [ \w | '-' ]* [ '::' \w [ \w | '-' ]* ]* $/`，
+前邻字符非 `:` 以排除 `:param(` 具名值括号、且不在 `CONTROL-KW` 控制流关键字集合内）时认定为被调调用
+并**立即停止向外查找**（内层未知调用不被外层参数表穿透）；返回 `callee` / `open` / `arg-index`（前面
+非具名段个数，`:name` 与 `name =>` 段不占位置序号，先剥字符串字面量再判）/ `seg`（当前段左裁空白）/
+`head`（当前段之前原文，供完整替换 `0..光标`）/ `used`（前面段的 `:name`、`!`? 即 `:!name` 形态或
+`name =>` 名字集合）。③ `arg-completions(Str $line, Int $pos, &sig-of --> List)` 返回完整替换
+行前缀列表：光标在 `!` 行、不在调用上下文、`&sig-of` 返回空、当前段含引号或 `()[]{}` 一律返回 `()`；
+当前段以 `:` 开头且满足 `:` + `!`? + `[\w-]*` 时只给**未写过**的具名候选（匹配前缀、`.unique.sort`，`!` 形态
+产 `:!name`）；当前段为空时给当前位置占位 `@pos[arg-index]`（若有）加全部未写过具名候选（保持签名顺序、
+`.unique.head(60)`）；其它非空段（如 `$var`、数字、裸词值）返回 `()` 让给变量 / 路径 / 名字补全。
+④ 引擎侧 `Session.!sub-sig-for(Str $name --> Str)` **只读内存**并按遮蔽顺序取值：`@.decls.reverse`
+最后一个 `sub:` 匹配名的 `!decl-sub-sig($d<src>)`（词法截取、零 EVAL）→ 非空 `%!use-sym-sig{$name}` →
+已存在的 `%!sym-core-sig{$name}` → `''`；**不得**在补全调用中触发 `!collect-core-syms` / EVAL / 内省，
+`symbol-generation` 保持不变（CORE 签名由引擎 ready 后的 `warm-symbol-cache` 或安全点 `symbol-snapshot`
+收集填充）。`Session::Completion.completions` 把 `arg-completions` 放在 `DslComplete` **之后**（DSL 目录
+函数与其枚举/目录候选继续优先），放在 SQL、字符串路径、会话名字 / Shell 合并之前。验收 `t/138-arg-complete-and-sig-help.t`。
+
+**V-447（候选菜单函数签名列与插入隔离）**：`Keymap` 新增导出纯函数 `candidate-sig(Str $raw --> Str)`，
+只读父侧 `%SYM-KINDS` 与 `%SYM-SIGS`（零 RPC、零 EVAL）：原始候选以空白结尾（如 Shell 命令形态 `map `）、
+去控制字符并 trim 后含 `/` 或引号或 `(`、末尾标识符首字符非字母/`_`、前一字符属于 `: & . $ @ %`、
+`%SYM-KINDS{$w}` 非 `'sub'` 或 `symbol-sig($w)` 为空时均返回 `''`；命中时返回把空白折成单空格、去控制
+字符并 trim 的签名单行串。`HlField.!menu-lines`：设 `$term = self!menu-term-width`、`$w = $term - 2`，
+仅当 `$w >= 24` 且该行 `candidate-sig` 非空时画两列——左列名称经 `!fit-width` 截到 `$col-w`
+（`$col-w = (($w * 2 div 5) min 28) max 8`）后由 `!pad-width` 补齐到 `$col-w`，右列以 `%CLR<gray>` 画
+`!fit-width($sig, $w - $col-w - 2)`（间隔 2 空格）；选中行名称列保持 `b-cyan` 与 `❯ ` 前缀、签名列仍灰；
+无签名行与窄终端（`$w < 24`）保持原单列格式，底部计数/按键提示行格式不变；菜单每行显示宽度必须
+`<= $term`（不折行破坏菜单行数账本）。`$MENU-ITEMS`、候选规范化与 `!menu-accept-string` 插入串完全不受
+签名列影响，插入缓冲的永远只是候选本身。验收 `t/138-arg-complete-and-sig-help.t`。
+
+**V-448（显式签名提示键 `Ctrl-G` / `Alt-?` 与单行提示条账本）**：① `Keymap` 导出纯函数
+`signature-hint(Str $line, Int $pos, :&sig-of --> Str)`：用 `ArgComplete::sig-target-name` 定位目标
+（优先最内层未闭合调用的 `callee`，否则取光标处或左邻标识符并校验标识符形态，`!` 行返回空），经
+`&sig-of`（默认读父侧 `symbol-sig` / `%SYM-SIGS`）取签名，折叠空白、去控制字符后返回 `"$name $sig"`
+单行串；无签名返回 `''`。全路径零 RPC、零 EVAL、零 IO、**不调用补全 provider（`GET-COMPLETIONS`）**。
+② 按键绑定：`bind-interaction-keys` 把 `'Ctrl-G'` 与 `'Alt-?'` 均绑定到 `'sig-help'`；`'sig-help'` 在
+`InterruptCLIInput.special-actions` 白名单内（`ViCLIInput` 经 `callsame()` 继承）；真实按键解码
+`"\x07"` → `'Ctrl-G'`，`ESC ?` 由上游 `ANSIParser` 立即产出 `SimpleEscape` 并由 `start-decoder` 包装成
+Pair `'Alt-?'` 解码为 `'Alt-?'`。**明确不绑 `Alt-/`**：`'/'`（`0x2F`）属 ECMA-48 中间字节 `0x20..0x2F`，
+上游解析器令 `ESC /` 停在 `Escape_Intermediate` 不立即产出事件、下一字节到达时才以 `Incomplete` 吐出，
+在真 PTY 下会粘连后续按键。③ 提示条与行账本：提示条画在原输入行（锚点行 R）**上方**（提示条占 R，
+输入行连同 `$PROMPT` 画在 R+1），文本 `%CLR<gray>` 且经 `fit-width` 限制在终端宽度内；模块级状态
+`$SIG-HINT` 与 `$SIG-HINT-DRAWN`（0/1）跨 `replace-input-field` 新建字段对象有效；画 `$PROMPT` 前先
+`force-pos-to-start` 使 `refresh-string` 的水平定位严格成立。④ 显隐与互斥：`HlField.do-edit` 拦截
+`'sig-help'`；掩码输入或 `$UNI-MODE` 下返回 `''`；菜单开着时先按 `$MENU-DRAWN` 上移清掉菜单并复位菜单
+状态（与菜单互斥）；已有提示条时先收掉，再算 `$want`，若 `$want` 非空且与先前展示内容相同则置空实现
+**同位置再按一次收起（开关语义）**。提示条显示期间其它 `do-edit` 动作先经 `!hint-clear-cursor` 输出
+`"\e[1A\r\e[J"` 清回锚点行 R 并清状态，再由 `!with-hpre` 拼接原动作结果（结果已含 `\e[J` 自绘整屏时直接
+拼接；普通字段 `refresh-string` 补 `$PROMPT`；空串或换行开头结果统一在 R 重画 `$PROMPT` + 字段；
+`unicode-input` 在提示条已清时进入符号模式并单行重画，不留额外说明行）。上游 `read-input` 直接处理的
+Enter（`finish`）/ Ctrl-C（`abort-input`）退出 `read-input` 时换行在 R+1 之下，提示条留在被提交命令上方
+scrollback 不叠影；`history-prev` 等经 `replace-input-field` 的路径先由旧字段 `clear-string` 抹掉 R+1 输入，
+再由新字段首次 `do-edit` 凭模块级 `$SIG-HINT-DRAWN` 用 `\e[1A\r\e[J` 回到 R 重画。`prompt` 与 `make-cli`
+均重置 `$SIG-HINT` / `$SIG-HINT-DRAWN`，提示状态不跨行、不跨新编辑器。验收 `t/138-arg-complete-and-sig-help.t`。

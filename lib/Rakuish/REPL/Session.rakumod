@@ -650,6 +650,28 @@ method !type-cache(--> Hash) { %!type-cache }
 method !core-sub-names(--> List) { CORE-SUB-NAMES.List }
 method !use-sub-names(--> List)  { %!use-sym-sig.keys.List }
 
+# 1.43.0 / ADR-0098（V-446）：普通函数参数补全的签名查找。只读内存，零 EVAL / 零内省 /
+# 零 IO，也不触发预热收集（`!collect-core-syms` / `!collect-use-syms` 只留在安全点跑）。
+# 遮蔽优先级与 Raku 词法一致：后声明的会话 sub > use 导入导出 > CORE 预热缓存。
+method !sub-sig-for(Str $name --> Str) {
+    return '' unless $name.chars;
+    for @.decls.reverse -> $d {
+        my Str $k = ($d<key> // '').Str;
+        next unless $k.starts-with('sub:');
+        my Int $ci = $k.index(':');
+        next if $ci < 0;
+        if $k.substr($ci + 1) eq $name {
+            return self!decl-sub-sig(($d<src> // '').Str);
+        }
+    }
+    if %!use-sym-sig{$name}:exists {
+        my Str $us = (%!use-sym-sig{$name} // '').Str;
+        return $us if $us.chars;
+    }
+    return (%!sym-core-sig{$name} // '').Str if %!sym-core-sig{$name}:exists;
+    ''
+}
+
 method !state-alias(Str $name --> Str) {
     given $name.substr(0, 1) {
         when '$' { 'my ' ~ $name ~ ' := %STATE<' ~ $name ~ '>;' }

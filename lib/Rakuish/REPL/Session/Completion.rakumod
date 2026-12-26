@@ -16,6 +16,11 @@
 #   与补全管线不共用状态（名字解析只是碰巧都读 @.decls）。
 unit role Rakuish::REPL::Session::Completion;
 
+# 1.43.0 / ADR-0098：ArgComplete 是纯词法小模块（不 use Doc/Shell/SQL 等补全子图，零 IO），
+# 放在本 role 顶层 use 保证方法内全限定名编译期即绑定；role 本身由 Session 懒组合，
+# 首次补全才加载，因此不进 `-e` 与非补全会话的启动路径。
+use Rakuish::REPL::ArgComplete;
+
 # 1.33.1 / Phase 2：补全辅助模块（Complete / Methods / SqlComplete）按需加载 ——
 # 删顶层 use，在用到它们的方法内 require + 全限定调用。`-e` / 普通 REPL
 # 不再为这棵补全子图买单。
@@ -53,6 +58,13 @@ method completions(Str $line, Int $pos --> List) {
     require Rakuish::REPL::DslComplete;
     my @dsl = Rakuish::REPL::DslComplete::dsl-completions($line, $pos);
     return @dsl.List if @dsl.elems;
+
+    # 1.43.0 / ADR-0098 / V-446：普通函数参数补全（会话 sub / use 导入 sub / CORE 预热表）。
+    # 排在 DslComplete 之后，不抢 DSL 的枚举值与目录签名；只读引擎内存签名表（!sub-sig-for），
+    # 零 EVAL、零内省。命中即返回完整替换前缀，与 DslComplete 同一口径。
+    my @arg = Rakuish::REPL::ArgComplete::arg-completions(
+        $line, $pos, -> Str $n { self!sub-sig-for($n) });
+    return @arg.List if @arg.elems;
 
     # SQL 字符串上下文优先（纯函数、engine 缺失/异常时返回空）。
     my @sql = Rakuish::REPL::SqlComplete::sql-completions($line, $pos, :engine($.engine));

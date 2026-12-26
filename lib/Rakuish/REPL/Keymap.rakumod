@@ -21,6 +21,7 @@ use Rakuish::REPL::Chrome;        # %CLR 色表（建议串灰字）
 use Rakuish::REPL::Complete;      # suggest-suffix 等纯函数（0.100.0 / ADR-0034）
 use Rakuish::REPL::UnicodeInput;  # 符号表（1.2.0 / ADR-0079）
 need Rakuish::REPL::Continuation; # marks 缓存键含续行源码（1.41.0 / ADR-0096）
+use Rakuish::REPL::ArgComplete;    # sig-target-name（1.43.0 / ADR-0098 显式签名提示）
 
 # 高亮开关：入口按颜色能力每格刷新。默认开，但非 TTY 时入口会关掉。
 my Bool $HL-ON = True;
@@ -66,6 +67,10 @@ my List $MENU-LABELS = ().List;  # 显示文本（去尾随空白、去控制字
 my Int  $MENU-IDX    = 0;
 my Int  $MENU-OFF    = 0;
 my constant MENU-WIN = 8;          # 窗口最多 8 个候选项（另有 1 行计数）
+# 显式签名提示条状态（1.43.0 / ADR-0098 / V-448）：与菜单互斥、不跨行。
+# SIG-HINT-DRAWN = 1 表示输入行上方多画了 1 行提示条，下次重画前先上移 1 行清屏回锚点行。
+my Str $SIG-HINT = '';
+my Int $SIG-HINT-DRAWN = 0;
 
 our sub set-completion-provider(&f --> Nil) is export { &GET-COMPLETIONS = &f }
 our sub set-marks-provider(&f --> Nil)       is export {
@@ -105,6 +110,57 @@ our sub set-symbol-table($items --> Nil) is export {
         $SYM-SIG = $sig;
     }
     Nil
+}
+
+# 1.43.0 / ADR-0098（V-447）：菜单项右侧签名标签的纯函数判定（只读父侧 %SYM-SIGS）。
+# 只有「插入的就是 sub 名字本身」的候选才挂签名：
+#   · 排除带尾随空白的命令/目录候选（`ls `、`map ` 走 Shell 命令形态，不挂同名函数签名）；
+#   · 排除参数占位/具名参数候选（`foo(:al`、`foo($x`）、路径、字符串、`&`/`$` 前缀与 `:`/`:` 后词。
+my sub sig-ident-char(Str $ch --> Bool) {
+    return True if $ch eq '_' || $ch eq '-';
+    my Int $o = $ch.ord;
+    ($o >= 48 && $o <= 57) || ($o >= 65 && $o <= 90) || ($o >= 97 && $o <= 122)
+}
+
+my sub sig-alpha-char(Str $ch --> Bool) {
+    return True if $ch eq '_';
+    my Int $o = $ch.ord;
+    ($o >= 65 && $o <= 90) || ($o >= 97 && $o <= 122)
+}
+
+our sub candidate-sig(Str $raw --> Str) is export {
+    return '' unless $raw.chars;
+    return '' if $raw ~~ /\s$/;
+    my Str $lab = $raw.subst(:g, /<:Cc>/, '').trim;
+    return '' unless $lab.chars;
+    return '' if $lab.contains('/') || $lab.contains(q{'}) || $lab.contains(q{"}) || $lab.contains('(');
+    my @c = $lab.comb;
+    my Int $n = @c.elems;
+    my Int $st = $n;
+    $st-- while $st > 0 && sig-ident-char(@c[$st - 1]);
+    return '' if $st == $n || !sig-alpha-char(@c[$st]);
+    if $st > 0 {
+        my Str $b4 = @c[$st - 1];
+        return '' if $b4 eq ':' || $b4 eq '&' || $b4 eq '.' || $b4 eq '$' || $b4 eq '@' || $b4 eq '%';
+    }
+    my Str $w = @c[$st ..^ $n].join;
+    return '' unless (%SYM-KINDS{$w} // '') eq 'sub';
+    my Str $sg = symbol-sig($w);
+    return '' unless $sg.chars;
+    $sg.subst(/\s+/, ' ', :g).subst(:g, /<:Cc>/, '').trim;
+}
+
+# 1.43.0 / ADR-0098（V-448）：显式签名提示的单行文本。只读父侧 %SYM-SIGS（可注入 &sig-of 测试），
+# 零 RPC、零 EVAL、零 IO；找不到缓存签名时返回空串（调用方据此收掉或保持不画提示条）。
+our sub signature-hint(Str $line, Int $pos, :&sig-of --> Str) is export {
+    my &lookup = &sig-of // sub (Str $n --> Str) { symbol-sig($n) };
+    my Str $name = Rakuish::REPL::ArgComplete::sig-target-name($line, $pos);
+    return '' unless $name.chars;
+    my Str $sg = (&lookup($name) // '').Str;
+    return '' unless $sg.chars;
+    my Str $clean = $sg.subst(/\s+/, ' ', :g).subst(:g, /<:Cc>/, '').trim;
+    return '' unless $clean.chars;
+    "$name $clean"
 }
 
 # ── 会话级模态状态（单例；一个 REPL 进程只有一个行编辑器）─────────────
@@ -576,6 +632,17 @@ my class HlField is Terminal::LineEditor::ScrollingSingleLineInput::ANSI {
         $out
     }
 
+    # 截断到宽度 $w 并用空格补齐到 $w（菜单名称列对齐用，宽字符按实际显示宽度计）
+    method !pad-width(Str $s, Int $w --> Str) {
+        my Str $out = self!fit-width($s, $w);
+        my Int $used = 0;
+        for $out.comb -> $ch {
+            $used += (try { self.char-width($ch) }) // 1;
+        }
+        $out ~= ' ' x ($w - $used) if $used < $w;
+        $out
+    }
+
     # 候选归一化：显示文本去掉尾随空白与控制字符（防止文件名里的 ESC
     # 注入终端），按显示文本去重；同一文本优先保留带尾随空白的原始形态
     # —— 命令插入需要那个空格。
@@ -616,19 +683,36 @@ my class HlField is Terminal::LineEditor::ScrollingSingleLineInput::ANSI {
         Nil
     }
 
+    # 菜单布局（1.43.0 / ADR-0098 / V-447）：有函数签名摘要的候选画两列——左列名称、右列灰色签名；
+    # 没有签名的行保持原单列显示。@items（插入串）与 @labels（显示串）照旧分离，签名只进显示层，
+    # 不进 @items、不参与公共前缀或插入。所有行宽恒 <= $term，不会折行破坏菜单行数账本。
     method !menu-lines(--> List) {
         my Int $total = $MENU-ITEMS.elems;
         self!menu-scroll;
         my Int $last = ($MENU-OFF + MENU-WIN) min $total;
         my Int $term = self!menu-term-width;
+        my Int $w    = $term - 2;                          # 扣除前缀 '❯ ' / '  '
+        my Int $col-w = (((($w * 2) div 5)) min 28) max 8;  # 名称列宽（上限 28 列）
+        my Bool $two-col = $w >= 24;                       # 极窄终端退回单列，不硬挤签名列
         my Str @lines;
         for $MENU-OFF ..^ $last -> $i {
-            my Str $lab = self!fit-width($MENU-LABELS[$i], $term - 2);
-            if $i == $MENU-IDX {
-                @lines.push(%CLR<b-cyan> ~ '❯ ' ~ $lab ~ %CLR<reset>);
+            my Str $sg = $two-col ?? candidate-sig($MENU-ITEMS[$i]) !! '';
+            if $sg.chars {
+                my Str $ltxt = self!pad-width($MENU-LABELS[$i], $col-w);
+                my Str $stxt = self!fit-width($sg, $w - $col-w - 2);
+                if $i == $MENU-IDX {
+                    @lines.push(%CLR<b-cyan> ~ '❯ ' ~ $ltxt ~ %CLR<reset>
+                                ~ '  ' ~ %CLR<gray> ~ $stxt ~ %CLR<reset>);
+                }
+                else {
+                    @lines.push('  ' ~ $ltxt ~ '  ' ~ %CLR<gray> ~ $stxt ~ %CLR<reset>);
+                }
+            }
+            elsif $i == $MENU-IDX {
+                @lines.push(%CLR<b-cyan> ~ '❯ ' ~ self!fit-width($MENU-LABELS[$i], $w) ~ %CLR<reset>);
             }
             else {
-                @lines.push('  ' ~ $lab);
+                @lines.push('  ' ~ self!fit-width($MENU-LABELS[$i], $w));
             }
         }
         my Str $foot = "  {$MENU-IDX + 1}/{$total}  ↑↓/Tab 选择 · Enter 插入 · Esc 取消";
@@ -716,31 +800,93 @@ my class HlField is Terminal::LineEditor::ScrollingSingleLineInput::ANSI {
         self!menu-close-paint($edited)
     }
 
-    # ── do-edit 统一入口：菜单拦截 + 检索态清理 ──────────────────────
+    # ── 显式签名提示条（1.43.0 / ADR-0098 / V-448）─────────────────────
+    # 账本模型与候选菜单完全相同：提示条画在原输入行（锚点行 R），输入行下移到 R+1；
+    # 收回时先 `\e[1A\r\e[J` 回到锚点行 R 首并清掉下方，再把 `$PROMPT` 与字段画回 R。
+    # 字段虚拟光标 $.pos 由 force-pos-to-start 归位到 field-start，后续 refresh-string 的
+    # 水平定位严格成立；菜单态与提示条互斥（开提示条先按菜单行数上移清掉菜单，反之亦然）。
+    method !hint-clear-cursor(--> Str) {
+        return '' unless $SIG-HINT-DRAWN;
+        $SIG-HINT-DRAWN = 0;
+        $SIG-HINT = '';
+        self.force-pos-to-start;
+        "\e[1A\r\e[J"
+    }
+
+    method !hint-draw-line(Str $hint --> Str) {
+        self.force-pos-to-start;
+        if $hint.chars {
+            my Str $h = self!fit-width($hint, self!menu-term-width);
+            $SIG-HINT = $hint;
+            $SIG-HINT-DRAWN = 1;
+            return %CLR<gray> ~ $h ~ %CLR<reset> ~ "\r\n" ~ $PROMPT ~ self.refresh-string(True);
+        }
+        $SIG-HINT = '';
+        $SIG-HINT-DRAWN = 0;
+        $PROMPT ~ self.refresh-string(True)
+    }
+
+    method !sig-help-string(--> Str) {
+        return '' if $.mask.defined || $UNI-MODE;
+        my Str $old = $SIG-HINT-DRAWN ?? $SIG-HINT !! '';
+        my Str $pre = '';
+        if $MENU-OPEN {
+            my Int $n = $MENU-DRAWN;
+            $MENU-OPEN = False; $MENU-DRAWN = 0;
+            $MENU-ITEMS = ().List; $MENU-LABELS = ().List;
+            $MENU-IDX = 0; $MENU-OFF = 0;
+            $pre = ($n > 0 ?? "\e[{$n}A" !! '') ~ "\r\e[J";
+            $old = '';
+        }
+        $pre ~= self!hint-clear-cursor;
+        $pre ~= "\r\e[J" unless $pre.chars;
+        my Str $want = signature-hint($.buffer.contents, $.insert-cursor.pos);
+        $want = '' if $old.chars && $want eq $old;   # 同一提示再按一次收起（开关语义）
+        $pre ~ self!hint-draw-line($want)
+    }
+
+    # 把提示条清理前缀与 do-edit 内部分支的结果拼成一段完整、账本自洽的输出：
+    # 内部若已自行整屏重画（含 `\e[J` 的菜单/关菜单串，自带 $PROMPT）直接拼接；
+    # 普通 refresh-string 只画字段不画提示符，补上 $PROMPT；空串/换行开头的特殊串统一重画字段。
+    method !with-hpre(Str $hpre, $out --> Str) {
+        my Str $s = ($out // '').Str;
+        return $s unless $hpre.chars;
+        return $hpre ~ $s if $s.contains("\e[J");
+        return $hpre ~ $PROMPT ~ $s if $s.chars && !$s.starts-with("\r\n") && !$s.starts-with("\n");
+        $hpre ~ $PROMPT ~ self.refresh-string(True)
+    }
+
+    # ── do-edit 统一入口：签名提示拦截 + 菜单拦截 + 检索态清理 ─────────
     method do-edit($action, $insert?) {
+        if $action eq 'sig-help' {
+            return self!sig-help-string;
+        }
+        # 提示条显示期间任何后续编辑/导航/补全动作：先干净收掉提示条再执行原动作。
+        # 不做提示条时 $hpre 为空，后续行为与之前逐字节一致（V-281 / V-279 不变）。
+        my Str $hpre = $SIG-HINT-DRAWN ?? self!hint-clear-cursor !! '';
         if $action eq 'smart-complete' {
-            return self!uni-tab-complete if $UNI-MODE;   # 符号名两段式（V-393）
+            return self!with-hpre($hpre, self!uni-tab-complete) if $UNI-MODE;   # 符号名两段式（V-393）
             my Str $pre = $MENU-OPEN ?? self!menu-close-paint(False) !! '';
-            return $pre ~ self!smart-complete-string();
+            return self!with-hpre($hpre, $pre ~ self!smart-complete-string());
         }
         if $action eq 'complete-list' {
-            return self!uni-open-menu if $UNI-MODE;
-            return self.complete-list-string();
+            return self!with-hpre($hpre, self!uni-open-menu) if $UNI-MODE;
+            return self!with-hpre($hpre, self.complete-list-string());
         }
         if $action eq 'menu-next' || $action eq 'menu-prev' {
-            return '' unless $MENU-OPEN && $MENU-ITEMS.elems;
+            return self!with-hpre($hpre, '') unless $MENU-OPEN && $MENU-ITEMS.elems;
             my Int $n = $MENU-ITEMS.elems;
             $MENU-IDX = ($MENU-IDX + ($action eq 'menu-next' ?? 1 !! -1)) % $n;
             $MENU-IDX += $n if $MENU-IDX < 0;
-            return self!menu-paint(:first(False));
+            return self!with-hpre($hpre, self!menu-paint(:first(False)));
         }
         if $action eq 'menu-accept' {
-            return self!uni-menu-accept if $UNI-MODE;
-            return self!menu-accept-string();
+            return self!with-hpre($hpre, self!uni-menu-accept) if $UNI-MODE;
+            return self!with-hpre($hpre, self!menu-accept-string());
         }
         if $action eq 'menu-cancel' {
-            return '' unless $MENU-OPEN;
-            return self!menu-close-paint(False);
+            return self!with-hpre($hpre, '') unless $MENU-OPEN;
+            return self!with-hpre($hpre, self!menu-close-paint(False));
         }
         # 符号输入菜单：敲字 / 退格只收窄查询，菜单留在原地刷新（V-393）。
         if $UNI-MODE && $MENU-OPEN
@@ -749,7 +895,7 @@ my class HlField is Terminal::LineEditor::ScrollingSingleLineInput::ANSI {
             my Bool $edited = $action eq 'insert-string'
                 ?? self.edit-insert-string($insert)
                 !! self.edit-delete-char-back();
-            return self!uni-menu-refresh($edited);
+            return self!with-hpre($hpre, self!uni-menu-refresh($edited));
         }
         # 菜单打开时的其它动作（左移、普通字符…）：先关菜单，再按
         # 原语义执行，保证菜单关闭后按键行为与原来完全一致。
@@ -760,11 +906,17 @@ my class HlField is Terminal::LineEditor::ScrollingSingleLineInput::ANSI {
                     ?? self.edit-insert-string($insert)
                     !! self.edit-paste-buffer($insert))
                 !! self."edit-$action"();
-            return self!menu-close-paint($edited);
+            return self!with-hpre($hpre, self!menu-close-paint($edited));
         }
         # 符号输入（1.2.0 / ADR-0079）：edit-* 只回 Bool，装不下提示行与重画，
         # 所以与候选菜单一样在 do-edit 层拦截、返回整段输出。
         if $action eq 'unicode-input' {
+            if $hpre.chars {
+                # 提示条上方已清掉：在锚点行开启符号输入态并干净重画（不带额外说明行，避免孤儿行）
+                self.edit-unicode-input;
+                self.force-pos-to-start;
+                return $hpre ~ $PROMPT ~ self.refresh-string(True);
+            }
             return '' unless self.edit-unicode-input;
             self.force-pos-to-start;
             return "\r\n"
@@ -774,7 +926,7 @@ my class HlField is Terminal::LineEditor::ScrollingSingleLineInput::ANSI {
                  ~ $PROMPT ~ self.refresh-string(True);
         }
         $SEARCH-ACTIVE = False unless $action eq 'history-search';
-        callsame();
+        self!with-hpre($hpre, callsame());
     }
 }
 
@@ -843,10 +995,11 @@ my class InterruptCLIInput is Terminal::LineEditor::CLIInput {
     method prompt(Str:D $prompt = '', Str :$mask --> Str) {
         $!interrupted = False;
         $UNI-MODE = False;   # 新的一行：符号输入态不跨行（1.2.0 / ADR-0079）
-        # 新的一行：菜单态不跨行（1.4.0）
+        # 新的一行：菜单态与签名提示条不跨行（1.4.0 / 1.43.0）
         $MENU-OPEN = False; $MENU-DRAWN = 0;
         $MENU-ITEMS = ().List; $MENU-LABELS = ().List;
         $MENU-IDX = 0; $MENU-OFF = 0;
+        $SIG-HINT = ''; $SIG-HINT-DRAWN = 0;
         # 菜单重画要用 prompt（ADR-0034 §2.3）；密码行不记，菜单也不该出现。
         $PROMPT = $prompt unless $mask.defined;
         my $in = callsame();
@@ -862,7 +1015,7 @@ my class InterruptCLIInput is Terminal::LineEditor::CLIInput {
     method special-actions() {
         my %s = callsame().keys.map({ $_ => True });
         %s<complete-list> = True;
-        %s{$_} = True for <smart-complete menu-prev menu-next menu-accept menu-cancel>;
+        %s{$_} = True for <smart-complete menu-prev menu-next menu-accept menu-cancel sig-help>;
         set(%s.keys)
     }
 }
@@ -1036,6 +1189,11 @@ our sub bind-interaction-keys($cli --> Int) is export {
         'menu-next'        => 'menu-next',
         'menu-accept'      => 'menu-accept',
         'menu-cancel'      => 'menu-cancel',
+        # 1.43.0 / ADR-0098 / V-448：显式签名提示（Ctrl-G 与 Alt-? 双键同义；只读父侧缓存）。
+        # 不绑 Alt-/：上游 ANSIParser 把 ESC 后 0x20..0x2F 判为中间字节进入 Escape_Intermediate，
+        # '/'（0x2F）导致 ESC+/ 不立即产生 SimpleEscape，会挂起并与后续按键粘连；'?' 立即终止。
+        'Ctrl-G'           => 'sig-help',
+        'Alt-?'            => 'sig-help',
     );
     for %binds.kv -> $k, $v {
         try { $cli.bind-key($k, $v); $n++ }
@@ -1062,6 +1220,7 @@ our sub make-cli(Str :$style = 'emacs', Str :$start-mode = 'insert',
              :&get-completions, :&get-marks --> Any) is export {
     $UNI-MODE = False;                    # 新建编辑器时清掉上一条残留（1.2.0 / ADR-0079）
     $MENU-OPEN = False; $MENU-DRAWN = 0;  # 菜单态同样不跨编辑器（1.4.0）
+    $SIG-HINT = ''; $SIG-HINT-DRAWN = 0;  # 签名提示条同样不跨编辑器（1.43.0）
     $MENU-ITEMS = ().List; $MENU-LABELS = ().List;
     $MENU-IDX = 0; $MENU-OFF = 0;
     vi-state().start-mode = $start-mode.lc eq 'normal' ?? 'normal' !! 'insert';

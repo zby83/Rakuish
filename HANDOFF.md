@@ -1,6 +1,6 @@
 # Rakuish 交接文档
 
-- **版本**：`1.42.0`（API v3）
+- **版本**：`1.43.0`（API v3）
 - **日期**：2026-12-22
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → ~~ADR-0002（Agent 服务，**已撤销**）~~ → [`docs/ADR-0019-local-full-privilege-shell.md`](docs/ADR-0019-local-full-privilege-shell.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
@@ -44,6 +44,17 @@
 > `items` 非空时更新父侧，`Session.symbol-snapshot` 公开方法仍返全量，跨重启无 gen 串台。④ `Keymap`
 > 缓存 `%SYM-SIGS` 并提供导出 `symbol-sig($name)`（备 P2 菜单签名/提示）。守卫 `t/137-use-and-prefix-polish.t`
 > （46 条）、`t/41`（112 条）；`t/136` 未改保持 62 条。
+>
+> **1.43.0（ADR-0098）P2 普通函数参数补全、菜单签名列与显式签名提示（V-446…V-448）**：
+> ① 新纯模块 `Rakuish::REPL::ArgComplete`（已入 META6 provides）做签名参数解析、调用上下文与参数补全，
+> 引擎 `Session.!sub-sig-for` 只读内存按「会话 `@.decls` sub > `use` 签名 > CORE 预热表」给 `sig`，
+> `Completion.completions` 排在 `DslComplete` 之后、SQL/路径/名字之前；零 EVAL、零内省、不触发收集。
+> ② 父侧菜单签名列 `candidate-sig`（排除尾随空白命令/参数/变量/方法候选）只画显示层、不污染插入串，
+> 行宽恒 ≤ 终端宽。③ `Ctrl-G` / `Alt-?` 显式签名提示读父侧 `%SYM-SIGS`（`signature-hint`），提示条画在
+> 原输入行（锚点行 R）上方、输入行落到 R+1，收回用 `\e[1A\r\e[J` 回 R 再画 `$PROMPT` + `refresh-string`；
+> 与菜单互斥、不跨行、开关收起；**不绑 `Alt-/`**——上游 ANSIParser 把 `0x2F` 当 ESC 中间字节，`ESC+/`
+> 不立即产事件而挂起粘连后续按键（`Alt-?` 的 `?` 立即终止 `SimpleEscape`，真 PTY 实测通过）。
+> 守卫 `t/138-arg-complete-and-sig-help.t`（91 条）。
 
 ---
 
@@ -71,7 +82,7 @@ raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # Linux / WSL 全套（首选入口）
 bash tools/ci.sh             # 平台无关 CI 入口 → tmp/ci-report.txt
 zef install . --force-install
-rakuish --version            # 1.42.0
+rakuish --version            # 1.43.0
 git tag --list 'v*'          # v0.80.0 … v0.163.0 / v1.3.0 / … / v1.22.0 / v1.23.0 / v1.23.1 / v1.23.2 / v1.23.3 / v1.23.4 / v1.23.5 / v1.24.0 / v1.24.1 / v1.24.2 / v1.24.3 / v1.24.4 / v1.24.5 / v1.24.6 / v1.24.7 / v1.24.8 / v1.24.9 / v1.24.10 / v1.25.0 / v1.25.1 / v1.25.2 / v1.25.3 / v1.25.4 / v1.25.5 / v1.25.6 / v1.25.7 / v1.25.8 / v1.25.9 / v1.25.10 / v1.25.11 / v1.25.12 / v1.26.0 / … / v1.31.0 / v1.31.1 / v1.31.2 / v1.31.3 / v1.35.1 / v1.37.1 / v1.38.1
 ```
 
