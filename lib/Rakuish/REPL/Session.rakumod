@@ -2252,19 +2252,27 @@ method warm-symbol-cache(--> Nil) {
 
 method symbol-generation(--> Int) { $!sym-gen }
 
-# 引擎 `symbols` 请求的应答：返回 %(gen, items)。items 为纯字符串字段 Hash
-# 列表（name / kind<sub|type> / sig / source），顺序稳定，指纹不变则 gen 不变。
+# 引擎 `symbols` 请求的应答：返回 %(gen, items)。items 为 Hash 列表
+# （name / kind<sub|type> / sig / source / sigs），顺序稳定，指纹不变则 gen 不变。
+# 1.45.0 / ADR-0100（V-452）：items 新增 `sigs` 字符串列表字段（多重载给全部候选签名，
+# 单签名给单元素列表，type 给空列表）；`sig` 仍是首候选原值，协议版本仍为 v2。
 method symbol-snapshot(--> Hash) {
     self!collect-core-syms;
     self!collect-use-syms;
     my %m;
     for CORE-SUB-NAMES -> $n {
+        my Str $cs = (%!sym-core-sig{$n} // '').Str;
+        my @ls = (%!sym-core-sigs{$n} // []).List.grep({ $_.defined && $_.Str.chars }).map(*.Str).List;
+        @ls = ($cs,).List if !@ls.elems && $cs.chars;
         %m{$n} = %( name => $n, kind => 'sub',
-                    sig => (%!sym-core-sig{$n} // ''), source => 'core' );
+                    sig => $cs, sigs => @ls.List, source => 'core' );
     }
     for %!use-sym-sig.keys.sort -> $n {
+        my Str $us = (%!use-sym-sig{$n} // '').Str;
+        my @ls = (%!use-sym-sigs{$n} // []).List.grep({ $_.defined && $_.Str.chars }).map(*.Str).List;
+        @ls = ($us,).List if !@ls.elems && $us.chars;
         %m{$n} = %( name => $n, kind => 'sub',
-                    sig => (%!use-sym-sig{$n} // ''), source => 'use' );
+                    sig => $us, sigs => @ls.List, source => 'use' );
     }
     for @.decls -> $d {
         my Str $k = ($d<key> // '').Str;
@@ -2272,15 +2280,18 @@ method symbol-snapshot(--> Hash) {
         next unless $n.chars;
         if $k.starts-with('sub:') {
             my Str $sg = self!decl-sub-sig(($d<src> // '').Str);
-            %m{$n} = %( name => $n, kind => 'sub', sig => $sg, source => 'user' );
+            %m{$n} = %( name => $n, kind => 'sub', sig => $sg,
+                        sigs => ($sg.chars ?? ($sg,).List !! ().List), source => 'user' );
         }
         elsif $k ~~ /^ [ class | role | grammar | subset | enum ] ':' / {
-            %m{$n} = %( name => $n, kind => 'type', sig => '', source => 'user' );
+            %m{$n} = %( name => $n, kind => 'type', sig => '', sigs => ().List, source => 'user' );
         }
     }
     my @names = %m.keys.sort.List;
     my @items = @names.map({ %m{$_} }).List;
-    my Str $fp = @names.map({ $_ ~ ':' ~ %m{$_}<kind> ~ ':' ~ %m{$_}<sig> }).join("\n");
+    my Str $fp = @names.map({
+        $_ ~ ':' ~ %m{$_}<kind> ~ ':' ~ %m{$_}<sig> ~ ':' ~ %m{$_}<sigs>.join("\x1e")
+    }).join("\n");
     if $fp ne $!sym-fp {
         $!sym-fp = $fp;
         $!sym-gen++;

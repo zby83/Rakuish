@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.44.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.45.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关。默认仍无 daemon；
 > 1.37.0 的显式 `backend` 常驻模式（`--backend` / `RAKUISH_BACKEND=1` / `rakuish backend serve`）
@@ -6168,3 +6168,88 @@ scrollback 不叠影；`history-prev` 等经 `replace-input-field` 的路径先�
 调 `arg-completions($line, $pos, -> Str $n { self!sub-sig-for($n) }, :sigs-of(-> Str $n { self!sub-sigs-for($n) }))`，
 以方法调用读取内存表、不读私有属性；`symbol-snapshot` 与 `!sub-sig-for` 实现保持不改。验收
 `t/139-multi-sig-arg-complete.t`。
+
+## 3.140 提示条当前参数高亮、多重载展示/循环与参数类型默认值（V-451…V-454 / 1.45.0 / ADR-0100）
+
+本节补齐 1.44.0 未做的 P2 B/C/D，对 §3.139 中「`symbol-snapshot` item 键固定为 `kind,name,sig,source`、
+菜单签名列与 `Ctrl-G` 提示条只展示首候选 `sig`、不做高亮/`(+N)`/循环/类型默认值」的范围限制予以演进
+（不修改 §3.139 原文）。协议版本仍为 **v2**，不新增 RPC op，不新增模块（`META6` `provides` 不变）；
+按键热路径零 EVAL、零内省、零 IO、零 RPC；不按已输入实参类型推断重载，不展开吞参占位。
+
+**V-451（`ArgComplete` 参数元数据、当前参数区间与候选详情纯函数）**：
+① `param-segments-info(Str $sig --> List) is export`：先以 `$sig.subst(/\s+/, ' ', :g).subst(:g, /<:Cc>/, '').trim`
+归一化得 `$clean`（与 `Keymap` 提示条归一化一致），取首个 `(` 到配对 `)` 内的文本并截去顶层 `-->` 及之后
+内容（引号与 `()[]{}` 深度内的逗号与 `-->` 不算分隔/返回类型），按顶层逗号分段；每段用 `parse-segment`
+判定且跳过非参数段与 `slurpy` 吞参段，返回有序 `List` of `Hash`：`start` / `end` 为「类型+参数名」在
+`$clean` 中的半开区间（含前导类型、不含 `= 默认值`），`named` / `bare` / `cand` 与 `parse-segment` /
+`arg-completions` 候选拼写一致，`type` 为参数标记前的类型串（无则 `''`），`default` 为参数标记后顶层 `=`
+（排除 `==`/`=>`/`:=`/`!=`/`<=`/`>=`/`=~`）右侧去空白文本（超过 32 字符截为前 29 字符加 `'...'`），
+`detail` 按「类型+默认 → `"$type = $default"`；仅类型 → 类型；仅默认 → `"= $default"`；皆无 → `''`」生成
+且总长 >40 字符时截为前 37 字符加 `'...'`。
+② `active-param-span(Str $sig, Int $arg-index, Str $seg --> List) is export`：若 `$seg` 以 `:` 开头，
+用 `/^ ':' '!'? ([ \w | '-' ]*) /` 取名字（注意 Raku 正则 `[...]` 是非捕获分组），在 `named` 参数中先精确
+匹配 `bare eq $nm`、再前缀匹配 `bare.starts-with($nm)`；名字为空或无匹配返回 `().List`。不以 `:` 开头时，
+在 `!named` 位置参数列表中取第 `$arg-index` 项（`0 <= $arg-index < elems`），越界返回 `().List`；命中返回
+`(start, end).List`。
+③ `param-candidate-detail(Str $raw, :&sigs-of --> Str) is export`：当 `$raw` 为空、匹配 `/\s$/`、以 `!`
+开头、不含 `(` 或未传 `sigs-of` 时返回 `''`；`call-context` 取 `callee` 与 `seg`，仅当 `seg` 匹配具名占位
+`/^ ':' '!'? [ \w | '-' ]+ $/` 或位置占位 `/^ [ '$' | '@' | '%' | '&' ] [ \w | '-' ]+ $/` 时继续；
+`try { &sigs-of($callee) }` 结果须已定义，滤空/无括号项并去重后逐个 `param-segments-info` 匹配（具名按
+剥去 `:!` 后的 `bare`，位置按 `cand eq $seg`），返回首个非空 `detail`，无则 `''`。本模块三函数零 EVAL/内省/IO/RPC。
+验收 `t/140-param-hint-overload-detail.t`。
+
+**V-452（`symbol-snapshot` `sigs` 字段与父侧多签名缓存）**：① `Session.symbol-snapshot` 每个 item
+键集合恰为 `kind,name,sig,sigs,source`：`sig` 保持首候选值不变；`sigs` 恒为 `List`——CORE 取
+`%!sym-core-sigs{$n}` 滤空字符串列表、空且 `$cs` 非空时回退 `($cs,).List`；`use` 取 `%!use-sym-sigs{$n}`
+同样回退；会话 `sub:` 给 `$sg.chars ?? ($sg,).List !! ().List`；`type` 给 `().List`。`$!sym-fp` 拼入
+`%m{$_}<sigs>.join("\x1e")`，`sigs` 变化使 `$!sym-gen` 递增；`symbol-snapshot` 仍只在自身安全点收集，
+`completions` 不触发收集、不改 `symbol-generation`。`sigs` 经 `Server` `symbols` 帧 JSON 编码、`Client` /
+`Proxy` 透传与 `CLI.sync-symbols` 到 `set-symbol-table` 全程不丢（`[]` 编码为 JSON 数组）。
+② `Keymap` 新增模块级 `%SYM-SIGS-LIST` 与 `symbol-sigs(Str $name --> List) is export`（未命中返回 `().List`）；
+`set-symbol-table` 为每个 `kind` 为 `sub`/`type` 的 item 构造 `sigs` 列表（`$it<sigs>` 已定义时取 `.List` 滤
+已定义非空 `.Str`），空且 `%next-sig{$n}` 非空时回退 `($one,).List`；父侧替换指纹包含
+`%next-sigs{$_}.join("\x1e")`，指纹不等时原子替换 `%SYM-KINDS`、`%SYM-SIGS`、`%SYM-SIGS-LIST`；
+`symbol-sig` 行为不变。
+③ `candidate-sig(Str $raw --> Str)` 末尾：取原归一化签名 `$sg-clean`，`symbol-sigs($w).elems > 1` 时返回
+`' "(+" ~ (elems - 1) ~ ") " ~ $sg-clean '`（不含外层引号，即形如 `(+2) (Int $x --> Int)`，N 为额外重载数），
+否则返回 `$sg-clean`（单签名及缺 `sigs` 回退时与 1.43.0 逐字节一致）。验收 `t/140-param-hint-overload-detail.t`。
+
+**V-453（提示条当前参数黄色高亮与 `Ctrl-G` 重载循环）**：
+① `Keymap` 新增 `signature-hint-detail(Str $line, Int $pos, Int :$overload = 0, :&sigs-of, :&sig-of --> Hash) is export`：
+返回 `%(text => Str, start => Int, end => Int, index => Int, count => Int)`，无目标或无签名时返回
+`text => ''`、`start => -1`、`end => -1`、`index => 0`、`count => 0`。签名来源：`?&sigs-of` 时取 `try { &sigs-of($name) }`
+的已定义 `.List`；未传 `sigs-of` 但传了 `:&sig-of` 时只取 `(&sig-of($name) // '').Str` 单元素；两者都未传时取
+`symbol-sigs($name)`。列表项按 `\s+`→单空格、去 `<:Cc>`、`trim` 归一化后滤非空并 `.unique`；仍为空时回退
+`&sig-of($name)`（若传）或 `symbol-sig($name)` 的非空归一化单串；再空则返回空结构。`count = @sigs.elems`，
+`index = ($overload % $count + $count) % $count`，`clean = @sigs[index]`，`text = "$name $clean"` 且 `count > 1`
+时追加 `' (' ~ (index + 1) ~ '/' ~ count ~ ')'`。当 `$line.substr(0, clamp($pos))` 的 `call-context` 含
+`callee` 且等于 `$name` 时，调 `active-param-span($clean, arg-index, seg)` 并把非空二元结果各加 `$name.chars + 1`
+作为 `start`/`end`，否则 `-1/-1`。
+`signature-hint(Str $line, Int $pos, :&sig-of --> Str)` 改为返回 `signature-hint-detail($line, $pos, :&sig-of)<text>.Str`。
+② `Keymap` 维护 `$SIG-HINT-KEY` 与 `$SIG-HINT-OVERLOAD`（初值 `''`/`0`）：`make-cli`、`!hint-clear-cursor`、
+空提示绘制分支均重置二者为 `''`/`0`。`!hint-clear-cursor` 其余清理账本（有 `$SIG-HINT-DRAWN` 时清零并
+`force-pos-to-start`、返回 `"\e[1A\r\e[J"`，否则 `''`）不变。
+③ `!hint-draw-line(Str $hint, Int $s = -1, Int $e = -1 --> Str)`：非空 `$hint` 先算纯文本
+`$h = self!fit-width($hint, self!menu-term-width)`（色码不参与截断），若 `$s >= 0 && $e > $s && $s < $h.chars`
+则取 `$e2 = $e min $h.chars` 输出 `%CLR<gray>` + 前缀 + `%CLR<yellow>` + 高亮段 + `%CLR<gray>` + 后缀 +
+`%CLR<reset>`，否则整行 `%CLR<gray> ~ $h ~ %CLR<reset>`，再接 `"\r\n" ~ $PROMPT ~ self.refresh-string(True)`；
+空 `$hint` 分支重置状态并返回 `$PROMPT ~ self.refresh-string(True)`（不含 `\r\n`）。
+④ `!sig-help-string`：`$.mask.defined || $UNI-MODE` 时返回 `''`；在 `!hint-clear-cursor` 与菜单互斥清理之前
+保存 `$was-open`（`$SIG-HINT-DRAWN` 布尔值，菜单开着时强制 False）、`$old-key`、`$old-idx`，完成原样 `$pre`
+拼接（含 `\r\e[J` 兜底）后，以 `$line = $.buffer.contents`、`$pos = $.insert-cursor.pos`、
+`$key = $line ~ "\x0" ~ $pos` 计算 `probe = signature-hint-detail($line, $pos, :overload(0))`：`probe<text>` 空则画空提示。
+若 `$was-open && $old-key eq $key`：`count <= 1` 画空提示收起（单签名开关语义不变）；`count > 1` 令
+`$idx = ($old-idx + 1) % $cnt` 并取 `overload($idx)` 详情；非此情况 `$idx = 0` 取 `probe`。最终 `$want` 为空画空提示；
+非空调用 `!hint-draw-line($want, start, end)` 后把 `$SIG-HINT-KEY` 设为 `$key`、`$SIG-HINT-OVERLOAD` 设为 `$idx` 返回。
+`do-edit` 中 `sig-help` 提前 return、其余 action 先 `!hint-clear-cursor` 的契约不变。验收 `t/140-param-hint-overload-detail.t`。
+
+**V-454（参数候选菜单右侧类型/默认值详情且不污染插入串）**：
+① `Keymap` 新增 `candidate-param-detail(Str $raw --> Str) is export`：委托
+`Rakuish::REPL::ArgComplete::param-candidate-detail`，注入的 `:sigs-of` 闭包仅在 `(%SYM-KINDS{$n} // '') eq 'sub'`
+时返回 `symbol-sigs($n)`，否则返回 `().List`（`type`、命令、未知符号一律返回 `''`）。
+② `!menu-lines` 对窗口内第 `$i` 行先算 `$sg = $two-col ?? candidate-sig($MENU-ITEMS[$i]) !! ''`；当 `$two-col`
+为真且 `$sg` 为空时改取 `$sg = candidate-param-detail($MENU-ITEMS[$i])`。后续两列拼接（`pad-width` 左列 +
+`fit-width` 右列到 `$w - $col-w - 2`、灰字 `%CLR<gray>`、高亮行 `❯ `）与单列回退分支完全复用原实现。
+`$MENU-ITEMS`（插入串）与 `$MENU-LABELS` 不因详情列改动：`menu-accept` / Tab 插入的仍是纯候选名或纯参数
+占位串（如 `msub`、`p2cfg(:timeout`、`$x`），菜单每行显示宽度仍恒 `<= $term`、账本行数不变。验收
+`t/140-param-hint-overload-detail.t`。

@@ -1,5 +1,50 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.45.0 — 2026-12-27
+
+### 新增与改进（P2 边界打磨 B/C/D：当前参数高亮、多重载展示/循环与参数详情，ADR-0100 / V-451…V-454）
+
+- **当前参数高亮（B / V-451、V-453）**：新增纯函数 `param-segments-info` 与 `active-param-span`，
+  `Ctrl-G` / `Alt-?` 提示条（`signature-hint-detail` + `!hint-draw-line`）按光标处非具名位置序号或已输入
+  的 `:name` / `:!name` 段定位当前参数，把「类型+参数名」（不含默认值）以黄色高亮；色码在 `fit-width`
+  纯文本截断之后拼接，显示宽度与行数账本不变。空 `:` 或未识别的具名段不误高亮位置参数。
+- **多重载展示与循环切换（C / V-452、V-453）**：`symbol-snapshot` items 新增 `sigs` 候选签名列表字段
+  （`sig` 仍为首候选签名原值；CORE/use 给全部候选、会话 `sub` 给单元素列表、`type` 给空列表），
+  `sigs` 纳入 `symbol-generation` 指纹与父侧 `set-symbol-table` 缓存指纹；既有 `symbols` 帧 JSON 链路
+  直接透传，**协议仍 v2、无新 RPC op**。多重载函数在菜单签名列前缀标 `(+N)`（N 为额外重载数，前缀防截断）；
+  在多重载调用括号内同位置连续按 `Ctrl-G` / `Alt-?` 按 `(1/N)` → `(2/N)` → … → `(N/N)` → `(1/N)` 循环
+  显示各候选签名并各自高亮当前参数；单签名函数保持「同位置再按一次收起」开关语义；敲字或移动光标先收
+  提示条，下次按键从第 1 条重新开始。父侧 `symbol-sigs` 对缺 `sigs` 键的旧格式 item 回退单元素列表。
+- **参数候选类型/默认值（D / V-451、V-454）**：参数补全候选（`:name` / `:!name` / `$x` 等）在菜单右侧
+  灰色详情列显示 `类型 = 默认值`（如 `Bool = False`、`Int = 8080`；默认值 ≤32 字符、详情总长 ≤40 字符），
+  仅查父侧内存中 `kind=sub` 的签名缓存；**插入串保持纯 `$x` / `:name` 不变**，不新增内省或 RPC。
+- **契约更新与不做边界**：`t/139` 中 1.44.0「item 不新增 `sigs` 键」断言按本轮 C 契约更新为 5 键
+  `kind,name,sig,sigs,source`（`sig` 仍首候选的断言原样保留），历史 ADR-0099 原文不改。仍不做按实参类型
+  推断重载、不展开吞参；未新增模块（`META6 provides` 不变），按键路径零 EVAL/内省/IO/RPC。
+
+### 验收
+
+- 新增 `t/140-param-hint-overload-detail.t`（平铺断言、`done-testing`）：**111 条全绿**（`rc=0`）。
+- 更新后 `t/139-multi-sig-arg-complete.t`：**68 条全绿**（`rc=0`）；`t/138-arg-complete-and-sig-help.t`
+  保持 **91 条全绿**（`rc=0`）。
+- 既有基线回归：**35 个 `.t` 文件、共 2450 条断言全绿**（`0` 条 `not ok`、进程 `rc` 均为 `0`），
+  与 ADR-0098 / 1.44.0 基线 2450 条逐文件一致；连同 `t/139`（68）与 `t/140`（111）后
+  **37 个目标文件共 2629 条断言全绿**（`fail_files=0`）。
+- `t/51` 版本 / ADR 数守卫：版本 `1.45.0`、ADR 共 **100** 份全部一致（32 条全绿）；
+  `Session.rakumod` **2408 行**（低于 `2680` 冻结线）。
+- 真 PTY 端到端（Python `pty.openpty` 拉起 `bin/rakuish` 引擎双进程，`FORCE_COLOR=1`、`prompt-style: plain`、
+  隔离 `HOME` / `RAKUISH_CONFIG` / `TMPDIR`，`pyte` 终端模拟（开启 `LNM`）+ 按实时光标应答 DSR `\e[6n`）：
+  **12/12 场景全过**（`exit` 码 `0`）——首 prompt 就绪、`6 * 7` 得 `42`、会话声明 `pgreet` 成功；
+  `pgreet(` 提示条第 1 位置 `Str $name` 黄色高亮、再按 `Ctrl-G` 单签名收起、`pgreet("bob", ` 高亮
+  `Int $times`、`:l` 段高亮 `Bool :$loud`；`substr("abc", ` 下 `Ctrl-G` 按 `(1/6)`…`(6/6)`→`(1/6)` 循环
+  且当前参数黄色高亮；循环中途敲 `1, ` 先收提示条、再按 `Ctrl-G` 从 `(1/6)` 重启；`substr` 菜单显示
+  `(+5)` 且 Enter 纯插入 `substr`；`pgreet(:` 菜单右侧显示 `Bool = False` 且 Enter 纯插入
+  `pgreet(:loud`、`pgreet("bob", ` 菜单同时显示 `Int = 2` / `Bool = False` 且 Enter 纯插入
+  `pgreet("bob", $times`；`substr("abcdef", 1, 2)` 求值得 `bc`、Ctrl-D 干净退出码 `0`。
+- 导出前在干净目录做三路还原逐字节 SHA256 比对（`1.40.0` 基树 + full 补丁、`1.44.0` 基树 + 本次增量补丁、
+  `1.40.0` 基树 + `1.43.0` full + `1.44.0` 增量 + 本次增量，三者与本提交 `git archive` 完全一致），
+  并在无 `.precomp` 的干净 full 树上复跑 `t/51` / `t/52` / `t/95` / `t/138` / `t/139` / `t/140` 全绿。
+
 ## 1.44.0 — 2026-12-27
 
 ### 新增与改进（P2 边界打磨只做 A：多重载函数参数补全，ADR-0099 / V-449、V-450）

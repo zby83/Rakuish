@@ -183,7 +183,7 @@ bin/rakuish → Rakuish::CLI
 | `rc` | 父→引擎 | 执行启动文件 | 逐格执行，不占 `Out[n]` |
 | `shutdown` | 父→引擎 | 优雅退出 | 引擎侧收尾后退出 |
 | `input-reply` | 父→引擎 | 回填 `input()` | notebook/交互输入通道 |
-| `symbols` | 父→引擎 | 取会话符号快照 | 终帧 `event=symbols`（`gen/items`），TTY 在就绪与每格后同步父侧函数/类型高亮表（1.41.0 / ADR-0096；1.42.0 起 `gen` 未变时回 `items: []` 增量，协议仍 v2） |
+| `symbols` | 父→引擎 | 取会话符号快照 | 终帧 `event=symbols`（`gen/items`），TTY 在就绪与每格后同步父侧函数/类型高亮表（1.41.0 / ADR-0096；1.42.0 起 `gen` 未变时回 `items: []` 增量；1.45.0 起 `items` 每项新增 `sigs` 候选签名列表字段、`sig` 仍为首候选，供菜单 `(+N)`、`Ctrl-G` 循环重载/高亮与参数详情使用，协议仍 v2，见 ADR-0100） |
 
 ### 3.4 引擎 → 父进程的中间帧
 

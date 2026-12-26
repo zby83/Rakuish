@@ -402,3 +402,271 @@ our sub sig-target-name(Str $line, Int $pos --> Str) is export {
     return '' unless $w ~~ /^ \w [ \w | '-' ]* [ '::' \w [ \w | '-' ]* ]* $/;
     $w
 }
+
+# ── 1.45.0 / ADR-0100：当前参数高亮（B）与参数候选类型/默认值（D）纯函数 ──
+# 归一化与 Keymap 提示条完全一致（折叠空白、去控制字符、trim），保证高亮偏移
+# 与画到屏幕上的签名文本逐字符对齐。
+my sub clean-sig-text(Str $sig --> Str) {
+    $sig.subst(/\s+/, ' ', :g).subst(:g, /<:Cc>/, '').trim
+}
+
+# 顶层 `-->` 返回类型起点（默认值括号/引号内的 `-->` 不算），没有则 -1。
+my sub top-level-arrow-offset(Str $inner --> Int) {
+    my @c = $inner.comb;
+    my Int $n = @c.elems;
+    my Int $depth = 0;
+    my Str $q = '';
+    my Int $i = 0;
+    while $i < $n {
+        my Str $ch = @c[$i];
+        if $q.chars {
+            if $ch eq '\\' { $i += 2; next }
+            $q = '' if $ch eq $q;
+            $i++; next;
+        }
+        if $ch eq q{'} || $ch eq '"' { $q = $ch; $i++; next }
+        if $ch eq '(' || $ch eq '[' || $ch eq '{' { $depth++; $i++; next }
+        if $ch eq ')' || $ch eq ']' || $ch eq '}' { $depth-- if $depth > 0; $i++; next }
+        if $depth == 0 && $inner.substr($i, 3) eq '-->' { return $i }
+        $i++;
+    }
+    -1
+}
+
+# 把一条签名的非吞参参数解析成有序元数据列表（顺序与 parse-sig-params 的位置/具名一致）：
+#   start / end : 「类型 + 参数名」在归一化签名串里的半开区间（用于 B 高亮，不含默认值）；
+#   named / bare / cand : 与 parse-segment / arg-completions 候选一致的判定与拼写；
+#   type / default / detail : 参数类型、默认值（≤32 字符）与菜单右侧灰色详情（≤40 字符）。
+our sub param-segments-info(Str $sig --> List) is export {
+    my Str $clean = clean-sig-text($sig);
+    return ().List unless $clean.chars;
+    my Int $lp = $clean.index('(');
+    return ().List unless $lp.defined;
+    my @c = $clean.comb;
+    my Int $n = @c.elems;
+    my Int $depth = 0;
+    my Str $q = '';
+    my Int $close = -1;
+    my Int $i = $lp;
+    while $i < $n {
+        my Str $ch = @c[$i];
+        if $q.chars {
+            if $ch eq '\\' { $i += 2; next }
+            $q = '' if $ch eq $q;
+            $i++; next;
+        }
+        if $ch eq q{'} || $ch eq '"' { $q = $ch; $i++; next }
+        if $ch eq '(' { $depth++ }
+        elsif $ch eq ')' {
+            $depth--;
+            if $depth == 0 { $close = $i; last }
+        }
+        $i++;
+    }
+    my Int $inner-start = $lp + 1;
+    my Int $inner-end = $close > $lp ?? $close !! $n;
+    return ().List if $inner-end <= $inner-start;
+    my Str $inner = $clean.substr($inner-start, $inner-end - $inner-start);
+    my Int $ar = top-level-arrow-offset($inner);
+    my Int $ilen = $ar >= 0 ?? $ar !! $inner.chars;
+    my @ic = $inner.comb;
+
+    # 带内层相对偏移的顶层逗号切分（数组引用防止 push 展平）
+    my @segs;
+    $depth = 0; $q = ''; $i = 0;
+    my Int $seg-st = 0;
+    while $i < $ilen {
+        my Str $ch = @ic[$i];
+        if $q.chars {
+            if $ch eq '\\' { $i += 2; next }
+            $q = '' if $ch eq $q;
+            $i++; next;
+        }
+        if $ch eq q{'} || $ch eq '"' { $q = $ch; $i++; next }
+        if $ch eq '(' || $ch eq '[' || $ch eq '{' { $depth++; $i++; next }
+        if $ch eq ')' || $ch eq ']' || $ch eq '}' { $depth-- if $depth > 0; $i++; next }
+        if $ch eq ',' && $depth == 0 {
+            @segs.push([$seg-st, $i]);
+            $seg-st = $i + 1;
+        }
+        $i++;
+    }
+    @segs.push([$seg-st, $ilen]) if $seg-st < $ilen;
+
+    my @out;
+    for @segs -> $pair {
+        my Int $rs = $pair[0].Int;
+        my Int $re = $pair[1].Int;
+        next unless $re > $rs;
+        my Str $raw = $inner.substr($rs, $re - $rs);
+        my %p = parse-segment($raw);
+        next unless %p<named>:exists;
+        next if %p<slurpy>;
+        my Int $lead = 0;
+        $lead++ while $lead < $raw.chars && $raw.substr($lead, 1) ~~ /\s/;
+        my Str $t-clean = $raw.substr($lead).trim-trailing;
+        my @tc = $t-clean.comb;
+        my Int $tn = @tc.elems;
+
+        # 参数 token 末尾（扫描规则与 parse-segment 一致，跳过默认值引号串）
+        my Int $j = 0;
+        my Int $tok-st = -1;
+        my Int $tok-end = -1;
+        while $j < $tn {
+            my Str $ch = @tc[$j];
+            if $ch eq q{'} || $ch eq '"' {
+                my Str $qq = $ch;
+                $j++;
+                while $j < $tn {
+                    if @tc[$j] eq '\\' { $j += 2; next }
+                    last if @tc[$j] eq $qq;
+                    $j++;
+                }
+                $j++;
+                next;
+            }
+            if $ch eq ':' {
+                my Int $k = $j + 1;
+                $k++ if $k < $tn && @tc[$k] eq '!';
+                if $k < $tn && (@tc[$k] eq '$' || @tc[$k] eq '@' || @tc[$k] eq '%' || @tc[$k] eq '&') {
+                    $tok-st = $j;
+                    $k++;
+                    $k++ while $k < $tn && is-name-char(@tc[$k]);
+                    $tok-end = $k;
+                    last;
+                }
+                $j++;
+                next;
+            }
+            if $ch eq '$' || $ch eq '@' || $ch eq '%' || $ch eq '&' {
+                $tok-st = $j;
+                my Int $k = $j + 1;
+                $k++ if $k < $tn && (@tc[$k] eq '!' || @tc[$k] eq '.');
+                $k++ while $k < $tn && is-name-char(@tc[$k]);
+                $tok-end = $k;
+                last;
+            }
+            if $ch eq '\\' && $j + 1 < $tn && @tc[$j + 1] ~~ /\w/ {
+                $tok-st = $j;
+                my Int $k = $j + 1;
+                $k++ while $k < $tn && @tc[$k] ~~ /\w/;
+                $tok-end = $k;
+                last;
+            }
+            $j++;
+        }
+        next unless $tok-st >= 0 && $tok-end > $tok-st;
+
+        my Str $type = $t-clean.substr(0, $tok-st).trim;
+        my Str $default = '';
+        my Int $k = $tok-end;
+        $depth = 0; $q = '';
+        while $k < $tn {
+            my Str $ch = @tc[$k];
+            if $q.chars {
+                if $ch eq '\\' { $k += 2; next }
+                $q = '' if $ch eq $q;
+                $k++; next;
+            }
+            if $ch eq q{'} || $ch eq '"' { $q = $ch; $k++; next }
+            if $ch eq '(' || $ch eq '[' || $ch eq '{' { $depth++; $k++; next }
+            if $ch eq ')' || $ch eq ']' || $ch eq '}' { $depth-- if $depth > 0; $k++; next }
+            if $ch eq '=' && $depth == 0 {
+                my Int $pn = $k - 1;
+                $pn-- while $pn >= 0 && @tc[$pn] eq ' ';
+                my Str $prev = $pn >= 0 ?? @tc[$pn] !! '';
+                my Str $next = $k + 1 < $tn ?? @tc[$k + 1] !! '';
+                unless $prev eq '=' || $prev eq '!' || $prev eq '<' || $prev eq '>' || $prev eq ':'
+                    || $next eq '=' || $next eq '>' || $next eq '~' {
+                    $default = $t-clean.substr($k + 1).trim;
+                    last;
+                }
+            }
+            $k++;
+        }
+        $default = $default.substr(0, 29) ~ '...' if $default.chars > 32;
+        my Str $detail = $type.chars && $default.chars ?? "$type = $default"
+                        !! ($type.chars ?? $type !! ($default.chars ?? "= $default" !! ''));
+        $detail = $detail.substr(0, 37) ~ '...' if $detail.chars > 40;
+        my Int $s-abs = $inner-start + $rs + $lead;
+        my Int $e-abs = $inner-start + $rs + $lead + $tok-end;
+        @out.push(%(
+            start   => $s-abs,
+            end     => $e-abs,
+            named   => %p<named>.Bool,
+            bare    => %p<bare>.Str,
+            cand    => %p<cand>.Str,
+            type    => $type,
+            default => $default,
+            detail  => $detail,
+        ));
+    }
+    @out.List
+}
+
+# 当前参数高亮区间：光标段为 `:name`（或 `:!name` / `:na` 前缀）时匹配具名参数（精确优先、其次前缀）；
+# 否则按非具名位置序号 $arg-index 取第 idx 个位置参数。找不到返回空 List。
+our sub active-param-span(Str $sig, Int $arg-index, Str $seg --> List) is export {
+    my @info = param-segments-info($sig).List;
+    return ().List unless @info.elems;
+    if $seg.starts-with(':') {
+        my $m = $seg.match(/^ ':' '!'? ([ \w | '-' ]*) /);
+        return ().List unless $m.defined;
+        my Str $nm = $m[0].Str;
+        return ().List unless $nm.chars;
+        my @named = @info.grep(-> %it { %it<named> }).List;
+        for @named -> %it {
+            return (%it<start>.Int, %it<end>.Int).List if %it<bare>.Str eq $nm;
+        }
+        for @named -> %it {
+            return (%it<start>.Int, %it<end>.Int).List if %it<bare>.Str.starts-with($nm);
+        }
+        return ().List;
+    }
+    my @pos = @info.grep(-> %it { !%it<named> }).List;
+    return ().List unless $arg-index >= 0 && $arg-index < @pos.elems;
+    my %it = @pos[$arg-index].Hash;
+    (%it<start>.Int, %it<end>.Int).List
+}
+
+# 菜单参数候选右侧的类型/默认值详情：只接管普通参数占位（`:name` / `:!name` / `$x` 等），
+# 返回该参数在签名列表里首个非空 detail；不修改候选插入串本身。
+our sub param-candidate-detail(Str $raw, :&sigs-of --> Str) is export {
+    return '' unless $raw.chars;
+    return '' if $raw ~~ /\s$/;
+    return '' if $raw.starts-with('!');
+    return '' unless $raw.contains('(');
+    return '' unless ?&sigs-of;
+    my Str $clean = $raw.subst(:g, /<:Cc>/, '').trim;
+    return '' unless $clean.chars;
+    my %ctx = call-context($clean);
+    return '' unless %ctx<callee>:exists;
+    my Str $callee = %ctx<callee>.Str;
+    my Str $seg = %ctx<seg>.Str;
+    my Bool $is-named = so ($seg ~~ /^ ':' '!'? [ \w | '-' ]+ $/);
+    my Bool $is-pos   = so ($seg ~~ /^ [ '$' | '@' | '%' | '&' ] [ \w | '-' ]+ $/);
+    return '' unless $is-named || $is-pos;
+    my Str $want-bare = $is-named ?? $seg.subst(/^ ':' '!'? /, '') !! '';
+
+    my $got = try { &sigs-of($callee) };
+    return '' unless $got.defined;
+    my @sigs = $got.List.map({ $_.defined ?? $_.Str !! '' })
+        .grep({ .chars && .contains('(') }).unique.List;
+    return '' unless @sigs.elems;
+
+    for @sigs -> $sg {
+        for param-segments-info($sg).List -> %info {
+            if $is-named {
+                next unless %info<named>;
+                next unless %info<bare>.Str eq $want-bare;
+            }
+            else {
+                next if %info<named>;
+                next unless %info<cand>.Str eq $seg;
+            }
+            my Str $d = %info<detail>.Str;
+            return $d if $d.chars;
+        }
+    }
+    ''
+}

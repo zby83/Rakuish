@@ -4,8 +4,8 @@ use Rakuish::REPL::Session;
 
 # t/139 —— 多重载函数参数补全（1.44.0 / ADR-0099 / V-449、V-450）
 #
-# 只做 A：参数补全的多候选合并与位置占位挑选。
-# 菜单签名列、symbol-snapshot 的 sig 字段、Ctrl-G 提示条仍只看首候选签名，不改协议。
+# A：参数补全的多候选合并与位置占位挑选（1.44.0 范围）。
+# 注：symbol-snapshot items 的 `sig` 仍为首候选签名；`sigs` 全量列表字段由 1.45.0 / ADR-0100 增加。
 # 仓库约定：平铺断言、不用 subtest、done-testing。
 
 # ── 1. ArgComplete 纯函数：多签名位置挑选与具名并集（V-449）──────────────
@@ -128,11 +128,13 @@ use Rakuish::REPL::Session;
     is $s.symbol-generation, $gw, '多次多重载参数补全后 symbol-generation 不变（只读内存）';
 
     my %snap = $s.symbol-snapshot;
-    is %snap<items>.map({ .keys.sort.join(',') }).unique.join('|'), 'kind,name,sig,source',
-        'symbol-snapshot items 字段仍恰为 kind,name,sig,source（不新增 sigs 键）';
+    is %snap<items>.map({ .keys.sort.join(',') }).unique.join('|'), 'kind,name,sig,sigs,source',
+        'symbol-snapshot items 字段为 kind,name,sig,sigs,source（1.45.0 增加 sigs 列表）';
     my %substr-it = %snap<items>.first(*<name> eq 'substr').Hash;
     is %substr-it<sig>, '(str $s)',
-        'symbol-snapshot 中 substr 的 sig 仍是首候选 (str $s)（菜单/提示条契约不变）';
+        'symbol-snapshot 中 substr 的 sig 仍是首候选 (str $s)';
+    ok %substr-it<sigs> ~~ List && %substr-it<sigs>.elems > 1 && %substr-it<sigs>[0] eq '(str $s)',
+        'symbol-snapshot 中 substr 的 sigs 为含全部候选的列表且首元素等于 sig';
     ok %substr-it<sig>.contains('$s') && !%substr-it<sig>.contains('$f'),
         'substr 的 sig 不含 $f，证明补全出的 $f 来自多签名池而非 sig 字段';
 

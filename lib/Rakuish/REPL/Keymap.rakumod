@@ -71,6 +71,10 @@ my constant MENU-WIN = 8;          # 窗口最多 8 个候选项（另有 1 行�
 # SIG-HINT-DRAWN = 1 表示输入行上方多画了 1 行提示条，下次重画前先上移 1 行清屏回锚点行。
 my Str $SIG-HINT = '';
 my Int $SIG-HINT-DRAWN = 0;
+# 1.45.0 / ADR-0100（V-453）：记录当前提示对应的「行 + 光标」键与已展示的重载下标，
+# 供多重重载函数连续 Ctrl-G 循环切换重载（单签名仍保持开关语义）。
+my Str $SIG-HINT-KEY = '';
+my Int $SIG-HINT-OVERLOAD = 0;
 
 our sub set-completion-provider(&f --> Nil) is export { &GET-COMPLETIONS = &f }
 our sub set-marks-provider(&f --> Nil)       is export {
@@ -85,14 +89,20 @@ our sub set-history-provider(&f --> Nil)     is export { &GET-HISTORY = &f }
 # 1.42.0 / ADR-0097（V-445）：父侧同时缓存 name → sig 摘要，供后续菜单签名标签
 # 与显式签名提示零 RPC 查询；kind 与 sig 一起纳入指纹，未变不重建两个表。
 my %SYM-SIGS;
+my %SYM-SIGS-LIST;   # 1.45.0 / ADR-0100：name → 全部候选签名列表（缺 sigs 时回退单签名）
 
 our sub symbol-sig(Str $name --> Str) is export {
     %SYM-SIGS{$name} // ''
 }
 
+our sub symbol-sigs(Str $name --> List) is export {
+    (%SYM-SIGS-LIST{$name} // ()).List
+}
+
 our sub set-symbol-table($items --> Nil) is export {
     my %next;
     my %next-sig;
+    my %next-sigs;
     for $items.List -> $it {
         next unless $it ~~ Map;
         my Str $n = ($it<name> // '').Str;
@@ -100,13 +110,20 @@ our sub set-symbol-table($items --> Nil) is export {
         next unless $n.chars && ($k eq 'sub' || $k eq 'type');
         %next{$n} = $k;
         %next-sig{$n} = ($it<sig> // '').Str;
+        my @sl;
+        my $raw-sl = $it<sigs>;
+        @sl = $raw-sl.List.grep({ $_.defined && $_.Str.chars }).map(*.Str).List if $raw-sl.defined;
+        my Str $one = %next-sig{$n};
+        @sl = ($one,).List if !@sl.elems && $one.chars;
+        %next-sigs{$n} = @sl.List;
     }
     my Str $sig = %next.keys.sort.map({
-        $_ ~ ':' ~ %next{$_} ~ ':' ~ %next-sig{$_}
+        $_ ~ ':' ~ %next{$_} ~ ':' ~ %next-sig{$_} ~ ':' ~ %next-sigs{$_}.join("\x1e")
     }).join("\n");
     if $sig ne $SYM-SIG {
         %SYM-KINDS = %next;
         %SYM-SIGS = %next-sig;
+        %SYM-SIGS-LIST = %next-sigs;
         $SYM-SIG = $sig;
     }
     Nil
@@ -147,20 +164,78 @@ our sub candidate-sig(Str $raw --> Str) is export {
     return '' unless (%SYM-KINDS{$w} // '') eq 'sub';
     my Str $sg = symbol-sig($w);
     return '' unless $sg.chars;
-    $sg.subst(/\s+/, ' ', :g).subst(:g, /<:Cc>/, '').trim;
+    my Str $sg-clean = $sg.subst(/\s+/, ' ', :g).subst(:g, /<:Cc>/, '').trim;
+    # 1.45.0 / ADR-0100（V-452）：多重载在签名前标 `(+N)`（N 为额外重载数，前缀不被 120 字截断丢掉）；
+    # 单签名（含缺 sigs 回退）返回与 1.43.0 逐字节一致的纯签名串。
+    my Int $cnt = symbol-sigs($w).elems;
+    $cnt > 1 ?? ('(+' ~ ($cnt - 1) ~ ') ' ~ $sg-clean) !! $sg-clean
 }
 
-# 1.43.0 / ADR-0098（V-448）：显式签名提示的单行文本。只读父侧 %SYM-SIGS（可注入 &sig-of 测试），
-# 零 RPC、零 EVAL、零 IO；找不到缓存签名时返回空串（调用方据此收掉或保持不画提示条）。
-our sub signature-hint(Str $line, Int $pos, :&sig-of --> Str) is export {
-    my &lookup = &sig-of // sub (Str $n --> Str) { symbol-sig($n) };
+# 参数补全候选在菜单右列显示的类型/默认值详情（1.45.0 / ADR-0100，D 项）。
+# 只查父侧内存 %SYM-SIGS-LIST，且仅对 kind=sub 的符号查，不进插入串、不发 RPC。
+our sub candidate-param-detail(Str $raw --> Str) is export {
+    Rakuish::REPL::ArgComplete::param-candidate-detail(
+        $raw,
+        :sigs-of(-> Str $n { (%SYM-KINDS{$n} // '') eq 'sub' ?? symbol-sigs($n) !! ().List })
+    )
+}
+
+# 显式签名提示的完整信息（1.45.0 / ADR-0100，B + C 项）：
+# 返回 %(text, start, end, index, count)。start/end 为 text 内当前参数（类型+参数名）的
+# 半开高亮区间（无当前参数可对应时为 -1）；count > 1 时 text 末尾附 `(i/N)` 供循环切换辨识。
+our sub signature-hint-detail(Str $line, Int $pos, Int :$overload = 0, :&sigs-of, :&sig-of --> Hash) is export {
+    my Hash $empty = %( text => '', start => -1, end => -1, index => 0, count => 0 );
     my Str $name = Rakuish::REPL::ArgComplete::sig-target-name($line, $pos);
-    return '' unless $name.chars;
-    my Str $sg = (&lookup($name) // '').Str;
-    return '' unless $sg.chars;
-    my Str $clean = $sg.subst(/\s+/, ' ', :g).subst(:g, /<:Cc>/, '').trim;
-    return '' unless $clean.chars;
-    "$name $clean"
+    return $empty unless $name.chars;
+
+    my @raw = ();
+    if ?&sigs-of {
+        my $got = try { &sigs-of($name) };
+        @raw = $got.List if $got.defined;
+    }
+    elsif ?&sig-of {
+        my $sg = (try { &sig-of($name) } // '').Str;
+        @raw = ($sg,).List if $sg.chars;
+    }
+    else {
+        @raw = symbol-sigs($name).List;
+    }
+    my @sigs = @raw.map({ $_.defined ?? $_.Str.subst(/\s+/, ' ', :g).subst(:g, /<:Cc>/, '').trim !! '' })
+                   .grep({ .chars }).unique.List;
+    unless @sigs.elems {
+        my $fb = ?&sig-of ?? (try { &sig-of($name) } // '') !! symbol-sig($name);
+        my Str $fbs = ($fb // '').Str.subst(/\s+/, ' ', :g).subst(:g, /<:Cc>/, '').trim;
+        @sigs = ($fbs,).List if $fbs.chars;
+    }
+    return $empty unless @sigs.elems;
+
+    my Int $count = @sigs.elems;
+    my Int $idx = ($overload % $count + $count) % $count;
+    my Str $clean = @sigs[$idx].Str;
+    my Str $text = "$name $clean";
+    $text ~= ' (' ~ ($idx + 1) ~ '/' ~ $count ~ ')' if $count > 1;
+
+    my Int $hs = -1;
+    my Int $he = -1;
+    my Int $at = ($pos max 0) min $line.chars;
+    my %ctx = Rakuish::REPL::ArgComplete::call-context($line.substr(0, $at));
+    if %ctx<callee>:exists && %ctx<callee>.Str eq $name {
+        my @span = Rakuish::REPL::ArgComplete::active-param-span(
+            $clean, %ctx<arg-index>.Int, %ctx<seg>.Str
+        ).List;
+        if @span.elems == 2 {
+            my Int $base = $name.chars + 1;
+            $hs = @span[0].Int + $base;
+            $he = @span[1].Int + $base;
+        }
+    }
+    %( text => $text, start => $hs, end => $he, index => $idx, count => $count )
+}
+
+# 1.43.0 / ADR-0098（V-448）：显式签名提示的单行纯文本（1.45.0 起委托 signature-hint-detail）。
+# 只读父侧缓存（可注入 &sig-of 测试），零 RPC、零 EVAL、零 IO。
+our sub signature-hint(Str $line, Int $pos, :&sig-of --> Str) is export {
+    signature-hint-detail($line, $pos, :&sig-of)<text>.Str
 }
 
 # ── 会话级模态状态（单例；一个 REPL 进程只有一个行编辑器）─────────────
@@ -697,6 +772,9 @@ my class HlField is Terminal::LineEditor::ScrollingSingleLineInput::ANSI {
         my Str @lines;
         for $MENU-OFF ..^ $last -> $i {
             my Str $sg = $two-col ?? candidate-sig($MENU-ITEMS[$i]) !! '';
+            # 1.45.0 / ADR-0100（V-454，D 项）：参数占位候选无外层函数签名时，右列改显示类型/默认值；
+            # 只影响灰色详情列，@items（插入串）仍是纯 `$x` / `:name`。
+            $sg = candidate-param-detail($MENU-ITEMS[$i]) if $two-col && !$sg.chars;
             if $sg.chars {
                 my Str $ltxt = self!pad-width($MENU-LABELS[$i], $col-w);
                 my Str $stxt = self!fit-width($sg, $w - $col-w - 2);
@@ -806,6 +884,8 @@ my class HlField is Terminal::LineEditor::ScrollingSingleLineInput::ANSI {
     # 字段虚拟光标 $.pos 由 force-pos-to-start 归位到 field-start，后续 refresh-string 的
     # 水平定位严格成立；菜单态与提示条互斥（开提示条先按菜单行数上移清掉菜单，反之亦然）。
     method !hint-clear-cursor(--> Str) {
+        $SIG-HINT-KEY = '';
+        $SIG-HINT-OVERLOAD = 0;
         return '' unless $SIG-HINT-DRAWN;
         $SIG-HINT-DRAWN = 0;
         $SIG-HINT = '';
@@ -813,22 +893,38 @@ my class HlField is Terminal::LineEditor::ScrollingSingleLineInput::ANSI {
         "\e[1A\r\e[J"
     }
 
-    method !hint-draw-line(Str $hint --> Str) {
+    # $s / $e 为纯文本 $hint 里的高亮区间：先按显示宽度对纯文本截断，再拼色码，
+    # 保证色码不占显示宽度、strip-a 去 ANSI 后文本与区间内容严格对应。
+    method !hint-draw-line(Str $hint, Int $s = -1, Int $e = -1 --> Str) {
         self.force-pos-to-start;
         if $hint.chars {
             my Str $h = self!fit-width($hint, self!menu-term-width);
             $SIG-HINT = $hint;
             $SIG-HINT-DRAWN = 1;
-            return %CLR<gray> ~ $h ~ %CLR<reset> ~ "\r\n" ~ $PROMPT ~ self.refresh-string(True);
+            my Str $h-out;
+            if $s >= 0 && $e > $s && $s < $h.chars {
+                my Int $e2 = $e min $h.chars;
+                $h-out = %CLR<gray> ~ $h.substr(0, $s)
+                         ~ %CLR<yellow> ~ $h.substr($s, $e2 - $s)
+                         ~ %CLR<gray> ~ $h.substr($e2) ~ %CLR<reset>;
+            }
+            else {
+                $h-out = %CLR<gray> ~ $h ~ %CLR<reset>;
+            }
+            return $h-out ~ "\r\n" ~ $PROMPT ~ self.refresh-string(True);
         }
         $SIG-HINT = '';
         $SIG-HINT-DRAWN = 0;
+        $SIG-HINT-KEY = '';
+        $SIG-HINT-OVERLOAD = 0;
         $PROMPT ~ self.refresh-string(True)
     }
 
     method !sig-help-string(--> Str) {
         return '' if $.mask.defined || $UNI-MODE;
-        my Str $old = $SIG-HINT-DRAWN ?? $SIG-HINT !! '';
+        my Bool $was-open = $SIG-HINT-DRAWN ?? True !! False;
+        my Str $old-key = $SIG-HINT-KEY;
+        my Int $old-idx = $SIG-HINT-OVERLOAD;
         my Str $pre = '';
         if $MENU-OPEN {
             my Int $n = $MENU-DRAWN;
@@ -836,13 +932,31 @@ my class HlField is Terminal::LineEditor::ScrollingSingleLineInput::ANSI {
             $MENU-ITEMS = ().List; $MENU-LABELS = ().List;
             $MENU-IDX = 0; $MENU-OFF = 0;
             $pre = ($n > 0 ?? "\e[{$n}A" !! '') ~ "\r\e[J";
-            $old = '';
+            $was-open = False;
         }
         $pre ~= self!hint-clear-cursor;
         $pre ~= "\r\e[J" unless $pre.chars;
-        my Str $want = signature-hint($.buffer.contents, $.insert-cursor.pos);
-        $want = '' if $old.chars && $want eq $old;   # 同一提示再按一次收起（开关语义）
-        $pre ~ self!hint-draw-line($want)
+
+        my Str $line = $.buffer.contents;
+        my Int $pos = $.insert-cursor.pos;
+        my Str $key = $line ~ "\x0" ~ $pos;
+        my %probe = signature-hint-detail($line, $pos, :overload(0));
+        return $pre ~ self!hint-draw-line('') unless %probe<text>.chars;
+
+        my Int $idx = 0;
+        if $was-open && $old-key eq $key {
+            my Int $cnt = %probe<count>.Int;
+            # 单签名同位置再按一次收起（开关语义，1.43.0 契约）；多重载循环切下一重载。
+            return $pre ~ self!hint-draw-line('') if $cnt <= 1;
+            $idx = ($old-idx + 1) % $cnt;
+        }
+        my %d = $idx == 0 ?? %probe !! signature-hint-detail($line, $pos, :overload($idx));
+        my Str $want = %d<text>.Str;
+        return $pre ~ self!hint-draw-line('') unless $want.chars;
+        my Str $out = $pre ~ self!hint-draw-line($want, %d<start>.Int, %d<end>.Int);
+        $SIG-HINT-KEY = $key;
+        $SIG-HINT-OVERLOAD = $idx;
+        $out
     }
 
     # 把提示条清理前缀与 do-edit 内部分支的结果拼成一段完整、账本自洽的输出：
@@ -1221,6 +1335,7 @@ our sub make-cli(Str :$style = 'emacs', Str :$start-mode = 'insert',
     $UNI-MODE = False;                    # 新建编辑器时清掉上一条残留（1.2.0 / ADR-0079）
     $MENU-OPEN = False; $MENU-DRAWN = 0;  # 菜单态同样不跨编辑器（1.4.0）
     $SIG-HINT = ''; $SIG-HINT-DRAWN = 0;  # 签名提示条同样不跨编辑器（1.43.0）
+    $SIG-HINT-KEY = ''; $SIG-HINT-OVERLOAD = 0;  # 重载循环游标也不跨编辑器（1.45.0）
     $MENU-ITEMS = ().List; $MENU-LABELS = ().List;
     $MENU-IDX = 0; $MENU-OFF = 0;
     vi-state().start-mode = $start-mode.lc eq 'normal' ?? 'normal' !! 'insert';

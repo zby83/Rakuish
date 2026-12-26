@@ -1,6 +1,6 @@
 # Rakuish 交接文档
 
-- **版本**：`1.44.0`（API v3）
+- **版本**：`1.45.0`（API v3）
 - **日期**：2026-12-22
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → ~~ADR-0002（Agent 服务，**已撤销**）~~ → [`docs/ADR-0019-local-full-privilege-shell.md`](docs/ADR-0019-local-full-privilege-shell.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
@@ -67,6 +67,23 @@
 > （空/异常/无有效签名回退 `&sig-of`）：位置占位取第一个覆盖第 `arg-index` 位的候选签名，具名按跨签名首现
 > 顺序合并去重再滤已写；`:&sigs-of` 省略或单签名时与 1.43.0 逐字节一致。菜单签名列与 `Ctrl-G` 提示条仍只
 > 展示首候选 `sig`（B/C/D 未做）。协议仍 v2、无新 RPC op。守卫 `t/139-multi-sig-arg-complete.t`（67 条；35 基线回归 2450 + 67 = 2517 条全绿，真 PTY 15/15）。
+>
+> **1.45.0（ADR-0100）P2 边界打磨 B/C/D：当前参数高亮、多重载展示/循环与参数详情（V-451…V-454）**：
+> ① C 协议增量：`symbol-snapshot` items 键变为 `kind,name,sig,sigs,source`——`sig` 仍首候选、`sigs` 为候选签名
+> 列表（CORE/use 全量、会话 sub 单元素、type 空列表），指纹含 `sigs`；`Server`/`Client`/`Proxy`/`CLI` 原链路 JSON
+> 透传，协议仍 v2、无新 op。`t/139` 键集合断言相应更新为 5 键（`kind,name,sig,sigs,source`）。
+> ② `ArgComplete` 新增纯函数 `param-segments-info`（偏移以与提示条相同的 `clean` 归一化串为准，`start..end`
+> 只含「类型+参数名」不含默认值，`detail` ≤40 字符）、`active-param-span`（`:name`/`!` 先精确后前缀、不回退位置；
+> 否则按非具名 `arg-index`；注意 Raku 正则 `[...]` 是非捕获分组，名字捕获要写 `([ \w | '-' ]*)`）、
+> `param-candidate-detail`（只匹配 `:name`/`$x` 形参占位段）。
+> ③ B/C 父侧 `Keymap`：`%SYM-SIGS-LIST` + `symbol-sigs`（缺 `sigs` 回退单元素，指纹含 `sigs`）；`candidate-sig`
+> 对多重载前缀 `(+N)`（N 为额外重载数，前缀防右列截断）；`signature-hint-detail` 返回 `text/start/end/index/count`，
+> `signature-hint` 薄包装其 `text`；`!hint-draw-line` 先 `fit-width` 纯文本再拼 `%CLR<yellow>` 高亮段；
+> `!sig-help-string` 靠 `$SIG-HINT-KEY`/`$SIG-HINT-OVERLOAD`（在 `make-cli` / `!hint-clear-cursor` / 空提示时清零）
+> 实现「单签名同位置再按收起、多重载同位置连按 `(1/N)`→…→`(N/N)`→`(1/N)` 循环」，敲字/移动先收提示并重置游标。
+> ④ D：`candidate-param-detail`（仅 `%SYM-KINDS` 为 `sub` 时查 `sigs`）接入 `!menu-lines` 右侧灰列（仅当
+> `candidate-sig` 为空时），插入串保持纯 `$x` / `:name` 不变。守卫 `t/140-param-hint-overload-detail.t`（111 条）、
+> `t/139`（更新后 68 条）、`t/138`（91 条不变）。
 
 ---
 
@@ -94,7 +111,7 @@ raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # Linux / WSL 全套（首选入口）
 bash tools/ci.sh             # 平台无关 CI 入口 → tmp/ci-report.txt
 zef install . --force-install
-rakuish --version            # 1.44.0
+rakuish --version            # 1.45.0
 git tag --list 'v*'          # v0.80.0 … v0.163.0 / v1.3.0 / … / v1.22.0 / v1.23.0 / v1.23.1 / v1.23.2 / v1.23.3 / v1.23.4 / v1.23.5 / v1.24.0 / v1.24.1 / v1.24.2 / v1.24.3 / v1.24.4 / v1.24.5 / v1.24.6 / v1.24.7 / v1.24.8 / v1.24.9 / v1.24.10 / v1.25.0 / v1.25.1 / v1.25.2 / v1.25.3 / v1.25.4 / v1.25.5 / v1.25.6 / v1.25.7 / v1.25.8 / v1.25.9 / v1.25.10 / v1.25.11 / v1.25.12 / v1.26.0 / … / v1.31.0 / v1.31.1 / v1.31.2 / v1.31.3 / v1.35.1 / v1.37.1 / v1.38.1
 ```
 
