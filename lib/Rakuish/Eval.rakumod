@@ -941,6 +941,11 @@ class Client is export {
         (%h<items> // []).List;
     }
 
+    # 1.41.0 / ADR-0096：符号快照（返回含 gen / items 的 Hash）。
+    method symbol-snapshot(--> Hash) {
+        self.request(%( cmd => 'symbols' ));
+    }
+
     method key(Str $key --> Hash) {
         self.request(%( cmd => 'key', key => $key ));
     }

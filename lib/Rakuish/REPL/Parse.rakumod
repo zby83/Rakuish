@@ -387,8 +387,11 @@ method pure-decl(Str $src --> Hash) {
 
     # ── sub：块查找 + 截断 src（支持混合格 S2b）───────────────────────
     if $kind eq 'sub' {
-        my Int $open = $t.index('{');
-        return Nil unless $open.defined;
+        # 1.41.0 / ADR-0096：签名默认值里也可能有花括号（如 :$h = '{a, b}'），
+        # 不能拿 $t.index('{') 当函数体起点——否则会截断签名，导致后续每一格
+        # prelude 重放残句而整段编译失败。只取括号/方括号外、引号外的第一个 '{'。
+        my Int $open = self.find-body-open($t);
+        return Nil if $open < 0;
         my @ch = $t.comb;
         my Int $n = @ch.elems;
         my Str $quote = '';
@@ -549,6 +552,35 @@ method find-top-level-gt(Str $src --> Int) {
         if $c eq q{'} || $c eq q{"} { $quote = $c; $i++; next }
         if $c eq '<' { $depth++ }
         elsif $c eq '>' { $depth--; return $i if $depth == 0 }
+        $i++;
+    }
+    return -1;
+}
+
+# 找过程体左花括号：跳过引号、注释以及 () / [] 内的默认值花括号。
+method find-body-open(Str $src --> Int) {
+    my @ch = $src.comb;
+    my Int $n = @ch.elems;
+    my Str $quote = '';
+    my Bool $esc = False;
+    my Int $depth = 0;
+    my Int $i = 0;
+    while $i < $n {
+        my Str $c = @ch[$i];
+        if $quote ne '' {
+            if $quote eq '"' && $esc { $esc = False }
+            elsif $quote eq '"' && $c eq '\\' { $esc = True }
+            elsif $c eq $quote { $quote = '' }
+            $i++; next;
+        }
+        if $c eq q{'} || $c eq q{"} { $quote = $c; $i++; next }
+        if $c eq '#' {
+            while $i < $n && @ch[$i] ne "\n" { $i++ }
+            next;
+        }
+        if $c eq '(' || $c eq '[' { $depth++ }
+        elsif $c eq ')' || $c eq ']' { $depth-- if $depth > 0 }
+        elsif $c eq '{' && $depth == 0 { return $i }
         $i++;
     }
     return -1;

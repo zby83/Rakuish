@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.40.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.41.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关。默认仍无 daemon；
 > 1.37.0 的显式 `backend` 常驻模式（`--backend` / `RAKUISH_BACKEND=1` / `rakuish backend serve`）
@@ -5961,3 +5961,57 @@ Methods / OptTable / Highlight 的 require 与 PATH 表加载全部挪出按键�
 （key = cwd + 目录 + 含隐藏标志）；任何 Shell 命令执行（`handle` 入口）整表
 作废——`cd` / `mkdir` / `rm` 之后 Tab 立刻反映新状态，Raku 代码写的文件最多
 晚 1.5 s 出现。不用目录 mtime 判旧（Windows 上 stat 成本与 ls 同量级）。
+
+## 3.136 符号快照补全与函数/类型高亮（V-437…V-441 / 1.41.0 / ADR-0096）
+
+**V-437（声明名全名提取与 sub 体起点定位）**：`Session::Completion` 从
+`@.decls` 的 `sub:` 等带前缀 key 提取补全名一律取**第一个冒号之后**的子串
+（`$k.substr($k.index(':') + 1)`），连字符（`my-foo`）与作用域名（`Foo::bar`）
+不得被固定偏移截断；裸词与 `&` 前缀补全一致生效。同名 Shell 命令仍首推带空格
+命令形态（`ls `），补全返回完整替换 `0..光标` 文本。配套修复 `REPL/Parse`
+的 `pure-decl`：新增 `find-body-open`，`sub` 的体左花括号只取引号/注释之外且
+圆括号、方括号嵌套深度为 0 的第一个 `{`（不再用裸 `$t.index('{')` 撞中签名默认值
+`'{a, b}'` 里的花括号），保证 `@.decls` 存的 `<src>` 完整、跨格 prelude 重放可编译。
+验收 `t/136-symbol-snapshot.t`。
+
+**V-438（marks 复合键缓存与路径存在性短缓存）**：`Keymap` 行内 marks 按
+`缓冲区文本 ~ "\x0" ~ Continuation::continuation-source()` 复合键缓存；只有
+缓冲区文本变、续行源码变或经 `set-marks-provider` 换闭包才重新调 provider，
+纯光标移动重绘**零次 provider 调用**。`make-cli` 装配 marks 回调必须走
+`set-marks-provider`（清缓存），不直接给闭包容器赋值。`Session.error-marks` 的
+`path-exists` 加 **1.5 s TTL** 缓存，key = `$*CWD.Str ~ "\x0" ~ $p`（先展开 `~`），
+超过 512 条整表清空；stat 异常按 False 缓存。验收 `t/136-symbol-snapshot.t`。
+
+**V-439（引擎侧符号快照与安全点内省）**：`Session` 维护符号快照，来源三类：
+① CORE 白名单常量 `CORE-SUB-NAMES`（101 个已在 Rakudo 验证的常用 sub）为**唯一真值**，
+补全立即可用，签名摘要由 `!collect-core-syms` 每进程至多内省一次；② 单行 `use` 导出
+sub：在 `!eval-raku` 成功分支且 `%decl` / `@mixed-decls` 插回 `@.decls` **之后**调
+`!collect-use-syms`，每个新 `use` 源码串在引擎主线程单独 EVAL 一次（内层 `do { … }`
+枚举 `MY::.keys` 新 `&` 名），按 `%!use-sym-done` 成败各记一次不重试，结果进
+`%!use-sym-sig`；③ `@.decls` 会话声明（`sub:` → `kind=sub, source=user`，
+`class|role|grammar|subset|enum:` → `kind=type`），用户 sub 的 `sig` 由 `!decl-sub-sig`
+从 `<src>` **零 EVAL** 词法截取首个配对 `(...)`（跳过引号/注释，空白折叠单空格，≤120 字符）。
+补全：裸词池与 `&` 前缀池并入 `!core-sub-names` 与 `!use-sub-names`。`!known-name`
+仅额外纳入 `%!use-sym-sig`（**不把全量 CORE 名塞进 `!known-name`**，避免放宽 ADR-0034
+命令标红语义）。`completions` / `error-marks` 按键路径**零 EVAL、零内省**。快照每项为
+`%(name, kind<sub|type>, sig, source)` Hash 并按名排序，`symbol-snapshot` 返回
+`%(gen, items)`，内容指纹不变则 `gen` 不变。预热 `prewarm-completion` 调 `warm-symbol-cache`。
+
+**V-440（`symbols` 协议增量与父侧只读副本）**：新增请求 `symbols`（经 `Client.request`
+`cmd => 'symbols'`）与终帧 `event => 'symbols'`（必填 `gen`、`items`，登记进
+`Protocol.FRAME-FIELDS`）；`PROTOCOL-VERSION` 保持 **2**（纯增量）。`Eval::Client`
+与 `Eval::Proxy` 提供 `symbol-snapshot`；`Proxy` 在未就绪或异常时兜底返回
+`%(gen => 0, items => ().List)` 不抛 UI。`CLI` 的 `sync-symbols` 仅在 `$tty` 且引擎
+可用时执行，时机限定在：引擎 `finalize-engine` 就绪后、非乐观启动就绪后、主循环每格
+完成且非 `op=more` 回到读键前；收到 `items` 交 `Keymap::set-symbol-table` 写父侧
+`%SYM-KINDS`（过滤非 Hash、空名、非 `sub|type` kind，指纹未变不重建）。非 TTY 不同步。
+验收 `t/41-eval-worker.t`、`t/136-symbol-snapshot.t`。
+
+**V-441（函数/类型本地着色与优先级不变式）**：`Highlight.highlight-line` 新增可选
+参数 `Hash :$sym-kinds = %()`：普通标识符词段先判 `KEYWORDS`（关键字色优先），再按
+`$sym-kinds{$w}` 给 `'sub'` 上 `b-cyan`（`S-FUNC`）、`'type'` 上 `b-green`（`S-TYPE`）。
+符号色直接在词段渲染分支上色，**不往 `@marks` 添加区间**；marks 中错误色 `@cover`
+优先级高于符号色（ADR-0011 / ADR-0034）。`Keymap` 渲染传 `:%SYM-KINDS` 的只读副本。
+不变式：`strip-ansi(highlight-line(...))` 逐字符等于原文，可见宽度等于 `display-width`，
+`:!color` 原样返回；`sym-kinds` 为空时与默认行为逐字节一致；`set-symbol-table` 传空表后
+函数/类型色全部消失不残留。验收 `t/136-symbol-snapshot.t` 与真 PTY 探针。

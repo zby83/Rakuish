@@ -37,6 +37,9 @@ my constant S-NUMBER  = %CLR<yellow>;
 my constant S-VAR     = %CLR<cyan>;
 my constant S-KEYWORD = %CLR{'b-blue'};
 my constant S-ERROR   = %CLR<red>;
+# 函数 / 类型（1.41.0 / ADR-0096）：来自引擎符号快照的只读副本，按名字查表。
+my constant S-FUNC    = %CLR{'b-cyan'};
+my constant S-TYPE    = %CLR{'b-green'};
 
 # ── 定界符 / 正则 / heredoc 的记号表（1.1.0）──────────────────────────
 # 成对定界符：q[...] / rx{...} 这类。`<` 不在表里——它在 Raku 里同样可以配对，
@@ -359,10 +362,14 @@ our sub set-continuation(Str $src --> Nil) is export {
 # 单行着色。$color 为假时**逐字节原样返回**（不经过任何扫描）。
 # :@marks 是 error-marks 给出的 (start, end, kind) 区间列表——与区间相交的
 # **段**改用错误色（V-280）。标记只换色、不增删可见字符，宽度不变式不变。
+# :$sym-kinds 是符号表只读副本（名字 → 'sub'|'type'，1.41.0 / ADR-0096）：只给
+# 非关键字裸标识符分类上色，仍走 seg-at —— 错误 @cover 优先级最高，且不往
+# @cover 里塞符号区间（否则含部分重合的字符串/注释段会被整段染红）。
 our sub highlight-line(
     Str $text,
     Bool :$color = True,
     :@marks = (),
+    Hash :$sym-kinds = %(),
     --> Str
 ) is export {
     return $text unless $color;
@@ -492,7 +499,17 @@ our sub highlight-line(
             my Int $j = $i + 1;
             $j++ while $j < $n && (@c[$j] ~~ /^<[\w]>$/ || @c[$j] eq '-');
             my Str $w = @c[$i ..^ $j].join;
-            @out.push(seg-at($w, KEYWORDS{$w} ?? S-KEYWORD !! '', $i));
+            my Str $wc = '';
+            if KEYWORDS{$w} {
+                $wc = S-KEYWORD;
+            }
+            elsif ($sym-kinds{$w} // '') eq 'sub' {
+                $wc = S-FUNC;
+            }
+            elsif ($sym-kinds{$w} // '') eq 'type' {
+                $wc = S-TYPE;
+            }
+            @out.push(seg-at($w, $wc, $i));
             $i = $j;
             next;
         }

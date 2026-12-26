@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**1.40.0**（API v3）
+适用版本：**1.41.0**（API v3）
 
 本文是使用手册；按场景查具体写法见 [`COOKBOOK.md`](COOKBOOK.md)（每个配方都是
 「场景 → 代码 → 关键点 / 坑」），规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
@@ -523,6 +523,13 @@ say symbol-names.elems;      # 128
   缓存。实测逐键 complete+marks ≤ 50 ms（改前 `git <Tab>` 首词最长卡 1.7 s，
   冷 `.precomp` 的第一次 Tab 可达十几秒）。`RAKUISH_NO_COMPLETE_PREWARM=1`
   可关预热。
+- **函数补全与函数/类型着色**（1.41.0 / ADR-0096）：内置 101 个常用 CORE 函数
+  （`map`/`grep`/`join`/`sprintf` 等）进裸词与 `&` 前缀补全；`use` 导入的导出
+  sub 在格执行成功后立即进补全，且不再把无括号 listop（如 `from-json arg`）
+  误标成未知命令。已知函数名在输入行染亮青色、已知类型名（`class`/`role` 等）
+  染亮绿色（关键字与错误标红优先，含未敲全的未知首词仍按错误态标红）。连字符
+  函数/类型名（`my-foo`）与含 `{` 默认值的 `sub` 跨格调用均已修复；纯移动光标
+  不重复请求错误标记。
 
 Ctrl-C 分两个阶段，归属不同（0.85 / ADR-0023）：
 

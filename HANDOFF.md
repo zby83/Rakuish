@@ -1,6 +1,6 @@
 # Rakuish 交接文档
 
-- **版本**：`1.40.0`（API v3）
+- **版本**：`1.41.0`（API v3）
 - **日期**：2026-12-22
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → ~~ADR-0002（Agent 服务，**已撤销**）~~ → [`docs/ADR-0019-local-full-privilege-shell.md`](docs/ADR-0019-local-full-privilege-shell.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
@@ -24,6 +24,15 @@
 > `t/132-backend-lease.t`（并修了 `Broker.acquire` 的 TTL 当场判定）。
 > R2 结论：`rakuish mcp` 在 `RAKUISH_BACKEND=1` 下**不复用**后端池（明确忽略、不拉 daemon，
 > 已测）；接入阻塞点与后续顺序写在契约文档 §5。`t/120` 未改动。
+>
+> **1.41.0（ADR-0096）符号快照补全与函数/类型高亮**：不引入独立 LSP。`Session` 维护
+> `CORE-SUB-NAMES`（101 个）+ `use` 导出（`!collect-use-syms` 在主线程安全点、声明插回
+> `@.decls` 后按单行 src 各内省一次）+ `@.decls` 声明（sub 签名用 `!decl-sub-sig` 零 EVAL 截取）；
+> 新 op/终帧 `symbols`（协议仍 v2）由 `CLI.sync-symbols` 在引擎就绪与每格后同步给 `Keymap`
+> `%SYM-KINDS`，`highlight-line` 的 `:sym-kinds` 给 sub 上 `b-cyan`、type 上 `b-green`
+> （关键字与错误 `@cover` 优先）。P0 顺带修了 `Parse.pure-decl` 把签名默认值里的 `'{'` 当
+> sub 体起点导致跨格 prelude 炸掉的存量 bug（改 `find-body-open`）；Keymap marks 按
+> `(buffer, 续行源码)` 缓存。新增守卫 `t/136-symbol-snapshot.t`（62 条）与 `t/41` symbols 段。
 
 ---
 
@@ -51,7 +60,7 @@ raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # Linux / WSL 全套（首选入口）
 bash tools/ci.sh             # 平台无关 CI 入口 → tmp/ci-report.txt
 zef install . --force-install
-rakuish --version            # 1.40.0
+rakuish --version            # 1.41.0
 git tag --list 'v*'          # v0.80.0 … v0.163.0 / v1.3.0 / … / v1.22.0 / v1.23.0 / v1.23.1 / v1.23.2 / v1.23.3 / v1.23.4 / v1.23.5 / v1.24.0 / v1.24.1 / v1.24.2 / v1.24.3 / v1.24.4 / v1.24.5 / v1.24.6 / v1.24.7 / v1.24.8 / v1.24.9 / v1.24.10 / v1.25.0 / v1.25.1 / v1.25.2 / v1.25.3 / v1.25.4 / v1.25.5 / v1.25.6 / v1.25.7 / v1.25.8 / v1.25.9 / v1.25.10 / v1.25.11 / v1.25.12 / v1.26.0 / … / v1.31.0 / v1.31.1 / v1.31.2 / v1.31.3 / v1.35.1 / v1.37.1 / v1.38.1
 ```
 

@@ -22,6 +22,8 @@ use JSON::Fast;
 
 my IO::Path $libdir = $*CWD.add('lib');
 
+sub hit-sig($h --> Str) { $h.defined ?? ($h<sig> // '').Str !! '' }
+
 # 这一份只测**引擎边界**（协议 / 崩溃 / 重启），不测快照恢复。
 # 关掉快照，崩溃后的结果文本才会走「会话状态已丢失」那一支 ——
 # 快照恢复的语义由 t/42 单独覆盖，两者互不干扰。
@@ -401,6 +403,38 @@ nok $client.cwd.contains("\n"), 'ready 的 cwd 是单行（协议按行切帧）
         'error_info 帧带 ename';
     ok ($client.last-error-info<traceback> // ()).List.elems > 0,
         'error_info 帧带 traceback 帧列表';
+}
+
+# ── ②d symbols 帧：符号快照协议（1.41.0 / ADR-0096 / V-440）─────────────────
+{
+    my %s1 = $client.symbol-snapshot;
+    ok %s1<items> ~~ Positional, 'symbols 帧 items 是数组';
+    ok (%s1<gen> // 0).Int >= 1, 'symbols 帧带正整数 gen（预热已建 CORE 表）';
+    my @it = %s1<items>.List;
+    ok @it.elems > 50, 'symbols 快照非空（含 CORE 符号池）';
+    is @it.grep({ $_ !~~ Hash }).elems, 0, '每个 items 元素经 JSON 往返都是 Hash';
+    my @map-it = @it.grep({ ($_<name> // '') eq 'map' && ($_<kind> // '') eq 'sub' });
+    ok @map-it.elems >= 1, 'symbols 快照含 CORE sub map（kind=sub）';
+
+    my %decl-r = $client.eval('sub proto-sym-foo(Int $x) { $x }', :config(%()));
+    ok ?%decl-r<ok>, '声明 proto-sym-foo 格成功';
+    my %s2 = $client.symbol-snapshot;
+    ok (%s2<gen> // 0).Int > (%s1<gen> // 0).Int, '新增 sub 后 gen 递增';
+    my @hit = (%s2<items> // ()).List.grep({ ($_<name> // '') eq 'proto-sym-foo' });
+    is @hit.elems, 1, '跨进程序列化后能找到会话 sub proto-sym-foo';
+    ok hit-sig(@hit[0]).contains('Int'), 'proto-sym-foo 快照签名含参数类型 Int';
+
+    my %s3 = $client.symbol-snapshot;
+    is (%s3<gen> // 0).Int, (%s2<gen> // 0).Int, '符号表未变时重复请求 gen 不变';
+
+    # 协议 schema：symbols 终帧必填 items 与 gen，缺字段抛 X::Rakuish::Protocol。
+    throws-like {
+        Rakuish::Eval::Protocol::check-frame(%( event => 'symbols', items => [] ));
+    }, X::Rakuish::Protocol, 'symbols 帧缺 gen 抛协议异常';
+    lives-ok {
+        Rakuish::Eval::Protocol::check-frame(
+            %( seq => 1, event => 'symbols', items => [], gen => 1 ));
+    }, '合法 symbols 帧通过 check-frame';
 }
 
 $client.shutdown;

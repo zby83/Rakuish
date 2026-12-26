@@ -67,6 +67,40 @@ use JSON::Fast;
 
 # 1.34.0 / Phase 3 角色优化 —— 懒组合表（10 个无属性 role）。
 # 方法名 → role 短名（FALLBACK 靠它决定该 require 哪个 role）。
+# 1.41.0 / ADR-0096：进补全池与符号快照的 CORE sub 白名单（101 个，已在 Rakudo
+# 2026.11 逐一核验存在且为 Callable）。刻意不直接铺 `CORE::.keys` 全量 419 个：
+# 1–2 字母前缀下噪音过大（沿用 Completion 名单「top 常用、别全列」的取舍）。
+my constant CORE-SUB-NAMES = <
+    say print note warn put dd die exit prompt run slurp spurt open close chdir
+    mkdir rmdir unlink rename copy move chmod map grep sort join split sprintf
+    printf chomp chop words lines comb substr index rindex lc uc tc trim
+    trim-leading trim-trailing abs min max sum log log10 exp sqrt floor ceiling
+    round keys values kv pairs elems end head tail first last pick roll rotate
+    reverse unique squish flat list hash push pop shift unshift append prepend
+    splice zip reduce cross deepmap duckmap classify categorize nodemap produce
+    await sleep samemark unimatch samecase shell dir unival uniprop uniprops
+    uniname minmax
+>;
+
+# EVAL 内自省签名的小助手（外层词法声明，内层 do 块收集时 MY:: 不会把它列进来）。
+# 签名优先取具体 candidate 的 gist，过滤 proto 的 `($, |)` / `(\x)` 空壳；
+# 全程 CATCH 兜底，单个符号不可读不影响整批。
+my constant SYM-SIG-HELPER = q:to/SIG/;
+sub __rakuish-sig($o --> Str) {
+    my @s;
+    { CATCH { default { @s = () } }; @s = $o.candidates.map({ .signature.gist.Str }) }
+    @s = @s.grep({ $_.chars && $_ ne '($, |)' && $_ ne '(\x)' && $_ ne '(|)' });
+    if !@s.elems {
+        { CATCH { default { @s = () } }; my $g = $o.signature.gist.Str; if $g.defined { @s = ($g) } }
+    }
+    my $t = '';
+    if @s.elems { $t = @s[0] }
+    $t = $t.subst(/\s+/, ' ', :g);
+    if $t.chars > 120 { $t = $t.substr(0, 120) }
+    $t
+}
+SIG
+
 my constant METHOD-ROLE = %(
     'cmd-cells'            => 'Cells',
     'completions'          => 'Completion',
@@ -370,6 +404,16 @@ has Int $.shown is rw = 0;   # 已展示过的 stdout 长度（当前格）
 has %.state;                 # 跨格持久化的顶层 my/our/state 变量
 has @.decls is rw;           # 跨格持久化的纯 sub/class/use 声明
 has %!type-cache;            # 0.107.0：补全时按名字解析出的类型对象
+# 1.41.0 / ADR-0096：函数/类型符号快照缓存。属性挂在 Session 类（role 不可加槽），
+# 只在引擎主线程安全点（预热、use 成功收尾、symbols 请求）重建/补齐；补全与
+# error-marks 按键路径只读哈希，不做 EVAL。
+has %!sym-core-sig;
+has Bool $!sym-core-tried = False;
+has %!use-sym-sig;           # `use` 导出 sub 裸名 → 签名摘要
+has %!use-sym-done;          # use 源码串 → True（成败均记账，避免每次重试 EVAL）
+has Int $!sym-gen = 0;
+has Str $!sym-fp = '';
+has %!path-exist-cache;      # error-marks 的 path-exists 短 TTL 缓存
 # 0.131.0 / §4.9l：上一格实际生成了多少条 `my $x := %STATE<...>` 别名。
 # 只为「本格真的可能用到」的会话变量生成（见 !eval-raku）——长会话里
 # 每格重放全部别名曾是大头：40 个变量后每格多 ~50 ms（实测）。
@@ -601,6 +645,10 @@ method warm-eval(--> Nil) {
 # 缓存仍归 Session：!eval-raku 出现新 use 时要整块作废（见 %!type-cache 的
 # 重置点）。role 拿活容器读写，不另开公开属性。
 method !type-cache(--> Hash) { %!type-cache }
+
+# Completion role 的名字池入口（只读内存，零 EVAL / 零 IO）。
+method !core-sub-names(--> List) { CORE-SUB-NAMES.List }
+method !use-sub-names(--> List)  { %!use-sym-sig.keys.List }
 
 method !state-alias(Str $name --> Str) {
     given $name.substr(0, 1) {
@@ -948,6 +996,11 @@ method !eval-raku(Str $src --> Result) {
         }
         # 混合格里的声明：只在成功时记。失败格不必回滚 —— 这些根本没进去过。
         for @mixed-decls -> %d { self!put-decl(%d) }
+        # 1.41.0 / ADR-0096：声明已全部插回 @.decls 后，趁成功格收尾在主线程
+        # 把尚未收集的 `use` 导出 sub 收进内存表一次（纯 use 格经 %decl 进表）。
+        # 内部按 %!use-sym-done 过滤，无新 use 时零 EVAL、微秒级返回。
+        # 之后的补全 / 命令标红直接读表，不在按键上 EVAL。
+        self!collect-use-syms();
         $!accum = $src;
         # 0.123.0 / V-320：纯声明格不是「一个结果」。
         # IPython 的 `def f(): ...` 只推进 `In[n]`，不产生 `Out[n]`；这里过去
@@ -1950,10 +2003,213 @@ method !path-names(--> Set) {
 # listop（foo bar）被当成未知命令标红」的误报——这些名字只有引擎知道。
 method !known-name(Str $w --> Bool) {
     return True if @.decls.first({ (.<name> // '') eq $w });
+    # 1.41.0 / ADR-0096：`use` 导入的 sub 也视为已知名字，避免无括号 listop
+    # （`exported-sub arg`）在 shell 形判定里被误标 command（V-286 同源）。
+    return True if %!use-sym-sig{$w}:exists;
     for '$', '@', '%', '&' -> $sigil {
         return True if %!state{"$sigil$w"}:exists;
     }
     False
+}
+
+# ── 符号快照与安全点内省（1.41.0 / ADR-0096 / V-438）─────────────────────
+# 只在引擎主线程调用（预热 / use 成功收尾 / symbols RPC）。绝不在后台线程
+# 调 EVAL / require（MoarVM 编译锁崩溃教训，ADR-0095 §2.3），也不从按键路径调用。
+
+# 批量解析 CORE-SUB-NAMES 的签名摘要（每进程一次，名字本身静态可用）。
+method !collect-core-syms(--> Bool) {
+    return False if $!sym-core-tried;
+    $!sym-core-tried = True;
+    my Str $h = q:to/H/;
+no worries;
+my @__r;
+H
+    my Str $m = q:to/M/;
+do {
+    for <__CORE_NAMES__> -> $n {
+        my $o;
+        { CATCH { default { $o = Nil } }; $o = ::('&' ~ $n) }
+        if $o.defined && $o ~~ Callable {
+            @__r.push($n ~ "\t" ~ __rakuish-sig($o));
+        }
+    }
+}
+@__r.join("\n")
+M
+    my Str $code = $h ~ SYM-SIG-HELPER ~ "\n"
+                 ~ $m.subst('__CORE_NAMES__', CORE-SUB-NAMES.join(' '));
+    my Bool $ok = False;
+    my $txt = '';
+    {
+        CATCH { default { $ok = False; $txt = '' } };
+        $txt = self!eval-in-session($code);
+        $ok = $txt ~~ Str;
+    }
+    return False unless $ok;
+    for $txt.lines -> $ln {
+        my @p = $ln.split("\t", 2);
+        next unless @p.elems == 2 && @p[0].chars;
+        %!sym-core-sig{@p[0]} = @p[1].Str;
+    }
+    True
+}
+
+# 为尚未收集过的 `use` 行各做一次独立 EVAL（一次失败只影响该模块，不连坐；
+# 每个 use 源码串无论成败只试一次）。返回是否有新数据进表。
+method !collect-use-syms(--> Bool) {
+    my @pending;
+    my %seen-src;
+    for @.decls -> $d {
+        my Str $k = ($d<key> // '').Str;
+        next unless $k.starts-with('use:');
+        my Str $src = ($d<src> // '').Str.trim;
+        next unless $src.chars && $src !~~ /\n/;
+        next if %!use-sym-done{$src};
+        next if %seen-src{$src}++;
+        @pending.push($src);
+    }
+    return False unless @pending.elems;
+
+    my Str $tail = q:to/T/;
+}
+@__u.join("\n")
+T
+    my Str $body = q:to/B/;
+for MY::.keys.grep({ .starts-with('&') }).sort -> $__k {
+    my $__o;
+    { CATCH { default { $__o = Nil } }; $__o = ::($__k) }
+    if $__o.defined && $__o ~~ Callable {
+        @__u.push($__k.substr(1) ~ "\t" ~ __rakuish-sig($__o));
+    }
+}
+B
+    my Bool $any = False;
+    for @pending -> Str $src {
+        %!use-sym-done{$src} = True;
+        my Str $one = $src.ends-with(';') ?? $src !! $src ~ ';';
+        my $code = "no worries;\nmy \@__u;\n" ~ SYM-SIG-HELPER ~ "\ndo \{\n"
+                 ~ $one ~ "\n" ~ $body ~ $tail;
+        my Bool $ok = False;
+        my $txt = '';
+        {
+            CATCH { default { $ok = False; $txt = '' } };
+            $txt = self!eval-in-session($code);
+            $ok = $txt ~~ Str;
+        }
+        next unless $ok;
+        my Int $added = 0;
+        for $txt.lines -> $ln {
+            my @p = $ln.split("\t", 2);
+            next unless @p.elems == 2 && @p[0].chars;
+            %!use-sym-sig{@p[0]} = @p[1].Str;
+            $added++;
+        }
+        $any = True if $added;
+    }
+    $any;
+}
+
+# 从 @.decls 的 sub 声明源码文本里截取参数括号（`sub name( ... ) {` → `(...)`）。
+# 零 EVAL：会话 sub 活在 EVAL prelude 的词法域里，外部包查找看不见它们，
+# 但 `<src>` 自带完整签名文本，词法截取微秒级且无编译成本。
+method !decl-sub-sig(Str $src --> Str) {
+    my $m = $src.match(/ 'sub' \s+ /);
+    return '' unless $m.defined;
+    my Int $p = $m.to;
+    my @c = $src.comb;
+    my Int $n = @c.elems;
+    my Int $i = $p;
+    my Int $end = $n;
+    my Int $depth = 0;
+    my Str $q = '';
+    while $i < $n {
+        my Str $ch = @c[$i];
+        if $q.chars {
+            if $ch eq '\\' { $i += 2; next }
+            if $ch eq $q { $q = '' }
+            $i++; next;
+        }
+        if $ch eq "'" || $ch eq '"' { $q = $ch; $i++; next }
+        if $ch eq '#' {
+            while $i < $n && @c[$i] ne "\n" { $i++ }
+            next;
+        }
+        if $ch eq '(' { $depth++ }
+        elsif $ch eq ')' && $depth > 0 { $depth-- }
+        elsif $ch eq '{' && $depth == 0 { $end = $i; last }
+        $i++;
+    }
+    my Str $head = $src.substr($p, $end - $p);
+    my Int $lp = $head.index('(');
+    return '()' unless $lp.defined;
+    my @sc = $head.comb;
+    my Int $j = $lp;
+    my Int $d = 0;
+    my Int $close = -1;
+    my Str $q2 = '';
+    while $j < @sc.elems {
+        my Str $ch = @sc[$j];
+        if $q2.chars {
+            if $ch eq '\\' { $j += 2; next }
+            if $ch eq $q2 { $q2 = '' }
+            $j++; next;
+        }
+        if $ch eq "'" || $ch eq '"' { $q2 = $ch; $j++; next }
+        if $ch eq '(' { $d++ }
+        elsif $ch eq ')' {
+            $d--;
+            if $d == 0 { $close = $j; last }
+        }
+        $j++;
+    }
+    return '()' unless $close >= 0;
+    my Str $s = $head.substr($lp, $close - $lp + 1).subst(/\s+/, ' ', :g).trim;
+    return $s.substr(0, 120) if $s.chars > 120;
+    $s;
+}
+
+method warm-symbol-cache(--> Nil) {
+    self!collect-core-syms;
+    self!collect-use-syms;
+    Nil
+}
+
+method symbol-generation(--> Int) { $!sym-gen }
+
+# 引擎 `symbols` 请求的应答：返回 %(gen, items)。items 为纯字符串字段 Hash
+# 列表（name / kind<sub|type> / sig / source），顺序稳定，指纹不变则 gen 不变。
+method symbol-snapshot(--> Hash) {
+    self!collect-core-syms;
+    self!collect-use-syms;
+    my %m;
+    for CORE-SUB-NAMES -> $n {
+        %m{$n} = %( name => $n, kind => 'sub',
+                    sig => (%!sym-core-sig{$n} // ''), source => 'core' );
+    }
+    for %!use-sym-sig.keys.sort -> $n {
+        %m{$n} = %( name => $n, kind => 'sub',
+                    sig => (%!use-sym-sig{$n} // ''), source => 'use' );
+    }
+    for @.decls -> $d {
+        my Str $k = ($d<key> // '').Str;
+        my Str $n = ($d<name> // '').Str;
+        next unless $n.chars;
+        if $k.starts-with('sub:') {
+            my Str $sg = self!decl-sub-sig(($d<src> // '').Str);
+            %m{$n} = %( name => $n, kind => 'sub', sig => $sg, source => 'user' );
+        }
+        elsif $k ~~ /^ [ class | role | grammar | subset | enum ] ':' / {
+            %m{$n} = %( name => $n, kind => 'type', sig => '', source => 'user' );
+        }
+    }
+    my @names = %m.keys.sort.List;
+    my @items = @names.map({ %m{$_} }).List;
+    my Str $fp = @names.map({ $_ ~ ':' ~ %m{$_}<kind> ~ ':' ~ %m{$_}<sig> }).join("\n");
+    if $fp ne $!sym-fp {
+        $!sym-fp = $fp;
+        $!sym-gen++;
+    }
+    %( gen => $!sym-gen, items => @items );
 }
 
 method error-marks(Str $line --> List) {
@@ -1970,9 +2226,20 @@ method error-marks(Str $line --> List) {
         if $p.starts-with('~') && $*HOME.defined {
             $p = $*HOME.Str ~ $p.substr(1);
         }
-        my $v = try { $p.IO.e };
-        return False unless $v.defined;
-        so $v;
+        # 1.41.0 / ADR-0096：1.5 s 短 TTL（对齐 V-436 目录缓存口径），避免光标
+        # 来回改动时同一路径反复 stat（Windows 单次 stat ~6 ms）。键含进程 cwd，
+        # 上限 512 条防长会话膨胀。
+        my Str $key = $*CWD.Str ~ "\x0" ~ $p;
+        my $now = now;
+        if %!path-exist-cache{$key}:exists {
+            my %hit = %!path-exist-cache{$key};
+            return %hit<e> if ($now - %hit<at>) < 1.5e0;
+        }
+        %!path-exist-cache = %() if %!path-exist-cache.elems >= 512;
+        my Bool $e = False;
+        { CATCH { default { $e = False } }; my $v = $p.IO.e; $e = $v.defined && $v.so }
+        %!path-exist-cache{$key} = %( e => $e, at => $now );
+        $e;
     });
 }
 

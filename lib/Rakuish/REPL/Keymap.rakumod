@@ -20,6 +20,7 @@ use Rakuish::REPL::Highlight;     # 输入行着色（0.74.0 / ADR-0011 §4）
 use Rakuish::REPL::Chrome;        # %CLR 色表（建议串灰字）
 use Rakuish::REPL::Complete;      # suggest-suffix 等纯函数（0.100.0 / ADR-0034）
 use Rakuish::REPL::UnicodeInput;  # 符号表（1.2.0 / ADR-0079）
+need Rakuish::REPL::Continuation; # marks 缓存键含续行源码（1.41.0 / ADR-0096）
 
 # 高亮开关：入口按颜色能力每格刷新。默认开，但非 TTY 时入口会关掉。
 my Bool $HL-ON = True;
@@ -38,6 +39,15 @@ my Str $SUGGEST     = '';                     # 当前灰字建议（render 刷�
 # 引擎往返，同一行重绘反复调用代价大；内容一变就失效。
 my Str $SUG-CACHE-KEY = '';
 my List $SUG-CACHE-VAL = ().List;
+# 语义标记缓存（1.41.0 / ADR-0096）：键 = (buffer, 续行源码)。以前每次重绘
+# （含纯光标移动）都调 GET-MARKS → 引擎 RPC；现在同一份输入只算一次。
+my Str $MARKS-CACHE-KEY = '';
+my List $MARKS-CACHE-VAL = ().List;
+my Bool $MARKS-CACHE-OK = False;
+# 引擎侧符号表的父进程只读副本（1.41.0 / ADR-0096）：格间经 symbols RPC
+# 同步，行内高亮本地查表，不在重绘路径打 RPC。值：名字 → 'sub' | 'type'。
+my %SYM-KINDS;
+my Str $SYM-SIG = '';
 my Bool $SEARCH-ACTIVE = False;  # Ctrl-R 检索态（V-281）
 my Str $SEARCH-QUERY = '';       # 检索查询串（首按存入，可为空）
 my Int  $SEARCH-DEPTH = 0;       # 第几条匹配（1 = 最近）
@@ -58,8 +68,31 @@ my Int  $MENU-OFF    = 0;
 my constant MENU-WIN = 8;          # 窗口最多 8 个候选项（另有 1 行计数）
 
 our sub set-completion-provider(&f --> Nil) is export { &GET-COMPLETIONS = &f }
-our sub set-marks-provider(&f --> Nil)       is export { &GET-MARKS = &f }
+our sub set-marks-provider(&f --> Nil)       is export {
+    $MARKS-CACHE-OK = False;
+    $MARKS-CACHE-VAL = ().List;
+    &GET-MARKS = &f;
+}
 our sub set-history-provider(&f --> Nil)     is export { &GET-HISTORY = &f }
+
+# 写入引擎同步过来的符号快照（仅 items 内容变化时替换哈希表）。颜色消费方
+# 每次重绘只读 %SYM-KINDS，不发 RPC、不做 EVAL。
+our sub set-symbol-table($items --> Nil) is export {
+    my %next;
+    for $items.List -> $it {
+        next unless $it ~~ Map;
+        my Str $n = ($it<name> // '').Str;
+        my Str $k = ($it<kind> // '').Str;
+        next unless $n.chars && ($k eq 'sub' || $k eq 'type');
+        %next{$n} = $k;
+    }
+    my Str $sig = %next.keys.sort.map({ $_ ~ ':' ~ %next{$_} }).join("\n");
+    if $sig ne $SYM-SIG {
+        %SYM-KINDS = %next;
+        $SYM-SIG = $sig;
+    }
+    Nil
+}
 
 # ── 会话级模态状态（单例；一个 REPL 进程只有一个行编辑器）─────────────
 class ViState is export {
@@ -283,13 +316,20 @@ my class HlField is Terminal::LineEditor::ScrollingSingleLineInput::ANSI {
         # provider 任何异常都不得打死渲染（0.100.0：Proxy 缺方法曾把整个
         # 行编辑器打回 .get）——标记是增强，拿不到就不标。
         my Int $slice = $last - $sp;
-        my @marks = (try { GET-MARKS($buf).List } // ()).map(-> $m {
+        my Str $mkey = $buf ~ "\x0" ~ Rakuish::REPL::Continuation::continuation-source();
+        if !$MARKS-CACHE-OK || $mkey ne $MARKS-CACHE-KEY {
+            $MARKS-CACHE-VAL = (try { GET-MARKS($buf).List } // ()).List;
+            $MARKS-CACHE-KEY = $mkey;
+            $MARKS-CACHE-OK = True;
+        }
+        my @marks = $MARKS-CACHE-VAL.map(-> $m {
             my Int $s = (($m<start> // 0) - $sp) max 0;
             my Int $e = (($m<end>   // $buf.chars) - $sp) min $slice;
             $e > $s ?? %(start => $s, end => $e, kind => $m<kind> // '') !! Empty
         });
 
-        my Str  $shown   = highlight-line(substr($buf, $sp, $slice), :@marks);
+        my Str  $shown   = highlight-line(substr($buf, $sp, $slice), :@marks,
+                                          :sym-kinds(%SYM-KINDS));
         my Int  $shown-w = self.substring-width($sp, $last);
 
         # 灰字建议（V-277）：光标在行尾、尾段整段可见时才出现；宽度截进
@@ -1016,7 +1056,9 @@ our sub make-cli(Str :$style = 'emacs', Str :$start-mode = 'insert',
 
     # provider 槽位（建议 / 标记 / 历史）；缺省保持空实现
     &GET-COMPLETIONS = &get-completions if &get-completions.defined;
-    &GET-MARKS       = &get-marks       if &get-marks.defined;
+    if &get-marks.defined {
+        set-marks-provider(&get-marks);
+    }
 
     # 0.158.0 / V-366：三级回落链（vi → 中断子类 → 原生 CLIInput）每一步都可能因为
     # 依赖升级而构造失败。不能写 `$cli = try { X.new }` 再 `if $cli.defined` ——

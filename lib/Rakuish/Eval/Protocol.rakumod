@@ -136,6 +136,7 @@ my constant FRAME-FIELDS = %(
     result      => <seq ok code text out err index cwd exit exit-code>,
     completions => <items>,
     marks       => <items>,
+    symbols     => <items gen>,
     key         => <ok op index>,
     inspect     => <ok text>,
     info        => <cwd index config>,

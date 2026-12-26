@@ -29,8 +29,8 @@ my constant DYNAMIC-VARS =
      $*REPO $*COLLATION $*RAKUISH-SYS @*ARGS %*ENV>;
 
 # `&` 后面同样值得补常用内建 sub（它们不在 @.decls 里）。
-my constant CORE-SUBS =
-    <say print note put dd die exit prompt run slurp spurt open close>;
+# 1.41.0 / ADR-0096：CORE 名单收口到 Session!core-sub-names（单一真值，供名字
+# 补全与引擎预热内省签名共用），并并入成功 `use` 收集到的导出 sub。
 
 method completions(Str $line, Int $pos --> List) {
     require Rakuish::REPL::Complete;
@@ -185,9 +185,16 @@ method !session-name-completions(Str $line, Int $pos --> List) {
         push @out, |DYNAMIC-VARS.grep({ .starts-with($sigil) });
         # sub 名加 & 前缀（Raku sub 可以 &name() 调用）；内建 sub 也补上
         if $sigil eq '&' {
-            push @out, |CORE-SUBS.map({ "&$_" });
+            push @out, |self!core-sub-names.map({ "&$_" });
+            push @out, |self!use-sub-names.map({ "&$_" });
             for @.decls.grep({ ($_<key> // '') ~~ /^ sub:/ }) -> $d {
-                my Str $n = ($d<key> // '') ~~ /^ sub ':' (\w+) $/ ?? ~$0 !! next;
+                # 1.41.0 / ADR-0096：key 形如 `sub:my-foo`，\w 不含 '-' 会漏连字符 sub；
+                # 按第一个 ':' 之后取全名，同时兼容 `::` 限定名。
+                my Str $k = ($d<key> // '').Str;
+                my Int $ci = $k.index(':');
+                next if $ci < 0;
+                my Str $n = $k.substr($ci + 1);
+                next unless $n.chars;
                 push @out, "&$n";
             }
         }
@@ -208,7 +215,10 @@ method !session-name-completions(Str $line, Int $pos --> List) {
         for @.decls -> $d {
             my Str $k = ~($d<key> // '');
             next if $k ~~ /^ use:/;
-            my Str $n = $k ~~ /^ \w+ ':' (\w+) $/ ?? ~$0 !! next;
+            my Int $ci = $k.index(':');
+            next if $ci < 0;
+            my Str $n = $k.substr($ci + 1);
+            next unless $n.chars;
             push @user, $n;
         }
         # 变量名（去 sigil 后匹配，如 $alice → alice）
@@ -241,6 +251,10 @@ method !session-name-completions(Str $line, Int $pos --> List) {
                         Array Hash List Seq Range Bag Set
                         IO Path Cwd Env>;
         push @builtin, |@builtins;
+        # 1.41.0 / ADR-0096：已核验的 CORE sub 名单 + 本进程安全点收集的 `use`
+        # 导出 sub 名（只读内存哈希，零 EVAL、零 IO）。仍走下面的 Shell 同名过滤。
+        push @builtin, |self!core-sub-names;
+        push @builtin, |self!use-sub-names;
         # 1.39.0 / ADR-0094：DSL 导出的 sub 名（`bind-ses<Tab>` → `bind-session`）。
         # 与 Shell 命令同名的（`ls` / `read` / `write` …）照样走下面的命令过滤：
         # 命令位补的是带空格的 `ls `，写函数调用时用户会敲 `(`，那时由

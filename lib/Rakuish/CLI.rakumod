@@ -85,7 +85,7 @@ sub arm-linger-guard(--> Nil) {
     Nil
 }
 
-my constant FALLBACK_VERSION = '1.40.0';   # 与 META6.json 同步（t/51 守护）
+my constant FALLBACK_VERSION = '1.41.0';   # 与 META6.json 同步（t/51 守护）
 
 # 0.80.0：**默认开启**的统一审计。落盘路径按
 #   RAKUISH_AUDIT 环境变量 → $*HOME/.rakuish/audit.jsonl → 纯内存（都不可用时）
@@ -679,6 +679,23 @@ our sub run(--> Nil) {
     }
     my $kernel;
 
+    # 1.41.0 / ADR-0096：格间把引擎符号快照拉进父进程 Keymap（每格至多一次，
+    # 绝不在按键重绘里拉）。进程内 Session 与 Proxy 都实现同名方法。
+    my sub sync-symbols(--> Nil) {
+        return unless $tty;
+        my Bool $ok = False;
+        my $snap = Nil;
+        {
+            CATCH { default { $ok = False; $snap = Nil } };
+            $snap = $sess.symbol-snapshot;
+            $ok = $snap ~~ Hash;
+        }
+        return unless $ok;
+        my $items = ($snap<items> // ()).List;
+        Rakuish::REPL::Keymap::set-symbol-table($items);
+        Nil
+    }
+
     # 等引擎 ready 并收尾一次性启动输出（hook 输出 + rc）。首次求值时若此前
     # 走了乐观 prompt，会在这里补等；返回 False 时调用方应退出 1。
     my sub finalize-engine(--> Bool) {
@@ -702,6 +719,7 @@ our sub run(--> Nil) {
                 }
             }
             $engine-booted = True;
+            sync-symbols();
             startup-mark('repl.engine');
             return True;
             CATCH { default {
@@ -712,6 +730,7 @@ our sub run(--> Nil) {
     }
     unless $optimistic {
         finalize-engine() || exit 1;
+        sync-symbols();
     }
 
     # 交互式行编辑：上下翻历史、Ctrl-R 循环检索、光标编辑、历史落盘。
@@ -950,6 +969,9 @@ our sub run(--> Nil) {
               ~ '`rakuish --help`；提示符里输入一律按 Raku 求值，所以 `--help` 被当成 `--` 运算符。';
         }
         last if $sess.exit-requested;
+        # 1.41.0 / ADR-0096：结果已打印、下一个 prompt 画出来之前同步一次符号
+        # 表。新 `use` / 新 `sub` 在这一步后即进入下一行的补全与函数着色。
+        sync-symbols() if $tty && $engine-booted && $r.op ne 'more';
     }
     if $cli.defined && $history-file.defined {
         try { $cli.save-history($history-file.Str) };

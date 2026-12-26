@@ -1,5 +1,47 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.41.0 — 2026-12-26
+
+### 新增（符号快照补全与函数/类型高亮，ADR-0096）
+
+不接独立 LSP 进程，用「引擎安全点符号快照 + 父进程只读副本 + 本地词法高亮」
+补齐函数补全与函数/类型着色，按键热路径零 EVAL、零内省：
+
+- **补全池大幅扩充**：内置 101 个常用 CORE sub 白名单（`CORE-SUB-NAMES` 单一真值，
+  替换原先仅 13 个名字的 `CORE-SUBS`）；`use` 成功后在引擎主线程安全点收集该模块
+  新导入的导出 sub（内层 `do { … }` 枚举 `MY::.keys`），立刻进裸词与 `&` 前缀补全，
+  并纳入 `!known-name`（`from-json arg` 这类无括号 listop 不再被误标未知命令）。
+  CORE 全量不塞进 `!known-name`，保持 ADR-0034 命令标红语义不变。
+- **函数/类型输入行着色**：`highlight-line` 新增 `:sym-kinds`——已知函数上亮青
+  `b-cyan`、已知类型（`class`/`role`/`grammar`/`subset`/`enum`）上亮绿 `b-green`，
+  关键字色优先、错误标记 `@cover` 优先级最高；`strip-ansi` 逐字符等于原文、
+  可见宽度不变。TTY 模式在引擎就绪后与每格结束回到 prompt 前通过增量 `symbols`
+  帧（`gen/items`，`PROTOCOL-VERSION` 仍为 2）同步到父进程。
+
+### 修复
+
+- **连字符 / 作用域声明名补全**：`@.decls` 名字改按第一个冒号后的子串提取，
+  修复 `sub my-foo` 后 `my-fo<Tab>`、`&my-fo<Tab>` 补不出来。
+- **`sub` 签名默认值含花括号导致后续格全部编译失败**（存量 bug）：`Parse.pure-decl`
+  原先以 `$t.index('{')` 找 sub 体起点，`sub f(:$p = '{a, b}') { … }` 会截在默认值
+  字符串的花括号处，把残句写进 `@.decls` 使下一格 prelude 重放报错。改用新增的
+  `find-body-open`（跳过引号/注释与 `()`/`[]` 嵌套，只认深度 0 的 `{`）。
+- **纯光标移动不再重复拉取错误标记**：`Keymap` marks 按 `(缓冲区, 续行源码)` 缓存，
+  光标移动重绘零 provider 调用；文本变化、续行变化或换 provider 自动失效。
+- `error-marks` 的 `path-exists` 加 1.5 s TTL 缓存（key 含 cwd、上限 512 条）。
+- 文档更正：`ADR-0095` 中「RFC 6992」为 IETF IPv6 标准编号误引，且 Reku 的 LSP 在
+  其路线图中尚属未实施远期阶段，已据实改写。
+
+### 验收
+
+- 新增 `t/136-symbol-snapshot.t`（62 条）与 `t/41-eval-worker.t` 的 `symbols` 协议段
+  （全文件 111 条）；真 PTY 驱动 `bin/rakuish` 验收补全、函数/类型颜色与干净退出
+  13/13 通过。
+- 版本号升至 `1.41.0`（META6 / CLI / Entry / Notebook / MCP / bin / README /
+  MANUAL / SPEC / HANDOFF / ADR-INDEX 同步）；ADR 95 → 96
+  （`docs/ADR-0096-symbol-snapshot-highlight.md`）；SPEC 新增 §3.136
+  （V-437…V-441）。
+
 ## 1.40.0 — 2026-12-25
 
 ### 修复（交互手感，ADR-0095）

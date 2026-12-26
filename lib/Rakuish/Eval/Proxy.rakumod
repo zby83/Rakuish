@@ -326,6 +326,22 @@ method error-marks(Str $line --> List) {
     $items.defined ?? $items.List !! ().List;
 }
 
+# 1.41.0 / ADR-0096：符号快照转发（与 Session.symbol-snapshot 同形状）。
+# 引擎未 ready / 异常 / 重启窗口返回空表，由前端保留或清空本地副本，不影响行编辑。
+method symbol-snapshot(--> Hash) {
+    return %( gen => 0, items => ().List ) unless $!ready;
+    my Bool $ok = False;
+    my $r = Nil;
+    {
+        CATCH { default { $ok = False; $r = Nil } };
+        $r = $!client.symbol-snapshot;
+        $ok = $r ~~ Hash;
+    }
+    return %( gen => 0, items => ().List ) unless $ok;
+    my $items = ($r<items> // ()).List;
+    return %( gen => ($r<gen> // 0).Int, items => $items );
+}
+
 # 0.90.0 / ADR-0025：rc 里 `repl.prompt = -> {...}` 定义的 prompt。
 # 引擎死了 / 计算抛异常时退回空串，让入口用默认样式 —— 不能让 prompt
 # 把整个 REPL 卡住。

@@ -311,6 +311,9 @@ sub serve-engine(Bool :$pool = False --> Nil) is export {
         try { $session.completions('s', 1); }        # Complete / SqlComplete / DslComplete(→Doc) / OptTable
         try { $session.completions('$x.', 3); }      # Methods
         try { $session.error-marks('say (1'); }      # Highlight
+        # 1.41.0 / ADR-0096：预热 CORE sub 签名快照（一次批量 EVAL，引擎主线程），
+        # 让第一行的函数名着色在预热完成后即可从 symbols 帧取到。
+        try { $session.warm-symbol-cache(); }
         try { Rakuish::REPL::Shell::path-executables-cached(); }  # PATH 名表：盘缓存命中即读，冷则后台铺
     }
     prewarm-completion();
@@ -419,6 +422,14 @@ sub serve-engine(Bool :$pool = False --> Nil) is export {
                 my Str $line = (%msg<line> // '').Str;
                 emit %( seq => $*SEQ, event => 'marks',
                         items => $session.error-marks($line).List );
+            }
+            # 1.41.0 / ADR-0096：符号表快照（纯增量 op，父进程格间同步一次；
+            # 内省与签名解析在 Session 内只对该新符号做一次，不在按键热路径）。
+            when 'symbols' {
+                my %snap = $session.symbol-snapshot;
+                emit %( seq => $*SEQ, event => 'symbols',
+                        gen => (%snap<gen> // 0).Int,
+                        items => %snap<items>.List );
             }
             when 'key' {
                 my $r = $session.handle-key((%msg<key> // '').Str);
