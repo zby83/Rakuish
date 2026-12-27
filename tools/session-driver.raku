@@ -480,10 +480,10 @@ sub driver-pty(--> Hash) {
     };
 
     # 就绪判据：plain 样式 prompt 的可见部分以 `> ` 结尾，**并且**输出已经静止
-    # 下来（连续两次采样没有新字节）。LineEditor 在打印 prompt 之后还要 await
-    # 两轮终端探测（DSR），之后才真正进 read-input；提早写进去的字节在 POSIX
-    # 上会撞上 TCSAFLUSH 或当成提前事件回放（实测表现为「1+1 能跑，但 Ctrl-D
-    # 不退出」）。探测由本进程当场应答，所以「输出静止」≈「await 都结束了」。
+    # 下来（连续两次采样没有新字节）。LineEditor 在打印 prompt 后还要进 raw 并
+    # await 两轮终端探测（DSR），之后才进按键循环；探测由本进程当场应答，所以
+    # 「输出静止」≈「DSR 应答都已消费完」。1.46.0 修复 parser 线程残留后，主线程
+    # 在 prompt 与 DSR 探测之间不会再被旧 parser 句柄锁卡住。
     my $wait-ready = -> Regex $re, Real $secs, Bool :$quiet = True {
         my $deadline = now + $secs;
         my Str $got;
@@ -529,18 +529,18 @@ sub driver-pty(--> Hash) {
     chk('颜色关闭（提示符为纯文本 > ）',
         $p2.defined && $p2.lines.tail.contains('>'), '');
 
+    # 1.46.0 / ADR-0101：只发一次 Ctrl-D，不再用「5 秒后补发第二次」掩盖首次
+    # 未退出；驱动明确记录是否首次即发即退。
     my $t1 = now;
     sleep 0.3;
-    $proc.print("\x04");                       # Ctrl-D 空行退出
+    $proc.print("\x04");                       # Ctrl-D 空行退出（仅一次）
     my Bool $exited = await-exit($started, 5);
-    unless $exited {
-        $proc.print("\x04");
-        $exited = await-exit($started, 10);
-    }
-    try { $proc.kill } unless $exited;
     my Int $exit-ms = ((now - $t1) * 1000).Int;
+    try { $proc.kill } unless $exited;
     chk('Ctrl-D 退出码 0', $exited && $started.result == 0,
         $exited ?? ($started.result).Str !! 'TIMEOUT');
+    chk('Ctrl-D 首次发送即退出（未补发）', $exited && $started.result == 0,
+        $exited ?? "exit_ms={$exit-ms}" !! 'TIMEOUT (single Ctrl-D)');
 
     my Str $buf-tail = strip-ansi(%st<buf>);
     rm-tree($home);

@@ -132,8 +132,9 @@ my $cfg = Rakuish::REPL::Session.new(
     sys => Rakuish::Sys.new(:root($side-dir), :cwd($side-dir)));
 ok $cfg.eval-line('alias e=echo hi').ok, '设置 alias';
 is $cfg.eval-line('e').out.trim, 'hi', 'alias 展开后执行';
-# config 是通用 KV 存取；用中性键测持久化，别拿一个入口根本不读的键
-# （旧示例 `theme`）当特性示例 —— 那样只会制造「能存 = 生效」的假绿。
+# config 是通用 KV 存取；这里用中性键 probe-key 专测纯 KV 持久化语义。
+# 注：theme 自 1.46.0 起已是真生效键（主题色板由 t/142 与真 PTY 验收覆盖），
+# 本段刻意不依赖任何主题行为，只验证「写入—读取—跨会话加载」。
 ok $cfg.eval-line('config set probe-key dark').ok, '设置 config';
 is $cfg.eval-line('config get probe-key').out.trim, 'dark', '读取 config';
 ok $cfg.eval-line('unalias e').ok, '删除 alias';

@@ -65,16 +65,16 @@ method render-command-help(@specs --> Str) {
     my Bool $c = self.color-on;
     # padding 按纯文本名字长度算；着色不参与对齐。
     @specs.sort({ .name }).map({
-        paint(.name, %CLR{'b-cyan'}, $c)
+        paint(.name, active-clr(){'b-cyan'}, $c)
         ~ (' ' x ($w - .name.chars + 2))
-        ~ paint(.summary, %CLR<dim>, $c)
+        ~ paint(.summary, active-clr()<dim>, $c)
     }).join("\n");
 }
 
 method render-env-hash(%h --> Str) {
     my Bool $c = self.color-on;
     %h.keys.sort({ .Str }).map({
-        paint($_.Str, %CLR<cyan>, $c) ~ '=' ~ %h{$_}.Str
+        paint($_.Str, active-clr()<cyan>, $c) ~ '=' ~ %h{$_}.Str
     }).join("\n");
 }
 
@@ -83,7 +83,7 @@ method render-stat(Stat $s --> Str) {
     # $value 可能是 IO::Path / Int / Bool，统一在这里 stringify —— 原来用
     # 字符串插值自动转了，包成函数后必须显式做。
     my sub k(Str $name, $value --> Str) {
-        paint($name, %CLR<dim>, $c) ~ ': ' ~ $value.Str
+        paint($name, active-clr()<dim>, $c) ~ ': ' ~ $value.Str
     }
     my @lines;
     @lines.push(k('path', $s.path.Str.subst(:g, '\\', '/')));
@@ -102,10 +102,10 @@ method render-stat(Stat $s --> Str) {
 
 method render-write(WriteResult $w --> Str) {
     my Bool $c = self.color-on;
-    my Str $text = paint('wrote', %CLR<green>, $c)
+    my Str $text = paint('wrote', active-clr()<green>, $c)
         ~ " {$w.bytes} bytes to {$w.path.subst(:g, '\\', '/')}";
     $text ~= ' (backup: ' ~ $w.backup.subst(:g, '\\', '/') ~ ')' if $w.backup.chars;
-    $text ~= ' ' ~ paint('[non-atomic]', %CLR<yellow>, $c) unless $w.atomic;
+    $text ~= ' ' ~ paint('[non-atomic]', active-clr()<yellow>, $c) unless $w.atomic;
     $text;
 }
 
@@ -218,7 +218,7 @@ method render(Result $r --> Str) {
             # 这里不再套 `Out[n] =`（否则一格会显示两遍）。
         }
         else {
-            @lines.push(paint("Out[{$!session.index}] =", %CLR<dim>, self.color-on)
+            @lines.push(paint("Out[{$!session.index}] =", active-clr()<dim>, self.color-on)
                         ~ ' ' ~ self.fmt($v));
         }
     }
@@ -238,9 +238,9 @@ method render(Result $r --> Str) {
         # 但 Nil 赋进 `Mu` 属性后已经是 `Any`，两者在值层不可分 ——
         # 用 `^name` 区分：`Any` 按 Nil 显示，其余按类型对象。
         my Str $g = $r.value.^name eq 'Any' ?? 'Nil' !! '(' ~ $r.value.^name ~ ')';
-        @lines.push(paint("Out[{$!session.index}] =", %CLR<dim>, self.color-on) ~ ' ' ~ $g);
+        @lines.push(paint("Out[{$!session.index}] =", active-clr()<dim>, self.color-on) ~ ' ' ~ $g);
     }
-    @lines.push(paint('错误: ' ~ $r.err.trim, %CLR<red>, self.color-on)) if $r.err.chars;
+    @lines.push(paint('错误: ' ~ $r.err.trim, active-clr()<red>, self.color-on)) if $r.err.chars;
     # 0.125.0 / §4.9f：timed/bench/perf 在 Out[n] 后显示耗时。
     # Kernel 会把 timed 的 Result 再包一层 eval，所以要么 op 是 timed/bench/perf，
     # 要么 value 里嵌了一个 timed/bench/perf Result — 两种都要抓。
@@ -250,7 +250,7 @@ method render(Result $r --> Str) {
         my $elapsed = $r.elapsed // ($r.value ~~ Rakuish::Result::Result ?? $r.value.elapsed !! Nil);
         if $elapsed.defined {
             my Int $ms = ($elapsed * 1000).round;
-            @lines.push(paint(sprintf("（耗时 %d ms）", $ms), %CLR<dim>, self.color-on));
+            @lines.push(paint(sprintf("（耗时 %d ms）", $ms), active-clr()<dim>, self.color-on));
         }
     }
     @lines.join("\n")

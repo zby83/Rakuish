@@ -21,6 +21,7 @@ unit module Rakuish::Eval::Server;
 # 由父进程原样转发（不参与协议）。
 
 use Rakuish::REPL::Session;
+use Rakuish::REPL::Chrome;    # apply-theme（1.46.0 / ADR-0101 引擎侧渲染主题跟随 config）
 use Rakuish::Snapshot;
 use Rakuish::Result;
 use Rakuish::Display;       # 0.109.0：notebook 要的 MIME 分档
@@ -369,6 +370,9 @@ sub serve-engine(Bool :$pool = False --> Nil) is export {
                 # config 由父进程当格推下来（父进程是 config 的唯一权威：
                 # banner / prompt / 高亮开关都在它那边读）。
                 $session.config = %msg<config>.Hash if %msg<config>.defined;
+                # 1.46.0 / ADR-0101：结果渲染与路径着色在引擎进程内执行，同样按
+                # config<theme> 每格应用主题；color off / NO_COLOR 仍由上层 color 开关把关。
+                apply-theme(($session.config<theme> // 'default').Str);
                 $session.set-color(?(%msg<color> // False));
                 # 0.87.0：真实终端是不是 TTY 由父进程告知。**不能**让引擎
                 # 自己看 `$*OUT.t` —— 它的 stdout 是协议管道，恒 False。

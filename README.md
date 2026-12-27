@@ -21,7 +21,7 @@ Raku 源码直接求值，`!` 直接起进程——同一用户能做的事，Ra
 > CSV 方言 / describe / 补全增强见 [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md)，
 > 交互式子进程 TTY 直通见 [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)，
 > 输入中断与 SQL 补全形态见 [`docs/ADR-0008-input-interrupt-sql-forms.md`](docs/ADR-0008-input-interrupt-sql-forms.md)，
-> 100 份 ADR 的决策索引见 [`docs/ADR-INDEX.md`](docs/ADR-INDEX.md)，
+> 101 份 ADR 的决策索引见 [`docs/ADR-INDEX.md`](docs/ADR-INDEX.md)，
 全权限 shell 后的策略收敛见 [`docs/ADR-0020-policy-slim.md`](docs/ADR-0020-policy-slim.md)，
 求值引擎子进程见 [`docs/ADR-0021-eval-worker.md`](docs/ADR-0021-eval-worker.md)，
 会话快照见 [`docs/ADR-0022-session-snapshot.md`](docs/ADR-0022-session-snapshot.md)，
@@ -50,7 +50,7 @@ TTY 后台作业 API 见 [`docs/ADR-0031-job-control-api.md`](docs/ADR-0031-job-
 英文入口见 [`README.en.md`](README.en.md)（安装、快速开始、核心 API、MANUAL 英文目录）；
 逐版本的新增 / 变更 / 修复见 [`CHANGELOG.md`](CHANGELOG.md)。
 
-当前版本：**`1.45.0`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`1.46.0`**（以 `META6.json` 为准，`api = 3`）。
 本地复核：`bash tools/ci.sh`（套件 + 真终端两层，报告 `tmp/ci-report.txt`）；
 云端 CI 自动触发未启用，见 [`docs/CI.md`](docs/CI.md)。
 
@@ -263,7 +263,7 @@ ShiftTab 打开补全候选菜单（↑↓/Tab 选择、Enter 插入、Esc 取�
 **Ctrl-C 中断当前输入（0.71 起不再退出会话）**、
 Ctrl-D 退出，Tab 补全命令名、路径、`help <命令>` 与函数参数（`foo(` 给位置占位与未写具名 `:opt`；
 单候选直接插入，多候选
-先补公共前缀，再无进展才弹菜单；0.100 起前缀零命中时子序列回退、未知命令 /
+先补公共前缀，再无进展才弹菜单；0.100 起前缀零命中时子序列回退（1.46.0 起按词首边界/连续/缺口/起点/大小写代价打分，裸标识符回退同时覆盖已过滤 Shell 同名的内置名）、未知命令 /
 缺失路径 / 括号失配标红）；历史保存在
 `~/.rakuish-history`。管道下仍走普通逐行输入。
 
@@ -308,6 +308,8 @@ unalias ll
 
 config set color off
 config get color
+config set theme bright    # 主题色板：default / light / bright / mono（1.46.0 起真生效）
+config set theme default
 config
 ```
 
@@ -315,7 +317,9 @@ config
 alias 只展开 Shell 命令行的第一个词，不会改变 Raku 表达式。
 `config` 是通用 KV 存取：**只有入口真正读取的键才生效**（`color` / `clock` /
 `timing` / `git` / `prompt-style` / `banner` / `hints` / `plugins` / `edit-mode` /
-`vi-start`）；0.75.0 前文档拿 `theme` 当示例，但它从未被读取，已订正。
+`vi-start` / `theme`）；`theme` 自 1.46.0 起接入完整主题色板（`default` 与历史
+配色逐字节一致，`light` 浅底、`bright` 高对比、`mono` 无彩色），当格生效并落盘持久化，
+未知主题名回退 `default`。
 
 启动 hook：
 

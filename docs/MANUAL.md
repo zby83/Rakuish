@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**1.45.0**（API v3）
+适用版本：**1.46.0**（API v3）
 
 本文是使用手册；按场景查具体写法见 [`COOKBOOK.md`](COOKBOOK.md)（每个配方都是
 「场景 → 代码 → 关键点 / 坑」），规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
@@ -522,8 +522,32 @@ say symbol-names.elems;      # 128
   ; | < >` 等未引号元字符的行按 Raku 表达式对待，只做括号检查。
   跨格声明/变量（上一格 `sub foo` / `my $bar`）已作为已知名字排除，
   不再误标无括号 listop 形调用（0.101 / V-286，引擎侧判定）。
-- **模糊补全**：命令名 / SQL 表列名的 Tab 补全在前缀零命中时做子序列
-  回退（`opdt` → `open-data`）；选项与路径保持前缀匹配。
+- **模糊补全**（1.46.0 调优 / ADR-0101）：命令名 / SQL 表列名的 Tab 补全在
+  前缀零命中时做子序列回退（`opdt` → `open-data`）；选项与路径保持前缀匹配。
+  子序列代价分（越小越靠前）五信号：每字符基础 `8`、词首/分隔符 `- _ : / .`/
+  空白后/驼峰小写→大写边界减 `4`、大小写完全一致再减 `1`、相邻无缺口不罚而
+  有缺口罚 `4 + 2×缺口长`、最后加 `3×首命中下标`（如 `fb` 把词首边界更优的
+  `foo-bar` 排在 `foobar-cfg` 前）。裸标识符前缀零命中时除用户声明名外也回退
+  内置名单（`sbtr` → `substr`、裸 `json` → `JSON::Fast`），但内置名单已剔除
+  与 Shell `command-names` 同名的项（`ls`/`open`/`cd`/`run` 等仍只补带尾随空格
+  的 Shell 命令形态）；行首命令位上只要 Shell 命令名本身有命中就让位给 Shell
+  （`cd` 不会被 `chdir` 抢走首位、`ru` 仍首出 `run `），非命令位表达式不受影响；
+  前缀命中分支仍大小写敏感、按字典序且不变。
+- **主题色板（`theme`，1.46.0 / ADR-0101）**：`config set theme <名字>` 当格生效
+  并持久化到 `~/.rakuish-config.json`（名字大小写不敏感；未识别名字回退 `default`，
+  不抛异常）。色板统一驱动 prompt / banner、输入行语法高亮与函数/类型色、灰字建议、
+  补全菜单、符号输入提示、`Ctrl-G` 提示条（含当前参数高亮），以及引擎侧 `Render`
+  标签/错误/耗时色和 `ls` 路径色：
+
+  | 主题 | 适用终端与配色要点 |
+  |---|---|
+  | `default` | 默认深底配色，与 1.45.0 及更早的全部输出逐字节一致 |
+  | `light` | 浅/白底终端：深琥珀黄（256 色 `130`）、深青（`30` / `24`）替代白底难辨的亮黄浅青 |
+  | `bright` | 深底高对比：`91`–`97` 亮色系，灰字也提为亮白 `97` |
+  | `mono` | 无彩色单色系：只用粗体/暗/下划线/反色属性，不含任何 SGR 颜色码 |
+
+  `color` 开关与 `NO_COLOR` 仍优先：`color off`、`NO_COLOR=1` 或非 TTY 输出一律
+  纯文本；任意主题下 `strip-ansi` 后的纯文本与 `default` 完全相同。
 - **按键路径零扫描**（1.40.0 / ADR-0095）：补全 / 错误标红 / 灰字建议不再
   被后台工作拖住——PATH 程序表冷时由后台扫一轮、本次先给空结果（命令标红
   在表到位后自动停止误标）；`--help` 参数表扫描降到 2 路并发、且只在敲键
@@ -2433,8 +2457,10 @@ $r.to-json;
 配置文件默认 `~/.rakuish-config.json`，`RAKUISH_CONFIG` 可覆盖。
 `config` 是扁平 KV 存取，**不是**「配置即特性」：只有入口真正读取的键才生效
 （`color` / `clock` / `timing` / `git` / `prompt-style` / `banner` / `hints` /
-`plugins` / `edit-mode` / `vi-start` / `net`），其它键只是存下来，不会凭空产生行为。
-0.75.0 订正：旧版文档用 `theme` 做示例，该键全库无人读取，已换成 `color`。
+`plugins` / `edit-mode` / `vi-start` / `net` / `theme`），其它键只是存下来，不会凭空产生行为。
+其中 `theme` 自 1.46.0 起真生效（0.75.0–1.45.0 期间它确实无人读取；当时文档已把示例
+换成 `color`，1.46.0 起接入完整主题色板），可选 `default` / `light` / `bright` / `mono`
+（详见上文「主题色板」），未知值回退 `default` 并持久化在配置文件中。
 
 ```text
 alias ll=ls -alh
@@ -2444,6 +2470,8 @@ unalias ll
 config set color off
 config get color
 config unset color
+config set theme bright
+config set theme default
 config
 
 hook add start echo "hello"

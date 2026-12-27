@@ -33,6 +33,8 @@ sub color-mode(**@a, *%o) { Rakuish::REPL::Chrome::color-mode(|@a, |%o) }
 sub banner-text(**@a, *%o) { Rakuish::REPL::Chrome::banner-text(|@a, |%o) }
 sub git-branch(**@a, *%o)  { Rakuish::REPL::Chrome::git-branch(|@a, |%o) }
 sub prompt-text(**@a, *%o) { Rakuish::REPL::Chrome::prompt-text(|@a, |%o) }
+sub apply-theme(**@a, *%o) { Rakuish::REPL::Chrome::apply-theme(|@a, |%o) }
+sub active-clr()           { Rakuish::REPL::Chrome::active-clr() }
 sub make-cli(**@a, *%o)    { Rakuish::REPL::Keymap::make-cli(|@a, |%o) }
 sub set-highlight(**@a, *%o) { Rakuish::REPL::Keymap::set-highlight(|@a, |%o) }
 sub vi-state(**@a, *%o)    { Rakuish::REPL::Keymap::vi-state(|@a, |%o) }
@@ -85,7 +87,7 @@ sub arm-linger-guard(--> Nil) {
     Nil
 }
 
-my constant FALLBACK_VERSION = '1.45.0';   # 与 META6.json 同步（t/51 守护）
+my constant FALLBACK_VERSION = '1.46.0';   # 与 META6.json 同步（t/51 守护）
 
 # 0.80.0：**默认开启**的统一审计。落盘路径按
 #   RAKUISH_AUDIT 环境变量 → $*HOME/.rakuish/audit.jsonl → 纯内存（都不可用时）
@@ -250,6 +252,7 @@ sub help-text(--> Str) {
       timed { ... } / bench({ ... }, :repeat(5)) / perf [N] 查看耗时历史
       config set color auto|on|off · clock on|off · timing on|off
       config set git on|off · prompt-style full|compact|plain · banner on|off
+      config set theme default|light|bright|mono  主题色板（当格生效并持久化）
       NO_COLOR 强制关色；FORCE_COLOR=1 强制开；管道下自动纯文本
 
     会话工具（0.75）
@@ -774,6 +777,10 @@ our sub run(--> Nil) {
     };
     my &on = -> Str $key --> Bool { conf($key, 'on').lc ne 'off' };
 
+    # 1.46.0 / ADR-0101：主题色板每格重读，`config set theme <name>` 当格生效并落盘；
+    # 未设置时 theme 为 default（与历史 %CLR 输出逐字节一致），未知主题回退 default。
+    apply-theme(conf('theme', 'default'));
+
     if $tty && on('banner') {
         print banner-text(
             :version(meta-version()),
@@ -824,6 +831,7 @@ our sub run(--> Nil) {
     startup-mark('repl.ready');
     loop {
         my Bool $color = color-mode(conf('color', 'auto'), :tty($tty-out));
+        apply-theme(conf('theme', 'default'));
         # 0.74.0 / ADR-0011：结果渲染层与输入行高亮的开关都要跟着 config 走，
         # 且当格生效（`config set color off` 之后下一格就该没有颜色）。
         $sess.set-color($color);
@@ -858,7 +866,7 @@ our sub run(--> Nil) {
         # hints 是「上一格给下一格的提示」；管道 / 非 TTY 完全不输出。
         if $tty && on('hints') && $hint-text.chars {
             my Str $hint-line = '  · ' ~ $hint-text;
-            say $color ?? "\e[90m" ~ $hint-line ~ "\e[0m" !! $hint-line;
+            say $color ?? active-clr()<gray> ~ $hint-line ~ "\e[0m" !! $hint-line;
         }
 
         my Str  $cwd     = $sess.sys.cwd.Str;

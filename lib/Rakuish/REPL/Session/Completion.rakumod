@@ -284,9 +284,21 @@ method !session-name-completions(Str $line, Int $pos --> List) {
         my @prefix = (|@user, |@builtin).grep({ .starts-with($frag) }).unique.sort;
         return @prefix.map({ $head ~ $_ }).List if @prefix.elems;
 
-        # 1.3.1：前缀零命中时，只在**用户自己的名字**上做大小写不敏感 /
-        # 子序列回退（`alce` → alice）。内置名单不参与，免得再撞 Shell 命令。
-        my @picked = Rakuish::REPL::Complete::fuzzy-words($frag, @user.unique.List, :limit(60));
+        # 1.46.0 / ADR-0101（P3 模糊补全调优）：前缀零命中时，模糊回退扩到
+        # 「用户自己的名字 + 过滤后的内置名单」。内置名单在上面已经按
+        # `$cmd-set`（Shell command-names）剔除同名项，因此 `cd` / `run` /
+        # `open` / `ls` 等命令位依然只由 Shell 给出，不会被内建例程抢走。
+        # 但「近似名」仍可能截胡 Shell 命令（如 `cd` 子序列命中 `chdir`、
+        # `ru` 模糊命中 `round`/`reduce`）：故在行首命令位（`$head` 仅空白）且
+        # Shell 命令名本身有 fuzzy-words 命中时，本分支让位给 Shell 候选；
+        # `sbtr` / `json` 这类 Shell 命令零命中的片段仍照常回退内置/用户名。
+        if !$head.trim.chars {
+            my @cmd-hits = Rakuish::REPL::Complete::fuzzy-words(
+                $frag, $.shell.command-names.List);
+            return () if @cmd-hits.elems;
+        }
+        my @picked = Rakuish::REPL::Complete::fuzzy-words(
+            $frag, (|@user, |@builtin).unique.List, :limit(60));
         return @picked.map({ $head ~ $_ }).List if @picked.elems;
         return ();
     }

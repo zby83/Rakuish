@@ -17,11 +17,12 @@ unit module Rakuish::REPL::Keymap;
 
 use Terminal::LineEditor;
 use Rakuish::REPL::Highlight;     # 输入行着色（0.74.0 / ADR-0011 §4）
-use Rakuish::REPL::Chrome;        # %CLR 色表（建议串灰字）
+use Rakuish::REPL::Chrome;        # active-clr 活动色板（建议/菜单/提示条颜色）
 use Rakuish::REPL::Complete;      # suggest-suffix 等纯函数（0.100.0 / ADR-0034）
 use Rakuish::REPL::UnicodeInput;  # 符号表（1.2.0 / ADR-0079）
 need Rakuish::REPL::Continuation; # marks 缓存键含续行源码（1.41.0 / ADR-0096）
 use Rakuish::REPL::ArgComplete;    # sig-target-name（1.43.0 / ADR-0098 显式签名提示）
+use NativeCall;                    # TTY 输入句柄的 poll(2)/read(2)（1.46.0 / ADR-0101）
 
 # 高亮开关：入口按颜色能力每格刷新。默认开，但非 TTY 时入口会关掉。
 my Bool $HL-ON = True;
@@ -506,7 +507,7 @@ my class HlField is Terminal::LineEditor::ScrollingSingleLineInput::ANSI {
 
         my Str $string = $sp ?? $.left-scroll-mark !! $.left-no-scroll-mark;
         $string ~= $shown;
-        $string ~= %CLR<gray> ~ $sug ~ %CLR<reset> if $sug.chars;
+        $string ~= active-clr()<gray> ~ $sug ~ active-clr()<reset> if $sug.chars;
         $string ~= ' ' x ($avail - $shown-w - $sug-w);
         $string ~= $last < $end ?? $.right-scroll-mark !! $.right-no-scroll-mark;
         $string;
@@ -769,6 +770,7 @@ my class HlField is Terminal::LineEditor::ScrollingSingleLineInput::ANSI {
         my Int $w    = $term - 2;                          # 扣除前缀 '❯ ' / '  '
         my Int $col-w = (((($w * 2) div 5)) min 28) max 8;  # 名称列宽（上限 28 列）
         my Bool $two-col = $w >= 24;                       # 极窄终端退回单列，不硬挤签名列
+        my $pal = active-clr();
         my Str @lines;
         for $MENU-OFF ..^ $last -> $i {
             my Str $sg = $two-col ?? candidate-sig($MENU-ITEMS[$i]) !! '';
@@ -779,22 +781,22 @@ my class HlField is Terminal::LineEditor::ScrollingSingleLineInput::ANSI {
                 my Str $ltxt = self!pad-width($MENU-LABELS[$i], $col-w);
                 my Str $stxt = self!fit-width($sg, $w - $col-w - 2);
                 if $i == $MENU-IDX {
-                    @lines.push(%CLR<b-cyan> ~ '❯ ' ~ $ltxt ~ %CLR<reset>
-                                ~ '  ' ~ %CLR<gray> ~ $stxt ~ %CLR<reset>);
+                    @lines.push($pal{'b-cyan'} ~ '❯ ' ~ $ltxt ~ $pal<reset>
+                                ~ '  ' ~ $pal<gray> ~ $stxt ~ $pal<reset>);
                 }
                 else {
-                    @lines.push('  ' ~ $ltxt ~ '  ' ~ %CLR<gray> ~ $stxt ~ %CLR<reset>);
+                    @lines.push('  ' ~ $ltxt ~ '  ' ~ $pal<gray> ~ $stxt ~ $pal<reset>);
                 }
             }
             elsif $i == $MENU-IDX {
-                @lines.push(%CLR<b-cyan> ~ '❯ ' ~ self!fit-width($MENU-LABELS[$i], $w) ~ %CLR<reset>);
+                @lines.push($pal{'b-cyan'} ~ '❯ ' ~ self!fit-width($MENU-LABELS[$i], $w) ~ $pal<reset>);
             }
             else {
                 @lines.push('  ' ~ self!fit-width($MENU-LABELS[$i], $w));
             }
         }
         my Str $foot = "  {$MENU-IDX + 1}/{$total}  ↑↓/Tab 选择 · Enter 插入 · Esc 取消";
-        @lines.push(%CLR<gray> ~ self!fit-width($foot, $term) ~ %CLR<reset>);
+        @lines.push($pal<gray> ~ self!fit-width($foot, $term) ~ $pal<reset>);
         @lines.List
     }
 
@@ -902,14 +904,15 @@ my class HlField is Terminal::LineEditor::ScrollingSingleLineInput::ANSI {
             $SIG-HINT = $hint;
             $SIG-HINT-DRAWN = 1;
             my Str $h-out;
+            my $pal = active-clr();
             if $s >= 0 && $e > $s && $s < $h.chars {
                 my Int $e2 = $e min $h.chars;
-                $h-out = %CLR<gray> ~ $h.substr(0, $s)
-                         ~ %CLR<yellow> ~ $h.substr($s, $e2 - $s)
-                         ~ %CLR<gray> ~ $h.substr($e2) ~ %CLR<reset>;
+                $h-out = $pal<gray> ~ $h.substr(0, $s)
+                         ~ $pal<yellow> ~ $h.substr($s, $e2 - $s)
+                         ~ $pal<gray> ~ $h.substr($e2) ~ $pal<reset>;
             }
             else {
-                $h-out = %CLR<gray> ~ $h ~ %CLR<reset>;
+                $h-out = $pal<gray> ~ $h ~ $pal<reset>;
             }
             return $h-out ~ "\r\n" ~ $PROMPT ~ self.refresh-string(True);
         }
@@ -1034,9 +1037,9 @@ my class HlField is Terminal::LineEditor::ScrollingSingleLineInput::ANSI {
             return '' unless self.edit-unicode-input;
             self.force-pos-to-start;
             return "\r\n"
-                 ~ %CLR<gray>
+                 ~ active-clr()<gray>
                  ~ '符号输入：名字 + Enter（in / notin / smile），Esc 取消'
-                 ~ %CLR<reset> ~ "\r\n"
+                 ~ active-clr()<reset> ~ "\r\n"
                  ~ $PROMPT ~ self.refresh-string(True);
         }
         $SEARCH-ACTIVE = False unless $action eq 'history-search';
@@ -1044,8 +1047,100 @@ my class HlField is Terminal::LineEditor::ScrollingSingleLineInput::ANSI {
     }
 }
 
+# ── TTY 原始字节输入句柄（1.46.0 / ADR-0101 / P3 首次 Ctrl-D 根因修复）────────
+# 上游 RawTerminalIO::start-parser 用 `start { LOOP: until ⚛$!done { ... $.input.read(1) } }`
+# 在池线程里读 stdin，而 leave-raw-mode 只把 `$!done` 置 1 并用 TCSADRAIN 恢复 termios，
+# 既不唤醒也不等待已阻塞在内核 `read` 里的 parser 线程。更关键的是 Rakudo 的
+# `IO::Handle.read(1)` 在字符模式下走 `self.READ(1 max 0x100000)`：一次阻塞
+# `read(fd, ..., 1MB)` 全程持有 MVMOSHandle 互斥锁，并把最多 1MB 预读进 `$!decoder`。
+# 当 Enter 触发的 `finish` 还在 raw-supply → decoder react → dec-supply 跨线程队列里
+# 排队时，parser 线程会抢先把 `$!decoder` 里的字节消费完并进入下一轮 `read(0)`；随后
+# 主线程才恢复 ICANON 规范模式。结果旧 parser 线程攥着 `$*IN` 句柄锁睡在规范模式
+# `read` 里，下一轮 `read-input` 第一行 `$.input.t`（MVM_io_is_tty 抢同一把锁）永久
+# 卡死；Ctrl-D（0x04）则被规范模式行规程当 VEOF 吃掉，根本进不了输入字节流。
+# 这里改用 `poll(2)`（50ms 超时轮询停止位）+ 原生 `read(2)` 直读 fd：
+#   · 不碰 `$!PIO` / `$!decoder` / `MVMOSHandle` 互斥锁，主线程 `.t` 永不因 parser 阻塞；
+#   · 每次最多读 64 字节进本对象自己的小队列，按 1 字节交还上游 start-parser，
+#     ANSI 解析（$!parse / $!raw-supplier）仍完全由上游方法负责，不复制状态机；
+#   · 非 Windows 平台经 `:input` 注入给 InterruptCLIInput / ViCLIInput；Windows
+#     控制台输入不能用 POSIX poll 语义，保持 `$*IN` 原路径不变。
+class RakuishPollFd is repr<CStruct> {
+    has int32 $.fd is rw;
+    has int16 $.events is rw;
+    has int16 $.revents is rw;
+}
+my sub c-poll(RakuishPollFd $fds, size_t $nfds, int32 $timeout --> int32)
+    is native is symbol<poll> { * }
+my sub c-read-fd(int32 $fd, CArray[uint8] $buf, size_t $count --> ssize_t)
+    is native is symbol<read> { * }
+
+class RawInputHandle is IO::Handle {
+    has IO::Handle:D $.inner is required;
+    has Int $!fd = -1;
+    has atomicint $!stop = 0;
+    has @!q = [];
+
+    submethod TWEAK() {
+        my $fd = try { $!inner.native-descriptor };
+        $!fd = $fd.defined ?? $fd.Int !! -1;
+    }
+
+    method t()         { $!inner.t }
+    method opened()    { $!inner.opened }
+    method get()       { $!inner.get }
+    method native-descriptor() { $!fd >= 0 ?? $!fd !! $!inner.native-descriptor }
+
+    method begin-reader(--> Nil) {
+        # 只复位停止位，绝不清空 @!q：上游每行 leave-raw-mode / enter-raw-mode 一次，
+        # 而上一轮 read(64) 已把 Enter 之后紧跟的字节（如粘贴多行的下一行）从内核
+        # tty 队列读进 @!q；若在此清空就会把已读出的字节丢掉（还会与跨行持久的
+        # 上游 $!parse 状态机错位）。保留余字节让下一轮 parser 继续按序消费。
+        $!stop ⚛= 0;
+        Nil
+    }
+
+    method stop-reader(--> Nil) {
+        $!stop ⚛= 1;
+        Nil
+    }
+
+    method read(Int(Cool:D) $bytes = 1) {
+        my Int $want = $bytes.Int;
+        return Buf.new unless $want > 0;
+        loop {
+            if @!q.elems >= $want {
+                my @take = @!q.splice(0, $want);
+                my $out = Buf.new;
+                $out.push($_) for @take;
+                return $out;
+            }
+            return Buf.new if ⚛$!stop;
+            my Int $fd = self.native-descriptor;
+            my $pfd = RakuishPollFd.new(:fd($fd), :events(1));   # POLLIN = 1
+            my $r = c-poll($pfd, 1, 50);
+            return Buf.new if ⚛$!stop;
+            if $r > 0 {
+                if $pfd.revents +& 1 {                         # POLLIN
+                    my $cbuf = CArray[uint8].new(0 xx 64);
+                    my $got = c-read-fd($fd, $cbuf, 64);
+                    if $got > 0 {
+                        @!q.push($cbuf[$_]) for ^$got;
+                        next;
+                    }
+                    return Buf.new if $got == 0;               # 真 EOF
+                    # $got < 0（EINTR / EAGAIN 等）：回到循环再查停止位与 poll
+                }
+                elsif $pfd.revents +& 0x0020 {                 # POLLNVAL：fd 失效
+                    return Buf.new;
+                }
+            }
+        }
+    }
+}
+
 my class InterruptCLIInput is Terminal::LineEditor::CLIInput {
     has Bool $!interrupted = False;
+    has $!parser-promise = Nil;
 
     method decode-keyname($input) {
         my $key = callsame();
@@ -1104,6 +1199,29 @@ my class InterruptCLIInput is Terminal::LineEditor::CLIInput {
         return False unless $!interrupted;
         $!interrupted = False;
         True
+    }
+
+    # 跟踪上游 start-parser 返回的 Promise，配合 leave-raw-mode 保证退出 raw 前
+    # parser 线程已经结束（Windows 走原路径时不改写行为，仅记录 Promise）。
+    method start-parser() {
+        if $.input ~~ RawInputHandle {
+            $.input.begin-reader;
+        }
+        $!parser-promise = callsame();
+    }
+
+    method leave-raw-mode(Bool:D :$nl = True) {
+        if $.input ~~ RawInputHandle {
+            $.input.stop-reader;
+            self.set-done;              # RawTerminalIO 公开方法：置上游 $!done = 1
+            my $p = $!parser-promise;
+            $!parser-promise = Nil;
+            if $p.defined && $p ~~ Promise {
+                # poll 50ms 内必醒；2s 上限只是兜底，防止任何意外拖死恢复 termios。
+                try { await Promise.anyof($p, Promise.in(2)) }
+            }
+        }
+        callsame();
     }
 
     method prompt(Str:D $prompt = '', Str :$mask --> Str) {
@@ -1356,9 +1474,18 @@ our sub make-cli(Str :$style = 'emacs', Str :$start-mode = 'insert',
         { CATCH { default { $out = Nil } }; $out = code() }
         $out;
     }
+    # 1.46.0 / ADR-0101：POSIX TTY 输入走 RawInputHandle（poll+原生 read，不占
+    # IO::Handle 句柄锁），消除旧 parser 线程卡死 read 并锁死下一轮 $.input.t 的竞态。
+    # Windows 保持默认 $*IN。
+    my %in-arg = %();
+    unless $*DISTRO.is-win {
+        my $ih = try { RawInputHandle.new(:inner($*IN)) };
+        %in-arg = %( input => $ih ) if $ih.defined;
+    }
+
     my $cli;
     if $style.lc eq 'vi' || $style.lc eq 'helix' {
-        $cli = attempt-new { ViCLIInput.new(:&get-completions) };
+        $cli = attempt-new { ViCLIInput.new(:&get-completions, |%in-arg) };
         if $cli.defined {
             my Int $bound = bind-vi-keys($cli);
             # 一个都没绑上说明依赖内部结构变了，退回安全路径。
@@ -1367,7 +1494,7 @@ our sub make-cli(Str :$style = 'emacs', Str :$start-mode = 'insert',
     }
     unless $cli.defined {
         # emacs 也走中断子类：三种 edit-mode 的 Ctrl-C 语义必须一致。
-        $cli = attempt-new { InterruptCLIInput.new(:&get-completions) };
+        $cli = attempt-new { InterruptCLIInput.new(:&get-completions, |%in-arg) };
     }
     # 依赖升级导致子类构造失败时仍给出可用的行编辑器；此时 Ctrl-C 退回
     # 0.70 行为（abort == EOF），由 HANDOFF §10 如实记录，不假装修好。

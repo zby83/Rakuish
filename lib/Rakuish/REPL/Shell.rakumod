@@ -990,7 +990,7 @@ method usage(Str $cmd --> Str) {
         when 'version' { "用法: version\n  显示当前 Rakuish 版本（同 rakuish --version）" }
         when 'alias' { "用法: alias [name=command]\n  查看或设置会话别名（写入 ~/.rakuish-config.json）" }
         when 'unalias' { "用法: unalias name\n  删除别名" }
-        when 'config' { "用法: config [get KEY|set KEY VALUE|unset KEY]\n  查看/修改会话配置" }
+        when 'config' { "用法: config [get KEY|set KEY VALUE|unset KEY]\n  查看/修改会话配置\n  常用键：color / prompt-style / theme（default|light|bright|mono）/ edit-mode / banner / clock / timing" }
         when 'features' { "用法: features\n  列出功能包及其开关状态（on/off），* 表示与内置默认不同" }
         when 'enable' { "用法: enable NAME[,NAME...]\n  启用功能包并立即加载（写入 ~/.rakuish-config.json 的 features 段）" }
         when 'disable' { "用法: disable NAME[,NAME...]\n  停用功能包并隐藏其命令（不卸载已加载的模块）" }

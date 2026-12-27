@@ -1,10 +1,10 @@
-# ADR 决策索引（1.45.0）
+# ADR 决策索引（1.46.0）
 
-> **本文件是仓库内 100 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
+> **本文件是仓库内 101 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
 > 逐条理由看各 ADR 原文。资料库另有一篇《Rakuish 0.80.0 状态与决策索引》，
 > 它是外部分析文档，**不作为仓库真值源**。
 >
-> 更新：2026-12-27 · 版本：1.45.0 · 条目数：100
+> 更新：2026-12-27 · 版本：1.46.0 · 条目数：101
 
 ## 1. 决策总表
 
@@ -112,6 +112,7 @@
 | [0098](ADR-0098-func-args-and-signature-help.md) | 普通函数参数补全、菜单签名标签与显式签名提示 | 1.43.0 | 已实施 | P2 第 5–7 项，不接 LSP、不加协议 op：① 纯模块 `ArgComplete`（零 EVAL/IO/内省）解析参数与调用栈，引擎 `!sub-sig-for` 只读内存按会话 sub > `use` > CORE 预热表给签名，`completions` 在 `DslComplete` 后接管 `foo(` 位置占位与未写具名（`$var`/引号/嵌套括号不抢变量与路径补全）；② 父侧菜单按 `candidate-sig` 给 sub 名候选画右侧灰色签名列，插入仍纯候选名、行宽 ≤ 终端宽；③ `Ctrl-G` / `Alt-?` 显式按键读父侧 `%SYM-SIGS` 画单行提示条（不自动弹浮窗），画在原输入行上方、与菜单互斥、同位置开关收起、下一键先收再编辑；明确不绑 `Alt-/`（上游 ANSIParser 把 `0x2F` 当中间字节导致 `ESC+/` 挂起粘连），演进 ADR-0094「不做实时签名提示」的取舍而不改旧 ADR 原文。 |
 | [0099](ADR-0099-multi-overload-arg-complete.md) | 多重载函数参数补全候选签名池（只做 A） | 1.44.0 | 已实施 | P2 5–7 边界打磨用户只选 A（多重载参数补全），B（提示条高亮当前参数）/C（snapshot `sigs`、菜单 `(+N)`、Ctrl-G 循环重载）/D（候选显示类型/默认值）均不做。① `SYM-SIG-HELPER` 拆 `__rakuish-sig-list`（过滤 proto 空壳、折叠空白、≤120 字符、去重），`__rakuish-sig` 取首元素保持 `sig` 逐字节不变；收集行追加第 3 列 `\x1e` 分隔签名列表进 `%!sym-core-sigs` / `%!use-sym-sigs`（仅内存、不暴露协议）。② `Session.!sub-sigs-for` 只读内存按同 `!sub-sig-for` 顺序给列表（会话 sub 因 `@.decls` 按 `sub:<name>` 覆盖只给单签名列表，不伪造 overload）。③ `arg-completions` 加可选 `:&sigs-of`（空/异常回退 `&sig-of`）：位置占位取第一个覆盖第 `arg-index` 位的候选，具名跨签名按首现顺序合并去重再滤已写；不传 `sigs-of` 或单签名时与 1.43.0 完全一致。菜单签名列与 Ctrl-G 提示条仍读首候选 `sig`；`symbol-snapshot` item 键不变、协议仍 v2。演进 ADR-0098 中「参数补全只取首 candidate」一处，不改旧 ADR 原文。 |
 | [0100](ADR-0100-param-hint-overload-and-detail.md) | 提示条当前参数高亮、多重载展示/循环与参数类型默认值 | 1.45.0 | 已实施 | 补齐 1.44.0 未做的 P2 B/C/D（不做按实参类型推断重载）：① `symbol-snapshot` items 新增 `sigs` 列表（CORE/use 给全部候选签名，会话 sub 给单元素列表，type 给空列表），`sig` 仍为首候选、协议仍 v2 无新 RPC op；父侧 `set-symbol-table` 缓存 `%SYM-SIGS-LIST` 并把 `sigs` 纳入指纹（缺 `sigs` 回退单元素列表）。② B：`ArgComplete` 新增 `param-segments-info` / `active-param-span` 纯函数，`signature-hint-detail` 给出当前参数（按位置序号或 `:name` 段定位）的「类型+参数名」区间，`!hint-draw-line` 对纯文本先 `fit-width` 再拼黄色高亮色码，行宽/账本不变。③ C：菜单 `candidate-sig` 对 `sigs.elems > 1` 前缀标 `(+N)`（额外重载数）；`Ctrl-G`/`Alt-?` 对多重载按 `(i/N)` 循环切换重载，单签名保持开关收起，其它按键先收提示条并重置游标。④ D：`candidate-param-detail` 在菜单右侧灰列给参数候选显示 `类型 = 默认值`（详情 ≤40 字符、默认值 ≤32 字符），插入串仍是纯 `$x` / `:name`。演进 ADR-0099 的「不做 B/C/D」范围与 `t/139` 键集合断言（不伪造 overload），不改 ADR-0098/0099 原文。 |
+| [0101](ADR-0101-fuzzy-theme-ctrl-d.md) | 模糊补全调优、主题色板与 POSIX 首次 Ctrl-D 根因修复（P3） | 1.46.0 | 已实施 | 一次收完 P3 三项，协议仍 v2、无新 RPC op、不新增模块：① 模糊 `subsequence-rank` 升级为非负 Int 代价分（基础 8、词首/分隔符/驼峰边界 -4、大小写精确 -1、缺口 `4+2g`、起点 `3*first`），裸标识符零前缀命中的模糊回退扩到已剔除 Shell 同名项的内置名单（前缀分支不变）。② `theme` 真生效：`Chrome` 提供 `default`/`light`/`bright`/`mono` 四套 11 角色色板与 `apply-theme`/`active-clr` 等导出，`default` 与历史 `%CLR` 逐字节一致；`Chrome`/`Highlight`/`Render`/`Keymap`/`Eval::Server`/`CLI` 全部改读当前色板，`config set theme` 当格生效并持久化，`NO_COLOR`/`color off` 优先，未知主题回退 `default`。③ 根治存量 `t/133` 首次 Ctrl-D 失效：根因是上游 parser 线程用 `IO::Handle.read(1)`（实际 1MB 阻塞预读并全程持 `$*IN` 锁）在 `TCSETSW` 前又进 `ICANON` 阻塞 `read`，主线程随后卡在 `$.input.t` 抢同一把 `MVMOSHandle` 锁；POSIX 侧 `Keymap` 注入 `RawInputHandle`（NativeCall `poll` 50ms + 原生 `read` ≤64B、不碰 `MVMOSHandle` 锁），`InterruptCLIInput` 跟踪 parser Promise 并在恢复 termios 前 `stop-reader`/`set-done` 后限时 `await` 退出（Windows 保持 `$*IN`）；`session-driver` 只发一次 Ctrl-D 并断言首次即退。 |
 
 ## 2. 决策演变链
 

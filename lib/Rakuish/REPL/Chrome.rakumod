@@ -40,6 +40,82 @@ our constant %CLR is export =
     'b-blue'  => "\e[1m\e[34m",
     'b-green' => "\e[1m\e[32m";
 
+# ── 主题色板（1.46.0 / ADR-0101 / P3-②）：`config set theme <name>` 真生效 ──
+# 每张色板都提供与 %CLR 完全相同的 11 个角色键，调用方只做角色查表，不自行拼
+# 颜色转义序列。%CLR 保留为 default 主题的原始常量（历史测试直接引用 %CLR）。
+# default 色板直接取自 %CLR，保证未配置 theme 时所有输出逐字节与旧版一致。
+#   · default：默认深底配色（与历史逐字节一致）；
+#   · light  ：浅/白底终端配色（深青、暗琥珀代替白底看不清的亮青与纯黄）；
+#   · bright ：深底高对比配色（aixterm 90–97 亮色系，灰字也提为亮白）；
+#   · mono   ：无彩色单色系（只用粗体/暗/下划线/反色属性，不含任何 SGR 颜色码）。
+my constant @THEME-NAMES = <default light bright mono>;
+my constant %THEMES =
+    default => %( %CLR ),
+    light   => %(
+        reset    => RESET,
+        dim      => "\e[2m",
+        gray     => "\e[90m",
+        red      => "\e[31m",
+        green    => "\e[32m",
+        yellow   => "\e[38;5;130m",
+        blue     => "\e[34m",
+        cyan     => "\e[38;5;30m",
+        'b-cyan'  => "\e[1m\e[38;5;24m",
+        'b-blue'  => "\e[1m\e[34m",
+        'b-green' => "\e[1m\e[32m",
+    ),
+    bright  => %(
+        reset    => RESET,
+        dim      => "\e[2m",
+        gray     => "\e[97m",
+        red      => "\e[91m",
+        green    => "\e[92m",
+        yellow   => "\e[93m",
+        blue     => "\e[94m",
+        cyan     => "\e[96m",
+        'b-cyan'  => "\e[1m\e[96m",
+        'b-blue'  => "\e[1m\e[94m",
+        'b-green' => "\e[1m\e[92m",
+    ),
+    mono    => %(
+        reset    => RESET,
+        dim      => "\e[2m",
+        gray     => "\e[2m",
+        red      => "\e[1m",
+        green    => "\e[4m",
+        yellow   => "\e[7m",
+        blue     => "\e[1m",
+        cyan     => "\e[4m",
+        'b-cyan'  => "\e[1m",
+        'b-blue'  => "\e[1m",
+        'b-green' => "\e[1m",
+    );
+
+# 活动色板只指向不可变 Map 引用，切换时换引用（不逐格拷贝 11 键色表）。
+my $ACTIVE      = %THEMES<default>;
+my $ACTIVE-NAME = 'default';
+
+our sub theme-names(--> List) is export { @THEME-NAMES.List }
+
+# 设置当前主题：返回是否命中内置主题。未识别名字回退 default 并返回 False，
+# 保证 `config set theme typo` 不会留下半套颜色或抛异常打断提示符绘制。
+our sub apply-theme(Str $name --> Bool) is export {
+    my Str $k = $name.lc.trim;
+    if %THEMES{$k}:exists {
+        $ACTIVE = %THEMES{$k};
+        $ACTIVE-NAME = $k;
+        return True;
+    }
+    $ACTIVE = %THEMES<default>;
+    $ACTIVE-NAME = 'default';
+    False
+}
+
+our sub current-theme(--> Str) is export { $ACTIVE-NAME }
+
+# 当前活动色板（O(1) 返回不可变 Map 引用）。调用方写法：my $p = active-clr(); $p<gray>
+our sub active-clr(--> Map) is export { $ACTIVE }
+
 our sub paint(Str $s, $code, Bool $color --> Str) is export {
     # $code 允许是 Any：渲染层常从色表按条件取值，取不到就该原样输出，
     # 而不是在这里抛类型错误（那会把「不着色」变成「渲染崩掉」）。
@@ -90,9 +166,10 @@ our sub is-executable(IO::Path $p --> Bool) is export {
 }
 
 our sub path-color(IO::Path $p --> Str) is export {
-    return %CLR<cyan>    if stat-bool($p, 'l');
-    return %CLR<b-blue>  if stat-bool($p, 'd');
-    return %CLR<b-green> if is-executable($p);
+    my $pal = active-clr();
+    return $pal<cyan>    if stat-bool($p, 'l');
+    return $pal{'b-blue'}  if stat-bool($p, 'd');
+    return $pal{'b-green'} if is-executable($p);
     '';
 }
 
@@ -178,6 +255,7 @@ our sub banner-text(Str :$version!, Str :$cwd = '', Str :$editor = '',
                     Bool :$color = False --> Str) is export {
     my Str $raku = (try { $*RAKU.version.Str }) // '';
     my Str $vm   = (try { $*VM.config<name> })  // (try { $*VM.name }) // 'MoarVM';
+    my $pal = active-clr();
     my @lines;
 
     # 1.29.1：figlet standard 渲染的 `Raku is Shell` 字符画（pyfiglet 1.0.4
@@ -190,13 +268,13 @@ our sub banner-text(Str :$version!, Str :$cwd = '', Str :$editor = '',
         '|_| \\_\\__,_|_|\\_\\\\__,_| |_|___/ |____/|_| |_|\\___|_|_|',
     );
     for @art -> $l {
-        @lines.push(paint('  ' ~ $l, BOLD-CYAN, $color));
+        @lines.push(paint('  ' ~ $l, $pal{'b-cyan'}, $color));
     }
-    @lines.push(paint('  v' ~ $version, GRAY, $color));
+    @lines.push(paint('  v' ~ $version, $pal<gray>, $color));
     @lines.push(paint('  ────────────────────────────────────────────────────────',
-                      DIM, $color));
+                      $pal<dim>, $color));
     @lines.push(paint('  Raku 原生命令与数据环境 · 输入即 Raku · ! 外部命令 · help() 帮助',
-                      GRAY, $color));
+                      $pal<gray>, $color));
     my @meta = stamp();
     @meta.push('Raku ' ~ $raku) if $raku.chars;
     @meta.push(~$vm);
@@ -204,7 +282,7 @@ our sub banner-text(Str :$version!, Str :$cwd = '', Str :$editor = '',
     @meta.push('行编辑 ' ~ $editor) if $editor.chars;
     @meta.push('编辑模式 ' ~ $mode) if $mode.chars && $mode.lc ne 'emacs';
     @meta.push('插件 ' ~ $plugins) if $plugins.chars && $plugins ne '0';
-    @lines.push(paint('  ' ~ @meta.join('  ·  '), GRAY, $color));
+    @lines.push(paint('  ' ~ @meta.join('  ·  '), $pal<gray>, $color));
     @lines.join("\n") ~ "\n"
 }
 
@@ -219,23 +297,24 @@ our sub prompt-text(Str :$cwd!, Int :$index = 0, :$elapsed,
                     --> Str) is export {
     my Bool $use-color = $color && $style.lc ne 'plain';
     my Bool $compact   = $style.lc eq 'compact';
-    return paint('  ··· ', DIM, $use-color) if $continuing;
+    my $pal = active-clr();
+    return paint('  ··· ', $pal<dim>, $use-color) if $continuing;
 
     my @parts;
-    @parts.push(paint(clock(), GRAY, $use-color)) if $clock && !$compact;
-    @parts.push(paint(shorten-path($cwd), BOLD-CYAN, $use-color));
-    @parts.push(paint('git:' ~ $branch, GREEN, $use-color))
+    @parts.push(paint(clock(), $pal<gray>, $use-color)) if $clock && !$compact;
+    @parts.push(paint(shorten-path($cwd), $pal{'b-cyan'}, $use-color));
+    @parts.push(paint('git:' ~ $branch, $pal<green>, $use-color))
         if $branch.chars && !$compact;
-    @parts.push(paint("[{$index}]", GRAY, $use-color))
+    @parts.push(paint("[{$index}]", $pal<gray>, $use-color))
         if $index > 0 && !$compact;
-    @parts.push(paint("[exit={$code}]", RED, $use-color))
+    @parts.push(paint("[exit={$code}]", $pal<red>, $use-color))
         if !$ok && $code != 0 && !$compact;
     @parts.push(paint(format-elapsed($elapsed),
-                      (!$ok ?? RED !! YELLOW), $use-color))
+                      (!$ok ?? $pal<red> !! $pal<yellow>), $use-color))
         if $timing && $elapsed.defined && !$compact;
-    @parts.push(paint($mode, GREEN, $use-color))
+    @parts.push(paint($mode, $pal<green>, $use-color))
         if $mode.chars && !$compact;
 
-    my Str $arrow = $use-color ?? paint('❯ ', BOLD-CYAN, True) !! '> ';
+    my Str $arrow = $use-color ?? paint('❯ ', $pal{'b-cyan'}, True) !! '> ';
     @parts.join('  ') ~ '  ' ~ $arrow
 }

@@ -1,6 +1,6 @@
 # Rakuish 交接文档
 
-- **版本**：`1.45.0`（API v3）
+- **版本**：`1.46.0`（API v3）
 - **日期**：2026-12-22
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → ~~ADR-0002（Agent 服务，**已撤销**）~~ → [`docs/ADR-0019-local-full-privilege-shell.md`](docs/ADR-0019-local-full-privilege-shell.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
@@ -85,6 +85,28 @@
 > `candidate-sig` 为空时），插入串保持纯 `$x` / `:name` 不变。守卫 `t/140-param-hint-overload-detail.t`（111 条）、
 > `t/139`（更新后 68 条）、`t/138`（91 条不变）。
 
+> **1.46.0（ADR-0101）P3 三件套：模糊补全调优、`theme` 主题色板、首次 Ctrl-D 根因修复（V-455…V-458）**：
+> ① 模糊：`Complete.subsequence-rank` 改为贪心落点非负代价分（基础 `8`，边界 `-4`，大小写精确 `-1`，缺口 `4+2g`，
+> 末尾 `3*first`），`fuzzy-words` 前缀分支逐字节不变；`Session/Completion` 上下文 3 零前缀命中的模糊回退扩为
+> `(|@user, |@builtin).unique`（`@builtin` 已剔除 `$.shell.command-names` 同名项），`sbtr` 能补 `substr`；
+> 行首命令位若 Shell 命令名有 `fuzzy-words` 命中则让位给 Shell（`cd`/`ru`/`ls` 首项不被 `chdir`/`round` 截胡）。
+> ② 主题：`Chrome` 新增 `theme-names`/`apply-theme`/`current-theme`/`active-clr(--> Map)`，
+> 内置 `default`（`%( %CLR )`，与历史输出逐字节一致）/`light`/`bright`/`mono` 四套 11 角色色板；`Chrome`/`Highlight`
+> （删 `S-*` 常量）/`Render`（10 处 `%CLR` 清零）/`Keymap`/`CLI` hints 全改读 `active-clr()`；父侧 `CLI` 每格
+> `apply-theme(conf('theme','default'))`，引擎侧 `Eval::Server` 在 `'eval'` 同步 config 后 `apply-theme`，
+> 故 `config set theme` 当格双进程生效并持久化，未知主题回退 `default`，`NO_COLOR`/`color off` 优先级不变。
+> ③ Ctrl-D 根因：上游 parser 池线程 `IO::Handle.read(1)` 实为 `READ(1MB)` 全程持 `$*IN` `MVMOSHandle` 锁阻塞 `read`，
+> 跨线程 `finish` 投递慢于 parser 再次进 `read`，`leave-raw-mode` 只 `TCSETSW` 恢复 `ICANON` 不唤醒不等待 → 主线程下轮
+> `$.input.t`（`MVM_io_is_tty`）抢同一把锁死锁、首个 `0x04` 被规范模式当 VEOF 吞。POSIX 修在 `Keymap`：注入
+> `RawInputHandle`（NativeCall `poll` 50ms + 原生 `read` ≤64B，不碰 `$*IN` 锁），`InterruptCLIInput` 跟踪
+> `start-parser` Promise，`leave-raw-mode` 先 `stop-reader`/`set-done` 限时 `await` parser 退出再 `callsame()`
+> 恢复 termios；`begin-reader` 只复位 `$!stop` **不清 `@!q`**（上游每行重进 raw，粘贴多行预读余字节必须跨轮保留）；
+> Windows 保持 `$*IN` 原路径。`session-driver.raku` 只发一次 `\x04`（`await-exit($started, 5)`，已删二次补发分支）。
+> 契约演进：`t/34` 两条「禁 theme 示例」`nok` 改 `ok`（仍 66 条）。协议仍 v2、无新 RPC op、不新增模块（108 个文件），
+> `Session.rakumod` 仍 2408 行。守卫 `t/141`（35 条）、`t/142`（102 条）、`t/143`（22 条）；
+> 40 文件全量 **2788** 条全绿；`t/133` 单次 Ctrl-D 驱动 `taskset -c 0` **10/10** + 多核 **10/10** 通过；
+> 真 PTY 主题 **18/18**、模糊 **6/6**、8 场景双模式 Ctrl-D **16/16**（退出 0.054–0.104s）全过。
+
 ---
 
 ## 1. 一句话
@@ -111,7 +133,7 @@ raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # Linux / WSL 全套（首选入口）
 bash tools/ci.sh             # 平台无关 CI 入口 → tmp/ci-report.txt
 zef install . --force-install
-rakuish --version            # 1.45.0
+rakuish --version            # 1.46.0
 git tag --list 'v*'          # v0.80.0 … v0.163.0 / v1.3.0 / … / v1.22.0 / v1.23.0 / v1.23.1 / v1.23.2 / v1.23.3 / v1.23.4 / v1.23.5 / v1.24.0 / v1.24.1 / v1.24.2 / v1.24.3 / v1.24.4 / v1.24.5 / v1.24.6 / v1.24.7 / v1.24.8 / v1.24.9 / v1.24.10 / v1.25.0 / v1.25.1 / v1.25.2 / v1.25.3 / v1.25.4 / v1.25.5 / v1.25.6 / v1.25.7 / v1.25.8 / v1.25.9 / v1.25.10 / v1.25.11 / v1.25.12 / v1.26.0 / … / v1.31.0 / v1.31.1 / v1.31.2 / v1.31.3 / v1.35.1 / v1.37.1 / v1.38.1
 ```
 

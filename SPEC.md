@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.45.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.46.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关。默认仍无 daemon；
 > 1.37.0 的显式 `backend` 常驻模式（`--backend` / `RAKUISH_BACKEND=1` / `rakuish backend serve`）
@@ -6253,3 +6253,88 @@ scrollback 不叠影；`history-prev` 等经 `replace-input-field` 的路径先�
 `$MENU-ITEMS`（插入串）与 `$MENU-LABELS` 不因详情列改动：`menu-accept` / Tab 插入的仍是纯候选名或纯参数
 占位串（如 `msub`、`p2cfg(:timeout`、`$x`），菜单每行显示宽度仍恒 `<= $term`、账本行数不变。验收
 `t/140-param-hint-overload-detail.t`。
+
+## 3.141 模糊补全调优、主题色板与 POSIX 首次 Ctrl-D 根因修复（V-455…V-458 / 1.46.0 / ADR-0101）
+
+**V-455（模糊子序列代价分升级且前缀分支不变）**：
+① `Complete` 导出 `subsequence-rank(Str $needle, Str $hay --> Any)`：`$needle.chars == 0` 或 `$needle`
+的字符按序（逐字符 `.lc` 相等）不能在 `$hay` 中贪心找到时返回 `Nil`；命中时返回非负 `Int` 代价分
+（越小越优）。定位只用左→右单次贪心扫描（`$hi` 只前进不回退，未命中早退，复杂度 O(`$hay.chars`)，
+不做动态规划矩阵）。私有 `is-word-boundary(@h, Int $pos --> Bool)` 在 `$pos == 0`、前一字符属于
+`FUZZY-SEPS`（`set < - _ : / . >`）或为 `' '` / `"\t"`、或前一字符匹配 `<[a..z]>` 且当前字符匹配
+`<[A..Z]>`（驼峰边界）时为真。每命中一字符基础代价 `8`，边界减 `4`，`$hc eq $ch`（大小写精确）再减 `1`
+（单字符代价恒 ≥ `3`）；当 `$prev >= 0` 且缺口 `$gap = $hi - $prev - 1 > 0` 时累加 `4 + 2 * $gap`
+（`$gap == 0` 连续匹配不加）；最终返回 `$score + 3 * $first`（`$first` 为首命中下标），故返回值恒为正 `Int`。
+② `fuzzy-words(Str $frag, @cands, Int :$limit = 50 --> List)`：前缀分支 `.Str.lc.starts-with($frag.lc)`
+非空时仍返回 `.map(*.Str).unique.sort`（不截 `$limit`）；`$frag` 为空且无候选命中时返回 `()`。
+零前缀命中模糊分支对 `subsequence-rank` 非 `Nil` 的结果按词 `.Str` 去重（保留首次出现），先按词字典序、
+再按 rank 升序做两段稳定排序（等价 `(rank, 词)` 升序），`.head($limit)` 后 `.List` 返回。纯函数，零
+EVAL/内省/IO/RPC。验收 `t/141-fuzzy-tuning.t`。
+
+**V-456（裸标识符零前缀命中模糊回退扩到已过滤 Shell 同名的内置名单）**：
+`Session::Completion` 上下文 3（裸词名字补全）中，`@builtin`（内建类型/模块名 + `!core-sub-names` +
+`!use-sub-names` + `DslComplete::dsl-sub-names()`）必须先经过既有
+`@builtin = @builtin.grep({ !$cmd-set{$_} })`（`$cmd-set = $.shell.command-names.Set`）过滤。
+前缀分支保持 `@prefix = (|@user, |@builtin).grep({ .starts-with($frag) }).unique.sort`（大小写敏感），
+`@prefix` 非空时返回 `@prefix.map({ $head ~ $_ }).List`。仅当 `@prefix` 为空时进入模糊回退：先判断
+行首命令位守卫——若 `$head.trim` 为空（`$tok` 前只有空白）且 `fuzzy-words($frag, $.shell.command-names.List)`
+非空（Shell 命令名本身有前缀/子序列命中），直接返回 `()` 让 `@shell` 完整接管，防止近似内置名截胡
+Shell 命令（如 `cd` 被 `chdir` 抢首位、`ru` 被 `round`/`reduce` 挤后 `run `）；否则调用
+`fuzzy-words($frag, (|@user, |@builtin).unique.List, :limit(60))`，非空则映射 `$head ~ $_` 返回，
+否则返回 `()`。因此 `sbtr` 可回退到 `substr`、小写 `json` 可回退到 `JSON::Fast`，而 `ls`/`open`/`cd`/`run`
+等 Shell 命令位仍只给带尾随空格的命令形态居首、绝不出裸内置名；非命令位（如 `1 + sbtr`）不受该守卫限制。
+全程只读内存，零 EVAL/内省/IO/RPC。
+验收 `t/141-fuzzy-tuning.t` 与既有 `t/89-completion-split.t`。
+
+**V-457（`theme` 主题色板真生效，default 逐字节不变）**：
+① 每张色板恰有 `%CLR` 的 11 个键：`reset,dim,gray,red,green,yellow,blue,cyan,b-cyan,b-blue,b-green`，
+`reset` 恒为 `"\e[0m"`。`%CLR` 常量本身保留原值不动。`Chrome` 新增导出：`theme-names(--> List)` 返回
+`<default light bright mono>` 列表；`apply-theme(Str $name --> Bool)` 按 `$name.lc.trim` 查表，命中切换
+活动色板并返回 `True`，未命中回退 `default` 并返回 `False`（不抛异常）；`current-theme(--> Str)` 返回
+当前规范主题名；`active-clr(--> Map)` O(1) 返回当前不可变 `Map` 引用（不拷贝）。
+② 四套色板：`default` 为 `%( %CLR )`（11 键值与 `%CLR` 逐字节一致）；`light` 用 `cyan="\e[38;5;30m"`、
+`b-cyan="\e[1m\e[38;5;24m"`、`yellow="\e[38;5;130m"`；`bright` 用 `gray="\e[97m"`、`red="\e[91m"`、
+`green="\e[92m"`、`yellow="\e[93m"`、`blue="\e[94m"`、`cyan="\e[96m"`、`b-cyan="\e[1m\e[96m"`、
+`b-blue="\e[1m\e[94m"`、`b-green="\e[1m\e[92m"`；`mono` 除 `reset` 外只用属性码（`dim`/`gray`=`\e[2m`，
+`red`/`blue`/`b-cyan`/`b-blue`/`b-green`=`\e[1m`，`green`/`cyan`=`\e[4m`，`yellow`=`\e[7m`），不含任何
+SGR 颜色码。
+③ 取色全部改读 `active-clr()`：`Chrome` 的 `path-color`/`banner-text`/`prompt-text`；`Highlight` 的
+`highlight-line`/`highlight-source`（删除私有 `S-*` 常量，每次调用取 `my $pal = active-clr()`，`seg`
+用 `active-clr()<reset>`）；`Render` 全部 10 处原 `%CLR` 查表；`Keymap` 的灰字建议、菜单选中项/详情/底栏、
+提示条 `gray` 与当前参数 `yellow`、符号输入提示行；`CLI` 主循环 `hints` 行（`active-clr()<gray> ~ $hint-line
+~ "\e[0m"`）。凡历史 V 条款（含 V-453）写死 `%CLR<x>` 的描述，自 1.46.0 起语义泛化为 `active-clr()<x>`，
+`default` 下逐字节等价。任意主题下 `highlight-line` / `highlight-source` 的 `strip-ansi` 纯文本不变式恒成立。
+④ 双进程接线：`CLI` 在启动 banner 前与主循环每格画提示符前执行 `apply-theme(conf('theme', 'default'))`
+（`conf` 读 `$sess.config` 实时配置，故 `config set theme <name>` 当格生效并落盘持久化）；`Eval::Server`
+在 `'eval'` 分支 `$session.config = %msg<config>.Hash` 后、`$session.set-color` 前执行
+`apply-theme(($session.config<theme> // 'default').Str)`，保证引擎侧 `Render` 与 `Shell` `ls` 路径色同步切换。
+`color-mode` / `NO_COLOR` / `Render.color-on` 优先级不变（`color off`、非 TTY、`NO_COLOR=1` 仍纯文本）；
+`config set` 仍走通用 KV，不为 `theme` 加特殊命令分支。随 `theme` 真生效，0.75.0 旧守卫 `t/34` 中
+「README/MANUAL 不含 `config set theme`」两条 `nok` 演进为 `ok`（`t/34` 断言总数 66 不变），
+`t/05` 仍用中性键 `probe-key` 测纯 KV 持久化。验收 `t/142-theme-palette.t`、`t/34`、`t/05`。
+
+**V-458（POSIX 首次 Ctrl-D 根因修复与单次发送驱动契约）**：
+① 根因边界：上游 `Terminal::LineEditor` 的 parser 线程若在 `IO::Handle.read`（内部 1MB 预读并全程持
+`$*IN` 的 `MVMOSHandle` 互斥锁）里阻塞，且在 `leave-raw-mode` 的 `TCSETSW` 恢复 `ICANON` 前未完成退出，
+会让主线程在下一轮 `$.input.t`（`MVM_io_is_tty` 抢同一把锁）卡死，此后 `0x04` 被规范模式当 VEOF 吞掉。
+② `Keymap` 定义包级类 `RawInputHandle is IO::Handle`（完整名 `Rakuish::REPL::Keymap::RawInputHandle`，
+不新增 `.rakumod` 模块）：持有 `has IO::Handle:D $.inner is required`、缓存 fd `$!fd`、`has atomicint
+$!stop = 0`、私有队列 `@!q`。`t`/`opened`/`get` 委托 `$!inner`，`native-descriptor` 优先返回 `$!fd`。
+`begin-reader()` 只做 `$!stop ⚛= 0`（**不清空 `@!q`**：上游每行重新 `start-parser`，上一轮已预读进
+`@!q` 的 Enter 后余字节必须跨轮保留按序消费，不能因重进 raw 而丢失或打乱持久 `$!parse` 字节流）；
+`stop-reader()` 置 `$!stop ⚛= 1`。覆写 `read`：
+`@!q` 够 `$want` 字节时弹出恰好 `$want` 字节返回 `Buf`；否则循环检查 `⚛$!stop`（为真立即返回空 `Buf`），
+再 NativeCall `poll`（`POLLIN`，50 ms 超时），返回后先复查 `$!stop`，`revents +& 1` 时用原生 `read(2)`
+最多读 64 字节入 `@!q` 继续循环，`read` 返回 0（EOF）或 `POLLNVAL` 返回空 `Buf`。全程不调用 `$!inner.read`、
+不占用 `$*IN` 的 `MVMOSHandle` 锁，因此主线程 `$.input.t` 永不与 parser 互斥死锁，且空闲阻塞在 50 ms 内可停。
+③ `InterruptCLIInput`（`ViCLIInput` 继承）保存 `$!parser-promise`：覆写 `start-parser` 时对
+`RawInputHandle` 先 `begin-reader`，再 `$!parser-promise = callsame()` 并返回之；覆写 `leave-raw-mode`
+时若为 `RawInputHandle` 则依次 `stop-reader`、`self.set-done`、对非空 Promise 执行
+`try { await Promise.anyof($p, Promise.in(2)) }`，最后才 `callsame()` 恢复 termios（未进 raw 时幂等立即返回）。
+`make-cli` 在非 Windows（`!$*DISTRO.is-win`）下为 `ViCLIInput` / `InterruptCLIInput` 注入
+`:input(RawInputHandle.new(:inner($*IN)))`（构造 `try` 失败则不传 `:input`）；Windows 与最终兜底的原生
+`CLIInput` 保持 `$*IN` 不变。
+④ `tools/session-driver.raku` PTY 模式只发送一次 `$proc.print("\x04")`（源码恰 1 处调用）并
+`await-exit($started, 5)`，禁止保留 `await-exit($started, 10)` 补发分支；驱动检查项含 `'Ctrl-D 退出码 0'`
+与 `'Ctrl-D 首次发送即退出（未补发）'`。验收 `t/143-tty-input-handle.t`（单元/静态）与
+`t/133-driver-pty.t`（真 PTY）。

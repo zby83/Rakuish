@@ -1,5 +1,83 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.46.0 — 2026-12-27
+
+### 新增与改进（P3 三件套：模糊补全调优、主题色板、首次 Ctrl-D 根因修复，ADR-0101 / V-455…V-458）
+
+- **模糊子序列打分升级（P3-① / V-455）**：`subsequence-rank` 保持左→右单次贪心定位
+  （O(hay) 近线性、未命中早退，不做动态规划矩阵），落点代价升级为五信号非负整数模型：
+  每字符基础 `8`；词首/分隔符 `- _ : / .`/空白后/驼峰小写→大写边界减 `4`；大小写精确相等再减 `1`；
+  相邻连续不罚缺口、有缺口（长 `g > 0`）罚 `4 + 2g`；最后加 `3 × 首命中下标`。效果示例：
+  敲 `fb` 时把词首边界命中的 `foo-bar`（代价 `16`）排在跨度更紧但非边界的 `foobar-cfg`（`18`）之前。
+  `fuzzy-words` 前缀分支（大小写不敏感前缀命中只给前缀候选、字典序、不截 `:limit`）与空 frag 行为不变；
+  模糊分支仍按 `(rank, 词)` 去重排序并截 `:limit`。
+- **裸标识符模糊回退扩内置名单（P3-① / V-456）**：裸词大小写敏感前缀零命中时，`fuzzy-words` 的候选集从
+  仅用户名字扩为「用户名字 + 已按 `$cmd-set` 剔除 Shell 同名项的内置名单」（`:limit(60)`）。
+  例如 `sbtr` 可补出 `substr`、裸小写 `json` 可补出 `JSON::Fast`；`ls`/`open`/`cd`/`run` 等命令位
+  仍只由 Shell 给出带尾随空格的命令形态，不出裸内置名。行首命令位守卫：`$head` 仅空白且 Shell 命令名
+  有 `fuzzy-words` 命中时模糊回退让位给 Shell（避免 `cd` 被 `chdir` 截胡、`ru` 被 `round`/`reduce` 挤后 `run `），
+  非命令位（如 `1 + sbtr`）不受限制。大小写敏感前缀分支保持不变。
+
+- **`theme` 主题色板真生效（P3-② / V-457）**：新增 `Chrome` 活动色板层——导出 `theme-names()`、
+  `apply-theme(Str $name --> Bool)`、`current-theme()`、`active-clr(--> Map)`，内置四套与 `%CLR`
+  同 11 个角色键的色板：`default`（直接取自 `%CLR`，未配置 `theme` 时所有输出与 1.45.0 逐字节一致）、
+  `light`（浅/白底：深琥珀黄 256 色 `130`、深青 `30`/`24`）、`bright`（高对比 `91`–`97` 亮色系，灰字提为 `97`）、
+  `mono`（无彩色单色系，只用粗体/暗/下划线/反色属性，不含 SGR 颜色码）。`apply-theme` 大小写不敏感，
+  未知名字回退 `default` 并返回 `False`（不抛异常）。
+  取色面全部改读 `active-clr()`：`Chrome`（`path-color`/`banner-text`/`prompt-text`）、`Highlight`
+  （删除 `S-*` 编译期常量，`highlight-line` 与 `highlight-source` 每次调用读当前色板）、`Render`
+  （原 10 处 `%CLR` 全部改 `active-clr()`）、`Keymap`（灰字建议、菜单选中项/详情/底栏、提示条当前参数高亮、
+  符号输入提示）、`CLI` 格间 `hints` 行。父侧 `CLI` 启动 banner 前与每格画 prompt 前 `apply-theme(conf('theme', 'default'))`；
+  引擎侧 `Eval::Server` 每格同步 `$session.config` 后同步 `apply-theme`，使引擎内 `Render` 与 `Shell` `ls`
+  路径色同格切换。`config set theme <name>` 走通用 KV 当格生效并落盘 `~/.rakuish-config.json`，重启自动恢复；
+  `color off` / `NO_COLOR` / 非 TTY 优先级不变。`--help` 与 `help config` 已列出主题名。
+
+### 根因修复（P3-③：存量 `t/133` 首次 Ctrl-D 失效，V-458）
+
+- **根因**：上游 `Terminal::LineEditor` 的 parser 池线程用 `IO::Handle.read(1)` 读 `$*IN`，而 Rakudo 在
+  `$!decoder` 字符模式下走慢路径 `self.READ($bytes max 0x100000)` → MoarVM `MVM_io_read_bytes` 全程持有
+  `$*IN` 的 `MVMOSHandle` 互斥锁做最多 1MB 的阻塞 `read` 并预读进 `$!decoder`。Enter 的 `finish` 事件经多级
+  Supplier/react 跨线程转发回主线程时，parser 线程已消费完余字节并再次进入阻塞 `read`（strace 实测比主线程
+  `TCSETSW` 恢复 `ICANON` 早约 `98 ms`）。上游 `leave-raw-mode` 只做 `$!done ⚛= 1` 与 `TCSETSW`，既不打断
+  也不等待已睡在 `read` 里的 parser 线程——于是旧 parser 攥着句柄锁睡在 `ICANON` 的 `read` 里，主线程下一轮
+  `read-input` 判 `$.input.t`（`MVM_io_is_tty` 也抢同一把锁）永久卡死（prompt 已由 `$.output` 先打印，
+  故看到 `[1] >` 却敲不动）；此后第一个 `0x04` 被规范模式当 VEOF 消费，只有补发第二个 `\x04` 才把缓冲字节冲出。
+- **产品侧修复（POSIX）**：`Keymap` 新增 `RawInputHandle is IO::Handle`（不新增模块文件）——`t`/`opened`/`get`/
+  `native-descriptor` 委托 `$*IN`，`read` 改为自带原子停止位 + 私有字节队列 + NativeCall `poll(2)`（50 ms 超时）
+  + 原生 `read(2)`（每次 ≤64 字节），完全不占用 `$*IN` 的 `MVMOSHandle` 锁，停止信号最多一个 poll 周期（实测毫秒级）
+  即可唤醒返回空 `Buf`；私有队列 `@!q` 跨行保留已预读余字节（上游每行重进 raw，粘贴多行紧跟 Enter 后的字节不丢、
+  不打乱持久解析器字节流）。`InterruptCLIInput`（`ViCLIInput` 继承）跟踪 `start-parser` 返回的 Promise，并在
+  `leave-raw-mode` 里先 `stop-reader` + `self.set-done`、限时 `await Promise.anyof($p, Promise.in(2))` 等旧
+  parser 彻底退出，**然后才 `callsame()` 恢复 termios**。`make-cli` 在 POSIX 下为 emacs/vi/helix 注入该句柄，
+  Windows 不注入、保持 `$*IN` 与上游行为逐字节不变。
+- **驱动契约去掩盖**：`tools/session-driver.raku` 删除「5 s 后补发第二次 `\x04` 再等 10 s」分支，只发送一次
+  `\x04` 并 `await-exit($started, 5)`，保留 `'Ctrl-D 退出码 0'` 并新增 `'Ctrl-D 首次发送即退出（未补发）'`；
+  `docs/SESSION-DRIVER-CONTRACT.md` 同步更新。
+
+### 契约与不做边界
+
+- 契约演进：`t/34` 中 0.75.0 的「README/MANUAL 无 `config set theme` 示例」两条 `nok`（当时 `theme` 为 inert 键）
+  随 `theme` 真生效改为 `ok`（`t/34` 仍 66 条）；`t/05` 保留中性键 `probe-key` 专测纯 KV 持久化，注释更新为
+  「`theme` 自 1.46.0 起已是真生效键」。历史 ADR 与历史审计快照文档不改原文。
+- 协议仍 **v2**，不新增 RPC op；不新增 `.rakumod` 模块（108 个模块文件、`META6 provides` 条目不变，`t/52` 仍 109 条）；
+  `Session.rakumod` 未改行数（仍 2408 行）；`%CLR` 常量保留原值，历史 ADR（0001…0100）原文一字未改。
+- 按键热路径零新增 EVAL/内省/扫描 IO/RPC：模糊打分为纯内存字符串计算，色板为不可变 `Map` 引用切换，输入句柄只读 fd。
+- 不做模糊编辑距离/拼音/中文分词；`suggest-suffix` 灰字建议仍只接真前缀；不做自定义主题文件或 OSC 背景色查询自动选主题。
+
+### 验收
+
+- 新增 `t/141-fuzzy-tuning.t`（平铺断言、`done-testing`）：**35 条全绿**（`rc=0`）。
+- 新增 `t/142-theme-palette.t`：**102 条全绿**（`rc=0`）。
+- 新增 `t/143-tty-input-handle.t`（含跨轮预读余字节保留、空闲阻塞 read 停止唤醒、驱动单次 Ctrl-D 静态契约）：**22 条全绿**（`rc=0`）；`t/34` 契约演进后保持 **66 条全绿**。
+- 全量回归（35 基线 + `t/139` + `t/140` + 新增 `t/141`/`t/142`/`t/143`，共 **40 个 `.t` 文件**）：共 **2788 条断言全绿**（`0` 条 `not ok`、`rc` 均为 `0`、`fail_files=0`）；其中 35 基线文件合计 2450 条全绿。`t/52` **109 条全绿**；`t/51` 版本 / ADR 数守卫版本 `1.46.0`、ADR 共 **101** 份全部一致（**32 条全绿**）；`Session.rakumod` **2408 行**（未改，低于 2680 冻结线）。
+- `tools/session-driver.raku pty` 直接运行：`rc=0`、JSON `ok=true`（含新增 `'Ctrl-D 首次发送即退出（未补发）'` 在内的全部检查项通过，首次 Ctrl-D 退出耗时 847 ms）。
+- 收紧后单次 Ctrl-D 驱动的 `t/133-driver-pty.t` 循环压测：`taskset -c 0` 单核绑核 **10/10** 全过（单文件总耗时 11.0–11.5 s），默认多核 **10/10** 全过（9.2–9.5 s），合计 **20/20** 全过。
+- 真 PTY 端到端（Python `pty.openpty` 拉起 `bin/rakuish` 双进程，颜色开启、不设 `NO_COLOR`、`pyte` 终端模拟并按实时光标应答 DSR `\e[6n`，隔离 `HOME`）：
+  - **主题 18/18 全过**：默认启动 `b-cyan` 与 `%CLR` 一致、default `ls` 目录色为 `b-blue`、默认输入高亮 `green`；`config set theme bright` 后下一提示符立即变 bright `b-cyan`（`\e[1m\e[96m`）、输入高亮变 bright `green`（`\e[92m`）、引擎侧 `ls` 目录色变 bright `b-blue`（`\e[1m\e[94m`）、`Ctrl-G` 提示条当前参数段变 bright `yellow`（`\e[93m`）且配置落盘；`light`（256 色 `38;5;24m`）、`mono`（提示符无任何 SGR 颜色码）、未知主题回退 `default` 不崩；`light` 重启后未敲命令即自动应用持久化主题；`color off` 当格退回纯文本 `>`、`color on` 恢复彩色、再恢复 `default`，单次 Ctrl-D 退出码均为 `0`。
+  - **模糊交互 6/6 全过**（在最终 `@!q` 跨轮保留代码上单独干净复跑）：声明 `foo-bar`/`foobar-cfg` 后可调用（和为 3）；`fb`（零前缀命中）ShiftTab 菜单同时含 `foo-bar` 与 `foobar-cfg` 且 `foo-bar` 排在 `foobar-cfg` 之前（菜单首行的 `foo` 是 V-278 契约的最长公共前缀项，`Ctrl-N` 移至 `foo-bar` 项后高亮选中为 `foo-bar`）；裸标识符 `sbtr` ShiftTab 菜单含 `substr`；单次 Ctrl-D 退出码 `0`。
+  - **复杂交互后首次 Ctrl-D 矩阵 16/16 全过**：8 类前置状态（全新提示符、`1+1` 求值后、半行输入 Ctrl-U 清空、菜单开关后、续行 `if True {` Ctrl-C 取消后、签名提示条展开清空后、shell 短命令后、符号输入模式取消后）分别在普通多核与 `sched_setaffinity` 绑核 CPU 0 各跑一轮完整会话，全部只发一次 Ctrl-D 即退出码 `0`，退出耗时 **0.054–0.104 s**（实测最小 0.054s、最大 0.104s）。
+- 双补丁导出后做三路还原逐文件 SHA256 比对（`1.40.0` 基树 + full 补丁、`1.45.0` 基树 + 本次增量补丁、`1.40.0` 基树 + `1.43.0` full + `1.44.0`/`1.45.0`/`1.46.0` 增量链，三者与本提交 `git archive` 完全一致），并在无 `.precomp` 的干净 full 还原树上复跑 `t/51、t/52、t/95、t/34、t/138、t/139、t/140、t/141、t/142、t/143` 全绿。
+
 ## 1.45.0 — 2026-12-27
 
 ### 新增与改进（P2 边界打磨 B/C/D：当前参数高亮、多重载展示/循环与参数详情，ADR-0100 / V-451…V-454）

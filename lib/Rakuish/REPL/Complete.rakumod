@@ -25,22 +25,47 @@ our sub common-prefix(@cands --> Str) is export {
     $p
 }
 
-# 子序列匹配打分：$needle 的字符按序（大小写不敏感）都能在 $hay 里找到
-# 才算命中，返回「匹配跨度 + 缺口数」（越小越好）；不命中返回 Nil。
-# 不做编辑距离 / 拼音——本期只回答「能不能补」，不回答「补得准不准」。
+# 词边界判定（1.46.0 / ADR-0101）：串首、紧跟 `- _ : / .` 或空白、或驼峰大小写交界。
+my constant FUZZY-SEPS = set < - _ : / . >;
+my sub is-word-boundary(@h, Int $pos --> Bool) {
+    return True if $pos == 0;
+    my Str $prev = @h[$pos - 1];
+    return True if FUZZY-SEPS{$prev} || $prev eq ' ' || $prev eq "\t";
+    return True if $prev ~~ /^<[a..z]>$/ && @h[$pos] ~~ /^<[A..Z]>$/;
+    False
+}
+
+# 子序列匹配打分（1.46.0 / ADR-0101 / P3 调优）：$needle 的字符按序（大小写
+# 不敏感）都能在 $hay 里找到才算命中，返回**非负整数代价分**（越小越好）；
+# 不命中或空 needle 返回 Nil。
+# 仍然只用左→右贪心扫描定位（O(hay) 近线性、未命中早退，几千个 PATH 候选也不做
+# 重型 DP），但在贪心落点上把「补得准不准」编码进分值：
+#   · 每个字符基础代价 8；落在词首/分隔符后/驼峰边界减 4（词首奖励）；
+#   · 命中字符与原词大小写完全一致再减 1（大小写精确微奖励，最低仍 ≥ 3 非负）；
+#   · 相邻连续匹配不加缺口罚分（连续奖励）；有缺口则罚 `4 + 2*缺口长`；
+#   · 最后加起点偏移罚分 `3 * 首字符下标`（越靠前越像真正想要的词）。
+# 不做编辑距离 / 拼音；前缀命中仍由 fuzzy-words 优先走原排序。
 our sub subsequence-rank(Str $needle, Str $hay --> Any) is export {
     return Nil unless $needle.chars;
     my @h = $hay.comb;
     my Int $hi = 0;
     my Int $first = -1;
     my Int $prev = -1;
-    my Int $gaps = 0;
+    my Int $score = 0;
     for $needle.comb -> $ch {
         my Bool $found = False;
         while $hi < @h.elems {
-            if @h[$hi].lc eq $ch.lc {
+            my Str $hc = @h[$hi];
+            if $hc.lc eq $ch.lc {
                 $first = $hi if $first < 0;
-                $gaps += $hi - $prev - 1 if $prev >= 0;
+                my Int $cost = 8;
+                $cost -= 4 if is-word-boundary(@h, $hi);
+                $cost -= 1 if $hc eq $ch;
+                $score += $cost;
+                if $prev >= 0 {
+                    my Int $gap = $hi - $prev - 1;
+                    $score += 4 + 2 * $gap if $gap > 0;
+                }
                 $prev = $hi;
                 $hi++;
                 $found = True;
@@ -50,7 +75,7 @@ our sub subsequence-rank(Str $needle, Str $hay --> Any) is export {
         }
         return Nil unless $found;
     }
-    ($prev - $first + 1) + $gaps
+    $score + 3 * $first
 }
 
 # 前缀优先的模糊过滤：前缀命中（原行为，排序不变）优先；零前缀命中时

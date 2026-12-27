@@ -323,9 +323,10 @@ raku -Ilib bin/rakuish        # cwd = 仓库根；PTY 必须开（Windows 用 Co
   - `say` 输出原样打印（不占 `Out[n]`）；
   - 运行错误输出错误文本（同样回到提示符）；
   - 期望「首格成功」= 输出流中出现 `Out[1] = 2` 且随后出现带 `[1]` 的提示符。
-- 退出：在空提示符发 Ctrl-D (`\x04`)；行编辑器缓冲状态可能让**第一次 Ctrl-D 不生效**，
-  驱动应重发一次（`tools/session-driver.raku`：等 5 s 未退出则再发一次，再等 10 s），
-  仍未退出就 `kill`。不要用「提示符消失」判断退出，等进程退出码。
+- 退出：在空提示符发 Ctrl-D (`\x04`)。1.46.0（ADR-0101）起行编辑器在 POSIX 下改用
+  `poll` + 原生 `read` 的 TTY 输入句柄，并在离开 raw 前等 parser 线程退出，**首次 Ctrl-D**
+  即稳定生效：`tools/session-driver.raku` **只发一次**（5 s 内未退出判失败并 `kill`，
+  不再重发第二次）。不要用「提示符消失」判断退出，等进程退出码。
 
 ### 3.4 最小驱动序列
 
@@ -515,7 +516,8 @@ raku -Ilib tools/session-driver.raku backend
 
 1. **PTY Enter 是 `\r`**；`\n` 只回显不提交。
 2. **PTY 输出必须剥 ANSI**（即使 `color off`）；剥完 prompt 可能是 `>` 结尾也可能是 `> ` 结尾。
-3. **PTY Ctrl-D 可能要发两次**；用进程退出码判退出，不用提示符消失。
+3. **PTY Ctrl-D 只发一次**（1.46.0 起产品侧已根治首次不退出，驱动不再二次补发）；
+   用进程退出码判退出，不用提示符消失。
 4. **PTY 乐观 prompt**：提示符先于引擎就绪出现；首格超时给足 25 s。
 5. **notebook `shutdown` 后要关 stdin 进程才退**（读线程阻塞）；响应帧会先到。
 6. **notebook `prompt()` 不答会永久阻塞**；看到 `event:input_request` 必须回 `op:input_reply`。

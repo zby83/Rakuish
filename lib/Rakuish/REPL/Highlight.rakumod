@@ -30,16 +30,9 @@ use Rakuish::REPL::Chrome;
 # closing-at-end（按源码缓存）。need 不导入，避免与下面的 set-continuation 重名。
 need Rakuish::REPL::Continuation;
 
-my constant S-RESET   = %CLR<reset>;
-my constant S-STRING  = %CLR<green>;
-my constant S-COMMENT = %CLR<gray>;
-my constant S-NUMBER  = %CLR<yellow>;
-my constant S-VAR     = %CLR<cyan>;
-my constant S-KEYWORD = %CLR{'b-blue'};
-my constant S-ERROR   = %CLR<red>;
-# 函数 / 类型（1.41.0 / ADR-0096）：来自引擎符号快照的只读副本，按名字查表。
-my constant S-FUNC    = %CLR{'b-cyan'};
-my constant S-TYPE    = %CLR{'b-green'};
+# 颜色角色（1.46.0 / ADR-0101）：运行时读 Chrome 当前主题色板（不再用编译期常量，
+# 否则运行期切换 theme 后高亮仍停留在默认色）。default 主题色板就是 %CLR，
+# 因此未设置 theme 时输出与旧版逐字节一致；strip-ansi 不变式不受色板影响。
 
 # ── 定界符 / 正则 / heredoc 的记号表（1.1.0）──────────────────────────
 # 成对定界符：q[...] / rx{...} 这类。`<` 不在表里——它在 Raku 里同样可以配对，
@@ -79,7 +72,7 @@ my constant VAR-CHARS = set <
 
 my sub seg(Str $s, Str $code --> Str) {
     return $s unless $s.chars && $code.chars;
-    $code ~ $s ~ S-RESET;
+    $code ~ $s ~ active-clr()<reset>;
 }
 
 # ── 跨行扫描的公共小工具（1.1.0）─────────────────────────────────────
@@ -375,6 +368,7 @@ our sub highlight-line(
     return $text unless $color;
     return $text unless $text.chars;
     refresh-cont();
+    my $pal = active-clr();
 
     my @c = $text.comb;
     my Int $n = @c.elems;
@@ -397,13 +391,13 @@ our sub highlight-line(
         for $start ..^ $start + $s.chars -> $k {
             if @cover[$k] { $hit = True; last }
         }
-        $hit ?? seg($s, S-ERROR) !! ($code.chars ?? seg($s, $code) !! $s)
+        $hit ?? seg($s, $pal<red>) !! ($code.chars ?? seg($s, $code) !! $s)
     }
 
     # 跨行 heredoc：整行都在体里（终止行同样按字符串色，提交后
     # set-continuation 会据实清掉状态）。
     if $cont-heredoc ne '' {
-        return seg-at(@c.join, S-STRING, 0);
+        return seg-at(@c.join, $pal<green>, 0);
     }
 
     # 跨行续行：本行开头还在上一行未闭合的引号 / 正则里。染到闭合记号（含），
@@ -430,7 +424,7 @@ our sub highlight-line(
             $j++;
         }
         # 未闭合（$j >= n）就染到行尾；闭合了就只染到记号为止。
-        @out.push(seg-at(@c[0 ..^ $j].join, S-STRING, 0));
+        @out.push(seg-at(@c[0 ..^ $j].join, $pal<green>, 0));
         $i = $j;
     }
 
@@ -439,7 +433,7 @@ our sub highlight-line(
 
         # ── 注释：吞到行尾 ──
         if $ch eq '#' {
-            @out.push(seg-at(@c[$i ..^ $n].join, S-COMMENT, $i));
+            @out.push(seg-at(@c[$i ..^ $n].join, $pal<gray>, $i));
             last;
         }
 
@@ -454,7 +448,7 @@ our sub highlight-line(
                 $j++;
             }
             $j = $n if $j > $n;
-            @out.push(seg-at(@c[$i ..^ $j].join, S-STRING, $i));
+            @out.push(seg-at(@c[$i ..^ $j].join, $pal<green>, $i));
             $i = $j;
             next;
         }
@@ -463,7 +457,7 @@ our sub highlight-line(
         # 未闭合就染到行尾（与字符串同一策略）；闭合则整段按字符串色。
         if my %re = regex-at(@c, $i, $n) {
             my Int $end = %re<unclosed> ?? $n !! (%re<next> // $n);
-            @out.push(seg-at(@c[$i ..^ $end].join, S-STRING, $i));
+            @out.push(seg-at(@c[$i ..^ $end].join, $pal<green>, $i));
             $i = $end;
             next;
         }
@@ -474,7 +468,7 @@ our sub highlight-line(
             $j++ while $j < $n && @c[$j] ~~ /^<[0..9._eE]>$/;
             # 末尾的点不算数字的一部分（`1.` 是方法调用起点，Raku 里 1.abs）
             $j-- while $j > $i + 1 && @c[$j - 1] eq '.';
-            @out.push(seg-at(@c[$i ..^ $j].join, S-NUMBER, $i));
+            @out.push(seg-at(@c[$i ..^ $j].join, $pal<yellow>, $i));
             $i = $j;
             next;
         }
@@ -484,12 +478,12 @@ our sub highlight-line(
             my Int $j = $i + 1;
             $j++ while $j < $n && VAR-CHARS{@c[$j]};
             if $j > $i + 1 {
-                @out.push(seg-at(@c[$i ..^ $j].join, S-VAR, $i));
+                @out.push(seg-at(@c[$i ..^ $j].join, $pal<cyan>, $i));
                 $i = $j;
                 next;
             }
             # 单独的 `$`（如 `$(...)` 的 sigil）原样输出
-            @out.push(@cover[$i] ?? seg($ch, S-ERROR) !! $ch);
+            @out.push(@cover[$i] ?? seg($ch, $pal<red>) !! $ch);
             $i++;
             next;
         }
@@ -501,13 +495,13 @@ our sub highlight-line(
             my Str $w = @c[$i ..^ $j].join;
             my Str $wc = '';
             if KEYWORDS{$w} {
-                $wc = S-KEYWORD;
+                $wc = $pal{'b-blue'};
             }
             elsif ($sym-kinds{$w} // '') eq 'sub' {
-                $wc = S-FUNC;
+                $wc = $pal{'b-cyan'};
             }
             elsif ($sym-kinds{$w} // '') eq 'type' {
-                $wc = S-TYPE;
+                $wc = $pal{'b-green'};
             }
             @out.push(seg-at($w, $wc, $i));
             $i = $j;
@@ -515,7 +509,7 @@ our sub highlight-line(
         }
 
         # ── 其余：逐字符原样输出（含空白、操作符、括号） ──
-        @out.push(@cover[$i] ?? seg($ch, S-ERROR) !! $ch);
+        @out.push(@cover[$i] ?? seg($ch, $pal<red>) !! $ch);
         $i++;
     }
 
@@ -626,6 +620,7 @@ my sub pod-words(Str $line --> List) {
 our sub highlight-source(Str $src, Bool :$pod = False --> Str) is export {
     return '' unless $src.chars;
     refresh-cont();
+    my $pal = active-clr();
     my Str $state   = '';
     my Str $heredoc = '';
     my Bool $in-pod  = $pod;
@@ -642,7 +637,7 @@ our sub highlight-source(Str $src, Bool :$pod = False --> Str) is export {
 
         my Str $painted;
         if $heredoc ne '' {
-            $painted = seg($line, S-STRING);
+            $painted = seg($line, $pal<green>);
             $heredoc = '' if $line.trim eq $heredoc;
         }
         elsif $in-code {
@@ -650,7 +645,7 @@ our sub highlight-source(Str $src, Bool :$pod = False --> Str) is export {
             my Str $kind = '';
             if $line ~~ /^ '=' (\w+) \s* (\w*)/ { $dir = $0.Str; $kind = $1.Str }
             if $dir eq 'end' && ($kind eq 'code' || $kind eq 'input' || $kind eq 'output' || $kind eq 'data') {
-                $painted = seg($line, S-KEYWORD);
+                $painted = seg($line, $pal{'b-blue'});
                 $in-code = False;
             }
             else {
@@ -665,7 +660,7 @@ our sub highlight-source(Str $src, Bool :$pod = False --> Str) is export {
                 my Str $dir = '';
                 my Str $kind = '';
                 if $line ~~ /^ '=' (\w+) \s* (\w*)/ { $dir = $0.Str; $kind = $1.Str }
-                $painted = seg($line, S-KEYWORD);
+                $painted = seg($line, $pal{'b-blue'});
                 $in-pod = False if $dir eq 'end' && $kind eq 'pod';
                 $in-code = True
                     if $dir eq 'begin'
@@ -680,15 +675,15 @@ our sub highlight-source(Str $src, Bool :$pod = False --> Str) is export {
             my Str $kind = '';
             if $line ~~ /^ '=' (\w+) \s* (\w*)/ { $dir = $0.Str; $kind = $1.Str }
             if $dir eq 'begin' && $kind eq 'pod' {
-                $painted = seg($line, S-KEYWORD);
+                $painted = seg($line, $pal{'b-blue'});
                 $in-pod = True;
             }
             elsif $dir eq 'begin' && ($kind eq 'code' || $kind eq 'input' || $kind eq 'output' || $kind eq 'table' || $kind eq 'data') {
-                $painted = seg($line, S-KEYWORD);
+                $painted = seg($line, $pal{'b-blue'});
                 $in-code = True;
             }
             elsif $pod && $line.starts-with('=') {
-                $painted = seg($line, S-KEYWORD);
+                $painted = seg($line, $pal{'b-blue'});
             }
             else {
                 $painted = paint-code($line, $state);

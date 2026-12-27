@@ -49,9 +49,11 @@ nok $s.key-bindings{'Ctrl-X Ctrl-E'}:exists, '按键表无 Ctrl-X Ctrl-E';
 nok $s.handle-key('Ctrl-X Ctrl-E').ok, '未绑定按键返回失败 Result';
 nok 'bin/rakuish'.IO.slurp.contains('Ctrl-X Ctrl-E'), '入口 help 不再宣称外部编辑器';
 
-# ── P0 A2：theme 这个 inert 键不再出现在文档示例里 ──────────────────
-nok 'README.md'.IO.slurp.contains('config set theme'), 'README 无 theme 示例';
-nok 'docs/MANUAL.md'.IO.slurp.contains('config set theme'), 'MANUAL 无 theme 示例';
+# ── 1.46.0 / ADR-0101（V-457）：theme 已真生效，演进 0.75.0「inert 键禁示例」守卫 ──
+# 0.75.0 时 theme 无人读取故禁示例；1.46.0 起四套主题色板真接入 Chrome/Highlight/
+# Render/Keymap 与 Eval::Server，文档应给出示例，同时保留 config 生效边界说明。
+ok 'README.md'.IO.slurp.contains('config set theme'), 'README 给出真生效的 theme 示例';
+ok 'docs/MANUAL.md'.IO.slurp.contains('config set theme'), 'MANUAL 给出真生效的 theme 示例';
 ok 'docs/MANUAL.md'.IO.slurp.contains('只有入口真正读取的键才生效'),
     'MANUAL 明确写出 config 的生效边界';
 

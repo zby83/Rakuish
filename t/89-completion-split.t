@@ -168,7 +168,7 @@ ok $s.completions('$*OU', 4).List.grep(* eq '$*OUT').elems,
 ok $s.completions('$*', 2).List.grep(* eq '$*CWD').elems,
    '`$*` 列出动态变量';
 
-# 裸标识符：模糊回退只作用于用户自己的名字
+# 裸标识符：模糊回退作用于用户名字与过滤 Shell 同名后的内置名（1.46.0 起扩范围）
 ok $s.completions('alce', 4).List.grep(* eq 'alice').elems,
    '裸标识符支持子序列（alce → alice）';
 
