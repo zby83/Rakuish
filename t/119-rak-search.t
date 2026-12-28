@@ -619,7 +619,10 @@ nok is-binary($base.add('docs/guide.md')), '文本文件不是二进制';
     ok $be.defined, 'backend-for(rak) 返回后端对象';
 
     if !$be.available {
-        skip-rest 'rak 模块未安装（可选依赖），跳过 rak 后端用例';
+        # done-testing 下没有 plan，skip-rest 会直接抛
+        # 「A plan is required in order to use skip-rest」；
+        # 改成跳过 else 分支的 30 条断言。
+        skip 'rak 模块未安装（可选依赖），跳过 rak 后端用例', 30;
     }
     else {
         ok $be.does(Rakuish::Search::Backend), 'Rak 实现 Backend role';

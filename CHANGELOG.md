@@ -25,6 +25,22 @@
 - 回归：`t/05`（165 条）、`t/82`（88 条）、`t/51` 版本/ADR 守卫全绿；`t/52` 不变（109 条）。
 - 版本/文档守卫：`t/51-meta-provides.t` 全绿（版本 `1.48.0`、ADR 共 **103** 份一致）。
 
+## 1.47.1 — 2026-12-28
+
+### 修复
+
+- **无 `Rak` 可选依赖的机器上 `t/119-rak-search.t` 必崩，导致安装测试阶段失败**：
+  `done-testing` 场景没有 `plan`，`skip-rest` 在 Rakudo 2026.12 直接抛
+  「A plan is required in order to use skip-rest」，把本应跳过的 rak 后端用例变成安装阻塞
+  （WSL 未装可选依赖 `Rak` 时，安装测试阶段唯一剩余失败即此文件，
+  表现为 `raku -Ilib t/119-rak-search.t` 在末尾报错并非零退出）。
+  改为 `skip 'rak 模块未安装（可选依赖），跳过 rak 后端用例', 30`，跳过 else 分支的 30 条断言；
+  装有 `Rak` 的机器行为不变。验证：无 `Rak` 环境下 `t/119-rak-search.t` 234 条全过（含 30 条 SKIP）。
+
+### 版本
+
+- 补丁版本号升至 `1.47.1`（META6 / CLI / Entry / Notebook / MCP / bin / README / MANUAL / SPEC / HANDOFF / ADR-INDEX 同步）。
+
 ## 1.47.0 — 2026-12-28
 
 ### 修复（Windows `.bat`/`.cmd` spawn 兜底，ADR-0102 / V-459）
