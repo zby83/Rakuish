@@ -1,5 +1,19 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.49.2 — 2026-12-28
+
+### 工程（发布包净化）
+
+- 外部工具掉在仓库根的运行残留（`NvContainerRecovery.log` / `erl_crash.dump`
+  （4.5 MB）/ `jaccessinspector.log` / `jaccesswalker.log` / `pod2htmd.tmp`）
+  此前被 `raku-pm publish` 的按目录扫描打进 sdist —— dist 不读 `.gitignore`，
+  而 `.distignore` 没列它们。已在 `.distignore` 显式排除，发布包不再携带。
+
+### 版本
+
+- 版本号升至 `1.49.2`（META6 / CLI / Entry / Notebook / MCP / bin / README /
+  MANUAL / SPEC / HANDOFF / ADR-INDEX 同步）。
+
 ## 1.49.1 — 2026-12-28
 
 ### 修复（Windows REPL 静默自退出加固）

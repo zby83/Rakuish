@@ -25,3 +25,11 @@ datum-runs/
 # 构建 / 打包残留（.gitignore 1.32.0 有同名条目，dist 侧也要列）
 inc/
 MANIFEST
+
+# 外部工具掉在仓库根的运行残留（.gitignore 已忽略，但 dist 按目录扫描、不读
+# .gitignore —— 不列出就会进发布包。erl_crash.dump 实测 4.5 MB）
+NvContainerRecovery.log
+erl_crash.dump
+jaccessinspector.log
+jaccesswalker.log
+pod2htmd.tmp
