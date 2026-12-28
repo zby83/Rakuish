@@ -1,6 +1,6 @@
 # Rakuish 交接文档
 
-- **版本**：`1.46.0`（API v3）
+- **版本**：`1.47.0`（API v3）
 - **日期**：2026-12-22
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → ~~ADR-0002（Agent 服务，**已撤销**）~~ → [`docs/ADR-0019-local-full-privilege-shell.md`](docs/ADR-0019-local-full-privilege-shell.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
@@ -106,6 +106,16 @@
 > `Session.rakumod` 仍 2408 行。守卫 `t/141`（35 条）、`t/142`（102 条）、`t/143`（22 条）；
 > 40 文件全量 **2788** 条全绿；`t/133` 单次 Ctrl-D 驱动 `taskset -c 0` **10/10** + 多核 **10/10** 通过；
 > 真 PTY 主题 **18/18**、模糊 **6/6**、8 场景双模式 Ctrl-D **16/16**（退出 0.054–0.104s）全过。
+>
+> **1.47.0（ADR-0102）Windows `.bat`/`.cmd` spawn 兜底（V-459）**：现场 `!! raku-pm` 报
+> `Failed to spawn process raku-pm: no such file or directory (error code -4058)`（并因 TTY 直通的
+> 异步 spawn 失败冒 `Unhandled exception in code scheduled on thread 4` 带走引擎）——根因是
+> CreateProcess 只执行 `.exe`，而 zef 工具在 Windows 上只有 `.bat` 包装 + 无扩展名脚本。
+> `Sys::Proc` 层新增 `win-bat-fallback-argv`（裸名按 `$*CWD → PATH` 找：有 `.exe` 不改写，只有
+> `.bat/.cmd` 才改写为 `cmd.exe /d /c <^转义一整行>`；`PATH` 走大小写不敏感的 `win-env-path`；
+> 含 `"`/CR/LF/NUL 参数拒绝改写），接入 `spawn()`（管道自动覆盖）与 `tty-exec()` 的 Windows
+> `Proc::Async` 分支，`Result.value<win-cmd-fallback>` 如实标记；与 ADR-0049 的 cmd 内建重写互补。
+> 裸名 `! raku-pm` / `!! raku-pm` 直接可用；不新增模块、协议仍 v2。新增 `t/144`（Windows 20 条全绿）。
 
 ---
 
@@ -133,7 +143,7 @@ raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # Linux / WSL 全套（首选入口）
 bash tools/ci.sh             # 平台无关 CI 入口 → tmp/ci-report.txt
 zef install . --force-install
-rakuish --version            # 1.46.0
+rakuish --version            # 1.47.0
 git tag --list 'v*'          # v0.80.0 … v0.163.0 / v1.3.0 / … / v1.22.0 / v1.23.0 / v1.23.1 / v1.23.2 / v1.23.3 / v1.23.4 / v1.23.5 / v1.24.0 / v1.24.1 / v1.24.2 / v1.24.3 / v1.24.4 / v1.24.5 / v1.24.6 / v1.24.7 / v1.24.8 / v1.24.9 / v1.24.10 / v1.25.0 / v1.25.1 / v1.25.2 / v1.25.3 / v1.25.4 / v1.25.5 / v1.25.6 / v1.25.7 / v1.25.8 / v1.25.9 / v1.25.10 / v1.25.11 / v1.25.12 / v1.26.0 / … / v1.31.0 / v1.31.1 / v1.31.2 / v1.31.3 / v1.35.1 / v1.37.1 / v1.38.1
 ```
 

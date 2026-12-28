@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.46.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.47.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关。默认仍无 daemon；
 > 1.37.0 的显式 `backend` 常驻模式（`--backend` / `RAKUISH_BACKEND=1` / `rakuish backend serve`）
@@ -6338,3 +6338,38 @@ $!stop = 0`、私有队列 `@!q`。`t`/`opened`/`get` 委托 `$!inner`，`native
 `await-exit($started, 5)`，禁止保留 `await-exit($started, 10)` 补发分支；驱动检查项含 `'Ctrl-D 退出码 0'`
 与 `'Ctrl-D 首次发送即退出（未补发）'`。验收 `t/143-tty-input-handle.t`（单元/静态）与
 `t/133-driver-pty.t`（真 PTY）。
+
+## 3.142 Windows `.bat`/`.cmd` spawn 兜底（V-459 / 1.47.0 / ADR-0102）
+
+**V-459（Win32 脚本包装 `.bat`/`.cmd` 自动改写 `cmd.exe /d /c`）**：
+
+① 问题：CreateProcess 只执行 `.exe`（裸名只补 `.exe`；显式 `.bat`/`.cmd` 路径会
+`ERROR_BAD_EXE_FORMAT`）。zef 装的工具在 Windows 上只有 `.bat` 包装 + 无扩展名脚本
+（`raku-pm` / `zef` / `rakuish` …），Raku 的 `Proc::Async` / `Proc` 直接 spawn 报
+`Failed to spawn process <name>: no such file or directory (error code -4058)`；
+`!! raku-pm`（TTY 直通）还会在异步调度线程冒 `Unhandled exception in code scheduled on thread 4`
+并导致引擎退出重启。ADR-0049 的 `win-cmd-builtin-argv` 只管 PATH 上什么文件都没有的
+cmd 内建（`echo` / `dir` / `type` …），且只在引擎侧 `!` 非 TTY 分发层生效。
+
+② 在 `Sys::Proc` 层新增私有 `win-bat-fallback-argv(Str $exe, @args --> List)`：
+非 Windows 返回空 List。Windows 上——显式路径（含 `/` 或 `\`）：文件存在且扩展名
+∈ `{bat, cmd}` 才改写；裸命令名：按 CreateProcess 目录顺序（`$*CWD` → `PATH` 逐项）
+查找，任一目录存在 `<name>.exe` 则**不改写**（CreateProcess 优先跑它），否则
+`<name>.bat` / `<name>.cmd`（或裸名本身带该扩展名）存在才改写，都没有返回空 List
+照旧让 spawn 报 `-4058`。`PATH` 读取必须大小写不敏感（`win-env-path()`：遍历
+`%*ENV.keys` 取 `lc eq 'path'`；Windows 注册表键是 `Path`，`%*ENV<PATH>` 为 Nil）。
+转义与 ADR-0049 的 `Shell::cmd-line-escape` 同口径：元字符 `& | < > ^ ( ) %` 逐个前置
+`^`，参数含 `"` / `\r` / `\n` / NUL 时**拒绝改写**（退回原样 spawn 失败，不静默改变
+语义）；行尾 `\` 补空格。返回 `('cmd.exe', '/d', '/c', <整行>)`。
+
+③ 接入：`Sys::Proc.spawn()` 在 `Proc::Async.new` 之前改写实际 spawn 的 `$real-exe` /
+`@real-argv`，`Handle` 仍记录**原始** `exe`/`argv` 并新增 `win-cmd-fallback` 字段，
+`Handle.wait` 把它写进 `Result.value<win-cmd-fallback>`（空串 = 未改写）；
+`Sys::Proc.tty-exec()` 的 Windows `Proc::Async` 分支同款改写并写同名 value 字段；
+`spawn-pipeline()` 逐段调 `self.spawn` 自动覆盖。不引入 shell 语义（argv-only 契约
+不变）；不解析无扩展名脚本文件；不改 `:env(...)` 自定义 PATH；`lib/` `.rakumod`
+文件数与 `META6.json provides` 条目不变。
+
+④ 验收：`t/144-win-bat-spawn.t`（Windows 20 条全绿，POSIX 整段 skip 20 条）：
+裸名 `.bat` / `.cmd`、显式 `.bat` 路径、有同名 `.exe` 不改写、真不存在仍 `ok=False
+code=127` 无兜底标记、含引号参数拒绝改写、`&` 元字符字面传递、`Sys.exec` 端到端。

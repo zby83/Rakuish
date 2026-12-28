@@ -1,5 +1,39 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.47.0 — 2026-12-28
+
+### 修复（Windows `.bat`/`.cmd` spawn 兜底，ADR-0102 / V-459）
+
+- **现场问题**：Windows 上 `! raku-pm` / `!! raku-pm` 报
+  `Failed to spawn process raku-pm: no such file or directory (error code -4058)`；
+  `!!`（TTY 直通）时 spawn 失败还在异步调度线程冒
+  `Unhandled exception in code scheduled on thread 4` 并导致引擎退出重启（快照恢复）。
+  根因：CreateProcess 只执行 `.exe`（裸名只补 `.exe`；显式 `.bat`/`.cmd` 路径 `ERROR_BAD_EXE_FORMAT`），
+  而 zef 装的工具在 Windows 上只有 `.bat` 包装 + 无扩展名脚本（`raku-pm` / `zef` / `rakuish` …）。
+- **修复**：`Sys::Proc` 层新增 `win-bat-fallback-argv(Str $exe, @args --> List)` —— 显式路径存在且
+  扩展名 ∈ `{bat, cmd}` 才改写；裸名按 CreateProcess 目录顺序（`$*CWD` → `PATH` 逐项）找，
+  任一目录有 `<name>.exe` 则**不改写**，只有 `<name>.bat`/`<name>.cmd` 才改写为
+  `cmd.exe /d /c <^转义一整行>`；都没有返回空 List 照旧让 spawn 报 `-4058`。
+  `PATH` 读取大小写不敏感（`win-env-path`：`Path` vs `PATH`，同 `Sys::rakumod` 的 `env-var` 坑）；
+  元字符 `& | < > ^ ( ) %` 逐个 `^` 转义（与 ADR-0049 的 `Shell::cmd-line-escape` 同口径），
+  参数含 `"` / CR / LF / NUL 时拒绝改写（不静默改变语义），行尾 `\` 补空格。
+  接入 `Sys::Proc.spawn()`（`spawn-pipeline` 逐段经 `spawn` 自动覆盖）与
+  `Sys::Proc.tty-exec()` 的 Windows `Proc::Async` 分支；Handle 仍记录原始 `exe`/`argv`，
+  `Result.value<win-cmd-fallback>` 如实标记（空串 = 未改写）。与 ADR-0049 的 cmd 内建重写互补：
+  那里管 PATH 上什么文件都没有的内建（`echo`/`dir`/`type` …），这里管只有 `.bat`/`.cmd` 的脚本包装。
+- **边界**：不引入 shell 语义（argv-only 契约不变）；不解析无扩展名脚本文件；
+  不改 `:env(...)` 自定义 PATH；不新增模块（`lib/` `.rakumod` 仍 108 个、`META6 provides` 不变）、协议仍 v2。
+
+### 验收
+
+- 新增 `t/144-win-bat-spawn.t`（平铺断言、`done-testing`）：Windows **20 条全绿**（裸名 `.bat`/`.cmd`、
+  显式 `.bat` 路径、有同名 `.exe` 优先不改写、真不存在仍 `ok=False code=127`、含引号参数拒绝改写、
+  `&` 元字符字面传递、`Sys.exec` 端到端）；POSIX 整段 skip 20 条。
+- 端到端（Windows 本机）：`echo '! myprog hi there' | raku -Ilib bin/rakuish` → `E2E-BAT-OK hi there`；
+  `echo '! raku-pm help' | raku -Ilib bin/rakuish` → raku-pm 帮助（不再 `-4058`）。
+- 版本/文档守卫：`t/51-meta-provides.t` 全绿（版本 `1.47.0`、ADR 共 **102** 份一致）；
+  `t/52` 不变（109 条）。
+
 ## 1.46.0 — 2026-12-27
 
 ### 新增与改进（P3 三件套：模糊补全调优、主题色板、首次 Ctrl-D 根因修复，ADR-0101 / V-455…V-458）

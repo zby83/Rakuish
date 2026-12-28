@@ -60,6 +60,85 @@ sub strip-terminal-controls(Str $s --> Str) {
     $t.subst(:g, "\r", "\n");
 }
 
+# ── Windows .bat/.cmd spawn 兜底（ADR-0102）──────────────────────────
+# CreateProcess 只认 .exe：zef 安装的工具（raku-pm / zef / rakuish …）在
+# Windows 上只有 .bat 包装（.bat 脚本必须由 cmd.exe 解释执行），直接 spawn
+# 报 ENOENT（-4058）。与 Shell 层 ADR-0049 的 cmd 内建重写互补：
+#   内建重写  —— PATH 上**什么文件都没有**的内建（echo / dir / type …）；
+#   本兜底    —— PATH 上**只有 .bat/.cmd、没有 .exe** 的脚本包装。
+# 只改 argv、不引入 shell 语义：meta 字符逐个 `^` 转义后拼成一行传给
+# `cmd.exe /d /c`（与 Shell::cmd-line-escape 同口径，`|` `>` `&` 仍是
+# 字面参数；`%VAR%` 不展开）。找不到可改写目标时返回空 List，照旧让
+# spawn 报启动失败 —— 绝不静默改变语义。
+my constant WIN-CMD-META = ('&', '|', '<', '>', '^', '(', ')', '%').Set;
+my constant WIN-BAT-EXTS = <bat cmd>;
+
+sub win-cmd-escape(Str $s --> Str) {
+    $s.comb.map({ WIN-CMD-META{$_} ?? '^' ~ $_ !! ~$_ }).join;
+}
+
+# Windows 的环境变量名大小写不敏感，但 Rakudo 的 %*ENV 是普通 Hash：
+# 注册表里是 `Path`，`%*ENV<PATH>` 会拿 Nil（Sys.rakumod 的 env-var 注释
+# 记过同一坑）。这里读 PATH 一律走大小写不敏感查找。
+sub win-env-path(--> Str) {
+    for %*ENV.keys -> $k {
+        next unless $k.lc eq 'path';
+        my $x = %*ENV{$k};
+        return $x.Str if $x.defined;
+    }
+    '';
+}
+
+# 返回完整 argv（`cmd.exe /d /c <line>`）；不适用时返回空 List。
+sub win-bat-fallback-argv(Str $exe, @args --> List) {
+    return () unless $*DISTRO.is-win;
+    my Bool $has-sep = $exe.contains('/') || $exe.contains('\\');
+    my IO::Path $target;
+    if $has-sep {
+        # 显式路径：只改写「确定存在」的 .bat/.cmd；其它照旧让 spawn 报错。
+        my IO::Path $p = $exe.IO;
+        return () unless $p.e;
+        return () unless $p.extension.lc (elem) WIN-BAT-EXTS;
+        $target = $p;
+    }
+    else {
+        # 裸命令名：按 CreateProcess 的目录顺序（当前目录 → PATH 逐项）找
+        # 同名 .exe 与 .bat/.cmd。找到 .exe 就返回空（CreateProcess 能跑，
+        # 轮不到 cmd）；只有 .bat/.cmd 才改写。
+        my Bool $found-exe = False;
+        my IO::Path $found-bat;
+        my @dirs = $*CWD,
+                   |win-env-path().split(';').map({
+                       $_.chars ?? .IO !! Nil
+                   }).grep(*.defined);
+        for @dirs -> $d {
+            my IO::Path $ex = $d.add($exe);
+            if !$found-bat.defined && $ex.f && $ex.extension.lc (elem) WIN-BAT-EXTS {
+                $found-bat = $ex;
+            }
+            if !$found-exe && $d.add($exe ~ '.exe').f {
+                $found-exe = True;
+            }
+            if !$found-bat.defined {
+                my IO::Path $b = $d.add($exe ~ '.bat');
+                $found-bat = $b if $b.f;
+                $b = $d.add($exe ~ '.cmd');
+                $found-bat = $b if $b.f;
+            }
+        }
+        return () if $found-exe || !$found-bat.defined;
+        $target = $found-bat;
+    }
+    # 引号 / 换行 / NUL 没有可靠的 cmd 转义口径：宁可按原样让 spawn 报错，
+    # 也不静默改变语义（与 ADR-0049 同一原则）。
+    my Str @a = @args.map(*.Str);
+    return () if @a.first({ $_.contains('"') || $_.contains(/<[\r\n\x[0]]>/) });
+    my Str $line = ($target.Str, |@a).map({ win-cmd-escape($_) }).join(' ');
+    # token 以反斜杠结尾时 cmd 会把收尾引号吃掉（`C:\` 实测），补空格兜底。
+    $line ~= ' ' if $line.ends-with('\\');
+    ('cmd.exe', '/d', '/c', $line).List;
+}
+
 # 按 UTF-8 字节上限截断，但不切坏多字节字符。
 # 先编码一次到字节串，再在字节层把切点回退到字符边界 —— 旧实现二分时
 # 对每个候选前缀都重新 encode，1 MiB 输出要做 ~20 次整段编码。
@@ -91,6 +170,9 @@ class Handle is export {
     has Str  $.op    = 'exec';
     has Str  $.exe   = '';
     has      $.argv = ();
+    # ADR-0102：Windows .bat/.cmd 被改写为 `cmd.exe /d /c` 时的标记
+    # （空串 = 未改写），wait() 把它如实写进 value 供调用方区分。
+    has Str  $.win-cmd-fallback = '';
     has Bool $.cancelled is rw = False;
     has Bool $.timed-out is rw = False;
     # 0.93 / ADR-0028：`in-chunks` 喂 stdin 时的两种收尾。
@@ -251,6 +333,7 @@ class Handle is export {
         # 是正常的（`head -1`），生成器自己抛则是真问题，别混成同一个信号。
         %info<in-early>   = True if $!in-early;
         %info<feed-error> = $!feed-error if $!feed-error.chars;
+        %info<win-cmd-fallback> = $!win-cmd-fallback if $!win-cmd-fallback.chars;
 
         Result.new(:$ok, :$code, :$out, :$err, :value(%info),
                    :op($!op), :elapsed(now - $!started))
@@ -317,9 +400,24 @@ method spawn(Str $exe, *@args,
     my %child-env = %env.elems ?? %env.Hash !! %*ENV.Hash;
     my Bool $has-in = $in.defined || &chunks.defined;
 
+    # ADR-0102：Windows .bat/.cmd 兜底 —— 找到 PATH 里的同名 .bat/.cmd 时
+    # 改写为 `cmd.exe /d /c`，否则 CreateProcess 报 ENOENT（-4058）。
+    # 改写只影响实际 spawn 的 argv；Handle 仍记原始 exe/argv，标记进 value。
+    my Str $real-exe  = $exe;
+    my @real-argv     = @args.List;
+    my Str $fb-target = '';
+    if $*DISTRO.is-win {
+        my @fb = win-bat-fallback-argv($exe, @args);
+        if @fb.elems {
+            $real-exe  = @fb.shift;
+            @real-argv = @fb.List;
+            $fb-target = 'cmd.exe /d /c';
+        }
+    }
+
     my $proc = $has-in
-        ?? Proc::Async.new($exe, |@args, :w)
-        !! Proc::Async.new($exe, |@args);
+        ?? Proc::Async.new($real-exe, |@real-argv, :w)
+        !! Proc::Async.new($real-exe, |@real-argv);
 
     my $out-ch = $proc.stdout.Channel;
     my $err-ch = $proc.stderr.Channel;
@@ -345,6 +443,7 @@ method spawn(Str $exe, *@args,
         :timeout-ms($timeout-ms // $!default-timeout-ms),
         :max-bytes($max-bytes // $!max-bytes),
         :$op, :$exe, :argv(@args),
+        :win-cmd-fallback($fb-target),
     );
 
     # stdin 写入不能阻塞 spawn：子进程不读 stdin 时，await write 会永久卡住，
@@ -699,6 +798,7 @@ method tty-exec(Str $exe, *@args,
     my Str $run-err = '';
     my Int $code = 127;
     my Int $sig  = 0;
+    my Str $fb-target = '';   # ADR-0102：.bat/.cmd 改写标记（空 = 未改写）
 
     # LEAVE 是块级 phaser：非 TTY 守卫在方法开头抛异常时同样会触发，此时
     # 各状态还是类型对象。所有恢复动作都用 .defined / 布尔短路兜住，绝不
@@ -801,7 +901,19 @@ method tty-exec(Str $exe, *@args,
 
     # ── 老路径：Proc::Async（Windows / 降级）────────────────────────
     if !$spawned {
-        my $proc = Proc::Async.new($exe, |@args);
+        # ADR-0102：Windows .bat/.cmd 兜底（与 spawn 同款）。TTY 直通把
+        # 终端借给 cmd.exe 解释执行 .bat，Result 仍按原始 exe 汇报。
+        my Str $real-exe  = $exe;
+        my @real-argv     = @args.List;
+        if $*DISTRO.is-win {
+            my @fb = win-bat-fallback-argv($exe, @args);
+            if @fb.elems {
+                $real-exe  = @fb.shift;
+                @real-argv = @fb.List;
+                $fb-target = 'cmd.exe /d /c';
+            }
+        }
+        my $proc = Proc::Async.new($real-exe, |@real-argv);
         my Str $bind-err = '';
         {
             CATCH { default { $bind-err = .message } }
@@ -862,6 +974,7 @@ method tty-exec(Str $exe, *@args,
                fg-restored      => $fg-restored,
                pgid             => $child-pgid;
     %info<job-control-reason> = $jc-reason if $jc-reason.chars;
+    %info<win-cmd-fallback>   = $fb-target if $fb-target.chars;
 
     Result.new(:$ok, :$code, :op($op),
                :out($run-err.chars ?? '' !! $summary),
