@@ -99,6 +99,10 @@ class Client is export {
     has Int  $!generation = 0;       # 0.113.0：进程代际（判「这是不是当前那个」）
     has Bool $!in-request  = False;  # 正在等响应（只有这时才接管 SIGINT）
     has Bool $!interrupted = False;
+    # 1.50.0 / P1-4：协议收发串行化锁。live 补全的后台线程会从另一个线程发
+    # complete RPC，而协议是「同一时刻一条在飞」——eval 在飞期间后台 complete
+    # 必须排队等，否则请求/响应帧交错挂死（交错 = 收错 seq 的帧）。
+    has Lock $!io-lock .= new;
     has Bool $.signal-armed is rw = False;
     # 0.99.0 / tail -f：父侧长操作（job 帧的 tail-follow）期间 Ctrl-C 的
     # 归属是「停止跟随」，不是「杀引擎」。$!job-interactive 期间信号置
@@ -667,6 +671,13 @@ class Client is export {
         # 0.113.0：`alive` 现在会因为进程退出而真的翻假（空闲期崩溃由看门狗
         # 先发现），所以文案要覆盖两种情形：还没起过 / 起过但已经死了。
         X::Rakuish::Eval::Dead.new(detail => '引擎未启动或已退出').throw unless $!alive;
+        # 1.50.0 / P1-4：收发临界区持 io-lock（见属性注释）。锁只包临界区，
+        # 不包「等引擎响应」之外的工作；tty/pipe/job 中间帧的 resume 也走
+        # !send / !receive，仍在锁内 —— 协议串行不被打破。
+        $!io-lock.protect: { self!request-locked(%req) }
+    }
+
+    method !request-locked(%req --> Hash) {
         ++$!seq;
         %req<seq> = $!seq;
         # 只对源码请求判 `!` 前缀；`! --tty` / `!!` 走直通，信号归前台子进程，

@@ -85,6 +85,51 @@ our sub set-marks-provider(&f --> Nil)       is export {
 }
 our sub set-history-provider(&f --> Nil)     is export { &GET-HISTORY = &f }
 
+# ── 1.50.0 / P1-4：输入即补全（live）provider 槽位与渲染锁 ─────────────
+# live 模式 = 灰字建议 / Tab 先读异步缓存（零同步计算），未就绪走原同步兜底；
+# 弹窗由 LiveComplete 后台线程经 live-menu-show 触发（复用菜单状态机）。
+my &LIVE-CACHE = -> $l, $p { Nil };      # (line,pos) → 候选 | Nil（未就绪）
+my &LIVE-ENABLED = -> { False };         # 每轮读配置（config set complete.live）
+my Lock $RENDER-LOCK .= new;             # 输入线程重绘 ↔ live 后台重绘互斥
+my $CURRENT-CLI;                         # 当前编辑器实例（make-cli 记录）
+
+our sub set-live-complete(:&enabled = Nil, :&cache = Nil) is export {
+    &LIVE-ENABLED = &enabled if &enabled.defined;
+    &LIVE-CACHE   = &cache   if &cache.defined;
+    Nil
+}
+our sub live-complete-on(--> Bool) is export { &LIVE-ENABLED() }
+our sub live-cache(Str $l, Int $p --> Any) is export { &LIVE-CACHE($l, $p) }
+
+# live popup 后台重绘入口（LiveComplete 后台线程调用）。持渲染锁做 stale
+# 复核，再复用菜单状态机 —— 导航/接受/取消键位在 decode-keyname 里已按
+# MENU-OPEN 分发，不需要新键位系统。
+our sub live-menu-show(Str $line, Int $pos, @cands) is export {
+    my $cli = $CURRENT-CLI;
+    return unless $cli.defined && &LIVE-ENABLED();
+    $RENDER-LOCK.protect: {
+        my $field = $cli.input-field;
+        return unless $field.defined;
+        # stale 复核：缓冲已变（用户正在输入）→ 交给下一轮防抖，不画旧内容。
+        return unless $field.buffer.contents eq $line;
+        return unless $field.insert-cursor.pos == $pos;
+        # 已在弹（用户正在导航 / 已接受）→ 不重画，保持用户的选择。
+        return if $MENU-OPEN && $MENU-ITEMS.elems;
+        my @c = @cands.grep({ .defined && .Str.chars }).List;
+        return unless @c.elems;
+        my ($items, $labels) = $field.live-menu-normalize(@c);
+        return unless $items.elems;
+        $MENU-ITEMS  = $items;
+        $MENU-LABELS = $labels;
+        $MENU-IDX    = 0;
+        $MENU-OFF    = 0;
+        my Str $ansi = $field.live-menu-paint-string;
+        $cli.output.print($ansi);
+        $cli.output.flush;
+    }
+    Nil
+}
+
 # 写入引擎同步过来的符号快照（仅 items 内容变化时替换哈希表）。颜色消费方
 # 每次重绘只读 %SYM-KINDS，不发 RPC、不做 EVAL。
 # 1.42.0 / ADR-0097（V-445）：父侧同时缓存 name → sig 摘要，供后续菜单签名标签
@@ -486,12 +531,22 @@ my class HlField is Terminal::LineEditor::ScrollingSingleLineInput::ANSI {
             # 引擎往返），并按 (buf, pos) 缓存到内容变化为止。
             my Str $suffix = suggest-suffix($buf, GET-HISTORY().List, ());
             unless $suffix.chars {
-                my Str $key = $buf ~ "\x0" ~ $.insert-cursor.pos.Str;
-                if $key ne $SUG-CACHE-KEY {
-                    $SUG-CACHE-VAL = (try { GET-COMPLETIONS($buf, $.insert-cursor.pos).List } // ()).List;
-                    $SUG-CACHE-KEY = $key;
+                # 1.50.0 / P1-4：live 模式灰字建议改读异步缓存（零同步计算，
+                # 候选由后台线程预取）；未就绪时不打扰 —— popup 马上到。
+                # 非 live 模式保持旧同步行为（provider 可能扫盘 / 引擎往返）。
+                # ⚠ 同 !cand-source：用标量接缓存，别用数组接 Nil。
+                if &LIVE-ENABLED() {
+                    my $live = &LIVE-CACHE($buf, $.insert-cursor.pos);
+                    $suffix = suggest-suffix($buf, (), $live.defined ?? $live !! ());
                 }
-                $suffix = suggest-suffix($buf, (), $SUG-CACHE-VAL);
+                else {
+                    my Str $key = $buf ~ "\x0" ~ $.insert-cursor.pos.Str;
+                    if $key ne $SUG-CACHE-KEY {
+                        $SUG-CACHE-VAL = (try { GET-COMPLETIONS($buf, $.insert-cursor.pos).List } // ()).List;
+                        $SUG-CACHE-KEY = $key;
+                    }
+                    $suffix = suggest-suffix($buf, (), $SUG-CACHE-VAL);
+                }
             }
             if $suffix.chars {
                 my Int $max-w = $avail - $shown-w;
@@ -822,13 +877,30 @@ my class HlField is Terminal::LineEditor::ScrollingSingleLineInput::ANSI {
         $prefix ~ $PROMPT ~ self.refresh-string($edited)
     }
 
+    # ── 1.50.0 / P1-4：live popup 的公共入口 ──────────────────────────
+    # 由模块级 live-menu-show（后台线程）调用；私有的 !menu-normalize /
+    # !menu-paint 只在类内可访问，这两个公开方法把弹窗需要的两件事暴露出去：
+    # 归一候选（去重/去尾空白）与「画菜单 + 重画输入行」的整段 ANSI。
+    method live-menu-normalize(@cands --> List) { self!menu-normalize(@cands) }
+    method live-menu-paint-string(--> Str)     { self!menu-paint(:first(True)) }
+
+    # 候选来源：live 缓存命中（异步预取的最新结果）直接给 —— Tab 基本零延迟、
+    # 不阻塞；未就绪才走原同步 provider（兜底，行为与 1.49.0 一致）。
+    # ⚠ 用标量接缓存：`my @x = (回调 // Nil)` 会把 Nil 装成含一个 Nil 元素的
+    # 数组，`.defined` 恒真 → 提前返回空候选（实测菜单空白）。
+    method !cand-source(Str $buf, Int $pos --> List) {
+        my $live = &LIVE-CACHE($buf, $pos);
+        return $live.map(*.Str).grep(*.chars).List if $live.defined;
+        (try { GET-COMPLETIONS($buf, $pos).List } // ())
+            .map(*.Str).grep(*.chars).List;
+    }
+
     # ShiftTab / Tab 无进展：载入候选并画菜单。
     method complete-list-string(--> Str) {
         return '' if $.mask.defined;
         my Str $buf = $.buffer.contents;
         my Int $pos = $.insert-cursor.pos;
-        my List $cands = (try { GET-COMPLETIONS($buf, $pos).List } // ())
-                            .map(*.Str).grep(*.chars).List;
+        my List $cands = self!cand-source($buf, $pos);
         if !$cands.elems {
             return $MENU-OPEN ?? self!menu-close-paint(False) !! '';
         }
@@ -847,8 +919,7 @@ my class HlField is Terminal::LineEditor::ScrollingSingleLineInput::ANSI {
         my Str $buf = $.buffer.contents;
         my Int $pos = $.insert-cursor.pos;
         my Str $typed = $buf.substr(0, $pos);
-        my List $cands = (try { GET-COMPLETIONS($buf, $pos).List } // ())
-                            .map(*.Str).grep(*.chars).List;
+        my List $cands = self!cand-source($buf, $pos);
         return '' unless $cands.elems;
 
         my ($items, $labels) = self!menu-normalize($cands);
@@ -1141,6 +1212,14 @@ class RawInputHandle is IO::Handle {
 my class InterruptCLIInput is Terminal::LineEditor::CLIInput {
     has Bool $!interrupted = False;
     has $!parser-promise = Nil;
+
+    # 1.50.0 / P1-4：输入线程的所有重绘（上游 CLIInput.do-edit 把字段的
+    # refresh-string 写到 $.output）与 live 后台重绘（live-menu-show）互斥。
+    # 上游 read-input 的 react 在解码线程上跑，这里统一收进渲染锁 —— 否则
+    # 后台线程弹 popup 与按键重绘并发写终端会交错 ANSI。
+    method do-edit($action, $insert?) {
+        $RENDER-LOCK.protect: { callsame() }
+    }
 
     method decode-keyname($input) {
         my $key = callsame();
@@ -1505,6 +1584,8 @@ our sub make-cli(Str :$style = 'emacs', Str :$start-mode = 'insert',
     if $cli.defined {
         &GET-HISTORY = { $cli.history.List } if $cli.can('history');
         bind-interaction-keys($cli);
+        # 1.50.0 / P1-4：live popup 后台重绘要拿到编辑器实例（读缓冲 / 写输出）。
+        $CURRENT-CLI = $cli;
     }
     $cli
 }

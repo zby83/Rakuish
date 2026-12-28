@@ -21,7 +21,7 @@ Raku 源码直接求值，`!` 直接起进程——同一用户能做的事，Ra
 > CSV 方言 / describe / 补全增强见 [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md)，
 > 交互式子进程 TTY 直通见 [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)，
 > 输入中断与 SQL 补全形态见 [`docs/ADR-0008-input-interrupt-sql-forms.md`](docs/ADR-0008-input-interrupt-sql-forms.md)，
-> 104 份 ADR 的决策索引见 [`docs/ADR-INDEX.md`](docs/ADR-INDEX.md)，
+> 105 份 ADR 的决策索引见 [`docs/ADR-INDEX.md`](docs/ADR-INDEX.md)，
 全权限 shell 后的策略收敛见 [`docs/ADR-0020-policy-slim.md`](docs/ADR-0020-policy-slim.md)，
 求值引擎子进程见 [`docs/ADR-0021-eval-worker.md`](docs/ADR-0021-eval-worker.md)，
 会话快照见 [`docs/ADR-0022-session-snapshot.md`](docs/ADR-0022-session-snapshot.md)，
@@ -50,7 +50,7 @@ TTY 后台作业 API 见 [`docs/ADR-0031-job-control-api.md`](docs/ADR-0031-job-
 英文入口见 [`README.en.md`](README.en.md)（安装、快速开始、核心 API、MANUAL 英文目录）；
 逐版本的新增 / 变更 / 修复见 [`CHANGELOG.md`](CHANGELOG.md)。
 
-当前版本：**`1.49.2`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`1.50.0`**（以 `META6.json` 为准，`api = 3`）。
 本地复核：`bash tools/ci.sh`（套件 + 真终端两层，报告 `tmp/ci-report.txt`）；
 云端 CI 自动触发未启用，见 [`docs/CI.md`](docs/CI.md)。
 
@@ -259,6 +259,9 @@ TTY 下使用 `Terminal::LineEditor`：Up/Down 翻历史、Ctrl-R 循环历史�
 `help unicode` 分类看码表、`help unicode <名字>` 查单个符号，完整说明见
 [docs/MANUAL.md](docs/MANUAL.md) 的「Unicode 符号输入」）、
 Ctrl-A/E 行首行尾、`→`/Ctrl-F 接受灰字建议（0.100 起，历史前缀自动建议）、
+**输入即补全**（1.50.0 / ADR-0105：停顿 ~120ms 自动弹出多候选菜单并随输入收窄，
+↑↓/Tab 选择、Enter 插入、Esc 取消；候选由后台线程异步预取，打字零阻塞；
+`config set complete.live off` 可关；仅引擎子进程模式启用）、
 ShiftTab 打开补全候选菜单（↑↓/Tab 选择、Enter 插入、Esc 取消；已知函数名右侧附灰色签名列，
 多重载标 `(+N)`，参数候选右侧显示类型/默认值，插入仍是纯候选名，1.43.0 / 1.45.0）、
 **Ctrl-G / Alt-? 显式签名提示**（在输入行上方画单行函数签名并高亮当前参数；多重载连按循环切换重载并标

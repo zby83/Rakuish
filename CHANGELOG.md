@@ -1,5 +1,28 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.50.0 — 2026-12-28
+
+### 新增（输入即补全 + 异步候选，ADR-0105）
+
+- **打字零同步阻塞**：灰字建议（V-277）与 Tab 改读异步缓存 —— 引擎模式下不再
+  每次内容变化都阻塞父进程输入线程等补全 RPC；未就绪时走原同步路径兜底
+  （行为与 1.49.x 一致）。
+- **输入即补全弹窗**：停顿 ~120ms 后台线程预取候选，自动弹出多候选菜单并随
+  输入收窄（复用现有菜单状态机与键位：↑↓/Tab 选择、Enter 插入、Esc 取消、
+  函数签名灰色列；无需新键位系统）。
+- **陈旧丢弃**：内容再变旧缓存立即失效；弹窗前在渲染锁内做 stale 复核。
+- **协议串行化**：`Eval::Client.request()` 收发临界区加 io-lock —— 后台线程的
+  complete RPC 与 eval 串行，帧不交错（t/146 集成测试钉住）。
+- **开关与边界**：`config set complete.live off` 关闭（默认 on，下一格生效）；
+  仅引擎子进程模式启用（进程内 Session 补全可能触发 EVAL/require，后台线程
+  不安全）；notebook / MCP / 管道不受影响。
+- 新模块 `Rakuish::REPL::LiveComplete` + `t/146-live-complete.t` 22 条。
+
+### 版本
+
+- 版本号升至 `1.50.0`（META6 / CLI / Entry / Notebook / MCP / bin / README /
+  MANUAL / SPEC / HANDOFF / ADR-INDEX 同步，ADR 105 份）。
+
 ## 1.49.2 — 2026-12-28
 
 ### 工程（发布包净化）

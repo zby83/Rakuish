@@ -87,7 +87,7 @@ sub arm-linger-guard(--> Nil) {
     Nil
 }
 
-my constant FALLBACK_VERSION = '1.49.2';   # 与 META6.json 同步（t/51 守护）
+my constant FALLBACK_VERSION = '1.50.0';   # 与 META6.json 同步（t/51 守护）
 
 # 0.80.0：**默认开启**的统一审计。落盘路径按
 #   RAKUISH_AUDIT 环境变量 → $*HOME/.rakuish/audit.jsonl → 纯内存（都不可用时）
@@ -800,6 +800,45 @@ our sub run(--> Nil) {
     # 1.46.0 / ADR-0101：主题色板每格重读，`config set theme <name>` 当格生效并落盘；
     # 未设置时 theme 为 default（与历史 %CLR 输出逐字节一致），未知主题回退 default。
     apply-theme(conf('theme', 'default'));
+
+    # 1.50.0 / P1-4：输入即补全 + 异步候选（LiveComplete）。
+    # 只挂引擎子进程模式：进程内 Session 的补全可能触发 EVAL/require，后台线程
+    # 跑不安全（NQPMu）；非 TTY / 无编辑器不启用 —— Keymap 的 live 槽位保持
+    # 关闭，灰字建议 / Tab 走原同步路径（行为与 1.49.0 逐字节一致）。
+    # 开关是 config 键 `complete.live`（默认 on，`config set complete.live off` 关，
+    # 配置经引擎 result 帧回镜像到 Proxy，下一格生效）。
+    my $live-complete = Nil;
+    if $tty && $cli.defined && $engine.defined {
+        require Rakuish::REPL::LiveComplete;
+        $live-complete = Rakuish::REPL::LiveComplete.new(
+            :provider(-> $l, $p {
+                $ask-input ?? ().List !! $sess.completions($l, $p).List }),
+            :is-enabled(-> { conf('complete.live', 'on').lc ne 'off' }),
+            :get-line(-> {
+                my $f = $cli.defined ?? (try { $cli.input-field }) !! Nil;
+                my Str $c = '';
+                if $f.defined {
+                    $c = (try { $f.buffer.contents } // '').Str;
+                }
+                $c
+            }),
+            :get-pos(-> {
+                my $f = $cli.defined ?? (try { $cli.input-field }) !! Nil;
+                my Int $p = 0;
+                if $f.defined {
+                    $p = (try { $f.insert-cursor.pos } // 0).Int;
+                }
+                $p
+            }),
+            :repaint(-> $l, $p, @c { Rakuish::REPL::Keymap::live-menu-show($l, $p, @c) }),
+            :debounce-ms(120),
+        );
+        Rakuish::REPL::Keymap::set-live-complete(
+            :enabled(-> Bool { conf('complete.live', 'on').lc ne 'off' }),
+            :cache(-> $l, $p { $live-complete.cached($l, $p) }),
+        );
+        $live-complete.start;
+    }
 
     if $tty && on('banner') {
         print banner-text(
