@@ -916,6 +916,12 @@ method !eval-raku(Str $src --> Result) {
     # 只补在**整格**末尾，所以多行声明（`our sub f {\n ... \n}`）同样适用。
     $cell-code = $!parse.terminate-decl-stmt($cell-code);
 
+    # 1.48.0 / ADR-0103：feed 链末尾 `routine.say` 形态改写。Raku 的 `==>` 右端
+    # 只允许例程调用或可 `.append` 的变量，`ls('.') ==> ... ==> sort.say` 会触发
+    # 编译错误；这里把它改写为 `(ls('.') ==> ... ==> sort).say`，让「sort 后再对
+    # 结果调 .say」按直觉工作。只改写顶层、无分号/赋值前缀的安全形态（见 Parse）。
+    $cell-code = $!parse.rewrite-feed-method($cell-code);
+
     my Str $code = @prelude.join("\n")
         ~ (@prelude.elems ?? "\n" !! '')
         ~ $cell-code;
@@ -983,6 +989,13 @@ method !eval-raku(Str $src --> Result) {
                 $!last-error-loc  = $loc;
                 $err = "{$kind}: {$shown}";
                 $err ~= "（{$loc}）" if $loc.chars;
+                # 1.48.0 / ADR-0103：`==>` 右端必须是例程调用（sort()）或可 append
+                # 的变量。改写没接住的形态（`==> .table` / 赋值前缀 / 变量方法）给
+                # 一条可操作提示，别让用户对着英文编译错误猜。
+                if $shown.contains('feed operators') {
+                    $err ~= "\n  · 提示：`==>` 右端只能接例程调用（如 `sort()`）或可 append 的变量；"
+                         ~ "要对结果调方法，请把整条链括起来：`(ls('.') ==> grep(...) ==> sort()).say`";
+                }
                 # 0.132.0 / §4.9i：记住失败格，供 tb / debug 回放；trace 打开
                 # 时直接把 backtrace 追加到错误文本（IPython 的 %xmode verbose）。
                 if $!bt || $!error-mode eq 'full' {

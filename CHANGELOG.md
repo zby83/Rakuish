@@ -1,5 +1,30 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.48.0 — 2026-12-28
+
+### 新增（feed 链末尾 `routine.method` 改写，ADR-0103 / V-460）
+
+- **现场问题**：REPL 里写 `ls('.') ==> grep(*.extension eq 'raku') ==> sort.say`
+  （意图是「喂进 sort 后再对结果调 `.say`」）会触发 Raku 编译错误
+  `Only routine calls or variables that can '.append' may appear on either side of feed operators.`。
+  根因：`==>` 右端只能是**例程调用**（`sort()`）或**可 `.append` 的变量**，
+  而 `sort.say` 是对 `sort` 例程对象调 `.say`，不是例程调用。
+- **修复**：`Parse.rewrite-feed-method()` 在 EVAL 前把安全的 feed 链末尾形态改写为
+  `(ls('.') ==> grep(...) ==> sort).say` —— 整条链括起来、方法挂到链的结果上。
+  边界：只认最后一个顶层 `==>` 的右端是「裸例程名 + `.方法`」（`sort.say` / `sort(...).say` /
+  `grep(...).say`）；顶层分号 / 赋值前缀 / 变量方法（`@x.push`）/ `<==` / heredoc / 字符串注释内的
+  `==>` 一律不改写，保持原编译错误。
+- **配套**：未改写且命中 feed 运算符错误的形态，错误文本附一条可操作提示（指向
+  `(ls('.') ==> ... ==> sort()).say` 的括法）。
+
+### 验收
+
+- 新增 `t/145-feed-operator.t`（28 条）：现场形态（含真实 `ls/grep/sort` 串联）、带参数例程调用、
+  已有括号的 `sort()`、多方法链、赋值前缀/变量方法/顶层分号/右端本就是例程调用等不改写形态、
+  `==> .table` 保持文档边界、字符串与 heredoc 内的 `==>` 不受改写、错误提示。
+- 回归：`t/05`（165 条）、`t/82`（88 条）、`t/51` 版本/ADR 守卫全绿；`t/52` 不变（109 条）。
+- 版本/文档守卫：`t/51-meta-provides.t` 全绿（版本 `1.48.0`、ADR 共 **103** 份一致）。
+
 ## 1.47.0 — 2026-12-28
 
 ### 修复（Windows `.bat`/`.cmd` spawn 兜底，ADR-0102 / V-459）

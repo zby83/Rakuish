@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.47.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.48.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关。默认仍无 daemon；
 > 1.37.0 的显式 `backend` 常驻模式（`--backend` / `RAKUISH_BACKEND=1` / `rakuish backend serve`）
@@ -6373,3 +6373,31 @@ cmd 内建（`echo` / `dir` / `type` …），且只在引擎侧 `!` 非 TTY 分
 ④ 验收：`t/144-win-bat-spawn.t`（Windows 20 条全绿，POSIX 整段 skip 20 条）：
 裸名 `.bat` / `.cmd`、显式 `.bat` 路径、有同名 `.exe` 不改写、真不存在仍 `ok=False
 code=127` 无兜底标记、含引号参数拒绝改写、`&` 元字符字面传递、`Sys.exec` 端到端。
+
+## 3.143 feed 链末尾 `routine.method` 改写（V-460 / 1.48.0 / ADR-0103）
+
+**V-460（`==>` 右端 `routine.method` 自动括成 `(链).method`）**：
+
+① 问题：Raku 的 `==>` 右端只允许**例程调用**或**可 `.append` 的变量**，
+`ls('.') ==> grep(*.extension eq 'raku') ==> sort.say`（意图是「喂进 sort 后再对
+结果调 `.say`」）会触发编译错误 `Only routine calls or variables that can '.append'
+may appear on either side of feed operators.`。ADR-0026 §2.1 已记录「feed 之后回到
+方法链」的边界，但没接住「最后一个右端就是 `routine.method`」这个高频误写。
+
+② `Parse.rewrite-feed-method($src --> Str)`（纯函数）在 EVAL 前改写：最后一个顶层
+`==>` 的右端是 `裸例程名 + .方法`（`sort.say` / `sort(...).say` / `grep(...).say` /
+`foo.bar.baz`）且前面无顶层分号或裸 `=` 时，`A ==> B ==> routine.method` → 
+`(A ==> B ==> routine).method`（整条链括起来、方法挂到链的结果上；feed 链左到右
+传递，括号包裹不改变语义）。接入 `Session.!eval-raku` 的 EVAL 前。
+
+③ 不改写的形态（保持原编译错误）：右端是变量方法（`@x.push`）；右端本就是例程调用
+（`sort()`，本就合法）；`<==`（反向 feed）；`==> .table`（右端是方法本身，维持
+ADR-0026 文档边界）；顶层分号 / 赋值前缀（整格括起来会改变语句结构）；heredoc 内容；
+字符串 / 注释内的 `==>`。未改写且命中该错误的形态，错误文本附一条括法提示
+（`(ls('.') ==> ... ==> sort()).say`）。
+
+④ 验收：`t/145-feed-operator.t`（28 条）：现场形态（含真实 `ls/grep/sort` 串联、
+排序断言）、带参数例程调用、已有括号的 `sort()`、多方法链、赋值前缀/变量方法/顶层
+分号/右端本就是例程调用等不改写形态、`==> .table` 保持文档边界、字符串与 heredoc
+内的 `==>` 不受改写、错误提示。`lib/` `.rakumod` 文件数与 `META6.json provides`
+条目不变。

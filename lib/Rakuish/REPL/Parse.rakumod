@@ -368,6 +368,117 @@ method scan-cell(Str $src --> Hash) {
     %( code => $out, names => @names.unique.List );
 }
 
+# 1.48.0 / ADR-0103：`==>` feed 运算符右端只能是例程调用或可 `.append` 的变量。
+# 用户写 `A ==> B ==> sort.say`（意图是「喂进 sort 后再对结果调 .say」）时，Rakudo
+# 会报「Only routine calls or variables that can '.append' ...」。这里在 EVAL 前把它
+# 改写为 `(A ==> B ==> sort).say` —— 整条链括起来、方法挂到链的结果上。
+#
+# 边界（只改写可证明安全的形态，其余保持原编译错误）：
+#   · 只认最后一个顶层 `==>` 的右端是「例程调用 + `.方法`」（如 `sort.say` /
+#     `sort(:reverse).say` / `grep(...).say`）；例程名必须是裸标识符（无 sigil）。
+#   · 最后一个 `==>` 之前若有顶层分号（前一语句）或裸 `=`（赋值），整格括起来会
+#     改变语句结构 → 不改写，维持原错误。
+#   · `<==`（反向 feed）、`==> .table`（右端是方法本身）等形态不在本改写范围。
+method rewrite-feed-method(Str $src --> Str) {
+    my @ch = $src.comb;
+    my Int $n = @ch.elems;
+    my Str $quote = '';
+    my Bool $esc = False;
+    my Int $depth = 0;
+    my Int $last-feed = -1;   # 最后一个顶层 ==>
+    my Int $semi-pos = -1;    # 顶层 ; 的位置
+    my Int $assign-pos = -1;  # 顶层裸 = 的位置（非 ==/=>/==> 的一部分）
+    my Int $i = 0;
+    while $i < $n {
+        my Str $c = @ch[$i];
+        if $quote ne '' {
+            if $quote eq '"' && $esc { $esc = False }
+            elsif $quote eq '"' && $c eq '\\' { $esc = True }
+            elsif $c eq $quote { $quote = '' }
+            $i++; next;
+        }
+        if $c eq q{'} || $c eq q{"} { $quote = $c; $i++; next }
+        if $c eq '#' {
+            while $i < $n && @ch[$i] ne "\n" { $i++ }
+            next;
+        }
+        # `==>`：两个 = 后跟 >
+        if $c eq '=' && $i + 2 < $n && @ch[$i+1] eq '=' && @ch[$i+2] eq '>' {
+            $last-feed = $i if $depth == 0;
+            $i += 3;
+            next;
+        }
+        if $depth == 0 {
+            $semi-pos = $i if $c eq ';';
+            # 裸 `=`（后一个字符不是 = 也不是 >）：`==` / `=>` / `==>` 不算
+            if $c eq '=' && !($i + 1 < $n && (@ch[$i+1] eq '=' || @ch[$i+1] eq '>')) {
+                $assign-pos = $i;
+            }
+        }
+        if $c eq '(' || $c eq '[' || $c eq '{' { $depth++ }
+        elsif $c eq ')' || $c eq ']' || $c eq '}' { $depth-- if $depth > 0 }
+        $i++;
+    }
+    return $src if $last-feed < 0;
+    # 之前的顶层 ; 或裸 = 会让整格括号改变语句结构 → 不改写
+    return $src if $semi-pos >= 0 && $semi-pos < $last-feed;
+    return $src if $assign-pos >= 0 && $assign-pos < $last-feed;
+    # 含 heredoc（q:to / Q:to / qq:to）时不改写：字符串内部的 `==> x.say`
+    # 不该被当成代码改写（宁可保留原编译错误）。
+    return $src if $src ~~ /[ 'q' | 'Q' | 'qq' ] ':' 'to' /;
+
+    # 解析最后一个 ==> 的右端：例程调用（可带参数）+ 方法调用
+    my Str $after = $src.substr($last-feed + 3);
+    my Str $t = $after.trim-leading;
+    return $src if $t eq '' || $t !~~ /^ <[A..Za..z_]> /;
+    my $name-m = $t ~~ /^ <[A..Za..z_]> <[A..Za..z0..9_-]>* /;
+    my Str $routine = ~$name-m;
+
+    my Str $r2 = $t.substr($routine.chars).trim-leading;
+    my Str $args = '';
+    if $r2.starts-with('(') {
+        # 例程调用参数：括号平衡（跳过引号/注释/嵌套）
+        my @a = $r2.comb;
+        my Int $d = 0;
+        my Str $q2 = '';
+        my Bool $e2 = False;
+        my Int $k = 0;
+        my Bool $closed = False;
+        while $k < @a.elems {
+            my Str $cc = @a[$k];
+            if $q2 ne '' {
+                if $q2 eq '"' && $e2 { $e2 = False }
+                elsif $q2 eq '"' && $cc eq '\\' { $e2 = True }
+                elsif $cc eq $q2 { $q2 = '' }
+                $k++; next;
+            }
+            if $cc eq q{'} || $cc eq q{"} { $q2 = $cc; $k++; next }
+            if $cc eq '#' {
+                while $k < @a.elems && @a[$k] ne "\n" { $k++ }
+                next;
+            }
+            if $cc eq '(' { $d++ }
+            elsif $cc eq ')' {
+                $d--;
+                if $d == 0 { $closed = True; $k++; last }
+            }
+            $k++;
+        }
+        return $src unless $closed;
+        $args = $r2.substr(0, $k);
+        $r2 = $r2.substr($k).trim-leading;
+    }
+
+    # 例程调用之后必须跟 `.方法`
+    return $src unless $r2.starts-with('.');
+    return $src unless $r2 ~~ /^ \. \s* <[A..Za..z_]> <[A..Za..z0..9_-]>* /;
+
+    # 组装：(<原始直到例程调用>).方法部分
+    my Str $head = $src.substr(0, $last-feed);          # 最后一个 ==> 之前
+    my Str $sp   = $after.substr(0, $after.chars - $t.chars);  # ==> 与例程名之间的空白
+    "({$head}==>{$sp}{$routine}{$args}){$r2}";
+}
+
 method terminate-decl-stmt(Str $src --> Str) {
     my Str $t = $src.trim;
     return $src unless $t ~~ DECL-STMT-START;
