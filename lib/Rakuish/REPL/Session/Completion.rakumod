@@ -101,6 +101,15 @@ method completions(Str $line, Int $pos --> List) {
     # 得到 `(["a","b"], ...)`。
     my @c = (|@names, |@shell).grep({ .defined && .Str.chars }).unique(:as(*.Str));
 
+    # 1.49.0 / P1：合并候选按来源优先级稳定排序（越小越靠前）。
+    # 旧实现依赖「@names 先拼 @shell」的位置巧合，Shell 侧命令/路径混在一起；
+    # 显式排序锁定「会话声明 > 名字类 > 命令 > 路径」，菜单第一屏永远是用户
+    # 最可能想要的那批。只影响顺序，不影响可补全集合。
+    if @c.elems > 1 {
+        my @ranked = @c.map({ [ self!cand-rank($_), $_ ] }).List;
+        @c = @ranked.sort({ $^a[0] <=> $^b[0] }).map(*[1]).List;
+    }
+
     # 公共前缀优先（V-278）：多候选共享更长前缀时，Tab 序列首位放前缀
     # 补全（首位无尾随空格），其后才是逐个候选——等价 fish 的「先补最长
     # 公共前缀」。上游 do-complete 按序循环，不动它的循环逻辑。
@@ -111,6 +120,16 @@ method completions(Str $line, Int $pos --> List) {
                         && !@c.first({ .Str eq $cp });
     }
     @c.List;
+}
+
+# 候选来源优先级：0 = 会话用户声明 / 变量（裸标识符），1 = 其它名字类
+# （内置 sub / DSL / 类型），2 = Shell 命令（候选带尾随空格），3 = 路径
+# （含 / 或 \）。排序只在合并层做一次，O(n) 代价可忽略。
+method !cand-rank(Str $c --> Int) {
+    return 3 if $c.contains('/') || $c.contains('\\');
+    return 2 if $c.ends-with(' ');
+    return 0 if $c ~~ /^ <[A..Za..z_$@%&]> <[\w\-'*]>* [ '::' <[\w\-'*]>* ]* $/;
+    return 1;
 }
 
 # 0.156.0 / V-364：光标前的「未闭合单引号」前缀。

@@ -672,17 +672,21 @@ method ls-table($p = '.', Bool :$all = False, Bool :$recursive = False,
                           :$follow-symlinks);
     my @rows;
     for @entries -> $e {
-        my $st = try { self.stat($e) };
         my Str $type = $e.l ?? 'symlink' !! ($e.d ?? 'dir' !! 'file');
+        # 轻量取元数据：直接读 IO::Path 属性 + mtime-instant，不再逐条目走
+        # self.stat —— stat 内部要做 canonical resolve（跟随符号链接 + 归一化），
+        # 大目录下每个条目多一轮 syscall，正是 ls-table 首触发卡顿的一环。
+        my Int $size = 0;
         my Str $modified = '';
-        if $st.defined && $st.modified.defined
-           && $st.modified >= Instant.from-posix(946684800) {
-            $modified = $st.modified.DateTime.Str;
+        try { $size = $e.s.Int };
+        my $mt = try { mtime-instant($e) };
+        if $mt.defined && $mt >= Instant.from-posix(946684800) {
+            $modified = $mt.DateTime.Str;
         }
         @rows.push({
             name     => $e.basename,
             type     => $type,
-            size     => ($st.defined ?? $st.size !! 0),
+            size     => $size,
             modified => $modified,
             # 显示层统一用 '/'：Windows 上 IO::Path.Str 是 'cwd\child'，
             # 不归一会和仓库里其它 'C:/...' 风格路径混在一起。

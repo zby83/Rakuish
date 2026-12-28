@@ -207,7 +207,9 @@ sub driver-mcp(--> Hash) {
 
     my $tl = $call(j(%(jsonrpc => '2.0', id => 3, method => 'tools/list')), 'tools/list');
     my @names = (($tl<result><tools> // []).List).map({ (.<name> // '').Str });
-    chk('tools/list 含 eval 等 7 个工具', @names.elems == 7 && @names.first('eval').defined,
+    # 1.49.0 / ADR-0104：工具面收敛为 eval + session（7 → 2）。
+    chk('tools/list 含 eval 与 session 两个工具',
+        @names.elems == 2 && @names.first('eval').defined && @names.first('session').defined,
         @names.join(','));
 
     my $e1 = $call(j(%(jsonrpc => '2.0', id => 4, method => 'tools/call',

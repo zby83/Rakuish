@@ -1,5 +1,61 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.49.0 — 2026-12-28
+
+### 破坏性（MCP 工具面 7 → 2，ADR-0104）
+
+`tools/list` 的 schema 每轮都进客户端上下文（实测 1.48.1：7 工具 1747 字节 ≈ 1.6–2.4k
+token/轮）。工具面收敛为 `eval` + `session(what=info|history|inspect|capabilities)`
+（1289 字节 ≈ 320–350 token，省 ~80%）。旧调用 `info` / `history` / `inspect` /
+`capabilities` → `session(what=…)`；`repl` / `snapshot` 删除；未知工具 / 缺参 /
+枚举外 `what` → JSON-RPC `-32602`（不再是 isError）。施工图与逐字文案见
+`docs/DESIGN-MCP-AI-TOKEN.md`，决策记录 `docs/ADR-0104-mcp-ai-tool-surface.md`。
+
+### 新增（MCP token 优化 + 看门狗）
+
+- **MCP 面向 AI 的 token 优化**（对比 Raku++ 的 `McpServer.cpp`）：`initialize` 带
+  `instructions`（共享语义只写一次）；描述英文短文案、写给模型（做什么 + 坑在哪）；
+  `isError` 仅 true 时发；`capabilities` 紧凑 JSON；错误文本规范化
+  （`compile error:` / `runtime error: (line N)`，行号是**提交代码内的行**，不再是
+  「第 N 格」的服务端历史编号）；`eval` 无输出时补 `=> value` 纯值兜底。
+- **`rakuish mcp --timeout=SECS` 看门狗**（默认 120s，0 = 关）：`eval` 里
+  `while 1 {}` / 不返回的命令到点时写一条预序列化 isError 帧后 `exit 0`，客户端
+  下次调用自动重启干净进程（状态丢失写进错误文本）。非法参数 stderr + 退出码 2。
+- **MCP 会话改 minimal 构造**：跳过 load-config / apply-features / init-snapshot，
+  快照整体关闭（AI 会话不再每格把 %.state 序列化落盘）。
+
+### 修复（Windows 引擎崩溃后重启仍崩溃 / 卡死）
+
+- 引擎初始化 / 启动 hook 抛异常时发 `fatal` 帧而不是静默死在 ready 之前 ——
+  消除「崩溃 → 重启 → 再崩溃」的无诊断死循环。
+- 父侧 ready 握手加墙钟上限（`RAKUISH_ENGINE_START_TIMEOUT`，默认 30s）：引擎在
+  Session 构造 / hook / precomp 上挂住时超时先杀引擎再抛可诊断的 Dead，不再无限
+  阻塞（「重启后卡死只能强退」的直接根因）。
+- 崩溃恢复（restore）全程兜底：坏快照 / 恢复异常只降级为「本次没恢复」，绝不让
+  新引擎再次崩溃。
+- Proxy 连续重启失败闸：`restart()` 本身连续 2 次失败（引擎反复在 ready 前崩 /
+  超时）后停止自动重启，给明确指引而非每敲一格重启一次。
+
+### 优化（首命令不卡 / 帮助体系 / 补全 / 路径）
+
+- **首命令不卡**：引擎启动期（ready 已发、用户在看 banner）同步预加载
+  Data / Search / Chart / Highlight 重模块 —— 首次 `ls-table` / `seek` / `chart`
+  不再现场编译（`RAKUISH_NO_HEAVY_PREWARM=1` 可关）。
+- **ls-table 单遍 stat**：直接读 IO::Path 属性 + mtime-instant，去掉逐条目
+  `self.stat`（stat 内部做 canonical resolve，大目录下每条目多一轮 syscall）。
+- **帮助体系统一搜索**：`help --find 文本` 改相关性排序（命令 + DSL，名字前缀 >
+  子串 > 全文 > 模糊）；`help <不存在的命令>` 给出相近候选而非冷冰冰报错。
+- **补全候选优先级排序**：合并层显式按「会话声明 > 名字类 > 命令 > 路径」稳定排序，
+  锁定菜单第一屏是用户最可能想要的那批。
+- **Windows 路径 \ / 混拼修复**：`!expand-home` 与 `~/` 补全改用 `IO::Path.add`
+  按段拼接（旧写法 `$*HOME.Str ~ '/' ~ $rest` 产生 `C:\Users\x/foo`）。
+
+### 版本
+
+- 版本号升至 `1.49.0`（META6 / CLI / Entry / Notebook / MCP / bin / README /
+  MANUAL / SPEC / HANDOFF / ADR-INDEX 同步，ADR 104 份）。MCP 工具面变更属破坏性，
+  见 ADR-0104 迁移对照。
+
 ## 1.48.2 — 2026-12-28
 
 ### 修复（DSL JSON 显示包装类改名：撞编译器中间包名）

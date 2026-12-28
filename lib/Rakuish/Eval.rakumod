@@ -36,6 +36,13 @@ class X::Rakuish::Eval::Interrupted is Exception is export {
     method message(--> Str) { $!detail }
 }
 
+# 1.49.0 / P0：引擎 ready 握手的墙钟上限（秒）。
+# `RAKUISH_ENGINE_START_TIMEOUT` 可调；非法值回落 30。
+our constant ENGINE-START-TIMEOUT = do {
+    my Int $t = try { (%*ENV<RAKUISH_ENGINE_START_TIMEOUT> // '').Int };
+    ($t.defined && $t > 0) ?? $t !! 30;
+};
+
 class Client is export {
     has Str $.raku = $*EXECUTABLE.Str;
     has IO::Path $.lib;  # 开发环境的 -I 路径；已安装时不必给
@@ -286,7 +293,7 @@ class Client is export {
             $via-backend = self!start-backend($gen);
         }
         if $via-backend {
-            %ready = self!receive;   # 启动就崩的话这里抛 Dead
+            %ready = self!receive-ready(ENGINE-START-TIMEOUT);   # 启动就崩的话这里抛 Dead
             if (%ready<event> // '') ne 'ready' {
                 # 例如 token 失效 / 会话冲突：清理后端连接并回退本地引擎。
                 self!shutdown;
@@ -295,7 +302,7 @@ class Client is export {
         }
         unless $via-backend {
             self!start-local($gen);
-            %ready = self!receive;   # 启动就崩的话这里抛 Dead
+            %ready = self!receive-ready(ENGINE-START-TIMEOUT);   # 启动就崩的话这里抛 Dead
         }
         self!finish-ready(%ready, :$restore);
         Nil
@@ -343,7 +350,7 @@ class Client is export {
         }
         $!boot = start {
             try {
-                my %ready = self!receive;
+                my %ready = self!receive-ready(ENGINE-START-TIMEOUT);
                 self!finish-ready(%ready);
                 CATCH { default { $!boot-error = $_; Nil } }
             }
@@ -596,6 +603,36 @@ class Client is export {
         }
         my $h = try { from-json($line) };
         ($h.defined && $h ~~ Hash) ?? $h !! %();
+    }
+
+    # 1.49.0 / P0：带超时的 ready 握手（仅启动期用，请求循环仍走 !receive）。
+    # 引擎在 Session 构造 / 启动 hook / precomp 上挂住时（Windows 上用户 rc
+    # hook 死循环、快照清理卡盘、杀软扫描等），旧实现会在 `$!ch.receive`
+    # 无限阻塞 —— 表现正是「崩溃后重启引擎还是卡死，只能强退 rakuish」。
+    # 超时先杀引擎再抛 Dead，把「挂死」变成可诊断的失败；channel 关闭
+    # （引擎在 ready 前就死了）按 Dead 处理，与 !receive 口径一致。
+    method !receive-ready(Int $timeout --> Hash) {
+        my $f = start { $!ch.receive };
+        my $done = await Promise.anyof($f, Promise.in($timeout));
+        if $f.status ~~ Kept {
+            my $line = $f.result;
+            my $h = try { from-json($line) };
+            return ($h.defined && $h ~~ Hash) ?? $h !! %();
+        }
+        $!alive = False;
+        if $f.status ~~ Broken {
+            if $!interrupted {
+                $!interrupted = False;
+                X::Rakuish::Eval::Interrupted.new(
+                    detail => '已中断当前求值').throw;
+            }
+            X::Rakuish::Eval::Dead.new(detail => '连接已断开').throw;
+        }
+        self!kill-tree(:force);
+        X::Rakuish::Eval::Dead.new(
+            detail => "引擎启动超时（{$timeout} 秒内未返回 ready；"
+                ~ '可用 RAKUISH_ENGINE_START_TIMEOUT 调整）'
+                ~ '—— 已强制终止，请检查启动文件 / 插件 / 快照目录').throw;
     }
 
     method !send(%frame --> Nil) {

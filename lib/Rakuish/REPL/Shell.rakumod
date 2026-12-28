@@ -167,9 +167,15 @@ method !expand-home(Str $arg --> Str) {
     return $arg if $!noexpand;
     return $arg unless $arg eq '~'
         || $arg.starts-with('~/') || $arg.starts-with('~\\');
-    my Str $home = (try { $*HOME.Str }) // '';
-    return $arg unless $home.chars;
-    $arg eq '~' ?? $home !! $home ~ $arg.substr(1);
+    my $home = try { $*HOME };
+    return $arg unless $home.defined;
+    return $home.Str if $arg eq '~';
+    # IO::Path.add 按路径段拼接：Windows 上 $*HOME 是 `C:\Users\x`，旧写法
+    # `$home.Str ~ $arg.substr(1)` 会把 `~/foo` 拼成 `C:\Users\x/foo`（\ 与 /
+    # 混拼，用户可见）。add 会把参数里的 / 与 \ 都当段分隔符，产出纯 `\` 路径。
+    my Str $rest = $arg.substr(1);
+    $rest = $rest.substr(1) if $rest.starts-with('/') || $rest.starts-with('\\');
+    $home.add($rest).Str;
 }
 
 method !expand-env(@args --> List) {
@@ -1695,21 +1701,12 @@ method !cmd-help(@args --> Result) {
     if @args.elems && @args[0].Str eq '--find' {
         my Str $needle = @args.skip(1).map(*.Str).join(' ');
         return self!err('help', '用法: help --find 文本') unless $needle.chars;
-        my sub help-text-of(Str $c --> Str) {
-            $c eq 'unicode' ?? self!unicode-help !! usage-of($c);
-        }
-        my @hits;
-        for (|COMMANDS, |@extra).unique.sort -> $c {
-            my Str $u = usage-of($c);
-            if $u.contains($needle) {
-                @hits.push($c);
-            }
-        }
-        @hits.push('unicode') if self!unicode-help.contains($needle);
+        # 1.49.0 / P1：统一索引 + 相关性排序（命令 + DSL），替代暴力子串扫。
+        my @hits = self!help-search($needle);
         my Str $out = @hits.elems
-            ?? @hits.map({ "{$_}\n" ~ help-text-of($_) }).join("\n\n")
-            !! "没有匹配: {$needle}";
-        return self!ok('help', @hits.List, :out($out));
+            ?? @hits.map({ "{$_<kind>} {$_<name>}\n" ~ $_<text> }).join("\n\n")
+            !! "没有匹配: {$needle}（试试 help 或 help --api）";
+        return self!ok('help', @hits.map(*<name>).List, :out($out));
     }
     return self!ok('help', '', :out(self!help-index)) unless @args.elems;
     my Str $cmd = @args[0].Str;
@@ -1725,8 +1722,70 @@ method !cmd-help(@args --> Result) {
         return self!ok('help', $cmd, :out(self!unicode-help));
     }
     my Str $usage = usage-of($cmd);
-    return self!err('help', "没有这个内置命令: {$cmd}") unless $usage.chars;
+    unless $usage.chars {
+        # 1.49.0 / P1：精确命令未命中时给模糊搜索结果，而不是一句冷冰冰的
+        # 「没有这个内置命令」—— 帮助体系查找不便的主要摩擦点。
+        my @hits = self!help-search($cmd);
+        if @hits.elems {
+            my Str $out = "没有内置命令 {$cmd}，找到这些相近项：\n"
+                ~ @hits.map({ "  {$_<kind>} {$_<name>} —— {$_<summary>}" }).join("\n")
+                ~ "\n\n用 `help --find 文本` 全文搜索";
+            return self!ok('help', @hits.map(*<name>).List, :out($out));
+        }
+        return self!err('help', "没有这个内置命令: {$cmd}（用 `help --find 文本` 全文搜索）");
+    }
     self!ok('help', $cmd, :out($usage));
+}
+
+# 1.49.0 / P1：统一帮助搜索（命令 + DSL），带相关性排序。
+# 命中优先级：名字前缀 > 名字子串 > 摘要/用法全文 > 模糊子序列。DSL 目录
+# 首次搜索才加载 Rakuish::Doc（help 是低频操作，不该为它付启动成本）。
+method !help-search(Str $needle --> List) {
+    my Str $q = $needle.trim;
+    return ().List unless $q.chars;
+    require Rakuish::REPL::Complete;
+    my @out;
+    my @names = (|COMMANDS, |($!commands.defined
+        ?? $!commands.names.grep({ !($_ (elem) COMMANDS) }).List !! ())).unique.sort;
+    for @names -> $c {
+        my Str $u = self.usage($c);
+        if !$u.chars && $!commands.defined {
+            my $obj = $!commands.get($c);
+            if $obj.defined {
+                my $spec = $obj.spec;
+                $u = "用法: {$c}"
+                    ~ ($spec.defined && $spec.summary.chars ?? "\n  {$spec.summary}" !! '');
+            }
+        }
+        my Int $rank;
+        if $c.starts-with($q) { $rank = 0 }
+        elsif $c.contains($q) { $rank = 1 }
+        elsif $u.contains($q) { $rank = 2 }
+        elsif Rakuish::REPL::Complete::fuzzy-words($q, [$c], :limit(1)).elems { $rank = 3 }
+        else { next }
+        @out.push(%( kind => '命令', name => $c, rank => $rank,
+                     summary => $u.lines.first, text => $u ));
+    }
+    if self!unicode-help.contains($q) {
+        @out.push(%( kind => '命令', name => 'unicode', rank => 2,
+                     summary => 'Ctrl-X 符号码表', text => self!unicode-help ));
+    }
+    require Rakuish::Doc;
+    my @cat = try { Rakuish::Doc::dsl-catalog() };
+    if @cat.defined {
+        for @cat -> %e {
+            my Str $n = (%e<name> // '').Str;
+            my Str $s = (%e<summary> // '').Str;
+            my Int $rank;
+            if $n.starts-with($q) { $rank = 0 }
+            elsif $n.contains($q) { $rank = 1 }
+            elsif $s.contains($q) { $rank = 2 }
+            else { next }
+            @out.push(%( kind => 'DSL', name => $n, rank => $rank,
+                         summary => $s, text => "{$n}\n  {$s}" ));
+        }
+    }
+    @out.sort({ $^a<rank> <=> $^b<rank> }).head(12).List;
 }
 
 # 0.103.0：`!` 模式的首词补全要包含 PATH 里的外部程序。
@@ -2357,7 +2416,9 @@ method !path-candidates(Str $bang, Str $before, Str $frag,
     if $scan.starts-with('~') && $*HOME.defined {
         my Str $rest = $scan.substr(1);
         $rest = $rest.substr(1) if $rest.starts-with('/') || $rest.starts-with('\\');
-        $scan = $rest.chars ?? $*HOME.Str ~ '/' ~ $rest !! $*HOME.Str;
+        # 与 !expand-home 同口径：用 IO::Path.add 按段拼接，避免 Windows 上
+        # `C:\Users\x` 与 '/' 混拼（`$*HOME.Str ~ '/' ~ $rest` 旧写法）。
+        $scan = $rest.chars ?? $*HOME.add($rest).Str !! $*HOME.Str;
     }
     # HOME 语义特殊：`.ssh` / `.config` / `.local` 是 HOME 的正常内容，
     # 只列非隐藏条目会让 `~/<Tab>` 在容器/CI 里经常零候选。普通目录

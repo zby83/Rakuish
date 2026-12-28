@@ -1,10 +1,10 @@
-# ADR 决策索引（1.48.2）
+# ADR 决策索引（1.49.0）
 
-> **本文件是仓库内 103 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
+> **本文件是仓库内 104 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
 > 逐条理由看各 ADR 原文。资料库另有一篇《Rakuish 0.80.0 状态与决策索引》，
 > 它是外部分析文档，**不作为仓库真值源**。
 >
-> 更新：2026-12-28 · 版本：1.48.2 · 条目数：103
+> 更新：2026-12-28 · 版本：1.49.0 · 条目数：104
 
 ## 1. 决策总表
 
@@ -115,11 +115,13 @@
 | [0101](ADR-0101-fuzzy-theme-ctrl-d.md) | 模糊补全调优、主题色板与 POSIX 首次 Ctrl-D 根因修复（P3） | 1.46.0 | 已实施 | 一次收完 P3 三项，协议仍 v2、无新 RPC op、不新增模块：① 模糊 `subsequence-rank` 升级为非负 Int 代价分（基础 8、词首/分隔符/驼峰边界 -4、大小写精确 -1、缺口 `4+2g`、起点 `3*first`），裸标识符零前缀命中的模糊回退扩到已剔除 Shell 同名项的内置名单（前缀分支不变）。② `theme` 真生效：`Chrome` 提供 `default`/`light`/`bright`/`mono` 四套 11 角色色板与 `apply-theme`/`active-clr` 等导出，`default` 与历史 `%CLR` 逐字节一致；`Chrome`/`Highlight`/`Render`/`Keymap`/`Eval::Server`/`CLI` 全部改读当前色板，`config set theme` 当格生效并持久化，`NO_COLOR`/`color off` 优先，未知主题回退 `default`。③ 根治存量 `t/133` 首次 Ctrl-D 失效：根因是上游 parser 线程用 `IO::Handle.read(1)`（实际 1MB 阻塞预读并全程持 `$*IN` 锁）在 `TCSETSW` 前又进 `ICANON` 阻塞 `read`，主线程随后卡在 `$.input.t` 抢同一把 `MVMOSHandle` 锁；POSIX 侧 `Keymap` 注入 `RawInputHandle`（NativeCall `poll` 50ms + 原生 `read` ≤64B、不碰 `MVMOSHandle` 锁），`InterruptCLIInput` 跟踪 parser Promise 并在恢复 termios 前 `stop-reader`/`set-done` 后限时 `await` 退出（Windows 保持 `$*IN`）；`session-driver` 只发一次 Ctrl-D 并断言首次即退。 |
 | [0102](ADR-0102-bat-cmd-spawn-fallback.md) | Windows `.bat`/`.cmd` spawn 兜底（`cmd.exe /d /c` 改写） | 1.47.0 | 已实施 | CreateProcess 只认 `.exe`，zef 装的工具在 Windows 上只有 `.bat` 包装（`raku-pm` / `zef` / `rakuish` …），`! raku-pm` / `!! raku-pm` 直接 spawn 报 `-4058 (ENOENT)`。在 `Sys::Proc` 层加 `win-bat-fallback-argv`（PATH + 当前目录按 CreateProcess 顺序找 `.exe` 与 `.bat/.cmd`：有 `.exe` 不改写；只有 `.bat/.cmd` 才改写为 `cmd.exe /d /c <^转义一整行>`），接入 `spawn()`（含管道各段）与 `tty-exec()` 的 Windows `Proc::Async` 分支；`value<win-cmd-fallback>` 如实标记。与 ADR-0049 的 cmd 内建重写互补（那里管 PATH 上什么文件都没有的内建，这里管只有 `.bat/.cmd` 的脚本包装）。引号/换行/NUL 参数拒绝改写（没有可靠转义口径，宁可按原样失败）；元字符 `& \| < > ^ ( ) %` 逐个 `^` 转义成字面参数，不引入 shell 语义。Windows PATH 键名大小写不敏感（`Path` vs `PATH`）走大小写不敏感查找。新增 `t/144` 20 条。 |
 | [0103](ADR-0103-feed-operator-method-rewrite.md) | feed 链末尾 `routine.method` 改写（`==>` 右端例程调用约束） | 1.48.0 | 已实施 | Raku 的 `==>` 右端只允许例程调用或可 `.append` 的变量，`ls('.') ==> grep(...) ==> sort.say`（意图是「喂进 sort 后再对结果调 `.say`」）会触发编译错误。`Parse.rewrite-feed-method` 在 EVAL 前把该形态改写为 `(ls('.') ==> ... ==> sort).say`（整条链括起来、方法挂到结果上）；只认最后一个顶层 `==>` 右端是「裸例程名 + `.方法`」的安全形态，顶层分号/赋值前缀/变量方法/`<==`/heredoc/字符串注释内的 `==>` 一律不改写，未改写且命中该错误的形态附一条括法提示。新增 `t/145` 28 条。 |
+| [0104](ADR-0104-mcp-ai-tool-surface.md) | MCP 工具面收敛与 token 优化（7 → 2 + instructions + 看门狗） | 1.49.0 | Accepted（**破坏性**） | `tools/list` 的 schema 每轮都进客户端上下文（实测 7 工具 1747 字节 ≈1.6–2.4k token/轮）。收敛为 `eval` + `session(what=info|history|inspect|capabilities)` 两工具（~1280 字节 ≈320–350 token，省 ~80%）；`initialize.instructions` 一次性讲清共享语义；`isError` 仅 true 时发；`capabilities` 紧凑 JSON；错误文本规范化（`compile error:` / `runtime error: (line N)`，行号是提交代码内的行）；参数形状错误 → JSON-RPC `-32602`；`--timeout` 看门狗（默认 120s，到点手写 isError 帧后 `exit 0`，客户端下次调用自动重启）；`Server.new` 改用 minimal 会话（跳 config/features/snapshot）。参考 Raku++ `McpServer.cpp`，施工图 `docs/DESIGN-MCP-AI-TOKEN.md`。 |
 
 ## 2. 决策演变链
 
 | 阶段 | 输入 | 决策 | 结果 |
 |---|---|---|---|
+| 1.49.0 | MCP 工具面 7 个、中文长描述、错误文本带服务端格号、`while 1 {}` 永久卡死 | MCP 工具面收敛为 `eval`+`session`、instructions、`-32602`、看门狗（ADR-0104） | `tools()` 两工具英文短描述（~1280 字节）；`initialize` 带 instructions；`isError` 仅 true；错误文本规范化到提交内行号；未知工具/缺参 `-32602`；`rakuish mcp --timeout=SECS` 到点手写 isError 帧后 `exit 0`；Server 用 minimal 会话；`t/120` 新增 6 类断言，版本守卫 `t/51` 全绿（ADR 104 份） |
 | 1.48.0 | `ls('.') ==> grep(...) ==> sort.say` 报英文编译错误，用户意图（sort 后再 .say）被 Raku 的 feed 语法拒绝 | 最后一个顶层 `==>` 右端是 `routine.method` 时括成 `(链).method`（V-460 / ADR-0103） | `Parse.rewrite-feed-method` EVAL 前改写；赋值前缀/变量方法/`<==`/heredoc 不改写，未改写附提示；新增 t/145 28 条，版本守卫 t/51 全绿（ADR 103 份） |
 | 0.122.1 | `decimal` 被挡在快路外，因为经 DuckDB 读出来是错的 | `decimal` 进白名单（V-318 补充 / ADR-0047） | 根因不在 Duckula 而在 `DB::DuckDB::ColumnView.int64`：128 位拼装没做补码扩展，负值变天文数字。DB::DuckDB 1.3.1 按补码修好后两路逐值一致；t/78 与 DB::DuckDB `t/03` 各加一条负数断言 |
 | 0.122.0 | .arrow 读侧仍是纯 Raku 解码，数据要进 SQL 又被 DuckDB 反向装一遍；50 万行 23.4 s，压缩文件直接报错 | 标量列交给 DuckDB（V-318 / ADR-0047） | 只读 schema 判白名单 → Duckula `read_arrow` + CTAS；白名单外原路不变；1 MB 阈值，压缩文件例外；50 万行 13.1 s，压缩标量可读；t/78 35 条两路逐值比对 |

@@ -103,36 +103,40 @@ NO_COLOR=1
 
 | 方法 | 初始化后要求 | result | 说明 |
 |---|---|---|---|
-| `initialize` | — | `{protocolVersion:"2025-06-18", capabilities:{tools:{listChanged:false}}, serverInfo:{name:"rakuish",version:"1.38.1"}}` | 设置已初始化；重复调用仍成功 |
+| `initialize` | — | `{protocolVersion:"2025-06-18", instructions:"…", capabilities:{tools:{listChanged:false}}, serverInfo:{name:"rakuish",version:"1.49.0"}}` | 设置已初始化；重复调用仍成功 |
 | `notifications/initialized` | — | 无响应 | 通知（即使带 id 也不回帧） |
 | `ping` | — | `{}` | `result` 必须是对象不是 `null` |
 | `logging/setLevel` | — | `{}` | 未宣告 logging 能力也接受 |
-| `tools/list` | 是 | `{tools:[{name,description,inputSchema},...]}` | 7 个工具（见 §1.4） |
-| `tools/call` | 是 | `{content:[{type:"text",text:"..."}], isError:<bool>}` | 工具级失败走 `isError:true`，不是 JSON-RPC error |
+| `tools/list` | 是 | `{tools:[{name,description,inputSchema},...]}` | 2 个工具（见 §1.4） |
+| `tools/call` | 是 | `{content:[{type:"text",text:"..."}], isError?:true}` | 工具级失败走 `isError:true`（**仅失败时出现**），不是 JSON-RPC error |
 
 错误码：`-32700` 非 JSON（`id:null`，继续服务）、`-32600` 非对象帧 / 缺 `method`、
-`-32601` 未知方法、`-32002` 初始化前调 `tools/list` / `tools/call`、`-32603` 内部异常。
+`-32601` 未知方法、`-32002` 初始化前调 `tools/list` / `tools/call`、`-32602` 未知工具 /
+缺参 / 枚举外 `what`（1.49.0 新增）、`-32603` 内部异常。
 错误对象一律 `{code, message, data?}`。
 
-### 1.4 工具（7 个）
+### 1.4 工具（2 个，1.49.0 / ADR-0104 收敛）
 
-`eval`（`code` 必填，单行 Raku 或 `!` 外部命令；`! --tty` 会失败）、`repl`（把上一格结果
-按 REPL 格渲染，只读不重跑）、`inspect`（`name`）、`info`、`history`、`capabilities`、
-`snapshot`。`inputSchema` 是 JSON Schema 子集：`type/properties/required/additionalProperties`。
+`eval`（`code` 必填，单行 Raku 或 `!` 外部命令；`! --tty` 会失败）、`session`
+（只读内省，`what = info | history | inspect | capabilities`；`inspect` 需要 `name`）。
+`inputSchema` 是 JSON Schema 子集：`type/properties/required/additionalProperties`。
 
 **`eval` 的 `text` 是值/命令输出本身，不带 `Out[n] = ` 标签**（例：`eval("my $drv = 40")`
-→ text `"40"`，再 `eval("$drv + 2")` → `"42"`）。需要 `Out[n]` 格渲染用 `repl` 工具。
-跨调用状态（变量、声明、`cd` 后的 cwd）持久。
+→ text `"40"`，再 `eval("$drv + 2")` → `"42"`）；无输出时回 `=> <gist>` 纯值兜底。
+跨调用状态（变量、声明、`cd` 后的 cwd）持久。错误文本规范化：`compile error:` /
+`runtime error: (line N)`，行号是**提交代码内的行**（不是服务端「第 N 格」）。
 
 边界：不加载 `.rakuishrc`；没有 stdin —— `prompt()` 直接抛错变成 `isError:true`
-（文本含 `MCP 模式没有 stdin`），绝不会去读协议管道；无超时/无 `notifications/cancelled`，
-`while 1 {}` 会永久卡死服务器，客户端只能杀进程。
+（文本含 `MCP 模式没有 stdin`），绝不会去读协议管道；1.49.0 起 `rakuish mcp
+--timeout=SECS` 看门狗（默认 120s，0 = 关）：`while 1 {}` 等长求值到点时回一帧
+`isError:true`（文本含 `fresh session`）然后进程退出（rc=0），客户端下次调用
+自动重启干净进程；无 `notifications/cancelled`。
 
 ### 1.5 最小驱动序列（可直接照抄）
 
 ```text
 → {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"d6","version":"1"}}}
-← {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","serverInfo":{"name":"rakuish","version":"1.38.1"},"capabilities":{"tools":{"listChanged":false}}}}
+← {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","serverInfo":{"name":"rakuish","version":"1.49.0"},"capabilities":{"tools":{"listChanged":false}}}}
 → {"jsonrpc":"2.0","method":"notifications/initialized"}            （通知：无回帧）
 → {"jsonrpc":"2.0","id":2,"method":"ping"}
 ← {"jsonrpc":"2.0","id":2,"result":{}}
@@ -163,7 +167,7 @@ NO_COLOR=1
 
 ```json
 {"event":"ready","language":"raku","pid":1234,"engine_pid":5678,
- "cwd":"C:\\...","version":"1.38.1","startup_out":"","startup_err":""}
+ "cwd":"C:\\...","version":"1.49.0","startup_out":"","startup_err":""}
 ```
 
 `engine_pid` 是本机引擎子进程 pid（后端模式下为租约 worker 的 pid）；`startup_*` 是启动
@@ -182,7 +186,7 @@ hook/rc 的输出（隔离配方下为空）。若设置 `RAKUISH_BACKEND`，not
 
 | op | 请求字段 | 主要响应字段 |
 |---|---|---|
-| `kernel_info` | — | `ok:true, language_info:{name:"raku",version:"6.d",mimetype:"text/plain",file_extension:".raku"}, implementation:"rakuish", implementation_version:"1.38.1", protocol_version:"5.3", banner, help_links:[]` |
+| `kernel_info` | — | `ok:true, language_info:{name:"raku",version:"6.d",mimetype:"text/plain",file_extension:".raku"}, implementation:"rakuish", implementation_version:"1.49.0", protocol_version:"5.3", banner, help_links:[]` |
 | `execute` | `code` | `ok, code:0, out, err, display:{content,format,mime:{text/plain,text/html,application/json?},formats:[...],meta:{ok,op:"eval",kind,source,code}}, streamed, cwd, execution_count`；错误时 `ok:false, code!=0, ename, evalue, traceback:[...]`，`display.content` 是错误文本 |
 | `complete` | `code, cursor_pos` | `ok:true, matches:[...], cursor_start, cursor_end` |
 | `is_complete` | `code` | `ok:true, status:"complete"\|"incomplete", indent` |

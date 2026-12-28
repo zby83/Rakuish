@@ -18,7 +18,7 @@ sub entry-version(Str $fallback --> Str) {
     $fallback;
 }
 
-our sub main(@args, Str :$fallback-version = '1.48.2' --> Any) is export {
+our sub main(@args, Str :$fallback-version = '1.49.0' --> Any) is export {
     # `--version` 只读 META6.json，不必加载 CLI（0.106.1：1.2s → ~0.3s）。
     if @args.elems && (@args[0] eq '--version' || @args[0] eq '-V') {
         say 'rakuish ' ~ entry-version($fallback-version);
@@ -34,9 +34,10 @@ our sub main(@args, Str :$fallback-version = '1.48.2' --> Any) is export {
 
     # 1.30.0：MCP stdio 服务器在 require CLI 之前分流 —— 与脚本模式同样的理由，
     # REPL / -e 不必装载 MCP 模块；stdio 上不能有任何多余的打印。
+    # 1.49.0 / ADR-0104：把剩余参数交给 serve() 解析 --timeout（看门狗）。
     if @args.elems && @args[0] eq 'mcp' {
         require Rakuish::MCP;
-        return Rakuish::MCP::serve();
+        return Rakuish::MCP::serve(@args.skip(1).List);
     }
 
     # 1.36.0：`rakuish doc [主题]` 命令行手册（perldoc 风格）——在脚本分流之前拦截，

@@ -41,6 +41,11 @@ has Str $!last-hint = '';
 has @!plugin-names;
 has $!sys;
 has Int $!revived = 0;
+# 1.49.0 / P0：连续重启失败闸（计数）。`restart()` 本身抛异常（引擎在
+# ready 前反复崩溃 / 超时）时，旧行为会在**每一格**都自动重启一次 ——
+# Windows 上就是「崩溃后重启引擎还是崩溃/卡死，只能强退 rakuish」。
+# 连续 2 次失败后停止自动重启（Ctrl-C 中断不计）；任何一次成功重启清零。
+has Int $!revive-fails = 0;
 # 1.36.0 / P0：异步启动时，就绪前先用本地配置文件撑起 banner/prompt 展示；
 # 首次求值前 ensure-ready 会等引擎 ready 并同步 config/cwd/plugins/index。
 has Bool $!ready = False;
@@ -198,6 +203,16 @@ method eval-line(Str $line --> Result) {
 # 不假装这条请求成功 —— 它确实没有完成，而且状态确实没了。
 method !revive($ex, Bool :$interrupted = False --> Result) {
     my Str $why = $ex.message;
+    # 1.49.0 / P0：连续失败闸（见属性注释）。引擎在 ready 前反复崩 / 超时
+    # 时，不再每敲一格就重启一次，直接给用户明确指引。
+    if !$interrupted && $!revive-fails >= 2 {
+        return Result.new(
+            :!ok, :code(500), :op<engine-restart>,
+            :err('引擎多次启动失败（已停止自动重启）'),
+            :rendered("引擎进程反复启动失败（{$why}）\n"
+                ~ "  · 已停止自动重启：请检查启动文件 / 插件 / 快照目录，"
+                ~ "然后退出并重新启动 rakuish"));
+    }
     my Bool $ok = True;
     my Str $more = '';
     my Str $rc-err = '';
@@ -219,6 +234,7 @@ method !revive($ex, Bool :$interrupted = False --> Result) {
     my Str $text;
     if $ok {
         ++$!revived;
+        $!revive-fails = 0;
         $!index = $!client.index;
         %!config = $!client.config;
         $!sys = self!make-sys;
@@ -250,6 +266,7 @@ method !revive($ex, Bool :$interrupted = False --> Result) {
         $text ~= "  · 输入历史与配置仍在（它们在父进程侧）";
     }
     else {
+        ++$!revive-fails unless $interrupted;
         $text = $interrupted
             ?? "已中断当前求值（Ctrl-C），但引擎重启失败（{$more}）\n"
              ~ "  · 请退出后重新启动 rakuish"

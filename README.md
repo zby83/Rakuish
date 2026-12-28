@@ -21,7 +21,7 @@ Raku 源码直接求值，`!` 直接起进程——同一用户能做的事，Ra
 > CSV 方言 / describe / 补全增强见 [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md)，
 > 交互式子进程 TTY 直通见 [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)，
 > 输入中断与 SQL 补全形态见 [`docs/ADR-0008-input-interrupt-sql-forms.md`](docs/ADR-0008-input-interrupt-sql-forms.md)，
-> 103 份 ADR 的决策索引见 [`docs/ADR-INDEX.md`](docs/ADR-INDEX.md)，
+> 104 份 ADR 的决策索引见 [`docs/ADR-INDEX.md`](docs/ADR-INDEX.md)，
 全权限 shell 后的策略收敛见 [`docs/ADR-0020-policy-slim.md`](docs/ADR-0020-policy-slim.md)，
 求值引擎子进程见 [`docs/ADR-0021-eval-worker.md`](docs/ADR-0021-eval-worker.md)，
 会话快照见 [`docs/ADR-0022-session-snapshot.md`](docs/ADR-0022-session-snapshot.md)，
@@ -50,7 +50,7 @@ TTY 后台作业 API 见 [`docs/ADR-0031-job-control-api.md`](docs/ADR-0031-job-
 英文入口见 [`README.en.md`](README.en.md)（安装、快速开始、核心 API、MANUAL 英文目录）；
 逐版本的新增 / 变更 / 修复见 [`CHANGELOG.md`](CHANGELOG.md)。
 
-当前版本：**`1.48.2`**（以 `META6.json` 为准，`api = 3`）。
+当前版本：**`1.49.0`**（以 `META6.json` 为准，`api = 3`）。
 本地复核：`bash tools/ci.sh`（套件 + 真终端两层，报告 `tmp/ci-report.txt`）；
 云端 CI 自动触发未启用，见 [`docs/CI.md`](docs/CI.md)。
 
@@ -117,15 +117,18 @@ jupyter lab                                # 或 jupyter console --kernel rakuis
 中断会杀掉求值引擎并丢会话状态，内核不声称 debugger；详见 MANUAL。
 notebook 里跑过的操作可用 `audit notebook` 查账本（0.112 起）。
 
-### 当 MCP 服务器用（1.30.0）
+### 当 MCP 服务器用（1.30.0；1.49.0 工具面收敛 + 看门狗）
 
 任意支持 Model Context Protocol 的客户端（Claude Desktop 等）都能把 Rakuish
 当工具调：注册一个 stdio 服务器，command = `rakuish`、args = `["mcp"]`
-（源码树开发用 `raku -Ilib bin/rakuish mcp`）。
+（源码树开发用 `raku -Ilib bin/rakuish mcp`；`rakuish mcp --timeout=SECS`
+可设执行段看门狗，默认 120s，0 = 关）。
 
-- 工具：`eval`（一行输入，Raku 表达式 / `!` 命令，**跨调用持久** —— 变量、
-  声明、cd 之后的 cwd 都在）、`repl`、`inspect`、`info`、`history`、
-  `capabilities`、`snapshot`。
+- 工具（1.49.0 / ADR-0104，7 → 2）：`eval`（一行输入，Raku 表达式 / `!` 命令，
+  **跨调用持久** —— 变量、声明、cd 之后的 cwd 都在）、`session`（只读内省，
+  `what = info | history | inspect | capabilities`）。旧 `info`/`history`/`inspect`/
+  `capabilities` 调用改 `session(what=…)`；`repl`/`snapshot` 已删除。未知工具 /
+  缺参 → JSON-RPC `-32602`。
 - 与 REPL / `-e` 同一信任域（本地全权限，ADR-0019）；求值走 `Kernel.execute`，
   审计 origin 记 `x-mcp`，`audit` 分账能查到 MCP 侧跑过什么。
 - 冒烟：`python tmp-smoke/mcp-client.py`（官方 `mcp` Python 客户端全流程，

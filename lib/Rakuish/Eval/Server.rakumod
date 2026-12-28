@@ -134,7 +134,18 @@ sub serve-engine(Bool :$pool = False --> Nil) is export {
     $PROTO-IN  = $*IN;
     $PROTO-OUT = $*OUT;
 
-    my $session = Rakuish::REPL::Session.new(:color(False));
+    # 1.49.0 / P0：引擎初始化必须可诊断。Session 构造一旦抛异常，旧行为是
+    # 「进程静默死在 ready 之前」—— 父进程只看到连接断开，自动重启后又在
+    # 同一处死掉，形成「崩溃 → 重启 → 再崩溃」的无诊断死循环（Windows 上
+    # 用户只能强退 rakuish）。失败时发一条 `fatal` 帧，父进程把它当 Dead
+    # 的原因展示给用户，不再盲目重试。
+    my $session = try { Rakuish::REPL::Session.new(:color(False)) };
+    if $!.defined {
+        my Str $msg = (try { $!.message }) // $!.^name;
+        try { emit %( event => 'fatal',
+                      message => "引擎初始化失败: {$msg}" ) };
+        return;
+    }
 
     # 0.84.0 / ADR-0022：恢复由父进程显式发起（`restore` 命令），
     # 不在启动时自动做 —— 「什么时候恢复」是会话策略，不是引擎的事。
@@ -273,9 +284,17 @@ sub serve-engine(Bool :$pool = False --> Nil) is export {
 
     # 启动 hook 属于会话初始化，跑在引擎里（它可能要 `use` / 定义变量）。
     # 输出攒起来随 ready 帧回传，父进程负责打印。
+    # 1.49.0 / P0：run-hooks 自身抛异常（用户 hook 里的 bug）也必须发 fatal
+    # —— 否则引擎静默死在 ready 之前，父进程只看到「连接断开」并反复重启。
     my @hook-out;
     my @hook-err;
-    for $session.run-hooks('start') -> $r {
+    my @hook-results = try { $session.run-hooks('start').List };
+    if $!.defined {
+        my Str $msg = (try { $!.message }) // $!.^name;
+        try { emit %( event => 'fatal', message => "启动 hook 抛异常: {$msg}" ) };
+        return;
+    }
+    for @hook-results -> $r {
         @hook-out.push($r.out) if $r.out.chars;
         @hook-err.push($r.err) if $r.err.chars;
         unless $r.ok {
@@ -318,6 +337,23 @@ sub serve-engine(Bool :$pool = False --> Nil) is export {
         try { Rakuish::REPL::Shell::path-executables-cached(); }  # PATH 名表：盘缓存命中即读，冷则后台铺
     }
     prewarm-completion();
+
+    # 1.49.0 / P0：首命令不卡 —— Data / Search / Chart 的重模块在启动期
+    # （ready 已发出、父进程正画提示符 / 用户在看 banner）先 require 一次。
+    # 它们此后走进程内缓存，首次 `ls-table` / `seek` / `chart` 不再现场编译
+    # （冷 precomp 时一次可达数秒，正是「进 REPL 后第一条命令卡顿」的根因）。
+    # 与 prewarm-completion 同纪律：必须在本线程同步 require（后台线程 require
+    # 会和主线程 EVAL 抢编译锁，实测 NQPMu 崩溃）；失败静默，可
+    # `RAKUISH_NO_HEAVY_PREWARM=1` 关闭。
+    my sub prewarm-heavy() {
+        return if (%*ENV<RAKUISH_NO_HEAVY_PREWARM> // '').chars;
+        try { require Rakuish::Data; }        # ls-table / open-data / to-table
+        try { require Rakuish::Search; }      # seek / split-loc / snippet
+        try { require Rakuish::Search::Builtin; }
+        try { require Rakuish::Chart; }       # chart
+        try { require Rakuish::REPL::Highlight; }  # cat --color
+    }
+    prewarm-heavy();
 
     # 1.13.6：Duckula / libduckdb 的首次装载约 0.7 s（Windows 上 DLL 首次
     # 加载 + 杀软扫描可到十几秒）。不无条件预热 —— 那会让不用 SQL 的会话
@@ -523,8 +559,24 @@ sub serve-engine(Bool :$pool = False --> Nil) is export {
                 # 上一轮留下的文件（那会把「关闭」变成「只关一半」）。
                 my %r = %();
                 if $session.snapshot-on {
-                    my %snap = Rakuish::Snapshot::load($session.snapshot-path.IO);
-                    %r = %snap.elems ?? $session.restore-snapshot(%snap) !! %();
+                    # 1.49.0 / P0：load / restore 全程兜底 —— 坏快照 / 恢复异常
+                    # 只能降级为「本次没恢复」，绝不能把引擎带走（否则形成
+                    # 「崩溃 → 重启 → 恢复同一份坏快照 → 再崩溃」死循环）。
+                    my %snap = try { Rakuish::Snapshot::load($session.snapshot-path.IO) };
+                    %snap = %() unless %snap.defined && %snap ~~ Hash;
+                    if %snap.elems {
+                        my $r2 = try { $session.restore-snapshot(%snap) };
+                        if $r2.defined && $r2 ~~ Hash {
+                            %r = $r2;
+                        }
+                        else {
+                            my Str $why = '未知原因';
+                            if $!.defined {
+                                $why = (try { $!.message }) // $!.^name;
+                            }
+                            %r = %( 'restore-error' => $why );
+                        }
+                    }
                 }
                 emit %( seq => $*SEQ, event => 'restored',
                         path => $session.snapshot-path,

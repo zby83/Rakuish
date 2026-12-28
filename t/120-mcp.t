@@ -28,7 +28,7 @@ sub repo-root(--> IO::Path) {
 my $root = repo-root();
 
 my Int $seq = 0;
-sub run-server(@lines --> Hash) {
+sub run-server(@lines, :@args = () --> Hash) {
     my Int $n = ++$seq;
     my $tmp-in  = $*TMPDIR.IO.add("mcp-t120-in-$n.jsonl");
     my $tmp-out = $*TMPDIR.IO.add("mcp-t120-out-$n.jsonl");
@@ -44,7 +44,7 @@ sub run-server(@lines --> Hash) {
     # 注意：MCP 会话**从不加载** .rakuishrc（与 -e 一致，审查确认有意行为），
     # 这里不需要 RAKUISH_NO_RC（它是装饰性的，会误导读者）。
     my $p = run($*EXECUTABLE, '-I', $root.add('lib').Str,
-                $root.add('bin/rakuish').Str, 'mcp',
+                $root.add('bin/rakuish').Str, 'mcp', |@args,
                 :in($fh-in), :out($fh-out), :err($fh-err), :env(%env));
     my $rc = $p.exitcode;
     $fh-in.close;  $fh-out.close;  $fh-err.close;
@@ -55,17 +55,27 @@ sub run-server(@lines --> Hash) {
     %( frames => @frames, rc => $rc )
 }
 
-# ── ① 工具清单形状 ──────────────────────────────────────────────────
+# ── ① 工具清单形状（1.49.0 / ADR-0104：7 → 2）───────────────────────
 my @tools = Rakuish::MCP::tools();
-ok @tools.elems >= 7, '工具清单 >= 7 个';
+# 工具面收敛为 eval + session：schema 每轮都进客户端上下文，2 工具把
+# 每轮 token 从 ~1.6–2.4k 压到 ~320–350（docs/DESIGN-MCP-AI-TOKEN.md §3）。
+ok @tools.elems == 2, '工具清单恰 2 个（eval + session）';
 my %names = @tools.map({ $_<name> => True }).Hash;
-for <eval inspect info history capabilities snapshot> -> $n {
-    ok %names{$n}, "工具清单有 $n";
-}
+ok %names<eval>, '工具清单有 eval';
+ok %names<session>, '工具清单有 session';
+ok !%names<repl>, 'repl 已删除（回的是终端渲染副本，eval 已回过内容）';
+ok !%names<snapshot>, 'snapshot 已删除（写盘副作用）';
+ok !%names<capabilities>, 'capabilities 并入 session(what=capabilities)';
 my $eval = @tools.first({ $_<name> eq 'eval' });
 isa-ok $eval<description>, Str, 'eval 有 description';
 isa-ok $eval<inputSchema>, Hash, 'eval 有 inputSchema';
 is $eval<inputSchema><required>.List.List[0], 'code', 'eval 要求 code 参数';
+my $sess = @tools.first({ $_<name> eq 'session' });
+is-deeply $sess<inputSchema><properties><what><enum>.List,
+    <info history inspect capabilities>, 'session what 枚举恰四值';
+my $tools-json = to-json(@tools, :!pretty);
+ok $tools-json.chars <= 1300,
+    "tools/list JSON <= 1300 字符（实测 {$tools-json.chars}）";
 
 # ── ② 协议帧形状（真进程）───────────────────────────────────────────
 my %r1 = run-server([
@@ -124,9 +134,9 @@ ok %r6<frames>.elems == 4, "求值会话 4 帧（实际 {%r6<frames>.elems}）";
 # tools/call 的 result 就是 CallToolResult 本体（content / isError 两键），
 # 不再嵌一层 "result" —— ②段那个嵌套只在 initialize / tools-list 的 Call 包装。
 is %r6<frames>[1]<result><content>[0]<text>, '42', 'eval 得 42';
-ok !%r6<frames>[1]<result><isError>, '成功格 isError=False';
+ok !(%r6<frames>[1]<result><isError>:exists), '成功格无 isError 键（§4.4：规范默认 false 不发）';
 is %r6<frames>[2]<result><content>[0]<text>, '43', '跨调用持久：$v+1 = 43';
-ok %r6<frames>[3]<result><isError>, 'die → isError=True';
+ok ?%r6<frames>[3]<result><isError>, 'die → isError=True';
 ok %r6<frames>[3]<result><content>[0]<text> ~~ /'boom'/, '错误文本带异常信息';
 is %r6<rc>, 0, 'EOF 正常退出 rc=0';
 
@@ -152,26 +162,24 @@ my $t7 = %r7<frames>[1]<result><content>[0]<text>;
 ok $t7 ~~ /'1'/, 'say 1 带回打印输出';
 ok $t7 !~~ /'True'/, 'say 1 不渲染 value（🔴-3）';
 
-# 🔴-1：repl 只渲染上一格，绝不重跑（write 副作用只落一次盘）。
+# 🔴-1：write 副作用只落一次盘（repl 工具已删，改由 history 验证记账）。
 my Int $nw = ++$seq;
 my $tmp-w = $*TMPDIR.IO.add("mcp-t120-write-$nw.txt").absolute.subst(:g, '\\', '/');
 my %r8 = run-server([
     req('initialize'),
     tool-req('eval', %(code => 'write(\'' ~ $tmp-w ~ '\',\'probe\n\',:line(1))')),
-    tool-req('repl', %()),
     tool-req('eval', %(code => 'read(\'' ~ $tmp-w ~ '\')')),
-    tool-req('history', %()),
+    tool-req('session', %(what => 'history')),
 ]);
 ok %r8<frames>[1]<result><content>[0]<text> ~~ /^'wrote '/, 'write 给 wrote 摘要（🔴-3）';
-ok %r8<frames>[2]<result><content>[0]<text> ~~ /^'wrote '/, 'repl 渲染上一格';
-is %r8<frames>[3]<result><content>[0]<text>, 'probe\n',
-    'repl 后文件仍是单行（无二次副作用，🔴-1）';
-ok %r8<frames>[4]<result><content>[0]<text> !~~ /'3:'/,
-    'repl 不增加 history 条目（🔴-1）';
-ok %r8<frames>[4]<result><content>[0]<text> ~~ /'1: write'/,
-    'history 编号递增 1（🟡-4）';
-ok %r8<frames>[4]<result><content>[0]<text> ~~ /'2: read'/,
-    'history 编号递增 2（🟡-4）';
+is %r8<frames>[2]<result><content>[0]<text>, 'probe\n',
+    'write 后文件单行（无二次副作用，🔴-1）';
+ok %r8<frames>[3]<result><content>[0]<text> ~~ /'1: write'/,
+    'history 记账 write（🟡-4）';
+ok %r8<frames>[3]<result><content>[0]<text> ~~ /'2: read'/,
+    'history 记账 read（🟡-4）';
+ok %r8<frames>[3]<result><content>[0]<text> !~~ /'3:'/,
+    'history 只有两条（🔴-1）';
 try { $tmp-w.IO.unlink };
 
 # 🔴-2：prompt 明确报错（不读协议流），下一条请求仍正常响应。
@@ -224,5 +232,91 @@ ok %r12<frames>[3]<result>:exists, 'logging/setLevel 回成功（🟡-5）';
 # 💭：SERVER-VERSION 与 META6 双写，这里钉住一致性（审查 💭 表）。
 my %meta = from-json($root.add('META6.json').slurp);
 is Rakuish::MCP::SERVER-VERSION, %meta<version>, 'MCP SERVER-VERSION 与 META6 一致';
+
+# ── ⑤ 1.49.0 / ADR-0104：-32602 校验 + 错误文本 + instructions + 看门狗 ──
+# §8.2-4：未知工具 → JSON-RPC -32602（不是 isError 工具错误）。
+my %r13 = run-server([
+    req('initialize'),
+    tool-req('bogus', %()),
+]);
+is %r13<frames>[1]<error><code>, -32602, '未知工具 → -32602（不是 isError）';
+ok %r13<frames>[1]<error><message> ~~ /'unknown tool'/, '未知工具错误文案';
+
+# §8.2-5/6：缺参 / 空 code / 非字符串 code / 枚举外 what / inspect 缺 name → -32602。
+my %r14 = run-server([
+    req('initialize'),
+    tool-req('eval', %()),
+    tool-req('eval', %(code => '')),
+    tool-req('eval', %(code => 123)),
+    tool-req('session', %(what => 'bogus')),
+    tool-req('session', %(what => 'inspect')),
+]);
+is %r14<frames>[1]<error><code>, -32602, 'eval 缺 code → -32602';
+is %r14<frames>[2]<error><code>, -32602, 'eval 空 code → -32602';
+is %r14<frames>[3]<error><code>, -32602, 'eval code 非字符串 → -32602';
+is %r14<frames>[4]<error><code>, -32602, 'session 枚举外 what → -32602';
+is %r14<frames>[5]<error><code>, -32602, 'session what=inspect 缺 name → -32602';
+
+# §8.2-7/8：info 单行无 mcp-protocol；capabilities 紧凑 JSON。
+my %r15 = run-server([
+    req('initialize'),
+    tool-req('session', %(what => 'info')),
+    tool-req('session', %(what => 'capabilities')),
+]);
+my $info-text = %r15<frames>[1]<result><content>[0]<text>;
+ok $info-text !~~ /'\n'/, 'session info 单行';
+ok $info-text !~~ /'mcp-protocol'/, 'session info 无 mcp-protocol';
+ok ($info-text ~~ /'cells='/ && $info-text ~~ /'history='/ && $info-text ~~ /'plugins='/),
+    'session info 字段齐全（cwd/cells/history/plugins）';
+ok !(%r15<frames>[1]<result><isError>:exists), 'session info 成功帧无 isError 键';
+my $cap-text = %r15<frames>[2]<result><content>[0]<text>;
+ok $cap-text !~~ /'\n  '/, 'capabilities 紧凑 JSON（无 pretty 缩进）';
+ok (try { from-json($cap-text) }).defined, 'capabilities 文本可被 from-json 解析';
+
+# §8.2-10：错误文本规范化（行号是提交代码内的行）。
+my %r16 = run-server([
+    req('initialize'),
+    tool-req('eval', %(code => 'my $x = ;')),
+    tool-req('eval', %(code => "my \$a = 1;\ndie \"boom\"")),
+    tool-req('eval', %(code => '!')),
+]);
+my $t16a = %r16<frames>[1]<result><content>[0]<text>;
+ok $t16a ~~ /^'compile error: '/, '编译错误 → compile error: 前缀';
+ok $t16a ~~ /'in this cell'/, '编译错误 → (in this cell)（无行号不编）';
+ok $t16a !~~ /'格'/, '编译错误不带服务端格号';
+my $t16b = %r16<frames>[2]<result><content>[0]<text>;
+ok $t16b ~~ /^'runtime error: boom'/, '运行错误 → runtime error: boom';
+ok $t16b ~~ /'(line 2)'/, '多行代码错误行号 = 提交内第 2 行';
+ok $t16b !~~ /'第 .* 格'/, '运行错误不带服务端格号';
+is %r16<frames>[3]<result><content>[0]<text>, '! 后面没有命令',
+    '! 命令错误文案原样保留';
+
+# §8.2-3：initialize 带 instructions，顶层仍只有 3 键（pydantic 坑）。
+my %r17 = run-server([
+    req('initialize'),
+]);
+my %init17 = %r17<frames>[0];
+my $instr = %init17<result><instructions>;
+ok $instr.defined && $instr.chars > 200,
+    "initialize 带 instructions（{$instr.chars} 字符）";
+my @top17 = %init17.keys.sort;
+is @top17.List, <id jsonrpc result>, 'instructions 后顶层仍只 3 键';
+
+# §8.2-11：看门狗 --timeout=2 —— sleep 60 在 ~2s 内收到 isError 帧，进程退出。
+my $wd-t0 = now;
+my %r18 = run-server([
+    req('initialize'),
+    tool-req('eval', %(code => 'sleep 60')),
+], :args(['--timeout=2']));
+my Duration $wd-elapsed = now - $wd-t0;
+ok %r18<frames>.elems == 2, '看门狗：恰 2 帧（initialize + 超时帧）';
+my %wd-result = %r18<frames>[1]<result>;
+ok ?%wd-result<isError>, '看门狗帧 isError=true';
+ok %wd-result<content>[0]<text> ~~ /'fresh session'/,
+    '看门狗错误文本含 fresh session';
+ok %wd-result<content>[0]<text> ~~ /'--timeout'/,
+    '看门狗错误文本提 --timeout 调整';
+ok $wd-elapsed < 8, "看门狗 8s 内回帧（实际 {$wd-elapsed}）";
+is %r18<rc>, 0, '看门狗退出码 0（客户端按正常断开重启）';
 
 done-testing;

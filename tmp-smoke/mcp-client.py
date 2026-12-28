@@ -70,19 +70,19 @@ async def main() -> int:
             if "boom-mcp" not in t4:
                 fails.append(f"错误文本应包含 boom-mcp：{t4!r}")
 
-            # 未知工具 → isError
-            r5 = await session.call_tool("no-such-tool", {})
-            if not r5.is_error:
-                fails.append("未知工具应返回 isError=True")
-            else:
-                print("unknown tool isError: ok")
+            # 未知工具 → JSON-RPC error（1.49.0 / ADR-0104：-32602，不再 isError）
+            try:
+                await session.call_tool("no-such-tool", {})
+                fails.append("未知工具应抛 JSON-RPC error（-32602）")
+            except Exception:
+                print("unknown tool -32602: ok")
 
-            # inspect / info / capabilities
-            r6 = await session.call_tool("inspect", {"name": "Bool"})
+            # session(what=...) 只读内省（1.49.0 工具面收敛）
+            r6 = await session.call_tool("session", {"what": "inspect", "name": "Bool"})
             print("inspect Bool:", r6.content[0].text[:60].replace("\n", " | "))
-            r7 = await session.call_tool("info", {})
+            r7 = await session.call_tool("session", {"what": "info"})
             print("info:", r7.content[0].text.replace("\n", " | "))
-            r8 = await session.call_tool("capabilities", {})
+            r8 = await session.call_tool("session", {"what": "capabilities"})
             print("capabilities:", r8.content[0].text[:60].replace("\n", " | "))
 
     # 审计分账
