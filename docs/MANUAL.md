@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**1.48.1**（API v3）
+适用版本：**1.48.2**（API v3）
 
 本文是使用手册；按场景查具体写法见 [`COOKBOOK.md`](COOKBOOK.md)（每个配方都是
 「场景 → 代码 → 关键点 / 坑」），规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
@@ -277,7 +277,7 @@ notebook 里走 `display_data`；**不产生 `Out[n]`、不改 `_`**（它不是
 ```raku
 display(HTML.new('<b>重要</b>'))
 display(Markdown.new("# 标题\n正文"))
-display(JSON.new({ a => 1 }))
+display(JSON-Wrap.new({ a => 1 }))
 ```
 
 任何类型都可以自己声明怎么显示（鸭子类型）：
@@ -296,7 +296,7 @@ Chart.new
 - `to-mime` 优先于内置识别；它抛异常 = 没有富表示，降级到 `.Str`，**不会崩**。
 - 除 text/markdown/html/json 外的 MIME（svg / latex / png …）原样透传给前端；
   P1 只保证 `text/plain` 的终端降级，各档降级与大小上限见 P2。
-- `HTML` 的终端降级是去标签文本；`JSON` 的终端降级是展开后的 JSON；
+- `HTML` 的终端降级是去标签文本；`JSON-Wrap` 的终端降级是展开后的 JSON；
   `Markdown` 终端就是原文。
 - 一次执行的多条 `display()` 在 notebook 里发多条 `display_data`；
   cell 末尾的值仍是 `execute_result`。
@@ -2836,7 +2836,7 @@ rakuish doc cmd read       # 同名 Shell 命令的用法
 | 进程与作业 | `exec`、`tty-exec`、`pty-exec`、`bg-exec`、`fg`、`bg`、`bg-jobs`、`cmd-result`、`cmd` |
 | 会话状态与工具 | `cd`、`pwd`、`cwd`、`resolve`、`env`、`get-env`、`set-env`、`unset-env`、`try-op`、`echo` |
 | 数据、SQL 与图表 | `open-data`、`save-data`、`to-table`、`stream`、`sql`、`describe`、`chart`、`open-db` |
-| 并行、计时与显示 | `peach`、`timed`、`bench`、`display`、`HTML`、`Markdown`、`JSON`、`SVG`、`PNG`、`Latex`、`JS` |
+| 并行、计时与显示 | `peach`、`timed`、`bench`、`display`、`HTML`、`Markdown`、`JSON-Wrap`、`SVG`、`PNG`、`Latex`、`JS` |
 
 ### 会话与内省
 
@@ -4334,17 +4334,17 @@ display($value, Str :$id = '')
 **说明 / 边界**
 
 - notebook 会话里收集成 display_data 帧；TTY / 管道直接写 stdout 降级文本。
-- 配套包装类：HTML / Markdown / JSON / SVG / PNG / Latex / JS。
+- 配套包装类：HTML / Markdown / JSON-Wrap / SVG / PNG / Latex / JS。
 
 **示例**
 
 ```raku
 display(HTML.new('<b>重要</b>'));
 display(Markdown.new("# 标题\n正文"));
-display(JSON.new({ a => 1 }));
+display(JSON-Wrap.new({ a => 1 }));
 ```
 
-相关：`HTML`、`Markdown`、`JSON`、`SVG`、`PNG`、`Latex`、`JS`
+相关：`HTML`、`Markdown`、`JSON-Wrap`、`SVG`、`PNG`、`Latex`、`JS`
 
 #### `HTML`
 
@@ -4394,10 +4394,10 @@ display(Markdown.new("## 标题\n正文"));
 
 相关：`display`、`HTML`
 
-#### `JSON`
+#### `JSON-Wrap`
 
 ```raku
-JSON.new($value)
+JSON-Wrap.new($value)
 ```
 
 JSON 包装类；把任意可 JSON 化的值作为 application/json 显示。
@@ -4408,12 +4408,12 @@ JSON 包装类；把任意可 JSON 化的值作为 application/json 显示。
 
 **返回**
 
-- JSON 实例：.value 原值；.Str 是 pretty JSON 文本；.to-mime 给 application/json（紧凑）+ text/plain（pretty）。
+- JSON-Wrap 实例：.value 原值；.Str 是 pretty JSON 文本；.to-mime 给 application/json（紧凑）+ text/plain（pretty）。
 
 **示例**
 
 ```raku
-display(JSON.new({ ok => True, n => 3 }));
+display(JSON-Wrap.new({ ok => True, n => 3 }));
 ```
 
 相关：`display`、`HTML`

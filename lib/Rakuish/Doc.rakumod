@@ -1069,12 +1069,12 @@ $r.value<mean>;},
         ],
         notes => [
             'notebook 会话里收集成 display_data 帧；TTY / 管道直接写 stdout 降级文本。',
-            '配套包装类：HTML / Markdown / JSON / SVG / PNG / Latex / JS。',
+            '配套包装类：HTML / Markdown / JSON-Wrap / SVG / PNG / Latex / JS。',
         ],
         example => q{display(HTML.new('<b>重要</b>'));
 display(Markdown.new("# 标题\n正文"));
-display(JSON.new({ a => 1 }));},
-        related => <HTML Markdown JSON SVG PNG Latex JS>,
+display(JSON-Wrap.new({ a => 1 }));},
+        related => <HTML Markdown JSON-Wrap SVG PNG Latex JS>,
     ));
 
     @c.push(ent(
@@ -1112,19 +1112,19 @@ display(JSON.new({ a => 1 }));},
     ));
 
     @c.push(ent(
-        name => 'JSON',
+        name => 'JSON-Wrap',
         kind => 'class',
         category => '并行、计时与显示',
-        signature => 'JSON.new($value)',
+        signature => 'JSON-Wrap.new($value)',
         summary => 'JSON 包装类；把任意可 JSON 化的值作为 application/json 显示。',
         params => [
             '$value — 要序列化的值（Hash / List / 标量等）。',
         ],
         returns => [
-            'JSON 实例：.value 原值；.Str 是 pretty JSON 文本；.to-mime 给 application/json（紧凑）+ text/plain（pretty）。',
+            'JSON-Wrap 实例：.value 原值；.Str 是 pretty JSON 文本；.to-mime 给 application/json（紧凑）+ text/plain（pretty）。',
         ],
         notes => [],
-        example => q{display(JSON.new({ ok => True, n => 3 }));},
+        example => q{display(JSON-Wrap.new({ ok => True, n => 3 }));},
         related => <display HTML>,
     ));
 

@@ -83,7 +83,7 @@ class SvgOnly {
     is $md.to-mime{'text/markdown'}, "# title\n\nbody", 'Markdown 原样给 markdown';
     is $md.to-mime{'text/plain'}, "# title\n\nbody", 'Markdown 的 text 就是原文';
 
-    my $j = JSON.new({ a => 1, b => [2, 3] });
+    my $j = JSON-Wrap.new({ a => 1, b => [2, 3] });
     ok $j.to-mime{'application/json'}.contains('"a"'), 'JSON 给紧凑 JSON';
     ok $j.to-mime{'text/plain'}.contains("\n"), 'JSON 的 text 是展开后的';
 

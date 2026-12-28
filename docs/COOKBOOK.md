@@ -250,7 +250,7 @@ Out[1] = 10
 ```raku
 display(HTML.new('<b>构建成功</b>'));
 display(Markdown.new("# 报告\n- 通过 12 项"));
-display(JSON.new({ ok => True, rows => 42 }));
+display(JSON-Wrap.new({ ok => True, rows => 42 }));
 42
 Out[1] = 42
 ```

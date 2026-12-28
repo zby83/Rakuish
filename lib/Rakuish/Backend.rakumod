@@ -116,8 +116,11 @@ sub spawn-worker(@inc-args --> Any) {
     try $proc.start;
     $w = PoolWorker.new(:$proc, :$lines);
     # eof 标志由 tap 的 done 回调更新；这里用带轮询的等待避免启动失败时挂死。
+    # 超时给 180s：worker 是全新 `raku -e` 进程，冷预编译整条 Eval::Server/Session
+    # 链可达数十秒（`zef install .` 首次跑后端契约测试时必现），20s 会把"慢"误判
+    # 成"挂"——池空 → 租约失败 → 客户端静默回退本地引擎，契约断言全挂。
     my Str $marker = '';
-    my $deadline = now + 20;
+    my $deadline = now + 180;
     loop {
         my $l = $lines.poll;
         if $l.defined { $marker = $l.Str; last }

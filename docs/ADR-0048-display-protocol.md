@@ -81,7 +81,7 @@ display($value, :id<progress>);  # 可选：同一 id 的后续调用在 noteboo
 | `SVG.new($str)` | `image/svg+xml` | `[image/svg+xml N 字节]` + `<title>`/`<desc>`（若有） |
 | `PNG.new($bytes)` | `image/png`（base64） | `[image/png WxH? N 字节]` |
 | `Latex.new($str)` | `text/latex` | 原文 |
-| `JSON.new($value)` | `application/json` | 缩进后的文本 |
+| `JSON-Wrap.new($value)` | `application/json` | 缩进后的文本 |
 
 `display()` 的语义分前端：
 
@@ -147,7 +147,7 @@ notebook 桥据此决定发 `execute_result`、`display_data` 还是只发 strea
 - **额外 MIME**：`Bundle.%.extra-mime`，`available` / `has` / `pick` / `render` /
   `to-mime` 五处口径一致；`application/json` 仍是「真的能序列化才提供」。
 - **终端降级**：`HTML` 去标签（先剥 script/style、再解实体、压空白）、
-  `Markdown` 原文、`JSON` 展开；终端只显示 `text`，永不打印二进制。
+  `Markdown` 原文、`JSON-Wrap` 展开；终端只显示 `text`，永不打印二进制。
 
 ## 3. 为什么不是一个全局 MIME 注册表
 
@@ -199,7 +199,7 @@ notebook 桥据此决定发 `execute_result`、`display_data` 还是只发 strea
 
 | 阶段 | 内容 | 验收 |
 |---|---|---|
-| **P1**（0.124.0） | `to-mime` 鸭子类型；`bundle-from` 优先探测；`display()` + `HTML`/`Markdown`/`JSON`；`text/plain` 兜底；额外 MIME 透传；notebook 一格多条 `display_data` | **已实施**：`t/80` 41 条；`display()` 不占 `Out[n]`、不改 `_`；notebook `displays` 与 `execute_result` 分离 |
+| **P1**（0.124.0） | `to-mime` 鸭子类型；`bundle-from` 优先探测；`display()` + `HTML`/`Markdown`/`JSON-Wrap`；`text/plain` 兜底；额外 MIME 透传；notebook 一格多条 `display_data` | **已实施**：`t/80` 41 条；`display()` 不占 `Out[n]`、不改 `_`；notebook `displays` 与 `execute_result` 分离 |
 | **P2** | `SVG` / `Latex`；大小上限；`image/svg+xml` / `text/latex` 的终端降级；`kernel_info.supported_mime` | notebook 里一张 SVG 能渲染、TTY 只显示摘要；超限截断有 `truncated` 标记 |
 | **P3** | `PNG`（base64）；`display(:id)` → `update_display_data`；`application/javascript` | 同一 id 的进度条能原地更新；终端不打印二进制 |
 

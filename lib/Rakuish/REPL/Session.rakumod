@@ -7,6 +7,8 @@
 #     Persistence / Replay / Search / Sync）无属性，首次调用其方法时由 FALLBACK
 #     触发 require + ^add_role + ^compose；非 minimal 会话在 TWEAK 里一次性组合
 #     全部 10 个（语义与旧 does 等价），-e 的 :minimal(True) 只按实际用到的方法加载。
+use MONKEY-SEE-NO-EVAL;  # EVAL 是核心能力（!eval-in-session / error-marks），
+                         # 部分发行版 Rakudo（Fedora 实测）默认禁 EVAL，冷编译必加
 use Rakuish::REPL::Session::Commands;  # 0.146.0：会话命令层（ADR-0060 / V-350）— 静态组合（带属性）
 use Rakuish::REPL::Session::Config;    # 0.146.0：配置 / 别名 / 选项 / hook 层 — 静态组合（带属性）
 
@@ -504,7 +506,7 @@ submethod TWEAK() {
     # 1.33.0 / Phase 1：minimal 跳过用户 config（-e 要保持可重复，不读
     # ~/.rakuish-config.json）、功能包开关与会话快照。
     if $!minimal {
-        $.snapshot-on = False;
+        $!snapshot-on = False;
         startup-mark('session.minimal');
     }
     else {

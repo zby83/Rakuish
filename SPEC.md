@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.48.1）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.48.2）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关。默认仍无 daemon；
 > 1.37.0 的显式 `backend` 常驻模式（`--backend` / `RAKUISH_BACKEND=1` / `rakuish backend serve`）
@@ -5867,7 +5867,7 @@ try-op / timed / help / recent`。
   display 的 `source` 与 out/value 分工、不可 JSON 化值的降级（`Complex` / 自定义类）、
   README 与 `tools/install.sh` 的静态一致性。
 - `t/80`：显示协议 P1（V-326…V-330）：`to-mime` 优先级与失败降级、额外 MIME
-  五处口径一致、HTML/Markdown/JSON 包装与终端降级、`display()` 不产生 Out[n]
+  五处口径一致、HTML/Markdown/JSON-Wrap 包装与终端降级、`display()` 不产生 Out[n]
   且不改 `_`、notebook 一格多条 display 与 execute_result 分离。
 - 每个条款有对应断言；正向（必须含 Y）与反向（不得含 X）成对出现。
 

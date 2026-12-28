@@ -361,7 +361,7 @@ display(<<<HTML>>>);      # 显式声明 MIME，Notebook 按档渲染
 - 输入 → `Session!eval-raku`：扫描声明 → 组 prelude → `EVAL` → 成功后写 `@!out` / `$!index` / `%!state` / `@!decls` → 触发快照。
 - 结果值 → `Result`（`value`），展示文本由 `Session.render` 生成；`display:true` 时额外算 `Display::Bundle`。
 - `Display::Bundle` 支持 `text/plain` 必有，`text/markdown`、`text/html`、`application/json` 可选；JSON 档缓存「是否可序列化」，失败降级 text。
-- 显式包装类型：`HTML` / `Markdown` / `JSON` / `SVG` / `PNG` / `Latex` / `JS`（`DSL` 提供）。
+- 显式包装类型：`HTML` / `Markdown` / `JSON-Wrap` / `SVG` / `PNG` / `Latex` / `JS`（`DSL` 提供）。
 
 **边界**
 

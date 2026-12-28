@@ -493,9 +493,14 @@ our sub recent(
 }
 
 # ── 显示协议：display() 与三个包装类型（0.124.0 / ADR-0048 P1）──────
-# 这是 IPython `display()` / `HTML` / `Markdown` / `JSON` 的 Raku 对应物。
+# 这是 IPython `display()` / `HTML` / `Markdown` / `JSON-Wrap` 的 Raku 对应物。
 # 协议本身在 Rakuish::Display：值实现 `method to-mime(--> Hash)` 即可自渲染，
 # 优先级高于内置类型分派。这里只提供入口与最常用的三个包装。
+#
+# 命名注记（1.48.2）：JSON 包装类叫 `JSON-Wrap` 而不叫 `JSON` —— 全大写的
+# `JSON` 会与 Raku 编译器加载 `JSON::Fast` 时创建的中间包名（`JSON`）撞车，
+# 导致 `use Rakuish::DSL` 在冷编译/预编译失效时编译失败
+# （`Cannot import symbol 'JSON' … already exists in this lexical scope`）。
 
 # HTML 的终端降级：去标签 + 解实体 + 压空白（够读，不假装是渲染）。
 my sub strip-html-tags(Str $s --> Str) {
@@ -527,7 +532,7 @@ our class Markdown is export {
     method to-mime(--> Hash)   { %('text/markdown' => $!text, 'text/plain' => $!text) }
 }
 
-our class JSON is export {
+our class JSON-Wrap is export {
     has Mu $.value is required;
     multi method new($value)   { self.bless(:$value) }
     method Str(--> Str)        { to-json($!value, :pretty) }
@@ -539,7 +544,7 @@ our class JSON is export {
 }
 
 # ── 0.132.0 / ADR-0048 P1.1 收尾：富媒体薄包装 ──────────────────────
-# 评审 P1.1 说"FORMATS 扩到 svg/png/latex/js"，HTML/Markdown/JSON 在 0.124.0
+# 评审 P1.1 说"FORMATS 扩到 svg/png/latex/js"，HTML/Markdown/Json 在 0.124.0
 # 已有，这四个是收尾。与前三个保持同一形状：带 .to-mime + text/plain 降级，
 # 终端里能看懂但不假装渲染；notebook 直接拿 MIME 档用。
 

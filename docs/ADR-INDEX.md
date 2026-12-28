@@ -1,10 +1,10 @@
-# ADR 决策索引（1.48.1）
+# ADR 决策索引（1.48.2）
 
 > **本文件是仓库内 103 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
 > 逐条理由看各 ADR 原文。资料库另有一篇《Rakuish 0.80.0 状态与决策索引》，
 > 它是外部分析文档，**不作为仓库真值源**。
 >
-> 更新：2026-12-28 · 版本：1.48.1 · 条目数：103
+> 更新：2026-12-28 · 版本：1.48.2 · 条目数：103
 
 ## 1. 决策总表
 
@@ -58,7 +58,7 @@
 | [0046](ADR-0046-rakudo-only.md) | 只支持标准 Rakudo，终止 rakupp 兼容线 | 0.121.1 | **Accepted** | Rakuish 是纯 Raku 模块，没有原生 ABI、也没有按实现分支的代码路径；「双后端验证」是 0.80 常驻引擎探针留下的习惯，Agent 线删除后已无驱动力。统一示例为 `! --tty raku` / `tty-exec('raku')`，注释只写结论不写实现对比；探针与旧 ADR 保留为历史证据但标注终结，不承诺在 rakupp 上可用
 | [0047](ADR-0047-arrow-read-native.md) | .arrow 读侧把标量列交还给 DuckDB | 0.122.0 | **Accepted** | `open-data` 先只读 schema（file 读尾部 Footer、流读开头 64KB），类型全在白名单（int/float/bool/utf8/date/timestamp 无时区）时走 Duckula `read_arrow` + CTAS，否则原路（自研 → `UnsupportedType` 才回退 Arrow::IPC）；DuckDB 缺失或读失败静默回落；1 MB 阈值（压缩文件例外）；time/duration/tz/decimal(负值解码坏)/binary/嵌套不进白名单；50 万行 23.4 s → 13.1 s，压缩标量文件从「报错」变「能读」
 
-| [0048](ADR-0048-display-protocol.md) | 显示协议：对象级 MIME 与 `display()` | 0.124.0 | **部分实施（P1）** | `to-mime` 鸭子类型（优先于内置分派，失败降级不抛）+ `display()`（TTY 立即输出、不占 `Out[n]`/`_`；notebook 收集成 `display_data`）+ `HTML`/`Markdown`/`JSON` 包装 + 额外 MIME 透传（`svg`/`latex` 等）。P2/P3（SVG/PNG 包装、大小上限、`display_data` 流式、`update_display_data`）仍是草案。条款 V-326…V-330，回归 t/80 |
+| [0048](ADR-0048-display-protocol.md) | 显示协议：对象级 MIME 与 `display()` | 0.124.0 | **部分实施（P1）** | `to-mime` 鸭子类型（优先于内置分派，失败降级不抛）+ `display()`（TTY 立即输出、不占 `Out[n]`/`_`；notebook 收集成 `display_data`）+ `HTML`/`Markdown`/`JSON-Wrap` 包装 + 额外 MIME 透传（`svg`/`latex` 等）。P2/P3（SVG/PNG 包装、大小上限、`display_data` 流式、`update_display_data`）仍是草案。条款 V-326…V-330，回归 t/80 |
 | [0049](ADR-0049-windows-cmd-builtins.md) | Windows cmd 内建：`!` 回落到 `cmd.exe /d /c` | 0.130.0 | 已实施 | 白名单（echo/dir/type/…）+ 无同名 exe 时，把已分好的 argv 逐个 `^` 转义后交 `cmd /d /c`；`&`/`>`/`%VAR%` 仍是字面量，`!` 的 argv-only 不变；`Sys.exec` 不加这层。条款 V-332，回归 t/10 |
 | [0050](ADR-0050-eval-prelude-slicing.md) | 前奏按需裁剪 | 0.131.0 | 已实施 | 别名与声明都只为「本格点名」的生成，声明按源码点名的传递闭包补齐；`use` 与运算符类声明总是重放。40 声明后每格 48–70 ms → 9–13 ms。条款 V-333，回归 t/05 |
 | [0051](ADR-0051-engine-protocol-contract.md) | 引擎协议契约：版本握手与帧校验 | 0.133.0 / 0.135.0 | 已实施 | `PROTOCOL-VERSION`（独立于 `api<3>`）+ ready/请求双向握手；`result` 帧由 `EvalReply` 类定义，其余终帧由字段表校验，缺字段/未知帧抛 `X::Rakuish::Protocol`；`event=error` 折成失败 result。v2（0.135.0）：错误详情移出 result 帧，改走 `error_info` 中间帧。条款 V-335 / V-338，回归 t/41 / t/65 |

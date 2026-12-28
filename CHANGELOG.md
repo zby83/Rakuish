@@ -1,5 +1,29 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.48.2 — 2026-12-28
+
+### 修复（DSL JSON 显示包装类改名：撞编译器中间包名）
+
+- **现场问题**：`zef install .` 在 WSL / Linux 冷编译环境失败 —— `Rakuish::REPL::Session`
+  编译到 `use Rakuish::DSL` 时报
+  `Cannot import symbol 'JSON' ... already exists in this lexical scope`。根因：DSL 导出的
+  全大写类名 `JSON` 与 Raku 编译器加载 `JSON::Fast` 时创建的中间包名（`JSON`）撞车；
+  缓存热（模块走预编译）不触发，冷编译 / 预编译失效时必现。后端契约测试
+  `t/133-driver-backend.t` 的 pool worker（`serve-engine(:pool)`）因此编译失败 → broker
+  池空 → 首次租约失败 → 客户端静默回退本地引擎 → 契约断言全挂 → `zef install` 中止。
+- **修复**：DSL 的 JSON 显示包装类由 `JSON` 改名为 `JSON-Wrap`（与
+  `HTML` / `Markdown` / `SVG` / `PNG` / `Latex` / `JS` 同族；用法
+  `display(JSON-Wrap.new({...}))`）。语义不变：`.value` 原值、`.Str` pretty 文本、
+  `.to-mime` 给 `application/json`（紧凑）+ `text/plain`（pretty）。
+- **验收**：原 bug 场景（模块 `use JSON::Fast` + 导出同名类 + 别处 `use`）实测 `JSON` 必现、
+  `JSON-Wrap` 正常；`use Rakuish::DSL` / `use Rakuish::REPL::Session` / worker 冷编译通过；
+  `t/133-driver-backend.t`、`t/80-display-protocol.t` 全绿。
+- 文档：Doc 目录 / MANUAL §15（重新生成）/ COOKBOOK / ADR-0048 / ADR-INDEX / DEVELOPMENT / SPEC 同步改名。
+
+### 版本
+
+- 补丁版本号升至 `1.48.2`（META6 / CLI / Entry / Notebook / MCP / bin / README / MANUAL / SPEC / HANDOFF / ADR-INDEX 同步）。
+
 ## 1.48.1 — 2026-12-28
 
 ### 工具（session-driver PTY 等待语义：按文本判据 + 超时）
