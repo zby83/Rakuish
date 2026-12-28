@@ -1,5 +1,27 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.49.1 — 2026-12-28
+
+### 修复（Windows REPL 静默自退出加固）
+
+- **现场问题**：Windows 上 REPL 偶发「没敲 exit / Ctrl-D 就静默退出（rc=0、
+  无任何输出）」—— 行编辑器 prompt 抛异常（tty-exec 子进程 `! --tty`、
+  引擎崩溃都可能弄脏控制台输入状态）后，旧实现**永久**降级到 `$*IN.get`；
+  控制台若仍处于半 raw 状态，`$*IN.get` 会立刻拿到 EOF，表现就是「自己退出」。
+- **修复**：行编辑器异常时**重建**实例（新实例 enter-raw-mode 会重新建立它
+  期望的控制台状态；连续 3 次建不起来才退回普通行输入），不再静默退出；
+  重建成功打印一行「行编辑器异常已重建」。
+- **新增诊断**：`RAKUISH_EXIT_DEBUG=<文件路径>` 时，每次走到退出点
+  （editor-eof / editor-throw / stdin-eof / exit-requested / engine-boot-fail /
+  loop-end）都把原因与时间戳追加写进该文件 —— 再遇到静默退出时用
+  `RAKUISH_EXIT_DEBUG=/tmp/exit.log rakuish` 复现，一份文件就能定位是 EOF
+  还是异常。
+
+### 版本
+
+- 版本号升至 `1.49.1`（META6 / CLI / Entry / Notebook / MCP / bin / README /
+  MANUAL / SPEC / HANDOFF / ADR-INDEX 同步）。
+
 ## 1.49.0 — 2026-12-28
 
 ### 破坏性（MCP 工具面 7 → 2，ADR-0104）

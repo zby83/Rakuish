@@ -87,7 +87,7 @@ sub arm-linger-guard(--> Nil) {
     Nil
 }
 
-my constant FALLBACK_VERSION = '1.49.0';   # 与 META6.json 同步（t/51 守护）
+my constant FALLBACK_VERSION = '1.49.1';   # 与 META6.json 同步（t/51 守护）
 
 # 0.80.0：**默认开启**的统一审计。落盘路径按
 #   RAKUISH_AUDIT 环境变量 → $*HOME/.rakuish/audit.jsonl → 纯内存（都不可用时）
@@ -386,6 +386,22 @@ sub run-script(@rest --> Nil) {
         exit 2;
     }
     exit ::("Rakuish")::Script::exec-inherit($file, |@rest.skip(1));
+}
+
+# 1.49.1：退出原因诊断。设置 RAKUISH_EXIT_DEBUG=<文件路径> 时，REPL 每次
+# 走到退出点（行编辑器 EOF / stdin EOF / exit-requested / 异常降级）都把
+# 原因与时间戳追加写进该文件 —— Windows 上「没敲 exit / Ctrl-D 却静默退出」
+# 的现象靠它拿第一手证据（退出码是 0，无法从外部区分 EOF 与 exit 命令）。
+sub dbg-exit(Str $why, Str $extra = '') {
+    my Str $p = (%*ENV<RAKUISH_EXIT_DEBUG> // '').Str;
+    return unless $p.chars;
+    try {
+        my IO::Path $f = IO::Path.new($p);
+        my Str $prev = $f.e ?? $f.slurp(:enc('utf-8')) !! '';
+        $f.spurt($prev ~ "ts={now} why={$why}"
+            ~ ($extra.chars ?? " extra={$extra}" !! '') ~ "\n");
+    }
+    Nil
 }
 
 our sub run(--> Nil) {
@@ -736,7 +752,10 @@ our sub run(--> Nil) {
         }
     }
     unless $optimistic {
-        finalize-engine() || exit 1;
+        if !finalize-engine() {
+            dbg-exit('engine-boot-fail');
+            exit 1;
+        }
         sync-symbols();
     }
 
@@ -798,6 +817,7 @@ our sub run(--> Nil) {
     my      $last-elapsed;
     my Bool $continuing = False;
     my Str  $hint-text = '';
+    my Int  $editor-rebuilds = 0;   # 1.49.1：连续重建行编辑器次数（防坏终端空转）
     my Int  $term-rows = 0;      # 0.92：每格更新，分页按它算每页行数
 
     # 0.92.0 / ADR-0027：前端分页。
@@ -899,13 +919,37 @@ our sub run(--> Nil) {
         if $tty && $cli.defined {
             my $in = try { $cli.prompt($prompt) };
             if $! {
-                # 行编辑器在异常终端上不可用时退回普通行输入，不阻塞用户。
-                $cli = Nil;
+                # 1.49.1 / P0：Windows 上 tty-exec 子进程（`! --tty`）或引擎
+                # 崩溃可能把控制台输入模式弄脏，行编辑器下一个 prompt 抛异常。
+                # 旧行为是**永久**降级到 `$*IN.get` —— 控制台若仍处于半 raw
+                # 状态，`$*IN.get` 会立刻拿到 EOF，表现正是「REPL 自己静默
+                # 退出（rc=0，无任何输出）」。改为**重建**行编辑器：新实例的
+                # enter-raw-mode 会重新建立它期望的控制台状态；连续 5 次仍
+                # 建不起来（真坏终端）才退回普通行输入，且退出原因可由
+                # RAKUISH_EXIT_DEBUG 抓到，不再无声无息。
+                dbg-exit('editor-throw', $!.message);
+                my Str $why = $!.message;
+                $! = Nil;
+                my Bool $rebuilt = False;
+                loop (my Int $try = 0; $try < 3; $try++) {
+                    $cli = try { build-cli($edit-mode) };
+                    if $cli.defined { $rebuilt = True; last }
+                    $! = Nil;
+                }
+                $! = Nil;
+                if $rebuilt {
+                    if ++$editor-rebuilds <= 5 {
+                        say $color ?? "\e[90m  · 行编辑器异常已重建\e[0m"
+                                    !! '  · 行编辑器异常已重建';
+                        next;
+                    }
+                    $cli = Nil;   # 连续 5 次仍异常：真坏终端，不再空转
+                }
                 print $prompt;
                 $line = $*IN.get;
-                $! = Nil;
             }
             elsif !$in.defined {
+                dbg-exit('editor-eof');
                 last;
             }
             else {
@@ -916,7 +960,9 @@ our sub run(--> Nil) {
             print $prompt if $tty;
             $line = $*IN.get;
         }
+        dbg-exit('stdin-eof') unless $line.defined;
         last unless $line.defined;
+        $editor-rebuilds = 0;   # 输入路径恢复正常：重置连续重建计数
 
         # 0.71 / ADR-0008 §3.1：Ctrl-C 只中断当前输入，不退出宿主 REPL。
         # 复用 Session.handle-key 的值 API 清掉续行缓冲；不 eval、不进历史、
@@ -935,6 +981,7 @@ our sub run(--> Nil) {
         # P0：乐观 prompt 下，第一格输入前才等引擎 ready；Kernel 也在首次
         # 求值前才加载（省掉提示符前的 Kernel::Factory/Kernel 加载）。
         unless finalize-engine() {
+            dbg-exit('engine-boot-fail');
             exit 1;
         }
         unless $kernel.defined {
@@ -980,6 +1027,8 @@ our sub run(--> Nil) {
             say '提示: --help / --version 是**启动参数**，要在 shell 里写 '
               ~ '`rakuish --help`；提示符里输入一律按 Raku 求值，所以 `--help` 被当成 `--` 运算符。';
         }
+        dbg-exit('exit-requested', 'code=' ~ $sess.exit-code)
+            if $sess.exit-requested;
         last if $sess.exit-requested;
         # 1.41.0 / ADR-0096：结果已打印、下一个 prompt 画出来之前同步一次符号
         # 表。新 `use` / 新 `sub` 在这一步后即进入下一行的补全与函数着色。
@@ -989,5 +1038,6 @@ our sub run(--> Nil) {
         try { $cli.save-history($history-file.Str) };
     }
     arm-linger-guard();
+    dbg-exit('loop-end', 'exit-code=' ~ $sess.exit-code);
     exit $sess.exit-code;
 }

@@ -103,7 +103,7 @@ NO_COLOR=1
 
 | 方法 | 初始化后要求 | result | 说明 |
 |---|---|---|---|
-| `initialize` | — | `{protocolVersion:"2025-06-18", instructions:"…", capabilities:{tools:{listChanged:false}}, serverInfo:{name:"rakuish",version:"1.49.0"}}` | 设置已初始化；重复调用仍成功 |
+| `initialize` | — | `{protocolVersion:"2025-06-18", instructions:"…", capabilities:{tools:{listChanged:false}}, serverInfo:{name:"rakuish",version:"1.49.1"}}` | 设置已初始化；重复调用仍成功 |
 | `notifications/initialized` | — | 无响应 | 通知（即使带 id 也不回帧） |
 | `ping` | — | `{}` | `result` 必须是对象不是 `null` |
 | `logging/setLevel` | — | `{}` | 未宣告 logging 能力也接受 |
@@ -136,7 +136,7 @@ NO_COLOR=1
 
 ```text
 → {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"d6","version":"1"}}}
-← {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","serverInfo":{"name":"rakuish","version":"1.49.0"},"capabilities":{"tools":{"listChanged":false}}}}
+← {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","serverInfo":{"name":"rakuish","version":"1.49.1"},"capabilities":{"tools":{"listChanged":false}}}}
 → {"jsonrpc":"2.0","method":"notifications/initialized"}            （通知：无回帧）
 → {"jsonrpc":"2.0","id":2,"method":"ping"}
 ← {"jsonrpc":"2.0","id":2,"result":{}}
@@ -167,7 +167,7 @@ NO_COLOR=1
 
 ```json
 {"event":"ready","language":"raku","pid":1234,"engine_pid":5678,
- "cwd":"C:\\...","version":"1.49.0","startup_out":"","startup_err":""}
+ "cwd":"C:\\...","version":"1.49.1","startup_out":"","startup_err":""}
 ```
 
 `engine_pid` 是本机引擎子进程 pid（后端模式下为租约 worker 的 pid）；`startup_*` 是启动
@@ -186,7 +186,7 @@ hook/rc 的输出（隔离配方下为空）。若设置 `RAKUISH_BACKEND`，not
 
 | op | 请求字段 | 主要响应字段 |
 |---|---|---|
-| `kernel_info` | — | `ok:true, language_info:{name:"raku",version:"6.d",mimetype:"text/plain",file_extension:".raku"}, implementation:"rakuish", implementation_version:"1.49.0", protocol_version:"5.3", banner, help_links:[]` |
+| `kernel_info` | — | `ok:true, language_info:{name:"raku",version:"6.d",mimetype:"text/plain",file_extension:".raku"}, implementation:"rakuish", implementation_version:"1.49.1", protocol_version:"5.3", banner, help_links:[]` |
 | `execute` | `code` | `ok, code:0, out, err, display:{content,format,mime:{text/plain,text/html,application/json?},formats:[...],meta:{ok,op:"eval",kind,source,code}}, streamed, cwd, execution_count`；错误时 `ok:false, code!=0, ename, evalue, traceback:[...]`，`display.content` 是错误文本 |
 | `complete` | `code, cursor_pos` | `ok:true, matches:[...], cursor_start, cursor_end` |
 | `is_complete` | `code` | `ok:true, status:"complete"\|"incomplete", indent` |
