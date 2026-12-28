@@ -1,5 +1,37 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.48.1 — 2026-12-28
+
+### 工具（session-driver PTY 等待语义：按文本判据 + 超时）
+
+- **现场问题**：`tools/session-driver.raku pty` 的三段等待各自写死 `BOOT = 180s` 上限
+  （就绪 prompt / 首格输出 / 首格后 prompt），最坏 180 + 180 + 15 = 375s，**超过 raku-pm
+  单文件 300s 看门狗**——被杀时前台只剩一条 `ok 1`，比断言失败难查十倍；而且匹配一律打
+  整份 transcript，`'[1]' .* '  >'` 这类判据只要早先某格出现过同类文本就会**假命中**
+  （重复 prompt 的场景迟早栽）；超时又只回一个 `TIMEOUT`，断言里看不出等了多久、
+  当时屏幕是什么。
+- **修复**（借鉴 VHS 的 `Wait`：等条件成立，不是等秒数）：把 `$wait-re` / `$wait-ready`
+  两个私有闭包合并成 `$wait-for`，带 `:scope<line|screen>`（对应 VHS 的 `Wait Line` /
+  `Wait Screen`）与 `:quiet`（就绪判据额外等「输出静止」）：
+  - `line` 只看最后一行非空文本（当前行判据，兼防旧文本假命中）；`screen` 匹配整份 transcript；
+  - 整个 pty 模式共享一份墙钟预算 `PTY_BUDGET = 200s`（留在 300s 看门狗之下），
+    单次等待取 `min(请求值, 剩余预算)`，用尽即判超时并写明「预算用尽」；
+  - 回包 `%(ok, hit, waited, secs, tail)`，失败断言带 `超时(waited=…ms, 上限=…s) tail=…`
+    （raku-pm 只印第一条断言，诊断必须在这一行）；
+  - 汇总 JSON 增 `budget_secs`。
+- **验收**：新增 2 条自检 —— `wait line scope 不被旧行假命中`（`Out[1] = 2` 已在 transcript
+  里，line scope 下 0.3s 内不命中）与 `wait 超时按预算返回且带诊断`（waited-ms ∈ [200,1500)
+  且 tail 非空）；`t/133-driver-pty.t` 加 2 条钉子（该文件 8 条全绿，四文件合计 30 → 32）。
+  本机 Windows `session-driver.raku pty` 10/10 `ok:true`（首格 7.8s、总 19.7s）；WSL Fedora
+  同版本 10/10（首格 24.6s、总 43.5s）。
+- 文档：`docs/SESSION-DRIVER-CONTRACT.md` §3.2 增第 5 条（等正则 + 两个 scope + 预算 +
+  失败带诊断）；§3.4 第 6 步「必要时 5s 后重发一次」改成「只发一次」（1.46.0 起已如此，
+  文档残留）；`docs/DATUM-D6-SMOKE.md` 断言数 30 → 32。
+
+### 版本
+
+- 补丁版本号升至 `1.48.1`（META6 / CLI / Entry / Notebook / MCP / bin / README / MANUAL / SPEC / HANDOFF / ADR-INDEX 同步）。
+
 ## 1.48.0 — 2026-12-28
 
 ### 新增（feed 链末尾 `routine.method` 改写，ADR-0103 / V-460）

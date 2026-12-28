@@ -114,7 +114,7 @@ raku -Ilib tools/session-driver.raku backend;  echo "EXIT=$?"
 
 ## 4. 清理与验收标准
 
-- 验收：`t/23-session-kind.t` 退出 0（80 断言）；`t/133-driver-{mcp,notebook,pty,backend}.t` 退出 0（30 断言）；
+- 验收：`t/23-session-kind.t` 退出 0（80 断言）；`t/133-driver-{mcp,notebook,pty,backend}.t` 退出 0（32 断言，1.48.1 起 pty 增 2 条 wait 语义钉子）；
   四模式驱动各自退出 0 且汇总 JSON `ok:true`。
 - 两个测试与驱动均在 `$*TMPDIR` 下建临时目录并自清理；不读写用户 HOME；
   不装包、不 push、不打 tag。

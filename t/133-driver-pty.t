@@ -54,6 +54,10 @@ for <pty> -> $mode {
     my @names = (%pty<checks> // []).List.map({ (.<name> // '').Str });
     ok @names.first({ .contains('就绪 prompt') }).defined, 'pty：钉住就绪 prompt 判据';
     ok @names.first({ .contains('Out[1] = 2') }).defined, 'pty：钉住首格输出格式';
+    ok @names.first({ .contains('wait line scope') }).defined,
+       'pty：钉住 wait 的 line scope 假命中守卫（早先出现过的文本不算命中）';
+    ok @names.first({ .contains('wait 超时按预算返回') }).defined,
+       'pty：钉住等待超时的诊断返回（waited-ms + tail）';
 }
 
 done-testing;

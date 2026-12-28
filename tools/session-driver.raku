@@ -462,44 +462,45 @@ sub driver-pty(--> Hash) {
     });
     my $started = $proc.start;
 
+    # ── 等条件，不等秒数（VHS `Wait` 的做法：文本判据 + 超时）────────────
+    # 判据一律是「屏幕上出现了什么」，不是「过了几秒」：就绪 prompt、首格输出
+    # 命中正则即放行，超时才失败。两个 scope 对应 VHS 的 `Wait Line` /
+    # `Wait Screen`：
+    #   · line   ：最后一行非空文本 —— 抓「prompt 刚出来」这种只该看当前行
+    #              的判据；也防「早先出现过一次、之后每次等待都假命中」；
+    #   · screen ：整份可见 transcript —— 抓「输出里出现了某段」。
+    # 超时不做成干巴巴的 TIMEOUT：回包带 waited-ms 与末尾 tail，检查项的 got
+    # 里直接能看到「等了多久、当时屏幕长什么样」（raku-pm 前台只印第一条断言，
+    # 没有这行等于没写）。
+    # 所有等待共享一份墙钟预算：几段 BOOT 相加会超过 raku-pm 单文件 300s 看门狗，
+    # 被杀时前台只剩 `ok 1`，比断言失败难查十倍；预算用尽立刻判超时并写明。
+    my constant PTY_BUDGET = 200;
+    my $budget-until = now + PTY_BUDGET;
     # 注意：Raku 的 return 在 pointy block 里返回的是外层 routine，所以这里
-    # 不用 return，用 last + 结果变量。
-    my $wait-re = -> Regex $re, Real $secs {
-        my $deadline = now + $secs;
-        my Str $got;
+    # 不用 return，用结果 Hash + last。
+    my $wait-for = -> Regex $re, Real $secs, Str :$scope = 'screen', Bool :$quiet = False {
+        my $t0 = now;
+        my Real $use = min($secs, max(0, $budget-until - now));
+        my $deadline = now + $use;
+        my Str $hit;
         loop {
-            my $plain = strip-ansi(%st<buf>);
-            if $plain ~~ $re {
-                $got = $plain;
-                last;
-            }
+            my Str $plain = strip-ansi(%st<buf>);
+            my Str $what = $scope eq 'line'
+                ?? (($plain.lines.grep(*.trim.chars).tail // '') ~ '')
+                !! $plain;
+            if $what ~~ $re { $hit = $what; last }
             last if now >= $deadline;
             sleep 0.04;
         }
-        $got;
-    };
-
-    # 就绪判据：plain 样式 prompt 的可见部分以 `> ` 结尾，**并且**输出已经静止
-    # 下来（连续两次采样没有新字节）。LineEditor 在打印 prompt 后还要进 raw 并
-    # await 两轮终端探测（DSR），之后才进按键循环；探测由本进程当场应答，所以
-    # 「输出静止」≈「DSR 应答都已消费完」。1.46.0 修复 parser 线程残留后，主线程
-    # 在 prompt 与 DSR 探测之间不会再被旧 parser 句柄锁卡住。
-    my $wait-ready = -> Regex $re, Real $secs, Bool :$quiet = True {
-        my $deadline = now + $secs;
-        my Str $got;
-        loop {
-            my $plain = strip-ansi(%st<buf>);
-            if $plain ~~ $re {
-                $got = $plain;
-                last;
-            }
-            last if now >= $deadline;
-            sleep 0.04;
-        }
-        if $got.defined && $quiet {
+        # 就绪判据还要「输出已经静止」（连续两次采样没有新字节）：LineEditor
+        # 打过 prompt 之后才进 raw 并 await 两轮终端探测（DSR），探测由本进程
+        # 当场应答，所以「静止」≈「应答都被消费完、按键循环已就绪」。1.46.0
+        # 修复 parser 线程残留后，prompt 与 DSR 探测之间不会再被旧句柄锁卡住。
+        # 静止窗口同样受总预算约束，不能在这里把看门狗吃满。
+        if $hit.defined && $quiet {
             my Int $seen = %st<buf>.chars;
             my Int $stable = 0;
-            my $until = now + 2;
+            my $until = min(now + 2, $budget-until);
             while $stable < 2 && now < $until {
                 sleep 0.08;
                 my Int $now-n = %st<buf>.chars;
@@ -507,27 +508,53 @@ sub driver-pty(--> Hash) {
                 $seen = $now-n;
             }
         }
-        $got;
+        my Str $tail = strip-ansi(%st<buf>);
+        %( ok     => $hit.defined,
+           hit    => ($hit // ''),
+           waited => ((now - $t0) * 1000).Int,
+           secs   => $use.Num,
+           tail   => ($tail.chars > 160 ?? $tail.substr(*-160) !! $tail) );
+    };
+    # 失败时的 got 文本：预算是否被收紧、等了多久、屏幕末尾是什么。
+    my $miss = -> Hash $w {
+        my Str $why = $w<secs> <= 0 ?? '预算用尽' !! '超时';
+        my Int $waited = $w<waited>;
+        my Str $secs = $w<secs>.Str;
+        $why ~ "(waited={$waited}ms, 上限={$secs}s) tail=" ~ ($w<tail> // '');
     };
     # 行编辑器会擦掉尾随空格再做光标定位，所以剥离控制序列后可能是 `>` 或 `> `。
-    my $p0 = $wait-ready(/'  >' \s* $/, BOOT);
-    chk('PTY 启动后出现就绪 prompt', $p0.defined,
-        $p0.defined ?? $p0.lines.tail.Str !! 'TIMEOUT');
-    chk('banner 关闭（无 ASCII art）', $p0.defined && !$p0.contains('____'), '');
+    my $p0 = $wait-for(/'  >' \s* $/, BOOT, :quiet);
+    chk('PTY 启动后出现就绪 prompt', $p0<ok>,
+        $p0<ok> ?? $p0<tail>.lines.tail.Str !! $miss($p0));
+    chk('banner 关闭（无 ASCII art）',
+        $p0<ok> && !strip-ansi(%st<buf>).contains('____'), '');
 
     my $t0 = now;
     $proc.print("1+1\r");                      # PTY Enter 必须发 CR，不是 LF
-    my $p1 = $wait-re(/'Out[1] = 2'/, BOOT);
+    my $p1 = $wait-for(/'Out[1] = 2'/, BOOT);
     my Int $ms = ((now - $t0) * 1000).Int;
-    chk('首格 Out[1] = 2', $p1.defined, $p1.defined ?? 'ok' !! 'TIMEOUT');
+    chk('首格 Out[1] = 2', $p1<ok>, $p1<ok> ?? 'ok' !! $miss($p1));
     # 首格要起一个引擎子进程（同样是冷 .precomp 时最慢的一步），慢机器上
     # 25s 会误判；这里只保证「不是挂死」级别，性能回归由 CI/基准另测。
     chk('首格耗时 < 60000ms', $ms < 60000, $ms.Str);
 
-    my $p2 = $p1.defined ?? $wait-ready(/'[1]' .* '  >' \s* $/, 15) !! Nil;
-    chk('首格后 prompt 带 [1]', $p2.defined, $p2.defined ?? $p2.lines.tail.Str !! 'TIMEOUT');
+    my %no-out = ( ok => False, hit => '', waited => 0, secs => 0, tail => '' );
+    my $p2 = $p1<ok> ?? $wait-for(/'[1]' .* '  >' \s* $/, 15, :quiet) !! %no-out;
+    chk('首格后 prompt 带 [1]', $p2<ok>,
+        $p2<ok> ?? $p2<tail>.lines.tail.Str !! $miss($p2));
     chk('颜色关闭（提示符为纯文本 > ）',
-        $p2.defined && $p2.lines.tail.contains('>'), '');
+        $p2<ok> && $p2<tail>.lines.tail.contains('>'), '');
+
+    # ── wait 契约自检（不依赖机器快慢，共花 0.3s）────────────────────────
+    # line scope 只看当前行：早先出现过的 `Out[1] = 2` 不会让新等待假命中
+    # （旧写法整份 transcript 匹配，迟早会栽在重复 prompt / 重复输出上）；
+    # 超时按预算返回，且带可诊断的 waited-ms 与 tail。
+    my $stale = $wait-for(/'Out[1] = 2'/, 0.3, :scope<line>);
+    chk('wait line scope 不被旧行假命中', !$stale<ok>,
+        "ok={$stale<ok>} waited={$stale<waited>}ms");
+    chk('wait 超时按预算返回且带诊断',
+        $stale<waited> >= 200 && $stale<waited> < 1500 && $stale<tail>.chars > 0,
+        $miss($stale));
 
     # 1.46.0 / ADR-0101：只发一次 Ctrl-D，不再用「5 秒后补发第二次」掩盖首次
     # 未退出；驱动明确记录是否首次即发即退。
@@ -545,6 +572,7 @@ sub driver-pty(--> Hash) {
     my Str $buf-tail = strip-ansi(%st<buf>);
     rm-tree($home);
     %( mode => 'pty', checks => @checks, first_cell_ms => $ms, exit_ms => $exit-ms,
+       budget_secs => PTY_BUDGET,
        transcript_tail => ($buf-tail.chars > 300 ?? $buf-tail.substr(*-300) !! $buf-tail) );
 }
 
