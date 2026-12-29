@@ -1,5 +1,27 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.50.6 — 2026-12-29
+
+### 修复（非 live 模式灰字建议同步发 RPC → 输入线程阻塞）
+
+- **根因**：1.50.0–1.50.5 的 HlField.refresh-string 在「非 live 模式」（`&LIVE-ENABLED()`
+  返回 False）时走 else 分支，每敲一个字符就**同步**调 `GET-COMPLETIONS`——
+  发 `complete` RPC、拿 `$!io-lock`、await 引擎响应。输入线程被阻塞，
+  光标闪但什么都不出（WSL 真终端实测「ls 回车后半天没反应」）。
+- **修复**：非 live 模式灰字建议**只查历史**（`GET-HISTORY`），不查补全候选。
+  回到 1.49 行为——Tab 才走同步补全菜单，打字时零 RPC。
+- live 模式（`complete.live on`）不受影响：候选仍由后台线程预取到 `$LIVE-CACHE`，
+  灰字建议读缓存（零同步计算）。
+
+### 测试
+
+- t/146（25）、t/10-repl-shell（237）、t/138（91）、t/140（111）全绿。
+
+### 版本
+
+- 版本号升至 `1.50.6`（META6 / CLI / Entry / Notebook / MCP / bin / README /
+  MANUAL / SPEC / HANDOFF / ADR-INDEX 同步；ADR 105 份不变）。
+
 ## 1.50.5 — 2026-12-29
 
 ### 修复（live 多行 popup 污染 $MENU-OPEN 状态机）

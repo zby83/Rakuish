@@ -522,20 +522,18 @@ my class HlField is Terminal::LineEditor::ScrollingSingleLineInput::ANSI {
             unless $suffix.chars {
                 # 1.50.0 / P1-4：live 模式灰字建议改读异步缓存（零同步计算，
                 # 候选由后台线程预取）；未就绪时不打扰 —— popup 马上到。
-                # 非 live 模式保持旧同步行为（provider 可能扫盘 / 引擎往返）。
-                # ⚠ 同 !cand-source：用标量接缓存，别用数组接 Nil。
+                # 1.50.6 修复：**非 live 模式不再同步发 RPC** —— 1.50.0–1.50.5
+                # 的 else 分支每敲一个字符就同步调 GET-COMPLETIONS（发 complete
+                # RPC、拿 $!io-lock、await 引擎），输入线程被阻塞，光标闪但
+                # 什么都不出（WSL 真终端实测「ls 卡半天」）。回到 1.49 行为：
+                # 非 live 模式灰字建议只查历史，不查补全候选（Tab 才走同步
+                # 补全菜单）。
                 if &LIVE-ENABLED() {
                     my $live = &LIVE-CACHE($buf, $.insert-cursor.pos);
                     $suffix = suggest-suffix($buf, (), $live.defined ?? $live !! ());
                 }
-                else {
-                    my Str $key = $buf ~ "\x0" ~ $.insert-cursor.pos.Str;
-                    if $key ne $SUG-CACHE-KEY {
-                        $SUG-CACHE-VAL = (try { GET-COMPLETIONS($buf, $.insert-cursor.pos).List } // ()).List;
-                        $SUG-CACHE-KEY = $key;
-                    }
-                    $suffix = suggest-suffix($buf, (), $SUG-CACHE-VAL);
-                }
+                # else: 非 live 模式，$suffix 保持历史查询结果（可能为空），
+                # 不再同步发 RPC。
             }
             if $suffix.chars {
                 my Int $max-w = $avail - $shown-w;
