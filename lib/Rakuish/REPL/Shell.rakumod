@@ -1860,8 +1860,18 @@ sub path-cache-save(IO::Path $file, Str $key, @names --> Nil) {
 # 1.40.0 / ADR-0095：按 4 个目录一批 await —— 以前 25 个目录同时开线程，
 # 6000 个 stat 一波砸下来正好撞在用户键入上；仍然远快于串行 1.1 s，
 # 但 CPU 峰值小得多。
-sub path-scan(Str $path --> List) {
-    # 1.51.0：优先用 native C 库（Windows 原生 11.6s → 1.3s）
+sub path-scan(Str $path-in --> List) {
+    # 1.51.4 / 用户指正：WSL 的 PATH 继承了 Windows 的 /mnt/c 条目
+    # （实测 122 个目录里 99 个是 /mnt/...）——它们是 DrvFs 9P 网络协议，
+    # 扫描极慢（C 库单线程 17s / 纯 Raku 4 路并发也 11.6s），而 WSL 里
+    # 补全用 Linux 原生命令就够了。跳过 /mnt/ 后：23 个本地目录，
+    # native 117ms / 35ms（快 100 倍+）。仅非 Windows 平台过滤。
+    my Str $path = $path-in;
+    unless $*DISTRO.is-win {
+        $path = $path.split(':').grep({ !$_.starts-with('/mnt/') }).join(':');
+    }
+    # 1.51.0：优先用 native C 库（Windows 原生 11.6s → 1.3s；WSL 过滤
+    # /mnt/ 后 117ms）
     # 加载失败 / 调用异常自动降级到纯 Raku 原逻辑。
     state $native-tried = False;
     state $native-ok = False;

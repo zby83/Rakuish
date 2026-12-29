@@ -1,5 +1,26 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.51.4 — 2026-12-29
+
+### 性能（WSL path-scan：跳过 /mnt/ + 启用 native）
+
+- **用户指正：WSL 的 PATH 继承了 Windows 的 `/mnt/c` 条目**，但 REPL 默认
+  扫的是 pwd——不需要去扫 `/mnt/c`。[Shell.rakumod](lib/Rakuish/REPL/Shell.rakumod)
+  的 `path-scan` 在非 Windows 平台先过滤掉 `/mnt/` 前缀的 PATH 条目
+  （122 个目录 → 23 个本地目录）。
+- **WSL/Linux 启用 native C 库**（[PathNative.rakumod](lib/Rakuish/REPL/Shell/PathNative.rakumod)
+  去掉 `is-win` 降级守卫）：过滤 /mnt/ 后 native 扫描从 17s 降到
+  **117ms（cold）/ 35ms（hot）**。
+- **实测**：WSL 全链路 cold 16312ms → **1633ms**（含一次性 precomp），
+  hot **1ms**；Windows 不受影响（1845 cmds, 1031ms）。
+- 过滤只影响 path-scan 的扫描范围，`which` / Tab 补全对本地命令的命中
+  完全不变；需要扫 Windows 盘时走文件浏览类命令，不依赖 PATH 扫描。
+
+### 版本
+
+- 版本号升至 `1.51.4`（META6 / CLI / Entry / Notebook / MCP / bin / README /
+  MANUAL / SPEC / HANDOFF / ADR-INDEX 同步）。
+
 ## 1.51.3 — 2026-12-29
 
 ### 修复（native path-scan 安装期路径 + WSL 降级）
