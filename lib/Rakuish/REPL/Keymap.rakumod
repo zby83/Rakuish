@@ -1215,12 +1215,24 @@ my class InterruptCLIInput is Terminal::LineEditor::CLIInput {
     has Bool $!interrupted = False;
     has $!parser-promise = Nil;
 
-    # 1.50.0 / P1-4：输入线程的所有重绘（上游 CLIInput.do-edit 把字段的
-    # refresh-string 写到 $.output）与 live 后台重绘（live-menu-show）互斥。
-    # 上游 read-input 的 react 在解码线程上跑，这里统一收进渲染锁 —— 否则
-    # 后台线程弹 popup 与按键重绘并发写终端会交错 ANSI。
-    method do-edit($action, $insert?) {
-        $RENDER-LOCK.protect: { callsame() }
+    # 1.50.3 / P0：DSR 探测加超时兜底。上游 `replace-input-field` 对
+    # detect-cursor-pos / detect-terminal-size 是**无超时 await** —— Windows
+    # ConPTY 偶发丢失 `\e[6n` 的回复（实测 4/5 次正常、1/5 次丢），回复一丢
+    # 就永久卡在探测阶段：无 prompt、按键全无反应（用户真终端实测）。这里
+    # 覆盖两个方法：2s 内没回就当光标在第 1 行第 1 列 / 终端 24×80，编辑照常
+    # 进行（后续每次渲染都会重定位光标，兜底值只影响首帧的列宽估算）。
+    method detect-cursor-pos() {
+        my $p = callsame();
+        Promise.anyof($p, Promise.in(2)).then: {
+            $p.status ~~ Kept ?? $p.result !! (1, 1)
+        }
+    }
+
+    method detect-terminal-size() {
+        my $p = callsame();
+        Promise.anyof($p, Promise.in(2)).then: {
+            $p.status ~~ Kept ?? $p.result !! (24, 80)
+        }
     }
 
     method decode-keyname($input) {

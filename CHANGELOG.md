@@ -1,5 +1,33 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.50.3 — 2026-12-29
+
+### 修复（1.50.2 真终端按键无反应 + WSL t/27 失败）
+
+- **`do-edit` 覆盖把 `callsame()` 包进 `$RENDER-LOCK.protect` 导致所有按键失效**：
+  动态作用域里 `callsame` 找不到上游方法（锁块内的调用帧改变了 `nextsame`
+  查找起点），edit-insert-string / Enter / Ctrl-D 全部失效。Windows 真终端
+  实测「进入 REPL 后按任何键无反应」，WSL 真 PTY 里 `40 + 2\r` 从未提交 →
+  无 `Out[1]=42`、Ctrl-D 未被处理 → 超时被杀（退出码非 0），与 t/27 的
+  13/14 两条 not ok 完全吻合。**删掉 do-edit 覆盖**（live-menu-show 的渲染
+  锁保留，输入线程重绘走上游原路径，不再需要包锁）。
+- **DSR 探测加 2s 超时兜底**：上游 `replace-input-field` 对 `detect-cursor-pos /
+  detect-terminal-size` 是**无超时 await**，Windows ConPTY 偶发丢失
+  `\e[6n` 回复（实测 5 次里 1 次丢），一丢就永久卡在探测阶段（无 prompt、
+  无按键反应的另一种触发面）。在 `InterruptCLIInput` 覆盖这两个方法：用
+  `Promise.anyof($p, Promise.in(2))`，2s 内没回就当光标 `(1,1)` / 终端
+  `(24,80)`，编辑照常进行。
+
+### 测试
+
+- t/146（25）、t/10-repl-shell（237）、t/138（91）、t/140（111）、t/19（98）、
+  t/51-meta-provides（32）全绿。
+
+### 版本
+
+- 版本号升至 `1.50.3`（META6 / CLI / Entry / Notebook / MCP / bin / README /
+  MANUAL / SPEC / HANDOFF / ADR-INDEX 同步；ADR 105 份不变）。
+
 ## 1.50.2 — 2026-12-28
 
 ### 修复（1.50.1 渲染崩溃根因）
