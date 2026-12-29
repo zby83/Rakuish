@@ -1,5 +1,29 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.50.5 — 2026-12-29
+
+### 修复（live 多行 popup 污染 $MENU-OPEN 状态机）
+
+- **live 多行 popup 不再复用 `$MENU-OPEN / $MENU-ITEMS / $MENU-IDX` 状态机**：
+  1.50.0–1.50.4 的 `live-menu-show` 直接写这组变量，导致用户按 Enter 被
+  `decode-keyname` 劫持成 `menu-accept`（接受候选）而不是提交求值——WSL
+  真终端实测「ls-table 进去就一直在候选菜单里出不来，怎么按回车都不能执行
+  命令」。改为：`live-menu-show` 变成 no-op（保留签名，LiveComplete 控制器
+  还在调），候选仍由后台线程预取到 `$LIVE-CACHE`，但只在
+  `HlField.refresh-string` 渲染路径里以**单行灰字建议**（inline suggestion）
+  形式显示。用户按 Enter 正常提交求值、按 Tab 才开正式 smart-complete 菜单。
+- **`complete.live` 默认值改回 on**：1.50.4 临时默认 off，现在污染源已除，
+  恢复默认开启。单行灰字建议零同步阻塞（候选后台预取），Tab 菜单走原同步路径。
+
+### 测试
+
+- t/146（25）、t/10-repl-shell（237）、t/138（91）、t/140（111）全绿。
+
+### 版本
+
+- 版本号升至 `1.50.5`（META6 / CLI / Entry / Notebook / MCP / bin / README /
+  MANUAL / SPEC / HANDOFF / ADR-INDEX 同步；ADR 105 份不变）。
+
 ## 1.50.4 — 2026-12-29
 
 ### 回归（WSL 真终端交互完全失控）

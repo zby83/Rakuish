@@ -87,7 +87,7 @@ sub arm-linger-guard(--> Nil) {
     Nil
 }
 
-my constant FALLBACK_VERSION = '1.50.4';   # 与 META6.json 同步（t/51 守护）
+my constant FALLBACK_VERSION = '1.50.5';   # 与 META6.json 同步（t/51 守护）
 
 # 0.80.0：**默认开启**的统一审计。落盘路径按
 #   RAKUISH_AUDIT 环境变量 → $*HOME/.rakuish/audit.jsonl → 纯内存（都不可用时）
@@ -805,12 +805,12 @@ our sub run(--> Nil) {
     # 只挂引擎子进程模式：进程内 Session 的补全可能触发 EVAL/require，后台线程
     # 跑不安全（NQPMu）；非 TTY / 无编辑器不启用 —— Keymap 的 live 槽位保持
     # 关闭，灰字建议 / Tab 走原同步路径（行为与 1.49.0 逐字节一致）。
-    # 开关是 config 键 `complete.live`（**1.50.4 起默认 off**，`config set
-    # complete.live on` 开，配置经引擎 result 帧回镜像到 Proxy，下一格生效）。
-    # 默认关的原因：1.50.0–1.50.3 实测该功能在 WSL 真终端会引发两类回归
-    # —— (a) 后台 complete RPC 持 $!io-lock，eval 路径被串行阻塞，回车后
-    # 半天无反应；(b) 候选 popup 状态机与 Tab/smart-complete 菜单相互污染，
-    # 回车关不掉菜单。功能保留，开关打开后可用，但不再默认开启。
+    # 开关是 config 键 `complete.live`（**默认 on**，`config set complete.live
+    # off` 关，配置经引擎 result 帧回镜像到 Proxy，下一格生效）。
+    # 1.50.5 修复：live 多行 popup 不再复用 $MENU-OPEN 状态机（避免 Enter 被
+    # 劫持成 menu-accept），改为单行灰字建议（inline suggestion）——候选仍由
+    # 后台线程预取到 $LIVE-CACHE，但只在 HlField.refresh-string 里以灰字形式
+    # 显示，用户按 Enter 正常提交求值、按 Tab 才开正式菜单。
     my $live-complete = Nil;
     if $tty && $cli.defined && $engine.defined {
         require Rakuish::REPL::LiveComplete;
@@ -822,7 +822,7 @@ our sub run(--> Nil) {
         $live-complete = LC.new(
             :provider(-> $l, $p {
                 $ask-input ?? ().List !! $sess.completions($l, $p).List }),
-            :is-enabled(-> { conf('complete.live', 'off').lc eq 'on' }),
+            :is-enabled(-> { conf('complete.live', 'on').lc ne 'off' }),
             :get-line(-> {
                 my $f = $cli.defined ?? (try { $cli.input-field }) !! Nil;
                 my Str $c = '';
@@ -847,7 +847,7 @@ our sub run(--> Nil) {
             # 写成 `-> Bool { ... }` 会声明一个 Bool 位置参数 → 每次渲染都抛
             # "Too few positionals passed; expected 1 argument but got 0" →
             # prompt 异常 → 行编辑器反复重建（1.50.1 实测根因）。
-            :enabled(-> { conf('complete.live', 'off').lc eq 'on' }),
+            :enabled(-> { conf('complete.live', 'on').lc ne 'off' }),
             :cache(-> $l, $p { $live-complete.cached($l, $p) }),
         );
         $live-complete.start;

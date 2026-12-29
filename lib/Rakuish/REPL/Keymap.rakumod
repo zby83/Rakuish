@@ -103,32 +103,19 @@ our sub set-live-complete(:$enabled = Nil, :$cache = Nil) is export {
 our sub live-complete-on(--> Bool) is export { &LIVE-ENABLED() }
 our sub live-cache(Str $l, Int $p --> Any) is export { &LIVE-CACHE($l, $p) }
 
-# live popup 后台重绘入口（LiveComplete 后台线程调用）。持渲染锁做 stale
-# 复核，再复用菜单状态机 —— 导航/接受/取消键位在 decode-keyname 里已按
-# MENU-OPEN 分发，不需要新键位系统。
+# live popup 后台重绘入口（LiveComplete 后台线程调用）。
+#
+# 1.50.5：**不再弹多行 popup**。1.50.0–1.50.4 的多行 popup 直接复用
+# $MENU-OPEN / $MENU-ITEMS / $MENU-IDX 状态机，导致用户按 Enter 被劫持
+# 成 menu-accept（而不是提交求值）—— WSL 真终端实测「ls-table 进去就
+# 一直在候选菜单里出不来」。单行灰字建议（inline suggestion）已经在
+# HlField.refresh-string 渲染路径里读 &LIVE-CACHE 画出（见 ~540 行），
+# 这才是 live 补全的正确形态：候选预取到缓存，灰字显示，Tab 才开
+# 正式菜单。
+#
+# 本函数保留签名（LiveComplete 控制器还在调），但不再写任何状态、
+# 不画任何东西。后台线程把候选塞进 $LIVE-CACHE，渲染路径自然消费。
 our sub live-menu-show(Str $line, Int $pos, @cands) is export {
-    my $cli = $CURRENT-CLI;
-    return unless $cli.defined && &LIVE-ENABLED();
-    $RENDER-LOCK.protect: {
-        my $field = $cli.input-field;
-        return unless $field.defined;
-        # stale 复核：缓冲已变（用户正在输入）→ 交给下一轮防抖，不画旧内容。
-        return unless $field.buffer.contents eq $line;
-        return unless $field.insert-cursor.pos == $pos;
-        # 已在弹（用户正在导航 / 已接受）→ 不重画，保持用户的选择。
-        return if $MENU-OPEN && $MENU-ITEMS.elems;
-        my @c = @cands.grep({ .defined && .Str.chars }).List;
-        return unless @c.elems;
-        my ($items, $labels) = $field.live-menu-normalize(@c);
-        return unless $items.elems;
-        $MENU-ITEMS  = $items;
-        $MENU-LABELS = $labels;
-        $MENU-IDX    = 0;
-        $MENU-OFF    = 0;
-        my Str $ansi = $field.live-menu-paint-string;
-        $cli.output.print($ansi);
-        $cli.output.flush;
-    }
     Nil
 }
 
