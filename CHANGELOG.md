@@ -1,5 +1,33 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.50.2 — 2026-12-28
+
+### 修复（1.50.1 渲染崩溃根因）
+
+- **live 开关回调签名错误 → 每次渲染抛异常 → 行编辑器反复重建**：CLI 把
+  `set-live-complete(:enabled(...))` 的回调写成 `-> Bool { ... }` —— `-> Bool`
+  声明了一个 Bool **位置参数**，而 Keymap 渲染路径（灰字建议）0 参调用
+  `&LIVE-ENABLED()`，每次都抛 `Too few positionals passed; expected 1
+  argument but got 0` → `prompt()` 异常 → 触发 1.49.1 的「行编辑器异常已重建」
+  （真终端实测每键都重建，5 次后退化普通行输入）。**同一根因也解释了 WSL 的
+  t/27-interrupt 真 PTY 失败**（渲染即抛 → pty 交互全乱）。改为无参闭包
+  `-> { ... }`。
+- `set-live-complete` 的 `:&enabled = Nil / :&cache = Nil` 签名改标量参数：
+  本版 Rakudo 对 `&`-sigil 命名参数给 Nil 默认值时绑定失败（"expected
+  Callable but got Nil"）。
+
+### 测试
+
+- t/146 新增 3 条接线契约回归：enabled 0 参可调、cache 2 参可调、错误写法
+  （`-> Bool`）0 参调用必须抛（防把签名写回去）。
+- 真终端模拟（ConPTY + 半行 + Ctrl-C + 求值）：修复后 0 次「行编辑器异常已
+  重建」。
+
+### 版本
+
+- 版本号升至 `1.50.2`（META6 / CLI / Entry / Notebook / MCP / bin / README /
+  MANUAL / SPEC / HANDOFF / ADR-INDEX 同步；ADR 105 份不变）。
+
 ## 1.50.1 — 2026-12-28
 
 ### 修复（1.50.0 真终端启动崩溃）

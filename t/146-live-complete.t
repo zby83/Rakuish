@@ -2,6 +2,7 @@ use lib 'lib';
 use Test;
 use Rakuish::Eval;
 use Rakuish::REPL::LiveComplete;
+use Rakuish::REPL::Keymap;
 
 # 146-live-complete.t —— 输入即补全 + 异步候选（1.50.0 / P1-4）
 #
@@ -123,6 +124,28 @@ my IO::Path $libdir = $*CWD.add('lib');
         ok @items.elems > 0, '后台 complete 拿到候选（sa 前缀，引擎侧计算）';
     }
     $client.shutdown;
+}
+
+# ── ③ provider 接线契约（1.50.2 回归）：enabled 0 参、cache 2 参 ─────
+# 1.50.1 事故：CLI 把 enabled 写成 `-> Bool {...}`（声明了 1 个位置参数），
+# Keymap 渲染路径 0 参调用 → 每次渲染抛 "Too few positionals passed;
+# expected 1 argument but got 0" → prompt 异常 → 行编辑器反复重建。
+# 这里钉住 set-live-complete 的接线签名与错误写法的行为。
+{
+    Rakuish::REPL::Keymap::set-live-complete(
+        :enabled(-> { True }),
+        :cache(-> $l, $p { <x y> }),
+    );
+    ok Rakuish::REPL::Keymap::live-complete-on(),
+        'enabled 无参回调可被 0 参调用';
+    my @c3 = Rakuish::REPL::Keymap::live-cache('ab', 2);
+    ok @c3.elems == 2, 'cache 双参回调可被 2 参调用';
+    # 错误写法回归：`-> Bool {...}` 被 0 参调用必须抛（防把签名写回去）。
+    Rakuish::REPL::Keymap::set-live-complete(:enabled(-> Bool { True }));
+    my $r3 = try { Rakuish::REPL::Keymap::live-complete-on() };
+    ok $!.defined && $!.message ~~ /'Too few positionals'/,
+        '错误写法（-> Bool）0 参调用会抛 Too few positionals（防回归）';
+    Rakuish::REPL::Keymap::set-live-complete(:enabled(-> { False }));
 }
 
 done-testing;

@@ -87,7 +87,7 @@ sub arm-linger-guard(--> Nil) {
     Nil
 }
 
-my constant FALLBACK_VERSION = '1.50.1';   # 与 META6.json 同步（t/51 守护）
+my constant FALLBACK_VERSION = '1.50.2';   # 与 META6.json 同步（t/51 守护）
 
 # 0.80.0：**默认开启**的统一审计。落盘路径按
 #   RAKUISH_AUDIT 环境变量 → $*HOME/.rakuish/audit.jsonl → 纯内存（都不可用时）
@@ -839,7 +839,11 @@ our sub run(--> Nil) {
             :debounce-ms(120),
         );
         Rakuish::REPL::Keymap::set-live-complete(
-            :enabled(-> Bool { conf('complete.live', 'on').lc ne 'off' }),
+            # ⚠ 必须是无参闭包：Keymap 渲染路径 0 参调用 &LIVE-ENABLED()。
+            # 写成 `-> Bool { ... }` 会声明一个 Bool 位置参数 → 每次渲染都抛
+            # "Too few positionals passed; expected 1 argument but got 0" →
+            # prompt 异常 → 行编辑器反复重建（1.50.1 实测根因）。
+            :enabled(-> { conf('complete.live', 'on').lc ne 'off' }),
             :cache(-> $l, $p { $live-complete.cached($l, $p) }),
         );
         $live-complete.start;

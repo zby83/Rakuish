@@ -93,9 +93,11 @@ my &LIVE-ENABLED = -> { False };         # 每轮读配置（config set complete
 my Lock $RENDER-LOCK .= new;             # 输入线程重绘 ↔ live 后台重绘互斥
 my $CURRENT-CLI;                         # 当前编辑器实例（make-cli 记录）
 
-our sub set-live-complete(:&enabled = Nil, :&cache = Nil) is export {
-    &LIVE-ENABLED = &enabled if &enabled.defined;
-    &LIVE-CACHE   = &cache   if &cache.defined;
+our sub set-live-complete(:$enabled = Nil, :$cache = Nil) is export {
+    # 1.50.2：用标量参数（Mu）而不是 `:&x = Nil` —— `&`-sigil 命名参数给
+    # Nil 默认值在本版 Rakudo 上绑定失败（"expected Callable but got Nil"）。
+    &LIVE-ENABLED = $enabled if $enabled.defined;
+    &LIVE-CACHE   = $cache   if $cache.defined;
     Nil
 }
 our sub live-complete-on(--> Bool) is export { &LIVE-ENABLED() }
