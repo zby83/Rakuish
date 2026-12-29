@@ -10,7 +10,13 @@ unit module Rakuish::REPL::Plugins;
 #   · 插件只在本机加载（0.81.0 起没有 Agent 线，插件不再是「op 白名单」问题）。
 #
 # 插件的 run($sys, ...) 拿到会话 Sys，必须用它做文件/进程操作（HANDOFF §7）。
+#
+# 1.50.7：加 `use MONKEY-SEE-NO-EVAL;` —— 本模块对**用户自己放在本机插件目录**的
+# 源码做 EVAL（上面注释已说明插件等同 use 本地模块），属于设计内全权限本地执行。
+# 没有该 pragma 时 Rakudo 编译本模块直接报 "EVAL is a very dangerous function"，
+# 引擎 serve-engine 起不来（WSL 全新环境实测：探针 REPL 起不来、backend 全挂）。
 
+use MONKEY-SEE-NO-EVAL;
 use Rakuish::Sys;
 use Rakuish::Result;
 use Rakuish::Command;

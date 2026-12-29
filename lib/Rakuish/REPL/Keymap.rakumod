@@ -522,18 +522,23 @@ my class HlField is Terminal::LineEditor::ScrollingSingleLineInput::ANSI {
             unless $suffix.chars {
                 # 1.50.0 / P1-4：live 模式灰字建议改读异步缓存（零同步计算，
                 # 候选由后台线程预取）；未就绪时不打扰 —— popup 马上到。
-                # 1.50.6 修复：**非 live 模式不再同步发 RPC** —— 1.50.0–1.50.5
-                # 的 else 分支每敲一个字符就同步调 GET-COMPLETIONS（发 complete
-                # RPC、拿 $!io-lock、await 引擎），输入线程被阻塞，光标闪但
-                # 什么都不出（WSL 真终端实测「ls 卡半天」）。回到 1.49 行为：
-                # 非 live 模式灰字建议只查历史，不查补全候选（Tab 才走同步
-                # 补全菜单）。
                 if &LIVE-ENABLED() {
                     my $live = &LIVE-CACHE($buf, $.insert-cursor.pos);
                     $suffix = suggest-suffix($buf, (), $live.defined ?? $live !! ());
                 }
-                # else: 非 live 模式，$suffix 保持历史查询结果（可能为空），
-                # 不再同步发 RPC。
+                else {
+                    # 1.49 行为（t/58 契约）：非 live 模式回退到同步补全候选，
+                    # 按 (buf, pos) 缓存到内容变化为止。1.50.6 曾把这段删掉只查
+                    # 历史，导致 t/58「历史无命中→补全候选灰字建议」两条契约回归；
+                    # 恢复原路径。输入卡顿（若有）的根因在引擎响应本身，不是这段
+                    # 代码 —— 1.49 同样代码可用。
+                    my Str $key = $buf ~ "\x0" ~ $.insert-cursor.pos.Str;
+                    if $key ne $SUG-CACHE-KEY {
+                        $SUG-CACHE-VAL = (try { GET-COMPLETIONS($buf, $.insert-cursor.pos).List } // ()).List;
+                        $SUG-CACHE-KEY = $key;
+                    }
+                    $suffix = suggest-suffix($buf, (), $SUG-CACHE-VAL);
+                }
             }
             if $suffix.chars {
                 my Int $max-w = $avail - $shown-w;

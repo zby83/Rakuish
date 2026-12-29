@@ -1,5 +1,31 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.50.7 — 2026-12-29
+
+### 修复（1.50.6 删契约 + WSL 全新环境引擎起不来）
+
+- **恢复非 live 模式「历史无命中→补全候选」灰字建议**：1.50.6 把
+  `HlField.refresh-string` 的非 live 分支改成只查历史、不查补全候选，导致
+  t/58-feel-field 两条契约回归（灰字建议来源、整句接受）。恢复 1.49 原路径
+  （按 `(buf,pos)` 缓存到内容变化为止的同步补全候选）—— 该路径 1.49 一直
+  可用，输入卡顿的根因不在这一段。
+- **`Plugins.rakumod` 补 `use MONKEY-SEE-NO-EVAL;`**：本模块对用户本机插件
+  源码做 EVAL（设计内全权限本地执行），但没有该 pragma 时 Rakudo 编译本模块
+  直接报 "EVAL is a very dangerous function"（WSL 全新环境实测）—— 引擎
+  serve-engine 起不来 → ctrl-c/pager 探针「REPL 没起来」、backend 驱动全挂。
+  加 pragma 后引擎正常启动。
+
+### 测试
+
+- WSL 全套 `bash tools/ci.sh` 复跑：t/58（51）、t/26（35）、t/133-backend（7）、
+  ctrl-c/pager 探针全绿；本地 t/146（25）、t/10（237）、t/138（91）、t/51（32）
+  全绿。
+
+### 版本
+
+- 版本号升至 `1.50.7`（META6 / CLI / Entry / Notebook / MCP / bin / README /
+  MANUAL / SPEC / HANDOFF / ADR-INDEX 同步；ADR 105 份不变）。
+
 ## 1.50.6 — 2026-12-29
 
 ### 修复（非 live 模式灰字建议同步发 RPC → 输入线程阻塞）
