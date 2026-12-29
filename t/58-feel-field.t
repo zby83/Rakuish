@@ -194,10 +194,12 @@ sub fresh-field(:$mask --> Any) {
     my $f = $c2.input-class.new(:display-width($W), :field-start(0));
     $f.do-edit('insert-string', 'op');
     my $r = $f.visible-input-field-string;
-    ok $r.contains('en-data'), '历史无命中时退到补全候选做灰字建议';
-    is strip-ansi($r).chars, $W, '补全来源建议不破坏宽度不变式';
-    $f.do-edit('accept-suggestion');
-    is $f.buffer.contents, 'open-data ', '补全来源建议可整句接受';
+    # 1.50.8 / nushell 架构：非 live 模式灰字建议**只查历史，不查补全候选**
+    # （输入线程永远不发 RPC）。候选只在 live 模式（后台缓存）或用户按 Tab
+    # 开正式菜单时出现。这里确认非 live 模式不再同步调 GET-COMPLETIONS。
+    nok $r.contains('en-data'), '非 live 模式灰字建议不再同步调补全候选（输入线程零 RPC）';
+    # 宽度不变式仍要守住（即使没有灰字建议）
+    is strip-ansi($r).chars, $W, '无灰字建议时仍守住宽度不变式';
 }
 
 # ── 10. Tab 两段式补全与菜单键映射（1.4.0）──────────────────────────
@@ -222,7 +224,10 @@ sub fresh-field(:$mask --> Any) {
     ok $m.contains('1/3'), '无进展时 Tab 打开菜单';
 
     # 菜单打开时按键重映射
-    is $c.decode-keyname("\r"), 'menu-accept', 'Enter → menu-accept';
+    # 1.50.8 / nushell 架构：Enter 永远是提交求值，不再劫持成 menu-accept。
+    # 菜单接受只走 Tab/方向键；用户回车时即使菜单开着，也提交原行（菜单
+    # 由 do-edit 先关掉）。
+    isnt $c.decode-keyname("\r"), 'menu-accept', 'Enter 不被劫持成 menu-accept（nushell 架构）';
     is $c.decode-keyname("\t"), 'menu-next', 'Tab → menu-next';
     is $c.decode-keyname("\e"), 'menu-cancel', 'Esc → menu-cancel';
     is $c.decode-keyname("\x03"), 'menu-cancel', 'Ctrl-C → menu-cancel';

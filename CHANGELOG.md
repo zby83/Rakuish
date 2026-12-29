@@ -1,5 +1,32 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.50.8 — 2026-12-29
+
+### 架构（nushell/reedline 模型：输入线程零 RPC + Enter 永远提交）
+
+- **输入线程永远不发 RPC**：`HlField.refresh-string` 渲染路径删掉非 live 模式
+  的同步 `GET-COMPLETIONS` 调用。之前 else 分支每敲一个字符就同步发 complete
+  RPC（拿 `$!io-lock`、await 引擎），输入线程被阻塞（WSL 真终端实测「ls 回车
+  后半天没反应」）。现在非 live 模式灰字建议只查历史；用户要补全按 Tab。
+- **Enter 永远是提交求值**：菜单打开时 Enter 不再被劫持成 `menu-accept`。
+  之前 `decode-keyname` 在 `$MENU-OPEN` 时把 Enter 重映射成 `menu-accept`，
+  导致「ls-table 卡在候选菜单，回车不执行命令」。nushell/reedline 规则：菜单
+  接受只走 Tab/方向键；Enter 在任何状态下都提交。
+- **eval 优先锁**：`Eval::Client.complete` 在 `$!in-request` 为 True 时直接返回
+  空候选，不抢 `$!io-lock`。之前后台 complete 线程在 eval 飞期间拿锁排队，
+  导致用户回车卡在锁外。eval 完成后下一次防抖自然补候选。
+
+### 测试
+
+- t/58（50，契约已改：非 live 模式不发 RPC、Enter 不劫持）、t/146（25，
+  契约已改：eval 在飞时 complete 立即返回空）、t/10（237）、t/138（91）、
+  t/140（111）、t/51（32）全绿。
+
+### 版本
+
+- 版本号升至 `1.50.8`（META6 / CLI / Entry / Notebook / MCP / bin / README /
+  MANUAL / SPEC / HANDOFF / ADR-INDEX 同步；ADR 105 份不变）。
+
 ## 1.50.7 — 2026-12-29
 
 ### 修复（1.50.6 删契约 + WSL 全新环境引擎起不来）

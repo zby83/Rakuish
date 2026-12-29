@@ -973,6 +973,12 @@ class Client is export {
     }
 
     method complete(Str $line, Int $pos --> List) {
+        # 1.50.8 / nushell 架构：eval 优先。后台 complete 线程看到 eval 在飞
+        # 就直接返回空候选 —— 不抢 $!io-lock、不阻塞输入线程。eval 完成后下
+        # 一次防抖自然会补上正确的候选。
+        # 这是「输入线程零 RPC」的关键：complete 走独立后台线程，但不能让它
+        # 在 eval 飞期间拿锁导致用户回车卡在锁外。
+        return ().List if $!in-request;
         my %h = self.request(%( cmd => 'complete', line => $line, pos => $pos ));
         (%h<items> // []).List;
     }

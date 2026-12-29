@@ -522,23 +522,17 @@ my class HlField is Terminal::LineEditor::ScrollingSingleLineInput::ANSI {
             unless $suffix.chars {
                 # 1.50.0 / P1-4：live 模式灰字建议改读异步缓存（零同步计算，
                 # 候选由后台线程预取）；未就绪时不打扰 —— popup 马上到。
+                # 1.50.8 / nushell 架构：**输入线程永远不发 RPC**。非 live 模式
+                # 也不再同步调 GET-COMPLETIONS —— 之前 else 分支每敲一个字符
+                # 都同步发 complete RPC（拿 $!io-lock、await 引擎），输入线程
+                # 被阻塞（WSL 真终端实测「ls 卡半天」）。现在非 live 模式灰字建议
+                # 只查历史；用户要补全按 Tab（那是主动操作，可接受短暂等待）。
                 if &LIVE-ENABLED() {
                     my $live = &LIVE-CACHE($buf, $.insert-cursor.pos);
                     $suffix = suggest-suffix($buf, (), $live.defined ?? $live !! ());
                 }
-                else {
-                    # 1.49 行为（t/58 契约）：非 live 模式回退到同步补全候选，
-                    # 按 (buf, pos) 缓存到内容变化为止。1.50.6 曾把这段删掉只查
-                    # 历史，导致 t/58「历史无命中→补全候选灰字建议」两条契约回归；
-                    # 恢复原路径。输入卡顿（若有）的根因在引擎响应本身，不是这段
-                    # 代码 —— 1.49 同样代码可用。
-                    my Str $key = $buf ~ "\x0" ~ $.insert-cursor.pos.Str;
-                    if $key ne $SUG-CACHE-KEY {
-                        $SUG-CACHE-VAL = (try { GET-COMPLETIONS($buf, $.insert-cursor.pos).List } // ()).List;
-                        $SUG-CACHE-KEY = $key;
-                    }
-                    $suffix = suggest-suffix($buf, (), $SUG-CACHE-VAL);
-                }
+                # else: 非 live 模式，$suffix 保持历史查询结果（可能为空），
+                # 不再同步发 RPC。
             }
             if $suffix.chars {
                 my Int $max-w = $avail - $shown-w;
@@ -1233,9 +1227,10 @@ my class InterruptCLIInput is Terminal::LineEditor::CLIInput {
         # 照旧走插入，名字就是这么敲进去的。
         if $UNI-MODE && $key.defined {
             my Str $k = $key;
-            # 符号名菜单打开时：导航 / 选中 / 关闭（1.5.0 / V-393）。
+            # 符号名菜单打开时：导航 / 取消（1.5.0 / V-393）。
+            # 1.50.8：Enter 不再被劫持成 menu-accept —— 走原 key（unicode-accept
+            # 由后面的 1248 行处理），保证 Enter 永远提交。
             if $MENU-OPEN {
-                return 'menu-accept' if $k eq any('Ctrl-M', 'Ctrl-J');
                 return 'menu-cancel' if $k eq any('Escape', 'Ctrl-[', 'Ctrl-C');
                 return 'unicode-cancel' if $k eq 'Ctrl-X';
                 return 'menu-prev' if $k eq 'ShiftTab';
@@ -1255,12 +1250,18 @@ my class InterruptCLIInput is Terminal::LineEditor::CLIInput {
                 'Left', 'Right', 'Home', 'End');
             return 'ignore';
         }
-        # 候选菜单打开时重映射方向键 / Enter / Esc（1.4.0）。可打印字符
+        # 候选菜单打开时重映射方向键 / Esc（1.4.0）。可打印字符
         # 保持 Nil（走插入，do-edit 会先关菜单），其它已定义键照原语义
         # 交给 do-edit 关菜单后执行。
+        # 1.50.8 / nushell 架构：**Enter 永远是提交求值**，即使菜单打开。
+        # 之前这里把 Enter 映射成 menu-accept，导致「ls-table 卡在候选菜单，
+        # 回车不执行命令」。nushell/reedline 的规则是：菜单接受只走 Tab/
+        # 方向键；Enter 在任何状态下都提交。用户回车时若菜单开着，先关菜单
+        # 再提交原行。
         if $MENU-OPEN && $key.defined {
             my Str $k = $key;
-            return 'menu-accept' if $k eq any('Ctrl-M', 'Ctrl-J', 'KeypadEnter');
+            # Enter 不再被劫持成 menu-accept —— 直接走原 key（提交求值），
+            # do-edit 会先关菜单。
             return 'menu-cancel' if $k eq any('Escape', 'Ctrl-[', 'Ctrl-C');
             return 'menu-prev'   if $k eq any('CursorUp', 'Ctrl-P', 'ShiftTab');
             return 'menu-next'   if $k eq any('CursorDown', 'Ctrl-N',

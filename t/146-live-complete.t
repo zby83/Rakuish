@@ -106,14 +106,15 @@ my IO::Path $libdir = $*CWD.add('lib');
     ok $client.alive, '引擎启动';
 
     # 一个线程跑会阻塞 1s 的 eval，另一个线程同时发 complete。
-    # io-lock 保证 complete 排队等 eval 结束，协议帧不交错（交错 = 收错 seq）。
+    # 1.50.8 / nushell 架构：eval 在飞时后台 complete **直接丢弃返回空**，
+    # 不抢 io-lock、不阻塞输入线程。eval 完成后下一次防抖自然补候选。
     my $eval-p = start { $client.eval('sleep 1; 42', :config(%())) };
     sleep 0.2;
     my $comp-p = start { $client.complete('sa', 2) };
     await Promise.anyof($eval-p, Promise.in(15));
     await Promise.anyof($comp-p, Promise.in(15));
     ok $eval-p.status ~~ Kept, '并发中的 eval 正常完成（未被后台 complete 干扰）';
-    ok $comp-p.status ~~ Kept, '后台 complete 排队后正常完成';
+    ok $comp-p.status ~~ Kept, '后台 complete 立即返回（eval 在飞时不排队）';
     if $eval-p.status ~~ Kept {
         my %er = $eval-p.result;
         ok ?%er<ok>, 'eval 结果 ok';
@@ -121,7 +122,8 @@ my IO::Path $libdir = $*CWD.add('lib');
     }
     if $comp-p.status ~~ Kept {
         my @items = $comp-p.result;
-        ok @items.elems > 0, '后台 complete 拿到候选（sa 前缀，引擎侧计算）';
+        # 新语义：eval 在飞期间 complete 直接返回空候选（不阻塞输入线程）
+        ok @items.elems == 0, 'eval 在飞期间 complete 直接返回空候选（nushell 架构）';
     }
     $client.shutdown;
 }
