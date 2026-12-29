@@ -1,5 +1,21 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.51.1 — 2026-12-29
+
+### 修复（打包路径）
+
+- **根因**：1.51.0 把 native 库放在 `ext/native/pathscan/`，但 raku-pm 的
+  resources 机制期望文件在仓库的 `resources/` 子目录下——安装时找不到
+  `resources/ext/native/pathscan/*`，把 .so/.dll/.c 从 store 声明里剔除，
+  运行期 `%?RESOURCES` 取不到。
+- **修复**：native 库移到 `resources/ext/native/pathscan/`，与 META6 resources
+  路径对齐。Bindings.rakumod 开发期路径同步更新。
+
+### 版本
+
+- 版本号升至 `1.51.1`（META6 / CLI / Entry / Notebook / MCP / bin / README /
+  MANUAL / SPEC / HANDOFF / ADR-INDEX 同步）。
+
 ## 1.51.0 — 2026-12-29
 
 ### 性能（PATH 扫描 native 化）

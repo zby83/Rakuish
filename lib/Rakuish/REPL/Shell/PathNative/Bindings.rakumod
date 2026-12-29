@@ -15,9 +15,11 @@ unit module Rakuish::REPL::Shell::PathNative::Bindings;
 use NativeCall;
 
 # 开发期库路径（硬编码；安装期找不到则降级）
+# 仓库根 = 本模块往上 5 层（PathNative → Shell → REPL → Rakuish → lib → 根）
+# native 库在仓库根的 resources/ext/native/pathscan/
 constant $LIB = $*DISTRO.is-win
-    ?? 'C:\Users\Administrator\rakuish\ext\native\pathscan\rakuish_pathscan'
-    !! 'C:\Users\Administrator\rakuish\ext\native\pathscan\librakuish_pathscan';
+    ?? 'C:\Users\Administrator\rakuish\resources\ext\native\pathscan\rakuish_pathscan'
+    !! 'C:\Users\Administrator\rakuish\resources\ext\native\pathscan\librakuish_pathscan';
 
 sub rakuish_path_scan(Str $path, int64 $count is rw --> CArray[Str])
     is native($LIB) { * }
