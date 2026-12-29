@@ -1,5 +1,24 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.50.9 — 2026-12-29
+
+### 修复（t/135-repl-smoothness #4 偶发假失败）
+
+- **根因**：#4「后台扫描把 PATH 缓存落盘了」立刻检查 `$cf.e`，但后台
+  `start` 块的 `path-cache-save` 可能比 `path-executables-cached` 返回
+  `rakfast` 晚一点点落盘 → 偶发假失败（zef install 全量并发时机器被抢
+  更明显，CI 实测 15s 窗超时）。
+- **修复**：#4 改为轮询等盘缓存文件出现（最多 5s），不再立刻检查。
+
+### 测试
+
+- t/135（16）连续 3 次全绿。
+
+### 版本
+
+- 版本号升至 `1.50.9`（META6 / CLI / Entry / Notebook / MCP / bin / README /
+  MANUAL / SPEC / HANDOFF / ADR-INDEX 同步；ADR 105 份不变）。
+
 ## 1.50.8 — 2026-12-29
 
 ### 架构（nushell/reedline 模型：输入线程零 RPC + Enter 永远提交）

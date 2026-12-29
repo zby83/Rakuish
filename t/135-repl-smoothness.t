@@ -62,7 +62,16 @@ sub set-path(Str $v) {
         sleep 0.1;
     }
     ok @names.grep({ .lc eq 'rakfast' }).elems, '后台扫描完成后快路径命中 rakfast';
-    ok (try { $cf.e }) // False, '后台扫描把 PATH 缓存落盘了';
+    # 1.50.9：#4 之前立刻检查 $cf.e，后台 start 块的 path-cache-save 可能
+    # 比 path-executables-cached 返回 rakfast 晚一点点落盘 → 偶发假失败
+    # （zef install 全量并发时机器被抢更明显）。等一下盘缓存文件出现。
+    my $saved = (try { $cf.e }) // False;
+    for 1..50 {
+        last if $saved;
+        sleep 0.1;
+        $saved = (try { $cf.e }) // False;
+    }
+    ok $saved, '后台扫描把 PATH 缓存落盘了';
 }
 
 # ── 2. error-marks 的真实调用链：冷/热 PATH 都不阻塞 ──────────────────
