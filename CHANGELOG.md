@@ -1,5 +1,25 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.50.4 — 2026-12-29
+
+### 回归（WSL 真终端交互完全失控）
+
+- **live 输入即补全默认关**：1.50.0 引入的该功能在 WSL 真终端实测引发两类回归 ——
+  (a) 后台 complete RPC 持 `$!io-lock` 期间 eval 路径被串行阻塞，回车后半天
+  无反应；(b) 候选 popup 状态机与 Tab/smart-complete 菜单相互污染，回车关不掉
+  菜单（ls-table 进去就一直在候选菜单里出不来）。功能保留、代码保留，开关
+  `complete.live` 反转默认值：**默认 off**，`config set complete.live on` 显式
+  打开。回到 1.49.x 的交互手感，新功能待锁粒度与菜单状态机修好后再开默认。
+
+### 测试
+
+- t/146（25）、t/10-repl-shell（237）、t/51-meta-provides（32）全绿。
+
+### 版本
+
+- 版本号升至 `1.50.4`（META6 / CLI / Entry / Notebook / MCP / bin / README /
+  MANUAL / SPEC / HANDOFF / ADR-INDEX 同步；ADR 105 份不变）。
+
 ## 1.50.3 — 2026-12-29
 
 ### 修复（1.50.2 真终端按键无反应 + WSL t/27 失败）
