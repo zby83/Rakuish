@@ -421,6 +421,10 @@ has %!use-sym-sigs;          # 1.44.0：`use` 导出 sub 裸名 → 全部候选
 has %!use-sym-done;          # use 源码串 → True（成败均记账，避免每次重试 EVAL）
 has Int $!sym-gen = 0;
 has Str $!sym-fp = '';
+# 1.52.0 / ADR-0106：符号快照缓存。声明 / use 变化时置脏，否则 symbol-snapshot
+# 直接返回上次结果（引擎每格附带符号增量时不再重复构建 100+ 条目）。
+has Bool $!sym-dirty = True;
+has $!sym-cache = Nil;
 has %!path-exist-cache;      # error-marks 的 path-exists 短 TTL 缓存
 # 0.131.0 / §4.9l：上一格实际生成了多少条 `my $x := %STATE<...>` 别名。
 # 只为「本格真的可能用到」的会话变量生成（见 !eval-raku）——长会话里
@@ -740,8 +744,12 @@ method !put-decl(%decl --> Nil) {
     my Int $slot = @.decls.first({ .<key> eq %decl<key> }, :k) // -1;
     if $slot >= 0 { @.decls[$slot] = %decl }
     else          { @.decls.push(%decl) }
+    $!sym-dirty = True;
     Nil;
 }
+
+# 1.52.0 / ADR-0106：供 role / 外部在改动声明状态后主动置脏。
+method mark-symbols-dirty(--> Nil) { $!sym-dirty = True; Nil }
 
 
 # ── Raku 求值：只执行当前格；顶层声明用 %STATE / @decls 持久化 ──────
@@ -1071,6 +1079,7 @@ method !eval-raku(Str $src --> Result) {
         # 混合格里的声明与 `use`：只在成功时记。失败格不回滚 —— 这些根本没进去过。
         for @mixed-decls -> %d { self!put-decl(%d) }
         for @uses -> $u { self!put-decl($u) }
+        $!sym-dirty = True if @uses.elems || %decl<key> || @mixed-decls.elems;
         # 1.41.0 / ADR-0096：声明已全部插回 @.decls 后，趁成功格收尾在主线程
         # 把尚未收集的 `use` 导出 sub 收进内存表一次（纯 use 格经 %decl 进表）。
         # 内部按 %!use-sym-done 过滤，无新 use 时零 EVAL、微秒级返回。
@@ -2095,6 +2104,7 @@ method !known-name(Str $w --> Bool) {
 method !collect-core-syms(--> Bool) {
     return False if $!sym-core-tried;
     $!sym-core-tried = True;
+    $!sym-dirty = True;
     my Str $h = q:to/H/;
 no worries;
 my @__r;
@@ -2197,6 +2207,7 @@ B
         }
         $any = True if $added;
     }
+    $!sym-dirty = True if $any;
     $any;
 }
 
@@ -2271,9 +2282,16 @@ method symbol-generation(--> Int) { $!sym-gen }
 # （name / kind<sub|type> / sig / source / sigs），顺序稳定，指纹不变则 gen 不变。
 # 1.45.0 / ADR-0100（V-452）：items 新增 `sigs` 字符串列表字段（多重载给全部候选签名，
 # 单签名给单元素列表，type 给空列表）；`sig` 仍是首候选原值，协议版本仍为 v2。
+method prompt-defined(--> Bool) { self.prompt.defined }
+
 method symbol-snapshot(--> Hash) {
     self!collect-core-syms;
     self!collect-use-syms;
+    # 1.52.0 / ADR-0106：未脏且已有缓存时零重建直接返回。
+    if !$!sym-dirty && $!sym-cache.defined {
+        my %c = $!sym-cache.Hash;
+        return %( gen => $!sym-gen, items => (%c<items> // ()).List );
+    }
     my %m;
     for CORE-SUB-NAMES -> $n {
         my Str $cs = (%!sym-core-sig{$n} // '').Str;
@@ -2311,6 +2329,8 @@ method symbol-snapshot(--> Hash) {
         $!sym-fp = $fp;
         $!sym-gen++;
     }
+    $!sym-dirty = False;
+    $!sym-cache = %( items => @items.List );
     %( gen => $!sym-gen, items => @items );
 }
 

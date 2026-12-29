@@ -69,6 +69,11 @@ our class EvalReply {
     # notebook 一条 display 都拿不到（0.133.0 首跑就是这么红的）。标量属性没有
     # 这个问题，赋值就是赋值。TWEAK 也不行：命名参数是在 TWEAK 之后才赋的。
     has $.displays  = ();
+    # 1.52.0 / ADR-0106：可选增量扩展（向后兼容，不强制必填、不改协议版本）。
+    # `symbols` = %(gen, items) 随 result 帧附带，父进程免去每格 symbols RPC；
+    # `custom-prompt` = 引擎会话是否定义了 repl.prompt（未定义时免去 prompt RPC）。
+    has $.symbols = Nil;
+    has Bool $.custom-prompt = False;
     # 为了方便调用方，`displays` 也提供 `@` 形态的读取方法。
     method display-list(--> List) { $!displays.List }
 
@@ -91,7 +96,9 @@ our class EvalReply {
             hint         => $!hint,
             'no-newline' => ?$!no-newline,
             streamed     => ?$!streamed,
+            'custom-prompt' => ?$!custom-prompt,
         ;
+        %h<symbols> = $!symbols if $!symbols.defined;
         if %!display.elems || $!displays.List.elems {
             %h<display> = %!display;
             # 0.124.0：一格里的 `display()` 按序发 display_data；空列表不占键。
@@ -123,6 +130,8 @@ our class EvalReply {
             hint         => (%h<hint> // '').Str,
             'no-newline' => ?(%h<no-newline> // False),
             streamed     => ?(%h<streamed> // False),
+            'custom-prompt' => ?(%h<custom-prompt> // False),
+            symbols      => (%h<symbols>:exists ?? %h<symbols> !! Nil),
             display      => %display,
             displays     => @displays.List,
         ;

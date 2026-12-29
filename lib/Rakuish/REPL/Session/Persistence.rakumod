@@ -338,6 +338,7 @@ method restore-snapshot(%snap --> Hash) {
             'is-type' => ?(%d{'is-type'} // False),
         ));
     }
+    self.mark-symbols-dirty if @decls.elems;
 
     my Int $ok-vars = 0;
     my @failed;

@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.51.4）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.52.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关。默认仍无 daemon；
 > 1.37.0 的显式 `backend` 常驻模式（`--backend` / `RAKUISH_BACKEND=1` / `rakuish backend serve`）
@@ -6401,3 +6401,29 @@ ADR-0026 文档边界）；顶层分号 / 赋值前缀（整格括起来会改�
 分号/右端本就是例程调用等不改写形态、`==> .table` 保持文档边界、字符串与 heredoc
 内的 `==>` 不受改写、错误提示。`lib/` `.rakumod` 文件数与 `META6.json provides`
 条目不变。
+
+## 3.144 交互热路径零同步 RPC（V-461 / 1.52.0 / ADR-0106）
+
+**V-461（输入 / 格间路径不再被同步 RPC 阻塞）**：
+
+① P0：`Eval::Server` 移除 result 帧后的同步 `prewarm-duck()`（1.13.6 策略废止）。
+Table 结果不再拖住引擎主循环；`symbols` / `prompt` / `error-marks` 等后续 RPC
+不再排队。实测 `ls-table` 后下一个 RPC 约 1390ms → 7–14ms；首次 SQL 自己承担
+按需装载。`RAKUISH_NO_DUCK_PREWARM` 不再是执行点（默认即不预热）。
+
+② P1：新增 `Rakuish::REPL::LiveMarks`（后台 50ms 轮询 + 120ms 防抖 + 陈旧丢弃），
+Keymap 新增 `set-async-marks`：异步开启时 `HlField` 渲染只读缓存、绝不调用同步
+`GET-MARKS`；CLI 在引擎模式接线，`config set marks.async off` 回落同步。
+`Eval::Client` 新增 `$!eval-pending`，前台 `eval` 等待/执行期间后台 `complete` /
+`error-marks` 立即让路返回空，不抢 `io-lock`。
+
+③ P2：`EvalReply` 增加向后兼容的可选字段 `symbols`（`%(gen, items)`）与
+`custom-prompt`（Bool），协议版本仍 v2、必填字段表不变。Server result 帧附带
+符号增量（独立 `$last-sym-push-gen` 游标，不影响显式 `symbols` RPC 的增量契约），
+ready / rc / result 帧带 `custom-prompt`。Proxy 优先消费附带增量（零 RPC），
+未定义 `repl.prompt` 时 `prompt-text` 本地返回空串（免每格 RPC）；定义时保持
+每格 RPC 动态求值。`Session.symbol-snapshot` 增加脏标记缓存：声明 / use 变化
+才重建，未脏时零重建返回缓存。
+
+④ 验收：`t/147-hotpath-rpc.t`（39 条）；回归 t/41 / t/45 / t/58 / t/135 / t/136 /
+t/137 / t/138 / t/146 / t/10 / t/51 / t/52 / t/84…t/90。

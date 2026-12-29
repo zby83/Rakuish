@@ -38,6 +38,8 @@ has Bool $.exit-requested is rw = False;
 has Int  $.exit-code is rw = 0;
 
 has Str $!last-hint = '';
+has Bool $!custom-prompt = False;
+has $!pushed-symbols = Nil;
 has @!plugin-names;
 has $!sys;
 has Int $!revived = 0;
@@ -71,6 +73,7 @@ method !sync-from-client(--> Nil) {
     %!config = ($cfg ~~ Hash) ?? $cfg.Hash !! %{};
     my $idx = $!client.index;
     $!index  = ($idx.defined) ?? $idx.Int !! 0;
+    $!custom-prompt = $!client.custom-prompt;
     my $pn = $!client.plugin-names;
     @!plugin-names = ($pn.defined) ?? $pn.List !! ();
     $!sys = self!make-sys;
@@ -176,6 +179,8 @@ method eval-line(Str $line --> Result) {
     # 0.135.0：中间帧已被 Client 消费，这里转手给 notebook 前端（TTY 不读）。
     %!last-error-info = $!client.last-error-info;
     $!index = (%h<index> // $!index).Int;
+    $!custom-prompt = ?%h<custom-prompt> if %h<custom-prompt>:exists;
+    $!pushed-symbols = %h<symbols> if %h<symbols>:exists;
     $!last-hint = (%h<hint> // '').Str;
     %!config = (%h<config> // %!config).Hash if %h<config>.defined;
     $!client.cwd = (%h<cwd> // $!client.cwd).Str;
@@ -222,6 +227,9 @@ method !revive($ex, Bool :$interrupted = False --> Result) {
         CATCH { default { $ok = False; $more = .message } }
         # 0.84.0 / ADR-0022：重启时让新引擎从快照恢复声明与纯值。
         $!client.restart(:restore(True));
+        # 新引擎刚 ready 时还没有执行 rc：先取 ready 帧的默认值，随后
+        # run-rc 会用 rc 帧里的 custom-prompt 覆盖（1.52.0 / ADR-0106）。
+        $!custom-prompt = $!client.custom-prompt;
         # 0.90.0 / ADR-0025：rc 不恢复，**重新执行**。它定义的是会话策略
         # （prompt / set -o / alias），重放一次才是 shell 的语义。
         if $rc-exists {
@@ -237,6 +245,7 @@ method !revive($ex, Bool :$interrupted = False --> Result) {
         $!revive-fails = 0;
         $!index = $!client.index;
         %!config = $!client.config;
+        $!pushed-symbols = Nil;
         $!sys = self!make-sys;
         # 中断不是故障：文案不能说「引擎进程已退出」，那会让用户以为出事了。
         $text = $interrupted
@@ -347,6 +356,13 @@ method error-marks(Str $line --> List) {
 # 引擎未 ready / 异常 / 重启窗口返回空表，由前端保留或清空本地副本，不影响行编辑。
 method symbol-snapshot(--> Hash) {
     return %( gen => 0, items => ().List ) unless $!ready;
+    # 1.52.0 / ADR-0106：优先消费 result 帧随附的符号增量（零 RPC）；
+    # 没有附带时（旧引擎 / 启动预热）才回落到显式 symbols RPC。
+    if $!pushed-symbols.defined {
+        my %s = $!pushed-symbols.Hash;
+        $!pushed-symbols = Nil;
+        return %( gen => (%s<gen> // 0).Int, items => (%s<items> // ()).List );
+    }
     my Bool $ok = False;
     my $r = Nil;
     {
@@ -364,6 +380,8 @@ method symbol-snapshot(--> Hash) {
 # 把整个 REPL 卡住。
 method prompt-text(--> Str) {
     return '' unless $!ready;
+    # 1.52.0 / ADR-0106：会话未定义 repl.prompt 时直接返回空串，免去每格 RPC。
+    return '' unless $!custom-prompt;
     my $t = try { $!client.prompt-text };
     $t.defined && $t ~~ Str ?? $t !! '';
 }
@@ -374,6 +392,7 @@ method run-rc(Str $path --> Hash) {
     self.ensure-ready;
     my %h = $!client.run-rc($path);
     %!config = %h<config>.Hash if %h<config>.defined;
+    $!custom-prompt = ?%h<custom-prompt> if %h<custom-prompt>:exists;
     $!client.cwd = (%h<cwd> // $!client.cwd).Str if %h<cwd>.defined;
     $!sys = self!make-sys;
     $!index = (%h<index> // 0).Int;

@@ -1,5 +1,38 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.52.0 — 2026-12-30
+
+### 性能（交互热路径零同步 RPC，ADR-0106）
+
+- **P0 移除 Table 后的同步 DuckDB 预热**（[Eval/Server.rakumod](lib/Rakuish/Eval/Server.rakumod)）：
+  1.13.6 在发出 result 帧后同步 `prewarm-duck()`，实际把引擎主循环卡住约
+  **1390 ms**，父进程随后的 `symbols` / `prompt` / `error-marks` RPC 全排队 ——
+  即 1.51.3 记录的「首次 `ls-table` 后结果出来了但 prompt 不出来」根因。
+  现在首次真正用 SQL / Table 时按需装载；实测 `ls-table` 后下一个 RPC
+  1390 ms → **7–14 ms**。
+- **P1 `error-marks` 异步化**（新增 [LiveMarks.rakumod](lib/Rakuish/REPL/LiveMarks.rakumod) +
+  [Keymap.rakumod](lib/Rakuish/REPL/Keymap.rakumod) / [CLI.rakumod](lib/Rakuish/CLI.rakumod)）：
+  输入行语义标记改由后台线程防抖（120 ms）计算并缓存，渲染路径只读缓存、
+  绝不发同步 RPC；`config set marks.async off` 可退回同步。
+  `Eval::Client` 加 `$!eval-pending`：eval 在飞时后台 `complete` /
+  `error-marks` 直接让路，不与用户回车抢 `io-lock`。
+- **P2 去掉格间冗余 RPC**（[Eval/Protocol.rakumod](lib/Rakuish/Eval/Protocol.rakumod) /
+  [Eval/Server.rakumod](lib/Rakuish/Eval/Server.rakumod) /
+  [Eval/Proxy.rakumod](lib/Rakuish/Eval/Proxy.rakumod) /
+  [Session.rakumod](lib/Rakuish/REPL/Session.rakumod)）：
+  result 帧以**可选字段**（协议仍 v2）附带符号增量 `symbols` 与
+  `custom-prompt`；Proxy 消费符号增量、未定义 `repl.prompt` 时本地方回空串，
+  免去每格 `symbols` / `prompt` 两次同步 RPC。`Session.symbol-snapshot` 增脏
+  标记缓存，未变时不重复构建 100+ 条目。
+- **测试**：[t/147-hotpath-rpc.t](t/147-hotpath-rpc.t)（39 条）；回归 `t/41` /
+  `t/45` / `t/58` / `t/135` / `t/136` / `t/137` / `t/138` / `t/146` / `t/10` /
+  `t/51` / `t/52` / `t/84`…`t/90` 全绿。
+
+### 版本
+
+- 版本号升至 `1.52.0`（META6 / CLI / Entry / Notebook / MCP / bin / README /
+  MANUAL / SPEC / HANDOFF / ADR-INDEX 同步；ADR 106 份）。
+
 ## 1.51.4 — 2026-12-29
 
 ### 性能（WSL path-scan：跳过 /mnt/ + 启用 native）

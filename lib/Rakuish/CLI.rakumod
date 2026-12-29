@@ -87,7 +87,7 @@ sub arm-linger-guard(--> Nil) {
     Nil
 }
 
-my constant FALLBACK_VERSION = '1.51.4';   # 与 META6.json 同步（t/51 守护）
+my constant FALLBACK_VERSION = '1.52.0';   # 与 META6.json 同步（t/51 守护）
 
 # 0.80.0：**默认开启**的统一审计。落盘路径按
 #   RAKUISH_AUDIT 环境变量 → $*HOME/.rakuish/audit.jsonl → 纯内存（都不可用时）
@@ -228,7 +228,7 @@ sub help-text(--> Str) {
       RAKUISH_NO_SNAPSHOT_PRUNE=1 只关启动时的历史快照清理（快照读写照常）
       `snapshot` 命令只读查看底稿 / 增量 / 待折叠状态
       RAKUISH_CELL_OUT_MAX=N 单格输出捕获上限字符数（默认 4000000；0/off/none=不限制）
-      RAKUISH_NO_DUCK_PREWARM=1 关闭「产出 Table 后的后台 DuckDB 预热」（首次 SQL 现装载）
+      首次 SQL 时按需装载 Duckula（1.52.0 起结果后不再同步预热，prompt 不再被阻塞）
 
     启动文件与选项（0.90）
       $*HOME/.rakuish/rc.raku  引擎启动后逐格执行（变量 / use / alias / set 都能写）
@@ -851,6 +851,31 @@ our sub run(--> Nil) {
             :cache(-> $l, $p { $live-complete.cached($l, $p) }),
         );
         $live-complete.start;
+
+        # 1.52.0 / ADR-0106：输入行语义标记也走后台异步缓存，输入线程不发
+        # error-marks RPC（同样只在引擎模式启用；ask-input 期间返回空）。
+        require Rakuish::REPL::LiveMarks;
+        my \LM = ::('Rakuish::REPL::LiveMarks');
+        my $live-marks = LM.new(
+            :provider(-> $l, $cont {
+                $ask-input ?? ().List !! $sess.error-marks($l).List }),
+            :is-enabled(-> { conf('marks.async', 'on').lc ne 'off' }),
+            :get-line(-> {
+                my $f = $cli.defined ?? (try { $cli.input-field }) !! Nil;
+                my Str $c = '';
+                if $f.defined {
+                    $c = (try { $f.buffer.contents } // '').Str;
+                }
+                $c
+            }),
+            :get-cont(-> { Rakuish::REPL::Continuation::continuation-source() }),
+            :debounce-ms(120),
+        );
+        Rakuish::REPL::Keymap::set-async-marks(
+            :enabled(-> { conf('marks.async', 'on').lc ne 'off' }),
+            :cache(-> $l, $c { $live-marks.cached($l, $c) }),
+        );
+        $live-marks.start;
     }
 
     if $tty && on('banner') {

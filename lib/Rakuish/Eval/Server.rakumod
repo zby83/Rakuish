@@ -75,7 +75,8 @@ my sub read-msg(--> Hash) {
 # markdown / json），而 TTY 只要 `text`。默认不算是为了不让普通格多付一次
 # markdown/json 的计算与传输 —— 同一格在 TTY 下的字节数与 0.108 完全一致。
 my sub result-frame($session, $r, Str $line, Str $text, Duration $dt,
-                    Bool :$with-display = False, :@displays --> Hash) {
+                    Bool :$with-display = False, :@displays,
+                    :$symbols = Nil, Bool :$custom-prompt = False --> Hash) {
     # 0.133.0 / ADR-0051：形状由 Rakuish::Eval::Protocol::EvalReply 定义，
     # 这里只负责填值 —— 字段名/默认值只有一份，Client 用同一个类解构。
     my %display;
@@ -119,7 +120,9 @@ my sub result-frame($session, $r, Str $line, Str $text, Duration $dt,
         streamed     => ?$r.streamed,
         display      => %display,
         displays     => @displays.List,
+        'custom-prompt' => $custom-prompt,
     ;
+    %fields<symbols> = $symbols if $symbols.defined;
     Rakuish::Eval::Protocol::EvalReply.new(|%fields).to-hash;
 }
 
@@ -315,6 +318,7 @@ sub serve-engine(Bool :$pool = False --> Nil) is export {
         plugins => $session.plugins.names.elems,
         plugin-names => $session.plugins.names.List,
         index   => $session.index,
+        'custom-prompt' => ?$session.prompt-defined,
         out     => @hook-out.join,
         err     => @hook-err.join,
         %( restored => %restored ),
@@ -355,31 +359,24 @@ sub serve-engine(Bool :$pool = False --> Nil) is export {
     }
     prewarm-heavy();
 
-    # 1.13.6：Duckula / libduckdb 的首次装载约 0.7 s（Windows 上 DLL 首次
-    # 加载 + 杀软扫描可到十几秒）。不无条件预热 —— 那会让不用 SQL 的会话
-    # 也背一份常驻内存。改为「某格刚产出一张 Table」时预热：用户的下一格
-    # 大概率就是 SQL，而此刻结果帧已发出，用户正在看输出。
+    # 1.52.0 / ADR-0106：**移除此处的同步 DuckDB 预热**。
     #
-    # **必须在本线程做**：`require` 会和主线程 EVAL 抢编译锁，放进后台线程
-    # 会直接让引擎崩掉（实测 `Cannot find method 'protect' on NQPMu`）。
-    # 失败静默（Duckula 是可选依赖）；`RAKUISH_NO_DUCK_PREWARM=1` 可关闭。
-    my Bool $duck-prewarmed = False;
-    my sub prewarm-duck() {
-        return if $duck-prewarmed;
-        $duck-prewarmed = True;
-        return if (%*ENV<RAKUISH_NO_DUCK_PREWARM> // '').chars;
-        try {
-            require Duckula;
-            my $cls = Duckula.WHO<Session>;
-            my $duck = $cls.new;
-            LEAVE { try { $duck.close } }
-            $duck.sql('select 1');
-        }
-    }
+    # 1.13.6 曾在这里（发完 result 帧之后）同步 `require Duckula` + 建会话 +
+    # `select 1`，想把首次 SQL 的冷装载藏在用户看结果的空档里。但引擎主循环
+    # 是单线程的：结果帧发出只代表父进程可以打印，引擎仍被 `prewarm-duck`
+    # 卡住 1 s 以上（实测 1390 ms）——父进程随后的 `symbols` / `prompt` /
+    # `error-marks` RPC 全部排队，表现就是「结果出来了但 prompt 不出来 /
+    # 下一行敲不动」。
+    #
+    # 现在改为首次真正用 SQL / Table 时按需装载（用户对 SQL 耗时本就有预期）。
+    # 不再阻塞任何格间 / 按键 RPC。
 
     # 1.42.0 / ADR-0097（V-444）：本进程上次应答的符号 gen（-1 = 尚未发过全量）。
     # 进程级局部变量随引擎重启归零为 -1，因此跨引擎重启第一次请求必回全量。
     my Int $last-sym-gen = -1;
+    # 1.52.0 / ADR-0106：result 帧附带符号增量使用独立游标，避免影响
+    # 显式 `symbols` RPC 的增量语义（t/41 契约）。
+    my Int $last-sym-push-gen = -1;
 
     loop {
         my %msg = read-msg();
@@ -448,13 +445,22 @@ sub serve-engine(Bool :$pool = False --> Nil) is export {
                 $session.log-line($line, $r, $text);
                 # 收集的 display() 必须取走（成功 / 失败 / 超时都一样）。
                 my @displays = $session.take-displays;
+                # 1.52.0 / ADR-0106：把符号增量与 custom-prompt 随 result 帧
+                # 带回（Session.symbol-snapshot 未脏时读缓存，几乎零成本），
+                # 父进程不必在每格之后为这两件事各发一次同步 RPC。
+                my %sym-snap = try { $session.symbol-snapshot } // %();
+                my Int $sym-g = (%sym-snap<gen> // 0).Int;
+                my $sym-items = ($sym-g == $last-sym-push-gen)
+                    ?? ().List !! (%sym-snap<items> // ()).List;
+                $last-sym-push-gen = $sym-g;
                 emit result-frame($session, $r, $line, $text, $dt,
                                   :@displays,
+                                  :symbols(%( gen => $sym-g, items => $sym-items )),
+                                  :custom-prompt(?$session.prompt-defined),
                                   :with-display(?(%msg<display> // False)));
-                # 刚产出一张表：下一格大概率是 SQL，趁用户看结果的空档
-                # 把 Duckula / libduckdb 的冷启动付掉（结果帧已发出，
-                # 不会算进这一格的耗时）。
-                prewarm-duck() if $r.value ~~ Rakuish::Data::Table;
+                # 1.52.0 / ADR-0106：不再在结果后同步预热 DuckDB —— 那会
+                # 卡住引擎主循环，让父进程的下一个 RPC（symbols / prompt /
+                # error-marks）排队。首次 SQL 时按需装载。
             }
             when 'complete' {
                 my Str $line = (%msg<line> // '').Str;
@@ -476,6 +482,8 @@ sub serve-engine(Bool :$pool = False --> Nil) is export {
                 # 协议仍 v2。Session.symbol-snapshot 本身始终返回完整列表。
                 my $items = ($g == $last-sym-gen) ?? ().List !! %snap<items>.List;
                 $last-sym-gen = $g;
+                # 显式 RPC 已把最新 gen 交给父进程，后续 result 帧不再重复推。
+                $last-sym-push-gen = $g;
                 emit %( seq => $*SEQ, event => 'symbols',
                         gen => $g, items => $items );
             }
@@ -534,6 +542,7 @@ sub serve-engine(Bool :$pool = False --> Nil) is export {
                     emit %( seq => $*SEQ, event => 'rc', ok => False,
                             out => '', err => $err, failed => 1, lines => 0,
                             prompt => '',
+                            'custom-prompt' => ?$session.prompt-defined,
                             config => $session.config,
                             cwd => $session.sys.cwd.Str,
                             index => $session.index,
@@ -548,6 +557,7 @@ sub serve-engine(Bool :$pool = False --> Nil) is export {
                             out => %h<out>, err => %h<err>,
                             failed => %h<failed>, lines => %h<lines>,
                             prompt => $session.render-prompt,
+                            'custom-prompt' => ?$session.prompt-defined,
                             config => $session.config,
                             cwd => $session.sys.cwd.Str,
                             index => $session.index,

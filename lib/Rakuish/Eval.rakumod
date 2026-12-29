@@ -86,6 +86,7 @@ class Client is export {
     has Int  $.protocol is rw = 0;
     has @.plugin-names is rw;
     has Int  $.index is rw = 0;
+    has Bool $.custom-prompt is rw = False;
     has Int  $.restarts is rw = 0;
     has Str  $.startup-out is rw = '';
     has Str  $.startup-err is rw = '';
@@ -103,6 +104,9 @@ class Client is export {
     # complete RPC，而协议是「同一时刻一条在飞」——eval 在飞期间后台 complete
     # 必须排队等，否则请求/响应帧交错挂死（交错 = 收错 seq 的帧）。
     has Lock $!io-lock .= new;
+    # 1.52.0 / ADR-0106：前台 eval 正在等待/执行时置位，后台 complete /
+    # error-marks 看到就直接让路（返回空），不与用户回车抢 io-lock。
+    has Bool $!eval-pending = False;
     has Bool $.signal-armed is rw = False;
     # 0.99.0 / tail -f：父侧长操作（job 帧的 tail-follow）期间 Ctrl-C 的
     # 归属是「停止跟随」，不是「杀引擎」。$!job-interactive 期间信号置
@@ -270,6 +274,7 @@ class Client is export {
         my $pn = %ready<plugin-names>;
         @!plugin-names = ($pn ~~ Positional) ?? $pn.List !! ();
         $!index   = (%ready<index> // 0).Int;
+        $!custom-prompt = ?(%ready<custom-prompt> // False);
         $!startup-out = (%ready<out> // '').Str;
         $!startup-err = (%ready<err> // '').Str;
         $!lease-id = (%ready<backend-session> // '').Str;
@@ -949,6 +954,8 @@ class Client is export {
         # 也必须由前端下发（0.90 / ADR-0024）。
         # 0.109.0：`display` 让引擎顺带回一份 MIME 分档（text/markdown/json），
         # 只有 notebook 这类前端要；TTY 不传，字节数与 0.108 完全一致。
+        $!eval-pending = True;
+        LEAVE $!eval-pending = False;
         self.request(%( cmd => 'eval', line => $line, color => ?$color,
                         tty => ?$tty, width => $width, height => $height,
                         stream => ?$stream, display => ?$display,
@@ -978,7 +985,7 @@ class Client is export {
         # 一次防抖自然会补上正确的候选。
         # 这是「输入线程零 RPC」的关键：complete 走独立后台线程，但不能让它
         # 在 eval 飞期间拿锁导致用户回车卡在锁外。
-        return ().List if $!in-request;
+        return ().List if $!in-request || $!eval-pending;
         my %h = self.request(%( cmd => 'complete', line => $line, pos => $pos ));
         (%h<items> // []).List;
     }
@@ -991,6 +998,9 @@ class Client is export {
     }
 
     method error-marks(Str $line --> List) {
+        # 1.52.0 / ADR-0106：后台异步 marks 让路给 eval；complete 在飞时
+        # 可以排队等它结束（阻塞的是后台线程，不是输入线程）。
+        return ().List if $!eval-pending;
         my %h = self.request(%( cmd => 'error-marks', line => $line ));
         (%h<items> // []).List;
     }

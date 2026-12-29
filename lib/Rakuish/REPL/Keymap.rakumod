@@ -46,6 +46,10 @@ my List $SUG-CACHE-VAL = ().List;
 my Str $MARKS-CACHE-KEY = '';
 my List $MARKS-CACHE-VAL = ().List;
 my Bool $MARKS-CACHE-OK = False;
+# 1.52.0 / ADR-0106：引擎模式下 marks 由后台线程异步计算缓存，输入线程
+# 渲染只读该缓存（零 RPC）；进程内模式 / 单测保持同步 provider 路径。
+my &MARKS-ASYNC-CACHE = -> $line, $cont { Nil };
+my &MARKS-ASYNC-ENABLED = -> { False };
 # 引擎侧符号表的父进程只读副本（1.41.0 / ADR-0096）：格间经 symbols RPC
 # 同步，行内高亮本地查表，不在重绘路径打 RPC。值：名字 → 'sub' | 'type'。
 my %SYM-KINDS;
@@ -83,6 +87,21 @@ our sub set-marks-provider(&f --> Nil)       is export {
     $MARKS-CACHE-VAL = ().List;
     &GET-MARKS = &f;
 }
+
+# 1.52.0 / ADR-0106：异步 marks 槽位（CLI 只在引擎模式接线）。
+# enabled / cache 都用普通标量参数，避免 `:&x = Nil` 在本版 Rakudo 绑定失败。
+our sub set-async-marks(:$enabled = Nil, :$cache = Nil) is export {
+    &MARKS-ASYNC-CACHE = $cache if $cache.defined;
+    if $enabled.defined {
+        &MARKS-ASYNC-ENABLED = ($enabled ~~ Callable)
+            ?? $enabled !! -> { ?$enabled };
+    }
+    $MARKS-CACHE-OK = False;
+    $MARKS-CACHE-VAL = ().List;
+    Nil
+}
+
+our sub async-marks-on(--> Bool) is export { &MARKS-ASYNC-ENABLED() }
 our sub set-history-provider(&f --> Nil)     is export { &GET-HISTORY = &f }
 
 # ── 1.50.0 / P1-4：输入即补全（live）provider 槽位与渲染锁 ─────────────
@@ -495,13 +514,24 @@ my class HlField is Terminal::LineEditor::ScrollingSingleLineInput::ANSI {
         # provider 任何异常都不得打死渲染（0.100.0：Proxy 缺方法曾把整个
         # 行编辑器打回 .get）——标记是增强，拿不到就不标。
         my Int $slice = $last - $sp;
-        my Str $mkey = $buf ~ "\x0" ~ Rakuish::REPL::Continuation::continuation-source();
-        if !$MARKS-CACHE-OK || $mkey ne $MARKS-CACHE-KEY {
-            $MARKS-CACHE-VAL = (try { GET-MARKS($buf).List } // ()).List;
-            $MARKS-CACHE-KEY = $mkey;
-            $MARKS-CACHE-OK = True;
+        my Str $cont-src = Rakuish::REPL::Continuation::continuation-source();
+        my Str $mkey = $buf ~ "\x0" ~ $cont-src;
+        my List $raw-marks;
+        if &MARKS-ASYNC-ENABLED() {
+            # 1.52.0 / ADR-0106：异步缓存未就绪时先不标（等下一帧重绘）；
+            # 渲染路径绝不发同步 RPC。
+            my $got = &MARKS-ASYNC-CACHE($buf, $cont-src);
+            $raw-marks = ($got.defined ?? $got.List !! ()).List;
         }
-        my @marks = $MARKS-CACHE-VAL.map(-> $m {
+        else {
+            if !$MARKS-CACHE-OK || $mkey ne $MARKS-CACHE-KEY {
+                $MARKS-CACHE-VAL = (try { GET-MARKS($buf).List } // ()).List;
+                $MARKS-CACHE-KEY = $mkey;
+                $MARKS-CACHE-OK = True;
+            }
+            $raw-marks = $MARKS-CACHE-VAL;
+        }
+        my @marks = $raw-marks.map(-> $m {
             my Int $s = (($m<start> // 0) - $sp) max 0;
             my Int $e = (($m<end>   // $buf.chars) - $sp) min $slice;
             $e > $s ?? %(start => $s, end => $e, kind => $m<kind> // '') !! Empty
