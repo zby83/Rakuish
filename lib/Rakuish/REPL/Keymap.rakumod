@@ -1228,9 +1228,11 @@ my class InterruptCLIInput is Terminal::LineEditor::CLIInput {
         if $UNI-MODE && $key.defined {
             my Str $k = $key;
             # 符号名菜单打开时：导航 / 取消（1.5.0 / V-393）。
-            # 1.50.8：Enter 不再被劫持成 menu-accept —— 走原 key（unicode-accept
-            # 由后面的 1248 行处理），保证 Enter 永远提交。
+            # 1.51.0 修正：符号输入菜单内 Enter(Ctrl-M/Ctrl-J) 必须 menu-accept。
+            # 「Enter 永远提交求值」只适用于普通 smart-complete 菜单，
+            # 不适用于 $UNI-MODE 符号菜单（t/104 #66 钉住的契约）。
             if $MENU-OPEN {
+                return 'menu-accept' if $k eq any('Ctrl-M', 'Ctrl-J');
                 return 'menu-cancel' if $k eq any('Escape', 'Ctrl-[', 'Ctrl-C');
                 return 'unicode-cancel' if $k eq 'Ctrl-X';
                 return 'menu-prev' if $k eq 'ShiftTab';

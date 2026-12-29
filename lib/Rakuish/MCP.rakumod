@@ -43,7 +43,7 @@ use Rakuish::REPL::Session;
 use Rakuish::Audit;
 
 our constant PROTOCOL-VERSION = '2025-06-18';
-our constant SERVER-VERSION   = '1.50.9';
+our constant SERVER-VERSION   = '1.51.0';
 
 # ── 工具清单（1.49.0 / ADR-0104：7 → 2）─────────────────────────────
 # MCP 的成本结构：tools/list 的 schema 会被客户端塞进**每一轮**上下文，

@@ -1861,6 +1861,22 @@ sub path-cache-save(IO::Path $file, Str $key, @names --> Nil) {
 # 6000 个 stat 一波砸下来正好撞在用户键入上；仍然远快于串行 1.1 s，
 # 但 CPU 峰值小得多。
 sub path-scan(Str $path --> List) {
+    # 1.51.0：优先用 native C 库（Windows 原生 11.6s → 1.3s）
+    # 加载失败 / 调用异常自动降级到纯 Raku 原逻辑。
+    state $native-tried = False;
+    state $native-ok = False;
+    unless $native-tried {
+        try {
+            require Rakuish::REPL::Shell::PathNative;
+            CATCH { default {} }
+        }
+        $native-tried = True;
+    }
+    if $native-tried && ::('Rakuish::REPL::Shell::PathNative').defined {
+        my @native = Rakuish::REPL::Shell::PathNative::path-scan-native($path);
+        return @native.List if @native.defined;
+    }
+
     my Str $sep = $*DISTRO.is-win ?? ';' !! ':';
     my Bool $is-win = $*DISTRO.is-win;
     my @lists;

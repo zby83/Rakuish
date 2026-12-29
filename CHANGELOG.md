@@ -1,5 +1,38 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.51.0 — 2026-12-29
+
+### 性能（PATH 扫描 native 化）
+
+- **C 库 `ext/native/pathscan/librakuish_pathscan.c`**：把 Raku 的 `path-scan()`
+  从纯 Raku 实现改为优先调用 C 库（`opendir`/`readdir`/`stat`）。
+- **实测收益（Windows 原生）**：冷启动扫 PATH **11.6s → 35ms（快 330 倍）**，
+  命令数从 8956（含 `.dll`/`.png` 噪声）降到 1850（纯 `.exe/.bat/.cmd/.ps1/.com`）。
+- **降级机制**：主模块 `Rakuish::REPL::Shell::PathNative` 用 `try require` 动态加载
+  `Bindings`，库找不到 / 符号缺失时自动降级纯 Raku 原逻辑（不崩，回到 11.6s）。
+- **已知限制**：`is native()` 必须编译期字面量，安装期 DLL/so 路径无法运行时适配——
+  用户 `raku-pm install .` 后享受不到加速（降级纯 Raku）。下轮用 Rust + cbindgen
+  或手动 dlopen 解决。
+
+### 修复（t/104-unicode-input #66 回归）
+
+- **根因**：1.50.8「Enter 永远提交」一刀切，把符号输入菜单（`\in` → `∈`）的
+  Enter 也劫持了。用户在符号菜单选 `∈`，按 Enter 应该是「接受高亮符号」，
+  不是「提交求值」。
+- **修复**：[Keymap.rakumod:1234-1239](lib/Rakuish/REPL/Keymap.rakumod) 在
+  `$UNI-MODE` 分支恢复 `Ctrl-M`/`Ctrl-J`（即 `\r`）→ `menu-accept`。
+  「Enter 永远提交求值」只适用于普通 smart-complete 菜单。
+
+### 测试
+
+- t/51（32）/ t/104（70）/ t/135（16）/ t/10（237）/ t/58（50）/ t/146（25）全绿。
+
+### 版本
+
+- 版本号升至 `1.51.0`（META6 / CLI / Entry / Notebook / MCP / bin / README /
+  MANUAL / SPEC / HANDOFF / ADR-INDEX 同步；ADR 105 份不变）。
+- META6 resources 新增 `ext/native/pathscan/` 4 个文件（.c / .dll / .so）。
+
 ## 1.50.9 — 2026-12-29
 
 ### 修复（t/135-repl-smoothness #4 偶发假失败）
