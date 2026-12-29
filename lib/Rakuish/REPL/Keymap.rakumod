@@ -1253,17 +1253,16 @@ my class InterruptCLIInput is Terminal::LineEditor::CLIInput {
             return 'ignore';
         }
         # 候选菜单打开时重映射方向键 / Esc（1.4.0）。可打印字符
-        # 保持 Nil（走插入，do-edit 会先关菜单），其它已定义键照原语义
-        # 交给 do-edit 关菜单后执行。
-        # 1.50.8 / nushell 架构：**Enter 永远是提交求值**，即使菜单打开。
-        # 之前这里把 Enter 映射成 menu-accept，导致「ls-table 卡在候选菜单，
-        # 回车不执行命令」。nushell/reedline 的规则是：菜单接受只走 Tab/
-        # 方向键；Enter 在任何状态下都提交。用户回车时若菜单开着，先关菜单
-        # 再提交原行。
+        # 1.51.2 / nushell 架构修正：**菜单打开时 Enter = menu-accept**。
+        # 1.50.8 错改成「Enter 永远提交」——导致用户按 Tab 选命令后回车，
+        # 命令没被接受填进缓冲区，直接提交空行。nushell/reedline 规则是：
+        #   菜单打开 → Enter = 接受高亮项
+        #   菜单关闭 → Enter = 提交求值
+        # live popup 已在 1.50.5 改为 no-op（不写 $MENU-OPEN），所以
+        # $MENU-OPEN 现在只被用户主动按 Tab 的菜单占用，可以安全恢复。
         if $MENU-OPEN && $key.defined {
             my Str $k = $key;
-            # Enter 不再被劫持成 menu-accept —— 直接走原 key（提交求值），
-            # do-edit 会先关菜单。
+            return 'menu-accept' if $k eq any('Ctrl-M', 'Ctrl-J');
             return 'menu-cancel' if $k eq any('Escape', 'Ctrl-[', 'Ctrl-C');
             return 'menu-prev'   if $k eq any('CursorUp', 'Ctrl-P', 'ShiftTab');
             return 'menu-next'   if $k eq any('CursorDown', 'Ctrl-N',

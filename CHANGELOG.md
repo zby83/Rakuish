@@ -1,5 +1,23 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.51.2 — 2026-12-29
+
+### 修复（smart-complete 菜单 Enter 不接受高亮项）
+
+- **根因**：1.50.8「Enter 永远提交」一刀切，把 smart-complete 菜单（用户按 Tab
+  选命令）里的 Enter 也劫持了。用户按 Tab 选中命令后回车，命令没被接受填进
+  缓冲区，直接提交空行——REPL 不显示也不执行。
+- **修复**：[Keymap.rakumod:1263-1265](lib/Rakuish/REPL/Keymap.rakumod) 恢复
+  nushell/reedline 标准规则——**菜单打开时 Enter = menu-accept**，菜单关闭时
+  Enter = 提交求值。live popup 已在 1.50.5 改为 no-op（不写 `$MENU-OPEN`），
+  所以 `$MENU-OPEN` 现在只被用户主动按 Tab 的菜单占用，可以安全恢复。
+- **测试**：t/58 #230 断言反转（`isnt` → `is`），钉住新契约。
+
+### 版本
+
+- 版本号升至 `1.51.2`（META6 / CLI / Entry / Notebook / MCP / bin / README /
+  MANUAL / SPEC / HANDOFF / ADR-INDEX 同步）。
+
 ## 1.51.1 — 2026-12-29
 
 ### 修复（打包路径）

@@ -224,10 +224,10 @@ sub fresh-field(:$mask --> Any) {
     ok $m.contains('1/3'), '无进展时 Tab 打开菜单';
 
     # 菜单打开时按键重映射
-    # 1.50.8 / nushell 架构：Enter 永远是提交求值，不再劫持成 menu-accept。
-    # 菜单接受只走 Tab/方向键；用户回车时即使菜单开着，也提交原行（菜单
-    # 由 do-edit 先关掉）。
-    isnt $c.decode-keyname("\r"), 'menu-accept', 'Enter 不被劫持成 menu-accept（nushell 架构）';
+    # 1.51.2 / nushell 架构修正：菜单打开时 Enter = menu-accept（接受高亮项），
+    # 菜单关闭时 Enter = 提交求值。1.50.8 错改成「Enter 永远提交」，导致用户
+    # 按 Tab 选命令后回车不接受高亮项、直接提交空行。
+    is $c.decode-keyname("\r"), 'menu-accept', '菜单打开时 Enter → menu-accept';
     is $c.decode-keyname("\t"), 'menu-next', 'Tab → menu-next';
     is $c.decode-keyname("\e"), 'menu-cancel', 'Esc → menu-cancel';
     is $c.decode-keyname("\x03"), 'menu-cancel', 'Ctrl-C → menu-cancel';
