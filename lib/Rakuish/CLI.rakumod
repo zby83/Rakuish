@@ -87,7 +87,7 @@ sub arm-linger-guard(--> Nil) {
     Nil
 }
 
-my constant FALLBACK_VERSION = '1.50.0';   # 与 META6.json 同步（t/51 守护）
+my constant FALLBACK_VERSION = '1.50.1';   # 与 META6.json 同步（t/51 守护）
 
 # 0.80.0：**默认开启**的统一审计。落盘路径按
 #   RAKUISH_AUDIT 环境变量 → $*HOME/.rakuish/audit.jsonl → 纯内存（都不可用时）
@@ -810,7 +810,12 @@ our sub run(--> Nil) {
     my $live-complete = Nil;
     if $tty && $cli.defined && $engine.defined {
         require Rakuish::REPL::LiveComplete;
-        $live-complete = Rakuish::REPL::LiveComplete.new(
+        # ⚠ require 后**不能**用全限定名 `Rakuish::REPL::LiveComplete` 实例化：
+        # 编译期在 CLI 包内把该名解析成 `Rakuish::CLI::Rakuish::REPL::LiveComplete`
+        # 的嵌套桩（PTY 路径实测 "You cannot create an instance of this type"）。
+        # 必须用 `::(...)` 动态绝对查（与 Sys::FS 对 Data::Table 同款写法）。
+        my \LC = ::('Rakuish::REPL::LiveComplete');
+        $live-complete = LC.new(
             :provider(-> $l, $p {
                 $ask-input ?? ().List !! $sess.completions($l, $p).List }),
             :is-enabled(-> { conf('complete.live', 'on').lc ne 'off' }),

@@ -1,5 +1,30 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.50.1 — 2026-12-28
+
+### 修复（1.50.0 真终端启动崩溃）
+
+- **live 补全在 TTY 下启动崩溃**：CLI 内 `require Rakuish::REPL::LiveComplete`
+  后用全限定名 `Rakuish::REPL::LiveComplete.new` 实例化，编译期把该名解析成
+  `Rakuish::CLI::Rakuish::REPL::LiveComplete` 的嵌套桩（PTY 路径实测
+  "You cannot create an instance of this type"，REPL 启动即崩、无提示符）。
+  改为 `::('Rakuish::REPL::LiveComplete')` 动态绝对查（与 `Sys::FS` 对
+  `Data::Table` 同款写法）。非 TTY 路径不触发，所以此前测试全绿。
+
+### 测试
+
+- `t/133-driver-pty` 加环境守卫：本机 Windows ConPTY + `Proc::Async :pty` 下
+  引擎子进程协议管道不通（就绪 prompt 能出、首格输入不提交 / ready 帧收不到），
+  **1.49.2 基线用 git worktree 验证过同款失败**（非本次改动引入）。探针
+  「:pty 下引擎启动 + 首格执行」不通过则 `plan 8 + skip` 全部 8 条（与 t/30
+  无控制终端守卫同款）；Linux CI 探针通过、正常跑契约。
+- `t/135` 后台 PATH 扫描等待窗 10s → 15s（zef 全量并发测试时机器被抢的防抖）。
+
+### 版本
+
+- 版本号升至 `1.50.1`（META6 / CLI / Entry / Notebook / MCP / bin / README /
+  MANUAL / SPEC / HANDOFF 同步；ADR 105 份不变）。
+
 ## 1.50.0 — 2026-12-28
 
 ### 新增（输入即补全 + 异步候选，ADR-0105）

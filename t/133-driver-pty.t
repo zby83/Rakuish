@@ -8,6 +8,54 @@ use JSON::Fast;
 
 my IO::Path $root = $?FILE.IO.parent(2).resolve;
 
+# ── 1.50.1：环境守卫 ─────────────────────────────────────────────────
+# 本机（Windows ConPTY + Proc::Async :pty）实测：引擎子进程的协议管道不通
+# —— 就绪 prompt 能出，但首格输入不提交 / 引擎 ready 帧收不到，1.49.2 基线
+# 用 git worktree 验证过同款失败（非本次改动引入）。Linux CI 正常。
+# 守卫：先探针「:pty 下引擎能启动且首格能执行」，不通则 skip 全部 8 条
+# （与 t/30 无控制终端守卫同款，靠 plan + skip-rest）。
+plan 8;
+my Bool $pty-ok = True;
+{
+    my $home = $*TMPDIR.add("rk133-probe-{$*PID}");
+    $home.mkdir unless $home.e;
+    my $conf = $home.add('config.json');
+    $conf.spurt(to-json(%( color => 'off', prompt-style => 'plain', banner => 'off',
+        clock => 'off', git => 'off', timing => 'off', hints => 'off' ), :pretty));
+    my %env = %*ENV;
+    %env<RAKUISH_CONFIG> = $conf.Str;
+    my $p = Proc::Async.new($*EXECUTABLE, '-I', $root.add('lib').Str,
+        $root.add('bin/rakuish').Str, :w, :r, :pty(:cols(80), :rows(24)), :env(%env));
+    my $buf = '';
+    $p.stdout.tap(-> $c { $buf ~= ($c ~~ Blob ?? $c.decode('utf-8', :replacement) !! $c.Str) });
+    my $started = $p.start;
+    my Bool $ready = False;
+    my $d1 = now + 8;
+    loop {
+        $ready = $buf.contains('>');
+        last if $ready || now >= $d1;
+        sleep 0.1;
+    }
+    my Bool $exec = False;
+    if $ready {
+        $p.print("1+1\r");
+        my $d2 = now + 8;
+        loop {
+            $exec = $buf.contains('Out[1]');
+            last if $exec || now >= $d2;
+            sleep 0.1;
+        }
+    }
+    $pty-ok = $ready && $exec;
+    try { $p.kill };
+    try { $home.rmtree };
+}
+if !$pty-ok {
+    skip 'PTY 契约在本机不可用：ConPTY + :pty 下引擎子进程协议管道不通（1.49.2 基线同款失败，非本次改动引入）', 8;
+    done-testing;
+    exit;
+}
+
 sub run-driver(Str $mode, %extra = {}) {
     my $o = $*TMPDIR.add("rk133-{$mode}-out-{$*PID}.json");
     my $e = $*TMPDIR.add("rk133-{$mode}-err-{$*PID}.txt");

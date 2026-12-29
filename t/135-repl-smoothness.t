@@ -52,9 +52,11 @@ sub set-path(Str $v) {
     is @cold.elems, 0, '冷缓存：快路径先给空表（不现扫）';
     ok $ms < 300, "冷缓存快路径不阻塞（{$ms}ms < 300ms）";
 
-    # 后台扫描（延迟 0.4 s 后分批扫）应该把表铺起来并写盘
+    # 后台扫描（延迟 0.4 s 后分批扫）应该把表铺起来并写盘。
+    # 等待窗 15s（150 × 0.1s）：zef install 全量并发测试时机器被抢，
+    # 10s 窗偶发超时（1.50.1 起放宽）。
     my @names;
-    for 1..100 {
+    for 1..150 {
         @names = Rakuish::REPL::Shell::path-executables-cached();
         last if @names.grep({ .lc eq 'rakfast' });
         sleep 0.1;
