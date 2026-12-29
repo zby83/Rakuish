@@ -29,7 +29,11 @@ sub _ensure-loaded(--> Bool) {
 }
 
 # Raku 包装：扫 PATH 返回 List[Str]；任何失败返回 Nil（调用方降级纯 Raku）
+#
+# 1.51.3：仅 Windows 走 native。WSL/Linux 下 C 库单线程扫 /mnt/c（DrvFs
+# 9P 协议）实测 17s，比纯 Raku 4 路并发的 11.6s 还慢——Linux 直接降级。
 our sub path-scan-native(Str $path --> List) is export {
+    return Nil unless $*DISTRO.is-win;   # WSL/Linux 用纯 Raku（并发更快）
     return Nil unless _ensure-loaded();
 
     my int64 $count = 0;

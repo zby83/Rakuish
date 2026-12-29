@@ -4,12 +4,12 @@
  * 从 11.6s 降到 ~50ms。
  *
  * 接口：
- *   char** rakuish_path_scan(const char* path, int* count);
+ *   char** rakuish_path_scan(const char* path, int64_t* count);
  *     path   — PATH 环境变量字符串（Linux ':' 分隔 / Windows ';' 分隔）
  *     count  — 输出：返回的字符串数组长度
  *     返回   — malloc'd char** 数组，每个元素是 malloc'd char* 命令名（已去重、排序、去 Windows 后缀）
  *
- *   void rakuish_path_free(char** arr, int count);
+ *   void rakuish_path_free(char** arr, int64_t count);
  *     释放 rakuish_path_scan 返回的数组。
  *
  * 构建：
@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdint.h>
 #include <dirent.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -94,7 +95,7 @@ static int cmp_str(const void* a, const void* b) {
     return strcasecmp_(*(const char**)a, *(const char**)b);
 }
 
-char** rakuish_path_scan(const char* path, int* count) {
+char** rakuish_path_scan(const char* path, int64_t* count) {
     *count = 0;
     if (!path || !*path) return NULL;
 
@@ -161,7 +162,7 @@ char** rakuish_path_scan(const char* path, int* count) {
     return names;
 }
 
-void rakuish_path_free(char** arr, int count) {
+void rakuish_path_free(char** arr, int64_t count) {
     if (!arr) return;
     for (int i = 0; i < count; i++) {
         free(arr[i]);
@@ -173,7 +174,7 @@ void rakuish_path_free(char** arr, int count) {
 #ifdef TEST_MAIN
 int main(void) {
     const char* path = getenv("PATH");
-    int count = 0;
+    int64_t count = 0;
     char** names = rakuish_path_scan(path, &count);
     fprintf(stderr, "found %d commands\n", count);
     for (int i = 0; i < count && i < 20; i++) {

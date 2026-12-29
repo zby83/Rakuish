@@ -1,5 +1,41 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.51.3 — 2026-12-29
+
+### 修复（native path-scan 安装期路径 + WSL 降级）
+
+- **库路径改为 `$?FILE` 相对定位**（[Bindings.rakumod](lib/Rakuish/REPL/Shell/PathNative/Bindings.rakumod)）：
+  仓库与 raku-pm store 布局同构（根/lib/... + 根/resources/...），从模块源文件
+  往上 6 层命中两个位置——开发期与安装期都能找到库（此前硬编码
+  `C:\Users\...`，WSL/安装后必失败）。
+- **WSL/Linux 直接降级纯 Raku**：C 库单线程扫 `/mnt/c`（DrvFs 9P 协议）
+  实测 17s，比纯 Raku 4 路并发的 11.6s 还慢——`path-scan-native` 非
+  Windows 直接返回 Nil。**Windows 享受 native 加速（11.6s → 1.3s），
+  WSL 保持原行为不回归**。
+- **C 库签名 `int*` → `int64_t*`**：与 Raku 侧 `int64 $count is rw` 对齐
+  （此前 32/64 位不匹配是隐患）。
+- **修 NativeCall `lib` 前缀坑**：Linux 下 `is native('...libfoo')` 会拼成
+  `liblibfoo.so`——basename 不带 `lib` 前缀，让 NativeCall 自己拼。
+- **清 `lib/.precomp`**：改 Bindings 后 Windows 出现 segfault，是 precomp
+  缓存的旧库路径与新源码不一致（注释已写明）。
+
+### 新增
+
+- [tools/prompt-latency-probe.py](tools/prompt-latency-probe.py)：PTY 探针，
+  测「结果出现 → prompt 出现」耗时，第一次 vs 第二次对比（排查
+  「结果出来但 prompt 不出来」）。
+
+### 已知问题（排查中）
+
+- 首次 `ls-table` 后 prompt 延迟：探针在干净环境未复现（结果+prompt 同批
+  1.34s）。嫌疑：`prompt-text` 每格同步 RPC（[Eval.rakumod:961](lib/Rakuish/Eval.rakumod)
+  无超时）在引擎忙时排队。待用户环境复现数据。
+
+### 版本
+
+- 版本号升至 `1.51.3`（META6 / CLI / Entry / Notebook / MCP / bin / README /
+  MANUAL / SPEC / HANDOFF / ADR-INDEX 同步）。
+
 ## 1.51.2 — 2026-12-29
 
 ### 修复（smart-complete 菜单 Enter 不接受高亮项）
