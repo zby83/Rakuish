@@ -1,5 +1,29 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.55.0 — 2026-12-30
+
+### 性能（模糊补全批量打分 native 化，ADR-0109）
+
+- **实测依据**：本机真实 PATH 可执行表 1678 条下 `fuzzy-words` 零前缀命中
+  需 23–59 ms（全部耗在 `subsequence-rank` 的逐字符 Raku 计算），3000 合成
+  候选下达 226–250 ms；而 `Session.completions` 热态仅 1–5 ms。
+- **`librakuish_search` 新增 `rakuish_fuzzy_words`**：一次调用完成 UTF-8
+  贪心子序列打分、去重、按 `(rank, 字典序)` 排序与 `head(50)`；候选以
+  NUL 拼包 Buf 传入（避开 `CArray[T]` 首次 ~180 ms 特化）。
+  [Search/Native.rakumod](lib/Rakuish/Search/Native.rakumod) /
+  [Bindings.rakumod](lib/Rakuish/Search/Native/Bindings.rakumod) 暴露，
+  [Complete.rakumod](lib/Rakuish/REPL/Complete.rakumod) 优先调用，失败或
+  `RAKUISH_SEEK_NATIVE=0` 退回纯 Raku；非 ASCII / NFG 组合字符直接走 Raku。
+- **实测**（1678 条池，稳态）：`rpl` 39–47 → 14–17 ms，`gitx` 33–44 →
+  14–17 ms，`zzzq` 21–36 → 9–16 ms；native 与纯 Raku 结果逐条一致。
+- **测试**：[t/148-search-native.t](t/148-search-native.t) 扩至 56 条；
+  全量 `t/` 下 **149 个测试文件全绿**。
+
+### 版本
+
+- 版本号升至 `1.55.0`（META6 / CLI / Entry / Notebook / MCP / bin / README /
+  MANUAL / SPEC / HANDOFF / ADR-INDEX 同步；ADR 109 份）。
+
 ## 1.54.0 — 2026-12-30
 
 ### 性能（路径补全目录枚举 native 化，ADR-0108）

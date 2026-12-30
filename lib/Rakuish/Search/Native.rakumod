@@ -4,6 +4,7 @@
 #   · walk-rel-paths —— 目录遍历，返回相对路径（正斜杠分隔）List[Str]
 #   · scan-file      —— 单文件字面量扫描，返回扁平的 (行号, 行文本) 列表
 #   · list-dir       —— 单层目录枚举，返回扁平的 (名称, 'd'|'f') 列表
+#   · fuzzy-words    —— 批量模糊词筛选（打分+去重+排序+截断）
 #
 # C 输出写入 Raku 侧 Buf（NUL 分隔、UTF-8），不跨 DLL 返回需释放的堆内存。
 # 加载失败 / 被 RAKUISH_SEEK_NATIVE=0 关闭 / 调用抛错时返回 Nil，
@@ -14,13 +15,17 @@ unit module Rakuish::Search::Native;
 use NativeCall;
 
 my $LOADED = False;
+my $LOADING = False;   # require 期间二次进入（递归加载）直接报未就绪，避免死锁
 
 sub _ensure-loaded(--> Bool) {
     return True if $LOADED;
+    return False if $LOADING;
+    $LOADING = True;
     try {
         require Rakuish::Search::Native::Bindings;
-        CATCH { default { return False; } }
+        CATCH { $LOADING = False; return False; }
     }
+    $LOADING = False;
     $LOADED = True;
     True;
 }
@@ -42,6 +47,45 @@ sub decode-nul-list(Buf $buf, Int $n --> List) {
     my @parts = $s.split("\0");
     @parts.pop if @parts && @parts[*-1] eq '';
     @parts.List;
+}
+
+# 批量模糊词筛选（与 Complete.fuzzy-words 的子序列分支对齐）：
+# 返回按 (rank, 字典序) 排序、去重、截断 50 条的候选 List；
+# native 不可用 / 调用失败返回 Nil。
+our sub fuzzy-words(Str $needle, @cands, Int :$limit = 50,
+                    Bool :$ready = False --> Any) {
+    return Nil unless $ready || available();
+    return ().List unless $needle.chars && @cands.elems;
+
+    my $blob = Buf.allocate(0);
+    for @cands -> $c {
+        $blob.append($c.Str.encode('utf-8'));
+        $blob.append(0);
+    }
+    my int64 $nlen = $needle.encode('utf-8').elems;
+    my int64 $need;
+    try {
+        $need = Rakuish::Search::Native::Bindings::fuzzy-words(
+            $needle, $nlen, $blob, $blob.elems, Buf.allocate(0), 0);
+        CATCH { default { return Nil; } }
+    }
+    return ().List if $need <= 0;
+
+    my Int $cap = $need.Int;
+    my Buf $buf = Buf.allocate($cap);
+    my int64 $got;
+    for ^3 {
+        try {
+            $got = Rakuish::Search::Native::Bindings::fuzzy-words(
+                $needle, $nlen, $blob, $blob.elems, $buf, $cap);
+            CATCH { default { return Nil; } }
+        }
+        last if $got <= $cap;
+        $cap = $got.Int;
+        $buf = Buf.allocate($cap);
+    }
+    return ().List if $got <= 0;
+    decode-nul-list($buf, $got.Int).head($limit).List;
 }
 
 # 目录遍历：root 为字符串路径；成功返回相对路径 List[Str]（可能为空），

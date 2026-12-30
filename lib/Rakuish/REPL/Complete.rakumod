@@ -1,5 +1,7 @@
 unit module Rakuish::REPL::Complete;
 
+use Rakuish::Search::Native;   # 1.55.0 / ADR-0109：fuzzy-words 批量打分加速
+
 # Rakuish::REPL::Complete —— 补全 / 建议的纯函数辅助（0.100.0 / ADR-0034 §2.5）。
 #
 # 纯函数：无 IO、无状态、不碰 $*OUT。Shell 与 SqlComplete 共用：
@@ -47,6 +49,8 @@ my sub is-word-boundary(@h, Int $pos --> Bool) {
 # 不做编辑距离 / 拼音；前缀命中仍由 fuzzy-words 优先走原排序。
 our sub subsequence-rank(Str $needle, Str $hay --> Any) is export {
     return Nil unless $needle.chars;
+    # 1.55.0 / ADR-0109：native 批量打分在 fuzzy-words 里调用；单条入口
+    # 仍走纯 Raku，保证「单函数 == 原语义」的契约不变。
     my @h = $hay.comb;
     my Int $hi = 0;
     my Int $first = -1;
@@ -85,6 +89,16 @@ our sub fuzzy-words(Str $frag, @cands, Int :$limit = 50 --> List) is export {
                        .map(*.Str).unique.sort;
     return @prefix.List if @prefix.elems;
     return () unless $frag.chars;
+    # 1.55.0 / ADR-0109：native 一次完成打分+去重+排序+截断。
+    # 含组合字符（NFG 多于 UTF-8 码点）或非 ASCII 折叠语义不同的候选退回纯 Raku。
+    my @list = @cands.map(*.Str).List;
+    my Bool $native-ok = @list.elems > 0 && $frag.chars
+        && $frag.encode('utf-8').elems == $frag.chars
+        && @list.first({ .comb.elems != .encode('utf-8').elems }) ?? False !! True;
+    if $native-ok {
+        my $words = Rakuish::Search::Native::fuzzy-words($frag, @list, :$limit);
+        return $words.List if $words.defined;
+    }
     # rank => 词 两段稳定排序：先字典序、再按 rank——等价 (rank, name) 多键排序。
     my %seen;
     @cands.map({ my $r = subsequence-rank($frag, .Str);

@@ -4,6 +4,7 @@ use lib 'lib';
 
 use Rakuish::Search;
 use Rakuish::Search::Native;
+use Rakuish::REPL::Complete;
 
 # 148-search-native.t —— 内置搜索 native 加速库（1.53.0 / ADR-0107）
 # 验证：native 可用性与开关、目录遍历、字面量扫描语义（CRLF / UTF-8 /
@@ -167,6 +168,44 @@ END { recursive-rmdir($base) }
     %*ENV<RAKUISH_SEEK_NATIVE> = $old // '';
 }
 
+# ── 6. fuzzy-words（1.55.0：模糊补全批量打分 native 化） ──────────────
+{
+    my @cands = <Rakuish::REPL::Complete Feature.rakumod docs/guide.md
+                 FooBarBaz a_b_c.txt Rakuish::REPL::Shell>;
+    my $old = %*ENV<RAKUISH_SEEK_NATIVE>;
+    for <rpl fbm abc zzzq Feature> -> $frag {
+        %*ENV<RAKUISH_SEEK_NATIVE> = '0';
+        my @raku = Rakuish::REPL::Complete::fuzzy-words($frag, @cands);
+        %*ENV<RAKUISH_SEEK_NATIVE> = '';
+        my @nat = Rakuish::REPL::Complete::fuzzy-words($frag, @cands);
+        is @nat.List, @raku.List, "fuzzy-words native/降级一致: $frag";
+    }
+
+    # 真实规模候选池（重复拼接放大）+ 前缀分支与 limit
+    my @big = |@cands, |(@cands.map({ "Item{$_}" }) xx 100).flat;
+    %*ENV<RAKUISH_SEEK_NATIVE> = '0';
+    my @raku-big = Rakuish::REPL::Complete::fuzzy-words('rpl', @big, :limit(5));
+    %*ENV<RAKUISH_SEEK_NATIVE> = '';
+    my @nat-big = Rakuish::REPL::Complete::fuzzy-words('rpl', @big, :limit(5));
+    is @nat-big.List, @raku-big.List, '大规模重复候选 + limit 一致';
+    is @nat-big.elems, @big.unique.grep({ Rakuish::REPL::Complete::subsequence-rank('rpl', $_).defined }).elems min 5,
+        'limit 截断结果数正确';
+
+    my @prefix = Rakuish::REPL::Complete::fuzzy-words('ra', @cands);
+    ok @prefix.elems > 0, '前缀分支不受影响';
+
+    # 非 ASCII needle 退回纯 Raku，语义一致
+    my @uni = <ÜBER straight 中文测试>;
+    %*ENV<RAKUISH_SEEK_NATIVE> = '0';
+    my @u1 = Rakuish::REPL::Complete::fuzzy-words('ÜB', @uni);
+    %*ENV<RAKUISH_SEEK_NATIVE> = '';
+    my @u2 = Rakuish::REPL::Complete::fuzzy-words('ÜB', @uni);
+    is @u2.List, @u1.List, '非 ASCII needle 降级一致';
+
+    %*ENV<RAKUISH_SEEK_NATIVE> = '0';
+    nok Rakuish::Search::Native::fuzzy-words('rpl', @cands).defined,
+        '开关关闭时 fuzzy-words 返回未定义';
+    %*ENV<RAKUISH_SEEK_NATIVE> = $old // '';
+}
+
 done-testing;
-
-
