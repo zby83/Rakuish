@@ -16,6 +16,7 @@ unit module Rakuish::Search;
 # （Fedora 2026.06 实测）默认拒绝任何 EVAL 使用，必须显式授权。输入经
 # parse-args 白名单收窄 + try/quietly 守卫，这里只是放行 EVAL 语法本身。
 use MONKEY-SEE-NO-EVAL;
+use Rakuish::Search::Native;
 
 our constant DEFAULT-MAX-FILES is export = 20_000;
 our constant DEFAULT-MAX-BYTES is export = 1_048_576;
@@ -330,13 +331,39 @@ sub regex-escape(Str $s --> Str) is export {
     $s.comb.map({ META-CHARS{$_} ?? '\\' ~ $_ !! $_ }).join;
 }
 
-# ── walk-files 门面：根据 RACE-ENABLED 选择并行或串行遍历 ──────────────
+# 内部：返回相对路径 List[Str]（正斜杠分隔）。优先 native walk；native 不可用
+# 时退回纯 Raku 遍历再转相对路径。`serial` 用于需要稳定遍历顺序的流式搜索。
+sub walk-rel-paths(
+    IO::Path $root,
+    Int $max = DEFAULT-MAX-FILES,
+    Bool $hidden = False,
+    Bool :$serial = False,
+    --> List
+) {
+    my $nat = Rakuish::Search::Native::walk-rel-paths($root.Str, $max, $hidden);
+    if $nat.defined {
+        my @out = |$nat;
+        return @out.List;
+    }
+    my $fs = $serial
+        ?? walk-files-serial($root, :$max, :$hidden)
+        !! (RACE-ENABLED ?? walk-files-parallel($root, :$max, :$hidden)
+                         !! walk-files-serial($root, :$max, :$hidden));
+    $fs.map({ rel-path($_, $root) }).List;
+}
+
+# ── walk-files 门面：优先 native 目录枚举；根据 RACE-ENABLED 选择并行或串行 ──
 our sub walk-files(
     IO::Path $root,
     Int :$max = DEFAULT-MAX-FILES,
     Bool :$hidden = False,
     --> List
 ) is export {
+    my $nat = Rakuish::Search::Native::walk-rel-paths($root.Str, $max, $hidden);
+    if $nat.defined {
+        my @rel = |$nat;
+        return @rel.map({ $root.add($_) }).List;
+    }
     return walk-files-parallel($root, :$max, :$hidden) if RACE-ENABLED;
     walk-files-serial($root, :$max, :$hidden);
 }
@@ -598,29 +625,32 @@ sub ext-match(Str $base, Str $ext --> Bool) {
     $base.IO.extension.Str.lc eq $ext;
 }
 
-# 文件过滤：扩展名（OR）、文件名、完整路径、路径 glob。
-# 返回 `(Bool $ok, Str $rel)` —— rel-path 只算一次，调用方直接拿。
+# 相对路径的 basename（不构造 IO::Path，native 路径热路径常用）。
+sub rel-base(Str $rel --> Str) {
+    my $at = $rel.rindex('/');
+    $at.defined ?? $rel.substr($at + 1) !! $rel;
+}
+
+# 文件过滤（相对路径版）：扩展名（OR）、文件名、完整路径、路径 glob。
+# 返回 Bool —— rel 已由调用方持有（native walk 直接给相对路径字符串）。
 # v1.26.0-L0：glob 粗筛 —— 简单扩展名 glob（如 `*.md`、`**/*.md`）先按 basename 的
 # extension 过滤，省掉回溯版 glob-match 被每个文件跑一遍。
-sub file-match(IO::Path $p, IO::Path $root, %s, $rx-name, $rx-path --> List) {
-    my Str $rel  = rel-path($p, $root);
-    my Str $base = $p.basename.Str;
-
+sub file-match-strings(Str $rel, Str $base, %s, $rx-name, $rx-path --> Bool) {
     my @exts = @(%s<exts>);
     if @exts.elems && !@exts.first({ ext-match($base, $_) }) {
-        return False, $rel;
+        return False;
     }
 
     if %s<name>.chars {
         my Str $n = %s<name>;
         if %s<name-regex> {
-            return False, $rel unless $rx-name.defined && ($base ~~ $rx-name);
+            return False unless $rx-name.defined && ($base ~~ $rx-name);
         }
         elsif name-has-glob($n) {
-            return False, $rel unless glob-match($base, $n, :ignore-case(%s<ignore-case>));
+            return False unless glob-match($base, $n, :ignore-case(%s<ignore-case>));
         }
         else {
-            return False, $rel unless %s<ignore-case> ?? $base.lc.contains($n.lc) !! $base.contains($n);
+            return False unless %s<ignore-case> ?? $base.lc.contains($n.lc) !! $base.contains($n);
         }
     }
 
@@ -632,23 +662,30 @@ sub file-match(IO::Path $p, IO::Path $root, %s, $rx-name, $rx-path --> List) {
         if $g ~~ /^ ( '**/' || (<-[\/]>+) '/' )? '*.' (\w+) $/ {
             my Str $want = $1.Str.lc;
             my Str $have = $base.IO.extension.Str.lc;
-            return False, $rel unless $have eq $want;
+            return False unless $have eq $want;
         }
         # 复杂 glob（含 ? / [ / { 或非扩展名）老老实实跑 glob-match。
         my Str $target = $g.contains('/') ?? $rel !! $base;
-        return False, $rel unless glob-match($target, $g, :ignore-case(%s<ignore-case>));
+        return False unless glob-match($target, $g, :ignore-case(%s<ignore-case>));
     }
 
     if %s<path>.chars {
         my Str $v = %s<path>;
         if %s<path-regex> {
-            return False, $rel unless $rx-path.defined && ($rel ~~ $rx-path);
+            return False unless $rx-path.defined && ($rel ~~ $rx-path);
         }
         else {
-            return False, $rel unless %s<ignore-case> ?? $rel.lc.contains($v.lc) !! $rel.contains($v);
+            return False unless %s<ignore-case> ?? $rel.lc.contains($v.lc) !! $rel.contains($v);
         }
     }
-    True, $rel;
+    True;
+}
+
+# 文件过滤：返回 `(Bool $ok, Str $rel)` —— rel-path 只算一次，调用方直接拿。
+sub file-match(IO::Path $p, IO::Path $root, %s, $rx-name, $rx-path --> List) {
+    my Str $rel  = rel-path($p, $root);
+    my Str $base = $p.basename.Str;
+    file-match-strings($rel, $base, %s, $rx-name, $rx-path), $rel;
 }
 
 # 返回命中区间列表；`word` 只保留两侧都不是词字符的命中。
@@ -739,6 +776,10 @@ sub process-text-file(
     my %read = read-text($p, %s<max-bytes>);
     return ().List unless %read<text>:exists;
     my Str $text = %read<text>;
+    # 1.53.0：先匹配再建行表 —— 未命中文件（绝大多数）不必为整份文本
+    # 扫一遍 `\n` 建 @starts；以前每个文件都先建表，纯浪费。
+    my @hits = content-hits($text, %s, $rx);
+    return ().List unless @hits.elems;
     # 1.29.1：行起始不能用 `indices("\n")` —— NFG 把 `\r\n` 组合成单个
     # grapheme，CRLF 文件（Windows 常见）里 `indices("\n")` 漏掉 CRLF 的行
     # 分隔，所有命中归到第 1 行（rows=1）。`match(/\n/, :g)` 能匹配组合里
@@ -746,7 +787,7 @@ sub process-text-file(
     my @starts = (0, |$text.match(/ \n /, :g).map({ $_.from + 1 }));
     my %seen;
     my @out;
-    for content-hits($text, %s, $rx) -> %hit {
+    for @hits -> %hit {
         my Int $line = line-of(@starts, %hit<from>).Int;
         next if %seen{$line}++;
         @out.push: %(
@@ -758,11 +799,70 @@ sub process-text-file(
     @out.List;
 }
 
-# per-file worker for find-files：返回该文件的匹配 List（空 List = 不匹配）。
-sub process-file-match(IO::Path $p, IO::Path $root, %s, $rx-name, $rx-path,
-                       Bool $fuzzy --> List) {
-    my ($ok, Str $rel) = file-match($p, $root, %s, $rx-name, $rx-path);
-    return ().List unless $ok;
+# 1.53.0 / ADR-0107：native 字面量扫描资格。
+# 正则 / 含换行的字面量 / 可能触发 Unicode 大小写折叠的非 ASCII 字符都退回
+# Raku 引擎，保证语义与旧实现一致；ASCII 与无大小写变体的字符（中文等）走 C。
+sub needle-native-ok(%s --> Bool) {
+    return False if %s<text-regex>;
+    my Str $needle = %s<text>;
+    return False unless $needle.chars;
+    return False if $needle.contains(/<[\r\n]>/);
+    return False if $needle.contains("\0");
+    if %s<ignore-case> {
+        for $needle.comb -> $c {
+            return False if $c.ord >= 128 && $c.lc ne $c.uc;
+        }
+    }
+    True;
+}
+
+# native 单文件扫描 → 行记录 List；native 失败返回 Nil（调用方降级纯 Raku）。
+sub process-text-native(Str $rootstr, Str $rel, %s, Bool $ready --> Any) {
+    my $flat = Rakuish::Search::Native::scan-file(
+        $rootstr ~ '/' ~ $rel, %s<text>,
+        :ignore-case(%s<ignore-case>), :word(%s<word>),
+        :max-bytes(%s<max-bytes>), :ready($ready));
+    return Nil unless $flat.defined;
+    my @out;
+    my Int $half = $flat.elems div 2;
+    for ^$half -> $i {
+        @out.push: %(
+            path => $rel,
+            line => $flat[$i * 2].Int,
+            text => $flat[$i * 2 + 1].Str,
+        );
+    }
+    @out.List;
+}
+
+# 单个相对路径的内容搜索：先按相对路径做文件过滤；native 可用时走 C 扫描，
+# 不可用 / 调用失败则回退原 process-text-file。
+sub process-text-rel(
+    IO::Path $root,
+    Str $rel,
+    %s,
+    $rx,
+    $rx-name,
+    $rx-path,
+    Bool $native-text,
+    --> List
+) {
+    my Str $base = rel-base($rel);
+    return ().List unless file-match-strings($rel, $base, %s, $rx-name, $rx-path);
+    if $native-text {
+        my $rows = process-text-native($root.Str, $rel, %s, True);
+        if $rows.defined {
+            my @out = |$rows;
+            return @out.List;
+        }
+    }
+    process-text-file($root.add($rel), $root, %s, $rx, $rx-name, $rx-path);
+}
+
+# per-file worker for find-files（相对路径版）：返回该文件的匹配 List。
+sub process-file-match-rel(Str $rel, Str $base, %s, $rx-name, $rx-path,
+                           Bool $fuzzy --> List) {
+    return ().List unless file-match-strings($rel, $base, %s, $rx-name, $rx-path);
     # 1.27.0：不能 `(%(...)).List` —— 那会把 Hash 拆成 Pair 列表
     # （`(%(a=>1)).List` 是 `(:a(1),)` 不是含一个 Hash 的 List）。
     # 先 push 进数组容器，再取 List，行 Hash 保持完整。
@@ -776,6 +876,14 @@ sub process-file-match(IO::Path $p, IO::Path $root, %s, $rx-name, $rx-path,
         @row.push: %(path => $rel, line => 0, text => '');
     }
     @row.List;
+}
+
+# per-file worker for find-files：返回该文件的匹配 List（空 List = 不匹配）。
+sub process-file-match(IO::Path $p, IO::Path $root, %s, $rx-name, $rx-path,
+                       Bool $fuzzy --> List) {
+    my ($ok, Str $rel) = file-match($p, $root, %s, $rx-name, $rx-path);
+    return ().List unless $ok;
+    process-file-match-rel($rel, $p.basename.Str, %s, $rx-name, $rx-path, $fuzzy);
 }
 
 multi sub find-text(IO::Path $root, %spec --> List) is export {
@@ -802,6 +910,9 @@ multi sub find-text(IO::Path $root, %spec --> List) is export {
     return ().List if %s<name-regex> && %s<name>.chars && !$rx-name.defined;
     return ().List if %s<path-regex> && %s<path>.chars && !$rx-path.defined;
 
+    my Bool $native-text = needle-native-ok(%s) && Rakuish::Search::Native::available();
+    my @rels = walk-rel-paths($root, %s<max-files>, %s<hidden>);
+
     if RACE-ENABLED {
         # L1 并发：race 不支持提前 last，所以合并后统一 head(limit)。
         # 1.27.0：不能 `.flat` —— flat 会把每条行 Hash 拆成 Pair（map 产出的
@@ -809,9 +920,8 @@ multi sub find-text(IO::Path $root, %spec --> List) is export {
         # 双层 for + push 让 Hash 落进 Array 容器，保持完整（t/119 行记录
         # 曾因此字段散落、出 Nil 警告）。
         my @all;
-        for walk-files($root, :max(%s<max-files>), :hidden(%s<hidden>))
-            .race(batch => RACE-BATCH) -> $p {
-            for process-text-file($p, $root, %s, $rx, $rx-name, $rx-path) -> %row {
+        for @rels.race(batch => RACE-BATCH) -> $rel {
+            for process-text-rel($root, $rel, %s, $rx, $rx-name, $rx-path, $native-text) -> %row {
                 @all.push(%row);
             }
         }
@@ -819,25 +929,10 @@ multi sub find-text(IO::Path $root, %spec --> List) is export {
     }
     # 串行回退：原始 for 循环，保留 limit 提前停能力
     my @rows;
-    for walk-files($root, :max(%s<max-files>), :hidden(%s<hidden>)) -> $p {
+    for @rels -> $rel {
         last if @rows.elems >= %s<limit>;
-        my ($ok, Str $rel) = file-match($p, $root, %s, $rx-name, $rx-path);
-        next unless $ok;
-        my %read = read-text($p, %s<max-bytes>);
-        next unless %read<text>:exists;
-        my Str $text = %read<text>;
-        # 1.29.1：同 process-text-file —— `indices("\n")` 在 CRLF 文件（NFG
-        # 组合 \r\n）下漏掉行分隔，命中全归第 1 行；改用 match(/\n/, :g)。
-        my @starts = (0, |$text.match(/ \n /, :g).map({ $_.from + 1 }));
-        my %seen;
-        for content-hits($text, %s, $rx) -> %hit {
-            my Int $line = line-of(@starts, %hit<from>).Int;
-            next if %seen{$line}++;
-            @rows.push: %(
-                path => $rel,
-                line => $line,
-                text => line-text($text, @starts, $line),
-            );
+        for process-text-rel($root, $rel, %s, $rx, $rx-name, $rx-path, $native-text) -> %row {
+            @rows.push(%row);
             last if @rows.elems >= %s<limit>;
         }
     }
@@ -883,10 +978,11 @@ our sub find-text-stream(IO::Path $root, %spec, &emit --> List) is export {
     return ().List if %s<name-regex> && %s<name>.chars && !$rx-name.defined;
     return ().List if %s<path-regex> && %s<path>.chars && !$rx-path.defined;
 
+    my Bool $native-text = needle-native-ok(%s) && Rakuish::Search::Native::available();
     my @rows;
-    for walk-files-serial($root, :max(%s<max-files>), :hidden(%s<hidden>)) -> $p {
+    for walk-rel-paths($root, %s<max-files>, %s<hidden>, :serial) -> $rel {
         last if @rows.elems >= %s<limit>;
-        for process-text-file($p, $root, %s, $rx, $rx-name, $rx-path) -> %r {
+        for process-text-rel($root, $rel, %s, $rx, $rx-name, $rx-path, $native-text) -> %r {
             last if @rows.elems >= %s<limit>;
             @rows.push(%r);
             try { &emit(%r) };
@@ -910,15 +1006,15 @@ multi sub find-files(IO::Path $root, %spec --> List) is export {
 
     # race batch：find-files 不读文件，纯 glob 过滤，batch 可以更大
     my Int $fbatch = RACE-ENABLED ?? (RACE-BATCH * 2) !! 0;
+    my @rels = walk-rel-paths($root, %s<max-files>, %s<hidden>);
 
     my @out = do {
         if RACE-ENABLED {
             # 1.27.0：同 find-text —— `.flat` 会把每条行 Hash 拆成 Pair，
             # 改用双层 for + push 保持行记录完整。
             my @par;
-            for walk-files($root, :max(%s<max-files>), :hidden(%s<hidden>))
-                .race(batch => $fbatch) -> $p {
-                for process-file-match($p, $root, %s, $rx-name, $rx-path, $fuzzy) -> %row {
+            for @rels.race(batch => $fbatch) -> $rel {
+                for process-file-match-rel($rel, rel-base($rel), %s, $rx-name, $rx-path, $fuzzy) -> %row {
                     @par.push(%row);
                 }
             }
@@ -926,16 +1022,9 @@ multi sub find-files(IO::Path $root, %spec --> List) is export {
         }
         else {
             my @serial;
-            for walk-files($root, :max(%s<max-files>), :hidden(%s<hidden>)) -> $p {
-                my ($ok, Str $rel) = file-match($p, $root, %s, $rx-name, $rx-path);
-                next unless $ok;
-                if $fuzzy {
-                    my Real $score = fuzzy-score(%s<fuzzy>, $rel);
-                    next unless $score > 0;
-                    @serial.push: %(path => $rel, line => 0, text => '', score => $score);
-                }
-                else {
-                    @serial.push: %(path => $rel, line => 0, text => '');
+            for @rels -> $rel {
+                for process-file-match-rel($rel, rel-base($rel), %s, $rx-name, $rx-path, $fuzzy) -> %row {
+                    @serial.push(%row);
                 }
             }
             @serial

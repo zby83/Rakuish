@@ -1,10 +1,10 @@
-# ADR 决策索引（1.52.0）
+# ADR 决策索引（1.53.0）
 
-> **本文件是仓库内 106 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
+> **本文件是仓库内 107 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
 > 逐条理由看各 ADR 原文。资料库另有一篇《Rakuish 0.80.0 状态与决策索引》，
 > 它是外部分析文档，**不作为仓库真值源**。
 >
-> 更新：2026-12-30 · 版本：1.52.0 · 条目数：106
+> 更新：2026-12-30 · 版本：1.53.0 · 条目数：107
 
 ## 1. 决策总表
 
@@ -117,6 +117,7 @@
 | [0103](ADR-0103-feed-operator-method-rewrite.md) | feed 链末尾 `routine.method` 改写（`==>` 右端例程调用约束） | 1.48.0 | 已实施 | Raku 的 `==>` 右端只允许例程调用或可 `.append` 的变量，`ls('.') ==> grep(...) ==> sort.say`（意图是「喂进 sort 后再对结果调 `.say`」）会触发编译错误。`Parse.rewrite-feed-method` 在 EVAL 前把该形态改写为 `(ls('.') ==> ... ==> sort).say`（整条链括起来、方法挂到结果上）；只认最后一个顶层 `==>` 右端是「裸例程名 + `.方法`」的安全形态，顶层分号/赋值前缀/变量方法/`<==`/heredoc/字符串注释内的 `==>` 一律不改写，未改写且命中该错误的形态附一条括法提示。新增 `t/145` 28 条。 |
 | [0104](ADR-0104-mcp-ai-tool-surface.md) | MCP 工具面收敛与 token 优化（7 → 2 + instructions + 看门狗） | 1.49.0 | Accepted（**破坏性**） | `tools/list` 的 schema 每轮都进客户端上下文（实测 7 工具 1747 字节 ≈1.6–2.4k token/轮）。收敛为 `eval` + `session(what=info|history|inspect|capabilities)` 两工具（~1280 字节 ≈320–350 token，省 ~80%）；`initialize.instructions` 一次性讲清共享语义；`isError` 仅 true 时发；`capabilities` 紧凑 JSON；错误文本规范化（`compile error:` / `runtime error: (line N)`，行号是提交代码内的行）；参数形状错误 → JSON-RPC `-32602`；`--timeout` 看门狗（默认 120s，到点手写 isError 帧后 `exit 0`，客户端下次调用自动重启）；`Server.new` 改用 minimal 会话（跳 config/features/snapshot）。参考 Raku++ `McpServer.cpp`，施工图 `docs/DESIGN-MCP-AI-TOKEN.md`。 |
 | [0105](ADR-0105-live-complete.md) | 输入即补全 + 异步候选（live completion） | 1.50.0 | Accepted | 打字路径零同步补全（灰字建议 / Tab 改读异步缓存）；停顿 ~120ms 后台线程预取候选并弹多候选 popup（复用菜单状态机与键位，无需新键位系统）；陈旧丢弃（内容再变旧缓存立即失效 + 弹窗前 stale 复核）；`Eval::Client.request()` 收发临界区加 io-lock 串行化后台 complete RPC 与 eval；渲染锁互斥输入线程重绘与后台弹窗；只挂引擎子进程模式（进程内 Session 补全可能触发 EVAL/require，后台线程不安全），`config set complete.live off` 可关。新模块 `Rakuish::REPL::LiveComplete` + t/146。 |
+| [0107](ADR-0107-native-search.md) | 内置搜索 native C 加速库 | 1.53.0 | Accepted | 新增 librakuish_search（目录枚举 + 单文件字面量扫描），Search 门面优先走 native、失败或 RAKUISH_SEEK_NATIVE=0 自动降级纯 Raku；find-text 先匹配再建行表；实测 find-text 11.1s→0.75s、walk-files 1.06s→0.075s；新模块 Search::Native(+Bindings) + t/148（36 条）。 |
 | [0106](ADR-0106-hotpath-rpc.md) | 交互热路径零同步 RPC | 1.52.0 | Accepted | P0 移除 Table 后同步 DuckDB 预热（ls-table 后下一 RPC 1390ms→7–14ms）；P1 新增 LiveMarks 异步 error-marks 缓存（输入线程零同步 RPC）+ Eval::Client eval-pending 让路；P2 result 帧可选附带 symbols / custom-prompt（协议仍 v2），Proxy 免格间 RPC、Session 符号快照脏缓存；新模块 LiveMarks + t/147（39 条）。 |
 
 ## 2. 决策演变链

@@ -1,6 +1,6 @@
 {
   "name": "Rakuish",
-  "version": "1.52.0",
+  "version": "1.53.0",
   "api": "3",
   "raku": ">=2025.12",
   "auth": "zef:skyter10086",
@@ -44,6 +44,8 @@
     "Rakuish::Search::Builtin": "lib/Rakuish/Search/Builtin.rakumod",
     "Rakuish::Search::Ripgrep": "lib/Rakuish/Search/Ripgrep.rakumod",
     "Rakuish::Search::Rak": "lib/Rakuish/Search/Rak.rakumod",
+    "Rakuish::Search::Native": "lib/Rakuish/Search/Native.rakumod",
+    "Rakuish::Search::Native::Bindings": "lib/Rakuish/Search/Native/Bindings.rakumod",
     "Rakuish::Term::Width": "lib/Rakuish/Term/Width.rakumod",
     "Rakuish::Tier1": "lib/Rakuish/Tier1.rakumod",
     "Rakuish::Term::Screen": "lib/Rakuish/Term/Screen.rakumod",
@@ -137,7 +139,10 @@
     "tools/py/rakuish_py_worker.py",
     "ext/native/pathscan/librakuish_pathscan.c",
     "ext/native/pathscan/rakuish_pathscan.dll",
-    "ext/native/pathscan/librakuish_pathscan.so"
+    "ext/native/pathscan/librakuish_pathscan.so",
+    "ext/native/search/librakuish_search.c",
+    "ext/native/search/rakuish_search.dll",
+    "ext/native/search/librakuish_search.so"
   ],
   "test-depends": [
     "Test"

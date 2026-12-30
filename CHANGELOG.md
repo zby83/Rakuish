@@ -1,5 +1,33 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.53.0 — 2026-12-30
+
+### 性能（内置搜索 native C 加速库，ADR-0107）
+
+- **新增 `librakuish_search`**（`resources/ext/native/search/`，随包分发 DLL/SO）：
+  目录枚举（`rakuish_walk_files`）与单文件字面量扫描（`rakuish_scan_file`）
+  下沉到 C；输出写入调用方 Buf，不跨 DLL 返回堆内存。Windows 宽字符路径、
+  POSIX `lstat`、CRLF、UTF-8 校验、NUL 二进制嗅探、`max_bytes`、word、
+  ASCII ignore-case 与 Raku 语义对齐。
+- **门面接入与无损降级**（[Search.rakumod](lib/Rakuish/Search.rakumod) +
+  新模块 [Search/Native.rakumod](lib/Rakuish/Search/Native.rakumod) /
+  [Bindings.rakumod](lib/Rakuish/Search/Native/Bindings.rakumod)）：
+  `walk-files` / `find-text` / `find-text-stream` / `find-files` 优先走 native，
+  加载失败或 `RAKUISH_SEEK_NATIVE=0` 自动退回原纯 Raku 路径；正则、含换行 /
+  NUL、可能触发 Unicode 大小写折叠的模式仍走 Raku 引擎。
+- **先匹配后建行表**：`process-text-file` 仅在文本确有命中时才构造 `@starts`
+  行表，省掉未命中文件的整文件 `\n` 扫描。
+- **实测**（本仓库 3000 文件，`find-text 'Session' limit=50`）：
+  `11118 ms → 753 ms`；`walk-files` `1055 ms → 75 ms`；
+  `find-files ext=rakumod` `2947 ms → 407 ms`。
+- **测试**：新增 [t/148-search-native.t](t/148-search-native.t)（36 条），
+  `t/119`（229 条）在 native 开启与降级两种模式下全绿。
+
+### 版本
+
+- 版本号升至 `1.53.0`（META6 / CLI / Entry / Notebook / MCP / bin / README /
+  MANUAL / SPEC / HANDOFF / ADR-INDEX 同步；ADR 107 份）。
+
 ## 1.52.0 — 2026-12-30
 
 ### 性能（交互热路径零同步 RPC，ADR-0106）
