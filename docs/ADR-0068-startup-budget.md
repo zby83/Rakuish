@@ -111,6 +111,35 @@ Session 上」——`who`、`store`、快照、`audit`、历史、hook、`set -o
 - Session 的传递依赖图发生变化（新增重型模块）时，重新量 §2 的 108 ms 那一段；
 - Rakudo 改进 `-Ilib` 仓库索引（把 186 ms 降下来）时，本账本的前三项都要重测。
 
+### 7.1 1.56.0 复测：`-Ilib` 仓库索引的根因与「不值得改」的结论
+
+1.56.0 启动瘦身（ADR-0110）后复测源码路径 `echo exit | raku bin/rakuish`
+热态 ~1050 ms，其中「仓库索引」一项实测 **~340 ms**（ADR 原文记 186 ms，
+本机 2026-12 .precomp 有 411 文件时涨到 ~340 ms）。拆解与尝试：
+
+- **根因**：`CompUnit::Repository::FileSystem.id`（rakudo `src/core.c/CompUnit/Repository/FileSystem.pm6`）
+  会把 prefix 下**所有文件**逐个 `slurp` + `nqp::sha1` 串联
+  （`$!id = nqp::sha1($!id ~ nqp::sha1($file.slurp(:enc<latin1>)))`，见
+  [RT#129776](https://rt-archive.perl.org/perl6/Ticket/Display.html?id=129776#1)
+  与 [rakudo@5ec81ca](https://github.com/rakudo/rakudo/commit/5ec81cad3543e8ba221ef706abf6b2721e6a4e57)）。
+  本仓 `lib` 下 114 个 `.rakumod`（1.9 MB）+ `lib/.precomp` 的 ~400 个文件 →
+  `.id` 一次 **~300 ms**（同进程实测 `lib` 336–351 ms、去掉 `.precomp` 的
+  `lib/Rakuish` 164–226 ms），且 `.precomp` 里的 `.repo-id`/`.lock` 每次运行
+  都重写 → id 每次运行都不同（`lib/Rakuish` 无 `.precomp` 时 id 跨进程稳定）。
+- **试过但不可行**：
+  1. `CompUnit::Repository::FileSystem.new(:extensions<rakumod>)` 限定扩展名：无效果（仍 197–216 ms）；
+  2. 给 `new()` 传 `:precomp-store` 指向外部：被忽略（`precomp-store` 仍 `lib/.precomp`）；
+  3. junction/symlink 建「不含 .precomp 的影子仓库」：加载报
+     `Type check failed in binding to parameter '$address'`；
+  4. **预填 `$!id` 属性缓存**（`RAKUISH_REPO_ID_CACHE`）：`require Rakuish::Entry`
+     从 351–403 ms 降到 169–201 ms（省 ~150–200 ms），但指纹校验（遍历 114 个
+     `.rakumod` 的 size/mtime）花 ~95 ms，且 `bin/rakuish` 变大后每次启动编译
+     成本 +~90 ms → 墙钟 A/B `--version` 628–730 vs 658–842 ms，净收益落在噪声内。
+   **不采用**（且预填核心类私有属性属脆弱 monkey-patch，收益不对等）。
+- **结论**：这是 Rakudo FileSystem 仓库的固有成本，Rakuish 侧没有安全杠杆；
+  源码检出路径 ~340 ms 接受（装机态 store 路径不受影响，~300–450 ms）。
+  若将来 Rakudo 把 `id` 改为增量/缓存（或允许禁用），再重测 §2。
+
 ## 8. 不变量
 
 - `rakuish --version` 不 require Session / 前端模块（`t/07-entrypoints.t` 钉 `--version`，`t/52-load-all-modules.t` 钉每个模块可 require）；

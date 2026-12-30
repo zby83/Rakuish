@@ -45,7 +45,8 @@
 - 不动 `Session` 里 `Shell` / `Render` / `Parse` / `Data::Table` / `DSL` /
   `Command` / `Sys` / `Continuation` 等结构性必须的顶层 `use`（构造期或守卫内
   使用，等值懒加载收益小、风险大）。
-- 不碰 `bin/rakuish` 的动态 `FileSystem` 仓库扫描（~340ms，另案）。
+- 不碰 `bin/rakuish` 的动态 `FileSystem` 仓库扫描（~340ms）——见 ADR-0068 §7.1
+  复测：根因是 Rakudo `FileSystem.id` 全文哈希，Rakuish 侧无安全杠杆，接受。
 
 ## 4. 验收
 
