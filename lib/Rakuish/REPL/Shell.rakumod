@@ -9,6 +9,7 @@ unit class Rakuish::REPL::Shell;
 
 use Rakuish::Sys;
 use Rakuish::Result;
+use Rakuish::Roots;
 # 1.56.0：不再编译期 `use Rakuish::Search::Native`（链 NativeCall，+93ms 启动，
 # 见 ADR-0110）；仅补全目录枚举真正要走 native 时才 require。
 use Rakuish::REPL::Chrome;  # 色表与 paint（0.74.0 / ADR-0011）
@@ -1655,7 +1656,7 @@ method !cmd-which(@args --> Result) {
 # lib/Rakuish/REPL/ 下，比 CLI.rakumod 多一层目录，所以往上数四层。
 # 不用 `$?FILE.IO.dirname`：Windows 上它会丢掉盘符（见 CLI 里的注释）。
 method !rakuish-version(--> Str) {
-    my $meta = $?FILE.IO.parent.parent.parent.parent.add('META6.json');
+    my $meta = Rakuish::Roots::project-root($?FILE, 4).add('META6.json');
     if $meta.e {
         my $t = try { $meta.slurp };
         if $t.defined && $t ~~ /'"version"' \s* ':' \s* '"' (<-["]>+) '"'/ {

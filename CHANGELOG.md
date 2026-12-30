@@ -1,5 +1,30 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.57.0 — 2026-12-30
+
+### 性能（源码路径 dev Installation site + 布局感知路径，ADR-0111）
+
+- **`Rakuish::Roots`**（新模块 `lib/Rakuish/Roots.rakumod`）：把 10 处
+  `$?FILE.IO.parent.parent…` 路径推导收敛成布局感知的 `lib-dir` / `project-root`
+  （沿父目录找 `.rakuish-site` / `lib` 锚点，不数层数；找不到退回原层数），
+  修复 dev Installation 布局下 native 库路径、`Script::lib-dir`、META6 路径
+  等错位（`Entry` / `CLI` / `Script` / `Backend` / `Doc` / `Py` / `Shell` /
+  `GrammarDebug` / 两个 `*Native::Bindings`）。
+- **dev Installation site**（`tools/rakuish-devsite.raku` + `bin/rakuish`）：
+  源码检出路径把 `lib` 写成 `lib/.rakuish-site`（Installation 仓库：dist/short/
+  sources + 保留 precomp）；`bin/rakuish` 用 manifest（文件/目录 size+mtime +
+  META6 sha1，~7ms）校验，命中直接注册 Installation 仓库 → 跳过 Rakudo
+  `FileSystem.id` 的全文 sha1（~300ms，RT#129776）；不符则调 tool 重建。
+  `RAKUISH_DEV_SITE=0` 强制退回 FileSystem。
+- **实测**（源码路径热态）：`--version` 632–640 → **367–394 ms**（-250ms）；
+  REPL `echo exit | raku bin/rakuish` 1207–1357 → **708–832 ms**（-500ms）。
+- **测试**：全量 149 个测试文件全绿；WSL 真 PTY `t/59` 7/7。
+
+### 版本
+
+- 版本号升至 `1.57.0`（META6 / CLI / Entry / Notebook / MCP / bin / README /
+  MANUAL / SPEC / HANDOFF / ADR-INDEX 同步；ADR 111 份）。
+
 ## 1.56.0 — 2026-12-30
 
 ### 性能（REPL 启动瘦身：Search::Native 与 Audit 改懒加载，ADR-0110）

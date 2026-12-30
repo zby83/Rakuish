@@ -1,11 +1,14 @@
 unit module Rakuish::Entry;
 
+use Rakuish::Roots;
+
 # Rakuish 入口调度（1.36.0）：bin/rakuish 只保留 lib 路径与一次调用，本模块走
 # Rakudo 预编译缓存。Windows 上脚本每次启动都要重新编译；把 95 行分支搬进
 # 模块后，--version / -e / 脚本 / 交互 REPL 的固定启动成本都降一大截。
 # 各模式仍按需 require，不改变原有懒加载边界。
 
-sub project-root(--> IO::Path) { $?FILE.IO.parent.parent.parent }
+# 1.57.0 / ADR-0111：布局感知的根（源码树 / dev Installation site 都正确）。
+sub project-root(--> IO::Path) { Rakuish::Roots::project-root($?FILE, 3) }
 
 sub entry-version(Str $fallback --> Str) {
     my $f = project-root().add('META6.json');
@@ -18,7 +21,7 @@ sub entry-version(Str $fallback --> Str) {
     $fallback;
 }
 
-our sub main(@args, Str :$fallback-version = '1.56.0' --> Any) is export {
+our sub main(@args, Str :$fallback-version = '1.57.0' --> Any) is export {
     # `--version` 只读 META6.json，不必加载 CLI（0.106.1：1.2s → ~0.3s）。
     if @args.elems && (@args[0] eq '--version' || @args[0] eq '-V') {
         say 'rakuish ' ~ entry-version($fallback-version);

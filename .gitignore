@@ -55,3 +55,4 @@ tmp-smoke/*.jsonl
 MANIFEST
 inc/
 erl_crash.dump
+lib/.rakuish-site/

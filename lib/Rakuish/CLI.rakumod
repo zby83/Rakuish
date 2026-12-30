@@ -11,6 +11,7 @@ unit module Rakuish::CLI;
 # `Rakuish::CLI::Rakuish::...`（实测）。
 use Rakuish::Result;
 use Rakuish::Audit;
+use Rakuish::Roots;
 # 1.35.0 / Phase 3：Feature 改按需 —— 只有行首参数是 --features/--enable=/--disable=
 # 时才 require（feature-flag-argv 只消费行首这些；其余调用原样返回）。`-e` 不再加载它。
 use Rakuish::Startup;
@@ -91,7 +92,7 @@ sub arm-linger-guard(--> Nil) {
     Nil
 }
 
-my constant FALLBACK_VERSION = '1.56.0';   # 与 META6.json 同步（t/51 守护）
+my constant FALLBACK_VERSION = '1.57.0';   # 与 META6.json 同步（t/51 守护）
 
 # 0.80.0：**默认开启**的统一审计。落盘路径按
 #   RAKUISH_AUDIT 环境变量 → $*HOME/.rakuish/audit.jsonl → 纯内存（都不可用时）
@@ -116,7 +117,7 @@ sub shared-audit() { $audit //= default-audit() }
 
 # 注意：不要用 $?FILE.IO.dirname —— 它在 Windows 上返回 Str 且**丢掉盘符**
 # （C:/Users/... → /Users/...），从其它盘调用时会指到错误位置。
-sub project-root(--> IO::Path) { $?FILE.IO.parent.parent.parent }
+sub project-root(--> IO::Path) { Rakuish::Roots::project-root($?FILE, 3) }
 
 sub meta-version(--> Str) {
     my $f = project-root().add('META6.json');

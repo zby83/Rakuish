@@ -15,10 +15,11 @@
 unit module Rakuish::Search::Native::Bindings;
 
 use NativeCall;
+use Rakuish::Roots;
 
 # 本模块在 lib/Rakuish/Search/Native/Bindings.rakumod
-# 往上 5 层：Native → Search → Rakuish → lib → 根
-constant $ROOT = $?FILE.IO.parent.parent.parent.parent.parent;
+# 1.57.0 / ADR-0111：布局感知的根（源码树往上 5 层；dev Installation site 也正确）。
+constant $ROOT = Rakuish::Roots::project-root($?FILE, 5);
 constant $LIB  = $ROOT.add('resources').add('ext').add('native')
     .add('search').add('rakuish_search').Str;
 

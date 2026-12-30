@@ -1,10 +1,10 @@
-# ADR 决策索引（1.56.0）
+# ADR 决策索引（1.57.0）
 
-> **本文件是仓库内 110 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
+> **本文件是仓库内 111 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
 > 逐条理由看各 ADR 原文。资料库另有一篇《Rakuish 0.80.0 状态与决策索引》，
 > 它是外部分析文档，**不作为仓库真值源**。
 >
-> 更新：2026-12-30 · 版本：1.56.0 · 条目数：110
+> 更新：2026-12-30 · 版本：1.57.0 · 条目数：111
 
 ## 1. 决策总表
 
@@ -122,6 +122,7 @@
 | [0108](ADR-0108-completion-dir-native.md) | 路径补全单层目录枚举 native 化 | 1.54.0 | Accepted | 探针证伪「Session.completions 是瓶颈」（热态 1–5 ms），真实冷态热点在 IO::Path.basename/.d 首次特化（151 条目 65+83 ms）。librakuish_search 新增 rakuish_list_dir，经 Search::Native::list-dir 接入 Shell.!completion-entries，保留 $!sys.resolve 沙箱校验与 IO.dir 降级；冷态目录 64/49 ms→4/3 ms，t/148 扩至 46 条。 |
 | [0109](ADR-0109-fuzzy-words-native.md) | 模糊补全批量打分 native 化 | 1.55.0 | Accepted | 实测真实 PATH 池 1678 条下 fuzzy-words 零前缀命中需 23–59 ms（全部耗在 subsequence-rank 逐字符 Raku 计算）。librakuish_search 新增 rakuish_fuzzy_words，一次调用完成 UTF-8 贪心打分+去重+按 (rank,字典序) 排序+head(50)；候选以 NUL 拼包传 Buf，避开 CArray[T] 首次 ~180ms 特化。native/纯 Raku 结果逐条一致，非 ASCII / NFG 组合字符退回 Raku；t/148 扩至 56 条。 |
 | [0110](ADR-0110-repl-startup-lazy.md) | REPL 启动瘦身（Search::Native 与 Audit 改懒加载） | 1.56.0 | Accepted | Shell/Complete 删编译期 `use Search::Native`（链 NativeCall）+ 方法内 require；Session 删编译期 `use Audit`，`$.audit` 默认值改 `method audit is rw` 懒构造；`Rakuish::Result` 因 80+ 处引用保持 `use`。实测 session.flags 543→367ms、整机 ~1450→~1050ms；19 个回归文件全绿。 |
+| [0111](ADR-0111-dev-installation-site.md) | dev Installation site + 布局感知 `$?FILE` 路径（Rakuish::Roots） | 1.57.0 | Accepted | 新增 Rakuish::Roots（沿父目录找 `.rakuish-site`/`lib` 锚点）替换 10 处 `$?FILE.IO.parent…` 推导；tools/rakuish-devsite.raku + bin/rakuish manifest（7ms）校验命中后注册 Installation 仓库跳过 FileSystem.id 全文 sha1（~300ms）；实测 --version 632→367ms、REPL 1207→708ms；全量 149 测试 + WSL t/59 7/7 全绿。 |
 
 ## 2. 决策演变链
 

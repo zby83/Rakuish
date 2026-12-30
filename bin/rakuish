@@ -11,16 +11,74 @@
 # 但源码/测试目录即使继承了外部 RAKULIB（例如 raku-pm 安装测试时指向旧
 # 安装的 ~/.raku-pm/site）也必须让本地 lib 优先——用动态仓库插到链首，
 # 否则会加载到旧版本或找不到新模块（t/07、105、127、128…）。
+#
+# 1.57.0 / ADR-0111：源码检出路径改用 dev Installation 仓库（lib/.rakuish-site）。
+# Rakudo 的 CompUnit::Repository::FileSystem.id 每次进程都会把 prefix 下所有
+# 文件全文 sha1（RT#129776）——本仓 114 个 .rakumod 要 ~300ms；Installation
+# 仓库的 id 由 dist 元数据生成、candidates 只读 short/ 查找表（~17ms）。
+# 源码未变（manifest 校验 ~7ms 通过）直接注册 Installation 仓库（省 ~300ms）；
+# 源码变了（manifest 不符 / site 不存在）调用 tools/rakuish-devsite.raku 重建。
+# RAKUISH_DEV_SITE=0 强制退回 FileSystem 仓库（对照/调试）。
 
-my Str $v = '1.56.0';
+my Str $v = '1.57.0';
 
 my $root = $?FILE.IO.parent.parent;
 my $lib  = $root.add('lib');
 my Bool $store-copy = (%*ENV<RAKULIB> // '').contains('inst#')
     && ($root.add('build.json').e || $root.add('.files.json').e);
 if !$store-copy && $lib.d {
-    CompUnit::RepositoryRegistry.use-repository(
-        CompUnit::Repository::FileSystem.new(:prefix($lib.absolute.Str)));
+    my $site  = $lib.add('.rakuish-site');
+    my $meta6 = $root.add('META6.json');
+    my Bool $want = (%*ENV<RAKUISH_DEV_SITE> // '1') ne '0';
+    my Bool $ready = $want && ($site.e ?? _site-check($site, $meta6) !! False);
+    if $want && !$ready {
+        # 重建（源码改了/首次）：独立进程跑 tools/rakuish-devsite.raku，
+        # 避免把构建逻辑编进每次启动的脚本。
+        my $tool = $root.add('tools').add('rakuish-devsite.raku');
+        if $tool.e {
+            my $p = try {
+                run($*EXECUTABLE, $tool.Str, $root.Str, :out(Nil), :err(Nil));
+            };
+            if $p.defined { try { $p.wait } }
+            $ready = $site.e && _site-check($site, $meta6);
+        }
+    }
+    if $ready {
+        CompUnit::RepositoryRegistry.use-repository(
+            CompUnit::Repository::Installation.new(:prefix($site.absolute.Str)));
+    }
+    else {
+        CompUnit::RepositoryRegistry.use-repository(
+            CompUnit::Repository::FileSystem.new(:prefix($lib.absolute.Str)));
+    }
+}
+
+# manifest 校验：每行 F <path> <size> <mtime> / D <path> <mtime> / META <sha1>。
+sub _site-check(IO::Path $site, IO::Path $meta6 --> Bool) {
+    use nqp;
+    my $mf = $site.add('manifest.txt');
+    return False unless $mf.e;
+    my Str $s = try { $mf.slurp } // '';
+    return False unless $s.chars;
+    my Str $want-meta = $meta6.e ?? (try { nqp::sha1($meta6.slurp) } // '') !! '';
+    my Bool $meta-ok = False;
+    for $s.lines -> $line {
+        next unless $line.chars;
+        if $line.starts-with('META ') {
+            $meta-ok = $want-meta.chars > 0 && $line.substr(5).trim eq $want-meta;
+            next;
+        }
+        my @p = $line.split(' ');
+        if @p[0] eq 'F' {
+            return False if nqp::stat(@p[1], nqp::const::STAT_FILESIZE) != @p[2].Int
+                         || nqp::stat(@p[1], nqp::const::STAT_MODIFYTIME) != @p[3].Int;
+        }
+        elsif @p[0] eq 'D' {
+            return False if nqp::stat(@p[1], nqp::const::STAT_MODIFYTIME) != @p[2].Int;
+        }
+        else { return False }
+    }
+    $meta-ok;
 }
 
 require Rakuish::Entry;

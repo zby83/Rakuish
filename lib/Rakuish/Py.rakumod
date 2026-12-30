@@ -23,6 +23,7 @@ use JSON::Fast;
 use Rakuish::Result;
 use Rakuish::Data::Table;
 use Rakuish::Data::Arrow;
+use Rakuish::Roots;
 
 # worker 脚本的位置：`RAKUISH_PY_WORKER` 优先，其次认安装后的 resources，
 # 最后才按源码树/暂存树逐级向上找 `resources/tools/py/rakuish_py_worker.py`。
@@ -59,7 +60,7 @@ our sub worker-script(--> IO::Path) is export {
         }
     }
     # 都没有：给一个最可能的路径，让报错本身可读。
-    $?FILE.IO.parent.parent.parent.add($rel);
+    Rakuish::Roots::project-root($?FILE, 3).add($rel);
 }
 
 our sub worker-script-found(--> Bool) is export { worker-script().e }

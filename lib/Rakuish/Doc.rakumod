@@ -11,6 +11,7 @@ unit module Rakuish::Doc;
 # `Rakuish::DSL::EXPORT::DEFAULT` 守护「一个都不能漏」。
 
 use JSON::Fast;
+use Rakuish::Roots;
 
 my sub ent(
     Str :$name!,
@@ -1398,7 +1399,7 @@ our sub all-command-names(--> List) {
 
 # ── 模块名列表 ────────────────────────────────────────────────────────
 sub repo-root(--> IO::Path) {
-    my $d = $?FILE.IO.parent.parent.parent;
+    my $d = Rakuish::Roots::project-root($?FILE, 3);
     $d;
 }
 

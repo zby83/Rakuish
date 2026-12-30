@@ -18,9 +18,10 @@ unit module Rakuish::Script;
 
 use Rakuish::Result;
 use Rakuish::Incomplete;
+use Rakuish::Roots;
 
-# 本文件在 lib/Rakuish/Script.rakumod，上两级就是 lib。
-our sub lib-dir(--> Str) is export { $?FILE.IO.parent.parent.Str }
+# 1.57.0 / ADR-0111：布局感知的 lib（源码树 = …/lib；dev Installation site 也正确）。
+our sub lib-dir(--> Str) is export { Rakuish::Roots::lib-dir($?FILE, 2).Str }
 
 # 子进程命令行。`-M` 在脚本 mainline 之前加载 DSL 门面
 # （Rakuish::DSL::Script，1.5.1），脚本里可直接用 pwd() / read() /

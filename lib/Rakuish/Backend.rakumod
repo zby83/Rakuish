@@ -20,6 +20,7 @@ unit module Rakuish::Backend;
 # `rakuish backend serve` 手动起 broker。
 
 use JSON::Fast;
+use Rakuish::Roots;
 
 our constant BACKEND-VERSION = 1;
 
@@ -95,7 +96,7 @@ my class Lease {
 }
 
 sub engine-inc-args(--> List) {
-    my $root = $?FILE.IO.parent.parent.parent;
+    my $root = Rakuish::Roots::project-root($?FILE, 3);
     my Bool $from-store = (%*ENV<RAKULIB> // '').contains('inst#')
         && ($root.add('build.json').e || $root.add('.files.json').e);
     return () if $from-store;
@@ -794,7 +795,7 @@ our sub query-stats(%rt --> Hash) {
 }
 
 sub backend-tool-version(--> Str) {
-    my IO::Path $meta = $?FILE.IO.parent.parent.parent.add('META6.json');
+    my IO::Path $meta = Rakuish::Roots::project-root($?FILE, 3).add('META6.json');
     if $meta.e {
         my $m = try { from-json($meta.slurp(:enc('utf-8'))) };
         return $m<version>.Str if $m ~~ Hash && $m<version>.defined;

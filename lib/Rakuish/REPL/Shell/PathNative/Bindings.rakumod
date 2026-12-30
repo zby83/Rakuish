@@ -17,10 +17,11 @@
 unit module Rakuish::REPL::Shell::PathNative::Bindings;
 
 use NativeCall;
+use Rakuish::Roots;
 
 # 本模块在 lib/Rakuish/REPL/Shell/PathNative/Bindings.rakumod
-# 往上 6 层：PathNative → Shell → REPL → Rakuish → lib → 根
-constant $ROOT = $?FILE.IO.parent.parent.parent.parent.parent.parent;
+# 1.57.0 / ADR-0111：布局感知的根（源码树往上 6 层；dev Installation site 也正确）。
+constant $ROOT = Rakuish::Roots::project-root($?FILE, 6);
 constant $LIB  = $ROOT.add('resources').add('ext').add('native')
     .add('pathscan').add('rakuish_pathscan').Str;
 

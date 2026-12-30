@@ -154,6 +154,8 @@ Session 上」——`who`、`store`、快照、`audit`、历史、hook、`set -o
   - `--version`：FileSystem 751–872 ms → Installation **513–560 ms**（-300 ms）
   - `echo exit | raku bin/rakuish`：FileSystem 1216–1478 ms → Installation **758–866 ms**（-400~500 ms）
   - 首次构建 site ~1.5 s（一次性）；改 1 个模块后首启 ~2.0–2.4 s（重建 + 重编该模块）
+  - 1.57.0 已按本节「下一步」① 落地：`Rakuish::Roots` 收敛 `$?FILE` 推导，
+    dev Installation site 随 1.57.0 启用（见 ADR-0111）
 - **卡住点**：Installation 仓库加载模块时 `$?FILE` = `<site>/sources/<file-id>`
   （不是 `lib/Rakuish/...`），而库里有 10 处 `$?FILE.IO.parent.parent(.parent)`
   推导路径（`Search::Native::Bindings` / `PathNative::Bindings` 的 native 库路径、

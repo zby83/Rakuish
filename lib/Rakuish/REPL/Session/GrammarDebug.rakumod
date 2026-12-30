@@ -17,13 +17,14 @@
 unit role Rakuish::REPL::Session::GrammarDebug;
 
 use Rakuish::Result;
+use Rakuish::Roots;
 # 1.33.1 / Phase 2：调试用 Grammar::Runner 按需加载（方法内 require）——
 # `-e` 不再为 Debug::Grammar::Runner（及其 Chdir 附加模块）买单。
 
 # 本 role 位于 lib/Rakuish/REPL/Session/ 下：往上四层就是 lib，
 # 作为 -I 传给子进程，让从源码目录运行的 rakuish 也能找到 Rakuish::Debug::*。
 my sub rakuish-lib(--> Str) {
-    $?FILE.IO.parent.parent.parent.parent.absolute.Str;
+    Rakuish::Roots::lib-dir($?FILE, 4).absolute.Str;
 }
 
 # 可选运行时依赖探测：只查仓库，不加载模块 —— 加载 Grammar::Profiler::Simple
