@@ -138,6 +138,37 @@ our sub live-menu-show(Str $line, Int $pos, @cands) is export {
     Nil
 }
 
+# 1.55.1（修订 ADR-0106）：异步 marks 就绪后的输入行重绘（LiveMarks 后台线程调用）。
+#
+# 为什么必须有这一条：1.52.0 把 error-marks 改成后台异步后，渲染路径
+# 「未就绪先不标」且**不再有同步兜底**（灰字建议还有历史同步兜底，所以没暴露）。
+# 用户敲完 `lss` 停手后，防抖 120 ms 算出标红，可输入线程已经停在 read() 上 ——
+# 没有下一帧，标红永远画不出来（t/59 真 PTY 实测复现；用户视角是「敲错命令
+# 不再变红」）。这里由后台线程主动补画一帧。
+#
+# 与 1.50.0 的 live-menu-show 同款纪律：渲染锁 + stale 复核 + $cli.output.print。
+# stale 复核两道：缓冲已变（用户又在输入）→ 放弃，交给下一轮防抖；光标不在
+# 行尾 → 放弃，绝不把用户的光标拽到行尾（此时下一次按键本来也会重绘）。
+our sub live-marks-refresh(Str $line) is export {
+    my $cli = $CURRENT-CLI;
+    return unless $cli.defined;
+    $RENDER-LOCK.protect: {
+        my $field = try { $cli.input-field };
+        return unless $field.defined;
+        my Str $buf = try { $field.buffer.contents } // '';
+        return unless $buf eq $line;
+        my Int $pos = try { $field.insert-cursor.pos } // -1;
+        return unless $pos == $buf.chars;
+        my Str $ansi = try { $field.live-line-paint-string } // '';
+        return unless $ansi.chars;
+        try {
+            $cli.output.print($ansi);
+            $cli.output.flush;
+        }
+    }
+    Nil
+}
+
 # 写入引擎同步过来的符号快照（仅 items 内容变化时替换哈希表）。颜色消费方
 # 每次重绘只读 %SYM-KINDS，不发 RPC、不做 EVAL。
 # 1.42.0 / ADR-0097（V-445）：父侧同时缓存 name → sig 摘要，供后续菜单签名标签
@@ -899,6 +930,18 @@ my class HlField is Terminal::LineEditor::ScrollingSingleLineInput::ANSI {
     # 归一候选（去重/去尾空白）与「画菜单 + 重画输入行」的整段 ANSI。
     method live-menu-normalize(@cands --> List) { self!menu-normalize(@cands) }
     method live-menu-paint-string(--> Str)     { self!menu-paint(:first(True)) }
+
+    # 1.55.1（修订 ADR-0106）：**输入行整行重绘**（异步 marks 就绪后由后台线程调用）。
+    # 与 !menu-close-paint 同一套坐标恢复：force-pos-to-start 把 $!pos 归到
+    # field-start，`\r\e[J` 清行，PROMPT 之后 refresh-string 自带
+    # 「移回字段起点 → render → 移回插入点」三段光标动作（上游注释原话
+    # "including cursor movements"），所以重绘后光标仍停在插入点，不会被顶到行尾。
+    # render() 会调 visible-input-field-string —— 正是 HlField 覆盖的那层，
+    # 于是本次重绘会读到 &MARKS-ASYNC-CACHE 里刚算好的标红区间。
+    method live-line-paint-string(--> Str) {
+        self.force-pos-to-start;
+        "\r\e[J" ~ $PROMPT ~ self.refresh-string(True)
+    }
 
     # 候选来源：live 缓存命中（异步预取的最新结果）直接给 —— Tab 基本零延迟、
     # 不阻塞；未就绪才走原同步 provider（兜底，行为与 1.49.0 一致）。

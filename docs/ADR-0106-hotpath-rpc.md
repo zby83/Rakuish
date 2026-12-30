@@ -66,6 +66,16 @@
 - 不为异步 marks 新增后台重绘通道：结果到达后的下一帧渲染生效（与异步补全
   灰字建议同款）。
 
+> **1.55.1 勘误（推翻上一条与「未就绪先不标即可」的假设）**：
+> ① CLI 的 `:get-cont` 闭包写了 `Rakuish::REPL::Continuation::continuation-source()`，
+> 但 CLI 未编译期 `use` 该模块，闭包按包内相对名解析成未加载桩，每轮抛异常被
+> `LiveMarks` 的 `try` 吞掉；同时 `MARKS-ASYNC-ENABLED` 为 True 关掉了同步
+> `GET-MARKS` 兜底 → 异步与同步双双失效，未知命令不再标红（t/59 真 PTY 失败，
+> 1.52.0–1.55.0 均受影响）。②「等下一帧渲染」在用户停手时不会到来（输入线程
+> 阻塞在 read 上），灰字建议没暴露问题只是因为历史命中走了同步兜底。
+> 修复见 CHANGELOG 1.55.1：顶层 `use Continuation` + `LiveMarks` 非空结果触发
+> `live-marks-refresh` 在渲染锁内 stale/光标复核后补画一帧。
+
 ## 4. 验收
 
 - `t/147-hotpath-rpc.t`（39 条）：Table 后下一 RPC 不被预热阻塞（实测

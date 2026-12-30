@@ -14,6 +14,10 @@ use Rakuish::Audit;
 # 1.35.0 / Phase 3：Feature 改按需 —— 只有行首参数是 --features/--enable=/--disable=
 # 时才 require（feature-flag-argv 只消费行首这些；其余调用原样返回）。`-e` 不再加载它。
 use Rakuish::Startup;
+# 1.55.1（修订 ADR-0106）：LiveMarks 的 get-cont 闭包用全限定名调 continuation-source()，
+# 按本文件第 8–11 行铁律必须编译期 use，否则解析成 CLI 包内未加载桩，闭包每 50ms
+# 抛异常被 LiveMarks 的 try 吞掉 → 异步 marks 从未算成、同步兜底又被关（t/59 标红丢失）。
+use Rakuish::REPL::Continuation;
 
 # 1.31.6：转发 stub —— 编译期符号可见，真正加载靠函数内 require。
 # Raku 的 require 不提供编译期符号解析，这些未限定调用点需要顶层声明；
@@ -87,7 +91,7 @@ sub arm-linger-guard(--> Nil) {
     Nil
 }
 
-my constant FALLBACK_VERSION = '1.55.0';   # 与 META6.json 同步（t/51 守护）
+my constant FALLBACK_VERSION = '1.55.1';   # 与 META6.json 同步（t/51 守护）
 
 # 0.80.0：**默认开启**的统一审计。落盘路径按
 #   RAKUISH_AUDIT 环境变量 → $*HOME/.rakuish/audit.jsonl → 纯内存（都不可用时）
@@ -869,6 +873,9 @@ our sub run(--> Nil) {
                 $c
             }),
             :get-cont(-> { Rakuish::REPL::Continuation::continuation-source() }),
+            # 1.55.1（修订 ADR-0106）：标红算好后由后台补画一帧（否则停顿后永远
+            # 没有下一帧，敲错命令不再变红）。stale / 光标位置由 Keymap 复核。
+            :repaint(-> $l { Rakuish::REPL::Keymap::live-marks-refresh($l) }),
             :debounce-ms(120),
         );
         Rakuish::REPL::Keymap::set-async-marks(

@@ -6,6 +6,8 @@
 #   · 内容变化后等防抖窗口（默认 120 ms），在后台线程同步调 provider
 #     （引擎 RPC，阻塞的是后台线程，不是输入线程）；
 #   · 结果只在当前 (line, cont) 仍匹配时才由 cached() 返回，陈旧自动丢弃。
+# 1.55.1（修订 ADR-0106）：算出**非空**标红后主动触发一次输入行重绘（可选回调）。
+# 没有它，用户敲完停手就没有下一帧 —— 标红永远画不出来（t/59 真 PTY 实测）。
 #
 # 线程安全纪律与 LiveComplete 相同：
 #   · 只有本线程写 @!marks / $!computed-*；
@@ -27,13 +29,15 @@ has Str  $!computed-line = '';
 has Str  $!computed-cont = '';
 has Bool $!computed-ok = False;
 has @!marks;
+has $!repaint;          # (Str $line --> Nil) 后台线程补画一帧（可为 Nil）
 
 submethod BUILD(:&provider!, :&is-enabled, :&get-line, :&get-cont,
-                :$debounce-ms = 120) {
+                :&repaint, :$debounce-ms = 120) {
     $!provider    = &provider;
     $!is-enabled  = &is-enabled // -> { True };
     $!get-line    = &get-line   // -> { '' };
     $!get-cont    = &get-cont   // -> { '' };
+    $!repaint     = &repaint;
     $!debounce-ms = $debounce-ms;
 }
 
@@ -86,6 +90,11 @@ method !tick(--> Nil) {
         $!computed-cont = $cont;
         @!marks = @got;
         $!computed-ok = True;
+        # 1.55.1（修订 ADR-0106）：只在真有标红时补画 —— 空结果意味着本次渲染
+        # 本来也没画东西，重画纯属浪费（还会在用户停顿时多闪一帧）。
+        if $!repaint.defined && @got.elems {
+            try { $!repaint.($line) };
+        }
     }
     Nil
 }

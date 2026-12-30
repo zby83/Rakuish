@@ -1,5 +1,29 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.55.1 — 2026-12-30
+
+### 修复（异步 error-marks 从未生效：未知命令不再标红，t/59）
+
+- **根因（1.52.0 引入、Windows 因 t/59 skip 漏检）**：
+  1. [CLI.rakumod](lib/Rakuish/CLI.rakumod) 的 LiveMarks `:get-cont` 闭包调用
+     `Rakuish::REPL::Continuation::continuation-source()`，但 CLI 没有编译期
+     `use` 该模块（违背本文件第 8–11 行自己的铁律），闭包解析到包内未加载桩、
+     每轮抛异常被 `LiveMarks.start` 的 `try { self!tick }` 静默吞掉；与此同时
+     `MARKS-ASYNC-ENABLED` 为 True 关掉了同步 `GET-MARKS` 兜底 —— 异步与同步
+     双双失效。1.52.0 的回归清单未含 t/59（Windows 整段 skip）。
+  2. ADR-0106 假设「未就绪先不标，等下一帧渲染生效」，但用户敲完停手后输入线程
+     阻塞在 `read` 上，不会有下一帧（灰字建议能过只因历史命中走同步兜底）。
+- **修复**：
+  - CLI 顶层 `use Rakuish::REPL::Continuation`（24 行零依赖小模块）；
+  - `LiveMarks` 新增可选 `:repaint` 回调，算出**非空**标红时触发；CLI 接到
+    `Keymap::live-marks-refresh`（渲染锁互斥 + stale 复核 + 仅光标在行尾时重画），
+    `HlField.live-line-paint-string` 复用菜单关闭的坐标恢复 + `refresh-string`
+    光标归位；无标红结果不重画，避免闪屏。
+- **测试**：[t/147-hotpath-rpc.t](t/147-hotpath-rpc.t) 39 → **44** 条（Windows
+  可跑）：真实 `continuation-source` 闭包链路、非空/空结果补画回调、CLI 顶层
+  `use` 结构守卫、无编辑器时重绘安全返回。WSL 真 PTY `t/59-feel-pty.t` 连跑
+  两次 **7/7 全绿**。
+
 ## 1.55.0 — 2026-12-30
 
 ### 性能（模糊补全批量打分 native 化，ADR-0109）

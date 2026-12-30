@@ -210,4 +210,54 @@ sub strip-ansi(Str $s --> Str) {
     $c.shutdown;
 }
 
+# ── ⑥ 1.55.1：CLI 异步 marks 接线防回归（t/59 标红丢失根因）────────────
+{
+    # 根因 1：CLI 曾用全限定名调用未在编译期 use 的 Continuation，闭包每次
+    # 抛异常被 LiveMarks 的 try 吞掉，而 MARKS-ASYNC-ENABLED 已打开 → 同步兜底
+    # 也关掉了。用 CLI 完全相同的闭包表达式实测一遍完整计算链。
+    use Rakuish::REPL::Continuation;
+    my @painted;
+    my $lm = Rakuish::REPL::LiveMarks.new(
+        :provider(-> $l, $c {
+            $l eq 'lss' ?? ( %(start => 0, end => 3, kind => 'command'), ) !! ()
+        }),
+        :is-enabled(-> { True }),
+        :get-line(-> { 'lss' }),
+        :get-cont(-> { Rakuish::REPL::Continuation::continuation-source() }),
+        :repaint(-> $l { @painted.push($l) }),
+        :debounce-ms(60),
+    );
+    $lm.start;
+    sleep 0.4;
+    $lm.stop;
+    my @m = $lm.cached('lss', '');
+    ok @m.defined && @m.elems == 1, '带真实 continuation-source 闭包能算出 marks';
+    ok @painted.grep({ $_ eq 'lss' }).elems >= 1, '算出非空标红后触发补画回调';
+
+    # 空结果不触发补画（避免用户停顿时无谓闪屏）。
+    my @p2;
+    my $line2 = 'ls';
+    my $lm2 = Rakuish::REPL::LiveMarks.new(
+        :provider(-> $l, $c { () }),
+        :is-enabled(-> { True }),
+        :get-line(-> { $line2 }),
+        :get-cont(-> { '' }),
+        :repaint(-> $l { @p2.push($l) }),
+        :debounce-ms(60),
+    );
+    $lm2.start;
+    sleep 0.4;
+    $lm2.stop;
+    is @p2.elems, 0, '无标红结果不触发补画回调';
+
+    # 结构性守卫：CLI 必须在编译期 use Continuation（防再次误删顶层 use）。
+    my Str $cli-src = 'lib/Rakuish/CLI.rakumod'.IO.slurp;
+    ok $cli-src.contains('use Rakuish::REPL::Continuation;'),
+        'CLI 顶层编译期 use Rakuish::REPL::Continuation';
+
+    # 无编辑器实例时重绘入口安全返回，不抛错。
+    lives-ok { Rakuish::REPL::Keymap::live-marks-refresh('lss') },
+        '无编辑器时 live-marks-refresh 安全返回';
+}
+
 done-testing;
