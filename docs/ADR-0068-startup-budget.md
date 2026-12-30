@@ -140,6 +140,38 @@ Session 上」——`who`、`store`、快照、`audit`、历史、hook、`set -o
   源码检出路径 ~340 ms 接受（装机态 store 路径不受影响，~300–450 ms）。
   若将来 Rakudo 把 `id` 改为增量/缓存（或允许禁用），再重测 §2。
 
+### 7.2 1.57.0 评估：dev Installation 仓库（lib/.rakuish-site）原型
+
+结论：**方向可行，但被 `$?FILE` 路径推导卡住，暂不落地**。
+
+- **原型**：把 `lib` 的 114 个 `.rakumod` 按 Rakuish 一个 dist 写成 Installation
+  仓库（`lib/.rakuish-site`：`dist/<dist-id>` JSON + `short/<sha1(module)>/<dist-id>`
+  + `sources/<file-id>` + 保留 `precomp/`），`bin/rakuish` 用 manifest 的
+  （114 文件 + 目录 size/mtime + META6 sha1）做 7ms 快速校验，命中就直接注册
+  `CompUnit::Repository::Installation` 仓库；不符就调
+  `tools/rakuish-devsite.raku` 重建（保留 precomp，只重编改动模块）。
+- **实测**（源码路径热态）：
+  - `--version`：FileSystem 751–872 ms → Installation **513–560 ms**（-300 ms）
+  - `echo exit | raku bin/rakuish`：FileSystem 1216–1478 ms → Installation **758–866 ms**（-400~500 ms）
+  - 首次构建 site ~1.5 s（一次性）；改 1 个模块后首启 ~2.0–2.4 s（重建 + 重编该模块）
+- **卡住点**：Installation 仓库加载模块时 `$?FILE` = `<site>/sources/<file-id>`
+  （不是 `lib/Rakuish/...`），而库里有 10 处 `$?FILE.IO.parent.parent(.parent)`
+  推导路径（`Search::Native::Bindings` / `PathNative::Bindings` 的 native 库路径、
+  `Entry/CLI` 的 `project-root`、`Script::lib-dir`、`Shell` 的 META6 路径、
+  `Py` / `Doc` / `Backend` / `GrammarDebug`）：在 devsite 下全部错位 →
+  - `Search::Native` 的 native 库找不到 → **native 加速静默降级**（搜索/补全变慢）；
+  - `Script::lib-dir` 指向 `.rakuish-site` → 脚本模式子进程找不到
+    `Rakuish::DSL::Script`（t/07、t/105 各挂 4/19 条）。
+- **下一步（将来要做的话）**：
+  1. 把 `$?FILE` 路径推导收敛到一个 helper（例如 `Rakuish::Roots::lib-dir($?FILE)`
+     / `:project-root($?FILE)`，能识别 `<site>/sources/<id>` 布局并映射回真实根）；
+  2. 或直接把 devsite 的 `sources/<file-id>` 做成指向真实 `lib/Rakuish/...`
+     的相对路径（原型试过：`$loader` = `site/sources/../../../lib/Rakuish/...`，
+     但 precomp 依赖的 `short-name` 解析报
+     `Missing or wrong version of dependency`，需要先解决 precomp 依赖路径）。
+  3. 两条路都要先让 10 处 `$?FILE` 推导在 Installation 布局下可用，
+     再谈 `bin/rakuish` 接 devsite；否则宁可接受现有 ~340 ms。
+
 ## 8. 不变量
 
 - `rakuish --version` 不 require Session / 前端模块（`t/07-entrypoints.t` 钉 `--version`，`t/52-load-all-modules.t` 钉每个模块可 require）；
