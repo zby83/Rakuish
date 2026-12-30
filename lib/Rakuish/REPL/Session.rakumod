@@ -558,11 +558,11 @@ method rebase-cwd(Str $cwd --> Nil) {
     if $.snapshot-on && !(%*ENV<RAKUISH_SNAPSHOT> // '').Str.chars {
         my $home = try { $*HOME };
         if $home.defined {
-            # 1.56.0 / ADR-0110：Audit 懒加载后不能再用全限定名（未 use 时解析
-            # 成未加载桩）—— try 里 require + ::() 同块动态查。
+            # 1.56.0 / ADR-0110：Audit 懒加载；1.57.1：::('...::fingerprint')
+            # 查不到子例程（::() 只解析类型/包），改为 require 后用静态全名。
             my $key = try {
                 require Rakuish::Audit;
-                ::('Rakuish::Audit::fingerprint')($.sys.cwd.Str).substr(0, 12);
+                Rakuish::Audit::fingerprint($.sys.cwd.Str).substr(0, 12);
             };
             if $key.defined && $key.chars {
                 $.snapshot-path = $home.add('.rakuish').add("session-{$key}.json").Str;

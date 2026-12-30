@@ -12,7 +12,7 @@
 # 安装的 ~/.raku-pm/site）也必须让本地 lib 优先——用动态仓库插到链首，
 # 否则会加载到旧版本或找不到新模块（t/07、105、127、128…）。
 #
-# 1.57.0 / ADR-0111：源码检出路径改用 dev Installation 仓库（lib/.rakuish-site）。
+# 1.57.1 / ADR-0111：源码检出路径改用 dev Installation 仓库（lib/.rakuish-site）。
 # Rakudo 的 CompUnit::Repository::FileSystem.id 每次进程都会把 prefix 下所有
 # 文件全文 sha1（RT#129776）——本仓 114 个 .rakumod 要 ~300ms；Installation
 # 仓库的 id 由 dist 元数据生成、candidates 只读 short/ 查找表（~17ms）。
@@ -20,7 +20,7 @@
 # 源码变了（manifest 不符 / site 不存在）调用 tools/rakuish-devsite.raku 重建。
 # RAKUISH_DEV_SITE=0 强制退回 FileSystem 仓库（对照/调试）。
 
-my Str $v = '1.57.0';
+my Str $v = '1.57.1';
 
 my $root = $?FILE.IO.parent.parent;
 my $lib  = $root.add('lib');

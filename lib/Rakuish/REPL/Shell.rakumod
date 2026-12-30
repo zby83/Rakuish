@@ -2428,10 +2428,13 @@ method !completion-entries(Str $scan, Bool $all --> List) {
     my IO::Path $dir = try { $!sys.resolve($scan) };
     my @cand;
     if $dir.defined && $dir.d {
-        # 1.56.0：require + ::() 同块（避免 require 后全限定名被解析成 Shell 包内桩）。
+        # 1.57.1：require 后用**静态全限定名**调用。1.56.0 的
+        # `::('Rakuish::Search::Native::list-dir')` 查不到子例程（::() 只解析
+        # 类型/包，子例程要 & 或静态名），每次都静默走 fallback；安装态的
+        # Installation 仓库下还会报 No such symbol 警告。
         my $flat = (try {
             require Rakuish::Search::Native;
-            ::('Rakuish::Search::Native::list-dir')($dir.Str, $all);
+            Rakuish::Search::Native::list-dir($dir.Str, $all);
         });
         if $flat.defined {
             my Int $half = $flat.elems div 2;

@@ -100,7 +100,7 @@ our sub fuzzy-words(Str $frag, @cands, Int :$limit = 50 --> List) is export {
     if $native-ok {
         my $words = (try {
             require Rakuish::Search::Native;
-            ::('Rakuish::Search::Native::fuzzy-words')($frag, @list, :$limit);
+            Rakuish::Search::Native::fuzzy-words($frag, @list, :$limit);
         });
         return $words.List if $words.defined;
     }

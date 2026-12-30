@@ -1,5 +1,32 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.57.1 — 2026-12-30
+
+### 修复（`::('…::sub')` 查不到子例程：补全 native 静默降级 / 安装态 `No such symbol` 警告）
+
+- **根因**：1.56.0 为懒加载把 `Shell.!completion-entries`、`Complete.fuzzy-words`
+  里的 native 调用改成 `::('Rakuish::Search::Native::list-dir')` /
+  `::('…fuzzy-words')`；1.56.0 的 `Session.rebase-cwd` 的
+  `::('Rakuish::Audit::fingerprint')` 也是同款写法。`::()` 解析的是**类型/包**，
+  解析不了子例程（子例程要用 `&name` 或静态全限定名）→ 每处都返回 Failure：
+  - 开发态被 `try` 吞掉，**native 加速静默走纯 Raku fallback**（补全目录枚举、
+    模糊打分变慢）；
+  - 安装态（raku-pm Installation 仓库）直接抛 `No such symbol` 警告
+    （`rakuish` 启动时 `prewarm-completion` 触发，用户可见）。
+- **修复**：三处改为 `require` 后**静态全限定名**调用
+  （`Rakuish::Search::Native::list-dir(…)` / `…::fuzzy-words(…)` /
+  `Rakuish::Audit::fingerprint(…)`），仍保持懒加载；`RAKUISH_SEEK_NATIVE=0`
+  的降级不变。
+- **实测**：补全目录枚举 docs/ 57ms（fallback）→ **6ms**；模糊打分 3000 候选
+  32ms → **13ms**。
+- **测试**：`t/148`、`t/141`、`t/92`、`t/10`、`t/07`、`t/105`、`t/51`、`t/52`
+  全绿；WSL 真 PTY `t/59` 7/7。
+
+### 版本
+
+- 版本号升至 `1.57.1`（META6 / CLI / Entry / Notebook / MCP / bin / README /
+  MANUAL / SPEC / HANDOFF / ADR-INDEX 同步）。
+
 ## 1.57.0 — 2026-12-30
 
 ### 性能（源码路径 dev Installation site + 布局感知路径，ADR-0111）
