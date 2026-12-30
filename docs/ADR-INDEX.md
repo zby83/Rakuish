@@ -1,10 +1,10 @@
-# ADR 决策索引（1.53.0）
+# ADR 决策索引（1.54.0）
 
-> **本文件是仓库内 107 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
+> **本文件是仓库内 108 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
 > 逐条理由看各 ADR 原文。资料库另有一篇《Rakuish 0.80.0 状态与决策索引》，
 > 它是外部分析文档，**不作为仓库真值源**。
 >
-> 更新：2026-12-30 · 版本：1.53.0 · 条目数：107
+> 更新：2026-12-30 · 版本：1.54.0 · 条目数：108
 
 ## 1. 决策总表
 
@@ -118,6 +118,7 @@
 | [0104](ADR-0104-mcp-ai-tool-surface.md) | MCP 工具面收敛与 token 优化（7 → 2 + instructions + 看门狗） | 1.49.0 | Accepted（**破坏性**） | `tools/list` 的 schema 每轮都进客户端上下文（实测 7 工具 1747 字节 ≈1.6–2.4k token/轮）。收敛为 `eval` + `session(what=info|history|inspect|capabilities)` 两工具（~1280 字节 ≈320–350 token，省 ~80%）；`initialize.instructions` 一次性讲清共享语义；`isError` 仅 true 时发；`capabilities` 紧凑 JSON；错误文本规范化（`compile error:` / `runtime error: (line N)`，行号是提交代码内的行）；参数形状错误 → JSON-RPC `-32602`；`--timeout` 看门狗（默认 120s，到点手写 isError 帧后 `exit 0`，客户端下次调用自动重启）；`Server.new` 改用 minimal 会话（跳 config/features/snapshot）。参考 Raku++ `McpServer.cpp`，施工图 `docs/DESIGN-MCP-AI-TOKEN.md`。 |
 | [0105](ADR-0105-live-complete.md) | 输入即补全 + 异步候选（live completion） | 1.50.0 | Accepted | 打字路径零同步补全（灰字建议 / Tab 改读异步缓存）；停顿 ~120ms 后台线程预取候选并弹多候选 popup（复用菜单状态机与键位，无需新键位系统）；陈旧丢弃（内容再变旧缓存立即失效 + 弹窗前 stale 复核）；`Eval::Client.request()` 收发临界区加 io-lock 串行化后台 complete RPC 与 eval；渲染锁互斥输入线程重绘与后台弹窗；只挂引擎子进程模式（进程内 Session 补全可能触发 EVAL/require，后台线程不安全），`config set complete.live off` 可关。新模块 `Rakuish::REPL::LiveComplete` + t/146。 |
 | [0107](ADR-0107-native-search.md) | 内置搜索 native C 加速库 | 1.53.0 | Accepted | 新增 librakuish_search（目录枚举 + 单文件字面量扫描），Search 门面优先走 native、失败或 RAKUISH_SEEK_NATIVE=0 自动降级纯 Raku；find-text 先匹配再建行表；实测 find-text 11.1s→0.75s、walk-files 1.06s→0.075s；新模块 Search::Native(+Bindings) + t/148（36 条）。 |
+| [0108](ADR-0108-completion-dir-native.md) | 路径补全单层目录枚举 native 化 | 1.54.0 | Accepted | 探针证伪「Session.completions 是瓶颈」（热态 1–5 ms），真实冷态热点在 IO::Path.basename/.d 首次特化（151 条目 65+83 ms）。librakuish_search 新增 rakuish_list_dir，经 Search::Native::list-dir 接入 Shell.!completion-entries，保留 $!sys.resolve 沙箱校验与 IO.dir 降级；冷态目录 64/49 ms→4/3 ms，t/148 扩至 46 条。 |
 | [0106](ADR-0106-hotpath-rpc.md) | 交互热路径零同步 RPC | 1.52.0 | Accepted | P0 移除 Table 后同步 DuckDB 预热（ls-table 后下一 RPC 1390ms→7–14ms）；P1 新增 LiveMarks 异步 error-marks 缓存（输入线程零同步 RPC）+ Eval::Client eval-pending 让路；P2 result 帧可选附带 symbols / custom-prompt（协议仍 v2），Proxy 免格间 RPC、Session 符号快照脏缓存；新模块 LiveMarks + t/147（39 条）。 |
 
 ## 2. 决策演变链
@@ -258,3 +259,4 @@ C ABI 与 Raku NativeCall 双路径确证），但 V-906 未改、34 个模块�
 ADR-0018 部分撤销（审计保留）、ADR-0013 的 Agent 半边作废。
 探针脚本与报告保留在 `tools/probe/` 与 `docs/PROBE-2026-11-1*.md`，作为
 「为什么不做」的证据，不再作为「待办提案」。
+

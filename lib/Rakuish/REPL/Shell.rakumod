@@ -9,6 +9,7 @@ unit class Rakuish::REPL::Shell;
 
 use Rakuish::Sys;
 use Rakuish::Result;
+use Rakuish::Search::Native;   # 1.54.0：补全目录枚举 native 加速
 use Rakuish::REPL::Chrome;  # 色表与 paint（0.74.0 / ADR-0011）
 use JSON::Fast;             # 0.142.0：PATH 可执行表的磁盘缓存
 # 1.33.2 / Phase 2 Batch 2：Complete / Data / Data::Table / Chart / Introspect /
@@ -2418,8 +2419,30 @@ method !completion-entries(Str $scan, Bool $all --> List) {
         my %hit = %comp-dir-cache{$key};
         return %hit<entries>.List if ($now - %hit<at>) < COMP-DIR-TTL;
     }
-    my @entries = (try { $!sys.ls($scan, :all($all)) }) // ();
-    my @cand = @entries.map({ [ $_.basename, $_.d ] }).List;
+    # 1.54.0：补全只读名称 + is-dir，改为优先调用 native rakuish_list_dir —
+    # Rakudo 2026.11/Windows 上 IO::Path.basename / .d 首次特化开销极高
+    # （151 条目冷态 65+83 ms，稳态才 ~1 ms），native 单次枚举压到 ~1 ms。
+    # 仍走 $!sys.resolve 保留 ~ 展开与 root 沙箱校验；native 不可用退回 IO.dir。
+    my IO::Path $dir = try { $!sys.resolve($scan) };
+    my @cand;
+    if $dir.defined && $dir.d {
+        my $flat = Rakuish::Search::Native::list-dir($dir.Str, $all);
+        if $flat.defined {
+            my Int $half = $flat.elems div 2;
+            for ^$half -> $i {
+                @cand.push([$flat[$i * 2].Str, $flat[$i * 2 + 1] eq 'd']);
+            }
+        }
+        else {
+            for (try { $dir.dir } // ()) -> $child {
+                my Str $name = try { $child.basename.Str } // '';
+                next unless $name.chars;
+                next if !$all && $name.starts-with('.');
+                my Bool $is-dir = ?(try { $child.d } // False);
+                @cand.push([$name, $is-dir]);
+            }
+        }
+    }
     %comp-dir-cache{$key} = %( at => $now, entries => @cand.List );
     @cand.List;
 }

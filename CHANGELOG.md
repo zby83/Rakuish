@@ -1,5 +1,29 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.54.0 — 2026-12-30
+
+### 性能（路径补全目录枚举 native 化，ADR-0108）
+
+- **探针证伪原假设**：`Session.completions` 热态仅 1.3–4.8 ms（冷态 5–20 ms），
+  并非输入手感瓶颈；冷态路径补全 19.9 ms 的真正开销在 Rakudo 2026.11 / Windows
+  上 `IO::Path.basename` / `.d` 的首次特化（151 条目 65 + 83 ms，稳态 ~1 ms）。
+- **`librakuish_search` 新增 `rakuish_list_dir`**：单层目录枚举，输出「名称\0」
+  +「d/f\0」到调用方 Buf；Windows 宽字符、POSIX `lstat`，同步重编 DLL/SO。
+  经 [Search/Native.rakumod](lib/Rakuish/Search/Native.rakumod) /
+  [Bindings.rakumod](lib/Rakuish/Search/Native/Bindings.rakumod) 暴露，
+  `_ensure-loaded` 加 `$LOADING` 重入守卫。
+- **Shell 接入**：[Shell.rakumod](lib/Rakuish/REPL/Shell.rakumod)
+  `!completion-entries` 保留 `$!sys.resolve` 沙箱校验，优先 native 枚举，
+  不可用时退回 `IO::Path.dir`；1.5 s 缓存与命令执行清表语义不变。
+- **实测**（151 条目冷目录）：`docs/` 64.2 → **5.4 ms**，`t/` 51.3 → **2.7 ms**。
+- **测试**：[t/148-search-native.t](t/148-search-native.t) 扩至 46 条；
+  `t/10` / `t/51` / `t/52` / `t/92` / `t/119` / `t/141` 全绿。
+
+### 版本
+
+- 版本号升至 `1.54.0`（META6 / CLI / Entry / Notebook / MCP / bin / README /
+  MANUAL / SPEC / HANDOFF / ADR-INDEX 同步；ADR 108 份）。
+
 ## 1.53.0 — 2026-12-30
 
 ### 性能（内置搜索 native C 加速库，ADR-0107）

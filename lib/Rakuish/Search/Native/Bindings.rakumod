@@ -35,11 +35,6 @@ sub rakuish_list_dir(Str $path, int64 $all,
                      Blob $out, int64 $cap --> int64)
     is native($LIB) { * }
 
-sub rakuish_fuzzy_words(Str $needle, int64 $needle_len,
-                        Blob $cands_blob, int64 $blob_len,
-                        Blob $out, int64 $cap --> int64)
-    is native($LIB) { * }
-
 our sub walk-files(Str $root, int64 $max, int64 $hidden,
                    Blob $out, int64 $cap --> int64) {
     rakuish_walk_files($root, $max, $hidden, $out, $cap);
@@ -54,11 +49,4 @@ our sub scan-file(Str $path, Str $needle, int64 $needle_len,
 our sub list-dir(Str $path, int64 $all,
                  Blob $out, int64 $cap --> int64) {
     rakuish_list_dir($path, $all, $out, $cap);
-}
-
-our sub fuzzy-words(Str $needle, int64 $needle_len,
-                    Blob $cands_blob, int64 $blob_len,
-                    Blob $out, int64 $cap --> int64) {
-    rakuish_fuzzy_words($needle, $needle_len, $cands_blob, $blob_len,
-                        $out, $cap);
 }
