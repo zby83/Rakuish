@@ -1,5 +1,32 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.56.0 — 2026-12-30
+
+### 性能（REPL 启动瘦身：Search::Native 与 Audit 改懒加载，ADR-0110）
+
+- **`Shell` / `Complete` 不再编译期 `use Rakuish::Search::Native`**：它链
+  `NativeCall`，单这一条让 1.54/1.55 的启动比 1.51.4 慢 ~93ms。改为仅
+  「补全目录枚举 / 模糊打分真正走 native 时」在方法内 `require` +
+  `::()` 同块动态查（`Shell.!completion-entries`、
+  `Complete.fuzzy-words`），失败/`RAKUISH_SEEK_NATIVE=0` 仍走纯 Raku 降级。
+- **`Session` 不再编译期 `use Rakuish::Audit`**：`has $.audit is rw =
+  Rakuish::Audit.new` 是构造期求值，等价强制加载。改为 `has $!audit` +
+  `method audit is rw` 首次访问时 require + new；`rebase-cwd` 的
+  `fingerprint` 调用改为 try 内 require + `::()`；Kernel 注入共享实例
+  （`$sess.audit = $obj`）仍照常生效。
+- **`Rakuish::Result` 保持编译期 `use`**：Session 里有 80+ 处
+  `Result.new(...)` / `--> Result` 引用，懒加载会整体编译失败（试过，已回滚）。
+- **实测**（Windows 源码路径，热态 `echo exit | raku bin/rakuish`）：
+  `session.flags` 543ms → **367ms**，整机启动 ~1450ms → **~1050ms**
+  （-350~400ms）。native 加速与降级一致性、audit 注入、快照指纹路径均验证。
+- **测试**：`t/40`、`t/42`、`t/67`、`t/10`、`t/51`、`t/52`、`t/92`、`t/147`、
+  `t/148` 等 19 个回归文件全绿。
+
+### 版本
+
+- 版本号升至 `1.56.0`（META6 / CLI / Entry / Notebook / MCP / bin / README /
+  MANUAL / SPEC / HANDOFF / ADR-INDEX 同步；ADR 110 份）。
+
 ## 1.55.1 — 2026-12-30
 
 ### 修复（异步 error-marks 从未生效：未知命令不再标红，t/59）

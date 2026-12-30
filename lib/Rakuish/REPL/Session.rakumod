@@ -60,7 +60,9 @@ use Rakuish::REPL::Shell;
 # （存上次提交源码），Highlight 在真正要着色时才加载（error-marks 方法内 require /
 # REPL 前端）。`-e` 不再为 32KB 高亮器买单。
 use Rakuish::REPL::Continuation;  # 续行状态存储（原 Highlight.set-continuation 剥出）
-use Rakuish::Audit;               # 0.84：快照路径用同一个 FNV 指纹
+# 1.56.0 / ADR-0110：Rakuish::Audit 只在 `audit` 命令 / 快照指纹里用到，
+# 属性默认值 `Rakuish::Audit.new` 是构造期求值 → 顶层 use 等价强制加载。
+# 改为懒：$.audit 默认 `Any`，`!audit` 方法按需 require 并 new。
 # 1.33.3 / Phase 3：Incomplete 不在编译期 use —— eval-script / !eval-line-body
 # 里 require + Rakuish::Incomplete::is-incomplete（其余调用点同理）。
 use Rakuish::Startup;       # 启动阶段计时（RAKUISH_STARTUP_PROFILE=1）
@@ -472,7 +474,21 @@ has Bool $.skip-cell is rw = False;
 has %.hinted;                   # hints 去重：同一首词只提示一次
 # 0.112.0：审计账本由 Kernel 注入（同一实例）。独立 Session（测试 / 工具）
 # 默认有一本纯内存账，命令可用但查不到别的进程的记录。
-has $.audit is rw = Rakuish::Audit.new;
+# 1.56.0 / ADR-0110：审计账本改懒构造（`has $.audit is rw = Rakuish::Audit.new`
+# 是构造期求值，顶层 `use Rakuish::Audit` 的加载成本白付）。显式写一个
+# `method audit is rw`：首次读时 require + new，写入（`$sess.audit = $obj`，
+# Kernel 注入共享实例）由 `is rw` 返回的左值落回 `$!audit`。
+has $!audit;
+method audit is rw {
+    unless $!audit.defined {
+        $!audit = Any;
+        try {
+            require Rakuish::Audit;
+            $!audit = ::('Rakuish::Audit').new;
+        }
+    }
+    $!audit;
+}
 
 submethod TWEAK() {
     # 进程内构造（管道 / -e / 测试）就按自己的 stdout 判定；引擎里由
@@ -542,8 +558,15 @@ method rebase-cwd(Str $cwd --> Nil) {
     if $.snapshot-on && !(%*ENV<RAKUISH_SNAPSHOT> // '').Str.chars {
         my $home = try { $*HOME };
         if $home.defined {
-            my Str $key = Rakuish::Audit::fingerprint($.sys.cwd.Str).substr(0, 12);
-            $.snapshot-path = $home.add('.rakuish').add("session-{$key}.json").Str;
+            # 1.56.0 / ADR-0110：Audit 懒加载后不能再用全限定名（未 use 时解析
+            # 成未加载桩）—— try 里 require + ::() 同块动态查。
+            my $key = try {
+                require Rakuish::Audit;
+                ::('Rakuish::Audit::fingerprint')($.sys.cwd.Str).substr(0, 12);
+            };
+            if $key.defined && $key.chars {
+                $.snapshot-path = $home.add('.rakuish').add("session-{$key}.json").Str;
+            }
         }
     }
     Nil;

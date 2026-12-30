@@ -9,7 +9,8 @@ unit class Rakuish::REPL::Shell;
 
 use Rakuish::Sys;
 use Rakuish::Result;
-use Rakuish::Search::Native;   # 1.54.0：补全目录枚举 native 加速
+# 1.56.0：不再编译期 `use Rakuish::Search::Native`（链 NativeCall，+93ms 启动，
+# 见 ADR-0110）；仅补全目录枚举真正要走 native 时才 require。
 use Rakuish::REPL::Chrome;  # 色表与 paint（0.74.0 / ADR-0011）
 use JSON::Fast;             # 0.142.0：PATH 可执行表的磁盘缓存
 # 1.33.2 / Phase 2 Batch 2：Complete / Data / Data::Table / Chart / Introspect /
@@ -2426,7 +2427,11 @@ method !completion-entries(Str $scan, Bool $all --> List) {
     my IO::Path $dir = try { $!sys.resolve($scan) };
     my @cand;
     if $dir.defined && $dir.d {
-        my $flat = Rakuish::Search::Native::list-dir($dir.Str, $all);
+        # 1.56.0：require + ::() 同块（避免 require 后全限定名被解析成 Shell 包内桩）。
+        my $flat = (try {
+            require Rakuish::Search::Native;
+            ::('Rakuish::Search::Native::list-dir')($dir.Str, $all);
+        });
         if $flat.defined {
             my Int $half = $flat.elems div 2;
             for ^$half -> $i {

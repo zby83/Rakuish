@@ -1,6 +1,8 @@
 unit module Rakuish::REPL::Complete;
 
-use Rakuish::Search::Native;   # 1.55.0 / ADR-0109：fuzzy-words 批量打分加速
+# 1.56.0：不再编译期 `use Rakuish::Search::Native`（它链 NativeCall，单此一项
+# 就让 REPL 启动 +93ms，见 ADR-0110）；只在模糊回退真正要走 native 时才
+# `require`（同 Session.!compose-lazy-role 的「require + ::() 同块」模式）。
 
 # Rakuish::REPL::Complete —— 补全 / 建议的纯函数辅助（0.100.0 / ADR-0034 §2.5）。
 #
@@ -96,7 +98,10 @@ our sub fuzzy-words(Str $frag, @cands, Int :$limit = 50 --> List) is export {
         && $frag.encode('utf-8').elems == $frag.chars
         && @list.first({ .comb.elems != .encode('utf-8').elems }) ?? False !! True;
     if $native-ok {
-        my $words = Rakuish::Search::Native::fuzzy-words($frag, @list, :$limit);
+        my $words = (try {
+            require Rakuish::Search::Native;
+            ::('Rakuish::Search::Native::fuzzy-words')($frag, @list, :$limit);
+        });
         return $words.List if $words.defined;
     }
     # rank => 词 两段稳定排序：先字典序、再按 rank——等价 (rank, name) 多键排序。
