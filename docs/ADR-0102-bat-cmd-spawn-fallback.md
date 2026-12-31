@@ -67,3 +67,19 @@ Failed to spawn process raku-pm: no such file or directory (error code -4058)
 - 反向验证（本机实测）：不存在的命令仍 `ok=False code=127` 且 `value` 无 `win-cmd-fallback` 标记；`cmd.exe` 等已有 `.exe` 的命令不改写、`value` 无标记。
 - 版本与文档守卫：`t/51-meta-provides.t` 全绿（版本 `1.47.0`、ADR 共 **102** 份全部一致）；`t/52` 不变（109 条，未新增模块）。
 - 未改模块清单：仅改 `lib/Rakuish/Sys/Proc.rakumod`、版本常量 + 文档/守卫；`lib/` `.rakumod` 文件数与 `META6.json provides` 条目不变（108 个模块）。
+
+## 4. 1.58.1 补记：补全探测侧同样不能裸 spawn
+
+现场（1.58.0，Windows）：在 `!!raku-pm` / `!!raku-pm -` 处按 Tab 触发
+`Unhandled exception in code scheduled on thread 4` + `Failed to spawn process
+raku-pm: ... -4058`，随后引擎退出并由快照重启。根因是 `Shell.!probe-options`
+的旧 `!probe-live` 用 `Proc::Async.new($cmd, $flag)` 直接 spawn **裸命令名**
+（不是 `Sys::Proc` 的调用点，绕过了本文 §2 的兜底；`.bat` 包装只有显式交给
+`cmd.exe /d /c` 或 `run` 的包装解析才可执行）。
+
+修复（1.58.1）：`Shell` 补全探测统一改走 `OptTable::resolve-executable` 定位
+真实 `.bat/.cmd` 路径 + `probe-args` 的 `run` 线程 + `try` 读取输出；删除
+`Shell` 内的 `Proc::Async` 裸 spawn 方法。同时 `probe-args` 容忍非零退出并把
+latin1 高位字节压成非 ASCII 占位符（避免 NEL 拆行），`extract-subcommands` 支持
+本地化分组帮助；`!` / `!!` 第一参数位补子命令，`help <sub>` 优先提取子命令
+选项。详见 SPEC §3.145、CHANGELOG 1.58.1、`t/151` 与 `t/144`。

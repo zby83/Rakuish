@@ -21,7 +21,10 @@ use Rakuish::Sync::Relay::Server;
 my IO::Path $root = $*TMPDIR.add(
     "rakuish-relay-{$*PID}-{(^9_999_999).roll}"
 );
-my $server = Rakuish::Sync::Relay::Server.new(:dir($root.Str));
+# 1.58.1：与 t/117 / t/120 同口径，端口交给系统分配（:port(0)）。
+# 旧写死默认 8787，开发机上只要已有服务占着 127.0.0.1:8787（例如 eam-api），
+# `raku-pm install .` 的串行测试就会在这里误报失败。
+my $server = Rakuish::Sync::Relay::Server.new(:dir($root.Str), :port(0));
 END {
     try $server.stop;
     try $root.IO.rmtree;

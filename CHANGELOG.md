@@ -1,5 +1,46 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.58.1 — 2026-12-31
+
+### 修复（`!` / `!!` 补全与 Windows 包装兼容）
+
+- **Windows `!!raku-pm` 补全不再带走引擎**：旧 `Shell.!probe-options → !probe-live`
+  直接 `Proc::Async.new($cmd, $flag)` 传裸命令名；Windows 上 `raku-pm` 只有
+  `.bat` 包装，CreateProcess 报 `-4058`，异步裸抛 `Unhandled exception ... thread 4`
+  并触发引擎退出/快照重启。补全侧统一改走 `OptTable::resolve-executable` 定位
+  真实 `.bat/.cmd` 文件，再用 `probe-args` 的 `run` 线程 + `try` 探测；删除
+  `Shell` 内旧的 `!probe-live` / `!help-text` / `!extract-opts` / `!executable`。
+- **`probe-args` 容忍非零退出**：命令退出码非零时 `$p.in.close` 会抛
+  `X::Proc::Unsuccessful`，以前会丢掉已写出的帮助文本；现包进 `try`，照常读取
+  stdout/stderr（`raku-pm publish -h` 这类探测不再全空）。
+- **本地化分组帮助可提取子命令**：`latin1` 解码会把 UTF-8/GBK 高位字节映成
+  U+0080..U+00FF，其中 U+0085（NEL）被 `Str.lines` 当成换行，中文帮助被拆碎；
+  `probe-args` 现将所有 `>=0x80` 字节压成非 ASCII 占位符，只保留 ASCII 词与
+  真实换行。`extract-subcommands` 在英文 `Commands:` 零命中时增加分组式帮助
+  解析（非 ASCII 标签 + 空白 + 整行 ASCII 命令词），并收紧分组头匹配，避免把
+  「…raku-pm help <…>」这类本地化用法行误当分组。`OPT-TABLE-VERSION` 1 → 2。
+- **`!` / `!!` 子命令补全**：`Shell.completions` 在第一参数位
+  （`!!raku-pm <Tab>`、`raku-pm <Tab>`、`! --tty raku-pm <Tab>`）按 OptTable
+  的 `subcommands` 补全；表未命中时按需探测一次（预算 1.5s），会话内
+  `%!sub-cache` 缓存（空结果也记）。子命令选项位（`!!raku-pm publish --`）
+  对带 `help` 子命令的工具优先试 `help <sub>`（raku-pm 的子命令帮助只在
+  `raku-pm help publish`），再退 `-h` / `--help`；任何一次超时立即停止且不把
+  超时空结果写进缓存。
+- **实测**（Windows 本机真实 `raku-pm`）：`!!raku-pm <Tab>` 返回 54 个子命令
+  （含 `publish/help/version`，约 1.4s 首次，二次 <5ms）；`!!raku-pm pub <Tab>`
+  命中 `publish`；`!!raku-pm publish --<Tab>` 返回 8 个选项
+  （`--dry --force --from --help --no-build --quiet --remote --to`）。
+- 回归测试：新增 `t/151-bang-subcommand-complete.t`（31 条，含中文 `.cmd`
+  夹具、`help <sub>`、非零退出容错、`!!cmd ` / `!!cmd sub --` / `--tty` 补全、
+  Session 合并层）；
+  `t/123`、`t/10`、`t/34`、`t/135`、`t/51` 全绿。
+- **修复 `t/116-relay.t` 固定端口冲突**：该测试原用默认 `8787` 端口启动中继，
+  开发机上只要已有服务占着 `127.0.0.1:8787`（实测为 `eam-api`），
+  `raku-pm install .` 的串行测试就会在此误报 `Malformed UTF-8 near bytes ...`
+  （Windows `IO::Socket::INET` 绑定失败消息）。改为与 `t/117` / `t/120`
+  一致的 `:port(0)` 系统分配端口，全量安装测试不再受本机端口占用影响。
+- 版本升至 `1.58.1`。
+
 ## 1.58.0 — 2026-12-31
 
 ### 性能与手感（补全与输入打磨，ADR-0112）

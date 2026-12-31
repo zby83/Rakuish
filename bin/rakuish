@@ -20,7 +20,7 @@
 # 源码变了（manifest 不符 / site 不存在）调用 tools/rakuish-devsite.raku 重建。
 # RAKUISH_DEV_SITE=0 强制退回 FileSystem 仓库（对照/调试）。
 
-my Str $v = '1.58.0';
+my Str $v = '1.58.1';
 
 my $root = $?FILE.IO.parent.parent;
 my $lib  = $root.add('lib');

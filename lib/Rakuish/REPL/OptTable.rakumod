@@ -35,7 +35,7 @@ use Rakuish::Sys;           # env-var（PATH / PATHEXT 大小写兼容）
 use Rakuish::Sys::FS;       # mtime-instant（2026.11 的 IO::Path.modified 有伪值 bug）
 use Rakuish::REPL::Chrome;  # is-executable
 
-my constant OPT-TABLE-VERSION = 1;
+my constant OPT-TABLE-VERSION = 2;
 my constant OPT-BUDGET-SECS   = 0.7e0;  # 单次探测限时（秒）。java/ruby/perl 这类冷启动
                                          # 要 0.4-0.7s，预算太紧会把它们误判成「挂起」，
                                          # 泄漏计数提前触顶、后面的命令轮不到。
@@ -238,8 +238,15 @@ our sub probe-args(
             # :enc('latin1')：中文 Windows 上 java/pip 等的帮助是 GBK 编码，
             # 默认 UTF-8 解码会抛异常吞掉全部输出；选项都是 ASCII，latin1 无损。
             my $p = run($exe.Str, |@args, :in, :out, :err, :merge, :enc('latin1'));
-            $p.in.close;
-            $p.out.slurp-rest;
+            # 命令以非零码退出时 `$p.in.close` 会抛 X::Proc::Unsuccessful；
+            # 帮助文本常常仍已写到 stdout（如 `help` 子命令），不能因此丢掉。
+            try { $p.in.close };
+            my Str $raw = $p.out.slurp-rest;
+            # latin1 把 >=0x80 的字节映射到 U+0080..U+00FF；其中 U+0085（NEL）
+            # 会被 Str.lines 当换行、U+00A0 会被正则当空白，UTF-8/GBK 中文
+            # 帮助会被切碎导致子命令提取失败。统一替换成非 ASCII 占位符，
+            # 只保留 ASCII 词与真实换行（选项/子命令名都是 ASCII）。
+            $raw.subst(:g, / <[\x80..\xFF]> /, '¤');
         }
     };
     try { await Promise.anyof($fut, Promise.in($budget)) }
@@ -252,20 +259,40 @@ our sub probe-args(
     }
 }
 
-# 探测子命令的选项：`-h` 优先、`--help` 兜底。
+# 探测子命令的选项：`-h` 优先；命令有 `help` 子命令时试 `help <sub>`；
+# 最后才 `--help` 兜底。
 # 关键：git 这类工具的 `子命令 --help` 会走 man 分页器直接挂住（`git stash --help`
-# 实测超时），而 `-h` 是直接打 usage。`-h` 超时/无输出才退到 --help。
+# 实测超时），而 `-h` 是直接打 usage。raku-pm 这类工具则把子命令帮助放在
+# `raku-pm help publish`，`publish -h` 无效、`publish --help` 只回顶层用法。
+# 任何一次探测超时就不再叠加下一个：run 线程仍在阻塞，继续 spawn 只会更快
+# 撞上线程泄漏上限；返回 timed=True 让调用方不把超时空结果写进缓存。
 our sub probe-subcommand(
     IO::Path $exe,
     Str $sub,
     Num :$budget = OPT-BUDGET-SECS,
+    Bool :$help-sub = False,
     --> List
 ) {
-    my ($t, $timed) = probe-args($exe, [$sub, '-h'], :$budget);
-    if $timed || !$t.chars {
-        ($t, $timed) = probe-args($exe, [$sub, '--help'], :$budget);
+    my Str $fallback = '';
+    my Bool $saw-timeout = False;
+    # 命令自己暴露了 `help` 子命令时，先试 `help <sub>`：raku-pm 这类工具
+    # 的子命令帮助就在这里，而 `publish -h` 每次白起一个 ~1s 的进程且报错。
+    # 英文 git/docker/cargo 风格的 help 已在 %noise 里滤掉，不会误入这里。
+    my @variants = $help-sub
+        ?? (['help', $sub], [$sub, '-h'], [$sub, '--help'])
+        !! ([$sub, '-h'], [$sub, '--help']);
+    for @variants -> @args {
+        my ($t, $timed) = probe-args($exe, @args.List, :$budget);
+        if $timed {
+            $saw-timeout = True;
+            last;
+        }
+        if $t.chars {
+            $fallback = $t unless $fallback.chars;
+            return ($t, False) if extract-opts($t).elems;
+        }
     }
-    ($t, $timed);
+    ($fallback, $saw-timeout && !$fallback.chars);
 }
 
 # 探测一个命令的完整结构：--help → -h → /? 级联，返回不含指纹的 entry。
@@ -333,7 +360,46 @@ our sub extract-subcommands(Str $text --> List) {
     my @ok = @tokens.map(*.Str)
         .grep({ .chars > 1 && !%noise{$_} && $_ !~~ /^<[0..9]>/ })
         .sort.unique;
-    @ok.head(200).List;
+    return @ok.head(200).List if @ok.elems;
+
+    # 分组式本地化帮助（raku-pm 等）：
+    #   包管理   autoremove  browse  depends ...
+    #            locate  look ...
+    #   仓库     repos  update
+    #   开发门禁 build  fmt  lint ...
+    # 段头是「非 ASCII 标签 + 空白 + ASCII 命令词」，续行只有缩进与 ASCII 词；
+    # 到空行结束。只在英文 Commands: 解析零命中时启用，且不套用 %noise
+    # （help / version 在这里是真实子命令）。描述/注释行（含非 ASCII）跳过。
+    my @gt;
+    my Bool $in-group = False;
+    for $text.lines -> $line {
+        my Str $trimmed = $line.trim;
+        # 分组头：非 ASCII 标签 + 空白 + ASCII 命令词（整行只有命令词）。
+        # 标签 token 不能含 ASCII 字母（否则 `…raku-pm help <…>` 这种本地化
+        # 用法行会误判成分组头），但允许中文/占位符与标点、数字混排。
+        my Bool $group-head = False;
+        if $trimmed ~~ /^ (<-[\x00..\x20 a..zA..Z]>+) \s+
+                <[a..zA..Z]> <[a..zA..Z0..9-]>*
+                [ \s+ <[a..zA..Z]> <[a..zA..Z0..9-]>* ]* $/ {
+            $group-head = so ~$0 ~~ /<-[\x00..\x7F]>/;
+        }
+        if !$in-group {
+            if $group-head {
+                $in-group = True;
+            }
+            else {
+                next;
+            }
+        }
+        last if $trimmed eq '';
+        my Bool $ascii-cmds = so $trimmed ~~ /^ <[a..zA..Z]> <[a..zA..Z0..9-]>*
+            [ \s+ <[a..zA..Z]> <[a..zA..Z0..9-]>* ]* $/;
+        next unless $ascii-cmds || $group-head;
+        for $line.comb(/ <[a..zA..Z]> <[a..zA..Z0..9-]>* /) -> $w {
+            @gt.push(~$w);
+        }
+    }
+    @gt.grep({ .chars > 1 && $_ !~~ /^<[0..9]>/ }).sort.unique.head(200).List;
 }
 
 # ── 后台扫描 ────────────────────────────────────────────────────────
@@ -471,13 +537,14 @@ our sub scan(Int :$budget = SCAN-PROBE-BUDGET, Int :$concurrency = SCAN-CONCURRE
         my %e = entry-of($n);
         my @subs = (%e<subcommands> // ()).List;
         next unless @subs.elems;
+        my Bool $help-sub = so @subs.grep(* eq 'help');
         my %of;
         while @subs.elems && $left > 0 && $ABANDONED-PROBES < SCAN-LEAK-CAP {
             wait-idle() if $yield;
             my @batch = @subs.splice(0, min($concurrency, @subs.elems));
             $left -= @batch.elems;
             my @res = await @batch.map(-> $s { start {
-                    my ($t, $timed) = probe-subcommand($r, $s, :budget($probe-budget));
+                    my ($t, $timed) = probe-subcommand($r, $s, :budget($probe-budget), :$help-sub);
                     $timed ?? %() !! %( $s => extract-opts($t) );
                 } });
             for @res -> %x {

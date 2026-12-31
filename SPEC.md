@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.58.0）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.58.1）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关。默认仍无 daemon；
 > 1.37.0 的显式 `backend` 常驻模式（`--backend` / `RAKUISH_BACKEND=1` / `rakuish backend serve`）
@@ -785,8 +785,9 @@ distinct/join`。`join` 默认是左连接，列名冲突时右表列加 `_right
   （否则 `ls --j` + Tab 会去当前目录找名为 `--j` 的文件），直接返回
   「完整替换行」候选，前缀匹配、排序、去重。
 - `--help` / `-?` 对所有命令通用，补全时统一追加。
-- **不做**：选项值补全（`--color=` 之后的枚举）、子命令补全；候选菜单
-  不在本条范围（见 V-279）。
+- **不做**：选项值补全（`--color=` 之后的枚举）；内置命令的子命令补全不在
+  本条范围（外部程序的 `!` / `!!` 子命令补全见 §3.145）。候选菜单不在本条
+  范围（见 V-279）。
 
 **V-179**：`doc` 命令的对象内省（0.75.0，ADR-0012 §3）：
 
@@ -6436,3 +6437,38 @@ ready / rc / result 帧带 `custom-prompt`。Proxy 优先消费附带增量（�
 
 ④ 验收：`t/147-hotpath-rpc.t`（39 条）；回归 t/41 / t/45 / t/58 / t/135 / t/136 /
 t/137 / t/138 / t/146 / t/10 / t/51 / t/52 / t/84…t/90。
+
+## 3.145 `!` / `!!` 子命令补全与 Windows 包装探测修复（1.58.1 / ADR-0102 补记）
+
+**V-462（补全探测不再裸 spawn 包装命令；`!` / `!!` 子命令与子命令选项）**：
+
+① 问题：`Shell.!probe-options` / `!probe-live` 为 `!cmd -` 补选项时直接用
+`Proc::Async.new($cmd, $flag)` 传裸命令名。Windows 上 zef 装的 `raku-pm` 只有
+`.bat` 包装（ADR-0102），CreateProcess 报 `-4058`，异步裸抛
+`Unhandled exception in code scheduled on thread 4`，触发引擎退出/快照重启；
+同时 `!!raku-pm ` 在第一参数位只做路径补全，没有消费 OptTable 的
+`subcommands`，且 raku-pm 子命令选项只在 `raku-pm help publish` 里。
+
+② 探测统一收口到 `OptTable`：`Shell` 删除 `!probe-live` / `!help-text` /
+`!extract-opts` / `!executable`，改调 `resolve-executable` +
+`probe-command(:budget(1.5e0))`（`run` 线程 + `try`，`.bat/.cmd` 定位到真实
+路径）；`probe-args` 把 `$p.in.close` 包进 `try`（非零退出仍取帮助文本），并将
+latin1 解码出的所有 `>=0x80` 字节压成非 ASCII 占位符 `¤`，避免 U+0085（NEL）
+被 `Str.lines` 当换行拆碎 UTF-8/GBK 帮助；`extract-subcommands` 在英文
+`Commands:` 零命中时解析本地化分组帮助（非 ASCII 标签 token + 空白 + 整行
+ASCII 命令词，标签 token 禁 ASCII 字母以免误配用法行）。`OPT-TABLE-VERSION`
+1 → 2 清旧缓存。
+
+③ 子命令补全：`Shell.completions` 在 `!` / `!!` 第一参数位
+（含 `! --tty <cmd>` 的第二词）按表 `subcommands` 补全；表未命中按需探测一次
+并写回（会话 `%!sub-cache` 缓存，空结果也记）。选项位（`!!cmd sub --`）若
+`subcommands` 含 `help`，`probe-subcommand(:help-sub)` 先试 `help <sub>`，再
+`<sub> -h` / `<sub> --help`；任一次超时立即停止且不写超时空结果（成功但无选项
+才缓存空表）。`scan` 阶段二同样透传 `:help-sub`。
+
+④ 验收：新增 `t/151-bang-subcommand-complete.t`（31 条）：UTF-8 0x85 不拆行、
+中文分组帮助提取、`.cmd/.sh` 包装 `!cmd -` 不崩、`help <sub>` 选项、非零退出
+容错、`!!cmd ` / `!!cmd pub` / `!!cmd sub --` / `! --tty cmd ` 补全。真实
+Windows `raku-pm` 实测：`!!raku-pm ` 54 个子命令（约 1.4s 首次）、
+`!!raku-pm publish --` 8 个选项；回归 `t/123` / `t/10` / `t/34` / `t/135` /
+`t/51` 全绿。

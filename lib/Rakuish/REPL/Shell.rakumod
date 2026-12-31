@@ -45,6 +45,9 @@ has %!bookmarks;
 # 1.32.0：`!外部命令 -<Tab>` 的选项探测缓存（命令名 => 提取出的选项列表）。
 # 探测要起子进程，同一命令同一会话只探测一次；空结果也缓存，避免反复 spawn。
 has %!opt-cache;
+# 1.58.1：`!!cmd <Tab>` 的子命令会话缓存（命令名 => 子命令列表）。
+# 与 %!opt-cache 同理：即使 RAKUISH_OPT_CACHE=off 也保证每会话只探测一次。
+has %!sub-cache;
 
 # 0.77.0 / ADR-0015 §2：命令名的**单一数据源**。
 #
@@ -2220,6 +2223,50 @@ method completions(Str $line, Int $pos --> List) {
             .map({ $keep ~ $before ~ $_ ~ ' ' }).List;
     }
 
+    # 1.58.1 / ADR-0102 补记：`!!cmd <Tab>` / `!cmd <Tab>` 在第一参数位补
+    # 子命令（raku-pm publish / git stash …）。内置命令仍走各自路径补全；
+    # 表未命中时按需探测一次（会话内 %!sub-cache 缓存，空结果也记）。
+    # `! --tty raku-pm <Tab>` 同样按真正的程序名（第二词）查表。
+    if $bang.chars && !$close.chars && !$frag.starts-with('-') {
+        my Str $sub-cmd = $cmd;
+        my Int $arg-pos = $seen;
+        if $meta-word {
+            my @mw = $before.trim.split(/\s+/);
+            $sub-cmd = @mw.elems > 1 ?? @mw[1].Str !! '';
+            $arg-pos = $seen - 1;
+        }
+        if $sub-cmd.chars && $arg-pos <= 1 && !(OPTIONS{$sub-cmd}:exists) {
+            my @subs;
+            if %!sub-cache{$sub-cmd}:exists {
+                @subs = %!sub-cache{$sub-cmd}.List;
+            }
+            else {
+                my %t = Rakuish::REPL::OptTable::lookup($sub-cmd);
+                @subs = (%t<subcommands> // ()).List;
+                if !@subs.elems {
+                    my $r = Rakuish::REPL::OptTable::resolve-executable($sub-cmd);
+                    if $r.defined {
+                        my %e = Rakuish::REPL::OptTable::probe-command(
+                            $sub-cmd, :budget(1.5e0));
+                        if %e.elems {
+                            %e<probed-at> = now.Int;
+                            Rakuish::REPL::OptTable::update($sub-cmd, %e, :resolved($r));
+                            Rakuish::REPL::OptTable::save;
+                            @subs = (%e<subcommands> // ()).List;
+                        }
+                    }
+                }
+                %!sub-cache{$sub-cmd} = @subs.List;
+            }
+            if @subs.elems {
+                my @hit = $frag.chars
+                    ?? Rakuish::REPL::Complete::fuzzy-words($frag, @subs).List
+                    !! @subs.List;
+                return @hit.map({ $keep ~ $before ~ $_ ~ ' ' }).List if @hit.elems;
+            }
+        }
+    }
+
     # 0.75.0 / ADR-0012 §2：`-` / `--` 前缀补该命令的选项，别拿去当文件名找。
     # 返回「完整替换行」，与路径补全的约定一致。
     # 1.32.0：内置命令走静态 OPTIONS 表；`!` 模式里 PATH 的外部程序（git /
@@ -2245,25 +2292,49 @@ method completions(Str $line, Int $pos --> List) {
         }
         elsif $bang.chars {
             # 1.32.0：表驱动 —— 子命令选项（git stash -）→ 命令选项 → on-demand
+            # 1.58.1：raku-pm 这类工具顶层没有选项、子命令选项在 `help <sub>`，
+            # 而且顶层与子命令探测都要 1s 级启动时间；按需探测路径单独放宽
+            # 到 1.5s，并把 `help` 子命令线索传给 probe-subcommand。
             my %t = Rakuish::REPL::OptTable::lookup($target);
-            if %t.elems && $sub.chars && (%t<opts-of>:exists) && (%t<opts-of>{$sub}:exists) {
-                @opts = %t<opts-of>{$sub}.List;
-            }
-            elsif %t.elems && $sub.chars {
-                # 表里有该命令、用户在子命令位（git stash -）→ on-demand 探测并写回。
-                # 不查子命令名单：git --help 只列「常用命令」，stash 不在里面；
-                # 探测本身自验证（git stash -h 出 usage；假子命令快速失败无输出）。
-                # 空结果也写回（下次 Tab 不再重复探测）。
-                my $r = Rakuish::REPL::OptTable::resolve-executable($target);
-                if $r.defined {
-                    my ($t2, $timed) = Rakuish::REPL::OptTable::probe-subcommand(
-                        $r, $sub, :budget(0.7e0));
-                    @opts = Rakuish::REPL::OptTable::extract-opts($t2) unless $timed;
-                    %t<opts-of>{$sub} = @opts;
-                    Rakuish::REPL::OptTable::update($target, %t);
-                    Rakuish::REPL::OptTable::save;
+            if $sub.chars {
+                if !%t.elems && !(%!sub-cache{$target}:exists) {
+                    my $r0 = Rakuish::REPL::OptTable::resolve-executable($target);
+                    if $r0.defined {
+                        my %e = Rakuish::REPL::OptTable::probe-command(
+                            $target, :budget(1.5e0));
+                        %!sub-cache{$target} = (%e<subcommands> // ()).List;
+                        if %e.elems {
+                            %e<probed-at> = now.Int;
+                            Rakuish::REPL::OptTable::update($target, %e, :resolved($r0));
+                            Rakuish::REPL::OptTable::save;
+                            %t = %e;
+                        }
+                    }
                 }
-                @opts = self!probe-options($target) unless @opts.elems;
+                if %t.elems && (%t<opts-of>:exists) && (%t<opts-of>{$sub}:exists) {
+                    @opts = %t<opts-of>{$sub}.List;
+                }
+                elsif %t.elems {
+                    # 表里有该命令、用户在子命令位（git stash -）→ on-demand
+                    # 探测并写回；超时不写空结果，成功但无选项才缓存空表。
+                    my $r = Rakuish::REPL::OptTable::resolve-executable($target);
+                    if $r.defined {
+                        my Bool $help-sub = so (%t<subcommands> // ()).List.grep(* eq 'help');
+                        my ($t2, $timed) = Rakuish::REPL::OptTable::probe-subcommand(
+                            $r, $sub, :budget(1.5e0), :$help-sub);
+                        @opts = Rakuish::REPL::OptTable::extract-opts($t2) unless $timed;
+                        unless $timed {
+                            %t<opts-of> = %() unless %t<opts-of>:exists;
+                            %t<opts-of>{$sub} = @opts;
+                            Rakuish::REPL::OptTable::update($target, %t, :resolved($r));
+                            Rakuish::REPL::OptTable::save;
+                        }
+                    }
+                    @opts = self!probe-options($target) unless @opts.elems;
+                }
+                else {
+                    @opts = self!probe-options($target);
+                }
             }
             else {
                 @opts = self!probe-options($target);
@@ -2283,92 +2354,34 @@ method completions(Str $line, Int $pos --> List) {
 
 # 1.32.0：PATH 外部命令的 `-` 选项。
 # 三级：会话缓存（%!opt-cache）→ 持久参数结构表（OptTable，指纹新鲜零 spawn）
-# → on-demand 探测（!probe-live）并把结果写回表（下次启动直接读）。
+# → on-demand 探测并写回表（下次启动直接读）。
+# 1.58.1 / ADR-0102 补记：on-demand 不再用 Proc::Async 直接 spawn 裸命令名
+# （Windows `.bat` 包装如 raku-pm 会异步裸抛把引擎带走），统一走 OptTable
+# 的 `run` 线程 + try 探测；`resolve-executable` 先定位到真实 `.bat` 路径。
 method !probe-options(Str $cmd --> List) {
     # 注意：哈希值读出来是 item（Scalar 包着 Array），直接赋给 @ 会变成
     # 单元素嵌套（[ [ ... ] ]），必须 .flat 展开。
     return %!opt-cache{$cmd}.flat.List if %!opt-cache{$cmd}:exists;
     my @opts;
     my %t = Rakuish::REPL::OptTable::lookup($cmd);
-    if %t.elems {
-        @opts = (%t<options> // ()).List;
-    }
-    else {
-        @opts = self!probe-live($cmd);
-        if @opts.elems {
-            Rakuish::REPL::OptTable::update($cmd, %( options => @opts ));
-            Rakuish::REPL::OptTable::save;
-        }
-    }
-    %!opt-cache{$cmd} = @opts;
-    @opts;
-}
-
-# 1.32.0：on-demand 探测（表未命中时的兜底）—— --help → -h → /? 级联。
-method !probe-live(Str $cmd --> List) {
-    my @opts;
-    # 先确认命令真能执行再 spawn —— Proc::Async 的 spawn 失败是异步裸抛
-    # （Rakudo 2026.11），对不存在的命令直接试会让 REPL 崩掉。
-    if self!executable($cmd) {
-        for <--help -h /?> -> $flag {
-            my Str $text = self!help-text($cmd, $flag);
-            if $text.chars {
-                @opts = self!extract-opts($text);
-                last;
+    if !%t.elems {
+        my $r = Rakuish::REPL::OptTable::resolve-executable($cmd);
+        if $r.defined {
+            # 1.5s 而非后台扫描的 0.7s：raku-pm 这类 Raku 脚本包装冷启动
+            # 约 1s，0.7s 会把首次 Tab 误判成挂起。
+            my %e = Rakuish::REPL::OptTable::probe-command($cmd, :budget(1.5e0));
+            if %e.elems {
+                %e<probed-at> = now.Int;
+                Rakuish::REPL::OptTable::update($cmd, %e, :resolved($r));
+                Rakuish::REPL::OptTable::save;
+                %t = %e;
+                %!sub-cache{$cmd} = (%e<subcommands> // ()).List;
             }
         }
     }
+    @opts = (%t<options> // ()).List if %t.elems;
+    %!opt-cache{$cmd} = @opts;
     @opts;
-}
-
-# 1.32.0：跑一个「帮助 flag」并限时返回输出文本。
-# 探测发生在 Tab 补全里，不能把 REPL 挂住：限时 1s，超时杀掉子进程。
-method !help-text(Str $cmd, Str $flag --> Str) {
-    my Str $text = '';
-    # :enc('latin1')：中文 Windows 上 java/pip 等帮助是 GBK，UTF-8 解码会抛异常（与
-    # OptTable.probe-args 同口径）；选项 token 都是 ASCII，latin1 无损。
-    my $pa = Proc::Async.new($cmd, $flag, :out, :err, :merge, :enc('latin1'));
-    $pa.stdout.tap(-> $d { $text ~= $d });
-    my $done = try { $pa.start } // Nil;
-    return '' unless $done.defined;
-    try { await Promise.anyof($done, Promise.in(1.0)) }
-    $pa.kill unless $done.status == Kept;
-    $text;
-}
-
-# 1.32.0：从帮助文本里提取选项 token：`--long` / `-x`。
-# `-x` 前不能是词字符，避免把 `file-foo` 的 `-f`、`--dry-run` 里的 `-r` 当候选；
-# `--help` 本身不收录（补全时统一补上）。
-method !extract-opts(Str $text --> List) {
-    my @found = $text.comb(
-        / '--' <[a..zA..Z]> <[a..zA..Z0..9-]>*
-        | <!after <[a..zA..Z0..9-]>> '-' <[a..zA..Z]> /
-    );
-    @found.map(*.Str).grep({ $_ ne '--help' }).sort.unique.List;
-}
-
-# 1.32.0：命令可执行性预检 —— 路径形态看文件存在，裸名在 PATH 里找
-# （Windows 加 .exe/.cmd/.bat/.com 后缀）。探测前必须过这道闸，
-# 否则对不存在命令 spawn 会异步裸抛炸掉 REPL。
-method !executable(Str $cmd --> Bool) {
-    if $cmd.contains('/') || $cmd.contains('\\') {
-        return $cmd.IO.e;
-    }
-    my Bool $win = $*DISTRO.is-win;
-    my @exts = $win ?? < .exe .cmd .bat .com > !! ();
-    # Windows 的环境变量名是 `Path`（大写 P），`%*ENV<PATH>` 取不到；
-    # 两个都试，Linux 侧自然落到 `PATH`。
-    my Str $path-env = (%*ENV<Path> // %*ENV<PATH> // '').Str;
-    for $path-env.split($win ?? ';' !! ':') -> $d {
-        next unless $d.chars;
-        my $base = $d.IO.add($cmd);
-        # 注意不能 .add($e)：那是按路径段拼（`git\.exe`），要拼后缀得连字符串。
-        return True if $base.e;
-        for @exts -> $e {
-            return True if ($base.Str ~ $e).IO.e;
-        }
-    }
-    False;
 }
 
 # 1.0.2：把 `!` 行光标前的部分按 shell 分隔符切段。

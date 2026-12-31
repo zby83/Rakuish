@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**1.58.0**（API v3）
+适用版本：**1.58.1**（API v3）
 
 本文是使用手册；按场景查具体写法见 [`COOKBOOK.md`](COOKBOOK.md)（每个配方都是
 「场景 → 代码 → 关键点 / 坑」），规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
@@ -365,6 +365,12 @@ TTY 下使用 `Terminal::LineEditor`：
 - 0.105.0 起首词本身也补：`! git<Tab>` 会给 PATH 里的外部程序（Windows 下
   去掉 `.exe` 后缀）；`! --tty <Tab>` / `!!<Tab>` 的第二词同样补程序名。第一次会后台
   预热 PATH 扫描，之后按 Tab 即时
+- 1.58.1 起 `!` / `!!` 的第一参数位按参数结构表补子命令：`!!raku-pm <Tab>`
+  列出 `publish` / `install` / `help` …，`! --tty raku-pm <Tab>` 同口径；
+  `!!raku-pm publish --<Tab>` 补该子命令的选项（支持 `help <子命令>` 的工具
+  优先走它，其次 `-h` / `--help`）。表未命中时按需探测一次并写回缓存，会话内
+  不重复探测；Windows 的 `.bat`/`.cmd` 包装走 `Sys::Proc` 同款解析，补全探测
+  不会把引擎带走
 - 0.98.0 起新登记的 Raku API 名字（`bg-exec` / `bg-jobs` / `fg` / `bg` /
   `open-db` / `tty-exec` / `pty-exec` / `peach` / `recent`）也进 Tab 补全与
   `help` 索引——此前它们只在 DSL 里导出，`help` 查不到、Tab 补不出

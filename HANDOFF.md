@@ -1,6 +1,6 @@
 # Rakuish 交接文档
 
-- **版本**：`1.58.0`（API v3）
+- **版本**：`1.58.1`（API v3）
 - **日期**：2026-12-22
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → ~~ADR-0002（Agent 服务，**已撤销**）~~ → [`docs/ADR-0019-local-full-privilege-shell.md`](docs/ADR-0019-local-full-privilege-shell.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
@@ -154,6 +154,18 @@
 > 第二条 37–59ms；立刻输入时首格 331–427ms（引擎就绪/符号缓存首次收集，预热
 > 尚未启动）；冷 precomp 停 4s 后首条 `!` 133.7ms（主线程不可中断 require；
 > 冷编译进行中输入仍等当前片）；`t/59` 7/7。
+>
+> **1.58.1（ADR-0102 补记）`!` / `!!` 子命令补全与 Windows 包装探测修复**：
+> ① 旧 `Shell.!probe-options → !probe-live` 用 `Proc::Async.new` 裸 spawn
+> `raku-pm`（Windows 只有 `.bat` 包装）会在补全时异步裸抛带走引擎；现统一走
+> `OptTable::resolve-executable` + `probe-args`（`run` 线程 + `try`），并删除
+> Shell 内旧的裸 spawn 方法；② `probe-args` 容忍非零退出（`in.close` 包 `try`），
+> 并把 latin1 高位字节压成 `¤`，修 U+0085（NEL）拆碎中文帮助；③
+> `extract-subcommands` 增加本地化分组帮助兜底（收紧分组头，不误配用法行），
+> `OPT-TABLE-VERSION` 1→2；④ `!!cmd <Tab>` / `! --tty cmd <Tab>` 补子命令，
+> `!!cmd sub --<Tab>` 对带 `help` 的命令优先 `help <sub>` 探测选项；超时不写
+> 空缓存；⑤ 新增 `t/151`（31 条）；真实 Windows `raku-pm`：54 子命令、
+> `publish --` 8 选项；`t/10` / `t/34` / `t/123` / `t/135` / `t/51` 全绿。
 
 ---
 
@@ -181,7 +193,7 @@ raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # Linux / WSL 全套（首选入口）
 bash tools/ci.sh             # 平台无关 CI 入口 → tmp/ci-report.txt
 zef install . --force-install
-rakuish --version            # 1.58.0
+rakuish --version            # 1.58.1
 git tag --list 'v*'          # v0.80.0 … v0.163.0 / v1.3.0 / … / v1.22.0 / v1.23.0 / v1.23.1 / v1.23.2 / v1.23.3 / v1.23.4 / v1.23.5 / v1.24.0 / v1.24.1 / v1.24.2 / v1.24.3 / v1.24.4 / v1.24.5 / v1.24.6 / v1.24.7 / v1.24.8 / v1.24.9 / v1.24.10 / v1.25.0 / v1.25.1 / v1.25.2 / v1.25.3 / v1.25.4 / v1.25.5 / v1.25.6 / v1.25.7 / v1.25.8 / v1.25.9 / v1.25.10 / v1.25.11 / v1.25.12 / v1.26.0 / … / v1.31.0 / v1.31.1 / v1.31.2 / v1.31.3 / v1.35.1 / v1.37.1 / v1.38.1 / v1.38.2 / v1.47.1 / v1.49.0 / v1.49.1 / v1.49.2
 ```
 
