@@ -11,8 +11,10 @@ use nqp;
 # 仓库每次进程的全文 id 哈希（~300ms，RT#129776）。
 #
 # 重建只清 dist/ short/ sources/，**保留 precomp/**：源码改动后只有内容 checksum
-# 变了的模块会被 Rakudo 重新预编译。manifest.txt 记录所有 .rakumod 与目录的
+# 变了的模块会被 Rakudo 重新预编译。manifest.txt 记录平台、所有 .rakumod 与目录的
 # size/mtime 以及 META6.json 的 sha1，供 bin/rakuish 做 ~7ms 快速校验。
+# 1.58.0：manifest 带平台标记（windows / linux / macos…）——同一检出在 Windows
+# 与 WSL/Linux 间共用时，另一平台的绝对路径不能让启动直接抛 stat 异常。
 
 my $root = (@*ARGS[0] // $*CWD.Str).IO;
 my $lib  = $root.add('lib');
@@ -85,7 +87,8 @@ for @dirs.sort -> $d {
     $m ~= 'D ' ~ $d ~ ' ' ~ nqp::stat($d, nqp::const::STAT_MODIFYTIME) ~ "\n";
 }
 my Str $meta-digest = nqp::sha1($meta-f.slurp);
-$site.add('manifest.txt').spurt("META $meta-digest\n$m");
+my Str $plat = $*DISTRO.is-win ?? 'windows' !! $*DISTRO.name;
+$site.add('manifest.txt').spurt("PLAT $plat\nMETA $meta-digest\n$m");
 
 my $count = %provides.elems;
 note "rakuish devsite: built $count modules (dist $dist-id)";

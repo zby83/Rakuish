@@ -107,6 +107,10 @@ class Client is export {
     # 1.52.0 / ADR-0106：前台 eval 正在等待/执行时置位，后台 complete /
     # error-marks 看到就直接让路（返回空），不与用户回车抢 io-lock。
     has Bool $!eval-pending = False;
+    # 1.58.0 / ADR-0112：前台请求代际。后台 complete / error-marks 在等
+    # io-lock 时如果前台（尤其 eval）启动，拿锁后必须重查代际并丢弃这次
+    # 过时请求 —— 否则旧补全会排到 eval 结束后再发，卡住下一次 Tab/Enter。
+    has Int $!fg-gen = 0;
     has Bool $.signal-armed is rw = False;
     # 0.99.0 / tail -f：父侧长操作（job 帧的 tail-follow）期间 Ctrl-C 的
     # 归属是「停止跟随」，不是「杀引擎」。$!job-interactive 期间信号置
@@ -676,10 +680,30 @@ class Client is export {
         # 0.113.0：`alive` 现在会因为进程退出而真的翻假（空闲期崩溃由看门狗
         # 先发现），所以文案要覆盖两种情形：还没起过 / 起过但已经死了。
         X::Rakuish::Eval::Dead.new(detail => '引擎未启动或已退出').throw unless $!alive;
+        # 1.58.0 / ADR-0112：前台请求抢占后台请求的代际（见 $!fg-gen）。
+        ++$!fg-gen;
         # 1.50.0 / P1-4：收发临界区持 io-lock（见属性注释）。锁只包临界区，
         # 不包「等引擎响应」之外的工作；tty/pipe/job 中间帧的 resume 也走
         # !send / !receive，仍在锁内 —— 协议串行不被打破。
         $!io-lock.protect: { self!request-locked(%req) }
+    }
+
+    # 1.58.0 / ADR-0112：后台请求（LiveComplete / LiveMarks）。等锁时前台
+    # 请求可能已经抢占；拿锁后重查代际与 eval-pending，过时就直接丢弃。
+    # 注意：这里只对「前台 eval 在飞」让路，不因另一个后台请求正在收发而
+    # 丢弃 —— LiveComplete 的 complete 与 LiveMarks 的 error-marks 会同时
+    # 被防抖触发，互相看到 in-request 就双双返回空，会表现为灰字建议时有时无。
+    method !request-bg(%req --> Hash) {
+        X::Rakuish::Eval::Dead.new(detail => '引擎未启动或已退出').throw unless $!alive;
+        return %() if $!eval-pending;
+        my Int $gen = $!fg-gen;
+        my %out;
+        $!io-lock.protect: {
+            if !$!eval-pending && !$!in-request && $!fg-gen == $gen {
+                %out = self!request-locked(%req);
+            }
+        }
+        %out;
     }
 
     method !request-locked(%req --> Hash) {
@@ -979,14 +1003,18 @@ class Client is export {
         %h;
     }
 
-    method complete(Str $line, Int $pos --> List) {
-        # 1.50.8 / nushell 架构：eval 优先。后台 complete 线程看到 eval 在飞
+    method complete(Str $line, Int $pos, :@history-hint --> List) {
+        # 1.50.8 / nushell 架构：eval 优先。后台 complete 线程看到前台 eval 在飞
         # 就直接返回空候选 —— 不抢 $!io-lock、不阻塞输入线程。eval 完成后下
         # 一次防抖自然会补上正确的候选。
-        # 这是「输入线程零 RPC」的关键：complete 走独立后台线程，但不能让它
-        # 在 eval 飞期间拿锁导致用户回车卡在锁外。
-        return ().List if $!in-request || $!eval-pending;
-        my %h = self.request(%( cmd => 'complete', line => $line, pos => $pos ));
+        # 1.58.0：只让路给 eval；若另一个后台请求（如异步 error-marks）正在
+        # 收发，继续排队拿锁即可，不能返回空候选（否则 live 灰字时有时无）。
+        return ().List if $!eval-pending;
+        my %req = %( cmd => 'complete', line => $line, pos => $pos );
+        # 1.58.0：最近历史（旧→新，最多几十条）随请求给引擎，用于在 200
+        # 条截断前把用户用过的命令排到前面；历史没变时父侧缓存不重复扫。
+        %req<history-hint> = @history-hint.List if @history-hint.elems;
+        my %h = self!request-bg(%req);
         (%h<items> // []).List;
     }
 
@@ -998,10 +1026,11 @@ class Client is export {
     }
 
     method error-marks(Str $line --> List) {
-        # 1.52.0 / ADR-0106：后台异步 marks 让路给 eval；complete 在飞时
-        # 可以排队等它结束（阻塞的是后台线程，不是输入线程）。
+        # 1.52.0 / ADR-0106：后台异步 marks 让路给 eval。1.58.0：
+        # complete/error-marks 都走 !request-bg，拿锁后重查代际，过时丢弃；
+        # 只在前台 eval 在飞时直接返回空，不与另一个后台请求互斥丢结果。
         return ().List if $!eval-pending;
-        my %h = self.request(%( cmd => 'error-marks', line => $line ));
+        my %h = self!request-bg(%( cmd => 'error-marks', line => $line ));
         (%h<items> // []).List;
     }
 

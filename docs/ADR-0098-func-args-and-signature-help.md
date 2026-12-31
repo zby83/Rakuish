@@ -58,8 +58,8 @@ TTY 下 `Tab`（`smart-complete`）本来就要经 `Eval::Proxy.completions` 向
 - CORE / `use` 的签名来自 `__rakuish-sig`：只取第一个非 `proto` 空壳 candidate 的 `.signature.gist`
   （折叠空白、上限 120 字符）。多重重载函数（如 `map` 有多组候选签名）只展示第一个具体 candidate，
   不尝试穷举重载集合并集。
-- CORE 参数补全依赖 `%!sym-core-sig` 已由安全点填充。引擎服务端在 ready 帧发出后的主线程预热
-  （`prewarm-completion` → `warm-symbol-cache`）与父进程启动/每格后的 `symbols` 快照收集都会填它；
+- CORE 参数补全依赖 `%!sym-core-sig` 已由安全点填充。引擎服务端在主线程预热
+  （`prewarm-completion` → `warm-symbol-cache`；1.58.0 起为 ready 后分片异步预热，见 ADR-0112）与父进程启动/每格后的 `symbols` 快照收集都会填它；
   因此在交互会话开始后极短时间内即可用。在 `:minimal(True)` 单测实例里若尚未预热/取过快照，
   CORE 参数位返回空（会话 `sub` 与 `use` 签名不受影响）；`RAKUISH_NO_COMPLETE_PREWARM=1` 只关掉
   ready 后的主动预热，首个 `symbols` 快照收集后 CORE 签名同样就位。

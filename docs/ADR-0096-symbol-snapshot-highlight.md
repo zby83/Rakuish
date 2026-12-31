@@ -101,7 +101,7 @@ bpython 跟手的本质不是「背后有个语言服务器」，而是**候选�
   `!collect-use-syms`（无新 `use` 时立即返回）并计算指纹（`name:kind:sig` 排序拼接）：
   指纹变了才 `$!sym-gen++`，没变原样返回旧 `gen`。
 - **预热**：`Eval::Server.prewarm-completion` 里 `try { $session.warm-symbol-cache() }`，
-  引擎 ready 后在主线程提前把 CORE 签名摘要内省完。
+  引擎主线程提前把 CORE 签名摘要内省完（1.58.0 起为 ready 后分片异步预热，见 ADR-0112）。
 
 ### 2.3 P1 协议与父侧：增量 `symbols` 帧与本地着色（V-440、V-441）
 

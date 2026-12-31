@@ -1,6 +1,6 @@
 # Rakuish 规格（Raku 原生命令与脚本环境，API v3）
 
-> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.57.1）。
+> **本文件是唯一真值**（0.34.0 / Phase 5b 起，当前 1.58.0）。
 > v2 的双语言 REPL（`!` bash 子集 + `%magic` + 独立 shell 引擎）已于 0.34.0 整体删除，
 > 仓库里**只有这一套语义**：没有兼容入口、没有 `--v2` 开关。默认仍无 daemon；
 > 1.37.0 的显式 `backend` 常驻模式（`--backend` / `RAKUISH_BACKEND=1` / `rakuish backend serve`）
@@ -5949,13 +5949,22 @@ DSL 调用括号里接管：空段/空白段给下一个位置参数占位（第
 6 s）。并发 8 → 2、每会话探测预算 1200 → 300（表跨会话续铺，指纹新鲜即跳过）。
 显式调用 `scan`（测试/`opt-table` 命令）默认 `:yield False`，行为不变。
 
-**V-435（引擎侧编译预热）**：`Eval::Server` 在 ready 帧发出后跑
-`prewarm-completion()`：各调一次 `completions` / `error-marks` 与
-`path-executables-cached()`，把 Complete / SqlComplete / DslComplete（→Doc）/
-Methods / OptTable / Highlight 的 require 与 PATH 表加载全部挪出按键路径
-（必须引擎主线程——`require` 与 EVAL 抢编译锁，见 Duckula 预热教训）。
-`RAKUISH_NO_COMPLETE_PREWARM=1` 关闭。冷 `.precomp` 下「第一次 Tab」从实测
-~12 s 假死变为无感。
+**V-435（引擎侧编译预热）**：`Eval::Server` 在 ready 帧**之后**跑预热
+（1.58.0 / ADR-0112 改为**分片异步调度**，保留 ready 先发与 CLI 乐观
+prompt）：预热拆成独立小片（补全子图逐模块 require、首次 native `list-dir`、
+`completions('s')` / `completions('$x.')` / `error-marks` /
+`warm-symbol-cache` / `path-executables-cached`，以及重模块 Data / Search /
+Search::Builtin / Chart / Highlight / PosixSpawn / Terminal::API / Sys::Proc
+各一片），由引擎主线程在协议空闲时推进（必须主线程——`require` 与 EVAL
+抢编译锁，见 Duckula 预热教训）。协议输入由独立读线程投入 Channel，主循环
+每片之前先 poll，请求优先；轻/中/重片空闲门槛 0.20/0.40/0.80s，每次请求
+前后重置活动窗口，全部完成后回到纯阻塞 receive。`prewarm-heavy` 含
+`require Rakuish::Sys::Proc`；`RAKUISH_NO_COMPLETE_PREWARM=1` /
+`RAKUISH_NO_HEAVY_PREWARM=1` 分别关闭两组。冷 `.precomp` 下「第一次 Tab」
+从实测 ~12 s 假死、首次 `!` 现场编译 ~3.9s 降为分片预热；WSL 真 PTY 实测
+warm 提示符 0.81–1.14s（冷 precomp 0.87–0.92s，不为预热多等）；预热完成后
+首条 `!` 143.6–147.3ms、首格 `say` 153.6ms；停 4s 后冷 precomp 首条 `!`
+133.7ms；单片 require 不可中断，冷编译进行中输入仍等当前片（与懒加载同量级）。
 
 **V-436（补全目录短缓存）**：路径候选列目录走 Shell 内部 1.5 s TTL 短缓存
 （key = cwd + 目录 + 含隐藏标志）；任何 Shell 命令执行（`handle` 入口）整表
@@ -6082,7 +6091,7 @@ V-280 / V-286 对已分隔未知命令的判定不变。验收 `t/137-use-and-pr
 ④ 引擎侧 `Session.!sub-sig-for(Str $name --> Str)` **只读内存**并按遮蔽顺序取值：`@.decls.reverse`
 最后一个 `sub:` 匹配名的 `!decl-sub-sig($d<src>)`（词法截取、零 EVAL）→ 非空 `%!use-sym-sig{$name}` →
 已存在的 `%!sym-core-sig{$name}` → `''`；**不得**在补全调用中触发 `!collect-core-syms` / EVAL / 内省，
-`symbol-generation` 保持不变（CORE 签名由引擎 ready 后的 `warm-symbol-cache` 或安全点 `symbol-snapshot`
+`symbol-generation` 保持不变（CORE 签名由引擎 ready 后的分片异步 `warm-symbol-cache` 或安全点 `symbol-snapshot`
 收集填充）。`Session::Completion.completions` 把 `arg-completions` 放在 `DslComplete` **之后**（DSL 目录
 函数与其枚举/目录候选继续优先），放在 SQL、字符串路径、会话名字 / Shell 合并之前。验收 `t/138-arg-complete-and-sig-help.t`。
 

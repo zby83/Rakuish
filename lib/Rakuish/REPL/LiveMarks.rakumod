@@ -2,8 +2,8 @@
 #
 # 目标：输入线程不再同步调用 `error-marks` RPC。复用 LiveComplete 同款
 # 「后台线程 + 防抖 + 新鲜度校验」模型：
-#   · 后台线程每 50 ms 轮询当前输入行与续行源码；
-#   · 内容变化后等防抖窗口（默认 120 ms），在后台线程同步调 provider
+#   · 后台线程每 25 ms 轮询当前输入行与续行源码；
+#   · 内容变化后等防抖窗口（默认 100 ms），在后台线程同步调 provider
 #     （引擎 RPC，阻塞的是后台线程，不是输入线程）；
 #   · 结果只在当前 (line, cont) 仍匹配时才由 cached() 返回，陈旧自动丢弃。
 # 1.55.1（修订 ADR-0106）：算出**非空**标红后主动触发一次输入行重绘（可选回调）。
@@ -20,7 +20,7 @@ has $!provider;          # (Str $line, Str $cont --> List)
 has $!is-enabled;        # --> Bool
 has $!get-line;          # --> Str
 has $!get-cont;          # --> Str
-has Int $!debounce-ms = 120;
+has Int $!debounce-ms = 100;
 has Bool $!stop = False;
 has Str  $!seen-line = '';
 has Str  $!seen-cont = '';
@@ -32,7 +32,7 @@ has @!marks;
 has $!repaint;          # (Str $line --> Nil) 后台线程补画一帧（可为 Nil）
 
 submethod BUILD(:&provider!, :&is-enabled, :&get-line, :&get-cont,
-                :&repaint, :$debounce-ms = 120) {
+                :&repaint, :$debounce-ms = 100) {
     $!provider    = &provider;
     $!is-enabled  = &is-enabled // -> { True };
     $!get-line    = &get-line   // -> { '' };
@@ -45,7 +45,7 @@ method start(--> Nil) {
     Thread.start({
         loop {
             last if $!stop;
-            sleep 0.05;
+            sleep 0.025;
             try { self!tick };
         }
     });

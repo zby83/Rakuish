@@ -1,6 +1,6 @@
 # Rakuish 交接文档
 
-- **版本**：`1.57.1`（API v3）
+- **版本**：`1.58.0`（API v3）
 - **日期**：2026-12-22
 - **面向**：接手开发者 / 下一个 AI
 - **先读**：[`docs/MANUAL.md`](docs/MANUAL.md) → 本文 → [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) → [`SPEC.md`](SPEC.md) → [`docs/ADR-0001-raku-native.md`](docs/ADR-0001-raku-native.md) → ~~ADR-0002（Agent 服务，**已撤销**）~~ → [`docs/ADR-0019-local-full-privilege-shell.md`](docs/ADR-0019-local-full-privilege-shell.md) → [`docs/ADR-0003-repl-experience.md`](docs/ADR-0003-repl-experience.md) → [`docs/ADR-0004-cursor-worker.md`](docs/ADR-0004-cursor-worker.md) → [`docs/ADR-0005-data-workbench.md`](docs/ADR-0005-data-workbench.md) → [`docs/ADR-0006-data-profile.md`](docs/ADR-0006-data-profile.md) → [`docs/ADR-0007-tty-passthrough.md`](docs/ADR-0007-tty-passthrough.md)
@@ -129,6 +129,31 @@
 > + 全模式 200s 墙钟预算（各段 `BOOT = 180` 相加会吃穿 raku-pm 单文件 300s 看门狗）
 > + 超时诊断 `超时(waited=…ms, 上限=…s) tail=…`；新增 2 条自检，`t/133-driver-pty.t` 2 条钉子
 > （合计 30 → 32）。契约文档 §3.2 第 5 条同步。
+>
+> **1.58.0（ADR-0112）补全与输入手感打磨**：① `Complete.suggest-suffix` 尾部倒扫 +
+> 原始串早判，2000 条历史建议扫描 6ms → <0.5ms/次；② `Keymap::live-complete-refresh`
+> （渲染锁 + stale 复核 + 菜单/提示/符号态守卫）让 `LiveComplete` 算完当轮立即重绘，
+> 历史已有灰字时不冗余重画；③ `Session::Completion` 在完整候选集算完公共前缀后
+> 保序封顶 200；④ 裸标识符保留来源优先级（`s`→`say`、`p`→`print`），主线程最近 64 条
+> 历史经 `:history-hint` 在截断前优先排序；`! r` 不混入 Raku 内置名、`! ` 命令位只给 PATH；
+> ⑤ `Eval::Client` 前台代际 `$!fg-gen`，后台 complete/error-marks 只在 `eval-pending`
+> 时让路，彼此在 `io-lock` 上排队；⑥ **Keymap 同进程五层**：`Bindings` / `Modes` /
+> `Overlay` / `View` / `Services`（登记 `META6.json` provides），`Keymap` 只留 TTY /
+> LineEditor 适配，不拆进程、无按键 IPC；⑦ 历史 provider 只在主线程刷新快照，后台
+> `render-history`/`history-hint` 只读不可变快照（修 WSL 真 PTY 的 MoarVM panic）；
+> ⑧ 裸 Esc 35ms 合成 0x80、PATH native 扫描只判一次（`! ` 冷 ShiftTab ~1.1s→106ms）；
+> ⑨ `prewarm-heavy` 增加 `require Rakuish::Sys::Proc`（受 `RAKUISH_NO_HEAVY_PREWARM`
+> 控制），预热改为 **ready 之后的分片异步调度**（22 片：逐模块 require、首次
+> native `list-dir`、补全热路径、`Sys::Proc` 依赖；协议读线程投递 Channel，
+> 主循环每片前先 poll，请求优先；轻/中/重片空闲门槛 0.20/0.40/0.80s，请求前后
+> 重置；全程仍在本线程，避开后台 require 的编译锁崩溃）；`CLI` **保留**原有的
+> ready 前乐观 prompt 与首格 `finalize-engine` 设计，不改启动契约。
+> 协议仍 v2；新增 `t/149`（30 条）+ `t/150`（136 条）；WSL 真 PTY 连续 10 条命令
+> 150 字逐键 p50 1.44ms / p95 7.61ms / max 9.35ms、0 丢字；warm 提示符
+> 0.81–1.14s（冷 precomp 0.87–0.92s）；预热完成后首条 `!` 143.6–147.3ms、
+> 第二条 37–59ms；立刻输入时首格 331–427ms（引擎就绪/符号缓存首次收集，预热
+> 尚未启动）；冷 precomp 停 4s 后首条 `!` 133.7ms（主线程不可中断 require；
+> 冷编译进行中输入仍等当前片）；`t/59` 7/7。
 
 ---
 
@@ -156,7 +181,7 @@ raku -Ilib t/01-sys-fs.t     # 单文件
 bash tools/run-all.sh        # Linux / WSL 全套（首选入口）
 bash tools/ci.sh             # 平台无关 CI 入口 → tmp/ci-report.txt
 zef install . --force-install
-rakuish --version            # 1.57.1
+rakuish --version            # 1.58.0
 git tag --list 'v*'          # v0.80.0 … v0.163.0 / v1.3.0 / … / v1.22.0 / v1.23.0 / v1.23.1 / v1.23.2 / v1.23.3 / v1.23.4 / v1.23.5 / v1.24.0 / v1.24.1 / v1.24.2 / v1.24.3 / v1.24.4 / v1.24.5 / v1.24.6 / v1.24.7 / v1.24.8 / v1.24.9 / v1.24.10 / v1.25.0 / v1.25.1 / v1.25.2 / v1.25.3 / v1.25.4 / v1.25.5 / v1.25.6 / v1.25.7 / v1.25.8 / v1.25.9 / v1.25.10 / v1.25.11 / v1.25.12 / v1.26.0 / … / v1.31.0 / v1.31.1 / v1.31.2 / v1.31.3 / v1.35.1 / v1.37.1 / v1.38.1 / v1.38.2 / v1.47.1 / v1.49.0 / v1.49.1 / v1.49.2
 ```
 

@@ -1879,15 +1879,19 @@ sub path-scan(Str $path-in --> List) {
     state $native-tried = False;
     state $native-ok = False;
     unless $native-tried {
-        try {
+        # 1.58.0 修复：`::('...').defined` 对类型对象恒假（和 Keymap 1.50.1
+        # input-class 同一个坑），旧写法导致 native 分支永远不执行，WSL 纯
+        # Raku ≥0.8s、Windows 冷扫 ≥10s。要求 require 本身成功，再用 try
+        # 包住调用（动态符号解析失败也降级）。
+        $native-ok = (try {
             require Rakuish::REPL::Shell::PathNative;
-            CATCH { default {} }
-        }
+            True;
+        }) // False;
         $native-tried = True;
     }
-    if $native-tried && ::('Rakuish::REPL::Shell::PathNative').defined {
-        my @native = Rakuish::REPL::Shell::PathNative::path-scan-native($path);
-        return @native.List if @native.defined;
+    if $native-ok {
+        my $native = try { Rakuish::REPL::Shell::PathNative::path-scan-native($path) };
+        return $native.List if $native.defined;
     }
 
     my Str $sep = $*DISTRO.is-win ?? ';' !! ':';
@@ -2128,11 +2132,31 @@ method completions(Str $line, Int $pos --> List) {
            || $word.starts-with('.') || $word.starts-with('~') {
             return self!path-candidates($keep, $close, $word, :word, :$close).List;
         }
-        my @words = COMMANDS.List;
-        # 0.103.0：`!` 的首词还包括 PATH 里的外部程序（Grep / 去重后交给
-        # fuzzy-words，零命中时的子序列回退同样生效）。
-        @words = (|@words, |path-executables()).unique if $keep.chars;
-        my @hits = Rakuish::REPL::Complete::fuzzy-words($word, @words).map({ $keep ~ $_ ~ ' ' });
+        # 0.103.0：`!` 的首词是外部程序，只补 PATH 可执行文件（不再混入
+        # Rakuish 内置命令 —— `! recall` / `! return` 这类候选不可执行，
+        # 也与 `! <Tab>` 空片段的 PATH-only 口径不一致）。
+        # 0.100.x 起 `fuzzy-words` 负责去重与零前缀子序列回退。
+        my @words = $keep.chars
+            ?? path-executables().List
+            !! COMMANDS.List;
+        my @raw-hits = Rakuish::REPL::Complete::fuzzy-words($word, @words);
+        # 1.58.0 / ADR-0112：前缀命中时 `fuzzy-words` 会按字母序返回，把
+        # COMMANDS 的声明顺序（cd/clear/ls/cat…）丢掉。只在「全部前缀命中」
+        # 时按源顺序重排；模糊回退（零前缀命中）保留 rank 排序。
+        my Str $wl = $word.lc;
+        if @raw-hits.elems > 1
+           && !@raw-hits.first({ !.lc.starts-with($wl) }).defined {
+            my Int %ord;
+            my Int $oi = 0;
+            for @words -> $w {
+                next if %ord{$w.lc}:exists;
+                %ord{$w.lc} = $oi++;
+            }
+            @raw-hits = @raw-hits.sort({
+                (%ord{$^a.lc} // 1_000_000) <=> (%ord{$^b.lc} // 1_000_000)
+            }).List;
+        }
+        my @hits = @raw-hits.map({ $keep ~ $_ ~ ' ' }).List;
         # 当前目录的文件名也进候选表（0.154.0 / V-358）：命令在前、
         # 文件在后，各限 50。只做「命令位零命中才回退」的话，`s<Tab>` 会被
         # `set`/`source`/`store` 吃掉，用户 cd 进项目再敲 `src/` 就永远出不来。

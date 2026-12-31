@@ -272,7 +272,7 @@ hook/rc 的输出（隔离配方下为空）。若设置 `RAKUISH_BACKEND`，not
 
 ## 3. PTY 启动 / 首格（交互式 `rakuish`）
 
-实现：`lib/Rakuish/CLI.rakumod`（交互主循环、乐观 prompt）、`lib/Rakuish/REPL/Chrome.rakumod`
+实现：`lib/Rakuish/CLI.rakumod`（交互主循环、乐观 prompt；1.58.0 起引擎侧预热改为 ready 后分片异步，不改变驱动契约）、`lib/Rakuish/REPL/Chrome.rakumod`
 （banner / prompt）、行编辑器。相关：`docs/ADR-0068-startup-budget.md`、`tools/tty-check.py`。
 
 只有需要**真终端**语义（行编辑、分页、`! --tty`）才走 PTY；纯求值请用 §1/§2。
@@ -313,6 +313,7 @@ raku -Ilib bin/rakuish        # cwd = 仓库根；PTY 必须开（Windows 用 Co
    可能是 `...  >` 或 `...  > `（两种都合法）。
 3. 乐观 prompt：提示符在引擎 ready 之前就可能出现（首格里才会 `finalize-engine`
    等引擎）。因此**出现提示符 ≠ 引擎已就绪**；发第一条输入是允许的，但**首格超时要放宽**。
+   1.58.0 起引擎的模块预热改为 ready 之后分片异步（请求优先），仍不改变本判据。
 4. 超时建议：提示符 30 s；首格判据（见 §3.3）≥ 25 s。实测 Windows 冷启动
    （含引擎子进程）首格 0.35 s–3.5 s，波动主要来自磁盘/并发；不用把 25 s 写死为等待时长，
    用「轮询直到模式出现或超时」。
@@ -531,7 +532,8 @@ raku -Ilib tools/session-driver.raku backend
 2. **PTY 输出必须剥 ANSI**（即使 `color off`）；剥完 prompt 可能是 `>` 结尾也可能是 `> ` 结尾。
 3. **PTY Ctrl-D 只发一次**（1.46.0 起产品侧已根治首次不退出，驱动不再二次补发）；
    用进程退出码判退出，不用提示符消失。
-4. **PTY 乐观 prompt**：提示符先于引擎就绪出现；首格超时给足 25 s。
+4. **PTY 乐观 prompt**：提示符先于引擎就绪出现；首格超时给足 25 s（1.58.0 起
+   引擎侧预热改为 ready 后分片异步，不再拖住 ready，但提示符仍先于 ready）。
 5. **notebook `shutdown` 后要关 stdin 进程才退**（读线程阻塞）；响应帧会先到。
 6. **notebook `prompt()` 不答会永久阻塞**；看到 `event:input_request` 必须回 `op:input_reply`。
 7. **MCP `eval` 的 text 没有 `Out[n] = ` 标签**；要格渲染用 `repl` 工具。

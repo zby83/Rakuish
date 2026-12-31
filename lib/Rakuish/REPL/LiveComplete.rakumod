@@ -2,12 +2,13 @@
 #
 # 目标（docs 方案 §3）：打字零同步阻塞 + 停顿后弹出多候选 popup。
 # 机制：
-#   · 一个后台线程每 50ms 轮询一次：
-#      1) 内容变化 → 记 dirty 时间戳，等防抖窗口（默认 120ms）过了才计算；
+#   · 一个后台线程每 25ms 轮询一次：
+#      1) 内容变化 → 记 dirty 时间戳，等防抖窗口（默认 100ms）过了才计算；
 #      2) 计算在**本线程**同步做（provider 是引擎 RPC，阻塞的是后台线程，
 #         不是输入线程；与 eval 的并发由 Eval::Client 的 io-lock 串行化）；
-#      3) 结果新鲜（行/光标没再变）且候选非空 → 调 &repaint 弹 popup
-#         （回调内部持渲染锁并做一次 stale 复核，见 Keymap::live-menu-show）。
+#      3) 计算完成且候选非空 → **当轮立即**调 &repaint 重画灰字建议
+#         （1.58.0：旧实现等下一个轮询 tick 才调，额外多 50ms；回调内部持
+#         渲染锁并做 stale 复核，见 Keymap::live-complete-refresh）。
 #   · 输入线程侧（Keymap）的灰字建议 / Tab 走 cached()（零同步计算）；
 #     未就绪返回 Nil，调用方按原同步路径兜底。
 #
@@ -27,7 +28,7 @@ has $!is-enabled;        # --> Bool                       当前开关（可每�
 has $!get-line;          # --> Str                        当前输入行（无编辑器时空串）
 has $!get-pos;           # --> Int                        当前光标
 has $!repaint;           # (Str $line, Int $pos, List $cands) 弹 popup 重绘（持渲染锁）
-has Int $!debounce-ms = 120;
+has Int $!debounce-ms = 100;
 has Bool $!stop = False;
 has Str  $!seen-line = '';        # 上一轮看到的内容（判断「变了没」）
 has Int  $!seen-pos  = -1;
@@ -39,7 +40,7 @@ has @!cands;
 has Bool $!shown = False;         # 这一条内容是否已经弹过（避免重复重绘）
 
 submethod BUILD(:&provider!, :&is-enabled, :&get-line, :&get-pos, :&repaint,
-                :$debounce-ms = 120) {
+                :$debounce-ms = 100) {
     $!provider    = &provider;
     # 注意：默认回调必须是**无参**闭包（`-> { ... }`）。`-> Bool { ... }`
     # 会声明一个 Bool 位置参数，调用方 `$!is-enabled()` 传 0 参直接炸。
@@ -54,7 +55,7 @@ method start(--> Nil) {
     Thread.start({
         loop {
             last if $!stop;
-            sleep 0.05;
+            sleep 0.025;
             try { self!tick };
         }
     });
@@ -94,10 +95,17 @@ method !tick(--> Nil) {
         $!computed-pos  = $pos;
         @!cands = self!compute($line, $pos);
         $!shown = False;
+        # 1.58.0：算完就立即重画，不等下一个轮询 tick（旧实现白等一轮 50ms，
+        # 灰字建议到手时用户往往已经开始敲下一个字符）。
+        if @!cands.elems {
+            $!shown = True;
+            $!repaint($line, $pos, @!cands);
+        }
         return;
     }
 
     # 内容与已算一致：候选非空且还没弹 → 弹（回调内部再做 stale 复核）。
+    # 正常路径在计算当轮已经弹过（$!shown=True），这里只兜底重试。
     if @!cands.elems && !$!shown {
         $!shown = True;
         $!repaint($line, $pos, @!cands);

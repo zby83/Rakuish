@@ -16,6 +16,13 @@
 #   与补全管线不共用状态（名字解析只是碰巧都读 @.decls）。
 unit role Rakuish::REPL::Session::Completion;
 
+# 1.58.0 / ADR-0112：单次补全返回的候选上限（放在 RPC 边界前，不是 Shell 内部）。
+# 1.57.x 实测 `! ` 会返回整张 PATH 表（本机 1678 条）、`open-data('tmp/` 会返回
+# 目录里全部 1740 个文件 —— 引擎要 JSON 编码、父进程跨管道解析、菜单再归一化，
+# 每次停顿的 live 补全都在为几千条候选买单，而菜单只显示 8 行。公共前缀必须
+# 在**完整候选集**上算完后再截断（否则截断可能把前缀算得过长）。
+my constant COMPLETE-LIMIT = 200;
+
 # 1.43.0 / ADR-0098：ArgComplete 是纯词法小模块（不 use Doc/Shell/SQL 等补全子图，零 IO），
 # 放在本 role 顶层 use 保证方法内全限定名编译期即绑定；role 本身由 Session 懒组合，
 # 首次补全才加载，因此不进 `-e` 与非补全会话的启动路径。
@@ -37,7 +44,7 @@ my constant DYNAMIC-VARS =
 # 1.41.0 / ADR-0096：CORE 名单收口到 Session!core-sub-names（单一真值，供名字
 # 补全与引擎预热内省签名共用），并并入成功 `use` 收集到的导出 sub。
 
-method completions(Str $line, Int $pos --> List) {
+method completions(Str $line, Int $pos, :@history-hint --> List) {
     require Rakuish::REPL::Complete;
     require Rakuish::REPL::SqlComplete;
     # In[n] / Out[n] 引用补全（V-285 / V-322）：两者长度不同 —— `In` 是输入
@@ -70,13 +77,13 @@ method completions(Str $line, Int $pos --> List) {
 
     # SQL 字符串上下文优先（纯函数、engine 缺失/异常时返回空）。
     my @sql = Rakuish::REPL::SqlComplete::sql-completions($line, $pos, :engine($.engine));
-    return @sql.List if @sql.elems;
+    return @sql.head(COMPLETE-LIMIT).List if @sql.elems;
 
     # 1.39.0 / ADR-0094：`describe('表名` → 会话 Engine 的表名（与 SQL 补全的
     # 表名取值同源）。必须排在字符串路径补全之前 —— 否则同名文件会抢走候选。
     my @tbl = Rakuish::REPL::DslComplete::dsl-table-completions($line, $pos,
                                                                :engine($.engine));
-    return @tbl.List if @tbl.elems;
+    return @tbl.head(COMPLETE-LIMIT).List if @tbl.elems;
 
     # 0.156.0 / V-364：字符串字面量里的路径（`open-data('tmp/`）。
     # Shell 对含引号的前缀返回空，这里把引号之后的部分当路径补，并把引号
@@ -88,7 +95,17 @@ method completions(Str $line, Int $pos --> List) {
         !! self!string-path-prefix($line, $pos);
     if @str-path.elems {
         my @c = $.shell.path-completions(@str-path[1], :before(@str-path[0]));
-        return @c.List if @c.elems;
+        if @c.elems {
+            # 1.58.0 / ADR-0112：大目录先按完整候选算公共前缀，再截断返回；
+            # 否则 1740 个文件整包过 RPC，菜单和父侧归一化都要为它买单。
+            if @c.elems > 1 {
+                my Str $cp = Rakuish::REPL::Complete::common-prefix(@c);
+                my Str $typed = $line.substr(0, $pos min $line.chars);
+                @c = ($cp, |@c) if $cp.chars > $typed.chars
+                                && !@c.first({ .Str eq $cp });
+            }
+            return @c.head(COMPLETE-LIMIT).List;
+        }
     }
 
     # 0.127.0 / §4.7：会话名字补全（变量 / sub / class / 模块名）+ Shell 补全合并。
@@ -105,9 +122,45 @@ method completions(Str $line, Int $pos --> List) {
     # 旧实现依赖「@names 先拼 @shell」的位置巧合，Shell 侧命令/路径混在一起；
     # 显式排序锁定「会话声明 > 名字类 > 命令 > 路径」，菜单第一屏永远是用户
     # 最可能想要的那批。只影响顺序，不影响可补全集合。
+    #
+    # 1.58.0（WSL/Windows 真 REPL 实测）：再叠一层「用户历史用过的词优先」。
+    # `! <Tab>` 原本按字母序返回整张 PATH，截断 200 后第一屏全是 `7z` /
+    # 交叉编译器，`git`/`raku` 反而进不来；历史里用过的命令提到最前，既符合
+    # 手感，又保证截断前不会把它们切掉。
     if @c.elems > 1 {
-        my @ranked = @c.map({ [ self!cand-rank($_), $_ ] }).List;
-        @c = @ranked.sort({ $^a[0] <=> $^b[0] }).map(*[1]).List;
+        my @hist = @history-hint.elems ?? @history-hint.List !! @.history.List;
+        if @hist.elems {
+            my %hr = self!history-ranks(@hist);
+            my @ranked = @c.kv.map(-> $idx, $cand {
+                my Str $c = $cand.Str;
+                my Str $trim = $c.trim.lc;
+                my Str $key = self!cand-history-key($c);
+                my $ev = %hr<exact>{$trim};
+                my Bool $exact = $ev.defined;
+                my $rv = $key.chars ?? %hr<rec>{$key} !! Nil;
+                my $fv = $key.chars ?? %hr<freq>{$key} !! Nil;
+                my Int $rec = $rv.defined ?? $rv.Int !! 0;
+                my Int $freq = $fv.defined ?? $fv.Int !! 0;
+                my Bool $hit = $exact || $rec > 0;
+                my Int $grp = $hit ?? 0 !! 1;
+                my Int $ex  = $exact ?? 0 !! 1;
+                my Int $r   = $hit ?? -$rec !! 0;
+                my Int $f   = $hit ?? -$freq !! 0;
+                [ $grp, $ex, $r, $f, self!cand-rank($c), $idx, $c ];
+            }).List;
+            @c = @ranked.sort({
+                $^a[0] <=> $^b[0]
+                || $^a[1] <=> $^b[1]
+                || $^a[2] <=> $^b[2]
+                || $^a[3] <=> $^b[3]
+                || $^a[4] <=> $^b[4]
+                || $^a[5] <=> $^b[5]
+            }).map(*[6]).List;
+        }
+        else {
+            my @ranked = @c.map({ [ self!cand-rank($_), $_ ] }).List;
+            @c = @ranked.sort({ $^a[0] <=> $^b[0] }).map(*[1]).List;
+        }
     }
 
     # 公共前缀优先（V-278）：多候选共享更长前缀时，Tab 序列首位放前缀
@@ -119,7 +172,10 @@ method completions(Str $line, Int $pos --> List) {
         @c = ($cp, |@c) if $cp.chars > $typed.chars
                         && !@c.first({ .Str eq $cp });
     }
-    @c.List;
+    # 1.58.0 / ADR-0112：公共前缀已算完 → 保序截断到 RPC/菜单可承受的规模。
+    # 公共前缀项排在首位，截断不会丢它。
+    @c = @c.head(COMPLETE-LIMIT).List;
+    @c;
 }
 
 # 候选来源优先级：0 = 会话用户声明 / 变量（裸标识符），1 = 其它名字类
@@ -130,6 +186,35 @@ method !cand-rank(Str $c --> Int) {
     return 2 if $c.ends-with(' ');
     return 0 if $c ~~ /^ <[A..Za..z_$@%&]> <[\w\-'*]>* [ '::' <[\w\-'*]>* ]* $/;
     return 1;
+}
+
+# 历史行 / 候选 → 命令词。`! git status` 取 `git`，`open-data('x` 取
+# `open-data`；取不到（路径、纯符号）返回空串不参与历史加权。
+method !cand-history-key(Str $s --> Str) {
+    my Str $t = $s.trim;
+    $t = $t.subst(/^ '!'+ \s*/, '');
+    my Str $first = ($t.split(/\s+/, 2))[0] // '';
+    $first = $first.subst(/^ <[ ' " ]> /, '');
+    return ~$0.lc if $first ~~ /^ (<[\w\-]>+) /;
+    ''
+}
+
+# 历史末段（旧→新）→ 精确整行 / 命令词最近下标 / 频次。下标越大越新。
+method !history-ranks(@lines --> Hash) {
+    my %rec; my %freq; my %exact;
+    my Int $i = 0;
+    for @lines -> $ln {
+        my Str $raw = $ln.Str.trim;
+        $i++;
+        next unless $raw.chars;
+        %exact{$raw.lc} = $i;
+        my Str $k = self!cand-history-key($raw);
+        if $k.chars {
+            %rec{$k} = $i;
+            %freq{$k} = (%freq{$k} // 0) + 1;
+        }
+    }
+    %( :%rec, :%freq, :%exact );
 }
 
 # 0.156.0 / V-364：光标前的「未闭合单引号」前缀。
@@ -164,6 +249,11 @@ method !session-name-completions(Str $line, Int $pos --> List) {
     require Rakuish::REPL::Complete;
     my Str $prefix = $line.substr(0, $pos min $line.chars);
     return () unless $prefix.chars;
+
+    # `! cmd` / `!!cmd` 是外部命令模式：候选由 Shell 提供（PATH 可执行文件、
+    # 路径、选项）。此前这里把 `! r` 里的 r 当 Raku 标识符，补出 `! return`、
+    # `! repeat` 之类内置名混进可执行文件菜单（真实 PTY 实测）。
+    return () if $prefix.trim-leading.starts-with('!');
 
     # ── 上下文 1：`use XXX` → 模块名补全 ──
     if $prefix ~~ /^ use \s+ (\S*) $/ {
@@ -300,7 +390,11 @@ method !session-name-completions(Str $line, Int $pos --> List) {
         my $cmd-set = $.shell.command-names.Set;
         @builtin = @builtin.grep({ !$cmd-set{$_} });
 
-        my @prefix = (|@user, |@builtin).grep({ .starts-with($frag) }).unique.sort;
+        # 1.58.0 / ADR-0112：不排序 —— @builtin 的构造顺序本身就是优先级
+        # （say/print/… 常用例程在前，CORE 名单里也按常用度排）。旧 `.sort`
+        # 把 `s` 补成 samecase/samemark/say、把 `p` 补成 pairs/pick/pop/print，
+        # 让最常用的名字沉到菜单第一屏之外。
+        my @prefix = (|@user, |@builtin).grep({ .starts-with($frag) }).unique;
         return @prefix.map({ $head ~ $_ }).List if @prefix.elems;
 
         # 1.46.0 / ADR-0101（P3 模糊补全调优）：前缀零命中时，模糊回退扩到

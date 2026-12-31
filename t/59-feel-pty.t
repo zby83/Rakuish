@@ -154,7 +154,10 @@ if $pty-ok && $py eq 'ok' {
             # 等回显出现后再静置 2.5s，让首格的输出行全部落进 raw，
             # 免得它的 feel-ok-77\r\n 漏进后面的 accept 探针窗口。
             send('say "feel-ok-77"\r', 1.0)
-            probe['first_eval'] = 1 if wait_for('feel-ok-77', 5) else 0
+            # 1.58.0：必须等「输出行」而不是只要 raw 里出现 feel-ok-77 ——
+            # 输入回显 `say "feel-ok-77"` 本身就含该子串，旧判定会假阳性，
+            # 引擎首次预编译还没完就把后面所有按键发进了非行编辑态。
+            probe['first_eval'] = 1 if wait_for(b'\r\nfeel-ok-77\r\n', 5) else 0
             if probe['first_eval']:
                 pump(2.5)
         if ready and probe['first_eval']:
@@ -188,10 +191,10 @@ if $pty-ok && $py eq 'ok' {
             probe['search'] = 1 if b'say "feel-ok-77"' in clean_of(cmark) else 0
             send('\x15', 0.5)
 
-            send('exit\n', 1.5)
+            send('exit\r', 1.5)
         else:
             # 首格求值不可用：直接退出收尾，不留孤儿 REPL
-            send('exit\n', 1.5) if ready else None
+            send('exit\r', 1.5) if ready else None
         pump(1.0)
         for _ in range(60):
             if poll() is not None:

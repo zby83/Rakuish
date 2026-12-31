@@ -1,6 +1,6 @@
 # Rakuish Manual
 
-适用版本：**1.57.1**（API v3）
+适用版本：**1.58.0**（API v3）
 
 本文是使用手册；按场景查具体写法见 [`COOKBOOK.md`](COOKBOOK.md)（每个配方都是
 「场景 → 代码 → 关键点 / 坑」），规格真值见 [`SPEC.md`](../SPEC.md)，架构与接手说明见
@@ -551,10 +551,16 @@ say symbol-names.elems;      # 128
 - **按键路径零扫描**（1.40.0 / ADR-0095）：补全 / 错误标红 / 灰字建议不再
   被后台工作拖住——PATH 程序表冷时由后台扫一轮、本次先给空结果（命令标红
   在表到位后自动停止误标）；`--help` 参数表扫描降到 2 路并发、且只在敲键
-  空档（≥0.8 s 无补全请求）推进；引擎启动后立刻预热补全模块与目录/PATH
-  缓存。实测逐键 complete+marks ≤ 50 ms（改前 `git <Tab>` 首词最长卡 1.7 s，
-  冷 `.precomp` 的第一次 Tab 可达十几秒）。`RAKUISH_NO_COMPLETE_PREWARM=1`
-  可关预热。
+  空档（≥0.8 s 无补全请求）推进；引擎在 **ready 之后**以**分片异步**方式预热
+  补全模块、重模块（Data/Search/Chart/Highlight）与 `Sys::Proc`（1.58.0 /
+  ADR-0112：22 片，协议读线程投递 Channel、主循环每片前先 poll，请求优先，
+  轻/中/重片空闲门槛 0.20/0.40/0.80 s），CLI 仍保留 ready 前的乐观 prompt，
+  因此提示符不会被预热拖慢（warm 0.81–1.14 s、冷 precomp 0.87–0.92 s）。
+  实测逐键 complete+marks ≤ 50 ms（改前 `git <Tab>` 首词最长卡 1.7 s，冷
+  `.precomp` 的第一次 Tab 可达十几秒；首次 `!` 现场编译可达 ~3.9 s）；
+  预热完成后首次 `!` ~144–147 ms、停 4 s 后冷 precomp 首条 `!` 133.7 ms
+  （单片 require 在主线程不可中断，冷编译进行中输入仍等当前片）。
+  `RAKUISH_NO_COMPLETE_PREWARM=1` / `RAKUISH_NO_HEAVY_PREWARM=1` 可关预热。
 - **函数补全与函数/类型着色**（1.41.0 / ADR-0096）：内置 101 个常用 CORE 函数
   （`map`/`grep`/`join`/`sprintf` 等）进裸词与 `&` 前缀补全；`use` 导入的导出
   sub 在格执行成功后立即进补全，且不再把无括号 listop（如 `from-json arg`）
@@ -579,7 +585,7 @@ say symbol-names.elems;      # 128
   当前参数段已进入字符串、数组/块/嵌套括号或已输入 `$var`、数字、裸词值时不接管，
   照旧交给路径 / SQL / 变量 / 名字补全；位置参数补出的是**占位文本**（如 `$name`），
   需自行替换成实际表达式；CORE 参数补全只读引擎已预热/已收集的内存签名缓存
-  （ready 后安全点自动预热；设 `RAKUISH_NO_COMPLETE_PREWARM=1` 时最迟在首轮 `symbols`
+  （ready 后主线程分片异步自动预热；设 `RAKUISH_NO_COMPLETE_PREWARM=1` 时最迟在首轮 `symbols`
   快照收集后可用），缓存未填时不瞎猜也不触发 EVAL。**多重载参数补全（1.44.0 / ADR-0099 / V-449…V-450）**：
   对 `use` 导入与 CORE 的多重载函数，引擎内存里另存全部非 `proto` 空壳候选的签名列表
   （每条折叠空白、上限 120 字符、去重）；位置占位取**第一个拥有当前位置参数的候选签名**
@@ -2791,6 +2797,7 @@ RAKUISH_PATH_CACHE=<路径>            # `! <Tab>` 的 PATH 可执行表缓存�
 RAKUISH_PATH_CACHE=off|none|0        # 关闭缓存：既不读也不写，每次真扫（本机 ~1.2 s）
 RAKUISH_OPT_CACHE=<路径>|off         # `--help` 参数结构表（后台低优先扫描，只在敲键空档推进）
 RAKUISH_NO_COMPLETE_PREWARM=1        # 关闭引擎启动时的补全模块预热（1.40）
+RAKUISH_NO_HEAVY_PREWARM=1           # 关闭重模块预热（Data/Search/Chart/Highlight/Sys::Proc，1.49/1.58）
 
 # 流式与启动层（0.90）
 ! --capture cmd / ! --timeout-ms N cmd / ! --no-timeout cmd

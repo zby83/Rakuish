@@ -331,9 +331,9 @@ method render(Result $r --> Str) {
     $r.rendered
 }
 
-method completions(Str $line, Int $pos --> List) {
+method completions(Str $line, Int $pos, :@history-hint --> List) {
     return ().List unless $!ready;
-    my $items = try { $!client.complete($line, $pos) };
+    my $items = try { $!client.complete($line, $pos, :@history-hint) };
     $items.defined ?? $items.List !! ().List;
 }
 

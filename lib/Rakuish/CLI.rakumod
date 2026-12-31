@@ -16,7 +16,7 @@ use Rakuish::Roots;
 # 时才 require（feature-flag-argv 只消费行首这些；其余调用原样返回）。`-e` 不再加载它。
 use Rakuish::Startup;
 # 1.55.1（修订 ADR-0106）：LiveMarks 的 get-cont 闭包用全限定名调 continuation-source()，
-# 按本文件第 8–11 行铁律必须编译期 use，否则解析成 CLI 包内未加载桩，闭包每 50ms
+# 按本文件第 8–11 行铁律必须编译期 use，否则解析成 CLI 包内未加载桩，闭包每轮
 # 抛异常被 LiveMarks 的 try 吞掉 → 异步 marks 从未算成、同步兜底又被关（t/59 标红丢失）。
 use Rakuish::REPL::Continuation;
 
@@ -41,6 +41,7 @@ sub prompt-text(**@a, *%o) { Rakuish::REPL::Chrome::prompt-text(|@a, |%o) }
 sub apply-theme(**@a, *%o) { Rakuish::REPL::Chrome::apply-theme(|@a, |%o) }
 sub active-clr()           { Rakuish::REPL::Chrome::active-clr() }
 sub make-cli(**@a, *%o)    { Rakuish::REPL::Keymap::make-cli(|@a, |%o) }
+sub history-hint(--> List) { Rakuish::REPL::Keymap::history-hint() }
 sub set-highlight(**@a, *%o) { Rakuish::REPL::Keymap::set-highlight(|@a, |%o) }
 sub vi-state(**@a, *%o)    { Rakuish::REPL::Keymap::vi-state(|@a, |%o) }
 sub make-kernel(
@@ -92,7 +93,7 @@ sub arm-linger-guard(--> Nil) {
     Nil
 }
 
-my constant FALLBACK_VERSION = '1.57.1';   # 与 META6.json 同步（t/51 守护）
+my constant FALLBACK_VERSION = '1.58.0';   # 与 META6.json 同步（t/51 守护）
 
 # 0.80.0：**默认开启**的统一审计。落盘路径按
 #   RAKUISH_AUDIT 环境变量 → $*HOME/.rakuish/audit.jsonl → 纯内存（都不可用时）
@@ -689,6 +690,9 @@ our sub run(--> Nil) {
         $sess = ::("Rakuish")::Eval::Proxy.new(:client($engine), :rc-path($rc));
         $engine-booted = False;
         # rc 可能定制 prompt / banner / config；存在时保持旧的「先等引擎再显示」。
+        # 1.58.0 / ADR-0112：无 rc 时仍走乐观 prompt（先画提示符，首格输入前
+        # 才等 ready）；引擎侧预热已改成 ready 后的分片异步任务，不再让
+        # 提示符等预热。
         $optimistic = !($rc.chars && $rc.IO.e);
     }
     else {
@@ -770,6 +774,10 @@ our sub run(--> Nil) {
     my $history-file;
     my Str $edit-mode = ($sess.config<edit-mode> // 'emacs').Str.lc;
     my Str $vi-start  = ($sess.config<vi-start>  // 'insert').Str.lc;
+    # 1.58.0：父进程持有完整持久化历史（$cli.history），引擎侧只有本会话。
+    # 补全 RPC 带最近 64 条（旧→新、去重）让引擎在截断前按「用过的词优先」
+    # 排序。快照由主线程在 prompt/渲染时刷新，后台 LiveComplete 只读快照
+    # （见 Keymap::history-hint / Services.history-hint，不跨线程摸行编辑器）。
     # 闭包（具名 sub 捕获不到这里的 $sess）：vi/helix 走 Keymap 的子类行编辑器，
     # 构造失败由 make-cli 自动回退到原生 CLIInput。
     my &build-cli = -> Str $style --> Any {
@@ -777,7 +785,9 @@ our sub run(--> Nil) {
             :$style,
             :start-mode($vi-start),
             :get-completions(-> $line, $pos {
-                $ask-input ?? ().List !! $sess.completions($line, $pos) }),
+                $ask-input ?? ().List
+                    !! $sess.completions($line, $pos,
+                            :history-hint(history-hint())) }),
             :get-marks(-> $line {
                 $ask-input ?? ().List !! $sess.error-marks($line) }),
         )
@@ -816,6 +826,8 @@ our sub run(--> Nil) {
     # 劫持成 menu-accept），改为单行灰字建议（inline suggestion）——候选仍由
     # 后台线程预取到 $LIVE-CACHE，但只在 HlField.refresh-string 里以灰字形式
     # 显示，用户按 Enter 正常提交求值、按 Tab 才开正式菜单。
+    # 1.58.0 / ADR-0112：repaint 接 Keymap::live-complete-refresh（渲染锁 + stale
+    # 复核），算完候选当轮补画一帧，灰字建议不再等下一次按键才出现。
     my $live-complete = Nil;
     if $tty && $cli.defined && $engine.defined {
         require Rakuish::REPL::LiveComplete;
@@ -826,7 +838,9 @@ our sub run(--> Nil) {
         my \LC = ::('Rakuish::REPL::LiveComplete');
         $live-complete = LC.new(
             :provider(-> $l, $p {
-                $ask-input ?? ().List !! $sess.completions($l, $p).List }),
+                $ask-input ?? ().List
+                    !! $sess.completions($l, $p,
+                            :history-hint(history-hint())).List }),
             :is-enabled(-> { conf('complete.live', 'on').lc ne 'off' }),
             :get-line(-> {
                 my $f = $cli.defined ?? (try { $cli.input-field }) !! Nil;
@@ -844,8 +858,8 @@ our sub run(--> Nil) {
                 }
                 $p
             }),
-            :repaint(-> $l, $p, @c { Rakuish::REPL::Keymap::live-menu-show($l, $p, @c) }),
-            :debounce-ms(120),
+            :repaint(-> $l, $p, @c { Rakuish::REPL::Keymap::live-complete-refresh($l, $p, @c) }),
+            :debounce-ms(100),
         );
         Rakuish::REPL::Keymap::set-live-complete(
             # ⚠ 必须是无参闭包：Keymap 渲染路径 0 参调用 &LIVE-ENABLED()。
@@ -877,7 +891,7 @@ our sub run(--> Nil) {
             # 1.55.1（修订 ADR-0106）：标红算好后由后台补画一帧（否则停顿后永远
             # 没有下一帧，敲错命令不再变红）。stale / 光标位置由 Keymap 复核。
             :repaint(-> $l { Rakuish::REPL::Keymap::live-marks-refresh($l) }),
-            :debounce-ms(120),
+            :debounce-ms(100),
         );
         Rakuish::REPL::Keymap::set-async-marks(
             :enabled(-> { conf('marks.async', 'on').lc ne 'off' }),

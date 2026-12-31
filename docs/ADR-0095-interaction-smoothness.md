@@ -52,6 +52,10 @@
 
 ### 2.3 引擎侧编译预热（ready 之后）
 
+> 1.58.0 / ADR-0112 修订：ready 之后仍跑补全与重模块预热，但改为**分片异步、
+> 请求优先**（空闲门槛 0.20/0.40/0.80 s，仍在引擎主线程），保留乐观 prompt；
+> 本节保留 1.40.0 当时决策记录。
+
 - `Eval::Server` 在 ready 帧**发出之后**跑 `prewarm-completion()`：
   `completions('s')` / `completions('$x.')` / `error-marks('say (1')` 各一次，
   把 Complete / SqlComplete / DslComplete（→Doc）/ Methods / OptTable /

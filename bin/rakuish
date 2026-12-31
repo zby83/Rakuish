@@ -20,7 +20,7 @@
 # 源码变了（manifest 不符 / site 不存在）调用 tools/rakuish-devsite.raku 重建。
 # RAKUISH_DEV_SITE=0 强制退回 FileSystem 仓库（对照/调试）。
 
-my Str $v = '1.57.1';
+my Str $v = '1.58.0';
 
 my $root = $?FILE.IO.parent.parent;
 my $lib  = $root.add('lib');
@@ -53,7 +53,9 @@ if !$store-copy && $lib.d {
     }
 }
 
-# manifest 校验：每行 F <path> <size> <mtime> / D <path> <mtime> / META <sha1>。
+# manifest 校验：每行 PLAT <os> / F <path> <size> <mtime> / D <path> <mtime> / META <sha1>。
+# 1.58.0：PLAT 不符直接 False（Windows 生成的绝对路径在 WSL 里 nqp::stat 会抛
+# "Failed to stat file"，以前直接把启动打挂）；stat 异常也收敛成 False 触发重建。
 sub _site-check(IO::Path $site, IO::Path $meta6 --> Bool) {
     use nqp;
     my $mf = $site.add('manifest.txt');
@@ -61,24 +63,40 @@ sub _site-check(IO::Path $site, IO::Path $meta6 --> Bool) {
     my Str $s = try { $mf.slurp } // '';
     return False unless $s.chars;
     my Str $want-meta = $meta6.e ?? (try { nqp::sha1($meta6.slurp) } // '') !! '';
+    my Str $want-plat = $*DISTRO.is-win ?? 'windows' !! $*DISTRO.name;
     my Bool $meta-ok = False;
-    for $s.lines -> $line {
-        next unless $line.chars;
-        if $line.starts-with('META ') {
-            $meta-ok = $want-meta.chars > 0 && $line.substr(5).trim eq $want-meta;
-            next;
+    my Bool $plat-ok = False;
+    my Bool $stat-ok = True;
+    {
+        CATCH { default { $stat-ok = False } }
+        for $s.lines -> $line {
+            next unless $line.chars;
+            if $line.starts-with('PLAT ') {
+                $plat-ok = $line.substr(5).trim eq $want-plat;
+                next;
+            }
+            if $line.starts-with('META ') {
+                $meta-ok = $want-meta.chars > 0 && $line.substr(5).trim eq $want-meta;
+                next;
+            }
+            my @p = $line.split(' ');
+            if @p[0] eq 'F' {
+                if nqp::stat(@p[1], nqp::const::STAT_FILESIZE) != @p[2].Int
+                   || nqp::stat(@p[1], nqp::const::STAT_MODIFYTIME) != @p[3].Int {
+                    $stat-ok = False;
+                    last;
+                }
+            }
+            elsif @p[0] eq 'D' {
+                if nqp::stat(@p[1], nqp::const::STAT_MODIFYTIME) != @p[2].Int {
+                    $stat-ok = False;
+                    last;
+                }
+            }
+            else { $stat-ok = False; last }
         }
-        my @p = $line.split(' ');
-        if @p[0] eq 'F' {
-            return False if nqp::stat(@p[1], nqp::const::STAT_FILESIZE) != @p[2].Int
-                         || nqp::stat(@p[1], nqp::const::STAT_MODIFYTIME) != @p[3].Int;
-        }
-        elsif @p[0] eq 'D' {
-            return False if nqp::stat(@p[1], nqp::const::STAT_MODIFYTIME) != @p[2].Int;
-        }
-        else { return False }
     }
-    $meta-ok;
+    $stat-ok && $plat-ok && $meta-ok;
 }
 
 require Rakuish::Entry;

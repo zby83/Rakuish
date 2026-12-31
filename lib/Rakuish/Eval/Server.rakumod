@@ -27,6 +27,7 @@ use Rakuish::Result;
 use Rakuish::Display;       # 0.109.0：notebook 要的 MIME 分档
 use Rakuish::Data::Table;
 use Rakuish::Eval::Protocol;   # 0.133.0 / ADR-0051：协议契约（版本 + 帧）
+use Rakuish::Startup;
 use JSON::Fast;
 
 # 0.136.1 / V-340：协议流的**绝对句柄**。
@@ -41,6 +42,12 @@ use JSON::Fast;
 # serve-engine() 启动时再重新抓一次（那一刻还没被任何人 temp）。
 my $PROTO-IN  = $*IN;
 my $PROTO-OUT = $*OUT;
+
+# 1.58.0 / ADR-0112：协议输入只在**一个读线程**里碰 `$PROTO-IN.get`，主循环经
+# Channel 取行。这样引擎空闲时可以在主线程推进分片预热、同时用 Channel.poll
+# 立刻让已到达的请求优先；绝不让两个线程并发碰同一个 IO::Handle。
+# 读线程在 ready 之后才启动（池模式的 lease-start 等握手仍走原来的阻塞读）。
+my Channel $REQ-CH;
 
 # 只有这一处写协议流。任何 `say` 都会污染 stdout，所以统一走 emit。
 #
@@ -61,13 +68,26 @@ sub emit(%h --> Nil) is export {
     Nil
 }
 
-# 读一行请求；EOF 或坏 JSON 返回空 Hash（调用方按「父进程没了」处理）。
-my sub read-msg(--> Hash) {
-    my $line = $PROTO-IN.get;
-    return %() unless $line.defined;
+# 协议行 → 请求 Hash。空行 / 坏 JSON 返回空 Hash（调用方按「父进程没了」处理）。
+my sub parse-msg(Str $line --> Hash) {
     return %() unless $line.trim.chars;
     my $h = try { from-json($line) };
     ($h.defined && $h ~~ Hash) ?? $h !! %()
+}
+
+# 读一行请求；EOF 或坏 JSON 返回空 Hash（调用方按「父进程没了」处理）。
+# 读线程启动后统一从 $REQ-CH 取（嵌套的 input_reply / tty 回复也走同一队列）；
+# 启动早期（池模式 lease-start）尚未起线程，仍直接读 $PROTO-IN。
+my sub read-msg(--> Hash) {
+    my $line;
+    if $REQ-CH.defined {
+        try { $line = $REQ-CH.receive; CATCH { default { $line = Nil } } }
+    }
+    else {
+        $line = $PROTO-IN.get;
+    }
+    return %() unless $line.defined;
+    parse-msg($line.Str);
 }
 
 # 把 Session 的接口摊平成一个响应。
@@ -136,6 +156,7 @@ sub serve-engine(Bool :$pool = False --> Nil) is export {
     # 这一句必须在下面所有 emit 之前 —— 首个 `ready` 帧就走它。
     $PROTO-IN  = $*IN;
     $PROTO-OUT = $*OUT;
+    $REQ-CH    = Nil;
 
     # 1.49.0 / P0：引擎初始化必须可诊断。Session 构造一旦抛异常，旧行为是
     # 「进程静默死在 ready 之前」—— 父进程只看到连接断开，自动重启后又在
@@ -307,6 +328,96 @@ sub serve-engine(Bool :$pool = False --> Nil) is export {
         }
     }
 
+    # 1.40.0 / ADR-0095 / 1.49.0 + 1.58.0 / ADR-0112：补全 / 错误标记 / 重模块
+    # 预热保留，但改为**分片异步** —— 不再在 ready 帧之前同步跑完，也不再在
+    # ready 之后一口气阻塞主循环。
+    #
+    # 每片 = 一次 require 或一次补全热路径调用。分片由主循环在**协议空闲**
+    # 时推进（见 ready 之后的调度器）：用户请求始终优先，最近 64 条活动重置
+    # 空闲门槛；`Sys::Proc` 等重模块用更长的空闲门槛，避免正在敲命令时抢主
+    # 线程。仍必须在**引擎主线程**执行（后台线程 require 会和主线程 EVAL 抢
+    # 编译锁，实测 NQPMu 崩溃）；失败静默，分别由 `RAKUISH_NO_COMPLETE_PREWARM=1`
+    # / `RAKUISH_NO_HEAVY_PREWARM=1` 关闭。
+    my sub prewarm-completion(--> List) {
+        return () if (%*ENV<RAKUISH_NO_COMPLETE_PREWARM> // '').chars;
+        my Num $idle   = 0.20e0;   # 轻片（模块装载 / 小缓存）
+        my Num $medium = 0.40e0;   # 首次 NativeCall 绑定 / 首轮补全热路径
+        my @tasks = (
+            # 先按模块拆开补全子图（每个 require 一片）；Doc 被 DslComplete 顶层
+            # `use`，单独列出来避免 DslComplete 那一片把两份源码的编译叠在一起。
+            %( name => 'complete.module', idle => $idle,
+               run => -> { try { require Rakuish::REPL::Complete; } } ),
+            %( name => 'complete.sql', idle => $idle,
+               run => -> { try { require Rakuish::REPL::SqlComplete; } } ),
+            %( name => 'complete.doc', idle => $idle,
+               run => -> { try { require Rakuish::Doc; } } ),
+            %( name => 'complete.dsl', idle => $idle,
+               run => -> { try { require Rakuish::REPL::DslComplete; } } ),
+            %( name => 'complete.methods', idle => $idle,
+               run => -> { try { require Rakuish::REPL::Methods; } } ),
+            %( name => 'complete.highlight', idle => $idle,
+               run => -> { try { require Rakuish::REPL::Highlight; } } ),
+            %( name => 'complete.role', idle => $idle,
+               run => -> { try { require Rakuish::REPL::Session::Completion; } } ),
+            # Shell 路径补全的第一次 native 调用会加载动态库 + 解析符号
+            # （实测 ~130ms；available() 只加载 Raku 绑定，不够）。单独列成一片，
+            # 避免它和「首次 completions('s')」叠成一个长阻塞。
+            %( name => 'complete.native', idle => $medium,
+               run => -> {
+                   try {
+                       require Rakuish::Search::Native;
+                       Rakuish::Search::Native::list-dir('.', False);
+                   }
+               } ),
+            # 先跑 Shell 首词补全：完成目录枚举 / 路径扫描的首次特化（缓存随后
+            # 命中），不放进 Session.completions 那一片。
+            %( name => 'complete.shell', idle => $medium,
+               run => -> { try { $session.shell.completions('s', 1); } } ),
+            # 再把原来的三条热路径各跑一次（此时模块 / 目录缓存已就绪，主要是
+            # 会话缓存 / 懒 role 组合 / 文档目录解析），保持预热后首次 Tab 表现。
+            %( name => 'complete.names', idle => $medium,
+               run => -> { try { $session.completions('s', 1); } } ),
+            %( name => 'complete.method', idle => $idle,
+               run => -> { try { $session.completions('$x.', 3); } } ),
+            %( name => 'complete.marks', idle => $idle,
+               run => -> { try { $session.error-marks('say (1'); } } ),
+            %( name => 'complete.paths', idle => $idle,
+               run => -> { try { Rakuish::REPL::Shell::path-executables-cached(); } } ),
+            # 1.41.0 / ADR-0096：预热 CORE sub 签名快照（一次批量 EVAL，引擎
+            # 主线程；实测 ~165ms。拆批反而每批重放 prelude 让总耗时翻倍，故
+            # 保持单片，用较高空闲门槛避免正在敲命令时撞上）。
+            %( name => 'complete.symbols', idle => $medium,
+               run => -> { try { $session.warm-symbol-cache(); } } ),
+        );
+        @tasks.List;
+    }
+
+    # 重模块同样按模块切片。`Sys::Proc` 走 `Sys.proc` 懒加载，冷 precomp 的
+    # 首次 `!` 现场编译实测 ~3.9s；把它的两个大依赖（PosixSpawn / Terminal::API）
+    # 也独立成片，空闲时逐片落盘 precomp 缓存，首次 `!` 只剩装载/调用开销。
+    my sub prewarm-heavy(--> List) {
+        return () if (%*ENV<RAKUISH_NO_HEAVY_PREWARM> // '').chars;
+        my Num $idle = 0.80e0;
+        (
+            %( name => 'heavy.data', idle => $idle,
+               run => -> { try { require Rakuish::Data; } } ),
+            %( name => 'heavy.search', idle => $idle,
+               run => -> { try { require Rakuish::Search; } } ),
+            %( name => 'heavy.search-builtin', idle => $idle,
+               run => -> { try { require Rakuish::Search::Builtin; } } ),
+            %( name => 'heavy.chart', idle => $idle,
+               run => -> { try { require Rakuish::Chart; } } ),
+            %( name => 'heavy.highlight', idle => $idle,
+               run => -> { try { require Rakuish::REPL::Highlight; } } ),
+            %( name => 'heavy.proc-posix', idle => $idle,
+               run => -> { try { require Rakuish::Sys::PosixSpawn; } } ),
+            %( name => 'heavy.proc-terminal', idle => $idle,
+               run => -> { try { require Terminal::API; } } ),
+            %( name => 'heavy.proc', idle => $idle,
+               run => -> { try { require Rakuish::Sys::Proc; } } ),
+        )
+    }
+
     emit %(
         event => 'ready',
         # 0.133.0 / ADR-0051：协议版本必须是 ready 的第一手信息 —— 前端据此
@@ -324,41 +435,6 @@ sub serve-engine(Bool :$pool = False --> Nil) is export {
         %( restored => %restored ),
     );
 
-    # 1.40.0 / ADR-0095：补全 / 错误标记这串模块在引擎启动时先 Load 一次。
-    # 以前它们是「第一次按 Tab / 敲第一键」才 require：预编译缓存冷时（新装、
-    # 升级后）要在按键上同步编译 Doc / DslComplete / Highlight …，实测一次
-    # 12 s 假死；缓存热时也要 120–160 ms。ready 帧已经发出（父进程立刻画
-    # 提示符），用户还在看 banner / 输入第一行 —— 这 ~150 ms（冷时更长）放在
-    # 这里最便宜：交互时不再有编译。`RAKUISH_NO_COMPLETE_PREWARM=1` 可关闭。
-    my sub prewarm-completion() {
-        return if (%*ENV<RAKUISH_NO_COMPLETE_PREWARM> // '').chars;
-        try { $session.completions('s', 1); }        # Complete / SqlComplete / DslComplete(→Doc) / OptTable
-        try { $session.completions('$x.', 3); }      # Methods
-        try { $session.error-marks('say (1'); }      # Highlight
-        # 1.41.0 / ADR-0096：预热 CORE sub 签名快照（一次批量 EVAL，引擎主线程），
-        # 让第一行的函数名着色在预热完成后即可从 symbols 帧取到。
-        try { $session.warm-symbol-cache(); }
-        try { Rakuish::REPL::Shell::path-executables-cached(); }  # PATH 名表：盘缓存命中即读，冷则后台铺
-    }
-    prewarm-completion();
-
-    # 1.49.0 / P0：首命令不卡 —— Data / Search / Chart 的重模块在启动期
-    # （ready 已发出、父进程正画提示符 / 用户在看 banner）先 require 一次。
-    # 它们此后走进程内缓存，首次 `ls-table` / `seek` / `chart` 不再现场编译
-    # （冷 precomp 时一次可达数秒，正是「进 REPL 后第一条命令卡顿」的根因）。
-    # 与 prewarm-completion 同纪律：必须在本线程同步 require（后台线程 require
-    # 会和主线程 EVAL 抢编译锁，实测 NQPMu 崩溃）；失败静默，可
-    # `RAKUISH_NO_HEAVY_PREWARM=1` 关闭。
-    my sub prewarm-heavy() {
-        return if (%*ENV<RAKUISH_NO_HEAVY_PREWARM> // '').chars;
-        try { require Rakuish::Data; }        # ls-table / open-data / to-table
-        try { require Rakuish::Search; }      # seek / split-loc / snippet
-        try { require Rakuish::Search::Builtin; }
-        try { require Rakuish::Chart; }       # chart
-        try { require Rakuish::REPL::Highlight; }  # cat --color
-    }
-    prewarm-heavy();
-
     # 1.52.0 / ADR-0106：**移除此处的同步 DuckDB 预热**。
     #
     # 1.13.6 曾在这里（发完 result 帧之后）同步 `require Duckula` + 建会话 +
@@ -371,6 +447,96 @@ sub serve-engine(Bool :$pool = False --> Nil) is export {
     # 现在改为首次真正用 SQL / Table 时按需装载（用户对 SQL 耗时本就有预期）。
     # 不再阻塞任何格间 / 按键 RPC。
 
+    # 1.58.0 / ADR-0112：分片异步预热调度器。
+    #
+    # ready 帧已经发出（前端/驱动可以立刻画乐观 prompt），这里才开始按片预热：
+    #   · 请求优先：主循环每片之前先 poll 协议队列；有请求就处理，不攒批；
+    #   · 空闲门槛：最近一次请求结束后至少空闲 $task<idle> 秒才跑下一片，
+    #     用户正在连敲 / 补全期间不抢主线程；
+    #   · 分片在主线程执行（不能后台线程 require，编译锁会撞 EVAL）；
+    #   · 一片只做一次 require 或一次补全热路径调用，跑完立刻回到 poll；
+    #   · 全部跑完后回到纯阻塞 receive，不再空转。
+    my @warm-completion = prewarm-completion();
+    my @warm-heavy      = prewarm-heavy();
+    # 用 slip 而不是 flat：`flat` 会把每个任务 Hash 也递归摊成键值 Pair。
+    my @warm-tasks      = |@warm-completion.List, |@warm-heavy.List;
+    my Int $warm-i              = 0;
+    my Int $warm-completion-end = @warm-completion.elems;
+    my Int $warm-total          = @warm-tasks.elems;
+    my Instant $activity-at     = now;
+
+    my Channel $req-ch = Channel.new;
+    $REQ-CH = $req-ch;
+    my $proto-in = $PROTO-IN;
+    my Lock $wake-lock .= new;
+    my $wake-promise;
+    my $wake-vow;
+
+    # 读线程投递一行后唤醒主等待者（没有 waiter 时保持 Nil，零副作用）。
+    # 注意：Lock.protect 块里不能写 `return`（repo 既有约束）。
+    my sub wake-main(--> Nil) {
+        $wake-lock.protect: {
+            if $wake-vow.defined {
+                try { $wake-vow.keep(True) };
+                $wake-vow = Nil;
+            }
+        };
+        Nil
+    }
+
+    # 协议读线程只做 `$proto-in.get` + 投递；不碰 require / EVAL / Session。
+    # 这样预热分片占用主线程时，已到达的用户请求仍会立刻进 Channel 排队，
+    # 当前片一结束就能被主循环取走。
+    Thread.start({
+        loop {
+            my $line;
+            my Bool $ok = False;
+            try {
+                $line = $proto-in.get;
+                $ok = $line.defined;
+                CATCH { default { $ok = False } }
+            }
+            unless $ok {
+                try { $req-ch.close };
+                wake-main();
+                last;
+            }
+            my Bool $sent = False;
+            try {
+                $req-ch.send($line.Str);
+                $sent = True;
+                CATCH { default { $sent = False } }
+            }
+            unless $sent {
+                try { $req-ch.close };
+                wake-main();
+                last;
+            }
+            wake-main();
+        }
+    });
+
+    # 等下一行请求或超时；请求到达立即兑现 Promise，不让 Windows 的 ~16ms
+    # 定时器粒度拖慢输入。返回 Nil = 本次等待窗内没有新行。
+    my sub wait-line(Num $timeout) {
+        my $line = $req-ch.poll;
+        return $line if $line.defined;
+        return Nil if $req-ch.closed;
+        my $p;
+        $wake-lock.protect: {
+            $wake-promise = Promise.new;
+            $wake-vow = $wake-promise.vow;
+            $p = $wake-promise;
+            $line = $req-ch.poll;
+        };
+        return $line if $line.defined;
+        return Nil if $req-ch.closed;
+        my Num $t = $timeout;
+        $t = 0.001e0 if $t < 0.001e0;
+        try { await Promise.anyof($p, Promise.in($t)) };
+        $req-ch.poll;
+    }
+
     # 1.42.0 / ADR-0097（V-444）：本进程上次应答的符号 gen（-1 = 尚未发过全量）。
     # 进程级局部变量随引擎重启归零为 -1，因此跨引擎重启第一次请求必回全量。
     my Int $last-sym-gen = -1;
@@ -379,8 +545,47 @@ sub serve-engine(Bool :$pool = False --> Nil) is export {
     my Int $last-sym-push-gen = -1;
 
     loop {
-        my %msg = read-msg();
+        my $raw;
+        if $warm-i < $warm-total {
+            # 已排队的请求立即处理，不给预热插队。
+            $raw = $req-ch.poll;
+            if !$raw.defined {
+                last if $req-ch.closed;
+                my $task = @warm-tasks[$warm-i];
+                my Num $idle = $task<idle>.Num;
+                my Num $waited = (now - $activity-at).Num;
+                if $waited >= $idle {
+                    try { $task<run>.() };
+                    startup-mark('engine.prewarm.' ~ $task<name>.Str);
+                    $warm-i++;
+                    if $warm-completion-end > 0 && $warm-i == $warm-completion-end {
+                        startup-mark('engine.prewarm-completion');
+                    }
+                    if $warm-i == $warm-total && $warm-total > $warm-completion-end {
+                        startup-mark('engine.prewarm-heavy');
+                    }
+                    if $warm-i == $warm-total {
+                        # 全部预热结束：释放 waiter 槽，之后走纯阻塞 receive。
+                        $wake-lock.protect: {
+                            $wake-vow = Nil;
+                            $wake-promise = Nil;
+                        };
+                    }
+                    next;
+                }
+                my Num $remain = $idle - $waited;
+                my Num $chunk = $remain > 0.05e0 ?? 0.05e0 !! $remain;
+                $raw = wait-line($chunk);
+                next unless $raw.defined;
+            }
+        }
+        else {
+            try { $raw = $req-ch.receive; CATCH { default { $raw = Nil } } }
+        }
+        last unless $raw.defined;
+        my %msg = parse-msg($raw.Str);
         last unless %msg.elems;          # EOF：父进程退出
+        $activity-at = now;
         $*SEQ = (%msg<seq> // 0).Int;
         my Str $cmd = (%msg<cmd> // '').Str;
 
@@ -465,8 +670,10 @@ sub serve-engine(Bool :$pool = False --> Nil) is export {
             when 'complete' {
                 my Str $line = (%msg<line> // '').Str;
                 my Int $pos  = (%msg<pos> // $line.chars).Int;
+                my @hint = (%msg<history-hint> // ()).List;
                 emit %( seq => $*SEQ, event => 'completions',
-                        items => $session.completions($line, $pos).List );
+                        items => $session.completions($line, $pos,
+                                    :history-hint(@hint)).List );
             }
             when 'error-marks' {
                 my Str $line = (%msg<line> // '').Str;
@@ -603,6 +810,9 @@ sub serve-engine(Bool :$pool = False --> Nil) is export {
                         message => "未知 cmd: $cmd" );
             }
         }
+        # 一格/一次补全刚结束也算活动：不要让长求值结束后立刻被下一片预热
+        # 挡住父进程随后的 symbols / prompt / 首格输入。
+        $activity-at = now;
         last if $cmd eq 'quit';
     }
 }

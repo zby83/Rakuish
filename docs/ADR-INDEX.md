@@ -1,10 +1,10 @@
-# ADR 决策索引（1.57.1）
+# ADR 决策索引（1.58.0）
 
-> **本文件是仓库内 111 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
+> **本文件是仓库内 112 份 ADR 的目录与状态真值**；条款真值仍是 [`SPEC.md`](../SPEC.md)，
 > 逐条理由看各 ADR 原文。资料库另有一篇《Rakuish 0.80.0 状态与决策索引》，
 > 它是外部分析文档，**不作为仓库真值源**。
 >
-> 更新：2026-12-30 · 版本：1.57.1 · 条目数：111
+> 更新：2026-12-31 · 版本：1.58.0 · 条目数：112
 
 ## 1. 决策总表
 
@@ -123,6 +123,7 @@
 | [0109](ADR-0109-fuzzy-words-native.md) | 模糊补全批量打分 native 化 | 1.55.0 | Accepted | 实测真实 PATH 池 1678 条下 fuzzy-words 零前缀命中需 23–59 ms（全部耗在 subsequence-rank 逐字符 Raku 计算）。librakuish_search 新增 rakuish_fuzzy_words，一次调用完成 UTF-8 贪心打分+去重+按 (rank,字典序) 排序+head(50)；候选以 NUL 拼包传 Buf，避开 CArray[T] 首次 ~180ms 特化。native/纯 Raku 结果逐条一致，非 ASCII / NFG 组合字符退回 Raku；t/148 扩至 56 条。 |
 | [0110](ADR-0110-repl-startup-lazy.md) | REPL 启动瘦身（Search::Native 与 Audit 改懒加载） | 1.56.0 | Accepted | Shell/Complete 删编译期 `use Search::Native`（链 NativeCall）+ 方法内 require；Session 删编译期 `use Audit`，`$.audit` 默认值改 `method audit is rw` 懒构造；`Rakuish::Result` 因 80+ 处引用保持 `use`。实测 session.flags 543→367ms、整机 ~1450→~1050ms；19 个回归文件全绿。 |
 | [0111](ADR-0111-dev-installation-site.md) | dev Installation site + 布局感知 `$?FILE` 路径（Rakuish::Roots） | 1.57.0 | Accepted | 新增 Rakuish::Roots（沿父目录找 `.rakuish-site`/`lib` 锚点）替换 10 处 `$?FILE.IO.parent…` 推导；tools/rakuish-devsite.raku + bin/rakuish manifest（7ms）校验命中后注册 Installation 仓库跳过 FileSystem.id 全文 sha1（~300ms）；实测 --version 632→367ms、REPL 1207→708ms；全量 149 测试 + WSL t/59 7/7 全绿。 |
+| [0112](ADR-0112-completion-feel-polish.md) | 补全与输入手感打磨：同进程 Keymap 分层、历史优先排序、灰字重绘与候选封顶 | 1.58.0 | Accepted | ① `suggest-suffix` 尾部倒扫+早判；② `Keymap::live-complete-refresh`（渲染锁+stale 复核+守卫）让 live 灰字当轮重绘、历史已命中时不重画；③ 完整集算完公共前缀后保序封顶 200；④ 常用名优先 + 最近 64 条历史经 `:history-hint` 在截断前优先排序；`! r` 不混入 Raku 内置名、`! ` 只补 PATH；⑤ 后台 complete/error-marks 只在 `eval-pending` 时让路，彼此在 `io-lock` 排队；⑥ 拆 `Keymap::Bindings/Modes/Overlay/View/Services`（同进程、登记 META6 provides、无 IPC），Keymap 只留 TTY/LineEditor 适配；⑦ 主线程历史快照 + 后台只读 `render-history`，修 WSL 真 PTY MoarVM panic；⑧ 裸 Esc 35ms 合成 0x80、PATH native 扫描只判一次；⑨ `prewarm-heavy` 增加 `require Rakuish::Sys::Proc`（`RAKUISH_NO_HEAVY_PREWARM=1` 可关），保留 ready 先发与 CLI 乐观 prompt，把预热拆成 22 片在 ready 后异步协作调度（读线程 Channel + 主循环每片前 poll，请求优先；轻/中/重片空闲门槛 0.20/0.40/0.80s，仍本线程执行避开编译锁崩溃）：warm 提示符 0.81–1.14s（冷 precomp 0.87–0.92s）；停 ≥1.2s 后首条 `!` 143.6–147.3ms、第二条 37–59ms，首格 `say` 153.6ms；立刻敲时预热尚未启动，首格 331–427ms 来自引擎就绪/符号缓存；冷 precomp 停 4s 首条 `!` 133.7ms（冷编译进行中输入仍等当前片，与懒加载同量级）。协议仍 v2；新增 `t/149`（30 条）+ `t/150`（136 条）；WSL `t/59` 7/7。 |
 
 ## 2. 决策演变链
 

@@ -1,5 +1,98 @@
 # Rakuish 变更日志（CHANGELOG）
 
+## 1.58.0 — 2026-12-31
+
+### 性能与手感（补全与输入打磨，ADR-0112）
+
+- **逐键历史建议提速**：`Complete.suggest-suffix` 从历史尾部按下标倒扫，先做
+  长度 / 原始串 `starts-with` 早判，命中后才切首行；不再 `@history.reverse`
+  复制整表再逐条 `.lines[0]`。本机 2000 条历史实测 **6 ms → <0.5 ms/次**，
+  口径（近者优先、单行、历史优先于补全候选）不变。
+- **灰字建议真正出现**：新增 `Keymap::live-complete-refresh`（渲染锁 +
+  行/光标 stale 复核 + `$cli.output.print/flush`），`LiveComplete` 算完候选
+  后**当轮立即**重绘，不再等下一个轮询 tick；无可见后缀、菜单 / 签名提示条 /
+  符号输入态打开时不重画。`LiveMarks` 与 `LiveComplete` 的轮询 50ms → 25ms、
+  默认防抖 120ms → 100ms（CLI 同步传 100）；`live-marks-refresh` 补上菜单 /
+  提示 / 符号态 / 异步开关守卫，后台线程不再覆盖菜单。
+- **候选规模封顶**：`Session::Completion` 在**完整候选集**上算完公共前缀后
+  保序截断到 200（`! ` 的 PATH 表、大目录路径、字符串路径、SQL/表名旁路），
+  避免 1678/1740 条候选整包过 RPC 与菜单归一化；不在 Shell 内提前截断，
+  公共前缀口径不变。
+- **常用名优先**：Session 裸标识符前缀候选去掉 `.sort`，保留
+  `@user → 精选内置名 → CORE 常用名单` 的来源顺序（`s` 首位 `say`、
+  `p` 首位 `print`）；Shell 命令位在全部前缀命中时按 `COMMANDS` 声明顺序重排，
+  模糊回退仍保留 rank 排序。
+- **后台 RPC 只让路给前台 eval**：`Eval::Client` 增加前台代际 `$!fg-gen`，
+  `complete` / `error-marks` 走 `!request-bg`，拿 `io-lock` 后重查代际与
+  `eval-pending`，过时后台请求直接丢弃。真 PTY 又发现 `complete` 与
+  `error-marks` 会因对方 `in-request` 互相返回空导致灰字时有时无：现在只在
+  `eval-pending` 时让路，后台请求之间在 `io-lock` 上排队。
+- **首次 `!` 冷编译预热 + 分片异步预热**：`Eval::Server.prewarm-heavy()`
+  增加 `try { require Rakuish::Sys::Proc; }`（仍受
+  `RAKUISH_NO_HEAVY_PREWARM=1` 控制），但**不**把预热挪到 ready 之前、也
+  **不**取消 CLI 的乐观 prompt：ready 帧照旧先发（前端立即画提示符）；引擎
+  侧把预热拆成 22 个可独立执行的小片（每个模块 `require` 或一条补全热路径
+  调用，另把首次 native `list-dir`、`Sys::Proc` 依赖拆开），由主循环在协议
+  空闲时推进。协议输入由单独读线程投入 Channel，主循环每片之前先 `poll`，
+  请求优先；轻片空闲门槛 0.20 s、首次 native/补全热路径 0.40 s、重模块
+  0.80 s，每次请求前后重置空闲窗口，用户连续输入时预热自动让路。预热仍在
+  引擎主线程执行（后台线程 require 与 EVAL 抢编译锁会 NQPMu 崩溃），变化只在
+  调度；全部跑完后回到纯阻塞 `receive`，不空转。WSL 真 PTY 实测：warm
+  提示符 **0.81–1.14 s**（与原乐观 prompt 一致）；引擎空闲后预热约 1.0–1.4 s
+  完成；提示符后等 ≥1.2 s 再敲首条 `!`：**143.6–147.3 ms**（第二条
+  37–59 ms），首格 `say` 153.6 ms；立刻敲（0.3 s）时预热分片尚未启动，首格
+  331–427 ms 来自引擎就绪/符号缓存首次收集而非预热阻塞；冷 precomp（删
+  `Sys::Proc` / `PosixSpawn` 缓存）：提示符仍 **0.87–0.92 s**，冷重片
+  `posix` 0.83 s + `proc` 1.68 s，停 4 s 后首条 `!` **133.7 ms**（此前
+  3.9 s 现场编译）；若在冷编译进行中（停 1.5 s）输入，仍会等当前片结束
+  （主线程不可中断 `require`，与按需懒加载同量级）。
+- **历史优先排序与 `!` 补全修正**：主线程把最近 64 条历史（旧→新、去重）
+  经 `CLI → Eval::Proxy → Eval::Server → Session::Completion` 的
+  `:history-hint` 传入，在 200 截断**之前**按「精确整行 > 最近命令词 >
+  频次 > 来源优先级」排序（`p` 历史用过 `pairs` 时 `pairs` 提到 `print`
+  之前）；`! r` 不再把 `r` 当 Raku 标识符补出 `! return` / `! repeat`；
+  `! ` 命令位只给 PATH 可执行文件，与 `! r` 口径一致。
+- **Keymap 同进程低耦合分层**：拆出
+  `Keymap::Bindings`（键位表/绑定器）、`Keymap::Modes`（synthetic-escape /
+  route-key / route-vi-input / vi-delegate）、`Keymap::Overlay`（菜单/提示/
+  符号/检索等覆盖层状态）、`Keymap::View`（宽度/归一化/滚动/菜单行纯函数）、
+  `Keymap::Services`（provider/缓存/历史快照/符号表/渲染锁）；
+  `Keymap.rakumod` 只保留 TTY 与 LineEditor 适配。五模块已登记
+  `META6.json` provides；**不拆进程、无跨进程按键 IPC**。
+- **后台历史只读快照（修 MoarVM panic）**：`LiveComplete` 后台线程此前经
+  `history-hint` 或 `HlField` 重绘直接读取 `Terminal::LineEditor.history`，
+  WSL 真 PTY 下输入命中历史的 `s` 触发 `Did not find expected unwind target
+  frame` 崩溃。`Services.history()` 改为只在主线程刷新
+  `history-snapshot` / `history-hint`，新增只读快照接口与按所属线程选择的
+  `render-history()`；后台只读快照。锁内辅助子例程全部去掉 `return`。
+- **灰字重画与细节修复**：`live-complete-refresh` 的 `Bool` 赋值类型错误
+  （`suggest-suffix(...).chars` 是 `Int`）曾让后台重绘静默失效，已修；
+  历史已给出灰字建议时不再冗余整行重画；`View.scroll-offset` 不再修改只读
+  参数；`Overlay.blocks-background-refresh` 返回严格 `Bool`。裸 Esc 用
+  35ms 单键超时注入合成字节 `0x80` 并在路由层映射为 `Escape`（Alt 组合键
+  仍正常）；`path-executables` 的 native 扫描失败只判一次（`state
+  $native-ok`），WSL `! ` 冷 ShiftTab ~1.1s → **106ms**；manifest 读取兼容
+  `PLAT` 缺失；`t/59` 首格等待改为匹配输出行而非回显子串。
+
+### 版本
+
+- 版本号升至 `1.58.0`（META6 / CLI / Entry / Notebook / MCP / bin / README /
+  MANUAL / SPEC / HANDOFF / ADR-INDEX 同步；ADR 112 份）。
+- 新增 `t/149-completion-feel.t`（30 条，含 `Sys::Proc` 预热、分片异步调度、
+  请求优先 poll、乐观 prompt 恢复与开关守卫）与 `t/150-keymap-layers.t`
+  （136 条）；`t/10`、`t/19`、`t/23`、`t/25`、`t/41`、`t/51`、`t/57`、`t/58`、
+  `t/60`、`t/63`、`t/64`、`t/89`、`t/92`、`t/104`、`t/134`–`t/143`、
+  `t/146`–`t/150` 回归。
+- WSL（FedoraLinux-45 / Rakudo 2026.12）真 PTY 实测：warm 提示符
+  **0.81–1.14s**（冷 precomp 0.87–0.92s，预热分片不再拖 ready 与提示符）；
+  连续 10 条命令共 150 字逐键输入 p50 **1.44ms** / p95 **7.61ms** / max
+  **9.35ms**、0 丢字；首格 `say`（预热尚未完成时立即输入）483ms，后续求值
+  **31–137ms**（`use JSON::Fast` 137ms）；预热完成（提示符后 ≥1.2s）后首条
+  `!` **143.6–147.3ms**（第二条 37–59ms）、首格 `say` 154ms；冷 precomp 停
+  4s 后首条 `!` **133.7ms**；补全 `s` 菜单 39.1ms、`op` live 124.6ms/菜单
+  4.4ms、`ls ` live 135.5ms/菜单 6.1ms、`p` 18.6ms、`! ` 117.5ms、路径
+  35.2ms、`$lat` Tab 17.6ms；`t/59` 7/7，无 MoarVM panic。
+
 ## 1.57.1 — 2026-12-30
 
 ### 修复（`::('…::sub')` 查不到子例程：补全 native 静默降级 / 安装态 `No such symbol` 警告）

@@ -151,17 +151,31 @@ our sub in-out-completions(Str $line, Int $pos, Int $count,
 
 # autosuggestion 后缀：历史（近者优先）→ 补全候选。只取单行、且候选
 # 必须是当前行的真前缀（比当前行长）。空行不给建议。
+# 1.58.0：逐键渲染会反复调这里（每按一键重画一次），旧实现 `@history.reverse`
+# 先复制整张历史再逐条 `.lines[0]`；2000 条历史实测 ~6ms/次，直接吃掉输入
+# 帧预算。改为从尾部按下标倒扫，并先在原始串上做廉价的长度/前缀判定，
+# 命中后才切首行（输入行是单行，`$raw.starts-with($line)` 已蕴含首行前缀）。
 our sub suggest-suffix(Str $line, @history, @completions --> Str) is export {
     return '' unless $line.chars;
-    for @history.reverse -> $h {
-        my Str $e = $h.Str.lines[0] // '';
+    my Int $i = @history.elems;
+    while $i > 0 {
+        $i--;
+        my Str $raw = @history[$i].Str;
+        next unless $raw.chars > $line.chars;
+        next unless $raw.starts-with($line);
+        my Str $e = $raw.lines[0] // '';
         next unless $e.chars > $line.chars;
-        return $e.substr($line.chars) if $e.starts-with($line);
+        next unless $e.starts-with($line);
+        return $e.substr($line.chars);
     }
     for @completions -> $c {
-        my Str $e = $c.Str.lines[0] // '';
+        my Str $raw = $c.Str;
+        next unless $raw.chars > $line.chars;
+        next unless $raw.starts-with($line);
+        my Str $e = $raw.lines[0] // '';
         next unless $e.chars > $line.chars;
-        return $e.substr($line.chars) if $e.starts-with($line);
+        next unless $e.starts-with($line);
+        return $e.substr($line.chars);
     }
     ''
 }
